@@ -81,6 +81,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   twice as fast for classic JPEG 2000, and a thumbnail of the whole image 4
   times faster for HTJ2K and 12 times for classic. Decoded bytes are
   unchanged.
+- JPEG decoding is faster on x86-64 CPUs with AVX2: about 4-5% for 4:2:0
+  images and 1-3% for other layouts, measured single-threaded on an AMD Zen 3
+  CPU. 4:2:0 chroma upsampling and color conversion now run in one pass.
 - Codestreams that are cut off, such as the bytes a progressive viewer has
   fetched so far, can be decoded with
   `DecodeSettings::with_partial_codestream(true)`.

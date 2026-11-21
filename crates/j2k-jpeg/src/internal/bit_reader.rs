@@ -26,6 +26,15 @@ const ACC_BITS: u8 = 64;
 /// mid-decode refill.
 const REFILL_THRESHOLD: u8 = 56;
 
+/// The error of a refill that ran out of scan data.
+#[cold]
+fn table_exhausted() -> JpegError {
+    JpegError::HuffmanDecode {
+        mcu: 0,
+        reason: HuffmanFailure::TableExhausted,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BitReaderSnapshot {
     pub(crate) pos: usize,
@@ -94,25 +103,34 @@ impl<'a> BitReader<'a> {
         if self.has_bits(n) || self.try_refill_bulk(n) {
             return Ok(());
         }
-        *self = self.clone().ensure_bits_slow(n)?;
-        Ok(())
+        // A `match`, not `ok_or`: a `Result<Self, _>` temporary would bring
+        // back the shared-slot layout the slow path avoids.
+        match self.clone().ensure_bits_slow(n) {
+            Some(refilled) => {
+                *self = refilled;
+                Ok(())
+            }
+            None => Err(table_exhausted()),
+        }
     }
 
     /// Byte-at-a-time refill for windows holding `0xFF`, markers, or the
-    /// input tail. Taking and returning the reader by value keeps callers'
-    /// local readers from escaping, so their accumulators stay in registers.
+    /// input tail; `None` when the scan is truncated. Taking and returning the
+    /// reader by value keeps callers' local readers from escaping, so their
+    /// accumulators stay in registers. The result is an `Option`, not a
+    /// `Result`: an error payload sharing the return slot with the reader
+    /// makes LLVM split the reader's fields at the error's field boundaries,
+    /// and the callers' hot loops then rebuild the slice length and cursor
+    /// from pieces kept on the stack.
     #[cold]
     #[inline(never)]
-    fn ensure_bits_slow(mut self, n: u8) -> Result<Self, JpegError> {
+    fn ensure_bits_slow(mut self, n: u8) -> Option<Self> {
         while self.bits < n {
             if !self.refill_one_byte() {
-                return Err(JpegError::HuffmanDecode {
-                    mcu: 0,
-                    reason: HuffmanFailure::TableExhausted,
-                });
+                return None;
             }
         }
-        Ok(self)
+        Some(self)
     }
 
     /// Branch-light refill: when the next eight input bytes contain no `0xFF`
@@ -208,37 +226,42 @@ impl<'a> BitReader<'a> {
         if self.has_bits(n) || self.try_refill_bulk(n) {
             return Ok(());
         }
-        *self = self.clone().ensure_bits_padded_slow(n)?;
-        Ok(())
+        match self.clone().ensure_bits_padded_slow(n) {
+            Some(refilled) => {
+                *self = refilled;
+                Ok(())
+            }
+            None => Err(table_exhausted()),
+        }
     }
 
+    /// The refill behind [`Self::ensure_bits_padded`]; `None` when the scan
+    /// is truncated. An `Option` for the reason given on
+    /// [`Self::ensure_bits_slow`].
     #[cold]
     #[inline(never)]
-    fn ensure_bits_padded_slow(mut self, n: u8) -> Result<Self, JpegError> {
+    fn ensure_bits_padded_slow(mut self, n: u8) -> Option<Self> {
         let mut refilled = false;
         while self.bits < n {
             if !self.refill_one_byte() {
                 if self.marker.is_none()
                     && !(self.allow_eof_padding && self.pos == self.bytes.len())
                 {
-                    return Err(JpegError::HuffmanDecode {
-                        mcu: 0,
-                        reason: HuffmanFailure::TableExhausted,
-                    });
+                    return None;
                 }
                 while self.bits < n {
                     self.acc |= 1u64 << (ACC_BITS - 1 - self.bits);
                     self.bits += 1;
                     self.synthetic_pushed = self.synthetic_pushed.saturating_add(1);
                 }
-                return Ok(self);
+                return Some(self);
             }
             refilled = true;
         }
         if refilled {
             self.refill_to_threshold();
         }
-        Ok(self)
+        Some(self)
     }
 
     /// Refill one byte of data into the accumulator. Returns `true` if a
@@ -457,7 +480,10 @@ impl<'a> BitReader<'a> {
 
     /// By-value [`Self::consume_restart_marker`] for hot loops that keep the
     /// reader in a local: passing `&mut` to an out-of-line call would force
-    /// the whole reader into memory for the entire loop.
+    /// the whole reader into memory for the entire loop. The reader and the
+    /// result come back side by side, not as a `Result<(Self, u8), _>`, for
+    /// the reason given on [`Self::ensure_bits_slow`]; callers keep their
+    /// reader unchanged on error.
     #[cold]
     #[inline(never)]
     pub(crate) fn restarted(
@@ -465,9 +491,9 @@ impl<'a> BitReader<'a> {
         expected_rst: u8,
         mcu_at: u32,
         mcu_total: u32,
-    ) -> Result<(Self, u8), JpegError> {
-        let next_rst = self.consume_restart_marker(expected_rst, mcu_at, mcu_total)?;
-        Ok((self, next_rst))
+    ) -> (Self, Result<u8, JpegError>) {
+        let next_rst = self.consume_restart_marker(expected_rst, mcu_at, mcu_total);
+        (self, next_rst)
     }
 
     /// Consume the next restart marker and return the following RST index.

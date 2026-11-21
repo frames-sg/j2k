@@ -180,8 +180,16 @@ fn decode_quad_pair<S: Simd>(
 
     // The caller checks uq <= mmsbp2 <= MAX_SIMD_MMSBP2 (25), so
     // every m_n fits a single variable shift, including zero-length lanes.
-    let mask = !(!zero << m_n);
-    let e1 = emb_1 << m_n;
+    // On x86 the `& 31` states that range to the compiler, which otherwise
+    // wraps each AVX2 variable shift in a fix-up for counts of 32 or more.
+    // It changes no value; NEON shifts need no fix-up and skip it.
+    let shift = if cfg!(any(target_arch = "x86", target_arch = "x86_64")) {
+        m_n & 31
+    } else {
+        m_n
+    };
+    let mask = !(!zero << shift);
+    let e1 = emb_1 << shift;
     let v_n = ((ms_val & mask) | e1 | 1) & significant;
     let magnitude = (v_n + 2) << p_shift;
     (((ms_val << 31) | magnitude) & significant, v_n)

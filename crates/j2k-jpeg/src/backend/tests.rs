@@ -935,6 +935,52 @@ fn avx2_420_cropped_row_pair_matches_scalar_reference() {
     );
 }
 
+/// Every row width up to several 32-pixel chunks, with chroma rows exactly
+/// as long as the width needs and one sample longer, paired and alone: the
+/// first and last chunks replicate edge chroma, the ones between read it in
+/// place, and a partial last chunk goes through padded copies.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn avx2_420_row_pair_matches_scalar_reference_across_widths() {
+    if !std::is_x86_feature_detected!("avx2") {
+        return;
+    }
+    let mut state = 0x0123_4567_89ab_cdef_u64;
+    let mut row = |len: usize| -> Vec<u8> {
+        (0..len)
+            .map(|_| {
+                let [byte, ..] =
+                    crate::internal::bit_reader::tests::next_random(&mut state).to_le_bytes();
+                byte
+            })
+            .collect()
+    };
+    for width in 1..=160_usize {
+        for extra_chroma in [0, 1] {
+            let chroma_width = width.div_ceil(2) + extra_chroma;
+            let y_top = row(width);
+            let y_bottom = row(width);
+            let cb = [row(chroma_width), row(chroma_width), row(chroma_width)];
+            let cr = [row(chroma_width), row(chroma_width), row(chroma_width)];
+            for bottom in [Some(&y_bottom[..]), None] {
+                assert_rgb420_pair_matches_scalar(
+                    &format!(
+                        "AVX2 4:2:0 width {width}, chroma {chroma_width}, bottom {}",
+                        bottom.is_some()
+                    ),
+                    super::BackendKind::Avx2,
+                    Rgb420Fixture::new(
+                        &y_top,
+                        bottom,
+                        [&cb[0], &cb[1], &cb[2]],
+                        [&cr[0], &cr[1], &cr[2]],
+                    ),
+                );
+            }
+        }
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn avx2_420_row_pair_uses_shortest_safe_prefix() {
