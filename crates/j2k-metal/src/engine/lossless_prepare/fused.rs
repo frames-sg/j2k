@@ -93,7 +93,7 @@ pub(super) fn prepare_fused_lossless_device_code_blocks(
             encoder.set_buffer(3, Some(&coefficient_buffer), 0);
             encoder.set_buffer(4, Some(&band_buffer), 0);
             encoder.set_bytes::<J2kFusedDwt53LevelParams>(5, &params);
-            encoder.dispatchThreadgroups_threadsPerThreadgroup(
+            encoder.dispatch_threadgroups(
                 j2k_metal_support::mtl_size(
                     u64::from(width.div_ceil(FUSED_DWT53_TILE)),
                     u64::from(height.div_ceil(FUSED_DWT53_TILE)),

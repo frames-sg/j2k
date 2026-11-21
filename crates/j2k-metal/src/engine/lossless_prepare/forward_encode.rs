@@ -57,7 +57,7 @@ pub(crate) fn encode_forward_rct(
             .threadExecutionWidth()
             .max(1)
             .min(len);
-        encoder.dispatchThreads_threadsPerThreadgroup(
+        encoder.dispatch_threads(
             j2k_metal_support::mtl_size(len as u64, 1, 1),
             j2k_metal_support::mtl_size(width as u64, 1, 1),
         );
@@ -139,7 +139,7 @@ pub(crate) fn encode_forward_ict(
             .threadExecutionWidth()
             .max(1)
             .min(len);
-        encoder.dispatchThreads_threadsPerThreadgroup(
+        encoder.dispatch_threads(
             j2k_metal_support::mtl_size(len as u64, 1, 1),
             j2k_metal_support::mtl_size(width as u64, 1, 1),
         );

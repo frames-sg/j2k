@@ -107,7 +107,10 @@ pub use manifest::{
     canonicalize_manifest_row_path, manifest_column, manifest_field, manifest_optional_value,
     optional_manifest_column,
 };
-pub use metal::{metal_device_unavailable_is_skip, metal_runtime_gate, metal_runtime_required};
+pub use metal::{
+    metal_device_unavailable_is_skip, metal_runtime_gate, metal_runtime_required,
+    run_under_metal_api_validation,
+};
 pub use packet_edits::{
     add_packet_length, edit_tile_parts, packed_packet_headers, packet_ranges,
     with_byte_after_last_packets, with_packet_lengths_edited, with_packets_filled,

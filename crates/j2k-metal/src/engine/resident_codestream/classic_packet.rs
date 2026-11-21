@@ -237,7 +237,7 @@ fn submit_classic_packet_stages(
     encoder.set_buffer(13, Some(&tier1_status_buffer), 0);
     encoder.set_buffer(14, Some(&tier1_segment_buffer), 0);
     encoder.set_bytes::<J2kResidentPacketBlockParams>(15, &resident_block_params);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(tile_count, 1, 1),
         j2k_metal_support::mtl_size(
             runtime
@@ -318,7 +318,7 @@ fn submit_classic_packet_stages(
     // tiles never do, so the resident blocks just keep the slot bound.
     encoder.set_buffer(5, Some(&resident_block_buffer), 0);
     encoder.set_buffer(6, Some(&packet_job_buffer), 0);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(tile_count, 1, 1),
         j2k_metal_support::mtl_size(
             runtime

@@ -344,7 +344,7 @@ fn decode_with(
             encoder.set_buffer(5, Some(&kernels.ht_uvlc_table0), 0);
             encoder.set_buffer(6, Some(&kernels.ht_uvlc_table1), 0);
             encoder.set_buffer(7, Some(&status), 0);
-            encoder.dispatchThreads_threadsPerThreadgroup(
+            encoder.dispatch_threads(
                 j2k_metal_support::mtl_size(jobs.len() as u64, 1, 1),
                 j2k_metal_support::mtl_size(32.min(jobs.len()) as u64, 1, 1),
             );

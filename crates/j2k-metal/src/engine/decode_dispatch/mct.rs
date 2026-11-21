@@ -64,7 +64,7 @@ pub(crate) fn decode_inverse_mct(job: J2kInverseMctJob<'_>) -> Result<Vec<Buffer
             .threadExecutionWidth()
             .max(1)
             .min(len);
-        encoder.dispatchThreads_threadsPerThreadgroup(
+        encoder.dispatch_threads(
             j2k_metal_support::mtl_size(len as u64, 1, 1),
             j2k_metal_support::mtl_size(width as u64, 1, 1),
         );
@@ -127,7 +127,7 @@ pub(in crate::engine) fn dispatch_inverse_mct_buffers_in_command_buffer(
         .threadExecutionWidth()
         .max(1)
         .min(len);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(len as u64, 1, 1),
         j2k_metal_support::mtl_size(width as u64, 1, 1),
     );

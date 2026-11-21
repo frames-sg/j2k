@@ -55,7 +55,7 @@ pub(in crate::engine) fn dispatch_classic_tier1_density_profile(
     encoder.set_buffer(1, Some(tier1_job_buffer), 0);
     encoder.set_buffer(2, Some(&counter_buffer), 0);
     encoder.set_bytes::<u32>(3, &job_count);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(u64::from(job_count), 1, 1),
         j2k_metal_support::mtl_size(
             runtime.profile()?.density.threadExecutionWidth().max(1) as u64,
@@ -102,7 +102,7 @@ pub(in crate::engine) fn dispatch_classic_tier1_raw_pack_profile(
     encoder.set_buffer(1, Some(tier1_job_buffer), 0);
     encoder.set_buffer(2, Some(&raw_output_buffer), 0);
     encoder.set_bytes::<u32>(3, &job_count);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(u64::from(job_count), 1, 1),
         j2k_metal_support::mtl_size(
             runtime.profile()?.raw_pack.threadExecutionWidth().max(1) as u64,
@@ -146,7 +146,7 @@ pub(in crate::engine) fn dispatch_classic_tier1_arithmetic_pack_profile(
     encoder.set_buffer(1, Some(tier1_job_buffer), 0);
     encoder.set_buffer(2, Some(&arithmetic_output_buffer), 0);
     encoder.set_bytes::<u32>(3, &job_count);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(u64::from(job_count), 1, 1),
         j2k_metal_support::mtl_size(
             runtime
@@ -199,7 +199,7 @@ pub(in crate::engine) fn dispatch_classic_tier1_symbol_plan_profile(
     encoder.set_buffer(1, Some(tier1_job_buffer), 0);
     encoder.set_buffer(2, Some(&counter_buffer), 0);
     encoder.set_bytes::<u32>(3, &job_count);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(u64::from(job_count), 1, 1),
         j2k_metal_support::mtl_size(
             runtime.profile()?.symbol_plan.threadExecutionWidth().max(1) as u64,
@@ -251,7 +251,7 @@ pub(in crate::engine) fn dispatch_classic_tier1_pass_plan_profile(
     encoder.set_buffer(1, Some(tier1_job_buffer), 0);
     encoder.set_buffer(2, Some(&counter_buffer), 0);
     encoder.set_bytes::<u32>(3, &job_count);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(u64::from(job_count), 1, 1),
         j2k_metal_support::mtl_size(
             runtime.profile()?.pass_plan.threadExecutionWidth().max(1) as u64,
@@ -333,7 +333,7 @@ pub(in crate::engine) fn dispatch_classic_tier1_token_emit_profile(
     encoder.set_bytes::<u32>(5, &token_stride_bytes);
     encoder.set_bytes::<u32>(6, &token_segment_stride);
     encoder.set_bytes::<u32>(7, &job_count);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(u64::from(job_count), 1, 1),
         j2k_metal_support::mtl_size(
             runtime.profile()?.token_emit.threadExecutionWidth().max(1) as u64,

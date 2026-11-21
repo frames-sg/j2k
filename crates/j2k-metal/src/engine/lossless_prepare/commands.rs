@@ -46,7 +46,7 @@ pub(in crate::engine) fn dispatch_batched_packet_payload_copy(
         stripes_per_job: PACKET_PAYLOAD_COPY_STRIPES_PER_JOB,
     };
     encoder.set_bytes::<J2kPacketPayloadCopyParams>(5, &params);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(
             dispatch.max_payload_copy_jobs_per_tile,
             dispatch.tile_count,
@@ -202,7 +202,7 @@ pub(in crate::engine) fn dispatch_forward_rct_on_buffers(
         .threadExecutionWidth()
         .max(1)
         .min(len);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(len as u64, 1, 1),
         j2k_metal_support::mtl_size(width as u64, 1, 1),
     );

@@ -134,7 +134,7 @@ impl<'a> CooperativeHtCleanup<'a> {
         #[cfg(not(test))]
         let vlc_repeats = 1;
         for _ in 0..vlc_repeats {
-            encoder.dispatchThreads_threadsPerThreadgroup(
+            encoder.dispatch_threads(
                 j2k_metal_support::mtl_size(vlc_threads as u64, u64::from(batch_count), 1),
                 j2k_metal_support::mtl_size(HT_VLC_THREADS_PER_GROUP as u64, 1, 1),
             );
@@ -147,7 +147,7 @@ impl<'a> CooperativeHtCleanup<'a> {
             return Ok(());
         }
         encoder.setComputePipelineState(self.magsgn);
-        encoder.dispatchThreads_threadsPerThreadgroup(
+        encoder.dispatch_threads(
             j2k_metal_support::mtl_size(
                 (job_count * HT_SIMD_LANES) as u64,
                 u64::from(batch_count),
@@ -262,7 +262,7 @@ pub(in crate::engine) fn dispatch_ht_cleanup_batched(
         cooperative.encode(&encoder, jobs.len(), 1, decoded, &status_buffer)?;
     } else {
         let width = pipeline.threadExecutionWidth().max(1).min(jobs.len());
-        encoder.dispatchThreads_threadsPerThreadgroup(
+        encoder.dispatch_threads(
             j2k_metal_support::mtl_size(jobs.len() as u64, 1, 1),
             j2k_metal_support::mtl_size(width as u64, 1, 1),
         );
@@ -331,7 +331,7 @@ pub(in crate::engine) fn dispatch_ht_cleanup_batched_in_encoder_with_status_offs
         .threadExecutionWidth()
         .max(1)
         .min(dispatch.job_count);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(dispatch.job_count as u64, 1, 1),
         j2k_metal_support::mtl_size(width as u64, 1, 1),
     );
@@ -389,7 +389,7 @@ pub(in crate::engine) fn dispatch_ht_cleanup_repeated_batched_in_encoder_with_st
         .threadExecutionWidth()
         .max(1)
         .min(dispatch.base_job_count);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(
             dispatch.base_job_count as u64,
             u64::from(dispatch.repeated.batch_count),

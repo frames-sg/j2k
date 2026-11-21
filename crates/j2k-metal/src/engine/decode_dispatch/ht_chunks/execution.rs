@@ -423,7 +423,7 @@ fn encode_ht_output_zero(
     encoder.set_buffer(0, Some(decoded), 0);
     encoder.set_buffer(1, Some(&rects_buffer), 0);
     for _ in 0..repeats {
-        encoder.dispatchThreadgroups_threadsPerThreadgroup(
+        encoder.dispatch_threadgroups(
             j2k_metal_support::mtl_size(rects.len() as u64, 1, 1),
             j2k_metal_support::mtl_size(32, 8, 1),
         );

@@ -12,7 +12,7 @@ use j2k_core::accelerator::GpuAbi;
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandQueue, MTLComputeCommandEncoder,
-    MTLComputePipelineState, MTLDevice, MTLEvent, MTLResource, MTLSharedEvent,
+    MTLComputePipelineState, MTLDevice, MTLEvent, MTLResource, MTLSharedEvent, MTLSize,
 };
 
 /// Protocol traits and checked crate-private operations needed for method
@@ -54,6 +54,19 @@ pub(crate) trait J2kComputeEncoderExt {
     fn set_bytes<T: GpuAbi>(&self, index: u64, value: &T);
 
     fn memory_barrier_with_resources(&self, resources: &[&ProtocolObject<dyn MTLBuffer>]);
+
+    /// Dispatch `grid` threads in groups of `threads_per_group`. An empty
+    /// grid dispatches nothing: Metal API validation, which Xcode enables
+    /// for debug runs, rejects it, and it has no work.
+    fn dispatch_threads(&self, grid: MTLSize, threads_per_group: MTLSize);
+
+    /// Dispatch `groups` threadgroups of `threads_per_group` threads. An
+    /// empty grid dispatches nothing, as for [`Self::dispatch_threads`].
+    fn dispatch_threadgroups(&self, groups: MTLSize, threads_per_group: MTLSize);
+}
+
+const fn is_empty_grid(size: MTLSize) -> bool {
+    size.width == 0 || size.height == 0 || size.depth == 0
 }
 
 impl J2kComputeEncoderExt for ProtocolObject<dyn MTLComputeCommandEncoder> {
@@ -115,6 +128,18 @@ impl J2kComputeEncoderExt for ProtocolObject<dyn MTLComputeCommandEncoder> {
         // buffer until GPU completion, and every pointer is upcast through the
         // declared `MTLBuffer: MTLResource` protocol relationship.
         unsafe { self.memoryBarrierWithResources_count(pointer, resource_pointers.len()) };
+    }
+
+    fn dispatch_threads(&self, grid: MTLSize, threads_per_group: MTLSize) {
+        if !is_empty_grid(grid) {
+            self.dispatchThreads_threadsPerThreadgroup(grid, threads_per_group);
+        }
+    }
+
+    fn dispatch_threadgroups(&self, groups: MTLSize, threads_per_group: MTLSize) {
+        if !is_empty_grid(groups) {
+            self.dispatchThreadgroups_threadsPerThreadgroup(groups, threads_per_group);
+        }
     }
 }
 
