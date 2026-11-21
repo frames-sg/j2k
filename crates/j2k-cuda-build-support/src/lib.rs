@@ -16,7 +16,7 @@ mod staging;
 use prebuilt::{find_prebuilt, source_digest, Prebuilt, PREBUILT_ARCH};
 use staging::{
     clear_staged_project, copy_project, stage_cuda_oxide_shared_prelude, stage_shared_crates,
-    SIMT_PRELUDE,
+    DEVICE_LOCKFILE, SIMT_PRELUDE,
 };
 #[cfg(test)]
 use staging::{copy_file_as, shared_crate_manifest, SHARED_CRATE_EDITION, STAGED_J2K_TYPES_PATH};
@@ -217,6 +217,7 @@ fn emit_metadata(
             "rust-toolchain.toml",
             "src/main.rs",
             "simt/Cargo.toml.in",
+            "simt/Cargo.lock.in",
             "simt/src/main.rs",
         ]
         .into_iter()
@@ -306,6 +307,16 @@ fn build_with_cargo_oxide(
         "cargo:warning=building {} with `cargo oxide build --arch {arch}`",
         project.display_name
     );
+    let lockfile = project_dir.join(DEVICE_LOCKFILE);
+    let pinned_lockfile = fs::read(&lockfile).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "failed to read staged lockfile {}: {error}",
+                lockfile.display()
+            ),
+        )
+    })?;
     let status = match cargo_oxide_build_status(project_dir, arch) {
         Ok(status) => status,
         Err(error) => {
@@ -325,6 +336,14 @@ fn build_with_cargo_oxide(
             &format!("{} build failed with status {status}", project.display_name),
         );
     }
+    if let Err(message) = check_pinned_lockfile(&lockfile, &pinned_lockfile, project) {
+        return skip_project(
+            output,
+            settings.require_cuda_oxide,
+            project.display_name,
+            &message,
+        );
+    }
 
     let generated = project_dir.join("ptx").join(project.artifact_name);
     let bytes = fs::read(&generated).map_err(|error| {
@@ -339,6 +358,27 @@ fn build_with_cargo_oxide(
     })?;
     write_ptx(output, bytes, project.display_name)?;
     Ok(true)
+}
+
+/// Fails when the device build resolved different dependencies than the
+/// committed `simt/Cargo.lock.in` pins, which Cargo does by rewriting the
+/// staged lockfile.
+fn check_pinned_lockfile(
+    lockfile: &Path,
+    pinned: &[u8],
+    project: CudaOxideProject,
+) -> Result<(), String> {
+    let resolved = fs::read(lockfile)
+        .map_err(|error| format!("failed to read {}: {error}", lockfile.display()))?;
+    if resolved == pinned {
+        return Ok(());
+    }
+    Err(format!(
+        "{} build changed its pinned dependencies; review {} and copy it to {}/simt/Cargo.lock.in",
+        project.display_name,
+        lockfile.display(),
+        project.source_dir
+    ))
 }
 
 /// Writes PTX for `cuModuleLoadData`, which needs a NUL terminator.

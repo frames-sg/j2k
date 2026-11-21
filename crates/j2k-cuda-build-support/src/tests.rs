@@ -1,9 +1,9 @@
 use std::{ffi::OsString, fs, panic::catch_unwind, path::Path};
 
 use super::{
-    cargo_oxide_build_command, codec_math_crate_path, compile_project, copy_file_as,
-    fallback_codec_math_crate_path, j2k_types_crate_path, shared_crate_manifest, skip_project,
-    source_digest, stage_project, BuildSettings, CudaOxideProject, SharedCrates,
+    cargo_oxide_build_command, check_pinned_lockfile, codec_math_crate_path, compile_project,
+    copy_file_as, fallback_codec_math_crate_path, j2k_types_crate_path, shared_crate_manifest,
+    skip_project, source_digest, stage_project, BuildSettings, CudaOxideProject, SharedCrates,
     CODEC_MATH_MANIFEST_DIR_ENV, SHARED_CRATE_EDITION, SIMT_PRELUDE, STAGED_J2K_TYPES_PATH,
 };
 
@@ -205,6 +205,7 @@ fn write_packaged_sources(root: &Path) -> (std::path::PathBuf, SharedCrates) {
     );
     write_file(&source_dir.join("simt/src/main.rs"), "fn main() {}\n");
     write_file(&source_dir.join("simt/src/extra.rs"), "// extra\n");
+    write_file(&source_dir.join("simt/Cargo.lock.in"), "version = 4\n");
 
     let codec_math = registry.join("j2k-codec-math-0.10.0");
     write_file(
@@ -284,6 +285,7 @@ fn staged_projects_are_identical_wherever_the_sources_live() {
         [
             "Cargo.toml",
             "rust-toolchain.toml",
+            "simt/Cargo.lock",
             "simt/Cargo.toml",
             "simt/deps/j2k-codec-math/Cargo.toml",
             "simt/deps/j2k-codec-math/generated/table.metal",
@@ -296,7 +298,7 @@ fn staged_projects_are_identical_wherever_the_sources_live() {
             "src/main.rs",
         ]
     );
-    let device_manifest = &trees[0][2].1;
+    let device_manifest = &trees[0][3].1;
     assert_eq!(
         String::from_utf8_lossy(device_manifest),
         "[dependencies]\nj2k-codec-math = { path = \"deps/j2k-codec-math\" }\n"
@@ -554,4 +556,36 @@ fn source_digests_match_across_locations_and_track_the_architecture() {
         );
     }
     assert_eq!(digests[0], digests[1]);
+}
+
+#[test]
+fn prebuilt_ptx_is_not_used_after_the_pinned_lockfile_changes() {
+    let build = NonLinuxBuild::new("relocked-prebuilt");
+    build.ship_prebuilt(b".version 7.0\n.target sm_80\n");
+    fs::write(
+        build
+            .manifest_dir
+            .join("src/cuda_oxide_example/simt/Cargo.lock.in"),
+        "version = 4\n# updated dependencies\n",
+    )
+    .expect("edit pinned lockfile");
+
+    assert!(!build.compile("sm_80", false, false).expect("placeholder"));
+    assert_eq!(build.output(), PLACEHOLDER_PTX);
+}
+
+#[test]
+fn a_build_that_rewrites_the_pinned_lockfile_is_rejected() {
+    let dir = TestDir::new("pinned-lockfile");
+    let lockfile = dir.0.join("Cargo.lock");
+    fs::write(&lockfile, "version = 4\n").expect("write lockfile");
+
+    assert_eq!(
+        check_pinned_lockfile(&lockfile, b"version = 4\n", EXAMPLE_PROJECT),
+        Ok(())
+    );
+    let error = check_pinned_lockfile(&lockfile, b"version = 3\n", EXAMPLE_PROJECT)
+        .expect_err("a rewritten lockfile is an error");
+    assert!(error.contains("changed its pinned dependencies"));
+    assert!(error.contains("src/cuda_oxide_example/simt/Cargo.lock.in"));
 }

@@ -17,6 +17,9 @@ pub(super) const SHARED_CRATE_EDITION: &str = "2021";
 /// Version given to the staged copies. It is fixed so that a release version
 /// bump doesn't change the PTX.
 const SHARED_CRATE_VERSION: &str = "0.0.0";
+/// The device workspace's lockfile, staged from the committed
+/// `simt/Cargo.lock.in` so every build resolves the same dependencies.
+pub(super) const DEVICE_LOCKFILE: &str = "simt/Cargo.lock";
 
 pub(super) fn copy_project(
     source_dir: &Path,
@@ -37,6 +40,12 @@ pub(super) fn copy_project(
         project_dir,
         Path::new("simt/Cargo.toml.in"),
         Path::new("simt/Cargo.toml"),
+    )?;
+    copy_file_as(
+        source_dir,
+        project_dir,
+        Path::new("simt/Cargo.lock.in"),
+        Path::new(DEVICE_LOCKFILE),
     )?;
     copy_file(source_dir, project_dir, Path::new("simt/src/main.rs"))?;
     for relative in extra_sources {
