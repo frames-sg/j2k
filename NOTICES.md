@@ -102,3 +102,14 @@ determination.
   their copies in `crates/j2k-native/fixtures/htj2k/`, were encoded with
   OpenJPH 0.27.0; the retained BSD 2-Clause license is `LICENSE.OpenJPH` in
   each directory.
+
+- **cuda-oxide** <https://github.com/NVlabs/cuda-oxide> — The CUDA kernels
+  are CUDA-Oxide projects, compiled to PTX with cuda-oxide's `cargo oxide`
+  at commit `a9f964a956f397dd0b3c8db88a3ca5824186c261`. The prebuilt PTX in
+  the `ptx/` directories of `crates/j2k-cuda-runtime/`,
+  `crates/j2k-cuda-j2k-engine/`, `crates/j2k-cuda-jpeg-engine/`, and
+  `crates/j2k-cuda-transcode-engine/` contains code compiled from
+  cuda-oxide's `cuda-device` crate, which is licensed under the Apache
+  License, Version 2.0; each of those crates ships `LICENSE-APACHE`. The PTX
+  contains no code from cuda-oxide's `cuda-bindings` crate, which is under
+  the NVIDIA Software License, and no NVIDIA libdevice code.
