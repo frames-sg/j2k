@@ -5,10 +5,11 @@
 
 use std::path::Path;
 
-/// Checked-in JPEG 2000 and HTJ2K fixtures, classic and HT, lossless and
-/// lossy, gray and RGB, single- and multi-tile, with code-block style
-/// variants (bypass, termall, reset, segmark), quality layers, PLT, and HT
-/// refinement passes.
+/// Checked-in JPEG 2000 and HTJ2K fixtures used as seeds.
+///
+/// They cover classic and HT, lossless and lossy, gray and RGB, single- and
+/// multi-tile, code-block style variants (bypass, termall, reset, segmark),
+/// quality layers, PLT, and HT refinement passes.
 ///
 /// # Panics
 ///
