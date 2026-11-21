@@ -280,3 +280,198 @@ fn temp_dir(label: &str) -> std::path::PathBuf {
     fs::create_dir_all(&root).unwrap();
     root
 }
+
+mod diagnostics {
+    use std::fs;
+
+    use super::super::{
+        auto_routing_cold_variant, load_auto_routing_siblings, AutoRoutingCodec,
+        AutoRoutingContainer, AutoRoutingPixelFormat, AutoRoutingWorkload, AutoRoutingWorkloadKind,
+    };
+    use super::temp_dir;
+    use crate::{minimal_j2k_codestream, minimal_jp2};
+
+    const COM: [u8; 2] = [0xff, 0x64];
+
+    fn first_sot(codestream: &[u8]) -> usize {
+        codestream
+            .windows(2)
+            .position(|marker| marker == [0xff, 0x90])
+            .expect("SOT marker")
+    }
+
+    #[test]
+    fn cold_variant_adds_a_comment_before_the_first_tile_of_a_codestream() {
+        let codestream = minimal_j2k_codestream();
+        let sot = first_sot(&codestream);
+        let variant = auto_routing_cold_variant(&codestream, 7).expect("codestream variant");
+
+        let inserted = variant.len() - codestream.len();
+        assert_eq!(variant[..sot], codestream[..sot]);
+        assert_eq!(variant[sot..sot + 2], COM);
+        assert_eq!(
+            usize::from(u16::from_be_bytes([variant[sot + 2], variant[sot + 3]])),
+            inserted - 2,
+            "Lcom covers the segment after the marker"
+        );
+        assert!(String::from_utf8_lossy(&variant[sot + 6..sot + inserted])
+            .ends_with("0000000000000007"));
+        assert_eq!(variant[sot + inserted..], codestream[sot..]);
+        assert_eq!(
+            auto_routing_cold_variant(&codestream, 7).expect("same tag"),
+            variant
+        );
+        assert_ne!(
+            auto_routing_cold_variant(&codestream, 8).expect("other tag"),
+            variant
+        );
+    }
+
+    #[test]
+    fn cold_variant_grows_the_jp2c_box_of_a_jp2_or_jph_file_in_every_length_form() {
+        let jp2 = minimal_jp2();
+        let jp2c = jp2
+            .windows(4)
+            .position(|kind| kind == b"jp2c")
+            .expect("jp2c box")
+            - 4;
+        let codestream = minimal_j2k_codestream();
+        assert_eq!(jp2[jp2c + 8..], codestream[..], "jp2c is the last box");
+        let prefix = &jp2[..jp2c];
+        let trailer = [0_u8, 0, 0, 9, b'x', b'm', b'l', b' ', b'!'];
+        let expected_codestream = auto_routing_cold_variant(&codestream, 3).expect("codestream");
+
+        let box_with = |header: &[u8], payload: &[u8], trailing: &[u8]| {
+            [prefix, header, payload, trailing].concat()
+        };
+        let normal_header = |len: usize| {
+            [
+                &u32::try_from(len).expect("length").to_be_bytes()[..],
+                b"jp2c",
+            ]
+            .concat()
+        };
+        let extended_header = |len: usize| {
+            [
+                &1_u32.to_be_bytes()[..],
+                b"jp2c",
+                &u64::try_from(len).expect("length").to_be_bytes(),
+            ]
+            .concat()
+        };
+        let to_end_header = [&0_u32.to_be_bytes()[..], b"jp2c"].concat();
+        for (label, file, expected) in [
+            (
+                "normal length",
+                box_with(&normal_header(8 + codestream.len()), &codestream, &trailer),
+                box_with(
+                    &normal_header(8 + expected_codestream.len()),
+                    &expected_codestream,
+                    &trailer,
+                ),
+            ),
+            (
+                "extended length",
+                box_with(
+                    &extended_header(16 + codestream.len()),
+                    &codestream,
+                    &trailer,
+                ),
+                box_with(
+                    &extended_header(16 + expected_codestream.len()),
+                    &expected_codestream,
+                    &trailer,
+                ),
+            ),
+            (
+                "length to the end of the file",
+                box_with(&to_end_header, &codestream, &[]),
+                box_with(&to_end_header, &expected_codestream, &[]),
+            ),
+        ] {
+            assert_eq!(
+                auto_routing_cold_variant(&file, 3).expect(label),
+                expected,
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn cold_variant_rejects_inputs_it_cannot_extend() {
+        let codestream = minimal_j2k_codestream();
+        let jp2 = minimal_jp2();
+        let jp2c = jp2
+            .windows(4)
+            .position(|kind| kind == b"jp2c")
+            .expect("jp2c box")
+            - 4;
+        let mut overlong_box = jp2.clone();
+        overlong_box[jp2c..jp2c + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+        for (label, input) in [
+            ("not JPEG 2000", b"not a codestream".to_vec()),
+            (
+                "main header without SOT",
+                codestream[..first_sot(&codestream)].to_vec(),
+            ),
+            ("file without jp2c", jp2[..jp2c].to_vec()),
+            ("box longer than the file", overlong_box),
+        ] {
+            assert!(auto_routing_cold_variant(&input, 1).is_err(), "{label}");
+        }
+    }
+
+    #[test]
+    fn sibling_loader_skips_repeated_unreadable_and_refused_files() {
+        let root = temp_dir("siblings");
+        let case = root.join("case.j2k");
+        for (name, bytes) in [
+            ("case.j2k", b"case".as_slice()),
+            ("a.j2k", b"alpha"),
+            ("b.j2k", b"case"),
+            ("c.j2k", b"unsupported"),
+            ("d.j2k", b""),
+            ("e.j2k", b"alpha"),
+            ("f.jph", b"other extension"),
+            ("g.j2k", b"golf"),
+            ("h.j2k", b"hotel"),
+        ] {
+            fs::write(root.join(name), bytes).unwrap();
+        }
+        let workload = AutoRoutingWorkload {
+            id: "case".to_string(),
+            path: case,
+            kind: AutoRoutingWorkloadKind::Decode,
+            codec: AutoRoutingCodec::Htj2kPart15,
+            container: AutoRoutingContainer::Codestream,
+            pixel_format: AutoRoutingPixelFormat::Gray8,
+            bytes: b"case".to_vec(),
+        };
+
+        let siblings = load_auto_routing_siblings(&workload, 2, |_, bytes| {
+            if bytes == b"unsupported" {
+                Err("not decodable on this backend".to_string())
+            } else {
+                Ok(())
+            }
+        })
+        .expect("list siblings");
+
+        let names = siblings
+            .inputs
+            .iter()
+            .map(|(path, _)| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["a.j2k", "g.j2k"]);
+        assert_eq!(siblings.inputs[1].1, b"golf");
+        assert_eq!(siblings.skipped.len(), 4, "{:?}", siblings.skipped);
+        for (skipped, reason) in siblings.skipped.iter().zip([
+            "repeats an earlier input",
+            "not decodable on this backend",
+            "non-empty bounded regular file",
+            "repeats an earlier input",
+        ]) {
+            assert!(skipped.contains(reason), "{skipped}");
+        }
+    }
+}

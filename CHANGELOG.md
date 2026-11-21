@@ -172,6 +172,21 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   lossless encode was slower than the CPU in every case we measured. Use
   `EncodeBackendPreference::RequireDevice` to force CUDA.
 
+- `MetalTileBatch::with_session` creates a tile batch that decodes on a
+  `MetalBackendSession`, so tiles reuse that session's queue and cached
+  plans.
+
+- Metal decodes on a `MetalBackendSession` no longer hash the whole
+  codestream to find a cached plan, and a cached HTJ2K plan no longer keeps
+  a second copy of the codestream. On an Apple M5 Max, a full decode of a
+  4096 x 2048 HTJ2K lossless image (12 MB) went from 4.1 ms to 2.1 ms, and
+  512 x 512 decodes are 5 to 15% faster. Batches of distinct full images
+  prepare their plans in parallel.
+
+- Waiting on Metal submissions no longer holds the `MetalSession` lock while
+  the batch decodes, so Rayon tasks that share one `MetalSession` can queue
+  and wait on tiles without deadlocking.
+
 ### Python
 
 - `Decoder.decode` emits `RecoveredImageWarning` when a lenient JPEG 2000

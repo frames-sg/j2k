@@ -32,13 +32,14 @@ pub use j2k_native;
 
 pub use adobe_app14::{with_adobe_transform, RESERVED_ADOBE_TRANSFORMS};
 pub use auto_routing::{
-    append_auto_routing_output, auto_routing_operation_label, auto_routing_route_cell,
-    auto_routing_sha256, load_auto_routing_manifest, load_auto_routing_pnm,
-    validate_auto_routing_decode_identity, write_auto_routing_evidence, AutoRoutingBackend,
-    AutoRoutingCell, AutoRoutingCodec, AutoRoutingContainer, AutoRoutingEvidence,
-    AutoRoutingExecution, AutoRoutingManifest, AutoRoutingManifestCase, AutoRoutingOperation,
-    AutoRoutingPixelFormat, AutoRoutingPlatform, AutoRoutingPnm, AutoRoutingRoute,
-    AutoRoutingWorkload, AutoRoutingWorkloadKind, AutoRoutingWorkloadSet,
+    append_auto_routing_output, auto_routing_cold_variant, auto_routing_operation_label,
+    auto_routing_route_cell, auto_routing_sha256, load_auto_routing_manifest,
+    load_auto_routing_pnm, load_auto_routing_siblings, validate_auto_routing_decode_identity,
+    write_auto_routing_evidence, AutoRoutingBackend, AutoRoutingCell, AutoRoutingCodec,
+    AutoRoutingContainer, AutoRoutingEvidence, AutoRoutingExecution, AutoRoutingManifest,
+    AutoRoutingManifestCase, AutoRoutingOperation, AutoRoutingPixelFormat, AutoRoutingPlatform,
+    AutoRoutingPnm, AutoRoutingRoute, AutoRoutingSiblings, AutoRoutingWorkload,
+    AutoRoutingWorkloadKind, AutoRoutingWorkloadSet,
 };
 pub use corpus::{collect_jpeg_paths, is_jpeg_path, paths_from_env};
 pub use cuda::{

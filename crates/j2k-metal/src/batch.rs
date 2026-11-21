@@ -18,8 +18,8 @@ use self::routes::{
     decode_distinct_region_scaled_direct_batch, decode_individual, decode_repeated_full_color,
     decode_repeated_full_grayscale,
 };
+use self::session::BatchCompletions;
 pub use self::session::MetalSubmission;
-use self::session::SessionState;
 pub(crate) use self::session::{
     queue_tile_request, queue_tile_request_shared_with_retained, SharedSession,
 };

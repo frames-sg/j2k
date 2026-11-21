@@ -37,11 +37,19 @@ struct TestValue {
     id: usize,
     weight: PreparedPlanCacheWeight,
     owner: Arc<()>,
+    contents: Option<Arc<[u8]>>,
 }
 
 impl PreparedPlanCacheValue for TestValue {
     fn retained_cache_weight(&self) -> Result<PreparedPlanCacheWeight, PreparedPlanCacheError> {
         Ok(self.weight)
+    }
+
+    fn owned_contents_candidate(&self, len: usize) -> Option<Arc<[u8]>> {
+        self.contents
+            .as_ref()
+            .filter(|contents| contents.len() == len)
+            .cloned()
     }
 }
 
@@ -50,7 +58,46 @@ fn value(id: usize, host_bytes: usize, device_bytes: usize) -> TestValue {
         id,
         weight: PreparedPlanCacheWeight::new(host_bytes, device_bytes),
         owner: Arc::new(()),
+        contents: None,
     }
+}
+
+/// A value owning `contents` and counting them in its host weight, as a
+/// plan owns the codestream copy its payload ranges point into.
+fn value_owning(id: usize, contents: &Arc<[u8]>) -> TestValue {
+    TestValue {
+        contents: Some(contents.clone()),
+        ..value(id, contents.len(), 0)
+    }
+}
+
+/// Counts the bytes a digest reads.
+#[derive(Default)]
+struct CountingDigest {
+    bytes: usize,
+}
+
+impl Hasher for CountingDigest {
+    fn finish(&self) -> u64 {
+        0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        self.bytes += bytes.len();
+    }
+}
+
+fn digest_bytes_read(key: PreparedPlanCacheKey<'_>) -> usize {
+    let mut digest = CountingDigest::default();
+    core::hash::Hash::hash(&key, &mut digest);
+    digest.bytes
+}
+
+/// A codestream-sized input whose bytes all differ from their neighbours.
+fn large_input(len: usize) -> Vec<u8> {
+    (0..len)
+        .map(|index| u8::try_from(index % 251).expect("byte"))
+        .collect()
 }
 
 fn roi(x: u32) -> Rect {
@@ -517,4 +564,220 @@ fn metadata_reservation_failure_keeps_allocator_source() {
         .expect_err("impossible metadata allocation");
     assert!(matches!(error, PreparedPlanCacheError::Allocation(_)));
     assert!(std::error::Error::source(&error).is_none());
+}
+
+#[test]
+fn contents_digest_reads_a_bounded_sample_of_large_inputs() {
+    let sampled = super::key::DIGEST_SAMPLED_BYTES;
+    let small = large_input(sampled);
+    let small_read = digest_bytes_read(PreparedPlanCacheKey::direct_color(
+        &small,
+        PixelFormat::Rgb8,
+    ));
+    assert!(
+        small_read >= small.len(),
+        "inputs up to the sample are hashed whole"
+    );
+
+    for len in [sampled + 1, 1 << 20, 12 << 20] {
+        let input = large_input(len);
+        let read = digest_bytes_read(PreparedPlanCacheKey::direct_color(
+            &input,
+            PixelFormat::Rgb8,
+        ));
+        assert!(
+            read <= small_read,
+            "a {len}-byte input's digest read {read} bytes, more than the {small_read}-byte bound"
+        );
+    }
+}
+
+#[test]
+fn inputs_differing_outside_the_digest_sample_share_a_digest_but_never_cross_hit() {
+    let first = large_input(100_000);
+    let mut second = first.clone();
+    // Between the first two sampled windows after the hashed 4 KiB prefix.
+    second[4096 + 1000] ^= 0xff;
+    let mut cache = PreparedPlanCache::new(4);
+    let first_key = PreparedPlanCacheKey::direct_color(&first, PixelFormat::Rgb8);
+    let second_key = PreparedPlanCacheKey::direct_color(&second, PixelFormat::Rgb8);
+    assert_eq!(
+        cache.digest_builder.hash_one(first_key),
+        cache.digest_builder.hash_one(second_key),
+        "the byte lies outside the digest sample"
+    );
+
+    cache
+        .insert(first_key, value(41, 0, 0))
+        .expect("first insert");
+    assert_eq!(cache.get(second_key).map(id), None);
+    cache
+        .insert(second_key, value(43, 0, 0))
+        .expect("second insert");
+    assert_eq!(cache.len(), 2);
+    assert_eq!(cache.get(first_key).map(id), Some(41));
+    assert_eq!(cache.get(second_key).map(id), Some(43));
+}
+
+#[test]
+fn key_shares_its_value_copy_of_the_contents_and_counts_it_once() {
+    let source = large_input(20_000);
+    let owned = Arc::<[u8]>::from(source.as_slice());
+    let mut cache = PreparedPlanCache::new(4);
+    let key = PreparedPlanCacheKey::direct_color(&source, PixelFormat::Rgb8);
+    cache
+        .insert(key, value_owning(51, &owned))
+        .expect("insert value owning the contents");
+
+    assert_eq!(cache.entry_host_bytes, owned.len());
+    assert_eq!(
+        Arc::strong_count(&owned),
+        3,
+        "the test, the value and the key share one copy"
+    );
+    assert_eq!(cache.get(key).map(id), Some(51));
+
+    // A value whose copy has the same length but other bytes is not shared.
+    let mut other = source.clone();
+    other[10] ^= 1;
+    let other_owned = Arc::<[u8]>::from(other.as_slice());
+    let mut separate = PreparedPlanCache::new(4);
+    separate
+        .insert(key, value_owning(53, &other_owned))
+        .expect("insert value owning other bytes");
+    assert_eq!(Arc::strong_count(&other_owned), 2);
+    assert_eq!(separate.entry_host_bytes, source.len() + other_owned.len());
+    assert_eq!(separate.get(key).map(id), Some(53));
+}
+
+#[test]
+fn replacing_a_value_whose_copy_the_key_shared_gives_the_key_its_own_bytes() {
+    let source = large_input(20_000);
+    let owned = Arc::<[u8]>::from(source.as_slice());
+    let weak = Arc::downgrade(&owned);
+    let mut cache = PreparedPlanCache::new(4);
+    let key = PreparedPlanCacheKey::direct_gray(&source, PixelFormat::Gray8);
+    cache
+        .insert(key, value_owning(61, &owned))
+        .expect("insert value owning the contents");
+    drop(owned);
+
+    cache
+        .insert(key, value(67, 5, 0))
+        .expect("replace with a value that owns no contents");
+    assert!(
+        weak.upgrade().is_none(),
+        "the replaced value's copy is released"
+    );
+    assert_eq!(cache.len(), 1);
+    assert!(cache.entry_host_bytes >= source.len() + 5);
+    assert_eq!(cache.get(key).map(id), Some(67));
+
+    let replacement = Arc::<[u8]>::from(source.as_slice());
+    cache
+        .insert(key, value_owning(71, &replacement))
+        .expect("replace with a value owning the contents again");
+    assert_eq!(cache.entry_host_bytes, replacement.len());
+    assert_eq!(cache.get(key).map(id), Some(71));
+}
+
+#[test]
+fn entries_sharing_a_digest_and_input_length_are_capped() {
+    let limit = PREPARED_PLAN_CACHE_MAX_ENTRIES_PER_DIGEST;
+    let mut cache = PreparedPlanCache::with_digest_builder(4 * limit, ConstantDigestBuilder);
+    let inputs = (0..=limit)
+        .map(|index| {
+            let mut input = b"same-length codestream".to_vec();
+            input[0] = u8::try_from(index).expect("small index");
+            input
+        })
+        .collect::<Vec<_>>();
+    fn key(input: &[u8]) -> PreparedPlanCacheKey<'_> {
+        PreparedPlanCacheKey::direct_color(input, PixelFormat::Rgb8)
+    }
+    let (admitted, refused) = inputs.split_at(limit);
+    for (index, input) in admitted.iter().enumerate() {
+        assert_eq!(
+            cache
+                .insert(key(input), value(index, 0, 0))
+                .expect("insert colliding entry"),
+            PreparedPlanCacheInsert::Cached
+        );
+    }
+
+    assert_eq!(
+        cache
+            .insert(key(&refused[0]), value(99, 0, 0))
+            .expect("refuse another colliding entry"),
+        PreparedPlanCacheInsert::SkippedCollision
+    );
+    assert_eq!(cache.len(), limit);
+    assert_eq!(cache.get(key(&refused[0])).map(id), None);
+    for (index, input) in admitted.iter().enumerate() {
+        assert_eq!(cache.get(key(input)).map(id), Some(index));
+    }
+
+    // A cached key can still be replaced, and a colliding input of another
+    // length is still admitted.
+    assert_eq!(
+        cache
+            .insert(key(&admitted[0]), value(100, 0, 0))
+            .expect("replace a capped entry"),
+        PreparedPlanCacheInsert::Cached
+    );
+    assert_eq!(cache.get(key(&admitted[0])).map(id), Some(100));
+    assert_eq!(
+        cache
+            .insert(key(b"another length"), value(101, 0, 0))
+            .expect("insert another length"),
+        PreparedPlanCacheInsert::Cached
+    );
+    assert_eq!(cache.len(), limit + 1);
+}
+
+#[test]
+fn evicting_an_entry_whose_key_shares_its_value_copy_releases_the_copy() {
+    let source = large_input(20_000);
+    let owned = Arc::<[u8]>::from(source.as_slice());
+    let weak = Arc::downgrade(&owned);
+    let mut cache = PreparedPlanCache::new(2);
+    cache
+        .insert(
+            PreparedPlanCacheKey::direct_color(&source, PixelFormat::Rgb8),
+            value_owning(81, &owned),
+        )
+        .expect("insert value owning the contents");
+    drop(owned);
+    assert_eq!(cache.entry_host_bytes, source.len());
+
+    for (index, input) in [b"second".as_slice(), b"third".as_slice()]
+        .into_iter()
+        .enumerate()
+    {
+        cache
+            .insert(
+                PreparedPlanCacheKey::direct_gray(input, PixelFormat::Gray8),
+                value(83 + index, 5, 3),
+            )
+            .expect("insert entry that evicts the oldest");
+    }
+    assert!(
+        weak.upgrade().is_none(),
+        "evicting the entry released the copy its value and key shared"
+    );
+    assert_eq!(
+        cache
+            .get(PreparedPlanCacheKey::direct_color(
+                &source,
+                PixelFormat::Rgb8
+            ))
+            .map(id),
+        None
+    );
+
+    while cache.len() != 0 {
+        cache.evict_index(0).expect("evict remaining entry");
+    }
+    assert_eq!(cache.entry_host_bytes, 0);
+    assert_eq!(cache.retained_device_bytes(), 0);
 }

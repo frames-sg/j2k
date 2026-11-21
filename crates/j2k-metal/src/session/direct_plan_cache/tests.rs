@@ -90,3 +90,119 @@ fn grayscale_cache_weight_counts_the_codestream_its_payload_ranges_point_into() 
     );
     assert_eq!(entry_weight.device_bytes, plan_weight.device_bytes);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cached_referenced_plan_key_shares_the_plan_codestream_copy() {
+    use super::{direct_gray_plan_cache_key, DirectGrayPlanCacheEntry};
+    use cache::PreparedPlanCacheValue as _;
+    use std::sync::Arc;
+
+    let pixels = j2k_test_support::gradient_u8(64, 48, 1);
+    let options = j2k_native::EncodeOptions {
+        reversible: true,
+        num_decomposition_levels: 2,
+        ..j2k_native::EncodeOptions::default()
+    };
+    let caller_bytes = j2k_native::encode_htj2k(&pixels, 64, 48, 1, 8, false, &options)
+        .expect("encode HT grayscale fixture");
+    // The plan points into its own copy, as `J2kDecoder` builds it.
+    let plan_copy: Arc<[u8]> = Arc::from(caller_bytes.as_slice());
+    let image = j2k_native::Image::new(&plan_copy, &j2k_native::DecodeSettings::default())
+        .expect("parse HT grayscale fixture");
+    let mut context = j2k_native::DecoderContext::default();
+    let referenced = image
+        .build_referenced_htj2k_plan_region_with_context(&mut context, (0, 0, 64, 48))
+        .expect("referenced plan");
+    let prepared = Arc::new(
+        crate::engine::prepare_referenced_htj2k_grayscale_plan(&referenced, &plan_copy)
+            .expect("prepared referenced plan"),
+    );
+    let entry = DirectGrayPlanCacheEntry {
+        prepared: prepared.clone(),
+    };
+    let entry_weight = entry.retained_cache_weight().expect("cache entry weight");
+    let copies_before = Arc::strong_count(&plan_copy);
+
+    let mut cache = cache::PreparedPlanCache::new(4);
+    let key = direct_gray_plan_cache_key(&caller_bytes, j2k_core::PixelFormat::Gray8);
+    cache.insert(key, entry).expect("cache the plan");
+
+    assert_eq!(
+        Arc::strong_count(&plan_copy),
+        copies_before + 1,
+        "the key holds the plan's codestream copy instead of a third copy"
+    );
+    let hit = cache.get(key).expect("cached plan");
+    assert!(Arc::ptr_eq(&hit.prepared, &prepared));
+    assert!(entry_weight.host_bytes >= caller_bytes.len());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn large_cached_plan_is_found_by_its_bytes_and_not_by_a_variant_outside_the_digest_sample() {
+    use super::{direct_gray_plan_cache_key, DirectGrayPlanCacheEntry};
+    use std::sync::Arc;
+
+    let (width, height) = (192_u32, 160_u32);
+    let pixels = (0..192_usize * 160)
+        .map(|index| u8::try_from(index * 7919 % 251).expect("byte"))
+        .collect::<Vec<_>>();
+    let options = j2k_native::EncodeOptions {
+        reversible: true,
+        num_decomposition_levels: 2,
+        ..j2k_native::EncodeOptions::default()
+    };
+    let caller_bytes = j2k_native::encode_htj2k(&pixels, width, height, 1, 8, false, &options)
+        .expect("encode HT grayscale fixture");
+    assert!(
+        caller_bytes.len() > 2 * cache::DIGEST_SAMPLED_BYTES,
+        "the codestream is digested from a sample: {} bytes",
+        caller_bytes.len()
+    );
+    let plan_copy: Arc<[u8]> = Arc::from(caller_bytes.as_slice());
+    let image = j2k_native::Image::new(&plan_copy, &j2k_native::DecodeSettings::default())
+        .expect("parse HT grayscale fixture");
+    let mut context = j2k_native::DecoderContext::default();
+    let referenced = image
+        .build_referenced_htj2k_plan_region_with_context(&mut context, (0, 0, width, height))
+        .expect("referenced plan");
+    let prepared = Arc::new(
+        crate::engine::prepare_referenced_htj2k_grayscale_plan(&referenced, &plan_copy)
+            .expect("prepared referenced plan"),
+    );
+    let copies_before = Arc::strong_count(&plan_copy);
+    fn key(bytes: &[u8]) -> cache::PreparedPlanCacheKey<'_> {
+        direct_gray_plan_cache_key(bytes, j2k_core::PixelFormat::Gray8)
+    }
+    let mut cache = cache::PreparedPlanCache::new(4);
+    cache
+        .insert(
+            key(&caller_bytes),
+            DirectGrayPlanCacheEntry {
+                prepared: prepared.clone(),
+            },
+        )
+        .expect("cache the plan");
+    assert_eq!(
+        Arc::strong_count(&plan_copy),
+        copies_before + 1,
+        "the key holds the plan's codestream copy"
+    );
+
+    // Another allocation of the same bytes finds the plan.
+    let same = caller_bytes.clone();
+    let hit = cache.get(key(&same)).expect("cached plan");
+    assert!(Arc::ptr_eq(&hit.prepared, &prepared));
+
+    // Past the digested 4 KiB prefix and the first 64-byte window of the
+    // rest, so the digest is the same and only the full comparison tells
+    // the inputs apart.
+    let mut variant = caller_bytes.clone();
+    variant[4096 + 64 + 1] ^= 0xff;
+    assert_eq!(
+        cache.digest_for_test(key(&variant)),
+        cache.digest_for_test(key(&caller_bytes))
+    );
+    assert!(cache.get(key(&variant)).is_none());
+}
