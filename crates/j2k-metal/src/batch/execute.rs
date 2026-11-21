@@ -52,7 +52,9 @@ fn complete_cpu_host_fallback(completions: &mut BatchCompletions, requests: Vec<
     }
     for request in requests {
         completions.submissions = completions.submissions.saturating_add(1);
-        completions.completed[request.output_slot] = Some(decode_individual(&request, None));
+        completions
+            .completed
+            .set(request.output_slot, decode_individual(&request, None));
     }
 }
 
@@ -66,7 +68,7 @@ fn complete_batch_surfaces(
     }
     completions.submissions = completions.submissions.saturating_add(1);
     for (request, surface) in requests.iter().zip(surfaces) {
-        completions.completed[request.output_slot] = Some(Ok(surface));
+        completions.completed.set(request.output_slot, Ok(surface));
     }
     true
 }
@@ -78,7 +80,9 @@ pub(super) fn complete_device_failure(
 ) {
     completions.submissions = completions.submissions.saturating_add(1);
     for request in requests {
-        completions.completed[request.output_slot] = Some(Err(source.clone()));
+        completions
+            .completed
+            .set(request.output_slot, Err(source.clone()));
     }
 }
 
@@ -170,7 +174,9 @@ fn process_batch_inner(
     {
         for request in requests {
             completions.submissions = completions.submissions.saturating_add(1);
-            completions.completed[request.output_slot] = Some(decode_individual(&request, backend));
+            completions
+                .completed
+                .set(request.output_slot, decode_individual(&request, backend));
         }
         return;
     }
@@ -220,7 +226,9 @@ fn process_batch_inner(
 
     for request in requests {
         completions.submissions = completions.submissions.saturating_add(1);
-        completions.completed[request.output_slot] = Some(decode_individual(&request, backend));
+        completions
+            .completed
+            .set(request.output_slot, decode_individual(&request, backend));
     }
 }
 

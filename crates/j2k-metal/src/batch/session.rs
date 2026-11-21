@@ -2,7 +2,6 @@
 
 use std::{
     cell::{Cell, RefCell},
-    ops::{Index, IndexMut},
     sync::{Arc, Condvar, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
@@ -606,6 +605,15 @@ impl FlushedOutputs {
         self.results.iter()
     }
 
+    /// Stores `slot`'s result. Every request a flush decodes has its output
+    /// slot here; if one didn't, nothing is stored and that slot's waiter
+    /// gets the missing-surface error from [`Self::take`].
+    pub(super) fn set(&mut self, slot: usize, result: Result<Surface, Error>) {
+        if let Some(position) = self.position(slot) {
+            self.results[position] = Some(result);
+        }
+    }
+
     /// Takes `slot`'s result, or an error if the flush produced none.
     fn take(&mut self, slot: usize) -> Result<Surface, Error> {
         self.position(slot)
@@ -615,21 +623,6 @@ impl FlushedOutputs {
                     message: format!("missing flushed J2K Metal surface for slot {slot}"),
                 })
             })
-    }
-}
-
-impl Index<usize> for FlushedOutputs {
-    type Output = Option<Result<Surface, Error>>;
-
-    fn index(&self, slot: usize) -> &Self::Output {
-        self.get(slot).expect("flushed output slot")
-    }
-}
-
-impl IndexMut<usize> for FlushedOutputs {
-    fn index_mut(&mut self, slot: usize) -> &mut Self::Output {
-        let position = self.position(slot).expect("flushed output slot");
-        &mut self.results[position]
     }
 }
 
@@ -689,6 +682,35 @@ mod tests {
     use j2k_core::BackendKind;
 
     use super::*;
+
+    #[test]
+    fn a_result_for_a_slot_the_flush_did_not_take_reaches_no_waiter() {
+        let mut outputs = FlushedOutputs {
+            slots: vec![2, 5],
+            results: vec![None, None],
+        };
+        let decode_error = || Error::MetalKernel {
+            message: "decode failed".to_string(),
+        };
+        outputs.set(5, Err(decode_error()));
+        outputs.set(3, Err(decode_error()));
+
+        let taken = outputs
+            .take(5)
+            .map(|_| ())
+            .expect_err("slot 5 holds its result");
+        assert_eq!(taken.to_string(), decode_error().to_string());
+        let missing = outputs
+            .take(3)
+            .map(|_| ())
+            .expect_err("slot 3 was not taken");
+        assert!(missing.to_string().contains("slot 3"), "{missing}");
+        let empty = outputs
+            .take(2)
+            .map(|_| ())
+            .expect_err("slot 2 has no result");
+        assert!(empty.to_string().contains("slot 2"), "{empty}");
+    }
 
     /// A small grayscale HTJ2K codestream and its pixels.
     fn cpu_codestream(seed: u8) -> (Arc<[u8]>, Vec<u8>) {
