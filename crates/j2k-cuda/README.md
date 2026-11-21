@@ -19,10 +19,9 @@ always uses CUDA and returns an error for an image it can't handle; a CUDA
 error is never retried on the CPU.
 
 CUDA needs Linux, an NVIDIA driver, and the `cuda-runtime` feature. The
-kernels are compiled to PTX at build time with CUDA-Oxide (`cargo oxide`), for
-compute capability 8.0 and newer unless `J2K_CUDA_OXIDE_ARCH` says otherwise.
-Without CUDA-Oxide the crate still builds, and the kernels return an error
-when called. The API is experimental, so a minor release can change it (see
+kernels ship as prebuilt PTX for compute capability 8.0 and newer, so building
+needs no CUDA toolkit. `J2K_CUDA_OXIDE_ARCH` or `J2K_CUDA_OXIDE_REBUILD`
+builds them from source with CUDA-Oxide (`cargo oxide`) instead. The API is experimental, so a minor release can change it (see
 [API stability](https://github.com/frames-sg/j2k/blob/main/book/stability.md)).
 
 ## Usage

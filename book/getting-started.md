@@ -87,9 +87,9 @@ which crates are stable and which are experimental.
 - `j2k-jpeg` and the crates built on it support `x86_64` and `aarch64` only;
   other targets fail at compile time.
 - `j2k-cuda` and the other CUDA crates need Linux, an NVIDIA driver, and by
-  default a GPU of compute capability 8.0 or newer. The CUDA kernels are
-  built only on Linux hosts with the cuda-oxide toolchain. See [GPU decoding
-  and encoding](gpu.md#cuda).
+  default a GPU of compute capability 8.0 or newer. The CUDA kernels ship
+  prebuilt, so building needs no CUDA toolkit. See [GPU decoding and
+  encoding](gpu.md#cuda).
 - `j2k-metal` and the other Metal crates need macOS. They build elsewhere,
   but Metal requests return an error.
 - The Python extension needs CPython 3.11 or later. The C package is built

@@ -159,6 +159,13 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### GPU
 
+- The CUDA crates now ship their kernels as prebuilt PTX, so `j2k-cuda`,
+  `j2k-jpeg-cuda`, and `j2k-transcode-cuda` build working kernels without
+  cuda-oxide, libclang, or a CUDA toolkit. Before, a build without cuda-oxide
+  embedded placeholder kernels that returned an error when called. Set
+  `J2K_CUDA_OXIDE_REBUILD=1`, or a `J2K_CUDA_OXIDE_ARCH` other than `sm_80`, to
+  build the kernels from source.
+
 - Lossy HTJ2K GPU encodes with a per-component quantization profile now use
   the staged device pipeline, preserving each component's QCD/QCC steps.
   The whole-tile route used one component's table for every component and

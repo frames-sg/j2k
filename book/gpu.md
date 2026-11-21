@@ -86,17 +86,20 @@ work, and explicit CUDA requests return `CudaUnavailable` or an
 unsupported-request error.
 
 The CUDA kernels are written in Rust and compiled to PTX with the cuda-oxide
-toolchain (`cargo oxide build`) when the crate is built. That only happens on
-a Linux host with cuda-oxide installed; other builds embed placeholder PTX,
-and calling a placeholder kernel returns an error saying the PTX was not
-built. Set `J2K_REQUIRE_CUDA_OXIDE_BUILD=1` when building for a GPU machine
-to turn missing PTX into a build error.
+toolchain. The crates ship that PTX, so building `j2k-cuda` needs neither
+cuda-oxide nor a CUDA toolkit.
 
-By default the kernels target compute capability 8.0 (`sm_80`), so they need
+The shipped PTX targets compute capability 8.0 (`sm_80`), so the kernels need
 an Ampere or newer GPU; the driver compiles the PTX for newer architectures
-when it loads it. To target a different architecture, set
-`J2K_CUDA_OXIDE_ARCH` (for example `J2K_CUDA_OXIDE_ARCH=sm_90`) when building.
-See [Environment variables](environment-variables.md).
+when it loads it.
+
+To build the kernels from source instead, set `J2K_CUDA_OXIDE_REBUILD=1`, or
+set `J2K_CUDA_OXIDE_ARCH` to target another architecture (for example
+`J2K_CUDA_OXIDE_ARCH=sm_90`). A source build needs a Linux host with
+cuda-oxide (`cargo oxide`) and libclang. If it can't run, the build embeds
+placeholder PTX, and calling a placeholder kernel returns an error saying the
+PTX was not built; set `J2K_REQUIRE_CUDA_OXIDE_BUILD=1` to make that a build
+error instead. See [Environment variables](environment-variables.md).
 
 What runs on CUDA:
 
