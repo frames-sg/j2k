@@ -193,6 +193,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   Metal decoded every component first; a 50 KB file with 16,384 components
   took 12 seconds to fail.
 
+- Explicit Metal decodes into Gray16 or RGB16, including `MetalTileBatch`
+  requests, now fail with the CPU decoder's error for images whose
+  components have different precisions. Before, Metal returned samples the
+  CPU decoder refuses to produce.
+
 ### Python
 
 - `Decoder.decode` emits `RecoveredImageWarning` when a lenient JPEG 2000

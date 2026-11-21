@@ -96,9 +96,11 @@ impl J2kDecoder<'_> {
     }
 
     /// Rejects a Metal decode into `fmt` that the CPU decoder rejects for the
-    /// image's colour space, with the CPU's error, before any Metal work.
-    /// An image of many components would otherwise decode every one of them
-    /// on the GPU before the final pack refuses them.
+    /// image's component precisions or colour space, with the CPU's error,
+    /// before any Metal work. An image of many components would otherwise
+    /// decode every one of them on the GPU before the final pack refuses
+    /// them, and 16-bit output of components of different precisions would
+    /// succeed where the CPU refuses it.
     #[cfg(target_os = "macos")]
     fn check_output_layout(&mut self, fmt: PixelFormat) -> Result<(), Error> {
         self.ensure_native_image()?;
@@ -107,7 +109,7 @@ impl J2kDecoder<'_> {
                 "native image cache missing".to_string(),
             )));
         };
-        check_cpu_output_layout(image.color_space(), image.has_alpha(), fmt)
+        check_cpu_output_layout(image, fmt)
     }
 
     pub(crate) fn decode_op_to_surface_impl(
@@ -307,17 +309,41 @@ fn unmappable_layout_error(fmt: PixelFormat) -> Error {
     Error::Decode(j2k_core::Unsupported { what }.into())
 }
 
-/// The CPU decoder's rejection of an image of `color_space` and `has_alpha`
-/// decoded into `fmt`, if it rejects it.
+/// A native decode error as the CPU decoder reports an unsupported one.
 #[cfg(target_os = "macos")]
-fn check_cpu_output_layout(
-    color_space: &j2k_native::ColorSpace,
-    has_alpha: bool,
-    fmt: PixelFormat,
-) -> Result<(), Error> {
-    if cpu_writes_layout(color_space, has_alpha, fmt) {
+fn cpu_native_error(error: j2k_native::DecodeError) -> Error {
+    match error.classify() {
+        j2k_native::DecodeErrorClass::Unsupported { what } => {
+            Error::Decode(j2k_core::Unsupported { what }.into())
+        }
+        _ => crate::error::native_decode_error(error),
+    }
+}
+
+/// The CPU decoder's rejection of `image` decoded into `fmt`, if it rejects
+/// it for its component precisions or colour space.
+#[cfg(target_os = "macos")]
+fn check_cpu_output_layout(image: &j2k_native::Image<'_>, fmt: PixelFormat) -> Result<(), Error> {
+    if fmt.bytes_per_sample() == 2 {
+        // The CPU writes 16-bit output from the native interleaved samples,
+        // which need one precision for every component.
+        image
+            .validate_region_sample_layout(false)
+            .map_err(cpu_native_error)?;
+    }
+    if cpu_writes_layout(image.color_space(), image.has_alpha(), fmt) {
         Ok(())
     } else {
         Err(unmappable_layout_error(fmt))
     }
+}
+
+/// Whether a Metal decode of `input` into `fmt` fails the check of
+/// [`J2kDecoder::check_output_layout`], or `input` doesn't parse. The grouped
+/// tile-batch routes don't make that check, so such a request decodes on its
+/// own route.
+#[cfg(target_os = "macos")]
+pub(crate) fn output_layout_is_rejected(input: &[u8], fmt: PixelFormat) -> bool {
+    j2k_native::Image::new(input, &j2k_native::DecodeSettings::default())
+        .map_or(true, |image| check_cpu_output_layout(&image, fmt).is_err())
 }

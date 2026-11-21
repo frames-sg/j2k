@@ -165,13 +165,15 @@ fn process_batch_inner(
         return;
     }
 
-    // The grouped Metal routes below do not check precision; each request's
-    // own route keeps components wider than Metal decodes exactly on the CPU
-    // for Auto and rejects them for explicit Metal.
-    if requests
-        .iter()
-        .any(|request| crate::routing::exceeds_metal_decode_precision(&request.input))
-    {
+    // The grouped Metal routes below do not check precision or whether the
+    // CPU writes the image in the requested format; each request's own route
+    // keeps components wider than Metal decodes exactly on the CPU for Auto
+    // and rejects them for explicit Metal, and returns the CPU's error for an
+    // output the CPU refuses.
+    if requests.iter().any(|request| {
+        crate::routing::exceeds_metal_decode_precision(&request.input)
+            || output_layout_is_rejected(request)
+    }) {
         for request in requests {
             completions.submissions = completions.submissions.saturating_add(1);
             completions
@@ -230,6 +232,16 @@ fn process_batch_inner(
             .completed
             .set(request.output_slot, decode_individual(&request, backend));
     }
+}
+
+#[cfg(target_os = "macos")]
+fn output_layout_is_rejected(request: &QueuedRequest) -> bool {
+    crate::decoder::output_layout_is_rejected(&request.input, request.fmt)
+}
+
+#[cfg(not(target_os = "macos"))]
+const fn output_layout_is_rejected(_request: &QueuedRequest) -> bool {
+    false
 }
 
 fn uniform_profile_value<T: Copy + Eq>(

@@ -123,3 +123,125 @@ fn colour_the_cpu_cannot_write_is_rejected_before_metal_work() {
         "gray as RGB",
     );
 }
+
+/// Three lossless components of 12, 10 and 12 bits. The component encoder
+/// writes one tile only, so a tiled image is a 12-bit one whose SIZ marker
+/// says its second component has 10 bits.
+fn mixed_precision(ht: bool, tile_size: Option<(u32, u32)>, offset: u16) -> Vec<u8> {
+    let (width, height) = (24_u32, 20_u32);
+    let depths = [12_u8, if tile_size.is_some() { 12 } else { 10 }, 12];
+    let data: Vec<Vec<u8>> = depths
+        .iter()
+        .enumerate()
+        .map(|(component, &depth)| {
+            let mask = (1_u32 << depth) - 1;
+            (0..width * height)
+                .flat_map(|index| {
+                    let component = u32::try_from(component).expect("component fits u32");
+                    let value = (index * 37 + component * 500 + u32::from(offset)) & mask;
+                    u16::try_from(value).expect("sample fits u16").to_le_bytes()
+                })
+                .collect()
+        })
+        .collect();
+    let options = j2k_native::EncodeOptions {
+        reversible: true,
+        num_decomposition_levels: 2,
+        use_ht_block_coding: ht,
+        tile_size,
+        ..j2k_native::EncodeOptions::default()
+    };
+    if tile_size.is_some() {
+        let pixels: Vec<u8> = (0..data[0].len() / 2)
+            .flat_map(|sample| {
+                data.iter()
+                    .flat_map(move |plane| [plane[2 * sample], plane[2 * sample + 1]])
+            })
+            .collect();
+        let mut bytes = j2k_native::encode(&pixels, width, height, 3, 12, false, &options)
+            .expect("encode tiled fixture");
+        let siz = bytes
+            .windows(2)
+            .position(|marker| marker == [0xff, 0x51])
+            .expect("SIZ");
+        // Ssiz of component 1: precision minus one.
+        bytes[siz + 43] = 9;
+        return bytes;
+    }
+    let planes: Vec<_> = data
+        .iter()
+        .zip(depths)
+        .map(|(data, bit_depth)| j2k_native::EncodeTypedComponentPlane {
+            data,
+            x_rsiz: 1,
+            y_rsiz: 1,
+            bit_depth,
+            signed: false,
+        })
+        .collect();
+    j2k_native::encode_typed_component_planes_53(&planes, width, height, &options)
+        .expect("encode mixed-precision fixture")
+}
+
+#[test]
+fn sixteen_bit_output_of_mixed_precision_is_rejected_before_metal_work() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    for ht in [false, true] {
+        for tile_size in [None, Some((16, 16))] {
+            let case = format!("mixed precision ht={ht} tiles={tile_size:?}");
+            let bytes = mixed_precision(ht, tile_size, 0);
+            assert_rejected_like_cpu(&bytes, &[PixelFormat::Gray16, PixelFormat::Rgb16], &case);
+
+            // Batched tile requests take the direct color routes: a
+            // repeated input, and two distinct inputs.
+            let other = mixed_precision(ht, tile_size, 1);
+            for second in [&bytes, &other] {
+                for request in requests(PixelFormat::Rgb16) {
+                    let cpu = cpu_error(&bytes, request).expect("the CPU rejects 16-bit output");
+                    let mut batch = crate::MetalTileBatch::new();
+                    for input in [&bytes, second] {
+                        batch
+                            .push_shared_tile_request(Arc::from(input.as_slice()), request)
+                            .expect("queue tile request");
+                    }
+                    let metal = batch
+                        .decode_all()
+                        .err()
+                        .unwrap_or_else(|| panic!("{case}: tile batch decoded {request:?}"));
+                    assert!(
+                        matches!(&metal, Error::Decode(error) if *error == cpu),
+                        "{case} tile batch {request:?}: Metal {metal:?}, CPU {cpu:?}"
+                    );
+                }
+            }
+
+            // Eight-bit output scales each component by its own precision,
+            // as the CPU does.
+            let session = MetalBackendSession::system_default().expect("Metal session");
+            for fmt in [PixelFormat::Rgb8, PixelFormat::Rgba8] {
+                for request in requests(fmt) {
+                    assert!(cpu_error(&bytes, request).is_none(), "{case} {request:?}");
+                    let surface = J2kDecoder::new(&bytes)
+                        .expect("Metal decoder")
+                        .decode_request_to_device_with_session(request, &session)
+                        .unwrap_or_else(|error| panic!("{case} {request:?}: {error:?}"));
+                    let cpu = J2kDecoder::new(&bytes)
+                        .expect("decoder")
+                        .decode_request_to_host_surface(MetalDecodeRequest {
+                            backend: BackendRequest::Cpu,
+                            ..request
+                        })
+                        .expect("CPU decode");
+                    assert_eq!(surface.residency(), SurfaceResidency::MetalResidentDecode);
+                    assert!(
+                        surface.as_bytes().expect("Metal bytes")
+                            == cpu.as_bytes().expect("CPU bytes"),
+                        "{case} {request:?}: Metal differs from the CPU"
+                    );
+                }
+            }
+        }
+    }
+}
