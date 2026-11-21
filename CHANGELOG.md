@@ -187,6 +187,12 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   the batch decodes, so Rayon tasks that share one `MetalSession` can queue
   and wait on tiles without deadlocking.
 
+- An explicit Metal decode into a pixel format the image's colour space
+  can't be written in, such as RGB8 for an image of 16 components, now
+  fails before any GPU work with the error the CPU decoder returns. Before,
+  Metal decoded every component first; a 50 KB file with 16,384 components
+  took 12 seconds to fail.
+
 ### Python
 
 - `Decoder.decode` emits `RecoveredImageWarning` when a lenient JPEG 2000

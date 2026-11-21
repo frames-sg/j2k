@@ -95,6 +95,21 @@ impl J2kDecoder<'_> {
         })
     }
 
+    /// Rejects a Metal decode into `fmt` that the CPU decoder rejects for the
+    /// image's colour space, with the CPU's error, before any Metal work.
+    /// An image of many components would otherwise decode every one of them
+    /// on the GPU before the final pack refuses them.
+    #[cfg(target_os = "macos")]
+    fn check_output_layout(&mut self, fmt: PixelFormat) -> Result<(), Error> {
+        self.ensure_native_image()?;
+        let Some(image) = self.native_image.as_ref() else {
+            return Err(Error::Decode(crate::error::adapter_backend_error(
+                "native image cache missing".to_string(),
+            )));
+        };
+        check_cpu_output_layout(image.color_space(), image.has_alpha(), fmt)
+    }
+
     pub(crate) fn decode_op_to_surface_impl(
         &mut self,
         request: MetalDecodeRequest,
@@ -174,6 +189,10 @@ impl J2kDecoder<'_> {
         if let Some(error) = routing::decision_error(route) {
             return Err(error);
         }
+        #[cfg(target_os = "macos")]
+        if route == routing::RouteDecision::MetalKernel {
+            self.check_output_layout(request.fmt)?;
+        }
 
         match (route, session) {
             (routing::RouteDecision::CpuHost, _) => match request.op {
@@ -244,5 +263,61 @@ impl J2kDecoder<'_> {
                 unreachable!("handled by decision_error")
             }
         }
+    }
+}
+
+/// Whether the CPU decoder writes an image of `color_space` and `has_alpha`
+/// in `fmt`; otherwise its decodes fail with
+/// [`unmappable_layout_error`]. Three-channel ICC colour counts as written
+/// at 8 bits: the CPU writes it when the profile is equivalent to sRGB.
+#[cfg(target_os = "macos")]
+fn cpu_writes_layout(
+    color_space: &j2k_native::ColorSpace,
+    has_alpha: bool,
+    fmt: PixelFormat,
+) -> bool {
+    use j2k_native::ColorSpace;
+
+    match fmt {
+        PixelFormat::Gray8 | PixelFormat::Gray16 => {
+            matches!(color_space, ColorSpace::Gray) && !has_alpha
+        }
+        PixelFormat::Rgb8 | PixelFormat::Rgba8 => matches!(
+            color_space,
+            ColorSpace::RGB
+                | ColorSpace::Icc {
+                    num_channels: 3,
+                    ..
+                }
+        ),
+        PixelFormat::Rgb16 | PixelFormat::Rgba16 => matches!(color_space, ColorSpace::RGB),
+        _ => false,
+    }
+}
+
+/// The CPU decoder's error for an image whose colour space it can't write
+/// in `fmt`.
+#[cfg(target_os = "macos")]
+fn unmappable_layout_error(fmt: PixelFormat) -> Error {
+    let what = if fmt.bytes_per_sample() == 2 {
+        "backend color space cannot be mapped to requested 16-bit pixel format"
+    } else {
+        "backend color space cannot be mapped to requested 8-bit pixel format"
+    };
+    Error::Decode(j2k_core::Unsupported { what }.into())
+}
+
+/// The CPU decoder's rejection of an image of `color_space` and `has_alpha`
+/// decoded into `fmt`, if it rejects it.
+#[cfg(target_os = "macos")]
+fn check_cpu_output_layout(
+    color_space: &j2k_native::ColorSpace,
+    has_alpha: bool,
+    fmt: PixelFormat,
+) -> Result<(), Error> {
+    if cpu_writes_layout(color_space, has_alpha, fmt) {
+        Ok(())
+    } else {
+        Err(unmappable_layout_error(fmt))
     }
 }

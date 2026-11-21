@@ -22,6 +22,8 @@ use crate::{batch, Error, Storage, Surface, SurfaceResidency};
 use crate::{hybrid, MetalBackendSession, MetalDirectFallbackReason};
 
 #[cfg(target_os = "macos")]
+mod output_layout;
+#[cfg(target_os = "macos")]
 mod region_scaled_routing;
 #[cfg(target_os = "macos")]
 mod session_routing;
