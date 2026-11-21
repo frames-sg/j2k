@@ -152,7 +152,7 @@ fn print_help() {
     println!(
         "usage: cargo xtask <task>\n\n\
          tasks:\n\
-          ci            fmt, codec-math-codegen, clippy, panic-surface, test, docs, and unsafe-audit\n\
+          ci            fmt, codec-math-codegen, cuda-ptx --sources-only, clippy, panic-surface, test, docs, and unsafe-audit\n\
            fmt           check rustfmt\n\
            clippy        run clippy with warnings denied\n\
            clippy-strict run stricter J2K clippy gates\n\
@@ -189,7 +189,7 @@ fn print_help() {
            release-integrity validate offline release metadata; --publish also requires changelog entries and patch sign-off\n\
            release-status verify one frozen SHA's scoped T.803 evidence [--sha SHA] [--repository owner/name] [--scope cpu|cuda|metal|all]\n\
            release-cpu   run release-mode CPU codec tests\n\
-           release-cuda  run fail-closed CUDA validation on Linux x86_64 [--mode quick|full]\n\
+           release-cuda  run fail-closed CUDA validation, including cuda-ptx, on Linux x86_64 [--mode quick|full]\n\
            metal-compile compile all Metal targets and run default/pure tests on hosted macOS\n\
            release-metal run fail-closed Metal hardware validation on macOS [--mode quick|full]\n\
            coverage      enforce >=80% host-wide or accelerator critical-path coverage [host|metal|cuda] [--base REV]\n\

@@ -83,7 +83,9 @@ evidence policy job was the one that failed. You don't need to push again.
 
 The quick jobs run `cargo xtask release-cuda --mode quick` and
 `cargo xtask release-metal --mode quick`. Both fail on a skipped runtime test
-or a missing device (see [Testing](testing.md#gpu-tests)). Hosted macOS only
+or a missing device (see [Testing](testing.md#gpu-tests)). `release-cuda`
+first rebuilds the CUDA kernels from source and fails if the prebuilt PTX in
+the crates differs. Hosted macOS only
 runs `cargo xtask metal-compile`, which compiles everything and runs the tests
 that need no GPU.
 

@@ -325,8 +325,9 @@ that PTX; otherwise it runs `cargo oxide build`, as it does whenever
 
 `cargo xtask cuda-ptx --write` rebuilds every module from source on a Linux
 host with cargo-oxide and replaces the `ptx/` files. `cargo xtask cuda-ptx`
-rebuilds and fails if any committed file differs, and
-`cargo xtask cuda-ptx --sources-only` checks only the digests, on any host.
+rebuilds and fails if any committed file differs; `cargo xtask release-cuda`
+runs it first. `cargo xtask cuda-ptx --sources-only` checks only the digests,
+on any host; `cargo xtask ci` runs it.
 
 ### Metal
 
