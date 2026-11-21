@@ -8,8 +8,8 @@ use j2k_core::accelerator::GpuAbi;
 
 use super::abi::{J2kClassicCleanupBatchJob, J2kClassicSegment};
 use super::{
-    copied_slice_buffer, ClassicTier1Buffers, ClassicTier1Inputs, Error, MetalRuntime,
-    PreparedClassicSubBand, PreparedClassicSubBandGroup, PreparedDirectColorPlan,
+    copied_slice_buffer, slice_buffer_bytes, ClassicTier1Buffers, ClassicTier1Inputs, Error,
+    MetalRuntime, PreparedClassicSubBand, PreparedClassicSubBandGroup, PreparedDirectColorPlan,
 };
 
 pub(super) const HYBRID_CPU_DECODE_MIN_INPUTS_PER_TASK: usize = 1;
@@ -59,7 +59,7 @@ fn prepare_direct_tier1_input_buffer<T: GpuAbi>(
 /// `CpuUpload` binds the runtime's shared placeholder, which no plan owns.
 pub(super) fn direct_tier1_input_buffer_bytes<T>(data: &[T], mode: DirectTier1Mode) -> usize {
     match mode {
-        DirectTier1Mode::Metal => size_of_val(data).max(1),
+        DirectTier1Mode::Metal => slice_buffer_bytes(data),
         DirectTier1Mode::CpuUpload => 0,
     }
 }
