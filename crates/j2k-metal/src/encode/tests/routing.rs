@@ -72,20 +72,14 @@ fn auto_lossy_host_output_thresholds_match_verified_external_cells() {
         false
     )));
 
-    assert!(!auto_host_output_should_dispatch(context(
-        640 * 480,
-        3,
-        false,
-        8,
-        false
-    )));
-    assert!(auto_host_output_should_dispatch(context(
-        2592 * 1944,
-        3,
-        false,
-        8,
-        false
-    )));
+    // Lossy RGB8 encode measured slower on Metal at every size up to
+    // 2048x2048, so no size dispatches under Auto.
+    for pixels in [640 * 480, 2048 * 2048, 2592 * 1944, 8192 * 8192] {
+        assert!(
+            !auto_host_output_should_dispatch(context(pixels, 3, false, 8, false)),
+            "{pixels} pixels"
+        );
+    }
     assert!(!auto_host_output_should_dispatch(context(
         2592 * 1944,
         4,
@@ -157,7 +151,7 @@ fn auto_classic_host_output_stays_cpu_without_metal_dispatches() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn auto_host_output_declines_every_stage_only_outside_measured_cells() {
+fn auto_host_output_declines_every_stage_without_a_measured_cell() {
     let context = |num_pixels, reversible| J2kEncodeContext {
         num_pixels,
         num_components: 3,
@@ -169,9 +163,11 @@ fn auto_host_output_declines_every_stage_only_outside_measured_cells() {
     auto.begin_encode(context(2592 * 1944, true))
         .expect("begin lossless encode");
     assert!(auto.declines_every_stage());
+    // No lossy RGB8 size measured faster on Metal, so lossy encodes decline
+    // every stage too.
     auto.begin_encode(context(2592 * 1944, false))
-        .expect("begin measured lossy encode");
-    assert!(!auto.declines_every_stage());
+        .expect("begin lossy encode");
+    assert!(auto.declines_every_stage());
     let mut explicit = MetalEncodeStageAccelerator::default();
     explicit
         .begin_encode(context(64 * 64, true))
@@ -660,12 +656,22 @@ fn auto_resident_host_output_policy_requires_batched_work() {
             1024,
         )
     );
+    // RGB8 1024x1024 measured no faster on Metal; 2048x2048 qualifies.
+    assert!(
+        !super::super::should_try_auto_resident_lossless_host_format(
+            PixelFormat::Rgb8,
+            ReversibleTransform::Rct53,
+            2,
+            1024,
+            1024,
+        )
+    );
     assert!(super::super::should_try_auto_resident_lossless_host_format(
         PixelFormat::Rgb8,
         ReversibleTransform::Rct53,
         2,
-        1024,
-        1024,
+        2048,
+        2048,
     ));
     assert!(
         !super::super::should_try_auto_resident_lossless_host_format(

@@ -3,12 +3,19 @@
 use super::*;
 use j2k_core::DeviceSubmission;
 
-fn ht_fixture(components: u16) -> (Vec<u8>, Vec<u8>) {
-    let pixels = j2k_test_support::gradient_u8(640, 480, usize::from(components));
+/// Lossless HTJ2K shapes whose single and repeated full decodes `Auto` sends
+/// to Metal.
+const AUTO_FULL_SHAPES: [(u16, PixelFormat, (u32, u32)); 2] = [
+    (1, PixelFormat::Gray8, (2048, 2048)),
+    (3, PixelFormat::Rgb8, (1024, 1024)),
+];
+
+fn ht_fixture(components: u16, (width, height): (u32, u32)) -> (Vec<u8>, Vec<u8>) {
+    let pixels = j2k_test_support::gradient_u8(width, height, usize::from(components));
     let bytes = j2k_native::encode_htj2k(
         &pixels,
-        640,
-        480,
+        width,
+        height,
         components,
         8,
         false,
@@ -65,8 +72,8 @@ fn single_auto_decode_preserves_supplied_session() {
     if !should_run_metal_runtime() {
         return;
     }
-    for (components, fmt) in [(1, PixelFormat::Gray8), (3, PixelFormat::Rgb8)] {
-        let (bytes, pixels) = ht_fixture(components);
+    for (components, fmt, dimensions) in AUTO_FULL_SHAPES {
+        let (bytes, pixels) = ht_fixture(components, dimensions);
         let session = session_with_queue();
         let surface = J2kDecoder::new(&bytes)
             .expect("decoder")
@@ -86,8 +93,8 @@ fn repeated_auto_decode_preserves_supplied_session() {
     if !should_run_metal_runtime() {
         return;
     }
-    for (components, fmt) in [(1, PixelFormat::Gray8), (3, PixelFormat::Rgb8)] {
-        let (bytes, pixels) = ht_fixture(components);
+    for (components, fmt, dimensions) in AUTO_FULL_SHAPES {
+        let (bytes, pixels) = ht_fixture(components, dimensions);
         let input = Arc::<[u8]>::from(bytes);
         let backend = session_with_queue();
         let mut session = crate::MetalSession::with_backend_session(backend.clone());
@@ -121,7 +128,7 @@ fn tile_batch_with_session_decodes_distinct_inputs_on_supplied_session() {
     if !should_run_metal_runtime() {
         return;
     }
-    let (gradient, gradient_pixels) = ht_fixture(3);
+    let (gradient, gradient_pixels) = ht_fixture(3, (640, 480));
     let patterned_pixels = j2k_test_support::patterned_rgb8(640, 480);
     let patterned = j2k_native::encode_htj2k(
         &patterned_pixels,

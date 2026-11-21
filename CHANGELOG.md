@@ -187,6 +187,13 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   Batches of 16 of one repeated image and the HTJ2K and JPH routes still go
   to CUDA.
 
+- **Behavior change:** Metal `Auto` routing was re-measured on an Apple M4
+  with the current decoder. A single image now goes to Metal from 1024 x 1024
+  for lossless RGB8 (HTJ2K or Part 1) and from 2048 x 2048 for lossy RGB8 and
+  grayscale HTJ2K, instead of from 640 x 480, and half-size RGB8 decodes go
+  to Metal from a 1024 x 1024 output. Lossy encodes and 1024 x 1024 RGB8
+  lossless encodes now stay on the CPU.
+
 - `MetalTileBatch::with_session` creates a tile batch that decodes on a
   `MetalBackendSession`, so tiles reuse that session's queue and cached
   plans.

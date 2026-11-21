@@ -307,9 +307,9 @@ small and large, gray and RGB, lossless and lossy, full, region, scaled, and
 batch. The loader rejects absolute or escaping paths, symlinks, duplicates,
 and hash mismatches.
 
-The CUDA tables come from two corpora that can be rebuilt from public
-sources. Keep the manifest with the corpus; the verified report records only
-its hash.
+The tables come from three corpora that can be rebuilt from public sources:
+Part 15 and Part 1 for CUDA, and a third for Metal. Keep the manifest with
+the corpus; the verified report records only its hash.
 
 - **Part 15** (schema 2): from the T.803 package that `cargo xtask t803 fetch`
   downloads, the decode cases `ds0_ht_04_b12.j2k` and `file1_b12.jph` and the
@@ -327,6 +327,20 @@ its hash.
 
   CUDA color decode accepts only single-tile codestreams, so the shipped
   25-tile `Bretagne2.j2k` can't be a case.
+- **Metal** (schema 2): from the same `Bretagne1.ppm` and `Bretagne2.ppm`.
+  - Images: RGB at 256 x 256 (centre crop of `Bretagne1`), 640 x 480,
+    1024 x 1024 (centre crop of `Bretagne2`), and 2048 x 2048 (centre crop of
+    `Bretagne2` with its bottom 104 rows mirrored), and the BT.601 luma of the
+    640 x 480, 1024 x 1024, and 2048 x 2048 images.
+  - Decode: each image as Part 1 lossless and lossy (`opj_compress`, lossy
+    `-I -r 10`), as HTJ2K lossless and lossy codestreams (OpenJPH 0.27.0
+    `ojph_compress -reversible true`, and `-reversible false -qstep 0.01`),
+    and as an HTJ2K lossless JPH file (Grok 20.3.2 `grk_compress -M 64`).
+  - Encode: each image once with Part 1 and once with HTJ2K block coding.
+
+  Measure Metal on a base Apple M4 or a chip like it. A Max or Ultra GPU is
+  much stronger relative to its CPU, so tables measured there can send work
+  to Metal that is slower than the CPU on smaller Macs.
 
 Dispatch `GPU benchmarks` with `suite=routing`; the runner needs the
 `J2K_AUTO_ROUTING_MANIFEST` and `J2K_AUTO_ROUTING_ROOT` repository variables.
@@ -353,9 +367,13 @@ to catch stale tables. A workload with no accepted result stays on the CPU.
 The Metal routing bench (`j2k-metal`'s `auto_routing`) also times groups
 named `auto-routing-diag_*`, after it writes the results and never into
 them. The routing batch cell repeats one codestream sixteen times through a
-`MetalTileBatch` with a default session, so the batch scheduler decodes it
-once and prepares its plan again on every iteration; the single-image cells
-reuse the bench session's cached plan. The diagnostic groups time:
+`MetalTileBatch` with a default session, so the batch scheduler prepares one
+plan, again on every iteration. An RGB batch is then decoded once and its
+surface handed out sixteen times; a grayscale batch runs sixteen copies of
+the plan on the GPU in one submission. The CPU side decodes the codestream
+sixteen times, and so does CUDA's batch cell, which plans and uploads every
+copy. The single-image cells reuse the bench session's cached plan. The
+diagnostic groups time:
 
 - `session-batch-decode`: the routing batch on a `MetalTileBatch` with the
   bench session, so the plan comes from its cache.

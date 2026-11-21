@@ -205,16 +205,14 @@ let encoded =
     encode_j2k_lossless_with_accelerator(samples, &options, BackendKind::Metal, &mut accelerator)?;
 ```
 
-Under `Auto`, Metal is used only where it was measured faster:
+Under `Auto`, Metal is used only where it was measured faster: lossless HTJ2K
+to host memory for Gray8 or RGB8 images of exactly 2048 x 2048, and in the
+batch functions only for batches of more than one image. Metal prepares the
+coefficients and runs HT block coding; the CPU packetizes.
 
-- Lossless HTJ2K to host memory, in batches of more than one image: RGB8 at
-  1024 x 1024, and Gray8 or RGB8 at 2048 x 2048. Metal prepares the
-  coefficients and runs HT block coding; the CPU packetizes.
-- Lossy 8-bit RGB of at least 2048 x 2048 pixels. Metal runs the transform
-  and quantization.
-
-Everything else encodes on the CPU under `Auto`, and for host output, classic
-block coding, packetization, and codestream assembly always stay on the CPU.
+Everything else, including every lossy encode, runs on the CPU under `Auto`,
+and for host output, classic block coding, packetization, and codestream
+assembly always stay on the CPU.
 An explicit Metal request has no size threshold: it runs on Metal when the
 shape is supported and returns `UnsupportedMetalRequest` otherwise.
 
