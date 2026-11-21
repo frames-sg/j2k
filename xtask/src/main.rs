@@ -23,6 +23,7 @@ mod codegen_commands;
 mod command_support;
 mod coverage;
 mod cuda;
+mod cuda_ptx;
 mod gpu_validation;
 #[cfg(feature = "adoption")]
 mod markdown;
@@ -109,6 +110,7 @@ fn run() -> Result<(), String> {
         "j2k-perf-guard" => perf_guard::j2k_perf_guard(env::args().skip(2)),
         "auto-routing" => auto_routing::auto_routing(env::args().skip(2)),
         "codec-math-codegen" => codec_math_codegen(env::args().skip(2)),
+        "cuda-ptx" => cuda_ptx::cuda_ptx(env::args().skip(2)),
         "fuzz-build" => fuzz_build(),
         "fuzz-run" => fuzz_run(),
         "stable-api" => stable_api(env::args().skip(2)),
@@ -169,6 +171,7 @@ fn print_help() {
           j2k-perf-guard compare one strict host/CUDA/Metal Criterion lane against a baseline git ref\n\
           auto-routing  verify Criterion-backed hybrid Auto-routing promotion evidence\n\
           codec-math-codegen check generated codec-math Rust and Metal fragments\n\
+           cuda-ptx      check or regenerate the prebuilt CUDA-Oxide PTX [--write | --sources-only]\n\
            fuzz-build    compile fuzz harnesses\n\
           fuzz-run      run scheduled fuzz targets with J2K_FUZZ_RUNS\n\
            stable-api    check the generated 1.0 public API inventory snapshot\n\
