@@ -45,7 +45,7 @@ use core::mem::size_of;
 use core::ops::Range;
 use std::sync::{Condvar, Mutex, MutexGuard};
 
-use super::banded_tier1::{self, RowOutput};
+use super::banded_tier1::{self, RowOutput, RowTarget};
 use super::subband::{
     plan_band_route, plan_band_route_beside, pool_entry_bytes, routes_tile, BandOutput, BandRoute,
     BandRouting, BlockScratch, PayloadSource, LOCK_BYTES,
@@ -63,7 +63,6 @@ use crate::j2c::idwt::{
 };
 use crate::j2c::rect::IntRect;
 use crate::profile;
-use crate::ComponentRowSink;
 
 /// Sub-band rows of support on each side of the rows a level's lifting
 /// reads, in rows of that level, for ordering bands: a 9/7 lift reads two
@@ -366,7 +365,7 @@ pub(super) fn decode_tile_rows<'a>(
     header: &Header<'_>,
     tile_ctx: &mut TileDecodeContext,
     storage: &mut DecompositionStorage<'a>,
-    sink: &mut dyn ComponentRowSink,
+    target: RowTarget<'_, '_>,
     profile_enabled: bool,
     profile_timings: &mut DecodeProfileTimings,
 ) -> Result<bool> {
@@ -532,7 +531,7 @@ pub(super) fn decode_tile_rows<'a>(
             .uncharged_line_samples
             .max(held.saturating_sub(storage.roi_idwt_charge_elements));
     }
-    let mut output = RowOutput::new(tile, sink, tile_ctx, copy, region);
+    let mut output = RowOutput::new(tile, target, tile_ctx, copy, region);
     // One reader for every component of a classic tile leaves the pool's
     // threads to Tier-1, and decodes bands itself while it waits.
     let helps = readers == 1 && coding == CodeBlockCoding::Classic;
@@ -2170,6 +2169,7 @@ mod tests {
     use crate::j2c::decode::{DecodeAllocationBudget, DecoderContext, WorkspacePeak};
     use crate::j2c::tile;
     use crate::reader::BitReader;
+    use crate::ComponentRowSink;
     use crate::{encode, DecodeSettings, EncodeOptions, Image, DEFAULT_MAX_DECODE_BYTES};
 
     fn budget_fixture(width: u32, height: u32, components: u16, block_exp: u8) -> Vec<u8> {
@@ -2420,7 +2420,7 @@ mod tests {
                             &image.header,
                             tile_ctx,
                             storage,
-                            &mut sink,
+                            RowTarget::Sink(&mut sink),
                             false,
                             &mut DecodeProfileTimings::default(),
                         )
@@ -2639,7 +2639,7 @@ mod tests {
             &image.header,
             tile_ctx,
             storage,
-            &mut sink,
+            RowTarget::Sink(&mut sink),
             false,
             &mut DecodeProfileTimings::default(),
         )
@@ -2665,7 +2665,7 @@ mod tests {
             &image.header,
             tile_ctx,
             storage,
-            &mut sink,
+            RowTarget::Sink(&mut sink),
             false,
             &mut DecodeProfileTimings::default(),
         )

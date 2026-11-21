@@ -29,9 +29,11 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 j2k-alloc-probe = { path = "../j2k-alloc-probe" }
+log = { workspace = true }
 proptest = { workspace = true }
 criterion = { workspace = true }
-j2k-native = { path = "../j2k-native", version = "=0.14.0" }
+# `logging` lets tests see which route the native decoder took.
+j2k-native = { path = "../j2k-native", version = "=0.14.0", features = ["logging"] }
 j2k-test-support = { path = "../j2k-test-support", features = ["j2k-native-fixtures"] }
 
 [[bench]]

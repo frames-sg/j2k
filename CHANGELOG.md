@@ -48,6 +48,13 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   rounded its own way, so pixels could be one code value off.
   ([#332](https://github.com/frames-sg/j2k/pull/332),
   [#333](https://github.com/frames-sg/j2k/issues/333))
+- Region decodes into a tightly packed RGB8 buffer now decode the tiles the
+  region covers in parallel under `CpuDecodeParallelism::Auto`. On a
+  16384 x 16384 image in 1024 x 1024 tiles with 18 threads, a 1024 x 1024
+  window at 1/4 resolution decodes 7 to 8 times faster for HTJ2K and about
+  twice as fast for classic JPEG 2000, and a thumbnail of the whole image 4
+  times faster for HTJ2K and 12 times for classic. Decoded bytes are
+  unchanged.
 - Codestreams that are cut off, such as the bytes a progressive viewer has
   fetched so far, can be decoded with
   `DecodeSettings::with_partial_codestream(true)`.

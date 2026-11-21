@@ -182,6 +182,14 @@ Within one image, `CpuDecodeParallelism::Auto` does the following:
 - A multi-tile full-image decode whose components are all sampled 1x1 decodes
   its tiles concurrently. If any tile fails, the serial tile loop decodes the
   image again and reports its error.
+- A region decode that meets several tiles and streams its rows into a
+  tightly packed RGB8 buffer decodes those tiles concurrently, each on one
+  thread, packing its rows straight into its own columns of the buffer. It
+  does so only when the pool's bands would leave threads idle, there is a
+  worker for every tile or thread, and the memory limit leaves each worker
+  room for a whole tile at the decoded resolution. If any tile fails, the
+  other workers stop at their next row, and the serial tile loop decodes the
+  region again and reports its error.
 - An HT-only tile decodes its code blocks in one parallel pass, one row of
   code blocks per task.
 - The inverse wavelet transform reconstructs each level in row strips, top to

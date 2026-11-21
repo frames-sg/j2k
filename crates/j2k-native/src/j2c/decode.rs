@@ -384,7 +384,7 @@ fn decode_parsed_tiles<'a>(
     let decoded_by_workers = cpu_decode_parallelism == CpuDecodeParallelism::Auto
         && ht_decoder.is_none()
         && !profile_enabled
-        && tile_workers::decode_tiles(header, tiles, tile_ctx, retained_decode_baseline).is_some();
+        && tile_workers::decode(header, tiles, tile_ctx, retained_decode_baseline, row_sink);
     #[cfg(not(feature = "parallel"))]
     let decoded_by_workers = false;
 
@@ -872,6 +872,14 @@ pub(crate) struct DecodeDebugCounters {
     pub(crate) scratches_live_in_reruns: usize,
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) parallel_coefficients: ParallelCoefficientStats,
+    /// The workers a region decode's tiles decoded on, when they decoded at
+    /// once (see `tile_workers::decode_region_tiles`).
+    #[cfg(all(test, feature = "parallel"))]
+    pub(crate) region_tile_workers: usize,
+    /// Region decodes whose tiles started on workers and decoded again on
+    /// the serial loop after a worker failed.
+    #[cfg(all(test, feature = "parallel"))]
+    pub(crate) region_worker_fallbacks: usize,
 }
 
 #[cfg(all(test, feature = "parallel"))]
@@ -1198,6 +1206,24 @@ enum TileOutput<'o, 'p> {
     Rows(&'o mut TileRows<'p>),
     /// A row sink, as the streamed IDWT finishes them; see [`streams_rows`].
     Sink(&'o mut (dyn ComponentRowSink + 'p)),
+    /// A tile worker's own lines of the RGB8 region a row sink offers, as
+    /// the streamed IDWT finishes them (see
+    /// [`tile_workers::decode_region_tiles`]).
+    #[cfg(feature = "parallel")]
+    Lines(&'o mut banded_tier1::TileLines<'p>),
+}
+
+impl<'o, 'p> TileOutput<'o, 'p> {
+    /// Where a streamed tile's rows go, or `self` when its samples go to
+    /// planes.
+    fn into_row_target(self) -> core::result::Result<banded_tier1::RowTarget<'o, 'p>, Self> {
+        match self {
+            Self::Sink(sink) => Ok(banded_tier1::RowTarget::Sink(sink)),
+            #[cfg(feature = "parallel")]
+            Self::Lines(lines) => Ok(banded_tier1::RowTarget::Lines(lines)),
+            output => Err(output),
+        }
+    }
 }
 
 /// Runs Tier-1, the IDWT and store for each component of a parsed tile.
@@ -1206,7 +1232,8 @@ enum TileOutput<'o, 'p> {
 /// the same coefficient buffer, so each finishes all three stages before the
 /// next is decoded. Otherwise Tier-1 decodes the whole tile first. With
 /// [`TileOutput::Rows`], a tile worker stores into its own rows of the
-/// planes, and with [`TileOutput::Sink`], the tile's rows go to the sink.
+/// planes, and with [`TileOutput::Sink`] or [`TileOutput::Lines`], the
+/// tile's rows go to the sink or to the tile's own lines of its region.
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -1221,37 +1248,44 @@ fn decode_components<'a>(
     cpu_decode_parallelism: CpuDecodeParallelism,
     profile_enabled: bool,
     profile_timings: &mut DecodeProfileTimings,
-    mut output: TileOutput<'_, '_>,
+    output: TileOutput<'_, '_>,
 ) -> Result<()> {
-    if let TileOutput::Sink(sink) = output {
-        #[cfg(feature = "parallel")]
-        if storage.parallel_bands {
-            if parallel_bands::decode_tile_rows(
+    let mut output = match output.into_row_target() {
+        Ok(target) => {
+            #[cfg(feature = "parallel")]
+            let target = {
+                let mut target = target;
+                if storage.parallel_bands {
+                    if parallel_bands::decode_tile_rows(
+                        tile,
+                        header,
+                        tile_ctx,
+                        storage,
+                        target.reborrow(),
+                        profile_enabled,
+                        profile_timings,
+                    )? {
+                        return Ok(());
+                    }
+                    // The route declined the bands: decode them serially,
+                    // which the pool's band slots also hold.
+                    storage.parallel_bands = false;
+                    storage.banded_tier1 = true;
+                }
+                target
+            };
+            return banded_tier1::decode_tile_rows(
                 tile,
                 header,
                 tile_ctx,
                 storage,
-                sink,
+                target,
                 profile_enabled,
                 profile_timings,
-            )? {
-                return Ok(());
-            }
-            // The route declined the bands: decode them serially, which the
-            // pool's band slots also hold.
-            storage.parallel_bands = false;
-            storage.banded_tier1 = true;
+            );
         }
-        return banded_tier1::decode_tile_rows(
-            tile,
-            header,
-            tile_ctx,
-            storage,
-            sink,
-            profile_enabled,
-            profile_timings,
-        );
-    }
+        Err(output) => output,
+    };
     let per_component = storage.coefficient_layout == build::CoefficientLayout::Component;
     if !per_component {
         decode_tier1_stage(

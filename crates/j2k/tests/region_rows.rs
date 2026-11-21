@@ -4,6 +4,8 @@
 //! are finished, where a parallel one fills component planes first. Both must
 //! write the same bytes, leave stride padding alone, and fail the same way.
 
+use std::sync::{Mutex, Once};
+
 use j2k::{CpuDecodeParallelism, J2kDecoder, J2kError, J2kScratchPool};
 use j2k_core::{PixelFormat, Rect};
 use j2k_native::{encode, EncodeOptions};
@@ -248,4 +250,223 @@ fn region_of_tile_with_empty_coarse_levels_matches_full_decode() {
         decode_full(gray, CpuDecodeParallelism::Auto, PixelFormat::Gray8).0,
         expected
     );
+}
+
+/// The names of the threads on which the native decoder reported decoding
+/// a region's tiles on workers.
+static TILE_WORKER_THREADS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Records the native decoder's reports of region tiles decoded on workers.
+struct TileWorkerLog;
+
+impl log::Log for TileWorkerLog {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.target().ends_with("::tile_workers")
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if !self.enabled(record.metadata()) || !record.args().to_string().contains("workers") {
+            return;
+        }
+        if let Some(name) = std::thread::current().name() {
+            TILE_WORKER_THREADS
+                .lock()
+                .expect("worker log")
+                .push(name.to_owned());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// Start recording which threads decoded region tiles on workers.
+fn watch_tile_workers() {
+    static LOGGER: TileWorkerLog = TileWorkerLog;
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        log::set_logger(&LOGGER).expect("only this test binary sets a logger");
+        log::set_max_level(log::LevelFilter::Trace);
+    });
+}
+
+/// Reports of region tiles decoded on workers from threads named `prefix`.
+fn tile_worker_reports(prefix: &str) -> usize {
+    TILE_WORKER_THREADS
+        .lock()
+        .expect("worker log")
+        .iter()
+        .filter(|name| name.starts_with(prefix))
+        .count()
+}
+
+/// The region `roi` covers at `levels`, in tightly packed `fmt`, decoded
+/// with `parallelism` on `pool`, and its covered rectangle.
+fn decode_tight(
+    bytes: &[u8],
+    pool: Option<&rayon::ThreadPool>,
+    fmt: PixelFormat,
+    roi: Rect,
+    levels: u8,
+) -> (Vec<u8>, Rect) {
+    let decode = || {
+        let mut decoder = J2kDecoder::new(bytes).expect("decoder");
+        decoder.set_cpu_decode_parallelism(if pool.is_some() {
+            CpuDecodeParallelism::Auto
+        } else {
+            CpuDecodeParallelism::Serial
+        });
+        let plan = decoder
+            .region_decode_plan(fmt, roi, levels)
+            .expect("region plan");
+        let mut out = vec![0; plan.buffer_bytes];
+        let outcome = decoder
+            .decode_region_scaled_pow2_into(
+                &mut J2kScratchPool::new(),
+                &mut out,
+                plan.row_bytes,
+                fmt,
+                roi,
+                levels,
+            )
+            .unwrap_or_else(|error| panic!("{fmt:?} {roi:?} levels={levels}: {error:?}"));
+        assert_eq!(outcome.decoded, plan.output_region);
+        (out, plan.output_region)
+    };
+    match pool {
+        Some(pool) => pool.install(decode),
+        None => decode(),
+    }
+}
+
+/// The whole image at `levels` in tightly packed `fmt`, decoded serially.
+fn decode_scaled_tight(bytes: &[u8], fmt: PixelFormat, levels: u8) -> (Vec<u8>, usize) {
+    let scale = match levels {
+        0 => j2k_core::Downscale::None,
+        1 => j2k_core::Downscale::Half,
+        2 => j2k_core::Downscale::Quarter,
+        _ => j2k_core::Downscale::Eighth,
+    };
+    let mut decoder = J2kDecoder::new(bytes).expect("decoder");
+    decoder.set_cpu_decode_parallelism(CpuDecodeParallelism::Serial);
+    let (width, height) = decoder.info().dimensions;
+    let divisor = 1 << levels;
+    let (width, height) = (width.div_ceil(divisor), height.div_ceil(divisor));
+    let stride = width as usize * fmt.bytes_per_pixel();
+    let mut out = vec![0; stride * height as usize];
+    decoder
+        .decode_scaled_into(&mut J2kScratchPool::new(), &mut out, stride, fmt, scale)
+        .expect("scaled decode");
+    (out, stride)
+}
+
+/// A tightly packed RGB8 region that meets several tiles decodes them at
+/// once under `Auto`, packing each tile's rows straight into the caller's
+/// rows; other outputs keep the serial tile loop. Every pool size, the
+/// serial decode and a crop of the full decode must agree, at every
+/// reduction, for windows over several tiles and for the whole image.
+#[test]
+fn tight_regions_over_several_tiles_match_the_full_decode() {
+    watch_tile_workers();
+    let base = EncodeOptions {
+        num_decomposition_levels: 3,
+        tile_size: Some((48, 40)),
+        ..EncodeOptions::default()
+    };
+    let ht = codestream(
+        3,
+        &EncodeOptions {
+            reversible: true,
+            use_ht_block_coding: true,
+            ..base.clone()
+        },
+    );
+    let classic = codestream(
+        3,
+        &EncodeOptions {
+            reversible: false,
+            ..base.clone()
+        },
+    );
+    let gray = codestream(
+        1,
+        &EncodeOptions {
+            reversible: false,
+            use_ht_block_coding: true,
+            ..base
+        },
+    );
+    // Named apart from every other test's threads.
+    let pool_name = |threads: usize| format!("tight-regions-{threads}-");
+    let pools: Vec<rayon::ThreadPool> = [2, 4, 8, 16]
+        .into_iter()
+        .map(|threads| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .thread_name(move |index| format!("tight-regions-{threads}-{index}"))
+                .build()
+                .expect("pool")
+        })
+        .collect();
+    let rgb = [PixelFormat::Rgb8, PixelFormat::Rgba8, PixelFormat::Rgb16];
+    let fixtures = [
+        ("HT 5/3", &ht, &rgb[..]),
+        ("classic 9/7", &classic, &rgb[..]),
+        ("gray HT 9/7", &gray, &[PixelFormat::Gray8][..]),
+    ];
+    let regions = [
+        // Two by two tiles, three by three tiles, and the whole image.
+        Rect {
+            x: 40,
+            y: 32,
+            w: 48,
+            h: 40,
+        },
+        Rect {
+            x: 24,
+            y: 16,
+            w: 104,
+            h: 88,
+        },
+        Rect {
+            x: 0,
+            y: 0,
+            w: WIDTH,
+            h: HEIGHT,
+        },
+    ];
+    for (label, bytes, formats) in fixtures {
+        for &fmt in formats {
+            let bytes_per_pixel = fmt.bytes_per_pixel();
+            for levels in [0, 2, 3] {
+                let (full, full_stride) = decode_scaled_tight(bytes, fmt, levels);
+                for roi in regions {
+                    let (serial, output) = decode_tight(bytes, None, fmt, roi, levels);
+                    let crop: Vec<u8> = full
+                        .chunks(full_stride)
+                        .skip(output.y as usize)
+                        .take(output.h as usize)
+                        .flat_map(|row| {
+                            &row[output.x as usize * bytes_per_pixel..]
+                                [..output.w as usize * bytes_per_pixel]
+                        })
+                        .copied()
+                        .collect();
+                    let case = format!("{label} {fmt:?} {roi:?} levels={levels}");
+                    assert_eq!(serial, crop, "{case}");
+                    for pool in &pools {
+                        let threads = pool.current_num_threads();
+                        let reports = tile_worker_reports(&pool_name(threads));
+                        let (auto, _) = decode_tight(bytes, Some(pool), fmt, roi, levels);
+                        assert_eq!(auto, serial, "{case} on {threads}");
+                        // Only RGB8 decodes its tiles on workers, whenever
+                        // rows stream; at 1/8 resolution no IDWT level is
+                        // left to stream them from.
+                        let on_workers = tile_worker_reports(&pool_name(threads)) - reports;
+                        let expected = usize::from(fmt == PixelFormat::Rgb8 && levels < 3);
+                        assert_eq!(on_workers, expected, "{case} on {threads}");
+                    }
+                }
+            }
+        }
+    }
 }
