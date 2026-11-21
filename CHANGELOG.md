@@ -179,6 +179,14 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   lossless encode was slower than the CPU in every case we measured. Use
   `EncodeBackendPreference::RequireDevice` to force CUDA.
 
+- **Behavior change:** CUDA `Auto` decode routing was re-measured with the
+  current decoder. A single classic JPEG 2000 image now goes to CUDA only
+  from 2592 x 1944 (RGB8 lossless from 640 x 480), and a region or half-size
+  decode only from a 1296 x 972 output. The earlier tables sent images as
+  small as 256 x 149 to CUDA, which is now slower than the CPU for them.
+  Batches of 16 of one repeated image and the HTJ2K and JPH routes still go
+  to CUDA.
+
 - `MetalTileBatch::with_session` creates a tile batch that decodes on a
   `MetalBackendSession`, so tiles reuse that session's queue and cached
   plans.

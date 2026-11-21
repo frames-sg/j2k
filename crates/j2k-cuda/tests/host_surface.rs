@@ -188,9 +188,10 @@ fn auto_routes_only_benchmark_qualified_rgb_lossy_cells_when_runtime_required() 
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
         return;
     }
-    let bytes = fixture_classic(640, 480, 3, false);
+    // Single RGB8 irreversible images qualify from 2592 x 1944, the measured size.
+    let bytes = fixture_classic(2592, 1944, 3, false);
     let support = j2k::J2kDecoder::inspect_support(&bytes).expect("inspect promoted workload");
-    assert_eq!(support.info.dimensions, (640, 480));
+    assert_eq!(support.info.dimensions, (2592, 1944));
     assert_eq!(
         support.transfer_syntax,
         CompressedTransferSyntax::Jpeg2000Lossy
@@ -204,10 +205,10 @@ fn auto_routes_only_benchmark_qualified_rgb_lossy_cells_when_runtime_required() 
     assert_eq!(surface.residency(), SurfaceResidency::CudaResidentDecode);
 
     let roi = Rect {
-        x: 160,
-        y: 120,
-        w: 320,
-        h: 240,
+        x: 648,
+        y: 486,
+        w: 1296,
+        h: 972,
     };
     let mut decoder = J2kDecoder::new(&bytes).expect("ROI decoder");
     let surface = decoder
@@ -272,10 +273,11 @@ fn auto_routes_only_benchmark_qualified_rgb_lossy_cells_when_runtime_required() 
             && surface.residency() == SurfaceResidency::CudaResidentDecode
     }));
 
-    let retained = fixture_classic(256, 149, 3, false);
+    // A 640 x 480 single image measured slower on CUDA and stays on the CPU.
+    let retained = fixture_classic(640, 480, 3, false);
     let retained_support =
         j2k::J2kDecoder::inspect_support(&retained).expect("inspect retained workload");
-    assert_eq!(retained_support.info.dimensions, (256, 149));
+    assert_eq!(retained_support.info.dimensions, (640, 480));
     assert_eq!(
         retained_support.transfer_syntax,
         CompressedTransferSyntax::Jpeg2000Lossy

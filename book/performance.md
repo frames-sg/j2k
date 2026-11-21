@@ -306,21 +306,31 @@ thresholds are in
   2048 x 2048: 25.7 ms on the CPU against 16.2 ms on Metal for one RGB8
   1024 x 1024 image, and 120.8 ms against 20.6 ms at 2048 x 2048. The other
   three shapes took 1.7 to 4.3 times as long on Metal.
-- CUDA decode (2026-08-05 and 2026-08-07 on cuda; 12 images from
-  OpenJPEG's test data, and the T.803 HTJ2K and JPH files): classic 8-bit
-  gray and RGB decodes go to CUDA above a size that depends on the request,
-  from 128 x 74 for RGB8 lossless regions to 3323 x 891 for full Gray8 lossy
-  images. These cover raw codestreams without JP2 color handling, and batches
-  of one repeated image only. HTJ2K and JPH decodes of the T.803 inputs
-  measured 70% to 91% faster on CUDA.
-- CUDA encode was slower than the CPU in every case measured, 4 to 6 times
-  on the T.803 inputs, so `Auto` encodes on the CPU.
+- CUDA decode (2026-11-20 on cuda, at commit `0c61cb29`; classic images from
+  OpenJPEG's test data at 256 x 149, 640 x 480, and 2592 x 1944, and the
+  T.803 HTJ2K and JPH files): 28 of 44 cells go to CUDA.
+  - Batches of 16 of one repeated classic image were 76% to 85% faster on
+    CUDA at every size measured: from 256 x 149 for RGB8 lossless and from
+    640 x 480 for the rest.
+  - Single classic images go to CUDA only when large. At 2592 x 1944 a full
+    decode was 38% to 77% faster. At 640 x 480 only RGB8 lossless qualified
+    (11% faster); the other three took 11% to 155% longer on CUDA. Regions
+    and half-size decodes go to CUDA from a 1296 x 972 output, except Gray8
+    lossy, where both were slower.
+  - HTJ2K and JPH decodes of the T.803 inputs (640 x 480 and 768 x 512) were
+    39% to 84% faster on CUDA.
 
-These runs predate later CPU speedups, so some cells routed to a GPU may now
-be slower than the CPU. On 2026-10-09, `Auto` sent a 640 x 480 RGB8 image to
-Metal at 1.8 to 2.0 ms while the CPU took 1.4 to 1.5 ms. If GPU speed matters
-to you, measure your workload with `BackendRequest::Cpu` and with an explicit
-GPU backend.
+  The classic cells cover raw codestreams without JP2 color handling.
+- CUDA encode took 5 to 16 times as long as the CPU in all 14 cases measured
+  in the same runs, so `Auto` encodes on the CPU.
+
+The Metal runs predate later CPU speedups, so some cells routed to Metal may
+now be slower than the CPU. On 2026-10-09, `Auto` sent a 640 x 480 RGB8 image
+to Metal at 1.8 to 2.0 ms while the CPU took 1.4 to 1.5 ms. The CUDA tables
+had the same problem until they were re-measured: the August tables sent
+640 x 480 classic images to CUDA, where three of the four kinds now measure
+slower. If GPU speed matters to you, measure your workload with
+`BackendRequest::Cpu` and with an explicit GPU backend.
 
 ## Where J2K is behind
 

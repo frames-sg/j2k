@@ -4,13 +4,13 @@
     {
       "name": "cuda_part1",
       "backend": "cuda",
-      "artifact_sha256": "ded1eb045f9673e5bbe64dc873be3ba227ecb61ec11b6c9ad53653dbcc993f44",
+      "artifact_sha256": "9d0cedba59f2364ef1d9b33a0bf100a85d7f79a91da4ce7da4569c29bf53a75d",
       "operation_coverage": ["full_decode", "roi_decode", "scaled_decode", "batch_decode", "lossless_encode", "lossy_encode"]
     },
     {
       "name": "cuda_part15",
       "backend": "cuda",
-      "artifact_sha256": "77370c83710ebf578139ad0bfa2608ffad989d83faec8d5eee213691290c0088",
+      "artifact_sha256": "fa5dcfcd6b904b051dfd083e1d36860f83ea5ae15ca989baf4ed9e671491f17d",
       "operation_coverage": ["full_decode", "roi_decode", "scaled_decode", "batch_decode", "lossless_encode", "lossy_encode"]
     },
     {
@@ -40,20 +40,20 @@
     }
   ],
   "cuda_decode": [
-    {"source":"cuda_part1","source_components":3,"format":"Rgb8","transfer_syntax":"Jpeg2000Lossless","payload_kind":"Jpeg2000Codestream","operation":"Full","minimum_width":256,"minimum_height":149,"minimum_pixels":0,"minimum_count":1},
-    {"source":"cuda_part1","source_components":3,"format":"Rgb8","transfer_syntax":"Jpeg2000Lossless","payload_kind":"Jpeg2000Codestream","operation":"Region","minimum_width":128,"minimum_height":74,"minimum_pixels":0,"minimum_count":1},
+    {"source":"cuda_part1","source_components":3,"format":"Rgb8","transfer_syntax":"Jpeg2000Lossless","payload_kind":"Jpeg2000Codestream","operation":"Full","minimum_width":640,"minimum_height":480,"minimum_pixels":0,"minimum_count":1},
+    {"source":"cuda_part1","source_components":3,"format":"Rgb8","transfer_syntax":"Jpeg2000Lossless","payload_kind":"Jpeg2000Codestream","operation":"Region","minimum_width":1296,"minimum_height":972,"minimum_pixels":0,"minimum_count":1},
     {"source":"cuda_part1","source_components":3,"format":"Rgb8","transfer_syntax":"Jpeg2000Lossless","payload_kind":"Jpeg2000Codestream","operation":"ScaledHalf","minimum_width":1296,"minimum_height":972,"minimum_pixels":0,"minimum_count":1},
-    {"source":"cuda_part1","source_components":3,"format":"Rgb8","transfer_syntax":"Jpeg2000Lossy","payload_kind":"Jpeg2000Codestream","operation":"Full","minimum_width":640,"minimum_height":480,"minimum_pixels":0,"minimum_count":1},
-    {"source":"cuda_part1","source_components":3,"format":"Rgb8","transfer_syntax":"Jpeg2000Lossy","payload_kind":"Jpeg2000Codestream","operation":"Region","minimum_width":320,"minimum_height":240,"minimum_pixels":0,"minimum_count":1},
-    {"source":"cuda_part1","source_components":3,"format":"Rgb8","transfer_syntax":"Jpeg2000Lossy","payload_kind":"Jpeg2000Codestream","operation":"ScaledHalf","minimum_width":320,"minimum_height":240,"minimum_pixels":0,"minimum_count":1},
-    {"source":"cuda_part1","source_components":1,"format":"Gray8","transfer_syntax":"Jpeg2000Lossless","payload_kind":"Jpeg2000Codestream","operation":"Full","minimum_width":640,"minimum_height":480,"minimum_pixels":0,"minimum_count":1},
-    {"source":"cuda_part1","source_components":1,"format":"Gray8","transfer_syntax":"Jpeg2000Lossy","payload_kind":"Jpeg2000Codestream","operation":"Full","minimum_width":3323,"minimum_height":891,"minimum_pixels":0,"minimum_count":1},
-    {"source":"cuda_part1","source_components":1,"format":"Gray8","transfer_syntax":"Jpeg2000Lossy","payload_kind":"Jpeg2000Codestream","operation":"Region","minimum_width":1661,"minimum_height":445,"minimum_pixels":0,"minimum_count":1},
-    {"source":"cuda_part1","source_components":1,"format":"Gray8","transfer_syntax":"Jpeg2000Lossy","payload_kind":"Jpeg2000Codestream","operation":"ScaledHalf","minimum_width":1662,"minimum_height":446,"minimum_pixels":0,"minimum_count":1},
+    {"source":"cuda_part1","source_components":3,"format":"Rgb8","transfer_syntax":"Jpeg2000Lossy","payload_kind":"Jpeg2000Codestream","operation":"Full","minimum_width":2592,"minimum_height":1944,"minimum_pixels":0,"minimum_count":1},
+    {"source":"cuda_part1","source_components":3,"format":"Rgb8","transfer_syntax":"Jpeg2000Lossy","payload_kind":"Jpeg2000Codestream","operation":"Region","minimum_width":1296,"minimum_height":972,"minimum_pixels":0,"minimum_count":1},
+    {"source":"cuda_part1","source_components":3,"format":"Rgb8","transfer_syntax":"Jpeg2000Lossy","payload_kind":"Jpeg2000Codestream","operation":"ScaledHalf","minimum_width":1296,"minimum_height":972,"minimum_pixels":0,"minimum_count":1},
+    {"source":"cuda_part1","source_components":1,"format":"Gray8","transfer_syntax":"Jpeg2000Lossless","payload_kind":"Jpeg2000Codestream","operation":"Full","minimum_width":2592,"minimum_height":1944,"minimum_pixels":0,"minimum_count":1},
+    {"source":"cuda_part1","source_components":1,"format":"Gray8","transfer_syntax":"Jpeg2000Lossless","payload_kind":"Jpeg2000Codestream","operation":"Region","minimum_width":1296,"minimum_height":972,"minimum_pixels":0,"minimum_count":1},
+    {"source":"cuda_part1","source_components":1,"format":"Gray8","transfer_syntax":"Jpeg2000Lossless","payload_kind":"Jpeg2000Codestream","operation":"ScaledHalf","minimum_width":1296,"minimum_height":972,"minimum_pixels":0,"minimum_count":1},
+    {"source":"cuda_part1","source_components":1,"format":"Gray8","transfer_syntax":"Jpeg2000Lossy","payload_kind":"Jpeg2000Codestream","operation":"Full","minimum_width":2592,"minimum_height":1944,"minimum_pixels":0,"minimum_count":1},
     {"source":"cuda_part1","source_components":3,"format":"Rgb8","transfer_syntax":"Jpeg2000Lossless","payload_kind":"Jpeg2000Codestream","operation":"Repeated","minimum_width":256,"minimum_height":149,"minimum_pixels":0,"minimum_count":16},
-    {"source":"cuda_part1","source_components":3,"format":"Rgb8","transfer_syntax":"Jpeg2000Lossy","payload_kind":"Jpeg2000Codestream","operation":"Repeated","minimum_width":256,"minimum_height":149,"minimum_pixels":0,"minimum_count":16},
+    {"source":"cuda_part1","source_components":3,"format":"Rgb8","transfer_syntax":"Jpeg2000Lossy","payload_kind":"Jpeg2000Codestream","operation":"Repeated","minimum_width":640,"minimum_height":480,"minimum_pixels":0,"minimum_count":16},
     {"source":"cuda_part1","source_components":1,"format":"Gray8","transfer_syntax":"Jpeg2000Lossless","payload_kind":"Jpeg2000Codestream","operation":"Repeated","minimum_width":640,"minimum_height":480,"minimum_pixels":0,"minimum_count":16},
-    {"source":"cuda_part1","source_components":1,"format":"Gray8","transfer_syntax":"Jpeg2000Lossy","payload_kind":"Jpeg2000Codestream","operation":"Repeated","minimum_width":3323,"minimum_height":891,"minimum_pixels":0,"minimum_count":16},
+    {"source":"cuda_part1","source_components":1,"format":"Gray8","transfer_syntax":"Jpeg2000Lossy","payload_kind":"Jpeg2000Codestream","operation":"Repeated","minimum_width":640,"minimum_height":480,"minimum_pixels":0,"minimum_count":16},
     {"source":"cuda_part15","source_components":3,"format":"Rgb8","transfer_syntax":"HtJpeg2000Lossy","payload_kind":"Jpeg2000Codestream","operation":"Full","minimum_width":640,"minimum_height":480,"minimum_pixels":0,"minimum_count":1},
     {"source":"cuda_part15","source_components":3,"format":"Rgb8","transfer_syntax":"HtJpeg2000Lossy","payload_kind":"Jpeg2000Codestream","operation":"Region","minimum_width":320,"minimum_height":240,"minimum_pixels":0,"minimum_count":1},
     {"source":"cuda_part15","source_components":3,"format":"Rgb8","transfer_syntax":"HtJpeg2000Lossy","payload_kind":"Jpeg2000Codestream","operation":"ScaledHalf","minimum_width":320,"minimum_height":240,"minimum_pixels":0,"minimum_count":1},

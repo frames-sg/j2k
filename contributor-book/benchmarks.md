@@ -307,9 +307,32 @@ small and large, gray and RGB, lossless and lossy, full, region, scaled, and
 batch. The loader rejects absolute or escaping paths, symlinks, duplicates,
 and hash mismatches.
 
+The CUDA tables come from two corpora that can be rebuilt from public
+sources. Keep the manifest with the corpus; the verified report records only
+its hash.
+
+- **Part 15** (schema 2): from the T.803 package that `cargo xtask t803 fetch`
+  downloads, the decode cases `ds0_ht_04_b12.j2k` and `file1_b12.jph` and the
+  encode case `reference_jph/jph_10_0.pgm`.
+- **Part 1** (schema 1): from `uclouvain/openjpeg-data` at commit
+  `39524bd3a601d90ed8e0177559400d23945f96a9`.
+  - Decode: `input/conformance/a2_colr.j2c` and `p0_04.j2k` as shipped, and
+    OpenJPEG 2.5.4 `opj_compress` encodings of
+    `input/nonregression/Bretagne1.ppm` and `Bretagne2.ppm` and of their
+    BT.601 luma as PGM. RGB: `Bretagne1` and `Bretagne2` lossless (default
+    options) and `Bretagne2` lossy (`-I -r 10`). Gray: both images, lossless
+    and lossy.
+  - Encode: the `Bretagne1`, `Bretagne2`, and `Cevennes2` PPM files and their
+    luma PGM files.
+
+  CUDA color decode accepts only single-tile codestreams, so the shipped
+  25-tile `Bretagne2.j2k` can't be a case.
+
 Dispatch `GPU benchmarks` with `suite=routing`; the runner needs the
 `J2K_AUTO_ROUTING_MANIFEST` and `J2K_AUTO_ROUTING_ROOT` repository variables.
-Then verify the results and regenerate the tables:
+Without a registered runner, run the workflow's `Measure and verify` step by
+hand on the benchmark host. Then verify the results and regenerate the
+tables:
 
 ```bash
 cargo xtask auto-routing verify \
