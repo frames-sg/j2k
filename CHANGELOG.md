@@ -84,6 +84,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 - JPEG decoding is faster on x86-64 CPUs with AVX2: about 4-5% for 4:2:0
   images and 1-3% for other layouts, measured single-threaded on an AMD Zen 3
   CPU. 4:2:0 chroma upsampling and color conversion now run in one pass.
+- JPEG decoding is faster on AArch64: the NEON inverse DCT now works in
+  16-bit lanes with widening multiply-accumulates. Single-threaded on an
+  Apple M5 Max, 4:2:0 images decode 6% faster on a Super core and 8% faster
+  on a Performance core, 4:4:4 images 9% and 13%. Decoded pixels are
+  unchanged.
 - Codestreams that are cut off, such as the bytes a progressive viewer has
   fetched so far, can be decoded with
   `DecodeSettings::with_partial_codestream(true)`.
