@@ -2,8 +2,9 @@ use std::{ffi::OsString, fs, panic::catch_unwind, path::Path};
 
 use super::{
     cargo_oxide_build_command, codec_math_crate_path, compile_project, copy_file_as,
-    fallback_codec_math_crate_path, j2k_types_crate_path, skip_project,
-    stage_cuda_oxide_dependency_config, CudaOxideProject, CODEC_MATH_MANIFEST_DIR_ENV,
+    fallback_codec_math_crate_path, j2k_types_crate_path, shared_crate_manifest, skip_project,
+    stage_project, CudaOxideProject, SharedCrates, CODEC_MATH_MANIFEST_DIR_ENV,
+    SHARED_CRATE_EDITION, STAGED_J2K_TYPES_PATH,
 };
 
 struct TestDir(std::path::PathBuf);
@@ -109,7 +110,6 @@ fn template_staging_reports_source_context() {
         &project_dir,
         Path::new("missing.toml.in"),
         Path::new("Cargo.toml"),
-        &dir.0,
     )
     .expect_err("missing template returns an error");
     assert!(error.to_string().contains("missing.toml.in"));
@@ -197,11 +197,15 @@ fn non_linux_cuda_oxide_build_preserves_the_optional_placeholder_contract() {
         built_cfg: "test_cuda_oxide_built",
     };
 
+    let shared_crates = SharedCrates {
+        codec_math: "unused-codec-math".into(),
+        j2k_types: "unused-j2k-types".into(),
+    };
     assert!(!compile_project(
         Path::new("unused-manifest"),
         &dir.0,
         "aarch64-apple-darwin",
-        Path::new("unused-codec-math"),
+        &shared_crates,
         project,
         false,
     )
@@ -212,33 +216,194 @@ fn non_linux_cuda_oxide_build_preserves_the_optional_placeholder_contract() {
     );
 }
 
-#[test]
-fn staged_cuda_oxide_config_patches_the_versioned_j2k_types_package() {
-    let dir = TestDir::new("versioned-j2k-types");
-    let packaged = dir.0.join("packaged");
-    let codec_math = packaged.join("j2k-codec-math-0.10.0");
-    let j2k_types = packaged.join("j2k-types-0.10.0");
-    let project = dir.0.join("staged-project");
-    fs::create_dir_all(&codec_math).expect("create packaged codec math");
-    fs::create_dir_all(&j2k_types).expect("create packaged j2k types");
-    fs::write(
-        j2k_types.join("Cargo.toml"),
-        "[package]\nname='j2k-types'\n",
-    )
-    .expect("write j2k types manifest");
+fn write_file(path: &Path, contents: &str) {
+    fs::create_dir_all(path.parent().expect("file has a parent")).expect("create parent");
+    fs::write(path, contents).expect("write fixture file");
+}
 
-    let resolved = j2k_types_crate_path(&codec_math, "0.10.0").expect("locate versioned j2k types");
-    stage_cuda_oxide_dependency_config(&project, &resolved)
-        .expect("stage CUDA-Oxide dependency patch");
-
-    assert_eq!(resolved, j2k_types);
-    let config =
-        fs::read_to_string(project.join(".cargo/config.toml")).expect("read staged Cargo config");
-    assert_eq!(
-        config,
-        format!(
-            "[patch.crates-io]\nj2k-types = {{ path = {:?} }}\n",
-            j2k_types.to_string_lossy()
-        )
+/// Writes a kernel project template and packaged-style shared crates under
+/// `root`, the way a crates.io build sees them.
+fn write_packaged_sources(root: &Path) -> (std::path::PathBuf, SharedCrates) {
+    let registry = root.join("registry");
+    let source_dir = registry.join("j2k-cuda-example-0.10.0/src/cuda_oxide_example");
+    write_file(
+        &source_dir.join("Cargo.toml.in"),
+        "[package]\nname = \"host\"\n",
     );
+    write_file(&source_dir.join("rust-toolchain.toml"), "[toolchain]\n");
+    write_file(&source_dir.join("src/main.rs"), "fn main() {}\n");
+    write_file(
+        &source_dir.join("simt/Cargo.toml.in"),
+        "[dependencies]\nj2k-codec-math = { path = \"__J2K_CODEC_MATH_PATH__\" }\n",
+    );
+    write_file(&source_dir.join("simt/src/main.rs"), "fn main() {}\n");
+    write_file(&source_dir.join("simt/src/extra.rs"), "// extra\n");
+
+    let codec_math = registry.join("j2k-codec-math-0.10.0");
+    write_file(
+        &codec_math.join("Cargo.toml"),
+        "[package]\nname = \"j2k-codec-math\"\n[dependencies.j2k-types]\nversion = \"=0.10.0\"\n",
+    );
+    write_file(&codec_math.join("src/lib.rs"), "pub mod jpeg;\n");
+    write_file(&codec_math.join("src/jpeg/idct.rs"), "// idct\n");
+    write_file(&codec_math.join("generated/table.metal"), "// table\n");
+    let j2k_types = registry.join("j2k-types-0.10.0");
+    write_file(
+        &j2k_types.join("Cargo.toml"),
+        "[package]\nname = \"j2k-types\"\n",
+    );
+    write_file(&j2k_types.join("src/lib.rs"), "// types\n");
+    (
+        source_dir,
+        SharedCrates {
+            codec_math,
+            j2k_types,
+        },
+    )
+}
+
+fn collect_tree(root: &Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(root: &Path, dir: &Path, files: &mut Vec<(String, Vec<u8>)>) {
+        for entry in fs::read_dir(dir).expect("read staged directory") {
+            let path = entry.expect("staged entry").path();
+            if path.is_dir() {
+                walk(root, &path, files);
+            } else {
+                let relative = path.strip_prefix(root).expect("relative path");
+                files.push((
+                    relative.to_string_lossy().into_owned(),
+                    fs::read(&path).expect("read staged file"),
+                ));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(root, root, &mut files);
+    files.sort();
+    files
+}
+
+#[test]
+fn staged_projects_are_identical_wherever_the_sources_live() {
+    let dir = TestDir::new("path-independent-staging");
+    let mut trees = Vec::new();
+    for location in ["first", "a/much/longer/second/location"] {
+        let root = dir.0.join(location);
+        let (source_dir, shared_crates) = write_packaged_sources(&root);
+        let project_dir = root.join("out/cuda_oxide_example");
+        stage_project(
+            &source_dir,
+            &project_dir,
+            &shared_crates,
+            &["simt/src/extra.rs"],
+        )
+        .expect("stage project");
+
+        let tree = collect_tree(&project_dir);
+        for (path, bytes) in &tree {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(
+                !text.contains(dir.0.to_string_lossy().as_ref()),
+                "staged {path} names an absolute source path: {text}"
+            );
+        }
+        trees.push(tree);
+    }
+
+    assert_eq!(trees[0], trees[1]);
+    let files: Vec<&str> = trees[0].iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(
+        files,
+        [
+            "Cargo.toml",
+            "rust-toolchain.toml",
+            "simt/Cargo.toml",
+            "simt/deps/j2k-codec-math/Cargo.toml",
+            "simt/deps/j2k-codec-math/generated/table.metal",
+            "simt/deps/j2k-codec-math/src/jpeg/idct.rs",
+            "simt/deps/j2k-codec-math/src/lib.rs",
+            "simt/deps/j2k-types/Cargo.toml",
+            "simt/deps/j2k-types/src/lib.rs",
+            "simt/src/extra.rs",
+            "simt/src/main.rs",
+            "src/main.rs",
+        ]
+    );
+    let device_manifest = &trees[0][2].1;
+    assert_eq!(
+        String::from_utf8_lossy(device_manifest),
+        "[dependencies]\nj2k-codec-math = { path = \"deps/j2k-codec-math\" }\n"
+    );
+}
+
+#[test]
+fn restaging_removes_files_left_by_an_earlier_build_but_keeps_its_target_dir() {
+    let dir = TestDir::new("restaging");
+    let (source_dir, shared_crates) = write_packaged_sources(&dir.0);
+    let project_dir = dir.0.join("out/cuda_oxide_example");
+    // An earlier build script wrote a dependency patch with absolute paths.
+    write_file(
+        &project_dir.join(".cargo/config.toml"),
+        "[patch.crates-io]\n",
+    );
+    write_file(&project_dir.join("simt/src/removed.rs"), "// gone\n");
+    write_file(&project_dir.join("target/release/cached"), "cache\n");
+
+    stage_project(&source_dir, &project_dir, &shared_crates, &[]).expect("stage project");
+
+    assert!(!project_dir.join(".cargo").exists());
+    assert!(!project_dir.join("simt/src/removed.rs").exists());
+    assert!(project_dir.join("target/release/cached").is_file());
+}
+
+#[test]
+fn staged_shared_crate_manifests_match_the_workspace_crates() {
+    let crates_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates directory");
+    let workspace_manifest =
+        fs::read_to_string(crates_dir.join("../Cargo.toml")).expect("read workspace manifest");
+    let workspace_edition = workspace_manifest
+        .lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key.trim() == "edition").then(|| value.trim().trim_matches('"').to_string())
+        })
+        .expect("workspace manifest sets an edition");
+    assert_eq!(
+        SHARED_CRATE_EDITION, workspace_edition,
+        "update SHARED_CRATE_EDITION in staging.rs to the workspace edition"
+    );
+
+    // The staged manifests carry only the dependency edge between the two
+    // crates. A new dependency must be added to `stage_shared_crates` too.
+    for (crate_name, expected_dependencies) in [
+        ("j2k-codec-math", &["j2k-types"][..]),
+        ("j2k-types", &[][..]),
+    ] {
+        let manifest = fs::read_to_string(crates_dir.join(crate_name).join("Cargo.toml"))
+            .expect("read shared crate manifest");
+        assert!(
+            manifest.contains("edition.workspace = true"),
+            "{crate_name} must inherit the workspace edition"
+        );
+        assert!(
+            !manifest.contains("[features]"),
+            "{crate_name} gained features that the staged manifest doesn't declare"
+        );
+        let dependencies: Vec<&str> = manifest
+            .split("[dependencies]")
+            .nth(1)
+            .expect("manifest has a dependencies table")
+            .lines()
+            .take_while(|line| !line.starts_with('['))
+            .filter_map(|line| line.split_once('=').map(|(name, _)| name.trim()))
+            .collect();
+        assert_eq!(
+            dependencies, expected_dependencies,
+            "{crate_name} dependencies"
+        );
+    }
+    assert!(shared_crate_manifest("j2k-types", "").contains("edition = \"2021\""));
+    assert_eq!(STAGED_J2K_TYPES_PATH, "deps/j2k-types");
 }

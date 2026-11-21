@@ -12,9 +12,11 @@ use std::{
 
 mod staging;
 
+use staging::{
+    clear_staged_project, copy_project, stage_cuda_oxide_shared_prelude, stage_shared_crates,
+};
 #[cfg(test)]
-use staging::copy_file_as;
-use staging::{copy_project, stage_cuda_oxide_dependency_config, stage_cuda_oxide_shared_prelude};
+use staging::{copy_file_as, shared_crate_manifest, SHARED_CRATE_EDITION, STAGED_J2K_TYPES_PATH};
 
 const REQUIRE_CUDA_OXIDE_BUILD_ENV: &str = "J2K_REQUIRE_CUDA_OXIDE_BUILD";
 const CODEC_MATH_MANIFEST_DIR_ENV: &str = "DEP_J2K_CODEC_MATH_MANIFEST_DIR";
@@ -60,8 +62,8 @@ pub fn build_cuda_oxide_projects(
         env::var_os("CARGO_MANIFEST_DIR")
             .ok_or_else(|| io::Error::other("Cargo did not provide CARGO_MANIFEST_DIR"))?,
     );
-    let codec_math_crate_path = codec_math_crate_path(&manifest_dir)?;
-    emit_metadata(projects, aggregate_cfg, &codec_math_crate_path);
+    let shared_crates = SharedCrates::locate(&manifest_dir)?;
+    emit_metadata(projects, aggregate_cfg, &shared_crates);
     stage_cuda_oxide_shared_prelude(&out_dir)?;
 
     let require_cuda_oxide = env::var_os(REQUIRE_CUDA_OXIDE_BUILD_ENV).is_some();
@@ -73,7 +75,7 @@ pub fn build_cuda_oxide_projects(
             &manifest_dir,
             &out_dir,
             &host,
-            &codec_math_crate_path,
+            &shared_crates,
             *project,
             require_cuda_oxide,
         )? {
@@ -81,6 +83,25 @@ pub fn build_cuda_oxide_projects(
         }
     }
     Ok(())
+}
+
+/// The `j2k-codec-math` and `j2k-types` source directories that the device
+/// crates depend on.
+#[derive(Debug)]
+struct SharedCrates {
+    codec_math: PathBuf,
+    j2k_types: PathBuf,
+}
+
+impl SharedCrates {
+    fn locate(manifest_dir: &Path) -> io::Result<Self> {
+        let codec_math = codec_math_crate_path(manifest_dir)?;
+        let j2k_types = j2k_types_crate_path(&codec_math, PACKAGE_VERSION)?;
+        Ok(Self {
+            codec_math,
+            j2k_types,
+        })
+    }
 }
 
 fn codec_math_crate_path(manifest_dir: &Path) -> Result<PathBuf, io::Error> {
@@ -148,21 +169,16 @@ fn sibling_crate_path(manifest_dir: &Path, crate_name: &str, version: &str) -> i
 fn emit_metadata(
     projects: &[CudaOxideProject],
     aggregate_cfg: Option<&str>,
-    codec_math_crate_path: &Path,
+    shared_crates: &SharedCrates,
 ) {
-    for relative in [
-        "src/lib.rs",
-        "src/classic.rs",
-        "src/dwt.rs",
-        "src/jpeg.rs",
-        "src/jpeg/idct.rs",
-        "src/jpeg/lossless.rs",
-        "src/mct.rs",
+    // Cargo scans a listed directory recursively. These are the directories
+    // `stage_shared_crates` copies.
+    for directory in [
+        shared_crates.codec_math.join("src"),
+        shared_crates.codec_math.join("generated"),
+        shared_crates.j2k_types.join("src"),
     ] {
-        println!(
-            "cargo:rerun-if-changed={}",
-            codec_math_crate_path.join(relative).display()
-        );
+        println!("cargo:rerun-if-changed={}", directory.display());
     }
     for project in projects {
         for relative in [
@@ -196,7 +212,7 @@ fn compile_project(
     manifest_dir: &Path,
     out_dir: &Path,
     host: &str,
-    codec_math_crate_path: &Path,
+    shared_crates: &SharedCrates,
     project: CudaOxideProject,
     require_cuda_oxide: bool,
 ) -> io::Result<bool> {
@@ -218,7 +234,7 @@ fn compile_project(
     stage_project(
         &source_dir,
         &project_dir,
-        codec_math_crate_path,
+        shared_crates,
         project.extra_sources,
     )?;
 
@@ -275,20 +291,21 @@ fn compile_project(
     Ok(true)
 }
 
+/// Stages one CUDA-Oxide project so that nothing in it names an absolute
+/// path, which keeps its PTX the same wherever the sources live.
 fn stage_project(
     source_dir: &Path,
     project_dir: &Path,
-    codec_math_crate_path: &Path,
+    shared_crates: &SharedCrates,
     extra_sources: &[&str],
 ) -> io::Result<()> {
-    let j2k_types_crate_path = j2k_types_crate_path(codec_math_crate_path, PACKAGE_VERSION)?;
-    copy_project(
-        source_dir,
+    clear_staged_project(project_dir)?;
+    copy_project(source_dir, project_dir, extra_sources)?;
+    stage_shared_crates(
         project_dir,
-        codec_math_crate_path,
-        extra_sources,
-    )?;
-    stage_cuda_oxide_dependency_config(project_dir, &j2k_types_crate_path)
+        &shared_crates.codec_math,
+        &shared_crates.j2k_types,
+    )
 }
 
 fn cargo_oxide_build_status(
