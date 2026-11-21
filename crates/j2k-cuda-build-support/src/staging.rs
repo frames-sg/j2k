@@ -1,6 +1,6 @@
 use std::{fs, io, path::Path};
 
-const SIMT_PRELUDE: &[u8] = include_bytes!("cuda_oxide_simt_prelude.rs");
+pub(super) const SIMT_PRELUDE: &[u8] = include_bytes!("cuda_oxide_simt_prelude.rs");
 const CODEC_MATH_PATH_PLACEHOLDER: &str = "__J2K_CODEC_MATH_PATH__";
 
 /// Location of the staged `j2k-codec-math` copy, relative to the device crate.

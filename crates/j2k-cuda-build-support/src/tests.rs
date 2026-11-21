@@ -3,8 +3,8 @@ use std::{ffi::OsString, fs, panic::catch_unwind, path::Path};
 use super::{
     cargo_oxide_build_command, codec_math_crate_path, compile_project, copy_file_as,
     fallback_codec_math_crate_path, j2k_types_crate_path, shared_crate_manifest, skip_project,
-    stage_project, CudaOxideProject, SharedCrates, CODEC_MATH_MANIFEST_DIR_ENV,
-    SHARED_CRATE_EDITION, STAGED_J2K_TYPES_PATH,
+    source_digest, stage_project, BuildSettings, CudaOxideProject, SharedCrates,
+    CODEC_MATH_MANIFEST_DIR_ENV, SHARED_CRATE_EDITION, SIMT_PRELUDE, STAGED_J2K_TYPES_PATH,
 };
 
 struct TestDir(std::path::PathBuf);
@@ -181,39 +181,6 @@ fn packaged_j2k_types_lookup_reports_both_missing_sibling_locations() {
     let message = error.to_string();
     assert!(message.contains(dir.0.join("j2k-types").to_string_lossy().as_ref()));
     assert!(message.contains(dir.0.join("j2k-types-0.10.0").to_string_lossy().as_ref()));
-}
-
-#[test]
-fn non_linux_cuda_oxide_build_preserves_the_optional_placeholder_contract() {
-    let dir = TestDir::new("non-linux-placeholder");
-    let output_name = "test-kernel.ptx";
-    let project = CudaOxideProject {
-        feature_env: "CARGO_FEATURE_UNUSED_TEST_PROJECT",
-        source_dir: "unused-source",
-        output_name,
-        artifact_name: "unused-artifact.ptx",
-        display_name: "test CUDA-Oxide project",
-        extra_sources: &[],
-        built_cfg: "test_cuda_oxide_built",
-    };
-
-    let shared_crates = SharedCrates {
-        codec_math: "unused-codec-math".into(),
-        j2k_types: "unused-j2k-types".into(),
-    };
-    assert!(!compile_project(
-        Path::new("unused-manifest"),
-        &dir.0,
-        "aarch64-apple-darwin",
-        &shared_crates,
-        project,
-        false,
-    )
-    .expect("optional non-Linux build writes a placeholder"));
-    assert_eq!(
-        fs::read(dir.0.join(output_name)).expect("read placeholder"),
-        b".version 7.0\n.target sm_52\n.address_size 64\n\0"
-    );
 }
 
 fn write_file(path: &Path, contents: &str) {
@@ -406,4 +373,185 @@ fn staged_shared_crate_manifests_match_the_workspace_crates() {
     }
     assert!(shared_crate_manifest("j2k-types", "").contains("edition = \"2021\""));
     assert_eq!(STAGED_J2K_TYPES_PATH, "deps/j2k-types");
+}
+
+const PLACEHOLDER_PTX: &[u8] = b".version 7.0\n.target sm_52\n.address_size 64\n\0";
+const EXAMPLE_PROJECT: CudaOxideProject = CudaOxideProject {
+    feature_env: "CARGO_FEATURE_UNUSED_TEST_PROJECT",
+    source_dir: "src/cuda_oxide_example",
+    output_name: "cuda_oxide_example.ptx",
+    artifact_name: "unused-artifact.ptx",
+    display_name: "test CUDA-Oxide project",
+    extra_sources: &["simt/src/extra.rs"],
+    built_cfg: "test_cuda_oxide_built",
+};
+
+/// A packaged engine crate and its `OUT_DIR`, built on a host that can't run
+/// cargo-oxide, so every result comes from prebuilt or placeholder PTX.
+struct NonLinuxBuild {
+    _dir: TestDir,
+    manifest_dir: std::path::PathBuf,
+    out_dir: std::path::PathBuf,
+    shared_crates: SharedCrates,
+}
+
+impl NonLinuxBuild {
+    fn new(label: &str) -> Self {
+        let dir = TestDir::new(label);
+        let (source_dir, shared_crates) = write_packaged_sources(&dir.0);
+        let manifest_dir = source_dir
+            .parent()
+            .and_then(Path::parent)
+            .expect("engine crate directory")
+            .to_path_buf();
+        let out_dir = dir.0.join("out");
+        fs::create_dir_all(&out_dir).expect("create OUT_DIR");
+        Self {
+            _dir: dir,
+            manifest_dir,
+            out_dir,
+            shared_crates,
+        }
+    }
+
+    fn compile(&self, arch: &str, rebuild: bool, require: bool) -> std::io::Result<bool> {
+        let settings = BuildSettings {
+            arch: arch.to_string(),
+            rebuild,
+            require_cuda_oxide: require,
+        };
+        compile_project(
+            &self.manifest_dir,
+            &self.out_dir,
+            "aarch64-apple-darwin",
+            &self.shared_crates,
+            EXAMPLE_PROJECT,
+            &settings,
+        )
+    }
+
+    fn output(&self) -> Vec<u8> {
+        fs::read(self.out_dir.join(EXAMPLE_PROJECT.output_name)).expect("read output PTX")
+    }
+
+    fn recorded_digest(&self) -> String {
+        fs::read_to_string(self.out_dir.join("cuda_oxide_example.sources"))
+            .expect("read OUT_DIR digest")
+    }
+
+    /// Ships `ptx` as the crate's prebuilt PTX, recorded against the sources
+    /// as staged now.
+    fn ship_prebuilt(&self, ptx: &[u8]) {
+        self.compile("sm_80", false, false).expect("stage once");
+        let directory = self.manifest_dir.join("ptx");
+        fs::create_dir_all(&directory).expect("create ptx dir");
+        fs::write(directory.join("cuda_oxide_example.ptx"), ptx).expect("write prebuilt PTX");
+        fs::write(
+            directory.join("cuda_oxide_example.sources"),
+            self.recorded_digest(),
+        )
+        .expect("write prebuilt digest");
+    }
+}
+
+#[test]
+fn non_linux_build_without_prebuilt_ptx_writes_the_placeholder_and_a_digest() {
+    let build = NonLinuxBuild::new("non-linux-placeholder");
+
+    assert!(!build
+        .compile("sm_80", false, false)
+        .expect("optional non-Linux build writes a placeholder"));
+    assert_eq!(build.output(), PLACEHOLDER_PTX);
+    let digest = build.recorded_digest();
+    assert!(digest.starts_with("fnv1a64=") && digest.ends_with(" arch=sm_80\n"));
+
+    let error = build
+        .compile("sm_80", false, true)
+        .expect_err("a required build without PTX is an error");
+    assert!(error.to_string().contains("requires a Linux host"));
+}
+
+#[test]
+fn fresh_prebuilt_ptx_is_used_without_cargo_oxide() {
+    let build = NonLinuxBuild::new("fresh-prebuilt");
+    build.ship_prebuilt(b".version 7.0\n.target sm_80\n");
+
+    assert!(build
+        .compile("sm_80", false, true)
+        .expect("fresh prebuilt PTX satisfies a required build"));
+    assert_eq!(build.output(), b".version 7.0\n.target sm_80\n\0");
+}
+
+#[test]
+fn prebuilt_ptx_is_not_used_after_its_sources_change() {
+    let build = NonLinuxBuild::new("stale-prebuilt");
+    build.ship_prebuilt(b".version 7.0\n.target sm_80\n");
+    let shipped_digest = build.recorded_digest();
+    fs::write(
+        build
+            .manifest_dir
+            .join("src/cuda_oxide_example/simt/src/extra.rs"),
+        "// edited kernel\n",
+    )
+    .expect("edit kernel source");
+
+    assert!(build
+        .compile("sm_80", false, true)
+        .expect_err("stale PTX must not satisfy a required build")
+        .to_string()
+        .contains("requires a Linux host"));
+    assert_ne!(build.recorded_digest(), shipped_digest);
+    assert!(!build.compile("sm_80", false, false).expect("placeholder"));
+    assert_eq!(build.output(), PLACEHOLDER_PTX);
+}
+
+#[test]
+fn prebuilt_ptx_without_a_digest_is_not_used() {
+    let build = NonLinuxBuild::new("undigested-prebuilt");
+    build.ship_prebuilt(b".version 7.0\n.target sm_80\n");
+    fs::remove_file(build.manifest_dir.join("ptx/cuda_oxide_example.sources"))
+        .expect("remove digest");
+
+    assert!(!build.compile("sm_80", false, false).expect("placeholder"));
+    assert_eq!(build.output(), PLACEHOLDER_PTX);
+}
+
+#[test]
+fn rebuild_requests_and_other_architectures_bypass_prebuilt_ptx() {
+    let build = NonLinuxBuild::new("bypass-prebuilt");
+    build.ship_prebuilt(b".version 7.0\n.target sm_80\n");
+
+    assert!(!build.compile("sm_80", true, false).expect("placeholder"));
+    assert_eq!(build.output(), PLACEHOLDER_PTX);
+    assert!(!build.compile("sm_89", false, false).expect("placeholder"));
+    assert_eq!(build.output(), PLACEHOLDER_PTX);
+    assert!(build.recorded_digest().ends_with(" arch=sm_89\n"));
+}
+
+#[test]
+fn source_digests_match_across_locations_and_track_the_architecture() {
+    let dir = TestDir::new("digest-locations");
+    let mut digests = Vec::new();
+    for location in ["one", "two/nested/deeper"] {
+        let root = dir.0.join(location);
+        let (source_dir, shared_crates) = write_packaged_sources(&root);
+        let project_dir = root.join("out/cuda_oxide_example");
+        stage_project(
+            &source_dir,
+            &project_dir,
+            &shared_crates,
+            &["simt/src/extra.rs"],
+        )
+        .expect("stage project");
+        // A device build's cache must not change the digest.
+        write_file(&project_dir.join("target/release/cache"), "cache\n");
+        digests.push(
+            source_digest(&project_dir, SIMT_PRELUDE, "sm_80").expect("digest staged project"),
+        );
+        assert_ne!(
+            source_digest(&project_dir, SIMT_PRELUDE, "sm_89").expect("digest"),
+            digests[digests.len() - 1]
+        );
+    }
+    assert_eq!(digests[0], digests[1]);
 }

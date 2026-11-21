@@ -8,10 +8,14 @@
 
 This crate shares build-script code between J2K's CUDA engine crates; use
 [`j2k-cuda`](https://crates.io/crates/j2k-cuda) instead. It stages each
-CUDA-Oxide kernel project and, on Linux, compiles it to PTX with
+CUDA-Oxide kernel project. When the engine crate has prebuilt PTX in its
+`ptx/` directory that was built from exactly those sources for `sm_80`, it
+uses that PTX. Otherwise, on Linux, it compiles the project with
 `cargo oxide build`. On other hosts, or when the CUDA-Oxide toolchain is
 missing, it writes placeholder PTX, and calling those kernels returns an
-error. Set `J2K_REQUIRE_CUDA_OXIDE_BUILD=1` to make that a build error instead.
+error. Set `J2K_REQUIRE_CUDA_OXIDE_BUILD=1` to make that a build error
+instead, and `J2K_CUDA_OXIDE_REBUILD=1` to compile from source even when
+prebuilt PTX exists.
 
 <!-- j2k-crate-footer -->
 

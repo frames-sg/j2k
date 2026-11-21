@@ -71,6 +71,7 @@ when one of their `cuda-oxide-*` features is enabled.
 | --- | --- | --- | --- |
 | `J2K_CUDA_OXIDE_ARCH` | GPU architecture to build the CUDA kernels for, passed to `cargo oxide build --arch`. | `sm_80` | Experimental |
 | `J2K_REQUIRE_CUDA_OXIDE_BUILD` | Makes a kernel that fails to build a build error. Without it, the build prints a warning and skips that kernel, and the CUDA paths that need it return an error at run time. | Off | Experimental |
+| `J2K_CUDA_OXIDE_REBUILD` | Builds the CUDA kernels from source with `cargo oxide build` even when the crate ships prebuilt PTX for them. | Off | Experimental |
 
 Variables used by tests, benchmarks, CI, and `cargo xtask` are listed in the
 [contributor book](../contributor-book/environment-variables.md).

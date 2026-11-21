@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-include = ["Cargo.toml", "README.md", "benches/**", "build.rs", "src/**"]
+include = ["Cargo.toml", "README.md", "benches/**", "build.rs", "ptx/**", "src/**"]
 
 [package.metadata.docs.rs]
 all-features = true
