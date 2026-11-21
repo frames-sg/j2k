@@ -5,8 +5,8 @@ use j2k_core::{CompressedPayloadKind as Payload, CompressedTransferSyntax as Syn
 
 use crate::routing::promotion::{PromotionCell, PromotionOperation as Operation};
 
-const CUDA_PART1: &str = "9d0cedba59f2364ef1d9b33a0bf100a85d7f79a91da4ce7da4569c29bf53a75d";
-const CUDA_PART15: &str = "fa5dcfcd6b904b051dfd083e1d36860f83ea5ae15ca989baf4ed9e671491f17d";
+const CUDA_PART1: &str = "6e5221370c365de828e7726e2d955396be8eac52cdb14d09d9a42705afc6d99a";
+const CUDA_PART15: &str = "fbca5ff2b50340d65763e689fea9b5cd986911fe89dada1b48787bcd3c664ecb";
 
 pub(crate) const SOURCE_EVIDENCE: &[&str] = &[CUDA_PART1, CUDA_PART15];
 

@@ -315,19 +315,20 @@ thresholds are in
   took the same time on both, and smaller images took 1.7 to 4.4 times as
   long on Metal. Lossy encodes took 2.5 to 21 times as long on Metal in all
   14 cases, so `Auto` encodes them on the CPU.
-- CUDA decode (2026-11-20 on cuda, at commit `0c61cb29`; classic images from
+- CUDA decode (2026-11-21 on cuda, at commit `57779fc2`; classic images from
   OpenJPEG's test data at 256 x 149, 640 x 480, and 2592 x 1944, and the
   T.803 HTJ2K and JPH files): 28 of 44 cells go to CUDA.
-  - Batches of 16 of one repeated classic image were 76% to 85% faster on
-    CUDA at every size measured: from 256 x 149 for RGB8 lossless and from
-    640 x 480 for the rest.
   - Single classic images go to CUDA only when large. At 2592 x 1944 a full
-    decode was 38% to 77% faster. At 640 x 480 only RGB8 lossless qualified
-    (11% faster); the other three took 11% to 155% longer on CUDA. Regions
+    decode was 44% to 78% faster. At 640 x 480 only RGB8 lossless qualified
+    (11% faster); the other three took 17% to 134% longer on CUDA. Regions
     and half-size decodes go to CUDA from a 1296 x 972 output, except Gray8
     lossy, where both were slower.
+  - Batches of 16 copies of one classic image were 77% to 87% faster on CUDA
+    at every size measured: from 256 x 149 for RGB8 lossless and from
+    640 x 480 for the rest. CUDA plans, uploads, and decodes all 16 copies in
+    one batch, while the CPU decodes them one after another.
   - HTJ2K and JPH decodes of the T.803 inputs (640 x 480 and 768 x 512) were
-    39% to 84% faster on CUDA.
+    39% to 87% faster on CUDA.
 
   The classic cells cover raw codestreams without JP2 color handling.
 - CUDA encode took 5 to 16 times as long as the CPU in all 14 cases measured
