@@ -33,6 +33,12 @@ pub(super) fn build_direct_color_region_plan(
 
     validate_region(roi, parsed.info.dimensions)?;
     let image = backend::image_at_scale(input, DecodeSettings::default(), scale)?;
+    // The plan's `f32` reversible transforms must be exact whatever the code
+    // blocks hold; the image decoder takes the others (see
+    // `Image::reversible_transforms_fit_f32`).
+    if !image.reversible_transforms_fit_f32().unwrap_or(true) {
+        return Ok(None);
+    }
     // The reduced samples `roi` covers on the reference grid, as the
     // single-image decoder decodes them.
     let output_region = crate::adapter::device_plan::reference_grid_covering(

@@ -169,7 +169,7 @@ fn decode_tiles(
                     return None;
                 }
             }
-            Some(Totals::of(&ctx))
+            Some(Totals::of(&mut ctx))
         })
         .try_reduce(Totals::default, |a, b| Some(a.plus(b)))?;
     // A poisoned queue stops the workers before every tile is claimed.
@@ -185,7 +185,7 @@ fn decode_tiles(
     tile_ctx.stored_plane_samples = tile_ctx
         .stored_plane_samples
         .saturating_add(totals.stored_plane_samples);
-    Some(())
+    totals.hand_exact_rct_tiles_to(tile_ctx)
 }
 
 /// Whether a full-image float decode of 1x1 sampled components stores every tile
@@ -288,27 +288,42 @@ fn push_reserved<T>(values: &mut Vec<T>, value: T) -> Option<()> {
 }
 
 /// What the workers add to the caller's counts. They run at once, so their
-/// workspace peaks add up.
-#[derive(Default, Clone, Copy)]
+/// workspace peaks add up. The tiles whose inverse RCT runs in integers
+/// pass to the caller, which transforms the planes.
+#[derive(Default)]
 struct Totals {
     counters: DecodeDebugCounters,
     peak: WorkspaceBytes,
     stored_plane_samples: usize,
     streamed_samples: usize,
+    exact_rct_tiles: Vec<super::reversible_exact::ExactRctTile>,
 }
 
 impl Totals {
     /// What a worker's decodes with `ctx` add.
-    fn of(ctx: &TileDecodeContext) -> Self {
+    fn of(ctx: &mut TileDecodeContext) -> Self {
         Self {
             peak: ctx.debug_counters.workspace_peak.bytes(),
             counters: ctx.debug_counters,
             stored_plane_samples: ctx.stored_plane_samples,
             streamed_samples: ctx.streamed_samples,
+            exact_rct_tiles: core::mem::take(&mut ctx.exact_rct_tiles),
         }
     }
 
-    fn plus(mut self, other: Self) -> Self {
+    /// Pass the tiles whose inverse RCT runs in integers to the caller,
+    /// which transforms the planes.
+    fn hand_exact_rct_tiles_to(mut self, tile_ctx: &mut TileDecodeContext) -> Option<()> {
+        tile_ctx
+            .exact_rct_tiles
+            .try_reserve(self.exact_rct_tiles.len())
+            .ok()?;
+        tile_ctx.exact_rct_tiles.append(&mut self.exact_rct_tiles);
+        Some(())
+    }
+
+    fn plus(mut self, mut other: Self) -> Self {
+        self.exact_rct_tiles.append(&mut other.exact_rct_tiles);
         add_counts(&mut self.counters, &other.counters);
         add_region_counts(&mut self.counters, &other.counters);
         self.peak = self.peak.plus(other.peak);
@@ -328,6 +343,8 @@ fn add_counts(into: &mut DecodeDebugCounters, from: &DecodeDebugCounters) {
     #[cfg(test)]
     {
         into.deferred_zeroed_coefficients += from.deferred_zeroed_coefficients;
+        into.integer_idwt_components += from.integer_idwt_components;
+        into.integer_rct_tiles += from.integer_rct_tiles;
     }
 }
 
@@ -497,7 +514,7 @@ fn run_region_workers(
                         return None;
                     }
                 }
-                Some(Totals::of(&ctx))
+                Some(Totals::of(&mut ctx))
             });
             if decoded.is_none() {
                 stop.store(true, Ordering::Relaxed);

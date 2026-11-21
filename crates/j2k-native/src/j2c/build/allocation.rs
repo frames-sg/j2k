@@ -617,6 +617,29 @@ pub(crate) fn lay_out_whole_region_coefficients(
     Ok(())
 }
 
+/// Hold the tile's coefficients as integers beside the floats, within the
+/// cap, for a component whose decoded coefficients need the exact
+/// reversible transforms (see `decode::reversible_exact`). The integer
+/// storage stays for the rest of the tile; the next tile's build releases it.
+pub(crate) fn convert_coefficients_to_integers(
+    storage: &mut DecompositionStorage<'_>,
+) -> Result<()> {
+    let length = storage.coefficients.len();
+    let mut budget =
+        reuse::ReallocationBudget::from_live_bytes(storage.structural_workspace_bytes)?;
+    budget.reserve_zeroed(&mut storage.coefficients_i64, length)?;
+    storage.structural_workspace_bytes = budget.live_bytes();
+    storage.coefficients_i64.clear();
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "reversible coefficients are integers below 2^24, which convert exactly"
+    )]
+    storage
+        .coefficients_i64
+        .extend(storage.coefficients.iter().map(|&value| value as i64));
+    Ok(())
+}
+
 pub(crate) fn release_unused_roi_workspace(
     storage: &mut DecompositionStorage<'_>,
     component_count: usize,

@@ -800,6 +800,29 @@ impl<'a> Image<'a> {
         self.max_reduction_levels_with_operation_control(&crate::DecodeOperationControl::default())
     }
 
+    /// Whether every value the reversible 5/3 wavelet and colour transforms
+    /// can compute for this codestream, whatever its code blocks hold, is an
+    /// integer of magnitude at most 2^24, which `f32` holds exactly.
+    ///
+    /// The bound follows each sub-band's coefficient range, set by the
+    /// quantization exponents, guard bits and ROI shift of every tile
+    /// (tile-part overrides included), through each lifting step. Encoders
+    /// stay within it for samples of 16 bits and fewer; a crafted exponent
+    /// can leave it. Components coded otherwise count as within it.
+    ///
+    /// # Errors
+    /// Returns a header/tile validation or resource-limit error.
+    #[doc(hidden)]
+    pub fn reversible_transforms_fit_f32(&self) -> Result<bool> {
+        let control = crate::DecodeOperationControl::default();
+        j2c::reversible_transforms_fit_f32(
+            self.codestream,
+            &self.header,
+            control.baseline(self.retained_planning_bytes()?)?,
+            &control,
+        )
+    }
+
     /// Query effective reductions under this operation's memory and cancellation policy.
     ///
     /// # Errors

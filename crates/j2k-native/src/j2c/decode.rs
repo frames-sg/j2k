@@ -41,6 +41,9 @@ mod parallel_bands;
 mod peak;
 mod planes_floor;
 mod reuse;
+mod reversible_exact;
+#[cfg(test)]
+pub(crate) use reversible_exact::KEEP_WIDE_SAMPLES;
 mod state;
 mod store;
 mod subband;
@@ -161,6 +164,7 @@ fn run_decode_with_capacity_retry<'a>(
     );
 
     ctx.tile_decode_context.streamed_samples = 0;
+    ctx.tile_decode_context.exact_rct_tiles.clear();
     let first_result = decode(ctx);
     let result = ctx.retry_without_retained_scratch_on_capacity(
         retained_scratch_bytes,
@@ -169,6 +173,7 @@ fn run_decode_with_capacity_retry<'a>(
     );
 
     ctx.release_storage_after_decode(result.is_ok());
+    ctx.tile_decode_context.exact_rct_tiles = Vec::new();
     let retained_component_bytes = ctx.tile_decode_context.retained_channel_bytes()?;
     let retained_tier1_bytes = ctx.tile_decode_context.retained_tier1_bytes()?;
     let retained_idwt_bytes = ctx.tile_decode_context.idwt_capacity_bytes()?;
@@ -498,7 +503,9 @@ fn apply_inverse_mct(
     ht_decoder: &mut Option<&mut dyn HtCodeBlockDecoder>,
     parallel: bool,
 ) -> Result<()> {
-    if !mct_matches_first_tile(tiles) {
+    // A tile whose colour transform runs in integers transforms its own
+    // samples, as tiles with their own MCT do.
+    if !mct_matches_first_tile(tiles) || !tile_ctx.exact_rct_tiles.is_empty() {
         return apply_inverse_mct_per_tile(tile_ctx, header, tiles);
     }
     mct::apply_inverse(
@@ -642,6 +649,7 @@ fn choose_region_idwt(
     }
     ctx.tile_decode_context.stream_rows = stream_rows;
     ctx.tile_decode_context.streamed_samples = 0;
+    ctx.tile_decode_context.exact_rct_tiles.clear();
     let (structural_workspace_bytes, reused_baseline) = if stream_rows {
         ctx.release_retained_before_streaming(structural_workspace_bytes, reused_baseline)?
     } else {
@@ -819,6 +827,13 @@ pub(crate) struct DecodeDebugCounters {
     pub(crate) pool_band_fallbacks: usize,
     /// Pool bands planned in parts, summed over decoded tiles.
     pub(crate) pool_band_parts: usize,
+    /// Tile-components whose decoded coefficients took the IDWT to
+    /// integers, and tiles whose inverse RCT ran in integers for them (see
+    /// `reversible_exact`).
+    #[cfg(test)]
+    pub(crate) integer_idwt_components: usize,
+    #[cfg(test)]
+    pub(crate) integer_rct_tiles: usize,
     /// The bytes the decode's budget starts from after `reset`, retained
     /// capacity included.
     pub(crate) decode_baseline_bytes: usize,
@@ -1302,9 +1317,17 @@ fn decode_components<'a>(
         )?;
     }
 
+    // A tile whose header doesn't prove its f32 reversible transforms exact
+    // checks its decoded coefficients before each whole-window IDWT, which
+    // then runs as a whole: it never fuses its last level into the pack.
+    // The row-streamed region IDWT keeps the f32 transforms.
+    let data_check = !storage.line_region_idwt
+        && !tile_ctx.stream_rows
+        && reversible_exact::tile_needs_data_check(tile);
+    let mut sample_bounds = reversible_exact::TileSampleBounds::default();
     // Unlike before, we interleave the apply_idwt and store stages
     // for each component tile so we can reuse allocations better.
-    tile_ctx.fused_last_level = matches!(output, TileOutput::Planes)
+    tile_ctx.fused_last_level = (matches!(output, TileOutput::Planes) && !data_check)
         .then(|| fused_last_level(tile, header, tile_ctx, storage, ht_decoder.is_some()))
         .flatten();
     let fused = tile_ctx.fused_last_level.is_some();
@@ -1344,33 +1367,46 @@ fn decode_components<'a>(
             // Next, we apply the inverse discrete wavelet transform. A last level
             // left to the pack ends at its LL band.
             let stage_start = profile::profile_now(profile_enabled);
-            let idwt_final_shift = if !tile.mct
-                && tile_ctx.output_region.is_none()
-                && tile_ctx.fused_last_level.is_none()
-                && ht_decoder.is_none()
-                && matches!(output, TileOutput::Planes)
-                && component_info.size_info.horizontal_resolution == 1
-                && component_info.size_info.vertical_resolution == 1
-            {
-                mct::SampleShift::for_transform(
-                    component_info.unsigned_level_shift(),
-                    component_info.wavelet_transform(),
-                    tile_ctx.round_irreversible_output,
-                )
+            let parallel = cpu_decode_parallelism == CpuDecodeParallelism::Auto;
+            if data_check {
+                reversible_exact::apply_idwt(
+                    tile,
+                    idx,
+                    header,
+                    tile_ctx,
+                    storage,
+                    ht_decoder,
+                    parallel,
+                    &mut sample_bounds,
+                )?;
             } else {
-                mct::SampleShift::Copy
-            };
-            let idwt_result = idwt::apply(
-                storage,
-                tile_ctx,
-                idx,
-                header,
-                component_info.wavelet_transform(),
-                ht_decoder,
-                cpu_decode_parallelism == CpuDecodeParallelism::Auto,
-                idwt_final_shift,
-            );
-            idwt_result?;
+                let idwt_final_shift = if !tile.mct
+                    && tile_ctx.output_region.is_none()
+                    && tile_ctx.fused_last_level.is_none()
+                    && ht_decoder.is_none()
+                    && matches!(output, TileOutput::Planes)
+                    && component_info.size_info.horizontal_resolution == 1
+                    && component_info.size_info.vertical_resolution == 1
+                {
+                    mct::SampleShift::for_transform(
+                        component_info.unsigned_level_shift(),
+                        component_info.wavelet_transform(),
+                        tile_ctx.round_irreversible_output,
+                    )
+                } else {
+                    mct::SampleShift::Copy
+                };
+                idwt::apply(
+                    storage,
+                    tile_ctx,
+                    idx,
+                    header,
+                    component_info.wavelet_transform(),
+                    ht_decoder,
+                    parallel,
+                    idwt_final_shift,
+                )?;
+            }
             record_workspace(tile_ctx, storage, 0)?;
             profile_timings.idwt_us += profile::elapsed_us(stage_start);
         }
@@ -1407,6 +1443,9 @@ fn decode_components<'a>(
         }
         record_workspace(tile_ctx, storage, 0)?;
         profile_timings.store_us += profile::elapsed_us(stage_start);
+    }
+    if data_check {
+        sample_bounds.finish(tile, tile_ctx)?;
     }
 
     Ok(())

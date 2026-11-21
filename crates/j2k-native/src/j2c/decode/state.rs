@@ -463,6 +463,9 @@ pub(crate) struct TileDecodeContext {
     /// The final IDWT level and shift a single-component grayscale decode left
     /// to the caller's native sample pack.
     pub(crate) deferred_gray_last_level: Option<(idwt::LastLevel, mct::SampleShift)>,
+    /// Tiles whose inverse RCT runs in integers: their samples' bounds
+    /// don't show the `f32` transform exact (see `reversible_exact`).
+    pub(crate) exact_rct_tiles: Vec<super::reversible_exact::ExactRctTile>,
     /// The last IDWT level this decode leaves to the RGB8 pack with the
     /// deferred MCT: the IDWT stops one level short, at the level's LL band,
     /// and each plane receives the level's other sub-bands instead of samples.

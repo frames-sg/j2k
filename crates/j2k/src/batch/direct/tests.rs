@@ -37,3 +37,45 @@ fn htj2k_eligibility_accepts_raw_and_jp2_wrapped_inputs() {
     assert!(!input_declares_htj2k(&malformed_jp2));
     assert!(!input_declares_htj2k(&malformed_jp2[..8]));
 }
+
+/// `codestream` with every exponent of its main no-quantization QCD raised
+/// by `raise`.
+fn with_raised_qcd_exponents(codestream: &[u8], raise: u8) -> Vec<u8> {
+    let mut bytes = codestream.to_vec();
+    let mut at = 2;
+    loop {
+        let marker = u16::from_be_bytes([bytes[at], bytes[at + 1]]);
+        assert_ne!(marker, 0xFF90, "a QCD in the main header");
+        let length = usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
+        if marker == 0xFF5C {
+            for exponent in &mut bytes[at + 5..at + 2 + length] {
+                *exponent += raise << 3;
+            }
+            return bytes;
+        }
+        at += 2 + length;
+    }
+}
+
+/// The direct colour plan's `f32` reversible transforms need the header to
+/// bound them; a stream whose header doesn't decodes without the plan.
+#[test]
+fn direct_color_plans_need_a_header_that_bounds_the_reversible_transforms() {
+    let pixels = (0..64 * 64 * 3)
+        .map(|idx| u8::try_from((idx * 11 + idx / 3) & 0xff).expect("masked fixture byte"))
+        .collect::<Vec<_>>();
+    let options = EncodeOptions {
+        reversible: true,
+        num_decomposition_levels: 5,
+        ..EncodeOptions::default()
+    };
+    let source = encode_htj2k(&pixels, 64, 64, 3, 8, false, &options).expect("encode HTJ2K");
+    let roi = Rect::full((64, 64));
+    let plan = |input: &[u8]| {
+        build_direct_color_region_plan(input, roi, Downscale::None)
+            .expect("direct colour planning")
+            .is_some()
+    };
+    assert!(plan(&source));
+    assert!(!plan(&with_raised_qcd_exponents(&source, 10)));
+}

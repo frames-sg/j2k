@@ -107,7 +107,63 @@ pub(super) fn apply_inverse_mct_per_tile(
             "tiles that differ in their multi-component transform need 1x1 sampled float components"
         ));
     }
-    let (plane_rect, stride) = tile_ctx.output_region.map_or_else(
+    let (plane_rect, stride) = plane_rect_and_stride(header, tile_ctx);
+    let round_irreversible_output = tile_ctx.round_irreversible_output;
+    // The wide samples are read here once; the decode keeps none of them.
+    let exact_rct_tiles = core::mem::take(&mut tile_ctx.exact_rct_tiles);
+    let [first, second, third, extra @ ..] = &mut tile_ctx.channel_data[..] else {
+        // As `mct::apply_inverse` treats an MCT of fewer than three planes.
+        if header.strict {
+            bail!(ColorError::Mct);
+        }
+        return Ok(());
+    };
+    for tile in tiles.iter().filter(|tile| tile.mct) {
+        let infos = &tile.component_infos;
+        let transform = infos[0].wavelet_transform();
+        if infos[1].wavelet_transform() != transform || infos[2].wavelet_transform() != transform {
+            bail!(ColorError::Mct);
+        }
+        let rect = mct_tile_rect(tile, header, plane_rect)?;
+        if rect.is_empty() {
+            continue;
+        }
+        let exact = exact_rct_tiles.iter().find(|exact| exact.tile == tile.idx);
+        let width = rect.width() as usize;
+        for (index, y) in (rect.y0..rect.y1).enumerate() {
+            let start = (y - plane_rect.y0) as usize * stride + (rect.x0 - plane_rect.x0) as usize;
+            let row = start..start + width;
+            let rows = (
+                plane_row(first, &row)?,
+                plane_row(second, &row)?,
+                plane_row(third, &row)?,
+            );
+            if let Some(exact) = exact {
+                let wide = index * width..(index + 1) * width;
+                mct::apply_inverse_rct_rows_exact(infos, rows, exact.wide_rows(&wide)?);
+            } else {
+                mct::apply_inverse_rows(infos, round_irreversible_output, rows);
+            }
+            for (plane, info) in extra.iter_mut().zip(&infos[3..]) {
+                SampleShift::for_transform(
+                    info.unsigned_level_shift(),
+                    info.wavelet_transform(),
+                    round_irreversible_output,
+                )
+                .apply(plane_row(plane, &row)?);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The rectangle of the component planes on the reference grid, and their
+/// row stride: the image, or the region a region decode holds.
+pub(super) fn plane_rect_and_stride(
+    header: &Header<'_>,
+    tile_ctx: &TileDecodeContext,
+) -> (IntRect, usize) {
+    tile_ctx.output_region.map_or_else(
         || {
             let (x, y) = output_grid_offset(&header.size_data);
             let (width, height) = (
@@ -122,52 +178,27 @@ pub(super) fn apply_inverse_mct_per_tile(
                 region.width as usize,
             )
         },
-    );
-    let round_irreversible_output = tile_ctx.round_irreversible_output;
-    let [first, second, third, extra @ ..] = &mut tile_ctx.channel_data[..] else {
-        // As `mct::apply_inverse` treats an MCT of fewer than three planes.
-        if header.strict {
-            bail!(ColorError::Mct);
-        }
-        return Ok(());
-    };
-    for tile in tiles.iter().filter(|tile| tile.mct) {
-        let infos = &tile.component_infos;
-        let transform = infos[0].wavelet_transform();
-        if infos[1].wavelet_transform() != transform || infos[2].wavelet_transform() != transform {
-            bail!(ColorError::Mct);
-        }
-        let resolution = infos[0]
-            .num_resolution_levels()
-            .checked_sub(1)
-            .and_then(|levels| levels.checked_sub(header.skipped_resolution_levels))
-            .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-        let rect = ResolutionTile::new(ComponentTile::new(tile, &infos[0]), resolution)
+    )
+}
+
+/// The samples of `tile` within `plane_rect` that its inverse MCT
+/// transforms, those of its first component at the decoded resolution.
+pub(super) fn mct_tile_rect(
+    tile: &Tile<'_>,
+    header: &Header<'_>,
+    plane_rect: IntRect,
+) -> Result<IntRect> {
+    let info = &tile.component_infos[0];
+    let resolution = info
+        .num_resolution_levels()
+        .checked_sub(1)
+        .and_then(|levels| levels.checked_sub(header.skipped_resolution_levels))
+        .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+    Ok(
+        ResolutionTile::new(ComponentTile::new(tile, info), resolution)
             .rect
-            .intersect(plane_rect);
-        if rect.is_empty() {
-            continue;
-        }
-        for y in rect.y0..rect.y1 {
-            let start = (y - plane_rect.y0) as usize * stride + (rect.x0 - plane_rect.x0) as usize;
-            let row = start..start + rect.width() as usize;
-            let rows = (
-                plane_row(first, &row)?,
-                plane_row(second, &row)?,
-                plane_row(third, &row)?,
-            );
-            mct::apply_inverse_rows(infos, round_irreversible_output, rows);
-            for (plane, info) in extra.iter_mut().zip(&infos[3..]) {
-                SampleShift::for_transform(
-                    info.unsigned_level_shift(),
-                    info.wavelet_transform(),
-                    round_irreversible_output,
-                )
-                .apply(plane_row(plane, &row)?);
-            }
-        }
-    }
-    Ok(())
+            .intersect(plane_rect),
+    )
 }
 
 /// Transform one row of each component of `tile` as a region decode's
