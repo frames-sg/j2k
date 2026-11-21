@@ -20,6 +20,7 @@ mod jpeg_encode_matrix;
 mod jpeg_entropy_stage;
 mod jpeg_fixtures;
 mod lossless_matrix;
+pub mod malformed;
 mod manifest;
 mod metal;
 mod packet_edits;
