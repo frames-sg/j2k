@@ -23,8 +23,32 @@ impl BatchWorker {
         self.ctx.cpu_decode_parallelism()
     }
 
+    /// Parallelism of this worker's next decodes, on every route: owned
+    /// batch images, offset plans and the free batch functions' tiles.
     pub(crate) fn set_owned_inner_parallelism(&mut self, parallelism: CpuDecodeParallelism) {
+        let parallelism = if self.inner_parallel_allowed {
+            parallelism
+        } else {
+            CpuDecodeParallelism::Serial
+        };
         self.owned_inner_parallelism = parallelism;
+        self.ctx.set_cpu_decode_parallelism(parallelism);
+    }
+
+    /// The leased pool this worker's parallel region decodes run on while it
+    /// runs on a spawned thread (see `BatchThreads::inner_pool`).
+    pub(crate) fn set_inner_pool(&mut self, pool: Option<std::sync::Arc<rayon::ThreadPool>>) {
+        self.inner_pool = pool;
+    }
+
+    /// Whether the batch this worker runs in may parallelize inside an
+    /// image (see `BatchThreads`); when not, the worker decodes serially
+    /// whatever parallelism it is given until this is set again.
+    pub(crate) fn allow_inner_parallelism(&mut self, allowed: bool) {
+        self.inner_parallel_allowed = allowed;
+        if !allowed {
+            self.set_owned_inner_parallelism(CpuDecodeParallelism::Serial);
+        }
     }
 
     /// Full-tile jobs for a retained session worker. The native decode
@@ -132,6 +156,11 @@ impl BatchWorker {
 
     pub(crate) fn native_workspace_stats(&self) -> j2k_native::DecoderWorkspaceStats {
         self.native_workspace.stats()
+    }
+
+    /// Row-scratch capacity the worker's pool keeps between decodes.
+    pub(crate) fn retained_row_scratch_bytes(&self) -> usize {
+        self.pool.bytes_allocated()
     }
 
     pub(crate) fn execute_prepared_htj2k_plan<'scratch>(

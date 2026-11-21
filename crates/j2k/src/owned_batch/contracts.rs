@@ -157,7 +157,7 @@ impl BatchDecodeOptions {
     /// than it asks for.
     pub(crate) fn scheduled_workers(self, held: usize) -> Option<NonZeroUsize> {
         let requested = self.workers.map_or_else(
-            || std::thread::available_parallelism().map_or(1, NonZeroUsize::get),
+            crate::batch::scheduler::batch_pool_threads,
             NonZeroUsize::get,
         );
         if self.max_working_memory_bytes.is_some() && held < requested {

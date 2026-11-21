@@ -14,12 +14,13 @@ struct WorkerDecoder(TurboJpegDecoder);
     has_libjpeg_turbo,
     expect(
         clippy::non_send_fields_in_send_ty,
-        reason = "the libjpeg-turbo handle moves to one scoped worker at a time, as the SAFETY comment states"
+        reason = "the libjpeg-turbo handle moves to one pool task at a time, as the SAFETY comment states"
     )
 )]
 // SAFETY: Each TurboJPEG instance owns independent state. This wrapper transfers
-// exclusive access to one scoped worker at a time; no handle is shared between
-// concurrent decodes, and all workers join before the handles can be destroyed.
+// exclusive access to one pool task at a time; no handle is shared between
+// concurrent decodes, and every task ends inside its pool scope before the
+// handles can be destroyed.
 unsafe impl Send for WorkerDecoder {}
 
 #[derive(Clone, Copy)]
@@ -101,6 +102,38 @@ pub(super) fn bench_mixed(c: &mut Criterion, inputs: &[&[u8]], mode: DecodeMode)
     );
 }
 
+/// The first `batch_size` inputs, cycling through the corpus, or `None` when
+/// the batch would retain more than 256 MiB of decoded output (or, with
+/// distinct storage, of compressed copies) per codec, as a large single-image
+/// corpus supplied to this opt-in group can.
+fn select_batch_inputs<'a>(
+    inputs: &[BatchInput<'a>],
+    batch_size: usize,
+    distinct_storage: bool,
+) -> Option<Vec<BatchInput<'a>>> {
+    const LIMIT: usize = 256 * 1024 * 1024;
+    let selected = inputs
+        .iter()
+        .copied()
+        .cycle()
+        .take(batch_size)
+        .collect::<Vec<_>>();
+    let within = |bytes: Option<usize>| bytes.is_some_and(|bytes| bytes <= LIMIT);
+    let output_bytes = selected
+        .iter()
+        .try_fold(0usize, |sum, input| sum.checked_add(input.len));
+    if !within(output_bytes) {
+        return None;
+    }
+    let input_bytes = selected
+        .iter()
+        .try_fold(0usize, |sum, input| sum.checked_add(input.bytes.len()));
+    if distinct_storage && !within(input_bytes) {
+        return None;
+    }
+    Some(selected)
+}
+
 fn bench_inputs(
     c: &mut Criterion,
     name: &str,
@@ -122,29 +155,10 @@ fn bench_inputs(
         .collect::<Vec<_>>();
     let mut group = c.benchmark_group(format!("decode_batch_{suffix}"));
     for batch_size in env_list("J2K_BENCH_BATCH_SIZES", "16,64") {
-        // Limit each codec's retained destinations to 256 MiB when a large
-        // single-image corpus is also supplied to this opt-in batch group.
-        let selected_inputs = inputs
-            .iter()
-            .copied()
-            .cycle()
-            .take(batch_size)
-            .collect::<Vec<_>>();
-        if selected_inputs
-            .iter()
-            .try_fold(0usize, |sum, input| sum.checked_add(input.len))
-            .is_none_or(|bytes| bytes > 256 * 1024 * 1024)
-        {
+        let Some(selected_inputs) = select_batch_inputs(&inputs, batch_size, distinct_storage)
+        else {
             continue;
-        }
-        if distinct_storage
-            && selected_inputs
-                .iter()
-                .try_fold(0usize, |sum, input| sum.checked_add(input.bytes.len()))
-                .is_none_or(|bytes| bytes > 256 * 1024 * 1024)
-        {
-            continue;
-        }
+        };
 
         // The opt-in mixed case gives every logical job its own allocation.
         // The output and compressed-input preflights above run before these
@@ -196,7 +210,16 @@ fn bench_inputs(
                     WorkerDecoder(decoder)
                 })
                 .collect::<Vec<_>>();
-            run_turbo(&mut decoders, &mut turbo_outputs, &batch_inputs, mode);
+            // Built outside the timed loop: j2k's session also keeps its
+            // worker threads between calls.
+            let pool = (workers > 1).then(|| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(workers)
+                    .build()
+                    .expect("libjpeg-turbo batch pool")
+            });
+            let pool = pool.as_ref();
+            run_turbo(pool, &mut decoders, &mut turbo_outputs, &batch_inputs, mode);
             if std::env::var_os("J2K_BENCH_VERIFY_OUTPUTS").is_some() {
                 assert_eq!(
                     native_outputs, turbo_outputs,
@@ -209,7 +232,9 @@ fn bench_inputs(
             group.bench_function(
                 format!("libjpeg-turbo_workers_{workers}/{batch_size}/{name}"),
                 |b| {
-                    b.iter(|| run_turbo(&mut decoders, &mut turbo_outputs, &batch_inputs, mode));
+                    b.iter(|| {
+                        run_turbo(pool, &mut decoders, &mut turbo_outputs, &batch_inputs, mode);
+                    });
                 },
             );
         }
@@ -217,12 +242,10 @@ fn bench_inputs(
     group.finish();
 }
 
-/// Both codecs split a batch into static chunks of `ceil(jobs / workers)`, so
-/// the threads actually used can be fewer than requested (24 jobs on 10
-/// workers run as 8 chunks of 3). Check j2k uses the same count turbo will.
+/// Both codecs run a batch on `min(jobs, workers)` workers that claim jobs as
+/// they finish earlier ones. Check j2k uses the same count turbo will.
 fn check_effective_workers(session: &JpegBatchSession, jobs: usize, workers: usize) {
-    let chunk = jobs.div_ceil(workers);
-    let effective_workers = jobs.div_ceil(chunk);
+    let effective_workers = jobs.min(workers);
     assert_eq!(
         session.worker_count(),
         effective_workers,
@@ -257,41 +280,43 @@ fn run_native(
     black_box(outputs);
 }
 
+/// Decode on `decoders`, one per worker, scheduled as j2k's batch session
+/// schedules: workers on a retained pool claim the next run of jobs as they
+/// finish earlier ones, a quarter of an even share of what remains.
 fn run_turbo(
+    pool: Option<&rayon::ThreadPool>,
     decoders: &mut [WorkerDecoder],
     outputs: &mut [Vec<u8>],
     inputs: &[BatchInput<'_>],
     mode: DecodeMode,
 ) {
-    if decoders.len() == 1 {
-        decoders[0].decode_chunk(outputs, inputs, mode);
-    } else {
-        let worker_count = decoders.len();
-        let chunk_size = outputs.len().div_ceil(worker_count);
-        // Fixed native worker counts use scoped threads as well, including
-        // creation and joining in each timed iteration. One worker runs inline.
-        let mut chunks = decoders
-            .iter_mut()
-            .zip(outputs.chunks_mut(chunk_size))
-            .zip(inputs.chunks(chunk_size));
-        let ((inline_decoder, inline_outputs), inline_inputs) =
-            chunks.next().expect("non-empty TurboJPEG batch");
-        std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(worker_count);
-            for ((decoder, chunk), inputs) in chunks {
-                handles.push(
-                    std::thread::Builder::new()
-                        .spawn_scoped(scope, move || {
-                            decoder.decode_chunk(chunk, inputs, mode);
-                        })
-                        .expect("libjpeg-turbo batch worker"),
-                );
-            }
-            inline_decoder.decode_chunk(inline_outputs, inline_inputs, mode);
-            for handle in handles {
-                handle.join().expect("libjpeg-turbo batch worker");
-            }
-        });
+    match pool {
+        Some(pool) if decoders.len() > 1 => {
+            let workers = decoders.len();
+            let unclaimed = std::sync::Mutex::new((&mut *outputs, inputs));
+            let unclaimed = &unclaimed;
+            pool.scope(|scope| {
+                for decoder in decoders.iter_mut() {
+                    scope.spawn(move |_| loop {
+                        let (outputs, inputs) = {
+                            let mut unclaimed = unclaimed.lock().expect("turbo batch queue");
+                            let remaining = unclaimed.0.len();
+                            if remaining == 0 {
+                                break;
+                            }
+                            let grain = (remaining / (4 * workers)).clamp(1, remaining);
+                            let (outputs, rest) =
+                                std::mem::take(&mut unclaimed.0).split_at_mut(grain);
+                            let (inputs, rest_inputs) = unclaimed.1.split_at(grain);
+                            *unclaimed = (rest, rest_inputs);
+                            (outputs, inputs)
+                        };
+                        decoder.decode_chunk(outputs, inputs, mode);
+                    });
+                }
+            });
+        }
+        _ => decoders[0].decode_chunk(outputs, inputs, mode),
     }
     black_box(outputs);
 }

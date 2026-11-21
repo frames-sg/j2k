@@ -7,6 +7,32 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ## Unreleased
 
+### Batch decoding
+
+- CPU batch decodes (`decode_tiles_into` and the region and scaled
+  variants, `CpuBatchDecoder`, and `JpegBatchSession`) now hand out images
+  to workers as they finish earlier ones instead of splitting the batch into
+  fixed chunks up front, so a slow image or a slow core no longer holds back
+  the rest. Workers run on threads the library keeps between calls instead
+  of threads spawned for every batch, and never on the global Rayon pool, so
+  a batch called while that pool is busy still runs. A batch uses one thread
+  per core, or `RAYON_NUM_THREADS` threads when that is set, which is also
+  the default worker count. Output bytes and error reporting (the first
+  failing image in input order) are unchanged.
+- **Behavior change:** a batch called from inside a Rayon pool decodes each
+  image on one thread, on threads of its own, so it can't deadlock with the
+  pool it was called from. A one-image batch, which may decode in parallel,
+  does that on the library's batch threads too instead of the global pool.
+- Reusable JPEG 2000 decoder workspaces now also keep the sub-band
+  coefficient storage and code-block records between images, so batches of
+  similar tiles no longer allocate and zero them for every tile. The kept
+  memory counts toward the decode's memory limit and is dropped first when
+  a request would otherwise not fit.
+- Concurrent `decode_tiles_into` calls each keep their own worker
+  workspaces instead of the second call decoding with throwaway ones. Idle
+  workspaces stay bounded by 256 MiB in total; above it the largest are
+  released first.
+
 ### Decoding
 
 - Large three-component full-resolution classic images below 4 coded bits

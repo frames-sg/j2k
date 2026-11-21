@@ -23,6 +23,7 @@ path = "src/lib.rs"
 j2k-core = { path = "../j2k-core", version = "=0.14.0" }
 j2k-native = { path = "../j2k-native", version = "=0.14.0" }
 j2k-types = { path = "../j2k-types", version = "=0.14.0" }
+bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
 moxcms = { workspace = true }
 rayon = { workspace = true }
 thiserror = { workspace = true }

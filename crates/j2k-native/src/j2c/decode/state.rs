@@ -206,6 +206,31 @@ impl DecompositionStorage<'_> {
         *self = Self::default();
     }
 
+    /// Release everything, keeping the lifetime-free owners' capacity in
+    /// `owners` for the next image. Segments, which borrow the input, and the
+    /// per-image ROI plan and parse scratch are dropped.
+    pub(crate) fn release_into(&mut self, owners: &mut DecompositionOwners) {
+        let storage = core::mem::take(self);
+        owners.keep_larger(storage);
+    }
+
+    /// Take over `owners`' cleared buffers wherever they hold more capacity
+    /// than this storage. Called once the decode's baseline has charged
+    /// them, before the first tile is built; the build then counts them by
+    /// capacity, as it counts a previous tile's buffers.
+    pub(crate) fn adopt(&mut self, owners: &mut DecompositionOwners) {
+        let owned = core::mem::take(owners);
+        adopt_larger(&mut self.layers, owned.layers);
+        adopt_larger(&mut self.code_blocks, owned.code_blocks);
+        adopt_larger(&mut self.precincts, owned.precincts);
+        adopt_larger(&mut self.tag_tree_nodes, owned.tag_tree_nodes);
+        adopt_larger(&mut self.coefficients, owned.coefficients);
+        adopt_larger(&mut self.coefficients_i64, owned.coefficients_i64);
+        adopt_larger(&mut self.sub_bands, owned.sub_bands);
+        adopt_larger(&mut self.decompositions, owned.decompositions);
+        adopt_larger(&mut self.tile_decompositions, owned.tile_decompositions);
+    }
+
     pub(crate) fn retained_capacity_bytes(&self) -> Result<usize> {
         let mut bytes = 0_usize;
         include_capacity::<Segment<'_>>(&mut bytes, self.segments.capacity())?;
@@ -219,6 +244,82 @@ impl DecompositionStorage<'_> {
         include_capacity::<Decomposition>(&mut bytes, self.decompositions.capacity())?;
         include_capacity::<TileDecompositions>(&mut bytes, self.tile_decompositions.capacity())?;
         Ok(bytes)
+    }
+}
+
+/// The lifetime-free buffers of [`DecompositionStorage`], kept between
+/// images by a reusable decoder workspace so that a batch of similar images
+/// does not allocate, zero-fill and page-fault its coefficient storage and
+/// code-block records again for every image.
+///
+/// Every buffer is empty; only capacity is kept. A decode charges it as
+/// retained scratch until the storage adopts it, and a capacity retry or a
+/// decode that streams rows releases it like the other retained scratch.
+#[derive(Default)]
+pub(crate) struct DecompositionOwners {
+    layers: Vec<Layer>,
+    code_blocks: Vec<CodeBlock>,
+    precincts: Vec<Precinct>,
+    tag_tree_nodes: Vec<TagNode>,
+    coefficients: Vec<f32>,
+    coefficients_i64: Vec<i64>,
+    sub_bands: Vec<SubBand>,
+    decompositions: Vec<Decomposition>,
+    tile_decompositions: Vec<TileDecompositions>,
+}
+
+impl DecompositionOwners {
+    /// Keep `storage`'s buffers, cleared, where they hold more capacity than
+    /// the ones already kept.
+    fn keep_larger(&mut self, storage: DecompositionStorage<'_>) {
+        adopt_larger(&mut self.layers, storage.layers);
+        adopt_larger(&mut self.code_blocks, storage.code_blocks);
+        adopt_larger(&mut self.precincts, storage.precincts);
+        adopt_larger(&mut self.tag_tree_nodes, storage.tag_tree_nodes);
+        adopt_larger(&mut self.coefficients, storage.coefficients);
+        adopt_larger(&mut self.coefficients_i64, storage.coefficients_i64);
+        adopt_larger(&mut self.sub_bands, storage.sub_bands);
+        adopt_larger(&mut self.decompositions, storage.decompositions);
+        adopt_larger(&mut self.tile_decompositions, storage.tile_decompositions);
+    }
+
+    /// The kept sub-band coefficient buffer's address and capacity.
+    #[cfg(test)]
+    pub(crate) fn coefficient_owner_for_test(&self) -> (*const f32, usize) {
+        (self.coefficients.as_ptr(), self.coefficients.capacity())
+    }
+
+    /// Keep an empty coefficient buffer of `capacity`, as a decode would.
+    #[cfg(test)]
+    pub(crate) fn keep_coefficients_for_test(&mut self, capacity: usize) {
+        self.coefficients = Vec::with_capacity(capacity);
+    }
+
+    /// The bytes of capacity kept, checked against the decode cap.
+    pub(crate) fn capacity_bytes(&self) -> Result<usize> {
+        let mut bytes = 0_usize;
+        include_capacity::<Layer>(&mut bytes, self.layers.capacity())?;
+        include_capacity::<CodeBlock>(&mut bytes, self.code_blocks.capacity())?;
+        include_capacity::<Precinct>(&mut bytes, self.precincts.capacity())?;
+        include_capacity::<TagNode>(&mut bytes, self.tag_tree_nodes.capacity())?;
+        include_capacity::<f32>(&mut bytes, self.coefficients.capacity())?;
+        include_capacity::<i64>(&mut bytes, self.coefficients_i64.capacity())?;
+        include_capacity::<SubBand>(&mut bytes, self.sub_bands.capacity())?;
+        include_capacity::<Decomposition>(&mut bytes, self.decompositions.capacity())?;
+        include_capacity::<TileDecompositions>(&mut bytes, self.tile_decompositions.capacity())?;
+        Ok(bytes)
+    }
+}
+
+/// Replace `kept` with `offered`, cleared, when `offered` has more capacity;
+/// the smaller buffer is freed. Stale values are never kept: both are empty
+/// afterwards.
+fn adopt_larger<T>(kept: &mut Vec<T>, mut offered: Vec<T>) {
+    if offered.capacity() > kept.capacity() {
+        offered.clear();
+        *kept = offered;
+    } else {
+        kept.clear();
     }
 }
 
@@ -393,6 +494,9 @@ pub(crate) struct TileDecodeContext {
     pub(crate) streamed_samples: usize,
     /// Debug counters for tests and ROI instrumentation.
     pub(crate) debug_counters: DecodeDebugCounters,
+    /// Decomposition buffers kept from the previous image, charged as
+    /// retained scratch until the next decode's storage adopts them.
+    pub(crate) decomposition_owners: DecompositionOwners,
 }
 
 impl TileDecodeContext {
@@ -454,6 +558,7 @@ impl TileDecodeContext {
     }
 
     pub(super) fn release_tier1_allocations(&mut self) {
+        self.decomposition_owners = DecompositionOwners::default();
         self.bit_plane_decode_context = BitPlaneDecodeContext::default();
         self.bit_plane_decode_buffers = BitPlaneDecodeBuffers::default();
         self.ht_block_decode_context = HtBlockDecodeContext::default();
@@ -525,8 +630,18 @@ impl TileDecodeContext {
         Ok(bytes)
     }
 
-    pub(crate) fn retained_scratch_bytes(&self) -> Result<usize> {
+    /// Tier-1 scratch, and the decomposition buffers (sub-band coefficients
+    /// and code-block records) kept from the previous image, which a decode
+    /// moves into its storage before the first tile: what a workspace
+    /// reports as its retained Tier-1 bytes.
+    pub(crate) fn retained_tier1_bytes(&self) -> Result<usize> {
         self.tier1_capacity_bytes()?
+            .checked_add(self.decomposition_owners.capacity_bytes()?)
+            .ok_or(ValidationError::ImageTooLarge.into())
+    }
+
+    pub(crate) fn retained_scratch_bytes(&self) -> Result<usize> {
+        self.retained_tier1_bytes()?
             .checked_add(self.idwt_capacity_bytes()?)
             .ok_or(ValidationError::ImageTooLarge.into())
     }

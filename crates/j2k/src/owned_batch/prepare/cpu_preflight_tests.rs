@@ -663,6 +663,66 @@ fn htj2k_groups_stream_with_one_or_two_workers() {
 }
 
 #[test]
+fn streamed_groups_from_a_locked_parallel_iterator_never_wait_on_the_stream_pool() {
+    // A Rayon worker waiting in the stream pool's `install` runs its own
+    // pool's queued items meanwhile; one that held this lock and ran an item
+    // taking it would wait for itself. From Rayon workers, streamed images
+    // decode serially on the batch's own threads instead.
+    use rayon::prelude::*;
+    use std::sync::{mpsc, Mutex};
+    use std::time::Duration;
+
+    let ht = fixture(96, 64, 3, 8, true);
+    let inputs = || vec![EncodedImage::full(Arc::clone(&ht)); 3];
+    let mut batch_preparer = CpuBatchDecoder::new(single_worker_options());
+    let reference = Arc::new(
+        batch_preparer
+            .decode_prepared(&batch_preparer.prepare(inputs()).expect("prepare plans"))
+            .expect("decode plans"),
+    );
+    let _threshold = StreamAbove::hold(0);
+    let prepared = Arc::new(batch_preparer.prepare(inputs()).expect("prepare"));
+    assert!(planned_bytes(&prepared)
+        .iter()
+        .all(|(_, execution)| matches!(execution, CpuExecution::StreamedRowsOrPlan { .. })));
+    let locked = Arc::new(Mutex::new(CpuBatchDecoder::new(BatchDecodeOptions {
+        workers: NonZeroUsize::new(2),
+        ..BatchDecodeOptions::default()
+    })));
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .expect("test pool");
+    let (sender, receiver) = mpsc::channel();
+    let shared = Arc::clone(&locked);
+    std::thread::spawn(move || {
+        let matched = pool.install(|| {
+            (0..12).into_par_iter().all(|_| {
+                // The threshold is per thread, and decode reads it too.
+                let _threshold = StreamAbove::hold(0);
+                let mut decoder = shared.lock().expect("decoder lock");
+                let output = decoder.decode_prepared(&prepared).expect("decode");
+                output.errors().is_empty() && output.groups() == reference.groups()
+            })
+        });
+        let _ = sender.send(matched);
+    });
+    let matched = receiver
+        .recv_timeout(Duration::from_secs(120))
+        .expect("streamed batches from par_iter deadlocked or panicked");
+    assert!(
+        matched,
+        "streamed batches from par_iter decoded other bytes"
+    );
+    let mut decoder = locked.lock().expect("decoder lock");
+    assert_eq!(
+        decoder.stream_pool_threads(),
+        None,
+        "batches from Rayon workers never use the stream pool"
+    );
+}
+
+#[test]
 fn explicit_worker_counts_set_the_policy_of_images_decoded_one_at_a_time() {
     use super::super::cpu_execute::image_policy;
     let workers = NonZeroUsize::new;
@@ -683,18 +743,20 @@ fn batch_images_share_the_stream_pool_only_when_they_fill_it() {
     let limit = crate::batch::allocation::generic_batch_worker_limit();
     // The session's workers, and so its stream pool, stop at the limit.
     let cases = [
-        // Eight images on 2, 3, 4 or 8 workers, and three on 2, keep an image
-        // in flight for every thread of the pool.
+        // Workers claim images as they finish others, so as many images as
+        // workers are in flight while any remain: eight images on 2, 3, 4,
+        // 6 or 8 workers, five on 4 and three on 2 keep an image in flight
+        // for every thread of the pool.
         (8, 2, true),
         (8, 3, true),
         (8, 4, true),
+        (8, 6, true),
         (8, 8, true),
+        (5, 4, true),
         (3, 2, true),
-        // Eight on 6 run four at a time, five on 4 three, two on 18 two:
-        // fewer images in flight than threads.
-        (8, 6, false),
-        (5, 4, false),
+        // Two images on 18 workers: fewer images in flight than threads.
         (2, 18, false),
+        (3, 4, false),
     ];
     for (images, workers, shared) in cases.into_iter().filter(|case| case.1 <= limit) {
         let options = crate::TileBatchOptions::new(NonZeroUsize::new(workers));

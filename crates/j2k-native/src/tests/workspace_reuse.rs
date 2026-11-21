@@ -1419,3 +1419,170 @@ fn failed_tile_route_clears_coefficients_before_serial_retry() {
         }
     }
 }
+
+/// Samples with no structure for the wavelets to predict, so every
+/// code-block of an image coded from them carries data.
+fn noise_samples(len: usize, seed: u32) -> Vec<u8> {
+    let mut state = seed.wrapping_mul(0x9e37_79b9) | 1;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state.to_le_bytes()[1]
+        })
+        .collect()
+}
+
+/// A noisy image and a constant one of the same geometry and coding, so the
+/// constant image's empty code-blocks would show any coefficient the noisy
+/// image left behind in a kept buffer.
+fn noisy_and_blank_fixtures(
+    width: u32,
+    height: u32,
+    components: u16,
+    bit_depth: u8,
+    options: &EncodeOptions,
+) -> (Vec<u8>, Vec<u8>) {
+    let bytes_per_sample = if bit_depth > 8 { 2 } else { 1 };
+    let len = width as usize * height as usize * usize::from(components) * bytes_per_sample;
+    let mut noisy = noise_samples(len, width ^ (u32::from(bit_depth) << 8));
+    if bit_depth > 8 && bit_depth < 16 {
+        let mask = (1_u16 << bit_depth) - 1;
+        for sample in noisy.as_chunks_mut::<2>().0 {
+            *sample = (u16::from_le_bytes(*sample) & mask).to_le_bytes();
+        }
+    }
+    let blank = alloc::vec![0_u8; len];
+    let encode = |pixels: &[u8]| {
+        encode(pixels, width, height, components, bit_depth, false, options)
+            .expect("encode reuse fixture")
+    };
+    (encode(&noisy), encode(&blank))
+}
+
+fn native_samples_with_workspace(
+    bytes: &[u8],
+    workspace: crate::DecoderWorkspace,
+    parallelism: crate::CpuDecodeParallelism,
+) -> (Vec<u8>, crate::DecoderWorkspace, (*const f32, usize)) {
+    let image = Image::new(bytes, &DecodeSettings::default()).expect("reuse image");
+    let mut context = DecoderContext::from_workspace(workspace);
+    context.set_cpu_decode_parallelism(parallelism);
+    let samples = image
+        .decode_native_with_context(&mut context)
+        .expect("decode with kept workspace")
+        .data;
+    let owner = context
+        .tile_decode_context
+        .decomposition_owners
+        .coefficient_owner_for_test();
+    (samples, context.into_workspace(), owner)
+}
+
+#[test]
+fn kept_decomposition_buffers_never_leak_a_previous_images_coefficients() {
+    let classic_97 = EncodeOptions {
+        reversible: false,
+        num_decomposition_levels: 3,
+        code_block_width_exp: 3,
+        code_block_height_exp: 3,
+        ..EncodeOptions::default()
+    };
+    let classic_53 = EncodeOptions {
+        reversible: true,
+        ..classic_97.clone()
+    };
+    let ht = EncodeOptions {
+        use_ht_block_coding: true,
+        ..classic_53.clone()
+    };
+    let cases = [
+        ("9/7 RGB8", 3, 8, &classic_97),
+        ("5/3 RGB8", 3, 8, &classic_53),
+        ("HT RGB8", 3, 8, &ht),
+        ("9/7 gray16", 1, 16, &classic_97),
+        ("5/3 gray12", 1, 12, &classic_53),
+        ("HT gray16", 1, 16, &ht),
+    ];
+    for (name, components, bit_depth, options) in cases {
+        let (noisy, blank) = noisy_and_blank_fixtures(48, 40, components, bit_depth, options);
+        for parallelism in [
+            crate::CpuDecodeParallelism::Serial,
+            crate::CpuDecodeParallelism::Auto,
+        ] {
+            let (expected_noisy, _, _) = native_samples_with_workspace(
+                &noisy,
+                crate::DecoderWorkspace::default(),
+                parallelism,
+            );
+            let (alone, _, _) = native_samples_with_workspace(
+                &blank,
+                crate::DecoderWorkspace::default(),
+                parallelism,
+            );
+            let (first, workspace, first_owner) = native_samples_with_workspace(
+                &noisy,
+                crate::DecoderWorkspace::default(),
+                parallelism,
+            );
+            assert_eq!(first, expected_noisy, "{name} {parallelism:?}: noisy");
+            let (second, workspace, second_owner) =
+                native_samples_with_workspace(&blank, workspace, parallelism);
+            assert_eq!(second, alone, "{name} {parallelism:?}: blank after noisy");
+            assert_eq!(workspace.stats().tier1_owner_reuses(), 1, "{name}");
+            if parallelism == crate::CpuDecodeParallelism::Serial {
+                assert!(first_owner.1 > 0, "{name}: coefficients kept");
+                assert_eq!(
+                    second_owner, first_owner,
+                    "{name}: the second image reuses the first image's coefficients"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn kept_integer_coefficients_never_leak_into_a_later_exact_decode() {
+    let exact = |samples: &[u32]| {
+        let pixels = samples
+            .iter()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect::<Vec<_>>();
+        let planes = [EncodeTypedComponentPlane {
+            data: &pixels,
+            x_rsiz: 1,
+            y_rsiz: 1,
+            bit_depth: 29,
+            signed: false,
+        }];
+        encode_typed_component_planes_53(
+            &planes,
+            16,
+            16,
+            &EncodeOptions {
+                reversible: true,
+                num_decomposition_levels: 2,
+                use_mct: false,
+                ..EncodeOptions::default()
+            },
+        )
+        .expect("encode exact fixture")
+    };
+    let noisy_samples = noise_samples(256 * 4, 29)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&bytes| u32::from_le_bytes(bytes) >> 3)
+        .collect::<Vec<_>>();
+    let noisy = exact(&noisy_samples);
+    let blank = exact(&[0; 256]);
+    let parallelism = crate::CpuDecodeParallelism::Serial;
+    let (alone, _, _) =
+        native_samples_with_workspace(&blank, crate::DecoderWorkspace::default(), parallelism);
+    let (_, workspace, _) =
+        native_samples_with_workspace(&noisy, crate::DecoderWorkspace::default(), parallelism);
+    let (second, workspace, _) = native_samples_with_workspace(&blank, workspace, parallelism);
+    assert_eq!(second, alone);
+    assert_eq!(workspace.stats().tier1_owner_reuses(), 1);
+}

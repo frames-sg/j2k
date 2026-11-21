@@ -34,6 +34,10 @@ fn main() {
         ),
         ("harness_counts_reallocation", harness_counts_reallocation),
         (
+            "harness_reports_the_largest_single_request",
+            harness_reports_the_largest_single_request,
+        ),
+        (
             "harness_tracks_live_bytes_and_their_peak",
             harness_tracks_live_bytes_and_their_peak,
         ),
@@ -142,6 +146,20 @@ fn harness_counts_reallocation() {
     assert!(stats.reallocations >= 1);
     assert!(stats.deallocations >= 1);
     assert!(stats.requested_bytes >= 4096);
+}
+
+fn harness_reports_the_largest_single_request() {
+    let ((), stats) = measure(|| {
+        let small = black_box(vec![1_u8; 300]);
+        let large = black_box(vec![2_u8; 9000]);
+        let medium = black_box(vec![3_u8; 4000]);
+        drop((small, large, medium));
+    });
+    assert_eq!(stats.largest_request_bytes, 9000);
+    assert!(stats.requested_bytes >= 13_300);
+
+    let ((), stats) = measure(|| black_box(()));
+    assert_eq!(stats.largest_request_bytes, 0, "each window starts again");
 }
 
 fn harness_tracks_live_bytes_and_their_peak() {

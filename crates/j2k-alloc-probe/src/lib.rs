@@ -37,6 +37,7 @@ static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
 static REALLOCATIONS: AtomicU64 = AtomicU64::new(0);
 static DEALLOCATIONS: AtomicU64 = AtomicU64::new(0);
 static REQUESTED_BYTES: AtomicU64 = AtomicU64::new(0);
+static LARGEST_REQUEST: AtomicU64 = AtomicU64::new(0);
 static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
 static PEAK_BYTES: AtomicUsize = AtomicUsize::new(0);
 
@@ -125,6 +126,9 @@ pub struct AllocationStats {
     /// never reduce this value, so freeing pre-existing storage cannot conceal
     /// later allocation work.
     pub requested_bytes: u64,
+    /// The largest single allocation or reallocation size requested, for
+    /// probes that check buffers are reused rather than allocated again.
+    pub largest_request_bytes: u64,
 }
 
 impl AllocationStats {
@@ -328,6 +332,7 @@ impl Reporter {
             self.mark_test_hook_recorded();
             saturating_increment(&ALLOCATIONS);
             saturating_add(&REQUESTED_BYTES, size_as_u64(size));
+            LARGEST_REQUEST.fetch_max(size_as_u64(size), Ordering::Relaxed);
         }
     }
 
@@ -337,6 +342,7 @@ impl Reporter {
             self.mark_test_hook_recorded();
             saturating_increment(&REALLOCATIONS);
             saturating_add(&REQUESTED_BYTES, size_as_u64(new_size));
+            LARGEST_REQUEST.fetch_max(size_as_u64(new_size), Ordering::Relaxed);
         }
     }
 
@@ -397,6 +403,7 @@ fn reset_counters() {
     REALLOCATIONS.store(0, Ordering::Relaxed);
     DEALLOCATIONS.store(0, Ordering::Relaxed);
     REQUESTED_BYTES.store(0, Ordering::Relaxed);
+    LARGEST_REQUEST.store(0, Ordering::Relaxed);
 }
 
 fn snapshot() -> AllocationStats {
@@ -405,6 +412,7 @@ fn snapshot() -> AllocationStats {
         reallocations: REALLOCATIONS.load(Ordering::Relaxed),
         deallocations: DEALLOCATIONS.load(Ordering::Relaxed),
         requested_bytes: REQUESTED_BYTES.load(Ordering::Relaxed),
+        largest_request_bytes: LARGEST_REQUEST.load(Ordering::Relaxed),
     }
 }
 

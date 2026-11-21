@@ -135,7 +135,9 @@ impl DecoderWorkspaceStats {
         self.retained_component_bytes
     }
 
-    /// Retained classic and HT Tier-1 capacity after the most recent call.
+    /// Retained classic and HT Tier-1 capacity after the most recent call,
+    /// including the sub-band coefficient storage and code-block records that
+    /// Tier-1 decodes into.
     #[must_use]
     pub const fn retained_tier1_bytes(self) -> usize {
         self.retained_tier1_bytes
@@ -158,8 +160,11 @@ impl DecoderWorkspaceStats {
 /// Lifetime-free allocation owner that can be moved between borrowing decoder contexts.
 ///
 /// Parsed packet and tile graphs remain in [`DecoderContext`] and are always
-/// released before this value is recovered. Decoded component, Tier-1, and
-/// IDWT allocations are retained for reuse with unrelated encoded inputs.
+/// released before this value is recovered. Decoded component, Tier-1
+/// (including sub-band coefficient storage), and IDWT allocations are
+/// retained for reuse with unrelated encoded inputs. A decode charges them
+/// against its memory limit and drops them first when the limit would
+/// otherwise reject a request a fresh workspace could decode.
 #[derive(Default)]
 pub struct DecoderWorkspace {
     tile_decode_context: TileDecodeContext,
@@ -300,7 +305,8 @@ impl DecoderContext<'_> {
     /// Release input-borrowing graph owners and recover the reusable workspace.
     #[must_use]
     pub fn into_workspace(mut self) -> DecoderWorkspace {
-        self.storage.release_all_allocations();
+        self.storage
+            .release_into(&mut self.tile_decode_context.decomposition_owners);
         self.tile_decode_context.shared_pool = false;
         self.tile_decode_context.operation_control = crate::DecodeOperationControl::default();
         self.tile_decode_context.straight_alpha_output = false;

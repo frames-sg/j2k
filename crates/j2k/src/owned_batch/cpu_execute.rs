@@ -68,6 +68,11 @@ pub(super) fn decode_cpu_group(
         && fast_workspace.prepare_group(group)?;
     let (pooled, image_parallelism) =
         image_policy(group.images.len(), streams_rows, workers_option);
+    // A Rayon worker waiting in `install` on the stream pool would run its
+    // own pool's queued jobs meanwhile, such as another caller's item that
+    // needs a lock this one holds. From a Rayon worker, streamed images
+    // decode serially on the batch's own threads instead.
+    let pooled = pooled && !crate::batch::scheduler::on_rayon_worker();
     let stream_pool = if pooled {
         Some(stream_pool.get(workers.len())?)
     } else {
@@ -109,7 +114,7 @@ pub(super) fn decode_cpu_group(
 
     let (samples, successful_slots, copied_samples) = match group.info.sample_type {
         NativeSampleType::U8 => {
-            let mut values = try_zeroed_vec::<u8>(sample_count, 0)?;
+            let mut values = try_zeroed_vec::<u8>(sample_count)?;
             let (successful_slots, copied_samples) = run_typed_group(
                 workers,
                 group,
@@ -137,7 +142,7 @@ pub(super) fn decode_cpu_group(
             )
         }
         NativeSampleType::U16 => {
-            let mut values = try_zeroed_vec::<u16>(sample_count, 0)?;
+            let mut values = try_zeroed_vec::<u16>(sample_count)?;
             let (successful_slots, copied_samples) = run_typed_group(
                 workers,
                 group,
@@ -160,7 +165,7 @@ pub(super) fn decode_cpu_group(
             )
         }
         NativeSampleType::I16 => {
-            let mut values = try_zeroed_vec::<i16>(sample_count, 0)?;
+            let mut values = try_zeroed_vec::<i16>(sample_count)?;
             let (successful_slots, copied_samples) = run_typed_group(
                 workers,
                 group,
@@ -272,20 +277,31 @@ pub(super) fn shared_ring_bytes(lengths: impl ExactSizeIterator<Item = usize>) -
 /// images, and the images in flight stay one per worker.
 #[derive(Default)]
 pub(super) struct CpuStreamPool {
-    pool: Option<rayon::ThreadPool>,
+    /// The pool and the process that built it.
+    pool: Option<(u32, rayon::ThreadPool)>,
 }
 
 impl CpuStreamPool {
     fn get(&mut self, threads: usize) -> Result<&rayon::ThreadPool, BatchInfrastructureError> {
+        let pid = std::process::id();
         let pool = match self.pool.take() {
-            Some(pool) if pool.current_num_threads() == threads => pool,
-            _ => rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .thread_name(|index| format!("j2k-batch-stream-{index}"))
-                .build()
-                .map_err(|_| BatchInfrastructureError::WorkerSpawnFailed { worker: 0 })?,
+            Some((built, pool)) if built == pid && pool.current_num_threads() == threads => pool,
+            stale => {
+                if let Some((built, pool)) = stale {
+                    if built != pid {
+                        // Built before a fork: its threads don't exist in
+                        // this process, so dropping it could wait on them.
+                        core::mem::forget(pool);
+                    }
+                }
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .thread_name(|index| format!("j2k-batch-stream-{index}"))
+                    .build()
+                    .map_err(|_| BatchInfrastructureError::WorkerSpawnFailed { worker: 0 })?
+            }
         };
-        Ok(self.pool.insert(pool))
+        Ok(&self.pool.insert((pid, pool)).1)
     }
 
     /// Threads of the pool, once a group has used it.
@@ -293,7 +309,7 @@ impl CpuStreamPool {
     pub(super) fn threads(&self) -> Option<usize> {
         self.pool
             .as_ref()
-            .map(rayon::ThreadPool::current_num_threads)
+            .map(|(_, pool)| pool.current_num_threads())
     }
 }
 

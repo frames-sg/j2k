@@ -174,8 +174,62 @@ counted at the native decoder's 512 MiB per-operation limit, and the scheduler
 admits as many as fit in half of the memory available to the process
 (physical memory, or a lower Linux cgroup limit), but never fewer than four.
 When the caller sets no worker count and the host has more threads than
-admitted workers, each worker also decodes its image in parallel on the shared
-Rayon pool.
+admitted workers, each worker also decodes its image in parallel on the
+batch's pool (below).
+
+Every CPU batch (the free `decode_tiles_*` functions, `CpuBatchDecoder` and
+`JpegBatchSession`) hands out jobs dynamically: a worker that finishes claims
+the next run of unclaimed jobs, a quarter of an even share of what remains,
+in input order. Results go to per-job slots, so output order and the
+first-error-in-input-order rule don't depend on which worker ran what, and a
+failure stops further claims once every earlier job has run; a worker panic
+outranks any other failure, so callers that keep worker state drop it.
+
+Workers run on a batch pool: a Rayon pool that the batch has to itself, with
+one thread per core, or `RAYON_NUM_THREADS` threads when that is set (the
+same count sizes automatic worker counts and retained worker sets). Up to four such pools are kept per crate (`j2k` and
+`j2k-jpeg` each have their own); a batch that finds them all in use spawns
+threads for the call. A J2K worker is a broadcast job, so pool thread `t`
+runs workers `t`, `t + n`, and so on, and no thread picks up a second worker
+while it waits inside a decode. JPEG decodes never wait inside Rayon, so a
+JPEG batch spawns one task per worker and wakes only that many threads.
+
+The caller must not be a Rayon worker: a Rayon worker that waits inside Rayon
+(`install`, `scope`, `join`) runs other queued jobs meanwhile, and could run
+one that needs a lock it holds, or wait for a shared pool whose threads all
+wait for it. So a batch called from a Rayon worker spawns its own threads,
+decodes every image serially, and skips `CpuBatchDecoder`'s stream pool.
+Every parallel decode inside a batch runs on one of the library's pools,
+never on the global pool:
+
+- When the caller leaves the worker count to the codec, a batch's last claims
+  decode with `Auto` parallelism on the batch's pool once other workers run
+  out of jobs.
+- A batch with one worker runs on the caller's thread. When it may decode in
+  parallel, the caller hands the worker to the shared pool with `install`
+  and blocks. Preparation never decodes in parallel and stays on the
+  caller's thread.
+- Region-scaled batches, whose workers can wait for memory admission, run on
+  spawned threads. A worker takes its admission claim on its own thread and
+  then runs the decode on the shared pool with `install`, so no pool thread
+  ever waits for memory.
+
+The shared pool (`j2k-batch-shared-*`, the batch pool's thread count) is one
+per process and not leased: its jobs wait only for their own parallel work,
+never for a lock, memory or another task, so concurrent batches on it slow
+each other down but can't block each other, as on the global pool before.
+
+From a Rayon worker, or for a several-worker batch that finds all four batch
+pools in use, a batch decodes serially, and spawned threads number the
+planned workers, which memory admission bounds, not the core count. On a
+batch pool, a worker count above the core count runs at most one worker per
+core at a time.
+
+Pools remember the process that built them. A child forked from a process
+with pools, as Python's `multiprocessing` and data loaders do, inherits them
+without their threads; its first batch discards them (leaking, not dropping,
+since dropping would signal threads that don't exist) and builds its own.
+The shared pool and `CpuBatchDecoder`'s stream pool do the same.
 
 Within one image, `CpuDecodeParallelism::Auto` does the following:
 

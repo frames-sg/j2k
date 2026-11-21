@@ -261,6 +261,85 @@ pub fn external_source_label(
     Ok(format!("external:{source_path}"))
 }
 
+/// CPU time and page faults the whole process has used, from `getrusage`.
+///
+/// Benchmarks take a snapshot before and after timed work and report the
+/// difference per decoded image, so allocator churn (system time, minor
+/// faults) is visible next to wall time.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ProcessUsage {
+    /// User CPU seconds over all threads.
+    pub user_seconds: f64,
+    /// System CPU seconds over all threads.
+    pub system_seconds: f64,
+    /// Page faults served without I/O (page reclaims on macOS).
+    pub minor_faults: u64,
+    /// Page faults that needed I/O.
+    pub major_faults: u64,
+}
+
+impl ProcessUsage {
+    /// The process's usage so far, or `None` where `getrusage` is unavailable
+    /// or fails.
+    #[cfg(unix)]
+    #[expect(
+        unsafe_code,
+        reason = "getrusage writes the process usage into a caller-owned struct"
+    )]
+    #[must_use]
+    pub fn now() -> Option<Self> {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+        // SAFETY: `usage` is a valid, writable `rusage` for the duration of
+        // the call, and `RUSAGE_SELF` is a supported `who` value.
+        let status = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
+        if status != 0 {
+            return None;
+        }
+        // SAFETY: the struct was zero-initialized, which is a valid `rusage`
+        // (it holds only integers), and `getrusage` succeeded in filling it.
+        let usage = unsafe { usage.assume_init() };
+        let seconds = |time: libc::timeval| {
+            let whole = u32::try_from(time.tv_sec).map_or(f64::MAX, f64::from);
+            whole + u32::try_from(time.tv_usec).map_or(0.0, f64::from) / 1_000_000.0
+        };
+        Some(Self {
+            user_seconds: seconds(usage.ru_utime),
+            system_seconds: seconds(usage.ru_stime),
+            minor_faults: u64::try_from(usage.ru_minflt).unwrap_or(0),
+            major_faults: u64::try_from(usage.ru_majflt).unwrap_or(0),
+        })
+    }
+
+    /// Always `None`: process usage is only read on Unix hosts.
+    #[cfg(not(unix))]
+    #[must_use]
+    pub fn now() -> Option<Self> {
+        None
+    }
+
+    /// The usage between `earlier` and `self`.
+    #[must_use]
+    pub fn since(self, earlier: Self) -> Self {
+        Self {
+            user_seconds: (self.user_seconds - earlier.user_seconds).max(0.0),
+            system_seconds: (self.system_seconds - earlier.system_seconds).max(0.0),
+            minor_faults: self.minor_faults.saturating_sub(earlier.minor_faults),
+            major_faults: self.major_faults.saturating_sub(earlier.major_faults),
+        }
+    }
+
+    /// The sum of two usage intervals.
+    #[must_use]
+    pub fn plus(self, other: Self) -> Self {
+        Self {
+            user_seconds: self.user_seconds + other.user_seconds,
+            system_seconds: self.system_seconds + other.system_seconds,
+            minor_faults: self.minor_faults.saturating_add(other.minor_faults),
+            major_faults: self.major_faults.saturating_add(other.major_faults),
+        }
+    }
+}
+
 pub fn dimensions_label(width: u32, height: u32) -> String {
     format!("{width}x{height}")
 }

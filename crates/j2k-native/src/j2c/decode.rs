@@ -149,7 +149,7 @@ fn run_decode_with_capacity_retry<'a>(
     ctx.operation_control().check()?;
     ctx.storage.release_all_allocations();
     let retained_component_bytes = ctx.tile_decode_context.retained_channel_bytes()?;
-    let retained_tier1_bytes = ctx.tile_decode_context.tier1_capacity_bytes()?;
+    let retained_tier1_bytes = ctx.tile_decode_context.retained_tier1_bytes()?;
     let retained_idwt_bytes = ctx.tile_decode_context.idwt_capacity_bytes()?;
     let retained_scratch_bytes = retained_tier1_bytes
         .checked_add(retained_idwt_bytes)
@@ -168,9 +168,10 @@ fn run_decode_with_capacity_retry<'a>(
         &mut decode,
     );
 
-    ctx.storage.release_all_allocations();
+    ctx.storage
+        .release_into(&mut ctx.tile_decode_context.decomposition_owners);
     let retained_component_bytes = ctx.tile_decode_context.retained_channel_bytes()?;
-    let retained_tier1_bytes = ctx.tile_decode_context.tier1_capacity_bytes()?;
+    let retained_tier1_bytes = ctx.tile_decode_context.retained_tier1_bytes()?;
     let retained_idwt_bytes = ctx.tile_decode_context.idwt_capacity_bytes()?;
     ctx.record_decode_complete(
         retained_component_bytes,
@@ -446,9 +447,10 @@ fn decode_parsed_tiles<'a>(
     }
 
     // The returned image only borrows channel data. Parsed tile and packet
-    // graphs borrow the codestream and must be released. Tier-1 and IDWT
-    // owners are lifetime-free and remain available to the next image.
-    storage.release_all_allocations();
+    // graphs borrow the codestream and must be released. Tier-1, IDWT and
+    // decomposition owners are lifetime-free and remain available to the
+    // next image.
+    storage.release_into(&mut tile_ctx.decomposition_owners);
 
     Ok(())
 }

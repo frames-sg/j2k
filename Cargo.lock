@@ -2498,6 +2498,7 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 name = "j2k"
 version = "0.14.0"
 dependencies = [
+ "bytemuck",
  "criterion",
  "j2k-alloc-probe",
  "j2k-core",
@@ -2562,6 +2563,7 @@ dependencies = [
  "j2k-core",
  "j2k-native",
  "j2k-test-support",
+ "libc",
  "openjpeg-sys",
  "rayon",
 ]
@@ -2656,6 +2658,7 @@ dependencies = [
  "j2k-profile",
  "j2k-test-support",
  "jpeg-decoder",
+ "libc",
  "memchr",
  "proptest",
  "rayon",

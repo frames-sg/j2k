@@ -90,15 +90,32 @@ pattern:
   allocated the same way inside the timed region. All the C and C++ shims
   share the row packers in `crates/j2k-compare/src/j2k_shim_common.h`.
 - **Same thread budget.** `J2K_BATCH_COMPARE_THREADS` is the budget for every
-  decoder. The harness sizes J2K's Rayon pool to it and exits if
-  `RAYON_NUM_THREADS` disagrees. A one-image batch gives the whole budget to
-  each decoder's own threading; a larger batch splits images across workers
-  with the same static chunking for everyone, and each worker decodes one
-  image serially.
+  decoder. The harness sizes the global Rayon pool and J2K's batch threads
+  (through `RAYON_NUM_THREADS`) to it and exits if `RAYON_NUM_THREADS`
+  disagrees. A one-image batch gives the whole budget to each decoder's own
+  threading; a larger batch
+  splits images across that many workers, and each worker decodes one image
+  serially. Without `J2K_BATCH_COMPARE_THREADS`, J2K runs with its default
+  worker policy, in which a batch's last images also decode in parallel
+  inside the image while the other decoders keep one thread per image: set
+  the variable for matched scheduling.
+- **Same scheduling.** J2K's batch workers claim the next images as they
+  finish earlier ones, on threads kept between calls. The harness schedules
+  the other decoders the same way, on the Rayon pool sized to the budget.
+  `J2K_BATCH_COMPARE_SCHEDULE=static` gives them contiguous chunks on
+  threads spawned per batch instead, as older runs did.
 - **Rotate the order.** Decoder order rotates between repeats, so no decoder
   always runs on a warm cache. `jp2k_fixture_compare` also builds batch inputs
   as separate owned copies outside the timed loop, and forces J2K to decode
   each image serially, since OpenJPEG and Grok run one thread per image there.
+
+Each result row also reports user and system CPU milliseconds and minor and
+major page faults per image, from `getrusage` around the timed samples, for
+the whole process. They show allocator churn and per-core slowdown next to
+wall time. The CPU columns include time Rayon threads spend spinning while
+they look for work, so they overstate decode work when workers sit idle.
+Parallel efficiency is tiles/s at `w` workers over `w` times tiles/s at one
+worker, from separate runs.
 
 For published numbers we run three rounds per cell, each in a fresh process,
 with the set order rotated between rounds. A decoder's time is the median over

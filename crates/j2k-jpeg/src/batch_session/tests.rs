@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use core::num::NonZeroUsize;
+
 use super::*;
 use crate::decoder::Decoder;
 use j2k_test_support::JPEG_BASELINE_420_16X16;

@@ -9,9 +9,8 @@ use super::admission::BatchAllocationBudget;
 use super::allocation::GENERIC_WORKER_CLAIM_BYTES;
 use super::direct::{DirectColorRegionCache, DirectDecodeAttemptError, DirectWorkerState};
 use super::{
-    decode_tile_into_in_context, decode_tile_region_into_in_context,
-    decode_tile_region_scaled_into_in_context, decode_tile_scaled_into_in_context,
-    J2kBatchResultSlot, TileDecodeJob, TileDecodeOutput, TileRegionDecodeJob,
+    decode_tile_region_into_in_context, decode_tile_region_scaled_into_in_context,
+    decode_tile_scaled_into_in_context, J2kBatchResultSlot, TileDecodeOutput, TileRegionDecodeJob,
     TileRegionScaledDecodeJob, TileScaledDecodeJob,
 };
 use crate::{CpuDecodeParallelism, J2kContext, J2kError, J2kScratchPool};
@@ -35,6 +34,12 @@ pub(crate) struct BatchWorker {
     /// Parallelism one owned-batch image decode may use; set per submission
     /// by the retained scheduler.
     owned_inner_parallelism: CpuDecodeParallelism,
+    /// Whether this batch's threads may parallelize inside an image; when
+    /// not, every parallelism this worker is given decodes serially.
+    inner_parallel_allowed: bool,
+    /// The leased pool a worker on a spawned thread runs its parallel
+    /// region decodes on, after taking its admission claim here.
+    inner_pool: Option<Arc<rayon::ThreadPool>>,
     /// Test-only count of offset-plan executions with nested parallelism.
     #[cfg(test)]
     parallel_plan_decode_calls: u64,
@@ -59,31 +64,11 @@ impl BatchWorker {
             prepared_plan_decode_calls: 0,
             allocation_budget,
             owned_inner_parallelism: CpuDecodeParallelism::Serial,
+            inner_parallel_allowed: true,
+            inner_pool: None,
             #[cfg(test)]
             parallel_plan_decode_calls: 0,
         }
-    }
-
-    pub(super) fn decode_tile_jobs(
-        &mut self,
-        jobs: &mut [TileDecodeJob<'_, '_>],
-        results: &mut [J2kBatchResultSlot],
-        fmt: PixelFormat,
-    ) -> Result<(), BatchInfrastructureError> {
-        ensure_disjoint_result_slots(jobs.len(), results.len())?;
-        for (job, slot) in jobs.iter_mut().zip(results) {
-            *slot = Some(heap_free_decode_result(decode_tile_into_in_context(
-                job.input,
-                &mut self.ctx,
-                &mut self.pool,
-                TileDecodeOutput {
-                    out: job.out,
-                    stride: job.stride,
-                    fmt,
-                },
-            )));
-        }
-        Ok(())
     }
 
     pub(super) fn decode_tile_region_jobs(
@@ -156,18 +141,27 @@ impl BatchWorker {
                         // the generic native path under the same worker claim.
                         self.direct.release();
                         let claim = allocation_budget.claim(GENERIC_WORKER_CLAIM_BYTES)?;
-                        let outcome = decode_tile_region_scaled_into_in_context(
-                            job.input,
-                            &mut self.ctx,
-                            &mut self.pool,
-                            TileDecodeOutput {
-                                out: job.out,
-                                stride: job.stride,
-                                fmt,
-                            },
-                            job.roi,
-                            job.scale,
-                        );
+                        let (ctx, pool) = (&mut self.ctx, &mut self.pool);
+                        let mut decode = || {
+                            decode_tile_region_scaled_into_in_context(
+                                job.input,
+                                ctx,
+                                pool,
+                                TileDecodeOutput {
+                                    out: job.out,
+                                    stride: job.stride,
+                                    fmt,
+                                },
+                                job.roi,
+                                job.scale,
+                            )
+                        };
+                        // The claim is held on this thread; only the decode
+                        // and its parallel work move to the leased pool.
+                        let outcome = match &self.inner_pool {
+                            Some(inner) => inner.install(decode),
+                            None => decode(),
+                        };
                         // Generic row scratch can retain allocator capacity. End
                         // that ownership before releasing the full admission lease.
                         self.pool = J2kScratchPool::new();

@@ -36,8 +36,10 @@ impl DecoderContext<'_> {
         cap: usize,
     ) -> Result<ReusedDecodeBaseline> {
         // Parsed graphs borrow the previous input and are never reused.
-        // Component, Tier-1, and IDWT owners are lifetime-free and their exact
-        // capacities can be carried explicitly across unrelated inputs.
+        // Component, Tier-1, IDWT and decomposition owners are lifetime-free
+        // and their exact capacities can be carried explicitly across
+        // unrelated inputs: the decomposition owners wait in the tile context,
+        // charged as retained scratch, until `reset` hands them to storage.
         self.storage.release_all_allocations();
 
         let retained_channel_bytes = match self.tile_decode_context.retained_channel_bytes() {
@@ -151,6 +153,10 @@ impl DecoderContext<'_> {
             last_idwt_level_padding,
         )?;
         self.storage.reset_for_next_tile();
+        // The baseline charged the kept decomposition buffers as retained
+        // scratch; from here the build charges them by capacity instead.
+        self.storage
+            .adopt(&mut self.tile_decode_context.decomposition_owners);
         self.tile_decode_context
             .debug_counters
             .decode_baseline_bytes = retained_decode_baseline;
@@ -685,6 +691,49 @@ mod tests {
             0
         );
         assert_eq!(context.workspace_stats().scratch_capacity_retries(), 1);
+    }
+
+    #[test]
+    fn kept_decomposition_buffers_are_retained_scratch_and_go_with_the_retry() {
+        let mut context = super::DecoderContext::default();
+        context
+            .tile_decode_context
+            .decomposition_owners
+            .keep_coefficients_for_test(8);
+        let scratch_bytes = context
+            .tile_decode_context
+            .retained_scratch_bytes()
+            .expect("scratch capacity bytes");
+        assert!(scratch_bytes >= 8 * core::mem::size_of::<f32>());
+        assert_eq!(
+            context.tile_decode_context.retained_tier1_bytes().unwrap(),
+            scratch_bytes
+        );
+
+        let exact = context
+            .prepare_reused_decode_baseline_with_cap(0, scratch_bytes)
+            .expect("kept buffers fit the exact cap");
+        assert_eq!(exact.parser_live, scratch_bytes);
+        assert_eq!(exact.scratch_capacity, scratch_bytes);
+        let first_result = context.prepare_reused_decode_baseline_with_cap(0, scratch_bytes - 1);
+        assert!(matches!(
+            first_result,
+            Err(DecodeError::AllocationTooLarge { .. })
+        ));
+        let retried = context
+            .retry_without_retained_scratch_on_capacity(scratch_bytes, first_result, |context| {
+                context.prepare_reused_decode_baseline_with_cap(0, 0)
+            })
+            .expect("a fresh context fits");
+        assert_eq!(retried.scratch_capacity, 0);
+        assert_eq!(
+            context
+                .tile_decode_context
+                .retained_scratch_bytes()
+                .unwrap(),
+            0,
+            "the retry released the kept buffers"
+        );
     }
 
     #[test]

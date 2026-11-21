@@ -3,7 +3,6 @@
 //! Bounded, fallible CPU batch facade for independent J2K/HTJ2K tiles.
 
 use alloc::vec::Vec;
-use std::sync::Arc;
 
 pub use j2k_core::TileBatchOptions;
 use j2k_core::{BatchResultSlot, DecodeOutcome, PixelFormat, Rect, TileBatchDecode};
@@ -131,19 +130,27 @@ pub fn decode_tile_region_scaled_into_in_context(
 /// accounted at the decoder's per-operation memory bound, and together they
 /// may account for half of the memory available to the process (physical
 /// memory, lowered by a Linux cgroup limit), with a floor of four. Requesting
-/// more workers reduces concurrency before spawning rather than weakening the
-/// per-operation bound. When `options.workers` is unset and
-/// fewer workers are admitted than the host has threads, each worker decodes
-/// its tile with internal code-block and wavelet parallelism; an explicit
-/// worker count keeps every decode of a multi-tile batch on its worker's
-/// thread. A batch of one tile may always use internal parallelism.
+/// more workers reduces concurrency rather than weakening the per-operation
+/// bound.
 ///
-/// The process keeps one set of worker decode workspaces (decoded-component,
-/// Tier-1, and IDWT allocations) between calls, so repeated batches do not
-/// reallocate and page-fault them. After a call the set is kept only while it
-/// holds at most 256 MiB; [`retained_tile_batch_workspace_bytes`] reports it
-/// and [`release_tile_batch_workspaces`] frees it. A call made while another
-/// is using the set decodes with per-call workspaces instead of waiting.
+/// Workers take the next undecoded tiles as they finish earlier ones, so a
+/// slow tile or a slow core does not hold back the rest of the batch. When
+/// `options.workers` is unset, the workers run on the global Rayon pool; if
+/// fewer workers are admitted than the pool has threads, each worker decodes
+/// its tile with internal code-block and wavelet parallelism, and the
+/// batch's last tiles do so once other workers run out of tiles. An explicit
+/// worker count runs the batch on a retained pool of that many threads and
+/// keeps every decode of a multi-tile batch on its worker's thread. A batch
+/// of one tile may always use internal parallelism. None of this changes the
+/// decoded bytes.
+///
+/// The process keeps worker decode workspaces (decoded-component, Tier-1
+/// with its coefficient storage, and IDWT allocations) between calls, so
+/// repeated batches do not reallocate and page-fault them. Concurrent calls
+/// each use their own set. After a call, idle sets are kept up to 256 MiB in
+/// total, releasing the workers that hold the most first;
+/// [`retained_tile_batch_workspace_bytes`] reports them and
+/// [`release_tile_batch_workspaces`] frees them.
 /// [`CpuBatchDecoder::decode_tiles_into`](crate::CpuBatchDecoder::decode_tiles_into)
 /// gives a caller-owned set instead.
 pub fn decode_tiles_into(
@@ -173,26 +180,26 @@ pub fn release_tile_batch_workspaces() {
 }
 
 /// Decode independent J2K/HTJ2K tile regions into caller-owned output buffers.
+///
+/// Scheduled like [`decode_tiles_into`], on the same retained workers.
 pub fn decode_tiles_region_into(
     jobs: &mut [TileRegionDecodeJob<'_, '_>],
     fmt: PixelFormat,
     options: TileBatchOptions,
 ) -> Result<Vec<BatchOutcome>, TileBatchError> {
-    scheduler::decode_batch(jobs, options, |worker, chunk, results| {
-        worker.decode_tile_region_jobs(chunk, results, fmt)
-    })
+    shared_workers::decode_regions_with_shared_workers(jobs, fmt, options)
 }
 
 /// Decode independent J2K/HTJ2K tiles at reduced resolution into caller-owned
 /// output buffers.
+///
+/// Scheduled like [`decode_tiles_into`], on the same retained workers.
 pub fn decode_tiles_scaled_into(
     jobs: &mut [TileScaledDecodeJob<'_, '_>],
     fmt: PixelFormat,
     options: TileBatchOptions,
 ) -> Result<Vec<BatchOutcome>, TileBatchError> {
-    scheduler::decode_batch(jobs, options, |worker, chunk, results| {
-        worker.decode_tile_scaled_jobs(chunk, results, fmt)
-    })
+    shared_workers::decode_scaled_with_shared_workers(jobs, fmt, options)
 }
 
 /// Decode independent J2K/HTJ2K tile regions at reduced resolution into
@@ -217,10 +224,13 @@ pub fn decode_tiles_region_scaled_into(
         )
         .map_err(|source| TileBatchError::Tile(j2k_core::TileBatchError { index: 0, source }))?;
     let allocation_budget = BatchAllocationBudget::with_baseline(shared_plan_bytes)?;
+    // Workers may wait for memory admission, so they run on threads of
+    // their own rather than on a pool other work needs.
     let results = scheduler::run_chunks_scoped(
         jobs,
         plan,
-        Some(Arc::clone(&allocation_budget)),
+        options,
+        Some(&allocation_budget),
         |worker, chunk, results| {
             worker.decode_tile_region_scaled_jobs(chunk, results, fmt, shared_direct_plan.as_ref())
         },

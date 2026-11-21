@@ -191,7 +191,7 @@ impl CpuBatchDecoder {
     /// Create a persistent CPU batch decoder.
     #[must_use]
     pub fn new(options: BatchDecodeOptions) -> Self {
-        let available = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+        let available = crate::batch::scheduler::batch_pool_threads();
         let worker_count =
             options.worker_limit(options.workers.map_or(available, NonZeroUsize::get));
         let workers = (0..worker_count)

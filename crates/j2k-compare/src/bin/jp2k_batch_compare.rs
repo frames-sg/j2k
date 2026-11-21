@@ -9,6 +9,7 @@ use j2k::{
     decode_tiles_into, release_tile_batch_workspaces, CpuDecodeParallelism, J2kDecoder,
     J2kScratchPool, PixelFormat, TileBatchOptions, TileDecodeJob,
 };
+use j2k_compare::common::ProcessUsage;
 use j2k_compare::{
     grok, openhtj2k, openjpeg, openjph, parse_positive_usize, sample_stats, usize_to_f64,
     ExternalDecodeRequest,
@@ -44,6 +45,9 @@ struct Measurement {
     mean_ms: f64,
     tiles_per_second_median: f64,
     decoded_bytes_per_repeat: usize,
+    /// Process CPU time and page faults over every timed sample, or `None`
+    /// where the host cannot report them.
+    usage: Option<ProcessUsage>,
 }
 
 struct RunOptions {
@@ -67,6 +71,41 @@ struct RunOptions {
     /// The largest byte difference from j2k's output an external decoder may
     /// show.
     max_abs_diff: u8,
+    /// How batches are spread over workers for the decoders this tool
+    /// schedules itself (the external decoders and j2k viewport requests).
+    schedule: Schedule,
+}
+
+/// How this tool spreads a batch over its workers for the decoders it
+/// schedules itself. j2k's batch API claims jobs dynamically on threads it
+/// keeps, so `Dynamic` gives the others the same scheduling.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Schedule {
+    /// Contiguous chunks of `ceil(jobs / workers)`, one per scoped thread
+    /// spawned for the batch.
+    Static,
+    /// Workers on the global Rayon pool (sized to the thread budget) claim
+    /// the next run of jobs as they finish earlier ones, as j2k's do.
+    Dynamic,
+}
+
+impl Schedule {
+    fn parse(value: &str) -> Result<Self, String> {
+        match value.trim() {
+            "static" => Ok(Self::Static),
+            "dynamic" => Ok(Self::Dynamic),
+            other => Err(format!(
+                "J2K_BATCH_COMPARE_SCHEDULE must be static or dynamic, not {other:?}"
+            )),
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Static => "static",
+            Self::Dynamic => "dynamic",
+        }
+    }
 }
 
 /// What the startup parity check found for one external decoder.
@@ -153,16 +192,19 @@ fn intra_image_threads(batch_len: usize, thread_budget: usize) -> u32 {
     }
 }
 
-/// j2k's internal parallelism uses the global Rayon pool, which would
-/// otherwise size itself to every core whatever the requested budget. Size
-/// it to the budget before any decode, so every decoder gets the same number
-/// of threads. A `RAYON_NUM_THREADS` that disagrees is rejected rather than
-/// overridden.
+/// The comparators the harness schedules use the global Rayon pool, and
+/// j2k's batch threads follow `RAYON_NUM_THREADS` (a one-image j2k batch
+/// decodes in parallel on them); both would otherwise size themselves to
+/// every core whatever the requested budget. Size both to the budget before
+/// any decode, while the harness is still single-threaded, so every decoder
+/// gets the same number of threads. A `RAYON_NUM_THREADS` that disagrees is
+/// rejected rather than overridden.
 fn size_rayon_pool(thread_budget: usize) -> Result<(), String> {
-    check_rayon_env(
-        thread_budget,
-        std::env::var("RAYON_NUM_THREADS").ok().as_deref(),
-    )?;
+    let rayon_env = std::env::var("RAYON_NUM_THREADS").ok();
+    check_rayon_env(thread_budget, rayon_env.as_deref())?;
+    if rayon_env.is_none() {
+        std::env::set_var("RAYON_NUM_THREADS", thread_budget.to_string());
+    }
     rayon::ThreadPoolBuilder::new()
         .num_threads(thread_budget)
         .build_global()
@@ -260,7 +302,7 @@ fn run() -> Result<(), String> {
     if !tiles.iter().all(|tile| tile.format == format) {
         return Err("selected tiles do not share one output pixel format".to_string());
     }
-    let native = match decode_j2k_outputs(&tiles, format, NonZeroUsize::new(1)) {
+    let native = match decode_j2k_outputs(&tiles, format, NonZeroUsize::new(1), options.schedule) {
         Ok(native) => native,
         Err(err) if options.keep_going => {
             println!("j2k_status\tfailed: {err}");
@@ -335,6 +377,11 @@ fn parse_run_options() -> Result<RunOptions, String> {
         })
         .transpose()?
         .unwrap_or(1);
+    let schedule = std::env::var("J2K_BATCH_COMPARE_SCHEDULE")
+        .ok()
+        .map(|value| Schedule::parse(&value))
+        .transpose()?
+        .unwrap_or(Schedule::Dynamic);
     let measured_decoder = std::env::var("J2K_BATCH_COMPARE_DECODER").ok();
     if let Some(label) = measured_decoder.as_deref() {
         if label != "j2k" {
@@ -360,6 +407,7 @@ fn parse_run_options() -> Result<RunOptions, String> {
         viewport,
         keep_going: std::env::var_os("J2K_BATCH_COMPARE_KEEP_GOING").is_some(),
         max_abs_diff,
+        schedule,
     })
 }
 
@@ -446,6 +494,7 @@ fn emit_configuration(
         }
     }
     println!("intra_image_threads_policy\tbudget-for-a-one-image-batch-else-1-per-worker");
+    println!("external_schedule\t{}", options.schedule.label());
     for decoder in ExternalDecoder::ALL {
         println!(
             "{}_intra_image_threads_supported\t{}",
@@ -472,7 +521,7 @@ fn emit_configuration(
         }
     );
     println!(
-        "decoder\tbatch_size\trepeats\tmedian_ms\tmean_ms\ttiles_per_second_median\tdecoded_bytes_per_repeat\tsamples_ms"
+        "decoder\tbatch_size\trepeats\tmedian_ms\tmean_ms\ttiles_per_second_median\tdecoded_bytes_per_repeat\tsamples_ms\tuser_ms_per_tile\tsys_ms_per_tile\tminor_faults_per_tile\tmajor_faults_per_tile"
     );
 }
 
@@ -494,9 +543,10 @@ fn emit_all_measurements(options: &RunOptions, tiles: &[TileInput]) -> Result<()
             })
             .collect::<Vec<_>>();
         let mut samples = vec![Vec::with_capacity(options.repeats); decoders.len()];
+        let mut usage = vec![Some(ProcessUsage::default()); decoders.len()];
         let mut decoded_bytes = vec![0; decoders.len()];
         for decoder in &decoders {
-            std::hint::black_box(decode_once(inputs, options.workers, *decoder)?);
+            std::hint::black_box(decode_once(inputs, options, *decoder)?);
         }
         for round in 0..options.repeats {
             for offset in 0..decoders.len() {
@@ -504,26 +554,37 @@ fn emit_all_measurements(options: &RunOptions, tiles: &[TileInput]) -> Result<()
                 if options.j2k_cold && decoders[index].is_none() {
                     release_tile_batch_workspaces();
                 }
+                let usage_before = ProcessUsage::now();
                 let started = Instant::now();
-                let bytes = decode_once(inputs, options.workers, decoders[index])?;
+                let bytes = decode_once(inputs, options, decoders[index])?;
                 samples[index].push(started.elapsed().as_secs_f64() * 1000.0);
+                let usage_after = ProcessUsage::now();
+                usage[index] = usage[index]
+                    .zip(usage_before.zip(usage_after))
+                    .map(|(total, (before, after))| total.plus(after.since(before)));
                 decoded_bytes[index] = std::hint::black_box(bytes);
             }
         }
-        for ((decoder, samples), bytes) in decoders.into_iter().zip(samples).zip(decoded_bytes) {
+        for (((decoder, samples), bytes), usage) in decoders
+            .into_iter()
+            .zip(samples)
+            .zip(decoded_bytes)
+            .zip(usage)
+        {
             emit_measurement(measurement(
                 decoder.map_or("j2k", ExternalDecoder::label),
                 batch_size,
                 options.repeats,
                 samples,
                 bytes,
+                usage,
             )?);
         }
         for decoder in ExternalDecoder::ALL.into_iter().filter(|d| {
             options.measured_decoder.is_none() && !d.is_available() && !options.excluded.contains(d)
         }) {
             println!(
-                "{}\t{batch_size}\t{}\tNA\tNA\tNA\tNA\tunavailable",
+                "{}\t{batch_size}\t{}\tNA\tNA\tNA\tNA\tunavailable\tNA\tNA\tNA\tNA",
                 decoder.label(),
                 options.repeats
             );
@@ -543,15 +604,34 @@ fn emit_measurement(row: Measurement) {
         mean_ms,
         tiles_per_second_median,
         decoded_bytes_per_repeat,
+        usage,
     } = row;
     let samples = sample_ms
         .iter()
         .map(|value| format!("{value:.6}"))
         .collect::<Vec<_>>()
         .join(",");
-    println!(
-        "{decoder}\t{batch_size}\t{repeats}\t{median_ms:.6}\t{mean_ms:.6}\t{tiles_per_second_median:.3}\t{decoded_bytes_per_repeat}\t{samples}"
+    let usage = usage.map_or_else(
+        || "NA\tNA\tNA\tNA".to_string(),
+        |usage| {
+            let tiles = usize_to_f64(repeats.saturating_mul(batch_size).max(1));
+            format!(
+                "{:.4}\t{:.4}\t{:.2}\t{:.3}",
+                usage.user_seconds * 1000.0 / tiles,
+                usage.system_seconds * 1000.0 / tiles,
+                u64_to_f64(usage.minor_faults) / tiles,
+                u64_to_f64(usage.major_faults) / tiles,
+            )
+        },
     );
+    println!(
+        "{decoder}\t{batch_size}\t{repeats}\t{median_ms:.6}\t{mean_ms:.6}\t{tiles_per_second_median:.3}\t{decoded_bytes_per_repeat}\t{samples}\t{usage}"
+    );
+}
+
+/// Lossy but bounded conversion for per-image fault counts.
+fn u64_to_f64(value: u64) -> f64 {
+    f64::from(u32::try_from(value).unwrap_or(u32::MAX))
 }
 
 fn load_tiles(dir: &Path, limit: usize) -> Result<(Vec<TileInput>, usize), String> {
@@ -613,12 +693,12 @@ fn pixel_format(components: u16, bit_depth: u8) -> Option<PixelFormat> {
 
 fn decode_once(
     tiles: &[TileInput],
-    workers: Option<NonZeroUsize>,
+    options: &RunOptions,
     decoder: Option<ExternalDecoder>,
 ) -> Result<usize, String> {
     match decoder {
-        Some(decoder) => decode_external_once(tiles, workers, decoder),
-        None => decode_j2k_once(tiles, tiles[0].format, workers),
+        Some(decoder) => decode_external_once(tiles, options.workers, options.schedule, decoder),
+        None => decode_j2k_once(tiles, tiles[0].format, options.workers, options.schedule),
     }
 }
 
@@ -626,8 +706,9 @@ fn decode_j2k_once(
     tiles: &[TileInput],
     format: PixelFormat,
     workers: Option<NonZeroUsize>,
+    schedule: Schedule,
 ) -> Result<usize, String> {
-    let outputs = decode_j2k_outputs(tiles, format, workers)?;
+    let outputs = decode_j2k_outputs(tiles, format, workers, schedule)?;
     std::hint::black_box(&outputs);
     Ok(outputs.iter().map(Vec::len).sum())
 }
@@ -636,9 +717,10 @@ fn decode_j2k_outputs(
     tiles: &[TileInput],
     format: PixelFormat,
     workers: Option<NonZeroUsize>,
+    schedule: Schedule,
 ) -> Result<Vec<Vec<u8>>, String> {
     if tiles.iter().any(|tile| tile.roi.is_some()) {
-        return decode_j2k_viewport(tiles, format, workers);
+        return decode_j2k_viewport(tiles, format, workers, schedule);
     }
     let mut outputs = tiles
         .iter()
@@ -659,13 +741,14 @@ fn decode_j2k_outputs(
 }
 
 /// Region requests through j2k's large-image API, scheduled exactly like the
-/// external decoders: static chunks on scoped worker threads, a fresh decoder
-/// (header parse) and scratch pool per request, each request on one thread
-/// unless the batch is a single request, which gets the whole budget.
+/// external decoders (see [`run_chunks`]), a fresh decoder (header parse) and
+/// scratch pool per request, each request on one thread unless the batch is
+/// a single request, which gets the whole budget.
 fn decode_j2k_viewport(
     tiles: &[TileInput],
     format: PixelFormat,
     workers: Option<NonZeroUsize>,
+    schedule: Schedule,
 ) -> Result<Vec<Vec<u8>>, String> {
     let available = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
     let worker_count =
@@ -676,7 +759,7 @@ fn decode_j2k_viewport(
     } else {
         CpuDecodeParallelism::Serial
     };
-    run_static_chunks(tiles, worker_count, |tile| {
+    run_chunks(tiles, worker_count, schedule, |tile| {
         let roi = tile.roi.unwrap_or_else(|| Rect::full(tile.dimensions));
         let mut view = J2kDecoder::new(&tile.bytes).map_err(|err| format!("j2k decoder: {err}"))?;
         view.set_cpu_decode_parallelism(parallelism);
@@ -694,9 +777,67 @@ fn decode_j2k_viewport(
     })
 }
 
-/// Decode every tile with `decode_one` as every decoder here is scheduled:
-/// static chunks, one per worker, on scoped threads, in input order. A single
-/// chunk runs on the calling thread.
+/// Decode every tile with `decode_one` on `worker_count` workers as
+/// `schedule` says, returning the outputs in input order. One worker, or one
+/// chunk, runs on the calling thread.
+fn run_chunks(
+    tiles: &[TileInput],
+    worker_count: usize,
+    schedule: Schedule,
+    decode_one: impl Fn(&TileInput) -> Result<Vec<u8>, String> + Sync,
+) -> Result<Vec<Vec<u8>>, String> {
+    match schedule {
+        Schedule::Static => run_static_chunks(tiles, worker_count, decode_one),
+        Schedule::Dynamic => run_dynamic_chunks(tiles, worker_count, decode_one),
+    }
+}
+
+/// Workers on the global Rayon pool claim the next run of tiles as they
+/// finish earlier ones, a quarter of an even share of what remains, as
+/// j2k's batch workers do.
+fn run_dynamic_chunks(
+    tiles: &[TileInput],
+    worker_count: usize,
+    decode_one: impl Fn(&TileInput) -> Result<Vec<u8>, String> + Sync,
+) -> Result<Vec<Vec<u8>>, String> {
+    let workers = worker_count.max(1);
+    if workers == 1 || tiles.len() <= 1 {
+        return tiles.iter().map(&decode_one).collect();
+    }
+    let mut slots = tiles.iter().map(|_| None).collect::<Vec<_>>();
+    let unclaimed = std::sync::Mutex::new((0_usize, slots.as_mut_slice()));
+    let (unclaimed, decode_one) = (&unclaimed, &decode_one);
+    rayon::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(move |_| loop {
+                let (start, claim) = {
+                    let mut unclaimed = unclaimed
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let remaining = unclaimed.1.len();
+                    if remaining == 0 {
+                        break;
+                    }
+                    let grain = (remaining / (4 * workers)).clamp(1, remaining);
+                    let (claim, rest) = std::mem::take(&mut unclaimed.1).split_at_mut(grain);
+                    let start = unclaimed.0;
+                    *unclaimed = (start + grain, rest);
+                    (start, claim)
+                };
+                for (offset, slot) in claim.iter_mut().enumerate() {
+                    *slot = Some(decode_one(&tiles[start + offset]));
+                }
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .map(|slot| slot.unwrap_or_else(|| Err("a tile was never decoded".to_string())))
+        .collect()
+}
+
+/// Contiguous chunks of `ceil(jobs / workers)`, one per scoped thread, in
+/// input order.
 fn run_static_chunks(
     tiles: &[TileInput],
     worker_count: usize,
@@ -778,13 +919,14 @@ fn maximum_absolute_byte_difference(left: &[u8], right: &[u8]) -> u8 {
 fn decode_external_once(
     tiles: &[TileInput],
     workers: Option<NonZeroUsize>,
+    schedule: Schedule,
     decoder: ExternalDecoder,
 ) -> Result<usize, String> {
     let available = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
     let worker_count =
         tile_batch_worker_count(tiles.len(), TileBatchOptions { workers }, available);
     let threads = intra_image_threads(tiles.len(), workers.map_or(available, NonZeroUsize::get));
-    let outputs = run_static_chunks(tiles, worker_count, |tile| {
+    let outputs = run_chunks(tiles, worker_count, schedule, |tile| {
         decode_external_tile(tile, decoder, threads)
     })?;
     std::hint::black_box(&outputs);
@@ -840,6 +982,7 @@ fn measurement(
     repeats: usize,
     samples: Vec<f64>,
     decoded_bytes_per_repeat: usize,
+    usage: Option<ProcessUsage>,
 ) -> Result<Measurement, String> {
     let stats = sample_stats(&samples)?;
     Ok(Measurement {
@@ -851,6 +994,7 @@ fn measurement(
         mean_ms: stats.mean,
         tiles_per_second_median: usize_to_f64(batch_size) / (stats.median / 1000.0),
         decoded_bytes_per_repeat,
+        usage,
     })
 }
 
@@ -875,7 +1019,7 @@ fn output_len(tile: &TileInput, format: PixelFormat) -> usize {
 mod tests {
     use super::{
         check_rayon_env, intra_image_threads, maximum_absolute_byte_difference, parse_excluded,
-        ExternalDecoder,
+        ExternalDecoder, Schedule,
     };
     use j2k_compare::{parse_positive_usize, sample_stats};
 
@@ -905,6 +1049,13 @@ mod tests {
         );
         assert_eq!(parse_excluded(""), Ok(vec![]));
         assert!(parse_excluded("kakadu").is_err());
+    }
+
+    #[test]
+    fn schedule_parses_static_and_dynamic_only() {
+        assert_eq!(Schedule::parse("static"), Ok(Schedule::Static));
+        assert_eq!(Schedule::parse(" dynamic "), Ok(Schedule::Dynamic));
+        assert!(Schedule::parse("chunks").is_err());
     }
 
     #[test]

@@ -117,9 +117,20 @@ let outcomes = decode_tiles_into(&mut jobs, PixelFormat::Rgb8, TileBatchOptions:
 `decode_tiles_region_into`, `decode_tiles_scaled_into`, and
 `decode_tiles_region_scaled_into` do the same for regions and reductions.
 Concurrency is capped so the decodes together fit in about half the host's
-memory. Worker buffers are kept between calls while they total 256 MiB or
-less; `release_tile_batch_workspaces()` frees them. For a tile inside one
-multi-tile codestream, decode the tile's rectangle as a region;
+memory. Workers take the next tile as they finish one, so uneven tiles and
+cores don't leave threads idle. Batches run on threads the library keeps for
+them, never on the global Rayon pool, so a batch called while that pool is
+busy still runs; one called from inside a Rayon pool decodes each tile on a
+single thread, on threads of its own. The library keeps up to four sets of
+these threads, each with one thread per core, or `RAYON_NUM_THREADS` threads
+when that is set before the first batch; further concurrent batches of
+several tiles start threads for the call and decode each tile on one
+thread. When the worker count is left to the library, it is the same
+number. Worker buffers are kept between calls while they total 256 MiB or
+less (beyond that the largest are freed first), and calls made at the same
+time each keep their own; `release_tile_batch_workspaces()` frees them. For
+a tile inside one multi-tile codestream, decode the tile's rectangle as a
+region;
 `reference_grid()` and `info().tile_layout` give the tile grid.
 
 For images too large for one buffer, `decode_rows_u8_bounded` and
