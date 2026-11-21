@@ -136,9 +136,9 @@ impl DecoderContext<'_> {
                     ) =>
             {
                 core::mem::take(&mut self.tile_decode_context.decomposition_owners);
-                self.keep_decomposition_buffers = false;
+                let keep = core::mem::replace(&mut self.keep_decomposition_buffers, false);
                 let retried = operation(self);
-                self.keep_decomposition_buffers = true;
+                self.keep_decomposition_buffers = keep;
                 retried
             }
             result => result,
