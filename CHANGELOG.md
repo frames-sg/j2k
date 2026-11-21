@@ -198,11 +198,14 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   components have different precisions. Before, Metal returned samples the
   CPU decoder refuses to produce.
 
-- Metal decodes no longer issue compute dispatches with an empty grid or
-  bind an empty list as a buffer shorter than one element, which Metal API
-  validation (on in Xcode debug runs) rejects by aborting the process.
-  Images whose tiles have empty resolution levels, such as small edge
-  tiles, and classic code blocks with no coding passes did this.
+- Metal decodes and encodes no longer issue commands that Metal API
+  validation (on in Xcode debug runs) rejects by aborting the process:
+  compute dispatches with an empty grid, buffers bound at their end or
+  shorter than one element, heap requests larger than the heap, and
+  two-dimensional threadgroups for one-dimensional kernels. Images whose
+  tiles have empty resolution levels or sub-bands, such as small edge tiles,
+  classic code blocks with no coding passes, large region decodes, and
+  lossless encodes did this.
 
 ### Python
 

@@ -368,7 +368,14 @@ fn submitted_private_padded_rgb8_encode_snapshots_before_wait() {
 #[cfg(target_os = "macos")]
 #[test]
 fn metal_padded_private_gray8_dwt_encode_uses_resident_coefficient_prep() {
-    if !should_run_metal_runtime() {
+    // One 5/3 level: the unused second LL plane is still bound, and Metal
+    // API validation rejects a binding shorter than one sample.
+    if !should_run_metal_runtime()
+        || !j2k_test_support::run_under_metal_api_validation(
+            module_path!(),
+            "metal_padded_private_gray8_dwt_encode_uses_resident_coefficient_prep",
+        )
+    {
         return;
     }
 
@@ -415,7 +422,14 @@ fn metal_padded_private_gray8_dwt_encode_uses_resident_coefficient_prep() {
 #[cfg(target_os = "macos")]
 #[test]
 fn metal_padded_private_rgb8_dwt_encode_uses_resident_coefficient_prep() {
-    if !should_run_metal_runtime() {
+    // One 5/3 level: the unused second LL plane is still bound, and Metal
+    // API validation rejects a binding shorter than one sample.
+    if !should_run_metal_runtime()
+        || !j2k_test_support::run_under_metal_api_validation(
+            module_path!(),
+            "metal_padded_private_rgb8_dwt_encode_uses_resident_coefficient_prep",
+        )
+    {
         return;
     }
 
@@ -463,7 +477,14 @@ fn metal_padded_private_rgb8_dwt_encode_uses_resident_coefficient_prep() {
 #[cfg(target_os = "macos")]
 #[test]
 fn metal_padded_private_gray8_dwt_resident_codestream_decodes_natively() {
-    if !should_run_metal_runtime() {
+    // One 5/3 level: the unused second LL plane is still bound, and Metal
+    // API validation rejects a binding shorter than one sample.
+    if !should_run_metal_runtime()
+        || !j2k_test_support::run_under_metal_api_validation(
+            module_path!(),
+            "metal_padded_private_gray8_dwt_resident_codestream_decodes_natively",
+        )
+    {
         return;
     }
 
@@ -506,7 +527,14 @@ fn metal_padded_private_gray8_dwt_resident_codestream_decodes_natively() {
 #[cfg(target_os = "macos")]
 #[test]
 fn metal_padded_private_rgb8_dwt_resident_codestream_decodes_natively() {
-    if !should_run_metal_runtime() {
+    // One 5/3 level: the unused second LL plane is still bound, and Metal
+    // API validation rejects a binding shorter than one sample.
+    if !should_run_metal_runtime()
+        || !j2k_test_support::run_under_metal_api_validation(
+            module_path!(),
+            "metal_padded_private_rgb8_dwt_resident_codestream_decodes_natively",
+        )
+    {
         return;
     }
 
@@ -551,7 +579,14 @@ fn metal_padded_private_rgb8_dwt_resident_codestream_decodes_natively() {
 #[cfg(target_os = "macos")]
 #[test]
 fn metal_padded_private_gray8_rpcl_encode_uses_resident_coefficient_prep() {
-    if !should_run_metal_runtime() {
+    // One 5/3 level: the unused second LL plane is still bound, and Metal
+    // API validation rejects a binding shorter than one sample.
+    if !should_run_metal_runtime()
+        || !j2k_test_support::run_under_metal_api_validation(
+            module_path!(),
+            "metal_padded_private_gray8_rpcl_encode_uses_resident_coefficient_prep",
+        )
+    {
         return;
     }
 

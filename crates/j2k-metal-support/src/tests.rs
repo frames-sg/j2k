@@ -7,8 +7,9 @@ use crate::{
     buffer_access::checked_buffer_typed_range,
     checked_blit_command_encoder, checked_buffer_fill_bytes, checked_buffer_read_vec,
     checked_buffer_write, checked_command_buffer, checked_command_queue,
-    checked_compute_command_encoder, checked_private_buffer, checked_shared_buffer_for_len,
-    checked_shared_buffer_with_slice, checked_texture, commit_and_wait, one_d_threads_per_group,
+    checked_compute_command_encoder, checked_heap_shared_buffer, checked_private_buffer,
+    checked_shared_buffer_for_len, checked_shared_buffer_with_slice, checked_shared_heap,
+    checked_texture, commit_and_wait, one_d_threads_per_group,
     runtime::{classify_command_buffer_status, CommandBufferCompletion},
     system_default_device, two_d_threads_per_group, MetalSupportError,
 };
@@ -117,6 +118,37 @@ fn checked_allocators_reject_zero_sized_abi_and_keep_empty_buffers_real() {
     let error = unsafe { checked_buffer_read_vec::<u8>(&private, 0, 1) }
         .expect_err("private storage is not CPU-visible");
     assert_eq!(error, MetalSupportError::BufferContentsUnavailable);
+}
+
+/// A request larger than the heap, or than its free space, is `None`
+/// without reaching Metal, whose API validation aborts on one larger than
+/// the heap.
+#[test]
+fn heap_buffers_too_large_for_the_heap_are_none() {
+    if !j2k_test_support::metal_runtime_gate(module_path!())
+        || !j2k_test_support::run_under_metal_api_validation(
+            module_path!(),
+            "heap_buffers_too_large_for_the_heap_are_none",
+        )
+    {
+        return;
+    }
+    let Ok(device) = system_default_device() else {
+        j2k_test_support::metal_device_unavailable_is_skip(module_path!());
+        return;
+    };
+    let heap_bytes = 4 << 20;
+    let heap = checked_shared_heap(&device, heap_bytes).expect("Metal heap");
+    assert!(checked_heap_shared_buffer(&heap, 2 * heap_bytes)
+        .expect("request within the device limit")
+        .is_none());
+    let half = checked_heap_shared_buffer(&heap, heap_bytes / 2)
+        .expect("request within the device limit")
+        .expect("half the heap");
+    assert!(checked_heap_shared_buffer(&heap, heap_bytes)
+        .expect("request within the device limit")
+        .is_none());
+    drop(half);
 }
 
 #[test]

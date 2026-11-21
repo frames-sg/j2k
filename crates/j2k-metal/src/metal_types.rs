@@ -49,6 +49,11 @@ pub(crate) type SharedEvent = Retained<ProtocolObject<dyn MTLSharedEvent>>;
 /// trait additionally validates indices and offsets and accepts only `GpuAbi`
 /// values for immediate byte copies.
 pub(crate) trait J2kComputeEncoderExt {
+    /// Bind `buffer` from `offset` at slot `index`. An empty view at the
+    /// buffer's end, such as an empty sub-band stored after the others,
+    /// binds the buffer's start instead: Metal API validation, which Xcode
+    /// enables for debug runs, requires an offset below the length, and the
+    /// kernel reads nothing through an empty view.
     fn set_buffer(&self, index: u64, buffer: Option<&ProtocolObject<dyn MTLBuffer>>, offset: u64);
 
     fn set_bytes<T: GpuAbi>(&self, index: u64, value: &T);
@@ -75,17 +80,20 @@ impl J2kComputeEncoderExt for ProtocolObject<dyn MTLComputeCommandEncoder> {
         (index < 31)
             .then_some(())
             .expect("Metal buffer index exceeds the API binding table");
-        let offset = usize::try_from(offset).expect("Metal buffer offset fits usize");
+        let mut offset = usize::try_from(offset).expect("Metal buffer offset fits usize");
         if let Some(buffer) = buffer {
             (offset <= buffer.length())
                 .then_some(())
                 .expect("Metal buffer offset is out of bounds");
+            if offset == buffer.length() {
+                offset = 0;
+            }
         }
         // SAFETY: The slot is within Metal's 31-entry buffer table and the
-        // offset is within the allocation. Every J2K encoder comes from a
-        // support-created retaining command buffer, so the bound resource is
-        // retained through completion. Private call sites define the matching
-        // shader ABI and submission ordering.
+        // offset is below the allocation's length. Every J2K encoder comes
+        // from a support-created retaining command buffer, so the bound
+        // resource is retained through completion. Private call sites define
+        // the matching shader ABI and submission ordering.
         unsafe { self.setBuffer_offset_atIndex(buffer, offset, index) };
     }
 
@@ -247,9 +255,16 @@ mod tests {
         assert_eq!(panic_message(payload.as_ref()), expected);
     }
 
+    /// Binding at the buffer's length, an empty view, also passes Metal API
+    /// validation, which requires an offset below the length.
     #[test]
     fn compute_bindings_preserve_slot_offset_and_abi_validation() {
-        if !j2k_test_support::metal_runtime_gate(module_path!()) {
+        if !j2k_test_support::metal_runtime_gate(module_path!())
+            || !j2k_test_support::run_under_metal_api_validation(
+                module_path!(),
+                "compute_bindings_preserve_slot_offset_and_abi_validation",
+            )
+        {
             return;
         }
         let Ok(device) = system_default_device() else {

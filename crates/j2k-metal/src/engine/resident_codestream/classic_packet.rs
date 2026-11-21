@@ -15,7 +15,7 @@ use super::{
     size_of, take_recyclable_private_buffer, with_runtime_for_session,
     zeroed_recyclable_shared_buffer, zeroed_shared_buffer, Buffer, ClassicTier1Prepared, Duration,
     Error, Instant, J2kBatchedPacketPayloadCopyDispatch, J2kClassicEncodeOutputCapacityMode,
-    J2kCodestreamAssemblyStatus, J2kPacketEncodeStatus, J2kPacketPayloadCopyJob,
+    J2kCodestreamAssemblyStatus, J2kPacketBlock, J2kPacketEncodeStatus, J2kPacketPayloadCopyJob,
     J2kPendingResidentLosslessCodestreamBatch, J2kResidentBatchEncodeItem,
     J2kResidentEncodeGpuStage, J2kResidentEncodeStageStats, J2kResidentPacketBlockParams,
     MetalRuntime, ResidentBatchPacketPlan, ResidentBatchPacketPlanParams,
@@ -306,6 +306,11 @@ fn submit_classic_packet_stages(
     let command_encode_started = profile_stages.then(Instant::now);
     let signpost =
         hybrid_stage_signpost(SIGNPOST_ENCODE_HYBRID_CLASSIC_CODESTREAM_ASSEMBLY_COMMAND_ENCODE);
+    // Only HT tiles read the packet blocks (for the CAP marker); classic
+    // tiles never do. The slot still needs one whole block: the resident
+    // blocks are smaller, and Metal API validation rejects a binding
+    // shorter than one element.
+    let unread_packet_blocks = zeroed_shared_buffer(&runtime.device, size_of::<J2kPacketBlock>())?;
     let encoder = new_compute_command_encoder(&command_buffer)?;
     label_compute_encoder(&encoder, "J2K codestream assembly");
     encoder.setComputePipelineState(&runtime.encode()?.lossless_codestream_assemble_batched);
@@ -314,9 +319,7 @@ fn submit_classic_packet_stages(
     encoder.set_buffer(2, Some(&codestream_buffer), 0);
     encoder.set_buffer(3, Some(&codestream_job_buffer), 0);
     encoder.set_buffer(4, Some(&codestream_status_buffer), 0);
-    // Only HT tiles read the packet blocks (for the CAP marker); classic
-    // tiles never do, so the resident blocks just keep the slot bound.
-    encoder.set_buffer(5, Some(&resident_block_buffer), 0);
+    encoder.set_buffer(5, Some(&unread_packet_blocks), 0);
     encoder.set_buffer(6, Some(&packet_job_buffer), 0);
     encoder.dispatch_threads(
         j2k_metal_support::mtl_size(tile_count, 1, 1),

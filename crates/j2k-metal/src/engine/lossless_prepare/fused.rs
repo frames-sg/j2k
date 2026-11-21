@@ -44,11 +44,16 @@ pub(super) fn prepare_fused_lossless_device_code_blocks(
         fused_dwt53_bands(job, levels, &code_blocks)?;
     let (input_byte_offset, input) = lossless_deinterleave_params(job)?;
     // Levels alternate between two LL planes; the second holds level 1's.
+    // Without a second level it is still bound, as level 0's unread input,
+    // so it holds one sample: Metal API validation rejects a binding shorter
+    // than one element.
     let low_plane_bytes = |level: usize| {
-        levels.get(level).map_or(1, |&(width, height)| {
-            let low_samples = width.div_ceil(2) as usize * height.div_ceil(2) as usize;
-            low_samples * usize::from(job.component_count) * size_of::<f32>()
-        })
+        levels
+            .get(level)
+            .map_or(size_of::<f32>(), |&(width, height)| {
+                let low_samples = width.div_ceil(2) as usize * height.div_ceil(2) as usize;
+                low_samples * usize::from(job.component_count) * size_of::<f32>()
+            })
     };
 
     with_runtime_for_session(session, |runtime| {
