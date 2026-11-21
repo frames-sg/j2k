@@ -278,6 +278,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 - Python wheels and command-line builds use libz-sys 1.1.33, whose bundled
   zlib fixes RUSTSEC-2026-0544. j2k calls only zlib's `inflate` and
   `deflate`, not the affected `gzprintf` and `gzwrite`.
+- Every published crate now ships `LICENSE-MIT` and `LICENSE-APACHE`;
+  `j2k-native` keeps Hayro's license texts as `LICENSE-MIT.Hayro` and
+  `LICENSE-APACHE.Hayro`. `NOTICES.md` credits cuda-oxide, whose
+  `cuda-device` crate is compiled into the PTX of `j2k-cuda-runtime` and
+  the CUDA engine crates.
 
 - The Metal and MPSGraph crates no longer require one exact version of
   `objc2`, `objc2-foundation`, `objc2-metal`, the Metal Performance Shaders

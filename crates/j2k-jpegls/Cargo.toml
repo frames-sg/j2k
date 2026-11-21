@@ -11,7 +11,7 @@ keywords               = ["jpeg-ls", "jpegls", "dicom", "lossless", "image"]
 categories.workspace   = true
 readme                 = "README.md"
 # Tests read fixtures that stay in the repository.
-include = ["Cargo.toml", "README.md", "src/**"]
+include = ["Cargo.toml", "LICENSE-APACHE", "LICENSE-MIT", "README.md", "src/**"]
 
 [package.metadata.docs.rs]
 all-features = true

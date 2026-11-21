@@ -3,7 +3,8 @@
 Portions of the native JPEG 2000 engine were originally imported from
 dicom-toolkit-jpeg2000 0.5.0, a Hayro-derived implementation, and have since
 been modified and extended for j2k. Applicable upstream copyright and license
-notices are retained.
+notices are retained; Hayro's license texts are `LICENSE-MIT.Hayro` and
+`LICENSE-APACHE.Hayro` in `crates/j2k-native/`.
 
 The following standards and implementations were also used for derived code,
 design, verification, generated tables, or small test/data assets as noted. This file
