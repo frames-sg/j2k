@@ -364,6 +364,20 @@ platform mismatches. Accepted results go in
 into Rust tables. Full validation runs `cargo xtask promotion-codegen --check`
 to catch stale tables. A workload with no accepted result stays on the CPU.
 
+Each run times the CPU side of every cell in one process, and on Linux with
+glibc that process can be in a slow mode: glibc's dynamic `mmap` and trim
+thresholds decide, differently from one process to the next, whether a
+decode's large buffers are reused or handed back to the kernel and
+page-faulted again on every decode. CPU cells of the same build then run 10
+to 70% slower in one process than in another. Before you read a CPU change
+into a re-measurement, time the CPU cells of both commits in at least three
+interleaved processes each and compare the medians of the process medians.
+Running those processes with
+`GLIBC_TUNABLES=glibc.malloc.mmap_threshold=33554432:glibc.malloc.trim_threshold=1073741824`
+removes the slow mode, which separates allocator state from a code change.
+CUDA's CPU batch cell decodes its sixteen copies one after another with the
+single-image decoder, so it doesn't exercise the CPU batch scheduler.
+
 The Metal routing bench (`j2k-metal`'s `auto_routing`) also times groups
 named `auto-routing-diag_*`, after it writes the results and never into
 them. The routing batch cell repeats one codestream sixteen times through a
