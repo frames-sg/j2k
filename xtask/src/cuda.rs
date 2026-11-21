@@ -53,6 +53,17 @@ const TRANSCODE_PARITY_TESTS: &[&str] = &[
     "ycbcr_420_batch_transcodes_to_htj2k_with_explicit_cuda_97_codeblock_path",
 ];
 
+/// Ignored tests the CUDA runtime suites accept: the long malformed-input
+/// harness runs, started by hand (see `contributor-book/testing.md`). Any
+/// other ignored test, or an ignored count these names don't account for,
+/// still fails validation.
+const CUDA_OPTIONAL_IGNORED_TESTS: &[&str] = &[
+    "explicit_cuda_batch_decode_survives_malformed_inputs",
+    "explicit_cuda_jpeg_batch_decode_survives_malformed_inputs",
+    "explicit_cuda_jpeg_decode_survives_malformed_inputs",
+    "explicit_cuda_single_image_decode_survives_malformed_inputs",
+];
+
 const ML_CUDA_TESTS: &[&str] = &[
     "staged_upload_session_reuses_events_and_codec_memory_for_one_thousand_batches",
     "cuda_burn_batch_decodes_classic_roi_and_ht_groups_together",
@@ -386,7 +397,12 @@ fn validate_complete_test_run(output: &str, label: &str) -> Result<(), String> {
         .iter()
         .copied()
         .fold(TestSummary::default(), TestSummary::add);
-    if total.failed != 0 || total.ignored != 0 || total.measured != 0 || total.filtered_out != 0 {
+    let allowed_ignored = inventoried_ignored_tests(output, label)?;
+    if total.failed != 0
+        || total.ignored != allowed_ignored
+        || total.measured != 0
+        || total.filtered_out != 0
+    {
         return Err(format!(
             "{label} was partial: {} passed, {} failed, {} ignored, {} measured, {} filtered out",
             total.passed, total.failed, total.ignored, total.measured, total.filtered_out
@@ -398,6 +414,23 @@ fn validate_complete_test_run(output: &str, label: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Counts the ignored tests in `output`, failing when one is not in
+/// `CUDA_OPTIONAL_IGNORED_TESTS`.
+fn inventoried_ignored_tests(output: &str, label: &str) -> Result<usize, String> {
+    let ignored = ignored_rust_tests(output);
+    let unexpected = ignored
+        .iter()
+        .filter(|name| !CUDA_OPTIONAL_IGNORED_TESTS.contains(&name.as_str()))
+        .collect::<Vec<_>>();
+    if unexpected.is_empty() {
+        Ok(ignored.len())
+    } else {
+        Err(format!(
+            "{label} ignored tests outside the reviewed inventory: {unexpected:?}"
+        ))
+    }
 }
 
 fn validate_exact_named_run(
@@ -510,6 +543,17 @@ fn listed_rust_tests(output: &str) -> BTreeSet<String> {
         .lines()
         .filter_map(|line| line.trim().strip_suffix(": test"))
         .map(str::to_string)
+        .collect()
+}
+
+/// Names of tests libtest reported as ignored, with or without a reason.
+fn ignored_rust_tests(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let (name, status) = line.trim().strip_prefix("test ")?.split_once(" ... ")?;
+            (status == "ignored" || status.starts_with("ignored, ")).then(|| name.to_string())
+        })
         .collect()
 }
 
