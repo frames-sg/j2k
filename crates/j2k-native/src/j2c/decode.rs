@@ -168,8 +168,7 @@ fn run_decode_with_capacity_retry<'a>(
         &mut decode,
     );
 
-    ctx.storage
-        .release_into(&mut ctx.tile_decode_context.decomposition_owners);
+    ctx.release_storage_after_decode(result.is_ok());
     let retained_component_bytes = ctx.tile_decode_context.retained_channel_bytes()?;
     let retained_tier1_bytes = ctx.tile_decode_context.retained_tier1_bytes()?;
     let retained_idwt_bytes = ctx.tile_decode_context.idwt_capacity_bytes()?;
@@ -450,7 +449,7 @@ fn decode_parsed_tiles<'a>(
     // graphs borrow the codestream and must be released. Tier-1, IDWT and
     // decomposition owners are lifetime-free and remain available to the
     // next image.
-    storage.release_into(&mut tile_ctx.decomposition_owners);
+    ctx.release_storage_after_decode(true);
 
     Ok(())
 }

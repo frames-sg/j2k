@@ -19,12 +19,14 @@ pub(crate) enum NativeRoute {
 
 /// The bytes the planes route holds at least when it packs `image`'s output
 /// from its component planes at `bytes_per_sample` native bytes per sample:
-/// every `f32` plane and the packed samples, both at once, after the
-/// decode's other buffers are released. A 16-bit decode's packed samples
-/// are working memory, which the decode budget charges and refuses past it;
-/// native component planes are the decode's output, which it does not
-/// charge. Counts the components of `image`'s color space and alpha only,
-/// so it is at most the real amount.
+/// every `f32` plane and the packed samples, both at once. The decode's
+/// other buffers are released by then, except those the decoder keeps for
+/// its next decode, which it gives up, decoding again without them, when
+/// the decode budget would otherwise refuse the pack. A 16-bit decode's
+/// packed samples are working memory, which the decode budget charges and
+/// refuses past it; native component planes are the decode's output, which
+/// it does not charge. Counts the components of `image`'s color space and
+/// alpha only, so it is at most the real amount.
 pub(in crate::decode) fn planes_pack_floor(image: &Image<'_>, bytes_per_sample: usize) -> usize {
     region_pack_floor(
         image,

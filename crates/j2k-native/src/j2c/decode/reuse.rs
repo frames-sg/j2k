@@ -100,6 +100,51 @@ impl DecoderContext<'_> {
         }
     }
 
+    /// After a decode: release the parsed graphs, which borrow the input,
+    /// and keep the decomposition buffers of a decode that `succeeded` for
+    /// the next one, unless this operation runs without them (see
+    /// [`Self::without_kept_buffers_on_capacity`]). A failed decode keeps
+    /// none.
+    pub(super) fn release_storage_after_decode(&mut self, succeeded: bool) {
+        if succeeded && self.keep_decomposition_buffers {
+            self.storage
+                .release_into(&mut self.tile_decode_context.decomposition_owners);
+        } else {
+            self.storage.release_all_allocations();
+            core::mem::take(&mut self.tile_decode_context.decomposition_owners);
+        }
+    }
+
+    /// Run `operation`: a decode and what it then builds beside the decoded
+    /// planes. The decode keeps its decomposition buffers for the next one,
+    /// charged as retained scratch, so a later step near the memory limit can
+    /// be refused for them alone; a failed decode keeps none. Then they are
+    /// released and the operation runs once more without keeping them:
+    /// buffers kept for reuse never refuse a request that fits without them.
+    pub(crate) fn without_kept_buffers_on_capacity<T>(
+        &mut self,
+        mut operation: impl FnMut(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        match operation(self) {
+            Err(error)
+                if is_capacity_error(&error)
+                    && !matches!(
+                        self.tile_decode_context
+                            .decomposition_owners
+                            .capacity_bytes(),
+                        Ok(0)
+                    ) =>
+            {
+                core::mem::take(&mut self.tile_decode_context.decomposition_owners);
+                self.keep_decomposition_buffers = false;
+                let retried = operation(self);
+                self.keep_decomposition_buffers = true;
+                retried
+            }
+            result => result,
+        }
+    }
+
     /// A decode that streams rows can't be rerun once a row has reached the
     /// sink, so before the first row it gives up the retained scratch, and the
     /// retained component planes it never uses. From then on its budget is a

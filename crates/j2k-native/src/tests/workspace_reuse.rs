@@ -1586,3 +1586,92 @@ fn kept_integer_coefficients_never_leak_into_a_later_exact_decode() {
     assert_eq!(second, alone);
     assert_eq!(workspace.stats().tier1_owner_reuses(), 1);
 }
+
+/// The smallest limit, to within `step` bytes, at which `fits` holds,
+/// between `low`, where it fails, and `high`, where it holds.
+fn smallest_limit(
+    mut low: usize,
+    mut high: usize,
+    step: usize,
+    fits: impl Fn(usize) -> bool,
+) -> usize {
+    assert!(!fits(low), "fails at {low}");
+    assert!(fits(high), "fits at {high}");
+    while high - low > step {
+        let mid = low + (high - low) / 2;
+        if fits(mid) {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    high
+}
+
+/// The 16-bit samples of `region` of `image`, or of the whole image.
+fn native_samples<'a>(
+    image: &Image<'a>,
+    region: Option<(u32, u32, u32, u32)>,
+    context: &mut DecoderContext<'a>,
+) -> crate::Result<Vec<u8>> {
+    match region {
+        None => image.decode_native_with_context(context),
+        Some(roi) => image.decode_native_region_with_context(roi, context),
+    }
+    .map(|bitmap| bitmap.data)
+}
+
+/// A decode keeps its decomposition buffers for the next one, charged as
+/// retained scratch, but they never refuse its output: at the smallest
+/// working-memory limit where the native output fits with a fresh context,
+/// it also fits beside a decode's retained buffers, with the same samples,
+/// and the next decode keeps the buffers again. Both an image and a region.
+#[test]
+fn kept_decomposition_buffers_give_way_to_an_output_near_the_limit() {
+    let options = EncodeOptions {
+        reversible: false,
+        num_decomposition_levels: 3,
+        ..EncodeOptions::default()
+    };
+    let (bytes, _) = noisy_and_blank_fixtures(128, 96, 1, 12, &options);
+    let image = Image::new(&bytes, &DecodeSettings::default()).expect("near-limit image");
+    let serial = || {
+        let mut context = DecoderContext::default();
+        context.set_cpu_decode_parallelism(crate::CpuDecodeParallelism::Serial);
+        context
+    };
+    let limited = |limit| crate::DecodeOperationControl::new(Some(limit), None);
+    let kept_coefficients = |context: &DecoderContext<'_>| {
+        context
+            .tile_decode_context
+            .decomposition_owners
+            .coefficient_owner_for_test()
+            .1
+    };
+    for region in [None, Some((8, 8, 96, 64))] {
+        let native_output_fits = |limit| {
+            serial().with_operation_control(limited(limit), |context| {
+                native_samples(&image, region, context).is_ok()
+            })
+        };
+        let expected = native_samples(&image, region, &mut serial()).expect("unlimited decode");
+        let limit = smallest_limit(4096, 64 << 20, 256, native_output_fits);
+
+        let mut context = serial();
+        let decoded = context
+            .with_operation_control(limited(limit), |context| {
+                native_samples(&image, region, context)
+            })
+            .unwrap_or_else(|error| panic!("{region:?} within {limit}: {error:?}"));
+        assert_eq!(decoded, expected, "{region:?} within {limit}");
+        assert_eq!(
+            kept_coefficients(&context),
+            0,
+            "{region:?}: the buffers gave way"
+        );
+
+        let again = native_samples(&image, region, &mut context).expect("unlimited decode after");
+        assert_eq!(again, expected, "{region:?}: the next decode");
+        assert!(kept_coefficients(&context) > 0, "{region:?}: kept again");
+    }
+}

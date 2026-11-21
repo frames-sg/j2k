@@ -792,55 +792,57 @@ impl<'a> Image<'a> {
     ///
     /// Returns an error when image validation, decoding, or output allocation fails.
     pub fn decode_with_context(&self, decoder_context: &mut DecoderContext<'a>) -> Result<Bitmap> {
-        self.with_packet_cache_retry(|| {
-            let retained_image_bytes = self.retained_header_metadata_bytes()?;
-            let parallel =
-                self.decode_parallelism(decoder_context, None) == CpuDecodeParallelism::Auto;
-            let (mct, first_ll, scratch, mut decoded_image, retained_image_bytes) =
-                self.decode_image_for_rgb8(decoder_context, None, retained_image_bytes)?;
-            let component_owner_capacity = decoded_image.decoded_components.capacity();
-            let buffer_size = checked_decode_byte_len3(
-                self.width() as usize,
-                self.height() as usize,
-                decoded_image.decoded_components.len(),
-            )?;
-            let mut budget = NativeOutputBudget::for_decoded_channels(
-                retained_image_bytes,
-                decoded_image.decoded_components,
-                component_owner_capacity,
-            )?;
-            budget.include_elements::<u8>(buffer_size)?;
-            budget.include_color_space_clone(&self.color_space)?;
+        decoder_context.without_kept_buffers_on_capacity(|decoder_context| {
+            self.with_packet_cache_retry(|| {
+                let retained_image_bytes = self.retained_header_metadata_bytes()?;
+                let parallel =
+                    self.decode_parallelism(decoder_context, None) == CpuDecodeParallelism::Auto;
+                let (mct, first_ll, scratch, mut decoded_image, retained_image_bytes) =
+                    self.decode_image_for_rgb8(decoder_context, None, retained_image_bytes)?;
+                let component_owner_capacity = decoded_image.decoded_components.capacity();
+                let buffer_size = checked_decode_byte_len3(
+                    self.width() as usize,
+                    self.height() as usize,
+                    decoded_image.decoded_components.len(),
+                )?;
+                let mut budget = NativeOutputBudget::for_decoded_channels(
+                    retained_image_bytes,
+                    decoded_image.decoded_components,
+                    component_owner_capacity,
+                )?;
+                budget.include_elements::<u8>(buffer_size)?;
+                budget.include_color_space_clone(&self.color_space)?;
 
-            let color_space = try_clone_color_space(&self.color_space)?;
-            budget.include_color_space_clone_overage(&self.color_space, &color_space)?;
-            let mut data = Vec::new();
-            try_resize_decode_elements(&mut data, buffer_size, 0_u8)?;
-            budget.include_capacity_overage::<u8>(buffer_size, data.capacity())?;
-            validate_interleaved_output_buffer(&decoded_image, &data)?;
-            interleave_and_convert_after_mct(
-                &mut decoded_image,
-                &mut data,
-                mct,
-                first_ll,
-                scratch,
-                parallel,
-            )?;
-            let bitmap = Bitmap {
-                color_space,
-                data,
-                has_alpha: self.has_alpha,
-                width: self.width(),
-                height: self.height(),
-                original_bit_depth: self.original_bit_depth(),
-            };
-            NativeOutputBudget::validate_bitmap_pack(
-                retained_image_bytes,
-                decoded_image.decoded_components,
-                component_owner_capacity,
-                &bitmap,
-            )?;
-            Ok(bitmap)
+                let color_space = try_clone_color_space(&self.color_space)?;
+                budget.include_color_space_clone_overage(&self.color_space, &color_space)?;
+                let mut data = Vec::new();
+                try_resize_decode_elements(&mut data, buffer_size, 0_u8)?;
+                budget.include_capacity_overage::<u8>(buffer_size, data.capacity())?;
+                validate_interleaved_output_buffer(&decoded_image, &data)?;
+                interleave_and_convert_after_mct(
+                    &mut decoded_image,
+                    &mut data,
+                    mct,
+                    first_ll,
+                    scratch,
+                    parallel,
+                )?;
+                let bitmap = Bitmap {
+                    color_space,
+                    data,
+                    has_alpha: self.has_alpha,
+                    width: self.width(),
+                    height: self.height(),
+                    original_bit_depth: self.original_bit_depth(),
+                };
+                NativeOutputBudget::validate_bitmap_pack(
+                    retained_image_bytes,
+                    decoded_image.decoded_components,
+                    component_owner_capacity,
+                    &bitmap,
+                )?;
+                Ok(bitmap)
+            })
         })
     }
 
@@ -919,52 +921,54 @@ impl<'a> Image<'a> {
         decoder_context: &mut DecoderContext<'a>,
         retained_baseline_bytes: usize,
     ) -> Result<DecodedNativeComponents> {
-        self.with_packet_cache_retry(|| {
-            // The pack follows the decode: an image too small to repay waking
-            // the pool packs on this thread, its fused last level included.
-            let parallel =
-                self.decode_parallelism(decoder_context, None) == CpuDecodeParallelism::Auto;
-            let defer_gray = self.permits_line_region_idwt()
-                && self.header.component_infos.len() == 1
-                && !self.has_alpha;
-            decoder_context.set_defer_gray_last_level(defer_gray);
-            let decoded =
-                self.run_decode(decoder_context, None, None, true, retained_baseline_bytes);
-            decoder_context.set_defer_gray_last_level(false);
-            let retained_baseline_bytes = decoded?;
-            let tile_ctx = &mut decoder_context.tile_decode_context;
-            #[cfg(all(test, feature = "parallel"))]
-            {
-                tile_ctx.debug_counters.native_pack_on_pool = parallel;
-            }
-            let fused_gray = tile_ctx.deferred_gray_last_level.take();
-            let decoded_image = self.finish_decoded_image(
-                &mut tile_ctx.channel_data,
-                retained_baseline_bytes,
-                tile_ctx.straight_alpha_output,
-            )?;
-            let DecodedImage {
-                decoded_components,
-                boxes: _,
-            } = decoded_image;
-            let component_owner_capacity = decoded_components.capacity();
-            let fused_gray = fused_gray.map(|(level, shift)| native::FusedGrayLastLevel {
-                level,
-                shift,
-                ll: tile_ctx.idwt_output.coefficients.as_slice(),
-                scratch: [
-                    tile_ctx.idwt_scratch_buffer.as_mut_slice(),
-                    tile_ctx.idwt_band_scratch.as_mut_slice(),
-                ],
-            });
-            self.pack_native_component_planes(
-                decoded_components,
-                component_owner_capacity,
-                (self.width(), self.height()),
-                retained_baseline_bytes,
-                parallel,
-                fused_gray,
-            )
+        decoder_context.without_kept_buffers_on_capacity(|decoder_context| {
+            self.with_packet_cache_retry(|| {
+                // The pack follows the decode: an image too small to repay waking
+                // the pool packs on this thread, its fused last level included.
+                let parallel =
+                    self.decode_parallelism(decoder_context, None) == CpuDecodeParallelism::Auto;
+                let defer_gray = self.permits_line_region_idwt()
+                    && self.header.component_infos.len() == 1
+                    && !self.has_alpha;
+                decoder_context.set_defer_gray_last_level(defer_gray);
+                let decoded =
+                    self.run_decode(decoder_context, None, None, true, retained_baseline_bytes);
+                decoder_context.set_defer_gray_last_level(false);
+                let retained_baseline_bytes = decoded?;
+                let tile_ctx = &mut decoder_context.tile_decode_context;
+                #[cfg(all(test, feature = "parallel"))]
+                {
+                    tile_ctx.debug_counters.native_pack_on_pool = parallel;
+                }
+                let fused_gray = tile_ctx.deferred_gray_last_level.take();
+                let decoded_image = self.finish_decoded_image(
+                    &mut tile_ctx.channel_data,
+                    retained_baseline_bytes,
+                    tile_ctx.straight_alpha_output,
+                )?;
+                let DecodedImage {
+                    decoded_components,
+                    boxes: _,
+                } = decoded_image;
+                let component_owner_capacity = decoded_components.capacity();
+                let fused_gray = fused_gray.map(|(level, shift)| native::FusedGrayLastLevel {
+                    level,
+                    shift,
+                    ll: tile_ctx.idwt_output.coefficients.as_slice(),
+                    scratch: [
+                        tile_ctx.idwt_scratch_buffer.as_mut_slice(),
+                        tile_ctx.idwt_band_scratch.as_mut_slice(),
+                    ],
+                });
+                self.pack_native_component_planes(
+                    decoded_components,
+                    component_owner_capacity,
+                    (self.width(), self.height()),
+                    retained_baseline_bytes,
+                    parallel,
+                    fused_gray,
+                )
+            })
         })
     }
 
@@ -1003,26 +1007,34 @@ impl<'a> Image<'a> {
         roi: (u32, u32, u32, u32),
         decoder_context: &mut DecoderContext<'a>,
     ) -> Result<DecodedNativeComponents> {
-        self.with_packet_cache_retry(|| {
-            validate_roi((self.width(), self.height()), roi)?;
-            let (_x, _y, width, height) = roi;
-            let retained_image_bytes = self.retained_header_metadata_bytes()?;
-            let parallel = decoder_context.cpu_decode_parallelism() == CpuDecodeParallelism::Auto;
-            let (decoded_image, retained_image_bytes) =
-                self.decode_image(decoder_context, Some(roi), None, true, retained_image_bytes)?;
-            let DecodedImage {
-                decoded_components,
-                boxes: _,
-            } = decoded_image;
-            let component_owner_capacity = decoded_components.capacity();
-            self.pack_native_component_planes(
-                decoded_components,
-                component_owner_capacity,
-                (width, height),
-                retained_image_bytes.total,
-                parallel,
-                None,
-            )
+        decoder_context.without_kept_buffers_on_capacity(|decoder_context| {
+            self.with_packet_cache_retry(|| {
+                validate_roi((self.width(), self.height()), roi)?;
+                let (_x, _y, width, height) = roi;
+                let retained_image_bytes = self.retained_header_metadata_bytes()?;
+                let parallel =
+                    decoder_context.cpu_decode_parallelism() == CpuDecodeParallelism::Auto;
+                let (decoded_image, retained_image_bytes) = self.decode_image(
+                    decoder_context,
+                    Some(roi),
+                    None,
+                    true,
+                    retained_image_bytes,
+                )?;
+                let DecodedImage {
+                    decoded_components,
+                    boxes: _,
+                } = decoded_image;
+                let component_owner_capacity = decoded_components.capacity();
+                self.pack_native_component_planes(
+                    decoded_components,
+                    component_owner_capacity,
+                    (width, height),
+                    retained_image_bytes.total,
+                    parallel,
+                    None,
+                )
+            })
         })
     }
 
@@ -1075,66 +1087,69 @@ impl<'a> Image<'a> {
         retained_capacity: usize,
     ) -> Result<Bitmap> {
         validate_roi((self.width(), self.height()), roi)?;
-        self.with_packet_cache_retry(|| {
-            let retained_image_bytes = allocation::combine_retained_bytes(
-                retained_capacity,
-                self.retained_header_metadata_bytes()?,
-            )?;
-            let parallel = decoder_context.cpu_decode_parallelism() == CpuDecodeParallelism::Auto;
-            let (mct, first_ll, scratch, mut decoded_image, retained_image_bytes) =
-                self.decode_image_for_rgb8(decoder_context, Some(roi), retained_image_bytes)?;
-            let component_owner_capacity = decoded_image.decoded_components.capacity();
-            let (_x, _y, width, height) = roi;
-            let data_len = checked_decode_byte_len3(
-                width as usize,
-                height as usize,
-                decoded_image.decoded_components.len(),
-            )?;
-            let mut budget = NativeOutputBudget::for_decoded_channels(
-                retained_image_bytes,
-                decoded_image.decoded_components,
-                component_owner_capacity,
-            )?;
-            budget.include_elements::<u8>(data_len)?;
-            budget.include_color_space_clone(&self.color_space)?;
-
-            let color_space = try_clone_color_space(&self.color_space)?;
-            budget.include_color_space_clone_overage(&self.color_space, &color_space)?;
-            let mut data = Vec::new();
-            try_resize_decode_elements(&mut data, data_len, 0_u8)?;
-            budget.include_capacity_overage::<u8>(data_len, data.capacity())?;
-            if mct.is_some() {
-                interleave_and_convert_after_mct(
-                    &mut decoded_image,
-                    &mut data,
-                    mct,
-                    first_ll,
-                    scratch,
-                    parallel,
+        decoder_context.without_kept_buffers_on_capacity(|decoder_context| {
+            self.with_packet_cache_retry(|| {
+                let retained_image_bytes = allocation::combine_retained_bytes(
+                    retained_capacity,
+                    self.retained_header_metadata_bytes()?,
                 )?;
-            } else {
-                interleave_and_convert_region(
-                    &mut decoded_image,
+                let parallel =
+                    decoder_context.cpu_decode_parallelism() == CpuDecodeParallelism::Auto;
+                let (mct, first_ll, scratch, mut decoded_image, retained_image_bytes) =
+                    self.decode_image_for_rgb8(decoder_context, Some(roi), retained_image_bytes)?;
+                let component_owner_capacity = decoded_image.decoded_components.capacity();
+                let (_x, _y, width, height) = roi;
+                let data_len = checked_decode_byte_len3(
                     width as usize,
-                    (0, 0, width, height),
-                    &mut data,
+                    height as usize,
+                    decoded_image.decoded_components.len(),
                 )?;
-            }
-            let bitmap = Bitmap {
-                color_space,
-                data,
-                has_alpha: self.has_alpha,
-                width,
-                height,
-                original_bit_depth: self.original_bit_depth(),
-            };
-            NativeOutputBudget::validate_bitmap_pack(
-                retained_image_bytes,
-                decoded_image.decoded_components,
-                component_owner_capacity,
-                &bitmap,
-            )?;
-            Ok(bitmap)
+                let mut budget = NativeOutputBudget::for_decoded_channels(
+                    retained_image_bytes,
+                    decoded_image.decoded_components,
+                    component_owner_capacity,
+                )?;
+                budget.include_elements::<u8>(data_len)?;
+                budget.include_color_space_clone(&self.color_space)?;
+
+                let color_space = try_clone_color_space(&self.color_space)?;
+                budget.include_color_space_clone_overage(&self.color_space, &color_space)?;
+                let mut data = Vec::new();
+                try_resize_decode_elements(&mut data, data_len, 0_u8)?;
+                budget.include_capacity_overage::<u8>(data_len, data.capacity())?;
+                if mct.is_some() {
+                    interleave_and_convert_after_mct(
+                        &mut decoded_image,
+                        &mut data,
+                        mct,
+                        first_ll,
+                        scratch,
+                        parallel,
+                    )?;
+                } else {
+                    interleave_and_convert_region(
+                        &mut decoded_image,
+                        width as usize,
+                        (0, 0, width, height),
+                        &mut data,
+                    )?;
+                }
+                let bitmap = Bitmap {
+                    color_space,
+                    data,
+                    has_alpha: self.has_alpha,
+                    width,
+                    height,
+                    original_bit_depth: self.original_bit_depth(),
+                };
+                NativeOutputBudget::validate_bitmap_pack(
+                    retained_image_bytes,
+                    decoded_image.decoded_components,
+                    component_owner_capacity,
+                    &bitmap,
+                )?;
+                Ok(bitmap)
+            })
         })
     }
 
@@ -1156,14 +1171,16 @@ impl<'a> Image<'a> {
         buf: &mut [u8],
         decoder_context: &mut DecoderContext<'a>,
     ) -> Result<()> {
-        #[cfg(feature = "parallel")]
-        if self.enters_pool(decoder_context) {
-            // One entry into the pool for the whole decode: its parallel
-            // stages then start from a pool thread instead of each waking one
-            // from the caller's thread and waiting for it there.
-            return rayon::scope(|_| self.decode_into_here(buf, decoder_context));
-        }
-        self.decode_into_here(buf, decoder_context)
+        decoder_context.without_kept_buffers_on_capacity(|decoder_context| {
+            #[cfg(feature = "parallel")]
+            if self.enters_pool(decoder_context) {
+                // One entry into the pool for the whole decode: its parallel
+                // stages then start from a pool thread instead of each waking
+                // one from the caller's thread and waiting for it there.
+                return rayon::scope(|_| self.decode_into_here(buf, decoder_context));
+            }
+            self.decode_into_here(buf, decoder_context)
+        })
     }
 
     /// Whether [`Self::decode_into`] and the native-depth full decode move
