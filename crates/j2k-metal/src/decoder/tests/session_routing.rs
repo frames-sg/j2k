@@ -337,13 +337,12 @@ fn grayscale_batch_reports_the_first_malformed_input_as_a_serial_loop_does() {
             valid[1].clone(),
         ];
         for session in [Some(&session), None] {
-            let error = match crate::decoder::decode_full_grayscale_batch_direct_to_device_routed(
+            let Err(error) = crate::decoder::decode_full_grayscale_batch_direct_to_device_routed(
                 &inputs,
                 PixelFormat::Gray8,
                 session,
-            ) {
-                Ok(_) => panic!("a malformed input fails the batch"),
-                Err(error) => error,
+            ) else {
+                panic!("a malformed input fails the batch");
             };
             assert_eq!(
                 error.to_string(),

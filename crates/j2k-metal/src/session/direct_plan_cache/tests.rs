@@ -144,6 +144,10 @@ fn large_cached_plan_is_found_by_its_bytes_and_not_by_a_variant_outside_the_dige
     use super::{direct_gray_plan_cache_key, DirectGrayPlanCacheEntry};
     use std::sync::Arc;
 
+    fn key(bytes: &[u8]) -> cache::PreparedPlanCacheKey<'_> {
+        direct_gray_plan_cache_key(bytes, j2k_core::PixelFormat::Gray8)
+    }
+
     let (width, height) = (192_u32, 160_u32);
     let pixels = (0..192_usize * 160)
         .map(|index| u8::try_from(index * 7919 % 251).expect("byte"))
@@ -172,9 +176,6 @@ fn large_cached_plan_is_found_by_its_bytes_and_not_by_a_variant_outside_the_dige
             .expect("prepared referenced plan"),
     );
     let copies_before = Arc::strong_count(&plan_copy);
-    fn key(bytes: &[u8]) -> cache::PreparedPlanCacheKey<'_> {
-        direct_gray_plan_cache_key(bytes, j2k_core::PixelFormat::Gray8)
-    }
     let mut cache = cache::PreparedPlanCache::new(4);
     cache
         .insert(

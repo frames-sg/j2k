@@ -683,6 +683,9 @@ fn replacing_a_value_whose_copy_the_key_shared_gives_the_key_its_own_bytes() {
 
 #[test]
 fn entries_sharing_a_digest_and_input_length_are_capped() {
+    fn key(input: &[u8]) -> PreparedPlanCacheKey<'_> {
+        PreparedPlanCacheKey::direct_color(input, PixelFormat::Rgb8)
+    }
     let limit = PREPARED_PLAN_CACHE_MAX_ENTRIES_PER_DIGEST;
     let mut cache = PreparedPlanCache::with_digest_builder(4 * limit, ConstantDigestBuilder);
     let inputs = (0..=limit)
@@ -692,9 +695,6 @@ fn entries_sharing_a_digest_and_input_length_are_capped() {
             input
         })
         .collect::<Vec<_>>();
-    fn key(input: &[u8]) -> PreparedPlanCacheKey<'_> {
-        PreparedPlanCacheKey::direct_color(input, PixelFormat::Rgb8)
-    }
     let (admitted, refused) = inputs.split_at(limit);
     for (index, input) in admitted.iter().enumerate() {
         assert_eq!(
