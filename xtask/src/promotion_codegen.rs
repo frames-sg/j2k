@@ -28,7 +28,10 @@ struct Manifest {
     cuda_host_output: Vec<HostOutputCell>,
     metal_decode: Vec<DecodeCell>,
     metal_host_output: Vec<HostOutputCell>,
-    metal_lossy_rgb8: PixelThreshold,
+    /// `null` when no lossy RGB8 encode size was measured faster on Metal.
+    /// The key itself is required, like every other field.
+    #[serde(deserialize_with = "Option::deserialize")]
+    metal_lossy_rgb8: Option<PixelThreshold>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -163,9 +166,11 @@ fn validate(manifest: &Manifest) -> Result<(), String> {
     validate_decode_cells("metal", &manifest.metal_decode, &sources)?;
     validate_host_output_cells("cuda", &manifest.cuda_host_output, &sources)?;
     validate_host_output_cells("metal", &manifest.metal_host_output, &sources)?;
-    require_source(&sources, &manifest.metal_lossy_rgb8.source, "metal")?;
-    if manifest.metal_lossy_rgb8.minimum_pixels == 0 {
-        return Err("Metal lossy RGB8 threshold must be nonzero".to_string());
+    if let Some(threshold) = &manifest.metal_lossy_rgb8 {
+        require_source(&sources, &threshold.source, "metal")?;
+        if threshold.minimum_pixels == 0 {
+            return Err("Metal lossy RGB8 threshold must be nonzero".to_string());
+        }
     }
     Ok(())
 }
@@ -277,23 +282,35 @@ fn render_cuda(manifest: &Manifest) -> Result<String, String> {
 
 /// Render `HOST_OUTPUT_CELLS` as rustfmt formats it, empty or not.
 fn render_host_output_cells(out: &mut String, cells: &[HostOutputCell]) {
-    if cells.is_empty() {
-        out.push_str("const HOST_OUTPUT_CELLS: &[(u16, u32, u32, &str)] = &[];\n");
+    const DECLARATION: &str = "const HOST_OUTPUT_CELLS: &[(u16, u32, u32, &str)] =";
+    let items = cells
+        .iter()
+        .map(|cell| {
+            format!(
+                "({}, {}, {}, {})",
+                cell.source_components,
+                cell.width,
+                cell.height,
+                rust_source_name(&cell.source)
+            )
+        })
+        .collect::<Vec<_>>();
+    let horizontal = items.join(", ");
+    if horizontal.len() > ARRAY_WIDTH {
+        writeln!(out, "{DECLARATION} &[").expect("writing to a String cannot fail");
+        for item in &items {
+            writeln!(out, "    {item},").expect("writing to a String cannot fail");
+        }
+        out.push_str("];\n");
         return;
     }
-    out.push_str("const HOST_OUTPUT_CELLS: &[(u16, u32, u32, &str)] = &[\n");
-    for cell in cells {
-        writeln!(
-            out,
-            "    ({}, {}, {}, {}),",
-            cell.source_components,
-            cell.width,
-            cell.height,
-            rust_source_name(&cell.source)
-        )
-        .expect("writing to a String cannot fail");
+    let line = format!("{DECLARATION} &[{horizontal}];");
+    if line.len() <= MAX_LINE_WIDTH {
+        writeln!(out, "{line}")
+    } else {
+        writeln!(out, "{DECLARATION}\n    &[{horizontal}];")
     }
-    out.push_str("];\n");
+    .expect("writing to a String cannot fail");
 }
 
 fn render_metal(manifest: &Manifest) -> Result<String, String> {
@@ -306,20 +323,29 @@ fn render_metal(manifest: &Manifest) -> Result<String, String> {
     }
     out.push_str("];\n\n#[cfg(target_os = \"macos\")]\n");
     render_host_output_cells(&mut out, &manifest.metal_host_output);
-    out.push_str("\n#[cfg(target_os = \"macos\")]\npub(crate) fn auto_host_output_encode_qualifies(components: u16, width: u32, height: u32) -> bool {\n    HOST_OUTPUT_CELLS.iter().any(|cell| {\n        cell.0 == components\n            && cell.1 == width\n            && cell.2 == height\n            && SOURCE_EVIDENCE.contains(&cell.3)\n    })\n}\n\npub(crate) fn auto_lossy_rgb8_encode_qualifies(pixels: usize) -> bool {\n");
-    write!(
-        out,
-        "    pixels >= {} && SOURCE_EVIDENCE.contains(&{})\n}}\n",
-        rust_number(&manifest.metal_lossy_rgb8.minimum_pixels),
-        rust_source_name(&manifest.metal_lossy_rgb8.source)
-    )
-    .expect("writing to a String cannot fail");
+    out.push_str("\n#[cfg(target_os = \"macos\")]\npub(crate) fn auto_host_output_encode_qualifies(components: u16, width: u32, height: u32) -> bool {\n    HOST_OUTPUT_CELLS.iter().any(|cell| {\n        cell.0 == components\n            && cell.1 == width\n            && cell.2 == height\n            && SOURCE_EVIDENCE.contains(&cell.3)\n    })\n}\n\n");
+    match &manifest.metal_lossy_rgb8 {
+        Some(threshold) => write!(
+            out,
+            "pub(crate) fn auto_lossy_rgb8_encode_qualifies(pixels: usize) -> bool {{\n    pixels >= {} && SOURCE_EVIDENCE.contains(&{})\n}}\n",
+            rust_number(&threshold.minimum_pixels),
+            rust_source_name(&threshold.source)
+        )
+        .expect("writing to a String cannot fail"),
+        None => out.push_str(
+            "/// No lossy RGB8 encode size was measured faster on Metal.\npub(crate) fn auto_lossy_rgb8_encode_qualifies(_pixels: usize) -> bool {\n    false\n}\n",
+        ),
+    }
     Ok(out)
 }
 
 /// rustfmt's `max_width`; generated lines that would exceed it are wrapped
 /// the way rustfmt wraps them, so the output is already formatted.
 const MAX_LINE_WIDTH: usize = 100;
+
+/// rustfmt's default `array_width`: an array literal whose items fit in this
+/// many columns stays on one line.
+const ARRAY_WIDTH: usize = 60;
 
 fn render_sources(out: &mut String, manifest: &Manifest, backend: &str) {
     let names = manifest
@@ -507,21 +533,118 @@ mod tests {
 
         let output = cuda_output(&manifest);
 
-        assert!(output.contains("    (3, 2048, 2048, CUDA_PART15),\n"));
+        assert!(output.contains(
+            "const HOST_OUTPUT_CELLS: &[(u16, u32, u32, &str)] = &[(3, 2048, 2048, CUDA_PART15)];\n"
+        ));
         assert!(output.contains("pub(crate) fn auto_host_output_encode_qualifies("));
+    }
+
+    fn metal_output(manifest: &Manifest) -> String {
+        render(manifest)
+            .expect("render routing tables")
+            .into_iter()
+            .find(|(path, _)| path.contains("j2k-metal"))
+            .expect("Metal routing table")
+            .1
+    }
+
+    fn metal_source_name(manifest: &Manifest) -> String {
+        manifest
+            .sources
+            .iter()
+            .find(|source| source.backend == "metal")
+            .expect("a Metal evidence source")
+            .name
+            .clone()
+    }
+
+    #[test]
+    fn metal_lossy_rgb8_without_a_measured_size_never_qualifies() {
+        let mut manifest = manifest();
+        manifest.metal_lossy_rgb8 = None;
+        validate(&manifest).expect("no lossy RGB8 threshold is valid");
+
+        assert!(metal_output(&manifest).contains(
+            "pub(crate) fn auto_lossy_rgb8_encode_qualifies(_pixels: usize) -> bool {\n    false\n}\n"
+        ));
+    }
+
+    #[test]
+    fn a_measured_metal_lossy_rgb8_threshold_is_rendered() {
+        let mut manifest = manifest();
+        let source = metal_source_name(&manifest);
+        manifest.metal_lossy_rgb8 = Some(PixelThreshold {
+            source: source.clone(),
+            minimum_pixels: 4_194_304,
+        });
+        validate(&manifest).expect("a nonzero threshold citing Metal evidence is valid");
+
+        assert!(metal_output(&manifest).contains(&format!(
+            "    pixels >= 4_194_304 && SOURCE_EVIDENCE.contains(&{})\n",
+            rust_source_name(&source)
+        )));
+
+        manifest.metal_lossy_rgb8 = Some(PixelThreshold {
+            source,
+            minimum_pixels: 0,
+        });
+        assert!(validate(&manifest).unwrap_err().contains("must be nonzero"));
+    }
+
+    #[test]
+    fn the_metal_lossy_rgb8_key_is_required() {
+        let mut json: serde_json::Value =
+            serde_json::from_str(include_str!("../routing-promotion-evidence.json"))
+                .expect("checked-in promotion manifest JSON");
+        json.as_object_mut()
+            .expect("manifest object")
+            .remove("metal_lossy_rgb8");
+
+        assert!(serde_json::from_value::<Manifest>(json).is_err());
+    }
+
+    #[test]
+    fn host_output_cells_follow_rustfmt_array_layout() {
+        let cell = |source_components, width| HostOutputCell {
+            source: "metal_m4".to_string(),
+            source_components,
+            width,
+            height: 2048,
+        };
+        let rendered = |cells: &[HostOutputCell]| {
+            let mut out = String::new();
+            render_host_output_cells(&mut out, cells);
+            out
+        };
+
+        assert_eq!(
+            rendered(&[cell(3, 2048)]),
+            "const HOST_OUTPUT_CELLS: &[(u16, u32, u32, &str)] = &[(3, 2048, 2048, METAL_M4)];\n"
+        );
+        assert_eq!(
+            rendered(&[cell(3, 2048), cell(1, 2048)]),
+            "const HOST_OUTPUT_CELLS: &[(u16, u32, u32, &str)] =\n    &[(3, 2048, 2048, METAL_M4), (1, 2048, 2048, METAL_M4)];\n"
+        );
+        assert_eq!(
+            rendered(&[cell(3, 1024), cell(1, 2048), cell(3, 2048)]),
+            "const HOST_OUTPUT_CELLS: &[(u16, u32, u32, &str)] = &[\n    (3, 1024, 2048, METAL_M4),\n    (1, 2048, 2048, METAL_M4),\n    (3, 2048, 2048, METAL_M4),\n];\n"
+        );
     }
 
     #[test]
     fn a_cuda_encode_cell_must_cite_cuda_evidence() {
         let mut manifest = manifest();
+        let metal_source = metal_source_name(&manifest);
         manifest.cuda_host_output.push(HostOutputCell {
-            source: "metal_host_output".to_string(),
+            source: metal_source,
             source_components: 3,
             width: 2048,
             height: 2048,
         });
 
-        assert!(validate(&manifest).is_err());
+        assert!(validate(&manifest)
+            .unwrap_err()
+            .contains("does not belong to cuda"));
     }
 
     #[test]
