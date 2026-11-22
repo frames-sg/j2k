@@ -87,8 +87,13 @@ pattern:
   `J2K_BATCH_COMPARE_KEEP_GOING` is recorded as failed and left out of the
   timing.
 - **Same output work.** Every decoder writes once, directly into a buffer
-  allocated the same way inside the timed region. All the C and C++ shims
-  share the row packers in `crates/j2k-compare/src/j2k_shim_common.h`.
+  allocated the same way inside the timed region: one zeroed buffer per
+  image, all allocated on the calling thread before the batch starts and
+  freed after it. `J2K_BATCH_COMPARE_OUTPUTS=reused` instead gives each
+  decoder buffers allocated once before its warm-up, which every sample
+  decodes into, as a caller that keeps its output buffers would. All the C
+  and C++ shims share the row packers in
+  `crates/j2k-compare/src/j2k_shim_common.h`.
 - **Same thread budget.** `J2K_BATCH_COMPARE_THREADS` is the budget for every
   decoder. The harness sizes the global Rayon pool and J2K's batch threads
   (through `RAYON_NUM_THREADS`) to it and exits if `RAYON_NUM_THREADS`

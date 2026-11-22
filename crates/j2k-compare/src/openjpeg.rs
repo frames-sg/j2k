@@ -121,12 +121,62 @@ impl Drop for ImageGuard {
 }
 
 fn decode(bytes: &[u8], request: ExternalDecodeRequest) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    decode_with_image(bytes, request, |image| {
+        pack_request(image, request, &mut out)
+    })?;
+    Ok(out)
+}
+
+/// Decode `request` and pack its pixels straight into `out`, whose length
+/// must equal the output's.
+pub fn decode_request_into(
+    bytes: &[u8],
+    request: ExternalDecodeRequest,
+    out: &mut [u8],
+) -> Result<(), String> {
+    let mut out = out;
+    decode_with_image(bytes, request, |image| {
+        pack_request(image, request, &mut out)
+    })
+}
+
+/// Where [`pack_request`] puts the pixels: a vector it sizes, or a caller's
+/// buffer of exactly the output's length.
+trait PackTarget {
+    fn sized(&mut self, len: usize) -> Result<&mut [u8], String>;
+}
+
+impl PackTarget for Vec<u8> {
+    fn sized(&mut self, len: usize) -> Result<&mut [u8], String> {
+        *self = vec![0_u8; len];
+        Ok(self.as_mut_slice())
+    }
+}
+
+impl PackTarget for &mut [u8] {
+    fn sized(&mut self, len: usize) -> Result<&mut [u8], String> {
+        if self.len() != len {
+            return Err(format!(
+                "openjpeg: output buffer holds {} bytes, the image needs {len}",
+                self.len()
+            ));
+        }
+        Ok(&mut **self)
+    }
+}
+
+fn pack_request(
+    image: *mut opj_image_t,
+    request: ExternalDecodeRequest,
+    out: &mut impl PackTarget,
+) -> Result<(), String> {
     if request.color == crate::ExternalDecodeColor::Gray16 {
-        return decode_with_image(bytes, request, pack_gray16);
+        return pack_gray16(image, out);
     }
     let channels = usize::try_from(request.color.channels())
         .map_err(|_| "openjpeg: channel count exceeds platform usize".to_string())?;
-    decode_with_image(bytes, request, |image| pack_image(image, channels))
+    pack_image(image, channels, out)
 }
 
 /// Packs component 0 as native-endian `u16` samples holding each value
@@ -135,7 +185,7 @@ fn decode(bytes: &[u8], request: ExternalDecodeRequest) -> Result<Vec<u8>, Strin
     unsafe_code,
     reason = "dereferences the OpenJPEG image the caller's guard owns"
 )]
-fn pack_gray16(image: *mut opj_image_t) -> Result<Vec<u8>, String> {
+fn pack_gray16(image: *mut opj_image_t, out: &mut impl PackTarget) -> Result<(), String> {
     if image.is_null() {
         return Err("openjpeg: null image".to_string());
     }
@@ -145,11 +195,11 @@ fn pack_gray16(image: *mut opj_image_t) -> Result<Vec<u8>, String> {
     let width = usize::try_from(comp.w).map_err(|_| "openjpeg: width exceeds usize".to_string())?;
     let height =
         usize::try_from(comp.h).map_err(|_| "openjpeg: height exceeds usize".to_string())?;
-    let mut out = vec![0_u8; checked_output_len(width, height, 1)? * 2];
+    let out = out.sized(checked_output_len(width, height, 1)? * 2)?;
     for (px, &v) in out.as_chunks_mut::<2>().0.iter_mut().zip(data) {
         *px = u16::try_from(v.clamp(0, 65_535)).unwrap_or(0).to_ne_bytes();
     }
-    Ok(out)
+    Ok(())
 }
 
 #[expect(
@@ -292,7 +342,11 @@ fn create_codec(
     unsafe_code,
     reason = "OpenJPEG returns image/component metadata through validated C pointers"
 )]
-fn pack_image(image: *mut opj_image_t, channels: usize) -> Result<Vec<u8>, String> {
+fn pack_image(
+    image: *mut opj_image_t,
+    channels: usize,
+    out: &mut impl PackTarget,
+) -> Result<(), String> {
     if image.is_null() {
         return Err("openjpeg: null image".to_string());
     }
@@ -311,9 +365,9 @@ fn pack_image(image: *mut opj_image_t, channels: usize) -> Result<Vec<u8>, Strin
     let height = usize::try_from(comp0.h)
         .map_err(|_| "openjpeg: height exceeds platform usize".to_string())?;
     let output_len = checked_output_len(width, height, channels)?;
-    let mut out = vec![0_u8; output_len];
-    if pack_full_resolution(image_ref, channels, width, height, &mut out)? {
-        return Ok(out);
+    let out = out.sized(output_len)?;
+    if pack_full_resolution(image_ref, channels, width, height, out)? {
+        return Ok(());
     }
     for row in 0..height {
         for col in 0..width {
@@ -334,7 +388,7 @@ fn pack_image(image: *mut opj_image_t, channels: usize) -> Result<Vec<u8>, Strin
             out[dst + 2] = read_component(image_ref, 2, row, col, width, height)?;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 #[expect(

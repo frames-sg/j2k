@@ -157,6 +157,7 @@ JPEG Metal benches.
 | `J2K_BATCH_COMPARE_DECODER` | Time only one decoder (`j2k`, `openjpeg`, `grok`, `openhtj2k`, `openjph`). Parity still runs for all. |
 | `J2K_BATCH_COMPARE_EXCLUDE` | Comma-separated comparators to skip entirely, such as OpenJPH on Part 1 inputs. |
 | `J2K_BATCH_COMPARE_J2K_COLD` | Any value: drop J2K's retained workspaces before every timed sample. |
+| `J2K_BATCH_COMPARE_OUTPUTS` | `fresh` (default): every timed sample allocates zeroed output buffers on the calling thread and frees them. `reused`: each decoder's buffers are allocated once before its warm-up and decoded into by every sample. The same for every decoder either way. |
 | `J2K_BATCH_COMPARE_SCHEDULE` | `dynamic` (default): workers on the Rayon pool claim images as they finish others, as J2K's batch workers do. `static`: contiguous chunks on threads spawned per batch. Applies to the decoders the harness schedules (the comparators and J2K viewport requests). |
 | `J2K_BATCH_COMPARE_VIEWPORT` | `<reduce>:<count>:<size>:<seed>`: turn the single input into `count` region requests of `size` x `size` pixels at reduction `reduce` (0-6). OpenJPH is excluded. |
 | `J2K_ROI_COMPARE_REPEATS`, `J2K_ROI_COMPARE_THREADS` | Repeats and workers for `jp2k_roi_batch_compare`. |

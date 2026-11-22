@@ -74,6 +74,39 @@ struct RunOptions {
     /// How batches are spread over workers for the decoders this tool
     /// schedules itself (the external decoders and j2k viewport requests).
     schedule: Schedule,
+    /// Where each timed sample's output buffers come from.
+    outputs: OutputBuffers,
+}
+
+/// Where the timed samples' output buffers come from, the same for every
+/// decoder: one zeroed buffer per image, allocated on the calling thread.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OutputBuffers {
+    /// Allocated and freed inside every timed sample, as a caller that
+    /// allocates a batch's outputs for each call does.
+    Fresh,
+    /// Allocated once per decoder before its warm-up and decoded into by
+    /// every sample, as a caller that keeps its output buffers does.
+    Reused,
+}
+
+impl OutputBuffers {
+    fn parse(value: &str) -> Result<Self, String> {
+        match value.trim() {
+            "fresh" => Ok(Self::Fresh),
+            "reused" => Ok(Self::Reused),
+            other => Err(format!(
+                "J2K_BATCH_COMPARE_OUTPUTS must be fresh or reused, not {other:?}"
+            )),
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Fresh => "fresh-zeroed-per-sample",
+            Self::Reused => "reused-across-samples",
+        }
+    }
 }
 
 /// How this tool spreads a batch over its workers for the decoders it
@@ -408,6 +441,11 @@ fn parse_run_options() -> Result<RunOptions, String> {
         keep_going: std::env::var_os("J2K_BATCH_COMPARE_KEEP_GOING").is_some(),
         max_abs_diff,
         schedule,
+        outputs: std::env::var("J2K_BATCH_COMPARE_OUTPUTS")
+            .ok()
+            .map(|value| OutputBuffers::parse(&value))
+            .transpose()?
+            .unwrap_or(OutputBuffers::Fresh),
     })
 }
 
@@ -505,7 +543,14 @@ fn emit_configuration(
     if grok::is_available() {
         println!("grok_pool_threads\t{pool_threads}\ngrok_decode_threads\tintra_image_threads");
     }
-    println!("timing_boundary\tin-process-parse-decode-pack-allocate-free-no-file-io");
+    println!(
+        "timing_boundary\t{}",
+        match options.outputs {
+            OutputBuffers::Fresh => "in-process-parse-decode-pack-allocate-free-no-file-io",
+            OutputBuffers::Reused => "in-process-parse-decode-pack-no-output-allocation-no-file-io",
+        }
+    );
+    println!("output_buffers\t{}", options.outputs.label());
     println!("sample_order\trotating-decoder-order");
     println!(
         "measured_decoder\t{}",
@@ -545,8 +590,22 @@ fn emit_all_measurements(options: &RunOptions, tiles: &[TileInput]) -> Result<()
         let mut samples = vec![Vec::with_capacity(options.repeats); decoders.len()];
         let mut usage = vec![Some(ProcessUsage::default()); decoders.len()];
         let mut decoded_bytes = vec![0; decoders.len()];
-        for decoder in &decoders {
-            std::hint::black_box(decode_once(inputs, options, *decoder)?);
+        // Each decoder's own buffers, so no decoder finds another's pages
+        // already faulted in.
+        let mut reused = decoders
+            .iter()
+            .map(|_| match options.outputs {
+                OutputBuffers::Reused => Some(allocate_outputs(inputs)),
+                OutputBuffers::Fresh => None,
+            })
+            .collect::<Vec<_>>();
+        for (decoder, outputs) in decoders.iter().zip(&mut reused) {
+            std::hint::black_box(decode_once(
+                inputs,
+                options,
+                *decoder,
+                outputs.as_deref_mut(),
+            )?);
         }
         for round in 0..options.repeats {
             for offset in 0..decoders.len() {
@@ -554,9 +613,10 @@ fn emit_all_measurements(options: &RunOptions, tiles: &[TileInput]) -> Result<()
                 if options.j2k_cold && decoders[index].is_none() {
                     release_tile_batch_workspaces();
                 }
+                let outputs = reused[index].as_deref_mut();
                 let usage_before = ProcessUsage::now();
                 let started = Instant::now();
-                let bytes = decode_once(inputs, options, decoders[index])?;
+                let bytes = decode_once(inputs, options, decoders[index], outputs)?;
                 samples[index].push(started.elapsed().as_secs_f64() * 1000.0);
                 let usage_after = ProcessUsage::now();
                 usage[index] = usage[index]
@@ -691,25 +751,45 @@ fn pixel_format(components: u16, bit_depth: u8) -> Option<PixelFormat> {
     }
 }
 
+/// Each image's output buffer, zeroed, allocated on the calling thread in
+/// input order. Every decoder's outputs come from here, so they all get
+/// their memory the same way.
+fn allocate_outputs(tiles: &[TileInput]) -> Vec<Vec<u8>> {
+    tiles
+        .iter()
+        .map(|tile| vec![0_u8; output_len(tile, tile.format)])
+        .collect()
+}
+
+/// Decode `tiles` with `decoder` (J2K when `None`) into `outputs`, or into
+/// buffers allocated and freed inside the call when `outputs` is `None`.
+/// Returns the bytes decoded.
 fn decode_once(
     tiles: &[TileInput],
     options: &RunOptions,
     decoder: Option<ExternalDecoder>,
+    outputs: Option<&mut [Vec<u8>]>,
 ) -> Result<usize, String> {
+    let mut fresh;
+    let outputs = if let Some(outputs) = outputs {
+        outputs
+    } else {
+        fresh = allocate_outputs(tiles);
+        fresh.as_mut_slice()
+    };
     match decoder {
-        Some(decoder) => decode_external_once(tiles, options.workers, options.schedule, decoder),
-        None => decode_j2k_once(tiles, tiles[0].format, options.workers, options.schedule),
+        Some(decoder) => {
+            decode_external_into(tiles, outputs, options.workers, options.schedule, decoder)?;
+        }
+        None => decode_j2k_into(
+            tiles,
+            outputs,
+            tiles[0].format,
+            options.workers,
+            options.schedule,
+        )?,
     }
-}
-
-fn decode_j2k_once(
-    tiles: &[TileInput],
-    format: PixelFormat,
-    workers: Option<NonZeroUsize>,
-    schedule: Schedule,
-) -> Result<usize, String> {
-    let outputs = decode_j2k_outputs(tiles, format, workers, schedule)?;
-    std::hint::black_box(&outputs);
+    std::hint::black_box(&*outputs);
     Ok(outputs.iter().map(Vec::len).sum())
 }
 
@@ -719,13 +799,21 @@ fn decode_j2k_outputs(
     workers: Option<NonZeroUsize>,
     schedule: Schedule,
 ) -> Result<Vec<Vec<u8>>, String> {
+    let mut outputs = allocate_outputs(tiles);
+    decode_j2k_into(tiles, &mut outputs, format, workers, schedule)?;
+    Ok(outputs)
+}
+
+fn decode_j2k_into(
+    tiles: &[TileInput],
+    outputs: &mut [Vec<u8>],
+    format: PixelFormat,
+    workers: Option<NonZeroUsize>,
+    schedule: Schedule,
+) -> Result<(), String> {
     if tiles.iter().any(|tile| tile.roi.is_some()) {
-        return decode_j2k_viewport(tiles, format, workers, schedule);
+        return decode_j2k_viewport(tiles, outputs, format, workers, schedule);
     }
-    let mut outputs = tiles
-        .iter()
-        .map(|tile| vec![0_u8; output_len(tile, format)])
-        .collect::<Vec<_>>();
     let mut jobs = tiles
         .iter()
         .zip(outputs.iter_mut())
@@ -736,8 +824,8 @@ fn decode_j2k_outputs(
         })
         .collect::<Vec<_>>();
     decode_tiles_into(&mut jobs, format, TileBatchOptions { workers })
-        .map_err(|err| format!("j2k batch decode failed: {err}"))?;
-    Ok(outputs)
+        .map(drop)
+        .map_err(|err| format!("j2k batch decode failed: {err}"))
 }
 
 /// Region requests through j2k's large-image API, scheduled exactly like the
@@ -746,10 +834,11 @@ fn decode_j2k_outputs(
 /// a single request, which gets the whole budget.
 fn decode_j2k_viewport(
     tiles: &[TileInput],
+    outputs: &mut [Vec<u8>],
     format: PixelFormat,
     workers: Option<NonZeroUsize>,
     schedule: Schedule,
-) -> Result<Vec<Vec<u8>>, String> {
+) -> Result<(), String> {
     let available = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
     let worker_count =
         tile_batch_worker_count(tiles.len(), TileBatchOptions { workers }, available);
@@ -759,36 +848,43 @@ fn decode_j2k_viewport(
     } else {
         CpuDecodeParallelism::Serial
     };
-    run_chunks(tiles, worker_count, schedule, |tile| {
+    run_chunks(tiles, outputs, worker_count, schedule, |tile, out| {
         let roi = tile.roi.unwrap_or_else(|| Rect::full(tile.dimensions));
         let mut view = J2kDecoder::new(&tile.bytes).map_err(|err| format!("j2k decoder: {err}"))?;
         view.set_cpu_decode_parallelism(parallelism);
-        let mut out = vec![0_u8; output_len(tile, format)];
         view.decode_region_scaled_pow2_into(
             &mut J2kScratchPool::new(),
-            &mut out,
+            out,
             stride(tile, format),
             format,
             roi,
             tile.reduce,
         )
-        .map_err(|err| format!("j2k region decode failed: {err}"))?;
-        Ok(out)
+        .map(drop)
+        .map_err(|err| format!("j2k region decode failed: {err}"))
     })
 }
 
-/// Decode every tile with `decode_one` on `worker_count` workers as
-/// `schedule` says, returning the outputs in input order. One worker, or one
-/// chunk, runs on the calling thread.
+/// Decode every tile into its output with `decode_one` on `worker_count`
+/// workers as `schedule` says. One worker, or one chunk, runs on the calling
+/// thread. Returns the first failure in input order.
 fn run_chunks(
     tiles: &[TileInput],
+    outputs: &mut [Vec<u8>],
     worker_count: usize,
     schedule: Schedule,
-    decode_one: impl Fn(&TileInput) -> Result<Vec<u8>, String> + Sync,
-) -> Result<Vec<Vec<u8>>, String> {
+    decode_one: impl Fn(&TileInput, &mut [u8]) -> Result<(), String> + Sync,
+) -> Result<(), String> {
+    if tiles.len() != outputs.len() {
+        return Err(format!(
+            "{} outputs for {} tiles",
+            outputs.len(),
+            tiles.len()
+        ));
+    }
     match schedule {
-        Schedule::Static => run_static_chunks(tiles, worker_count, decode_one),
-        Schedule::Dynamic => run_dynamic_chunks(tiles, worker_count, decode_one),
+        Schedule::Static => run_static_chunks(tiles, outputs, worker_count, decode_one),
+        Schedule::Dynamic => run_dynamic_chunks(tiles, outputs, worker_count, decode_one),
     }
 }
 
@@ -797,72 +893,91 @@ fn run_chunks(
 /// j2k's batch workers do.
 fn run_dynamic_chunks(
     tiles: &[TileInput],
+    outputs: &mut [Vec<u8>],
     worker_count: usize,
-    decode_one: impl Fn(&TileInput) -> Result<Vec<u8>, String> + Sync,
-) -> Result<Vec<Vec<u8>>, String> {
+    decode_one: impl Fn(&TileInput, &mut [u8]) -> Result<(), String> + Sync,
+) -> Result<(), String> {
     let workers = worker_count.max(1);
     if workers == 1 || tiles.len() <= 1 {
-        return tiles.iter().map(&decode_one).collect();
+        return tiles
+            .iter()
+            .zip(outputs.iter_mut())
+            .try_for_each(|(tile, out)| decode_one(tile, out));
     }
     let mut slots = tiles.iter().map(|_| None).collect::<Vec<_>>();
-    let unclaimed = std::sync::Mutex::new((0_usize, slots.as_mut_slice()));
+    let unclaimed = std::sync::Mutex::new((0_usize, outputs, slots.as_mut_slice()));
     let (unclaimed, decode_one) = (&unclaimed, &decode_one);
     rayon::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(move |_| loop {
-                let (start, claim) = {
+                let (start, outputs, claim) = {
                     let mut unclaimed = unclaimed
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let remaining = unclaimed.1.len();
+                    let remaining = unclaimed.2.len();
                     if remaining == 0 {
                         break;
                     }
                     let grain = (remaining / (4 * workers)).clamp(1, remaining);
-                    let (claim, rest) = std::mem::take(&mut unclaimed.1).split_at_mut(grain);
+                    let (outputs, rest_outputs) =
+                        std::mem::take(&mut unclaimed.1).split_at_mut(grain);
+                    let (claim, rest) = std::mem::take(&mut unclaimed.2).split_at_mut(grain);
                     let start = unclaimed.0;
-                    *unclaimed = (start + grain, rest);
-                    (start, claim)
+                    *unclaimed = (start + grain, rest_outputs, rest);
+                    (start, outputs, claim)
                 };
-                for (offset, slot) in claim.iter_mut().enumerate() {
-                    *slot = Some(decode_one(&tiles[start + offset]));
+                for (offset, (out, slot)) in outputs.iter_mut().zip(claim).enumerate() {
+                    *slot = Some(decode_one(&tiles[start + offset], out));
                 }
             });
         }
     });
     slots
         .into_iter()
-        .map(|slot| slot.unwrap_or_else(|| Err("a tile was never decoded".to_string())))
-        .collect()
+        .try_for_each(|slot| slot.unwrap_or_else(|| Err("a tile was never decoded".to_string())))
 }
 
 /// Contiguous chunks of `ceil(jobs / workers)`, one per scoped thread, in
 /// input order.
 fn run_static_chunks(
     tiles: &[TileInput],
+    outputs: &mut [Vec<u8>],
     worker_count: usize,
-    decode_one: impl Fn(&TileInput) -> Result<Vec<u8>, String> + Sync,
-) -> Result<Vec<Vec<u8>>, String> {
+    decode_one: impl Fn(&TileInput, &mut [u8]) -> Result<(), String> + Sync,
+) -> Result<(), String> {
     let chunk_size = tiles.len().div_ceil(worker_count.max(1)).max(1);
     if chunk_size >= tiles.len() {
-        return tiles.iter().map(&decode_one).collect();
+        return tiles
+            .iter()
+            .zip(outputs.iter_mut())
+            .try_for_each(|(tile, out)| decode_one(tile, out));
     }
     std::thread::scope(|scope| {
         let handles = tiles
             .chunks(chunk_size)
-            .map(|chunk| {
+            .zip(outputs.chunks_mut(chunk_size))
+            .map(|(chunk, outputs)| {
                 let decode_one = &decode_one;
-                scope.spawn(move || chunk.iter().map(decode_one).collect::<Result<Vec<_>, _>>())
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .zip(outputs.iter_mut())
+                        .try_for_each(|(tile, out)| decode_one(tile, out))
+                })
             })
             .collect::<Vec<_>>();
-        let mut outputs = Vec::with_capacity(tiles.len());
+        let mut first_error = Ok(());
         for handle in handles {
             match handle.join() {
-                Ok(chunk) => outputs.append(&mut chunk?),
+                Ok(result) => {
+                    if first_error.is_ok() {
+                        first_error = result;
+                    }
+                }
                 Err(payload) => std::panic::resume_unwind(payload),
             }
         }
-        Ok(outputs)
+        first_error
     })
 }
 
@@ -894,7 +1009,8 @@ fn validate_reference_parity(
         .iter()
         .zip(native)
         .try_fold(0_u8, |maximum, (tile, expected)| {
-            let actual = decode_external_tile(tile, decoder, 1)?;
+            let mut actual = vec![0_u8; output_len(tile, tile.format)];
+            decode_external_tile(tile, decoder, 1, &mut actual)?;
             if actual.len() != expected.len() {
                 return Err(format!(
                     "{}: {} decoded {} bytes, native decoded {}",
@@ -916,38 +1032,31 @@ fn maximum_absolute_byte_difference(left: &[u8], right: &[u8]) -> u8 {
         .unwrap_or(0)
 }
 
-fn decode_external_once(
+fn decode_external_into(
     tiles: &[TileInput],
+    outputs: &mut [Vec<u8>],
     workers: Option<NonZeroUsize>,
     schedule: Schedule,
     decoder: ExternalDecoder,
-) -> Result<usize, String> {
+) -> Result<(), String> {
     let available = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
     let worker_count =
         tile_batch_worker_count(tiles.len(), TileBatchOptions { workers }, available);
     let threads = intra_image_threads(tiles.len(), workers.map_or(available, NonZeroUsize::get));
-    let outputs = run_chunks(tiles, worker_count, schedule, |tile| {
-        decode_external_tile(tile, decoder, threads)
-    })?;
-    std::hint::black_box(&outputs);
-    Ok(outputs.iter().map(Vec::len).sum())
+    run_chunks(tiles, outputs, worker_count, schedule, |tile, out| {
+        decode_external_tile(tile, decoder, threads, out)
+    })
 }
 
-/// A comparator's decode of a request into a caller-allocated buffer.
-type DecodeInto = fn(&[u8], ExternalDecodeRequest, &mut [u8]) -> Result<(), String>;
-
-/// Decode one input with `threads` decoder-internal threads; `OpenJPH`
-/// always decodes on the calling thread.
-///
-/// Every decoder writes its final pixels once into a buffer allocated the way
-/// the native path allocates its own (`vec![0; len]` inside the timed region):
-/// `OpenJPEG`'s wrapper packs straight into such a buffer, and the C/C++
-/// wrappers receive one to write into, with no intermediate copy.
+/// Decode one input into `out` with `threads` decoder-internal threads;
+/// `OpenJPH` always decodes on the calling thread. Every decoder writes its
+/// final pixels once into `out`, with no intermediate copy.
 fn decode_external_tile(
     tile: &TileInput,
     decoder: ExternalDecoder,
     threads: u32,
-) -> Result<Vec<u8>, String> {
+    out: &mut [u8],
+) -> Result<(), String> {
     let request = match tile.format {
         PixelFormat::Gray8 => ExternalDecodeRequest::gray(),
         PixelFormat::Rgb8 => ExternalDecodeRequest::rgb(),
@@ -963,15 +1072,11 @@ fn decode_external_tile(
         reduce: (tile.reduce > 0).then_some(u32::from(tile.reduce)),
         ..request.with_threads(threads)
     };
-    let into = |decode: DecodeInto| {
-        let mut out = vec![0_u8; output_len(tile, tile.format)];
-        decode(&tile.bytes, request, &mut out).map(|()| out)
-    };
     let result = match decoder {
-        ExternalDecoder::OpenJpeg => openjpeg::decode_request(&tile.bytes, request),
-        ExternalDecoder::Grok => into(grok::decode_into),
-        ExternalDecoder::OpenHtj2k => into(openhtj2k::decode_into),
-        ExternalDecoder::OpenJph => into(openjph::decode_into),
+        ExternalDecoder::OpenJpeg => openjpeg::decode_request_into(&tile.bytes, request, out),
+        ExternalDecoder::Grok => grok::decode_into(&tile.bytes, request, out),
+        ExternalDecoder::OpenHtj2k => openhtj2k::decode_into(&tile.bytes, request, out),
+        ExternalDecoder::OpenJph => openjph::decode_into(&tile.bytes, request, out),
     };
     result.map_err(|err| format!("{}: {err}", tile.path.display()))
 }
@@ -1017,9 +1122,14 @@ fn output_len(tile: &TileInput, format: PixelFormat) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use j2k::PixelFormat;
+
     use super::{
-        check_rayon_env, intra_image_threads, maximum_absolute_byte_difference, parse_excluded,
-        ExternalDecoder, Schedule,
+        allocate_outputs, check_rayon_env, intra_image_threads, maximum_absolute_byte_difference,
+        parse_excluded, run_chunks, ExternalDecoder, OutputBuffers, Schedule, TileInput,
     };
     use j2k_compare::{parse_positive_usize, sample_stats};
 
@@ -1056,6 +1166,76 @@ mod tests {
         assert_eq!(Schedule::parse("static"), Ok(Schedule::Static));
         assert_eq!(Schedule::parse(" dynamic "), Ok(Schedule::Dynamic));
         assert!(Schedule::parse("chunks").is_err());
+    }
+
+    #[test]
+    fn output_buffers_parse_fresh_and_reused_only() {
+        assert_eq!(OutputBuffers::parse("fresh"), Ok(OutputBuffers::Fresh));
+        assert_eq!(OutputBuffers::parse(" reused "), Ok(OutputBuffers::Reused));
+        assert!(OutputBuffers::parse("pooled").is_err());
+    }
+
+    /// `count` 2 x 1 Gray8 tiles, the `n`th named `n`.
+    fn numbered_tiles(count: usize) -> Vec<TileInput> {
+        (0..count)
+            .map(|index| TileInput {
+                path: PathBuf::from(index.to_string()),
+                bytes: Arc::from(Vec::new()),
+                dimensions: (2, 1),
+                format: PixelFormat::Gray8,
+                roi: None,
+                reduce: 0,
+            })
+            .collect()
+    }
+
+    fn tile_number(tile: &TileInput) -> u8 {
+        tile.path.to_string_lossy().parse().expect("numbered tile")
+    }
+
+    #[test]
+    fn every_schedule_decodes_each_tile_into_its_own_output() {
+        let tiles = numbered_tiles(37);
+        for schedule in [Schedule::Static, Schedule::Dynamic] {
+            for workers in [1, 3, 8] {
+                let mut outputs = allocate_outputs(&tiles);
+                assert!(outputs.iter().all(|out| out == &[0, 0]));
+                run_chunks(&tiles, &mut outputs, workers, schedule, |tile, out| {
+                    out.fill(tile_number(tile));
+                    Ok(())
+                })
+                .expect("decoded");
+                for (index, out) in outputs.iter().enumerate() {
+                    let index = u8::try_from(index).expect("small index");
+                    assert_eq!(out, &[index, index], "{schedule:?} with {workers} workers");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_schedule_reports_the_first_failure_in_input_order() {
+        let tiles = numbered_tiles(24);
+        for schedule in [Schedule::Static, Schedule::Dynamic] {
+            for workers in [1, 4] {
+                let mut outputs = allocate_outputs(&tiles);
+                let error =
+                    run_chunks(
+                        &tiles,
+                        &mut outputs,
+                        workers,
+                        schedule,
+                        |tile, _| match tile_number(tile) {
+                            number @ (9 | 17) => Err(format!("tile {number}")),
+                            _ => Ok(()),
+                        },
+                    )
+                    .expect_err("tiles 9 and 17 fail");
+                assert_eq!(error, "tile 9", "{schedule:?} with {workers} workers");
+            }
+        }
+        let mut short = allocate_outputs(&tiles[..3]);
+        assert!(run_chunks(&tiles, &mut short, 2, Schedule::Dynamic, |_, _| Ok(())).is_err());
     }
 
     #[test]
