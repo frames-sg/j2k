@@ -250,6 +250,19 @@ if any is unset rather than generating a substitute.
   cargo bench -p j2k-native --bench direct_cpu -- packet_directory
   ```
 
+- **Batches next to the global Rayon pool.** The `j2k` `batch_pool` bench
+  times `decode_tiles_into` batches while the application also runs work on
+  Rayon's global pool right before each batch, right after it, or all
+  through it on another thread, and times that work next to the batches.
+  Its `read` job reads every output, as post-processing would; its `spin`
+  job keeps every global-pool thread computing on registers and touches no
+  memory, so it shows only what the two pools' threads cost each other.
+
+  ```bash
+  RAYON_NUM_THREADS=16 J2K_BENCH_POOL_INPUTS=/path/to/codestreams \
+  cargo bench -p j2k --bench batch_pool
+  ```
+
 - **HT block encode.** `cargo bench -p j2k-native --bench tier1_bitplane --
   'htj2k_cleanup_encode/encode_64x64_'` times 64x64 HT cleanup and refinement
   encoding. It is a microbenchmark; record the seeds it prints if you cite it.

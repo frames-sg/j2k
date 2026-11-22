@@ -237,6 +237,8 @@ synchronizes at stage boundaries, so use the main numbers for throughput.
 | `J2K_PACKET_DIRECTORY_REGION_SIDE`, `J2K_PACKET_DIRECTORY_THREADS` | Region side and workers. Default: `256`, `4`. |
 | `J2K_PACKET_DIRECTORY_CASE` | Run only the named case. |
 | `J2K_TRANSCODE_METAL_PROFILE_STAGES` | Profile rows from the `j2k-transcode-metal` `dct97` bench: `1` for rows, `summary` for aggregates. Some groups log inside the timed loop, so leave it unset for timing. |
+| `J2K_BENCH_POOL_INPUTS` | Codestreams the `j2k` `batch_pool` bench decodes as one batch. Default: 58 generated 512x512 12-bit HTJ2K images. |
+| `J2K_BENCH_POOL_REPEATS`, `J2K_BENCH_POOL_WORKERS` | Timed batches per case and the batch's worker count. Default: `21` and the library's own count. |
 | `J2K_ML_BATCH_INPUT_MODE` | `distinct` (default) or `repeated` inputs for the `j2k-ml` batch benches. |
 | `J2K_ML_BATCH_PROCESS_MODE` | `criterion` (default) or `profile` for the CUDA and Metal batch benches. |
 | `J2K_MPSGRAPH_BENCH_ITERATIONS` | Samples per cell of the MPSGraph bench. Default: `30`, or `1` with debug assertions. |
