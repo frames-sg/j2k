@@ -45,13 +45,18 @@ pub(crate) enum EntropyMarker {
     Unterminated { fill_start: usize },
 }
 
+/// Bytes [`skip_stuffed_blocks`] checks at a time.
+const STUFFED_BLOCK_BYTES: usize = 128;
+
 /// Find the next marker at or after `pos` in entropy-coded data, skipping
 /// `FF 00` stuffing (including fill bytes before the `00`). Returns `None`
 /// when no `0xFF` remains. Every entropy-segment marker walk (scan
 /// boundaries, restart indexes and seeks, EOI validation) uses this one
-/// memchr-based scanner.
+/// scanner: whole blocks holding only stuffing are skipped first, then
+/// memchr finds the next `0xFF`.
 pub(crate) fn next_entropy_marker(bytes: &[u8], mut pos: usize) -> Option<EntropyMarker> {
     while pos < bytes.len() {
+        pos = skip_stuffed_blocks(bytes, pos);
         let fill_start = pos + memchr(0xFF, &bytes[pos..])?;
         let mut code_pos = fill_start + 1;
         while code_pos < bytes.len() && bytes[code_pos] == 0xFF {
@@ -70,6 +75,66 @@ pub(crate) fn next_entropy_marker(bytes: &[u8], mut pos: usize) -> Option<Entrop
         pos = code_pos + 1;
     }
     None
+}
+
+/// Advance `pos` past whole [`STUFFED_BLOCK_BYTES`] blocks in which every
+/// `0xFF` is followed by `0x00`. Such a block holds stuffing and no marker
+/// or fill byte, so [`next_entropy_marker`] finds the same marker from the
+/// returned position. Entropy data has a stuffed `0xFF` every few hundred
+/// bytes, and checking whole blocks avoids a memchr call for each one.
+fn skip_stuffed_blocks(bytes: &[u8], pos: usize) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    if !cfg!(feature = "scalar-only") {
+        if let Some(avx2) = crate::simd::x86::ExactAvx2::detect() {
+            return skip_stuffed_blocks_avx2(avx2, bytes, pos);
+        }
+    }
+    skip_stuffed_blocks_portable(bytes, pos)
+}
+
+#[cfg(target_arch = "x86_64")]
+crate::simd::x86::exact_avx2_kernel! {
+    /// [`skip_stuffed_blocks_portable`] compiled for AVX2, which checks a
+    /// block in half as many vector operations as baseline SSE2.
+    fn skip_stuffed_blocks_avx2(avx2: ExactAvx2, bytes: &[u8], pos: usize) -> usize {
+        skip_stuffed_blocks_portable(bytes, pos)
+    }
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "the AVX2 kernel compiles this loop for AVX2 only when it is inlined there"
+)]
+#[inline(always)]
+fn skip_stuffed_blocks_portable(bytes: &[u8], mut pos: usize) -> usize {
+    while let Some(window) = pos
+        .checked_add(STUFFED_BLOCK_BYTES + 1)
+        .and_then(|end| bytes.get(pos..end))
+        .and_then(|window| <&[u8; STUFFED_BLOCK_BYTES + 1]>::try_from(window).ok())
+    {
+        if block_may_hold_marker(window) {
+            break;
+        }
+        pos += STUFFED_BLOCK_BYTES;
+    }
+    pos
+}
+
+/// Whether a `0xFF` among the first [`STUFFED_BLOCK_BYTES`] bytes of
+/// `window` is followed by anything but `0x00`.
+#[expect(
+    clippy::inline_always,
+    clippy::needless_bitwise_bool,
+    reason = "a branch-free check inlined into its loop vectorizes"
+)]
+#[inline(always)]
+fn block_may_hold_marker(window: &[u8; STUFFED_BLOCK_BYTES + 1]) -> bool {
+    window[..STUFFED_BLOCK_BYTES]
+        .iter()
+        .zip(&window[1..])
+        .fold(false, |found, (&byte, &next)| {
+            found | ((byte == 0xFF) & (next != 0x00))
+        })
 }
 
 /// [`next_entropy_marker`] for walks that reject input ending inside a fill
@@ -383,6 +448,149 @@ mod tests {
         );
         assert_eq!(next_entropy_marker(&bytes[..7], 0), None);
         assert_eq!(next_entropy_marker(bytes, bytes.len()), None);
+    }
+
+    /// The entropy marker scan one byte at a time: the first run of `0xFF`
+    /// bytes at or after `pos` that `0x00` stuffing doesn't end.
+    fn reference_entropy_marker(bytes: &[u8], mut pos: usize) -> Option<EntropyMarker> {
+        while pos < bytes.len() {
+            if bytes[pos] != 0xFF {
+                pos += 1;
+                continue;
+            }
+            let fill_start = pos;
+            let mut code_pos = pos + 1;
+            while bytes.get(code_pos) == Some(&0xFF) {
+                code_pos += 1;
+            }
+            match bytes.get(code_pos) {
+                None => return Some(EntropyMarker::Unterminated { fill_start }),
+                Some(0x00) => pos = code_pos + 1,
+                Some(&code) => {
+                    return Some(EntropyMarker::Marker {
+                        fill_start,
+                        code_pos,
+                        code,
+                    })
+                }
+            }
+        }
+        None
+    }
+
+    /// Entropy-like bytes with a stuffed `FF 00` every `stride` bytes.
+    fn stuffed_entropy(len: usize, stride: usize) -> Vec<u8> {
+        let mut bytes: Vec<u8> = (1..=0xFE).cycle().take(len).collect();
+        for at in (stride..len.saturating_sub(1)).step_by(stride) {
+            bytes[at] = 0xFF;
+            bytes[at + 1] = 0x00;
+        }
+        bytes
+    }
+
+    #[test]
+    fn entropy_marker_scan_finds_markers_at_every_block_offset() {
+        // Markers, fill runs, and stuffing at every position across several
+        // skipped blocks, including the first and last byte of a block.
+        let len = 3 * STUFFED_BLOCK_BYTES + 7;
+        for at in 0..len - 1 {
+            for (code, fill) in [(0xD3, 0), (0xD9, 0), (0xDA, 2), (0x00, 2)] {
+                let mut bytes = stuffed_entropy(len, 37);
+                let end = (at + fill + 2).min(len);
+                bytes[at..end].fill(0xFF);
+                if let Some(byte) = bytes.get_mut(at + fill + 1) {
+                    *byte = code;
+                }
+                for start in [0, 1, at.saturating_sub(1), at] {
+                    assert_eq!(
+                        next_entropy_marker(&bytes, start),
+                        reference_entropy_marker(&bytes, start),
+                        "marker {code:#04x} with {fill} fill bytes at {at}, scan from {start}"
+                    );
+                }
+            }
+        }
+    }
+
+    type SkipFn = fn(&[u8], usize) -> usize;
+
+    /// Every block skip this CPU can run, the dispatching one first.
+    fn skip_variants() -> Vec<(&'static str, SkipFn)> {
+        let scalar: [(&'static str, SkipFn); 2] = [
+            ("dispatch", skip_stuffed_blocks),
+            ("portable", skip_stuffed_blocks_portable),
+        ];
+        #[cfg(target_arch = "x86_64")]
+        let avx2: Option<(&'static str, SkipFn)> =
+            crate::simd::x86::ExactAvx2::detect().map(|_| -> (&'static str, SkipFn) {
+                ("avx2", |bytes, pos| {
+                    crate::simd::x86::ExactAvx2::detect()
+                        .map_or(pos, |avx2| skip_stuffed_blocks_avx2(avx2, bytes, pos))
+                })
+            });
+        #[cfg(not(target_arch = "x86_64"))]
+        let avx2: Option<(&'static str, SkipFn)> = None;
+        scalar.into_iter().chain(avx2).collect()
+    }
+
+    #[test]
+    fn stuffed_block_skip_stops_before_every_marker() {
+        let bytes = stuffed_entropy(4 * STUFFED_BLOCK_BYTES, 29);
+        for (name, skip) in skip_variants() {
+            assert_eq!(
+                skip(&bytes, 0),
+                3 * STUFFED_BLOCK_BYTES,
+                "{name}: stuffing-only blocks are skipped up to the last whole window"
+            );
+        }
+        for at in 0..bytes.len() - 1 {
+            let mut marked = bytes.clone();
+            marked[at] = 0xFF;
+            marked[at + 1] = 0xD0;
+            let expected = reference_entropy_marker(&marked, 0);
+            for (name, skip) in skip_variants() {
+                let skipped = skip(&marked, 0);
+                assert!(
+                    skipped <= at,
+                    "{name}: skipped to {skipped} past a marker at {at}"
+                );
+                assert_eq!(reference_entropy_marker(&marked, skipped), expected);
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig {
+            cases: 2048,
+            ..proptest::prelude::ProptestConfig::default()
+        })]
+
+        #[test]
+        fn entropy_marker_scan_matches_byte_reference(
+            bytes in proptest::collection::vec(
+                proptest::prop_oneof![
+                    4 => proptest::prelude::any::<u8>(),
+                    2 => proptest::prelude::Just(0xFF_u8),
+                    2 => proptest::prelude::Just(0x00_u8),
+                    1 => 0xD0_u8..=0xDA,
+                ],
+                0..4 * STUFFED_BLOCK_BYTES,
+            ),
+            start in 0..4 * STUFFED_BLOCK_BYTES,
+        ) {
+            proptest::prop_assert_eq!(
+                next_entropy_marker(&bytes, start),
+                reference_entropy_marker(&bytes, start)
+            );
+            let skipped = skip_stuffed_blocks_portable(&bytes, start);
+            for (_, skip) in skip_variants() {
+                proptest::prop_assert_eq!(skip(&bytes, start), skipped);
+            }
+            proptest::prop_assert_eq!(
+                reference_entropy_marker(&bytes, skipped.max(start)),
+                reference_entropy_marker(&bytes, start)
+            );
+        }
     }
 
     #[test]
