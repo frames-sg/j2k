@@ -38,12 +38,15 @@ pub(super) type ScopedWorkerHandle<'scope> = (
 );
 
 /// Parallelism one claim of a batch decodes with. On a batch pool, when the
-/// caller left the worker count to the codec and fewer jobs remain
-/// unclaimed than there are other workers, threads are about to go idle, so
-/// the claim parallelizes inside its decodes on the batch's pool; the bytes
-/// are the same either way. A caller that chose the worker count keeps every
-/// decode on its worker's thread, and a batch whose threads may not
-/// parallelize (see [`BatchThreads::for_batch`]) decodes serially.
+/// caller left the worker count to the codec, a claim after the first
+/// `worker_count` claims that leaves fewer jobs unclaimed than there are other
+/// workers parallelizes inside its decodes on the batch's pool: workers that
+/// finish their current jobs find nothing left and take its work. The first
+/// `worker_count` claims keep the plan's parallelism. Thus, when the batch has
+/// at most one job per worker, no claim turns on extra parallelism on a busy
+/// pool. The bytes are the same either way. A caller that chose the worker
+/// count keeps every decode on its worker's thread, and a batch whose threads
+/// may not parallelize (see [`BatchThreads::for_batch`]) decodes serially.
 pub(crate) fn claim_parallelism<J, R>(
     plan_parallelism: CpuDecodeParallelism,
     claim: &Claim<'_, J, R>,
@@ -55,6 +58,7 @@ pub(crate) fn claim_parallelism<J, R>(
         CpuDecodeParallelism::Serial
     } else if threads.kind() == WorkerThreads::Pool
         && options.workers.is_none()
+        && claim.index >= worker_count
         && claim.unclaimed.saturating_add(1) < worker_count
     {
         CpuDecodeParallelism::Auto
@@ -260,6 +264,58 @@ mod tests {
                 with_inner_parallelism(plan, job_count, TileBatchOptions::default(), 16);
             assert_eq!(automatic.inner_parallelism, CpuDecodeParallelism::Auto);
         }
+    }
+
+    #[test]
+    fn only_claims_after_the_first_worker_count_may_parallelize_the_tail() {
+        let workers = 4;
+        let threads = BatchThreads::on_pool(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .expect("test pool"),
+        );
+        let parallelism = |index: usize, unclaimed: usize, options: TileBatchOptions| {
+            let (mut jobs, mut results) = ([0_u8], [None::<u8>]);
+            let claim = Claim {
+                start: index,
+                jobs: &mut jobs,
+                results: &mut results,
+                unclaimed,
+                index,
+            };
+            claim_parallelism(
+                CpuDecodeParallelism::Serial,
+                &claim,
+                workers,
+                &threads,
+                options,
+            )
+        };
+        let automatic = TileBatchOptions::default();
+        // Four jobs on four workers: every claim index is below the worker
+        // count, so no claim turns on extra parallelism.
+        for index in 0..workers {
+            assert_eq!(
+                parallelism(index, workers - 1 - index, automatic),
+                CpuDecodeParallelism::Serial,
+                "initial claim {index}"
+            );
+        }
+        // Nine jobs: claims 4 and 5 leave at least a job for each of the
+        // three other workers; claims 6 to 8 leave idle workers to help.
+        assert_eq!(parallelism(4, 4, automatic), CpuDecodeParallelism::Serial);
+        assert_eq!(parallelism(5, 3, automatic), CpuDecodeParallelism::Serial);
+        for index in 6..9 {
+            assert_eq!(
+                parallelism(index, 8 - index, automatic),
+                CpuDecodeParallelism::Auto,
+                "claim {index} of the tail"
+            );
+        }
+        // A caller that chose the worker count keeps every decode serial.
+        let chosen = TileBatchOptions::new(NonZeroUsize::new(workers));
+        assert_eq!(parallelism(8, 0, chosen), CpuDecodeParallelism::Serial);
     }
 
     #[test]

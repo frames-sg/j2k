@@ -36,12 +36,16 @@ pub(crate) struct Claim<'a, J, R> {
     pub(crate) results: &'a mut [R],
     /// Jobs still unclaimed after this claim.
     pub(crate) unclaimed: usize,
+    /// Claims of the batch made before this one.
+    pub(crate) index: usize,
 }
 
 struct Unclaimed<'a, J, R> {
     jobs: &'a mut [J],
     results: &'a mut [R],
     start: usize,
+    /// Claims made so far.
+    claims: usize,
 }
 
 /// The jobs of one batch, shared by the workers that decode them.
@@ -69,6 +73,7 @@ impl<'a, J, R> DynamicJobs<'a, J, R> {
                 jobs,
                 results,
                 start: 0,
+                claims: 0,
             }),
             workers: workers.max(1),
             stop: AtomicBool::new(false),
@@ -99,12 +104,15 @@ impl<'a, J, R> DynamicJobs<'a, J, R> {
         unclaimed.results = rest_results;
         let start = unclaimed.start;
         unclaimed.start = start + grain;
+        let index = unclaimed.claims;
+        unclaimed.claims += 1;
         drop(unclaimed);
         Some(Claim {
             start,
             jobs,
             results,
             unclaimed: remaining - grain,
+            index,
         })
     }
 

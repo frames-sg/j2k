@@ -204,7 +204,10 @@ never on the global pool:
 
 - When the caller leaves the worker count to the codec, a batch's last claims
   decode with `Auto` parallelism on the batch's pool once other workers run
-  out of jobs.
+  out of jobs. The first round of claims, one per worker, keeps the plan's
+  parallelism: every worker is busy then, and parallel decodes on a busy
+  pool slow large images down (16 images of 2592 x 1944 on 16 Zen 3 threads
+  took nearly twice as long).
 - A batch with one worker runs on the caller's thread. When it may decode in
   parallel, the caller hands the worker to the shared pool with `install`
   and blocks. Preparation never decodes in parallel and stays on the
