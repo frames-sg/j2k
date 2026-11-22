@@ -176,6 +176,9 @@ See [Metal decode](../crates/j2k-c/docs/api.md#metal-decode).
   `MetalDirectFallback`.
 - The full-image and tile-batch decodes also handle RGB with subsampled
   components.
+- Under `Auto`, full RGB8 and half-size decodes of a codestream with more
+  than one tile run on the CPU: the routing measurements cover single-tile
+  images only.
 - `MetalBatchDecoder` decodes prepared batches (`decode_prepared`, or
   `submit_prepared` to overlap with other work). For groups of at least
   eight distinct classic JPEG 2000 images with unsigned 8-bit RGB and

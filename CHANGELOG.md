@@ -233,6 +233,12 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   Part 1 (the CPU takes 46 ms) and from 1.7 s to 9 ms for HTJ2K, and its
   Gray8 version from 3.1 s to 19 ms; decoded pixels are unchanged.
 
+- **Behavior change:** under `Auto`, a half-size Metal decode of a
+  codestream with more than one tile now runs on the CPU, as full RGB8
+  decodes of such codestreams already did. The routing measurements cover
+  single-tile images only, and Metal took 6.8 s for a half-size decode of a
+  2048 x 2048 RGB8 image in 256 x 256 tiles that the CPU decodes in 12 ms.
+
 - Metal decodes and encodes no longer issue commands that Metal API
   validation (on in Xcode debug runs) rejects by aborting the process:
   compute dispatches with an empty grid, buffers bound at their end or

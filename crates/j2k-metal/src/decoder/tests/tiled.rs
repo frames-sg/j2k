@@ -182,3 +182,46 @@ fn tiled_full_decode_reuses_the_decoder_plan() {
     assert_eq!(first.as_bytes().expect("first pixels").as_ref(), expected);
     assert_eq!(second.as_bytes().expect("second pixels").as_ref(), expected);
 }
+
+/// The routing measurements cover single-tile codestreams, so `Auto` sends a
+/// half-size decode of a large single-tile RGB8 image to Metal and keeps the
+/// same image on the CPU when it is tiled. Metal decoded a tiled half-size
+/// request tile by tile, hundreds of times slower than the CPU.
+#[test]
+fn auto_keeps_tiled_half_size_decodes_on_the_cpu() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    // The half-size cells are keyed by output size, 1024 x 1024 here.
+    let (width, height) = (2048, 2048);
+    let pixels = j2k_test_support::gradient_u8(width, height, 3);
+    let request =
+        MetalDecodeRequest::scaled(PixelFormat::Rgb8, Downscale::Half, BackendRequest::Auto);
+    for tile_size in [None, Some((512, 512))] {
+        let bytes = j2k_native::encode_htj2k(
+            &pixels,
+            width,
+            height,
+            3,
+            8,
+            false,
+            &j2k_native::EncodeOptions {
+                reversible: true,
+                num_decomposition_levels: 2,
+                tile_size,
+                ..j2k_native::EncodeOptions::default()
+            },
+        )
+        .expect("encode Auto routing fixture");
+        let surface = J2kDecoder::new(&bytes)
+            .expect("Auto decoder")
+            .decode_request_to_device(request)
+            .expect("Auto decode");
+        let expected = if tile_size.is_some() {
+            BackendKind::Cpu
+        } else {
+            BackendKind::Metal
+        };
+        assert_eq!(surface.backend_kind(), expected, "tiles {tile_size:?}");
+    }
+}

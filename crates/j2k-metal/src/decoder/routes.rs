@@ -135,16 +135,19 @@ impl J2kDecoder<'_> {
             request.op.device_request(),
         )?;
 
+        // The routing measurements cover single-tile codestreams only, so
+        // `Auto` keeps multi-tile RGB8 and half-size decodes on the CPU.
+        #[cfg(target_os = "macos")]
+        let single_tile = self
+            .inner
+            .info()
+            .tile_layout
+            .is_some_and(|grid| grid.tiles_x == 1 && grid.tiles_y == 1);
         #[cfg(target_os = "macos")]
         let selected = match request.op {
             MetalDecodeOp::Full
                 if request.backend == BackendRequest::Auto
-                    && (request.fmt != PixelFormat::Rgb8
-                        || self
-                            .inner
-                            .info()
-                            .tile_layout
-                            .is_some_and(|grid| grid.tiles_x == 1 && grid.tiles_y == 1))
+                    && (request.fmt != PixelFormat::Rgb8 || single_tile)
                     && j2k::J2kDecoder::inspect_support(self.bytes).is_ok_and(|support| {
                         routing::auto_full_decode_uses_metal(
                             plan.output_dims(),
@@ -159,6 +162,7 @@ impl J2kDecoder<'_> {
             }
             MetalDecodeOp::Scaled(scale)
                 if request.backend == BackendRequest::Auto
+                    && single_tile
                     && j2k::J2kDecoder::inspect_support(self.bytes).is_ok_and(|support| {
                         routing::auto_scaled_decode_uses_metal(
                             plan.output_dims(),
