@@ -60,7 +60,9 @@ const REJECTED_MARKERS: &[(u8, &[u8])] = &[
     (0x01, &[0xff, 0x01]),
 ];
 
-/// Every tail: EOI with and without fill, the end of the input, extraneous
+/// Every scan tail the rules distinguish.
+///
+/// They are EOI with and without fill, the end of the input, extraneous
 /// bytes (including a stuffed `FF 00` pair) before EOI, fill, each accepted
 /// and each rejected marker, and the end of the input, and those markers
 /// straight after the data.
