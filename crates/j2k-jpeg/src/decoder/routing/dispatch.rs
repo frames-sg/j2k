@@ -3,10 +3,14 @@
 //! Output-format dispatch after routing has validated geometry and scratch.
 
 use super::super::{
-    CroppedWriter, DecodeOutcome, Decoder, DownscaleFactor, FastRgbRequest, Gray8Writer, JpegError,
-    OutputFormat, Rect, Rgb8Writer, Rgba8Writer, ScratchPool, SofKind,
+    output_format_from_parts, scaled_rect_covering, CroppedWriter, DecodeOutcome, Decoder,
+    Downscale, DownscaleFactor, FastRgbRequest, Gray8Writer, JpegError, OutputFormat, PixelFormat,
+    Rect, Rgb8Writer, Rgba8Writer, ScratchPool, SofKind,
 };
+use crate::adapter::JpegFastPacketFamily;
 use crate::allocation::checked_add_allocation_bytes;
+use crate::entropy::sequential::{baseline_decode_rows, sequential_mcu_grid};
+use core::ops::Range;
 
 pub(super) struct OutputRoute<'a> {
     pub(super) pool: &'a mut ScratchPool,
@@ -228,12 +232,7 @@ impl Decoder<'_> {
             downscale,
             external_live_bytes,
         } = request;
-        let fast_family = self.plan.fast_shape_family().filter(|_| {
-            fmt == OutputFormat::Rgb8
-                && downscale == DownscaleFactor::Full
-                && self.progressive_plan.is_none()
-        });
-        if let Some(family) = fast_family {
+        if let Some(family) = self.region_fast_rgb8_family(fmt, downscale) {
             let mut writer = Rgb8Writer::new_with_backend(out, stride, output_rect.w, self.backend);
             let scan_bytes = &self.bytes[self.plan.scan_offset..];
             let checkpoint = self.checkpoint_for_mcu(
@@ -260,5 +259,89 @@ impl Decoder<'_> {
         let (source_x0, source_width) = self.source_window_for_output_rect(downscale, output_rect);
         let mut writer = CroppedWriter::new(base, output_rect, source_x0, source_width)?;
         self.decode_rgb_with_writer(pool, &mut writer, downscale, source_roi)
+    }
+
+    /// The fast RGB route a region decode into `fmt` at `downscale` takes.
+    fn region_fast_rgb8_family(
+        &self,
+        fmt: OutputFormat,
+        downscale: DownscaleFactor,
+    ) -> Option<JpegFastPacketFamily> {
+        self.plan.fast_shape_family().filter(|_| {
+            fmt == OutputFormat::Rgb8
+                && downscale == DownscaleFactor::Full
+                && self.progressive_plan.is_none()
+        })
+    }
+
+    /// The fast RGB route an interleaved-RGB decode of `decoded` at
+    /// `downscale` streams the whole scan through: a partial 4:2:0 decode
+    /// streams it through the cropping writer; other fast shapes need a whole
+    /// image.
+    pub(in crate::decoder) fn whole_scan_fast_rgb_family(
+        &self,
+        downscale: DownscaleFactor,
+        decoded: Rect,
+    ) -> Option<JpegFastPacketFamily> {
+        self.plan.fast_shape_family().filter(|&family| {
+            downscale == DownscaleFactor::Full
+                && (family == JpegFastPacketFamily::Fast420
+                    || decoded == Rect::full(self.info.dimensions))
+        })
+    }
+
+    /// The MCU rows CPU decode of `source_roi` into `fmt` at `scale` reads.
+    ///
+    /// For single-scan 8-bit sequential frames these are the rows the route
+    /// the request takes reads, entered at the decoder's resume point for the
+    /// first of them; a decode whose rows reach the last also checks the end
+    /// of the scan. `None` for other frames, whose decodes read every scan in
+    /// full.
+    pub(crate) fn sequential_decode_rows(
+        &self,
+        fmt: PixelFormat,
+        scale: Downscale,
+        source_roi: Rect,
+    ) -> Result<Option<Range<u32>>, JpegError> {
+        if !matches!(self.info.sof_kind, SofKind::Baseline8 | SofKind::Extended8)
+            || self.progressive_plan.is_some()
+        {
+            return Ok(None);
+        }
+        let (_, mcu_rows) = sequential_mcu_grid(&self.plan);
+        if source_roi == Rect::full(self.info.dimensions) {
+            return Ok(Some(0..mcu_rows));
+        }
+        let fmt = output_format_from_parts(self.info.sof_kind, fmt, scale)?;
+        let downscale = fmt.downscale();
+        let output_rect = scaled_rect_covering(source_roi, downscale)?;
+        // The routes `dispatch_region_output` sends each format down.
+        let rows = match fmt {
+            OutputFormat::Rgb8 | OutputFormat::Rgb8Scaled { .. } => {
+                if let Some(family) = self.region_fast_rgb8_family(fmt, downscale) {
+                    family.decode_rows(&self.plan, source_roi)
+                } else if self
+                    .whole_scan_fast_rgb_family(downscale, source_roi)
+                    .is_some()
+                {
+                    0..mcu_rows
+                } else {
+                    baseline_decode_rows(&self.plan, downscale, output_rect, true)
+                }
+            }
+            OutputFormat::Rgba8 { .. }
+            | OutputFormat::Rgba8Scaled { .. }
+            | OutputFormat::Gray8
+            | OutputFormat::Gray8Scaled { .. } => {
+                baseline_decode_rows(&self.plan, downscale, output_rect, false)
+            }
+            OutputFormat::Gray16
+            | OutputFormat::Gray16Scaled { .. }
+            | OutputFormat::Rgb16
+            | OutputFormat::Rgb16Scaled { .. }
+            | OutputFormat::Rgba16 { .. }
+            | OutputFormat::Rgba16Scaled { .. } => return Ok(None),
+        };
+        Ok(Some(rows))
     }
 }

@@ -17,13 +17,16 @@ mod rgb444;
 mod stripe;
 
 pub(crate) use self::dct::{
-    decode_scan_dct_blocks, decode_scan_dct_blocks_into, decode_scan_dct_window_into,
-    decode_scan_quantized_dct_windows_into, sequential_mcu_grid, sequential_mcu_size,
-    DecodedDctBlocks, McuWindow, SequentialDctLifecycleMetadata,
+    decode_scan_dct_blocks, decode_scan_dct_blocks_into, decode_scan_dct_rows_into,
+    decode_scan_dct_window_into, decode_scan_quantized_dct_windows_into, sequential_mcu_grid,
+    sequential_mcu_size, DctRowsTraversal, DecodedDctBlocks, McuWindow,
+    SequentialDctLifecycleMetadata,
 };
 #[cfg(feature = "bench-internals")]
 pub(crate) use self::fast420::decode_scan_fast_tile_rgb_profiled;
-pub(crate) use self::generic::{decode_scan_baseline, decode_scan_baseline_rgb};
+pub(crate) use self::generic::{
+    baseline_decode_rows, decode_scan_baseline, decode_scan_baseline_rgb,
+};
 pub(crate) use self::layout::stripe_region_layout;
 use self::layout::{scaled_dimensions, uses_fancy_420_emit, CropWindow, McuColumns};
 use self::output_scratch::{OutputScratch, RgbOutputScratch};
@@ -43,6 +46,7 @@ use crate::internal::checkpoint::DeviceCheckpoint;
 use crate::internal::scratch::ScratchPool;
 use crate::output::{InterleavedRgbWriter, OutputWriter};
 use alloc::vec::Vec;
+use core::ops::Range;
 
 #[cfg(test)]
 use self::deposit::{
@@ -102,6 +106,26 @@ impl JpegFastPacketFamily {
     /// checkpoint helps most.
     pub(crate) fn first_decode_mcu(self, plan: &PreparedDecodePlan, roi: Rect) -> u32 {
         self.first_decode_row(plan, roi) * sequential_mcu_grid(plan).0
+    }
+
+    /// The MCU rows a decode of `roi` reads: from [`Self::first_decode_row`]
+    /// through the last row `roi` touches, and for fancy 4:2:0 the next row
+    /// when the bottom output rows blend in its chroma.
+    pub(crate) fn decode_rows(self, plan: &PreparedDecodePlan, roi: Rect) -> Range<u32> {
+        let (_, mcu_height_px) = sequential_mcu_size(plan);
+        let (_, mcu_rows) = sequential_mcu_grid(plan);
+        let end = match self {
+            Self::Fast420 => layout::fast420_decode_mcu_row_end(
+                roi,
+                mcu_height_px,
+                mcu_rows,
+                fast420::FAST420_HALO_ROWS,
+            ),
+            Self::Fast422 | Self::Fast444 => {
+                layout::last_mcu_row_for_rect(roi, mcu_height_px, mcu_rows) + 1
+            }
+        };
+        self.first_decode_row(plan, roi)..end
     }
 
     /// Decode `request.roi` of the scan into `writer`.

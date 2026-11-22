@@ -19,10 +19,11 @@ pub(crate) use self::batch::{
 
 use j2k_core::{Downscale, PixelFormat, Rect};
 use j2k_jpeg::adapter::{
-    decode_device_dct_blocks_into, decode_device_dct_window_into, device_component_geometry,
-    device_dct_layout, device_dct_mcu_window, device_dct_window_layout, JpegDeviceMcuWindow,
+    decode_device_dct_blocks_into, decode_device_dct_request_into, decode_device_dct_window_into,
+    device_component_geometry, device_dct_layout, device_dct_mcu_window, device_dct_window_layout,
+    JpegDeviceMcuWindow,
 };
-use j2k_jpeg::{JpegError, SofKind};
+use j2k_jpeg::{JpegCapabilityRequest, JpegDecodeOp, JpegError, SofKind};
 use j2k_metal_support::with_checked_buffer_slice_mut;
 
 use crate::abi::JpegHybridPackParams;
@@ -51,6 +52,51 @@ pub(crate) struct HybridPack {
     pub(crate) source_roi: Rect,
     /// Destination origin in output pixels.
     pub(crate) dest: (u32, u32),
+}
+
+/// What one hybrid decode entropy-decodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HybridSource {
+    /// One decode request: exactly the MCUs CPU decode of it reads, so the
+    /// two accept and reject the same damaged streams.
+    Request(JpegCapabilityRequest),
+    /// RGB8 viewport packs at a scale: one pass over their bounding window.
+    Viewport(Downscale),
+}
+
+impl HybridSource {
+    /// The request for `roi` of `decoder`'s image at `scale` in `fmt`.
+    fn request(decoder: &CpuDecoder<'_>, fmt: PixelFormat, roi: Rect, scale: Downscale) -> Self {
+        let full = roi == Rect::full(decoder.info().dimensions);
+        let op = match (full, scale) {
+            (true, Downscale::None) => JpegDecodeOp::Full,
+            (true, scale) => JpegDecodeOp::Scaled(scale),
+            (false, Downscale::None) => JpegDecodeOp::Region(roi.into()),
+            (false, scale) => JpegDecodeOp::RegionScaled {
+                roi: roi.into(),
+                scale,
+            },
+        };
+        Self::Request(JpegCapabilityRequest { op, fmt })
+    }
+
+    const fn fmt(self) -> PixelFormat {
+        match self {
+            Self::Request(request) => request.fmt,
+            Self::Viewport(_) => PixelFormat::Rgb8,
+        }
+    }
+
+    const fn scale(self) -> Downscale {
+        match self {
+            Self::Request(JpegCapabilityRequest {
+                op: JpegDecodeOp::Scaled(scale) | JpegDecodeOp::RegionScaled { scale, .. },
+                ..
+            })
+            | Self::Viewport(scale) => scale,
+            Self::Request(_) => Downscale::None,
+        }
+    }
 }
 
 /// Hybrid-decode `op` on the calling thread's default Metal runtime.
@@ -85,13 +131,13 @@ pub(crate) fn compose_hybrid_rgb8_viewport(
     viewport_dims: (u32, u32),
     packs: &[HybridPack],
 ) -> Result<Surface, Error> {
-    let fmt = PixelFormat::Rgb8;
+    let source = HybridSource::Viewport(scale);
     with_runtime(|runtime| {
-        let bytes = output_bytes(viewport_dims, fmt)?;
+        let bytes = output_bytes(viewport_dims, source.fmt())?;
         let output = runtime.surface_output_buffer(bytes)?;
         crate::buffers::checked_fill_buffer_u8(&output, bytes, 0, "hybrid viewport clear")?;
-        decode_hybrid_into(runtime, decoder, fmt, scale, packs, &output, viewport_dims)?;
-        Surface::from_metal_buffer(output, viewport_dims, fmt)
+        decode_hybrid_into(runtime, decoder, source, packs, &output, viewport_dims)?;
+        Surface::from_metal_buffer(output, viewport_dims, source.fmt())
     })
 }
 
@@ -119,8 +165,7 @@ pub(crate) fn decode_hybrid_to_surface(
     decode_hybrid_into(
         runtime,
         decoder,
-        fmt,
-        scale,
+        HybridSource::request(decoder, fmt, roi, scale),
         &[HybridPack {
             source_roi: roi,
             dest: (0, 0),
@@ -150,12 +195,12 @@ fn output_bytes(dims: (u32, u32), fmt: PixelFormat) -> Result<usize, Error> {
 fn decode_hybrid_into(
     runtime: &MetalRuntime,
     decoder: &CpuDecoder<'_>,
-    fmt: PixelFormat,
-    scale: Downscale,
+    source: HybridSource,
     packs: &[HybridPack],
     output: &BufferRef,
     output_dims: (u32, u32),
 ) -> Result<(), Error> {
+    let (fmt, scale) = (source.fmt(), source.scale());
     let info = decoder.info();
     for pack in packs {
         if !pack.source_roi.is_within(info.dimensions) {
@@ -181,7 +226,8 @@ fn decode_hybrid_into(
     validate_dct_output_format(info.bit_depth, info.color_space, fmt)?;
     let window = bounding_rect(packs, scale)?;
     let geometry = device_component_geometry(info, scale)?;
-    // Regions of 8-bit sequential scans decode only the MCUs they need.
+    // Regions of 8-bit sequential scans keep only the MCUs they sample, and a
+    // request entropy-decodes exactly the MCU rows CPU decode of it reads.
     let blocks = plan::component_block_windows(&geometry, window)?;
     let mcu_window = device_dct_mcu_window(decoder, &blocks[..geometry.len()]);
     let layout = match mcu_window {
@@ -197,7 +243,8 @@ fn decode_hybrid_into(
     }
 
     let mut scratch = runtime.batch_scratch()?;
-    let coefficients = stage_coefficients(runtime, &mut scratch, decoder, &layout, mcu_window)?;
+    let coefficients =
+        stage_coefficients(runtime, &mut scratch, decoder, &layout, mcu_window, source)?;
     let sample_bytes = if layout.precision == 12 { 2 } else { 1 };
     let mut planes: [Option<Buffer>; 4] = Default::default();
     for (index, &samples) in plan.plane_samples[..plan.component_count]
@@ -225,13 +272,15 @@ fn decode_hybrid_into(
     Ok(())
 }
 
-/// Entropy-decode every block straight into leased shared Metal storage.
+/// Entropy-decode the blocks of `layout` straight into leased shared Metal
+/// storage: for a request, the MCUs CPU decode of it reads.
 fn stage_coefficients(
     runtime: &MetalRuntime,
     scratch: &mut crate::buffers::MetalBatchScratch,
     decoder: &CpuDecoder<'_>,
     layout: &j2k_jpeg::adapter::JpegDeviceDctLayout,
     mcu_window: Option<JpegDeviceMcuWindow>,
+    source: HybridSource,
 ) -> Result<Buffer, Error> {
     let total_blocks = layout.total_blocks()?;
     let coefficient_bytes = total_blocks
@@ -247,9 +296,16 @@ fn stage_coefficients(
     // the CPU writes finish before the IDCT pass is encoded.
     unsafe {
         with_checked_buffer_slice_mut::<[i16; 64], _>(&coefficients, 0, total_blocks, |blocks| {
-            match mcu_window {
-                Some(window) => decode_device_dct_window_into(decoder, window, blocks),
-                None => decode_device_dct_blocks_into(decoder, blocks).map(drop),
+            match (source, mcu_window) {
+                (HybridSource::Request(request), window) => {
+                    decode_device_dct_request_into(decoder, request, window, blocks)
+                }
+                (HybridSource::Viewport(_), Some(window)) => {
+                    decode_device_dct_window_into(decoder, window, blocks)
+                }
+                (HybridSource::Viewport(_), None) => {
+                    decode_device_dct_blocks_into(decoder, blocks).map(drop)
+                }
             }
         })
     }

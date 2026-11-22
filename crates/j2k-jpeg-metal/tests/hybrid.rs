@@ -739,6 +739,131 @@ fn heterogeneous_explicit_metal_batch_decodes_every_item_on_metal() {
     }
 }
 
+/// The malformed-input harness's JPEG seeds that the cases below come from:
+/// the checked-in fixtures and the generated baseline images.
+fn harness_seeds() -> Vec<j2k_test_support::malformed::JpegSeed> {
+    use j2k_jpeg::JpegSubsampling::{Ybr420, Ybr422, Ybr444};
+    use j2k_test_support::malformed::{jpeg_fixture_seed_bytes, JpegSeed};
+    let mut seeds: Vec<JpegSeed> = jpeg_fixture_seed_bytes()
+        .into_iter()
+        .map(|(name, bytes)| JpegSeed::new(name, bytes))
+        .collect();
+    for (name, subsampling, (width, height), restart_interval) in [
+        ("gen-420-64x48", Ybr420, (64, 48), None),
+        ("gen-422-64x48", Ybr422, (64, 48), None),
+        ("gen-444-48x40", Ybr444, (48, 40), None),
+        ("gen-420-64x48-restart2", Ybr420, (64, 48), Some(2)),
+        ("gen-422-48x32-restart1", Ybr422, (48, 32), Some(1)),
+    ] {
+        let rgb = j2k_test_support::gpu_bench_rgb8(width, height);
+        let jpeg = j2k_jpeg::encode_jpeg_baseline(
+            j2k_jpeg::JpegSamples::Rgb8 {
+                data: &rgb,
+                width,
+                height,
+            },
+            j2k_jpeg::JpegEncodeOptions {
+                quality: 85,
+                subsampling,
+                restart_interval,
+                backend: j2k_jpeg::JpegBackend::Cpu,
+            },
+        )
+        .expect("encode harness seed");
+        seeds.push(JpegSeed::new(name, jpeg.data));
+    }
+    seeds
+}
+
+/// The bytes of each malformed-input harness case in `ids`.
+fn harness_cases(ids: &[&str]) -> Vec<(String, Vec<u8>)> {
+    let seeds = harness_seeds();
+    ids.iter()
+        .map(|id| {
+            let case = j2k_test_support::malformed::jpeg_case_by_id(&seeds, id)
+                .unwrap_or_else(|| panic!("no harness case {id}"));
+            (case.id, case.bytes)
+        })
+        .collect()
+}
+
+/// The middle half of each axis, the region the harness decodes, plus
+/// regions along the top and bottom rows, at full and half scale, in every
+/// 8-bit format.
+fn damaged_region_requests((w, h): (u32, u32)) -> Vec<DecodeRequest> {
+    let regions = [
+        j2k_jpeg::Rect {
+            x: w / 4,
+            y: h / 4,
+            w: (w / 2).max(1),
+            h: (h / 2).max(1),
+        },
+        j2k_jpeg::Rect {
+            x: 0,
+            y: 0,
+            w,
+            h: (h / 3).max(1),
+        },
+        j2k_jpeg::Rect {
+            x: w / 3,
+            y: h - (h / 3).max(1),
+            w: w - w / 3,
+            h: (h / 3).max(1),
+        },
+    ];
+    let mut requests = Vec::new();
+    for fmt in formats_for(8) {
+        for scale in [Downscale::None, Downscale::Half] {
+            for region in regions {
+                requests.push(DecodeRequest {
+                    fmt,
+                    region: Some(region),
+                    scale,
+                });
+            }
+        }
+    }
+    requests
+}
+
+/// Region decodes of restart-coded streams damaged outside the MCU rows CPU
+/// region decode reads (renumbered or missing restart markers, from the
+/// malformed-input harness) decode on Metal exactly as on the CPU, and fail
+/// where CPU decode fails: hybrid decode reads the same rows.
+#[test]
+fn hybrid_regions_read_exactly_the_rows_cpu_region_decode_reads() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let cases = harness_cases(&[
+        "jpeg/gen-422-48x32-restart1/restart/57",
+        "jpeg/gen-422-48x32-restart1/restart/3595",
+        "jpeg/gen-422-48x32-restart1/restart/3914",
+        "jpeg/gen-422-48x32-restart1/restart/4146",
+        "jpeg/gen-422-48x32-restart1/restart/7771",
+        "jpeg/gen-422-48x32-restart1/restart/8873",
+        "jpeg/gen-422-48x32-restart1/restart/16268",
+        "jpeg/gen-422-48x32-restart1/restart/17921",
+        "jpeg/gen-422-48x32-restart1/restart/18240",
+        "jpeg/gen-422-48x32-restart1/restart/19893",
+        "jpeg/baseline-444-restart-67x45/restart/12939",
+        "jpeg/baseline-444-restart-67x45/restart/19870",
+    ]);
+    let mut failures = Vec::new();
+    let mut decoded = 0;
+    for (name, jpeg) in &cases {
+        let dimensions = j2k_jpeg::Decoder::new(jpeg)
+            .expect("decoder")
+            .info()
+            .dimensions;
+        for request in damaged_region_requests(dimensions) {
+            decoded += usize::from(check_against_cpu(name, jpeg, request, &mut failures));
+        }
+    }
+    assert_no_failures(&failures);
+    assert!(decoded > 50, "only {decoded} damaged regions decoded");
+}
+
 /// Region edges on and beside MCU boundaries for every layout and coding:
 /// windowed entropy decode must reproduce CPU region decode exactly.
 #[test]

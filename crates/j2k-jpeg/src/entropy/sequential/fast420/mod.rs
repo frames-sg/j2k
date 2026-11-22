@@ -7,9 +7,8 @@
 //! MCU row at a time into a single stripe and convert it to RGB right away;
 //! see [`emit`] for the row window.
 
-use super::dct::sequential_mcu_size;
 use super::deposit::{FastRowState, FastTile420Components, FastTile420Window};
-use super::layout::{fast420_decode_mcu_row_end, uses_fancy_420_emit, CropWindow};
+use super::layout::{uses_fancy_420_emit, CropWindow};
 use super::profile::{Fast420ScanProfiler, NoopFast420ScanProfile};
 use super::restart::finish_scan;
 use super::{FastRgbRequest, HuffmanPrimaryWidth, PreparedDecodePlan, StripeBuffer};
@@ -150,15 +149,10 @@ impl Fast420Scan<'_, '_> {
         let (width, height) = self.plan.dimensions;
         let roi = self.request.roi;
         let (columns, crop) = self.request.columns(self.plan);
-        let (_, mcu_height_px) = sequential_mcu_size(self.plan);
+        let rows = JpegFastPacketFamily::Fast420.decode_rows(self.plan, roi);
         Fast420Rows {
-            first_row: JpegFastPacketFamily::Fast420.first_decode_row(self.plan, roi),
-            row_end: fast420_decode_mcu_row_end(
-                roi,
-                mcu_height_px,
-                columns.mcu_rows,
-                FAST420_HALO_ROWS,
-            ),
+            first_row: rows.start,
+            row_end: rows.end,
             window: FastTile420Window {
                 columns,
                 // Whether the final coded MCU's right luma blocks reach into

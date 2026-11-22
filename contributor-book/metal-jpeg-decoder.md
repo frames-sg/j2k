@@ -125,11 +125,14 @@ fast batch kernels decline.
   or replicate upsampling at the component's scaled size, color conversion
   (YCbCr, RGB, Adobe-inverted CMYK and YCCK, grayscale luma), and Gray, RGB,
   or RGBA packing.
-- **Regions.** For 8-bit sequential scans the CPU decodes only the MCU rows
-  and columns the region needs, plus one MCU row of filter margin. It seeks
-  with restart markers when there are any, skips entropy outside the window,
-  and stops after the last row it needs. Progressive, split-scan, and 12-bit
-  regions decode the whole coefficient set.
+- **Regions.** For 8-bit sequential scans the CPU entropy-decodes exactly
+  the MCU rows that CPU region decode of the same request reads (they depend
+  on the output format and scale), entered at a restart marker when there are
+  any. It skips entropy outside the needed columns, stops after the last row,
+  and checks the end of the scan only when those rows reach it, so a damaged
+  stream fails a Metal region decode exactly when it fails the CPU one.
+  Progressive, split-scan, and 12-bit regions decode the whole coefficient
+  set.
 - **Lossless JPEG.** The CPU writes predictor differences into shared
   storage, scan by scan for frames split across scans. Predictor, seed,
   sample limit, and point transform are per component, since each scan has

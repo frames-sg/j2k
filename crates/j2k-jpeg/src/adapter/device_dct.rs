@@ -13,12 +13,13 @@ use crate::decoder::Decoder;
 use crate::entropy::block::clamp_i16;
 use crate::entropy::progressive::decode_progressive_dct_blocks;
 use crate::entropy::sequential::{
-    decode_scan_dct_blocks_into, decode_scan_dct_window_into, sequential_mcu_grid, McuWindow,
+    decode_scan_dct_blocks_into, decode_scan_dct_rows_into, decode_scan_dct_window_into,
+    sequential_mcu_grid, DctRowsTraversal, McuWindow,
 };
 use crate::entropy::ZIGZAG;
 use crate::error::JpegError;
-use crate::info::{DownscaleFactor, Info, SofKind};
-use crate::Warning;
+use crate::info::{DownscaleFactor, Info, Rect, SofKind};
+use crate::{JpegCapabilityRequest, JpegDecodeOp, Warning};
 use alloc::vec::Vec;
 use j2k_core::Downscale;
 
@@ -325,6 +326,79 @@ pub fn decode_device_dct_window_into(
         0,
     )?;
     decode_scan_dct_window_into(plan, scan_bytes, window, checkpoint.as_ref(), blocks)
+}
+
+/// Entropy-decode exactly the MCUs CPU decode of `request` reads.
+///
+/// The blocks of `window` are written as [`device_dct_window_layout`] lays
+/// them out or, without a window, every block as [`device_dct_layout`] does.
+///
+/// CPU decode of a region of an 8-bit single-scan sequential frame reads
+/// only the MCU rows its route needs, entered at the decoder's resume point
+/// (a restart marker or entropy checkpoint), and checks the end of the scan
+/// only when those rows reach it. This reads the same rows, so it accepts and
+/// rejects damaged streams exactly as CPU decode does. Blocks of `window` in
+/// rows CPU decode does not read are zeroed; CPU decode never samples them,
+/// so the device must not either. Other frames, and requests CPU decode
+/// reads in full, decode as [`decode_device_dct_blocks_into`] does, and take
+/// no window.
+///
+/// # Errors
+/// Returns the entropy, restart, marker, and strict-mode errors CPU decode of
+/// `request` returns, or [`JpegError::InternalInvariant`] when `blocks` or
+/// `window` do not match the frame.
+pub fn decode_device_dct_request_into(
+    decoder: &Decoder<'_>,
+    request: JpegCapabilityRequest,
+    window: Option<JpegDeviceMcuWindow>,
+    blocks: &mut [[i16; 64]],
+) -> Result<(), JpegError> {
+    let full = Rect::full(decoder.info().dimensions);
+    let (roi, scale) = match request.op {
+        JpegDecodeOp::Full => (full, Downscale::None),
+        JpegDecodeOp::Region(roi) => (roi, Downscale::None),
+        JpegDecodeOp::Scaled(scale) => (full, scale),
+        JpegDecodeOp::RegionScaled { roi, scale } => (roi, scale),
+    };
+    let Some(rows) = decoder.sequential_decode_rows(request.fmt, scale, roi)? else {
+        if window.is_some() {
+            return Err(JpegError::InternalInvariant {
+                reason: "device DCT window for a frame CPU decode reads in full",
+            });
+        }
+        return decode_device_dct_blocks_into(decoder, blocks).map(drop);
+    };
+    let plan = &decoder.plan;
+    let (mcus_per_row, mcu_rows) = sequential_mcu_grid(plan);
+    let window = match window {
+        Some(window) => McuWindow::from(window),
+        None if rows == (0..mcu_rows) => {
+            return decode_device_dct_blocks_into(decoder, blocks).map(drop);
+        }
+        None => McuWindow {
+            col: 0,
+            cols: mcus_per_row,
+            row: 0,
+            rows: mcu_rows,
+        },
+    };
+    let scan_bytes = &decoder.bytes[plan.scan_offset..];
+    let checkpoint =
+        decoder.checkpoint_for_mcu(scan_bytes, rows.start.saturating_mul(mcus_per_row), 0)?;
+    let validate_eoi = rows.end == mcu_rows;
+    let warnings = decode_scan_dct_rows_into(
+        plan,
+        scan_bytes,
+        DctRowsTraversal {
+            window,
+            rows,
+            checkpoint: checkpoint.as_ref(),
+            validate_eoi,
+        },
+        blocks,
+    )?;
+    decoder.validate_completed_warnings(&warnings)?;
+    Ok(())
 }
 
 /// Entropy-decode every DCT block into `blocks`, laid out per

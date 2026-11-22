@@ -107,6 +107,11 @@ impl ScanSetup {
         )
     }
 
+    /// The MCU rows the decode reads.
+    pub(super) const fn decode_rows(self) -> core::ops::Range<u32> {
+        self.first_decode_mcu_row..self.decode_mcu_row_end
+    }
+
     fn should_emit(self, mcu_row: u32) -> bool {
         self.full_output_rect
             || mcu_row_intersects_rect(mcu_row, self.mcu_height_px, self.emit_rect)
