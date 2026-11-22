@@ -291,6 +291,69 @@ fn repeated_batches_reuse_the_serial_planning_context_decode_cache() {
     }
 }
 
+/// Planning charges each job for the storage every worker slot keeps,
+/// except the planning context that the job itself parses into.
+#[test]
+fn planning_charges_every_worker_slot_except_the_planning_context() {
+    const JOBS: usize = 6;
+    let mut session = JpegBatchSession::new(TileBatchOptions {
+        workers: NonZeroUsize::new(3),
+    });
+    let stride = 16 * 3;
+    let mut outputs = (0..JOBS)
+        .map(|_| vec![0u8; stride * 16])
+        .collect::<Vec<_>>();
+    let inputs = (0..JOBS)
+        .map(|index| {
+            let mut input = JPEG_BASELINE_420_16X16.to_vec();
+            input.extend(core::iter::repeat_n(0, index));
+            input
+        })
+        .collect::<Vec<_>>();
+    let mut jobs = outputs
+        .iter_mut()
+        .zip(&inputs)
+        .map(|(out, input)| TileDecodeJob { input, out, stride })
+        .collect::<Vec<_>>();
+    session
+        .decode_tiles_into(&mut jobs, PixelFormat::Rgb8)
+        .expect("warm-up batch");
+    assert_eq!(session.worker_count(), 3);
+
+    let mut slots = session
+        .workers
+        .iter_mut()
+        .map(|slot| slot.get_mut().expect("worker slot"))
+        .collect::<Vec<_>>();
+    let retained = slots
+        .iter()
+        .map(|slot| slot.retained_bytes())
+        .sum::<usize>();
+    let planning = slots[0].planning_context().retained_allocation_bytes();
+    assert!(
+        planning > 0 && retained > planning,
+        "every worker keeps storage"
+    );
+    let idle = retained - planning;
+
+    let mut charged = Vec::new();
+    let plans = plan_regular_jobs(&jobs, 0, &mut session.workers, |job, ctx, external| {
+        charged.push(external);
+        planned_jpeg_tile_decode_live_bytes(
+            job.input,
+            ctx,
+            PixelFormat::Rgb8,
+            None,
+            j2k_core::Downscale::None,
+            DecodeOptions::default(),
+            external,
+        )
+    })
+    .expect("planning");
+    assert_eq!(plans.len(), JOBS);
+    assert_eq!(charged, [idle; JOBS]);
+}
+
 #[test]
 fn one_shot_session_caps_default_workers_for_small_outputs() {
     const JOBS: usize = 64;
