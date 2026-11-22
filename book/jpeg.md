@@ -92,6 +92,10 @@ let decoder = Decoder::from_view(JpegView::parse_with_options(&bytes, options)?)
   is an error either way. A file that ends there, with all its image data
   and no EOI, decodes with the `MissingEoi` warning under either policy. A
   region that ends above the last MCU row doesn't read that far.
+- A lossless file coded in several scans follows the same rule after its
+  last scan. Between two of its scans, bytes other than fill before the next
+  marker, or a restart marker after the scan's last MCU, are extraneous data
+  too.
 - Lenient decoding never reduces precision.
 - `DecodeOutcome::recovered`, `DecodedTile::recovered`, and
   `JpegBatchGroup::recovered()` say whether a recovery was used. Cosmetic

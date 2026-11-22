@@ -10,6 +10,7 @@
 use crate::decoder::{Decoder, DeviceLosslessScan};
 use crate::error::JpegError;
 use crate::info::ColorSpace;
+use crate::lossless::scan::append_scan_end_warnings;
 use crate::Warning;
 use alloc::vec::Vec;
 use j2k_core::PixelFormat;
@@ -217,7 +218,7 @@ pub fn decode_device_lossless_differences_into(
             scan,
             frame_components,
             component_count,
-            validate_eoi,
+            end,
         } = decoder.device_lossless_scan(index)?;
         let mut planes: [&mut [u16]; JPEG_DEVICE_LOSSLESS_MAX_COMPONENTS] =
             [&mut [], &mut [], &mut []];
@@ -228,7 +229,10 @@ pub fn decode_device_lossless_differences_into(
                 },
             )?;
         }
-        warnings = scan.decode_differences_into(&mut planes[..component_count], validate_eoi)?;
+        append_scan_end_warnings(
+            &mut warnings,
+            scan.decode_differences_into(&mut planes[..component_count], end)?,
+        )?;
     }
     decoder.validate_completed_warnings(&warnings)?;
     Ok(warnings)

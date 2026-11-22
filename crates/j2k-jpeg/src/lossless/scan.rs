@@ -19,13 +19,47 @@ use crate::allocation::{
     checked_add_allocation_bytes, checked_allocation_bytes, try_vec_filled, try_vec_with_capacity,
 };
 use crate::entropy::huffman::DcHuffmanTable;
-use crate::entropy::sequential::finish_scan;
+use crate::entropy::sequential::{scan_end_before_next_scan_warnings, scan_end_warnings};
 use crate::error::{HuffmanFailure, JpegError, Warning};
 use crate::info::SofKind;
 use crate::internal::bit_reader::BitReader;
 
 #[cfg(test)]
 mod tests;
+
+/// What follows a lossless scan, which decides how its end is judged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LosslessScanEnd {
+    /// Another scan of a split frame, after the markers the header walk
+    /// read: what lies before the first of those markers is judged as
+    /// [`scan_end_before_next_scan_warnings`] judges it.
+    NextScan,
+    /// The end of the frame: what follows the last MCU is judged as
+    /// [`scan_end_warnings`] judges it, whatever marker the header walk
+    /// found there.
+    Frame,
+    /// The end of the frame, in an input the header walk found to end
+    /// without EOI and already warned about: judged like [`Self::Frame`],
+    /// without a second [`Warning::MissingEoi`].
+    FrameWithoutEoi,
+}
+
+/// Add `ended`, the warnings of a scan's end, to `frame`, those of the
+/// frame's earlier scans. `frame` never holds more capacity than warnings.
+pub(crate) fn append_scan_end_warnings(
+    frame: &mut Vec<Warning>,
+    ended: Vec<Warning>,
+) -> Result<(), JpegError> {
+    if frame.is_empty() {
+        *frame = ended;
+    } else if !ended.is_empty() {
+        let mut joined = try_vec_with_capacity(frame.len() + ended.len())?;
+        joined.append(frame);
+        joined.extend(ended);
+        *frame = joined;
+    }
+    Ok(())
+}
 
 /// One component of a lossless scan, in scan order.
 #[derive(Clone, Copy)]
@@ -349,14 +383,20 @@ impl<'a, 't> LosslessScan<'a, 't> {
 
     /// Validate the end of the scan once every MCU row is decoded.
     pub(crate) fn finish(self) -> Result<Vec<Warning>, JpegError> {
-        self.finish_with_eoi(true)
+        self.finish_at(LosslessScanEnd::Frame)
     }
 
-    /// End the scan, requiring EOI next only when `validate_eoi` is set: a
-    /// split frame's earlier scans end at the next scan's markers, and the
-    /// header walk already warned about a final scan cut off before EOI.
-    pub(crate) fn finish_with_eoi(mut self, validate_eoi: bool) -> Result<Vec<Warning>, JpegError> {
-        finish_scan(&mut self.br, validate_eoi)
+    /// End the scan, judging what follows its last MCU as `end` says.
+    pub(crate) fn finish_at(self, end: LosslessScanEnd) -> Result<Vec<Warning>, JpegError> {
+        let (bytes, data_end) = (self.br.input(), self.br.data_end());
+        if end == LosslessScanEnd::NextScan {
+            return scan_end_before_next_scan_warnings(bytes, data_end);
+        }
+        let mut warnings = scan_end_warnings(bytes, data_end)?;
+        if end == LosslessScanEnd::FrameWithoutEoi {
+            warnings.retain(|warning| *warning != Warning::MissingEoi);
+        }
+        Ok(warnings)
     }
 
     /// Visible `(width, height)` and the component rows each restart
@@ -376,7 +416,7 @@ impl<'a, 't> LosslessScan<'a, 't> {
     /// store each scan component's visible differences row-major into its
     /// plane in `planes` (`width * height` differences each). Restart
     /// markers are validated exactly as [`Self::decode_mcu_row`] does, and
-    /// the scan ends as [`Self::finish_with_eoi`] ends it.
+    /// the scan ends as [`Self::finish_at`] ends it.
     ///
     /// # Errors
     /// Entropy, restart-marker, or end-of-scan errors, or an invariant error
@@ -384,7 +424,7 @@ impl<'a, 't> LosslessScan<'a, 't> {
     pub(crate) fn decode_differences_into(
         mut self,
         planes: &mut [&mut [u16]],
-        validate_eoi: bool,
+        end: LosslessScanEnd,
     ) -> Result<Vec<Warning>, JpegError> {
         if planes.len() != self.components.len()
             || planes
@@ -418,7 +458,7 @@ impl<'a, 't> LosslessScan<'a, 't> {
             }
             self.mcu_row += 1;
         }
-        self.finish_with_eoi(validate_eoi)
+        self.finish_at(end)
     }
 }
 

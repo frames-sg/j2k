@@ -275,3 +275,93 @@ fn explicit_metal_judges_what_follows_the_last_mcu_as_cpu_decode_does() {
     );
     assert_eq!(gpu_only, 16, "eoi, fill-eoi, end and fill-end on 4 seeds");
 }
+
+/// Lossless frames coded in several scans: what follows each scan's last
+/// MCU is judged on Metal as CPU decode judges it, under both policies.
+/// Metal reconstructs the samples from differences the host entropy pass
+/// decodes, and that pass judges the end of each scan.
+#[test]
+fn explicit_metal_judges_the_scan_ends_of_split_lossless_frames_as_cpu_decode_does() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let session = MetalBackendSession::system_default().expect("Metal session");
+    let metal_decode = |bytes: &[u8], strict: bool, fmt: PixelFormat| {
+        JpegView::parse_with_options(bytes, options(strict))
+            .map_err(|error| error.to_string())
+            .and_then(|view| Decoder::from_view(view).map_err(|e| e.to_string()))
+            .and_then(|mut decoder| {
+                decoder
+                    .decode_to_device_with_session(fmt, &session)
+                    .map_err(|error| error.to_string())
+            })
+            .and_then(|surface| metal_bytes(&surface))
+    };
+    let mut failures = Vec::new();
+    let (mut seeds, mut accepted, mut rejected) = (0_usize, 0_usize, 0_usize);
+    for seed in j2k_test_support::lossless_matrix_cases() {
+        if seed.scans.is_none() || seed.reference_samples().is_none() {
+            continue;
+        }
+        let fmt = if seed.precision > 8 {
+            PixelFormat::Rgb16
+        } else {
+            PixelFormat::Rgb8
+        };
+        // Frames Metal declines unmodified are not this test's.
+        if metal_decode(seed.jpeg, true, fmt).is_err() {
+            continue;
+        }
+        seeds += 1;
+        let body = seed.jpeg.strip_suffix(&[0xff, 0xd9]).expect("clean seed");
+        let sos = body
+            .windows(2)
+            .position(|pair| pair == [0xff, 0xda])
+            .expect("SOS");
+        let length = usize::from(u16::from_be_bytes([body[sos + 2], body[sos + 3]]));
+        let first_end = (sos + 2 + length..body.len() - 1)
+            .find(|&at| body[at] == 0xff && !matches!(body[at + 1], 0x00 | 0xd0..=0xd7))
+            .expect("the marker after the first scan");
+        let mut inputs = jpeg_scan_tail_cases()
+            .into_iter()
+            .map(|case| (case.name, with_jpeg_scan_tail(seed.jpeg, &case.tail)))
+            .collect::<Vec<_>>();
+        for (name, inserted) in [
+            ("first-scan-fill", &[0xff, 0xff][..]),
+            ("first-scan-junk", &[0x12, 0x34, 0x56]),
+            ("first-scan-restart", &[0xff, 0xd3]),
+        ] {
+            inputs.push((
+                name.to_string(),
+                [
+                    &body[..first_end],
+                    inserted,
+                    &body[first_end..],
+                    &[0xff, 0xd9],
+                ]
+                .concat(),
+            ));
+        }
+        for (name, bytes) in inputs {
+            for strict in [true, false] {
+                let label = format!("{} {name} strict={strict}", seed.name);
+                let cpu = cpu_decode(&bytes, strict, DecodeRequest::full(fmt));
+                if compare(
+                    &label,
+                    cpu,
+                    metal_decode(&bytes, strict, fmt),
+                    &mut failures,
+                ) {
+                    accepted += 1;
+                } else {
+                    rejected += 1;
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(
+        seeds > 0 && accepted > 50 && rejected > 50,
+        "{seeds} seeds, {accepted} accepted, {rejected} rejected"
+    );
+}

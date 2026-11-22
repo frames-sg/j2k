@@ -14,6 +14,7 @@ use super::{
 };
 use crate::allocation::{try_reserve_for_len_with_live_budget, try_resize_filled};
 use crate::color::ycbcr::{ycbcr16_to_rgb16, ycbcr_to_rgb, ycbcr_to_rgb_with_precision};
+use crate::lossless::scan::append_scan_end_warnings;
 
 #[cfg(test)]
 mod tests;
@@ -188,7 +189,7 @@ impl Decoder<'_> {
                     }
                 }
             }
-            scan_warnings = scan.finish_with_eoi(view.validate_eoi)?;
+            append_scan_end_warnings(&mut scan_warnings, scan.finish_at(view.end)?)?;
         }
         Ok((samples, scan_warnings))
     }

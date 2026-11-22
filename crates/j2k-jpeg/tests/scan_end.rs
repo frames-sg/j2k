@@ -354,3 +354,194 @@ fn an_input_that_ends_early_decodes_as_it_does_with_eoi_appended() {
         );
     }
 }
+
+/// The last scan of a lossless frame coded in several scans ends the frame
+/// as a single scan does, whatever marker the header walk finds after it:
+/// the tails are judged from where the scan's data ends, under both
+/// policies. The header walk reads the markers between scans before any
+/// scan decodes, so it differs in what it rejects outright: DNL, which no
+/// frame of several scans may hold there, and an input that ends inside a
+/// marker's fill bytes.
+#[test]
+fn what_follows_a_split_lossless_frames_last_scan_is_judged_as_a_single_scans_end_is() {
+    let cases = j2k_test_support::lossless_matrix_cases()
+        .into_iter()
+        .filter(|case| case.scans.is_some() && case.reference_samples().is_some())
+        .collect::<Vec<_>>();
+    assert!(cases.len() >= 4, "{} split lossless cases", cases.len());
+    let (mut recovered, mut rejected) = (0_usize, 0_usize);
+    for seed in cases {
+        let fmt = if seed.precision > 8 {
+            PixelFormat::Rgb16
+        } else {
+            PixelFormat::Rgb8
+        };
+        let request = DecodeRequest::full(fmt);
+        let (clean, _) = decode(seed.jpeg, true, request)
+            .unwrap_or_else(|error| panic!("{} clean: {error}", seed.name));
+        for case in jpeg_scan_tail_cases() {
+            let bytes = with_jpeg_scan_tail(seed.jpeg, &case.tail);
+            for strict in [true, false] {
+                let label = format!("{} {} strict={strict}", seed.name, case.name);
+                let result = decode(&bytes, strict, request);
+                let decoded = |warnings: &[Warning], recovers: bool| {
+                    let (pixels, outcome) = result
+                        .as_ref()
+                        .unwrap_or_else(|error| panic!("{label}: {error}"));
+                    assert!(*pixels == clean, "{label}: pixels");
+                    // The header walk reports the APP segment it read.
+                    let judged = outcome
+                        .warnings
+                        .iter()
+                        .filter(|warning| !matches!(warning, Warning::UnknownAppMarker { .. }))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    assert_eq!(judged, warnings, "{label}");
+                    assert_eq!(outcome.recovered, recovers, "{label}");
+                };
+                match case.outcome {
+                    ScanTailOutcome::Accepted => decoded(&[], false),
+                    ScanTailOutcome::MissingEoi if case.tail.is_empty() => {
+                        decoded(&[Warning::MissingEoi], false);
+                    }
+                    ScanTailOutcome::MissingEoi => {
+                        let error = result.as_ref().expect_err(&label);
+                        assert!(
+                            matches!(error, JpegError::Truncated { .. }),
+                            "{label}: {error:?}"
+                        );
+                    }
+                    ScanTailOutcome::Recovery {
+                        marker: Some(0xdc), ..
+                    } => {
+                        let error = result.as_ref().expect_err(&label);
+                        assert!(
+                            matches!(error, JpegError::InvalidMarker { marker: 0xdc, .. }),
+                            "{label}: {error:?}"
+                        );
+                    }
+                    ScanTailOutcome::Recovery { bytes, marker } => {
+                        let extraneous = Warning::ExtraneousData { bytes, marker };
+                        if strict {
+                            let error = result.as_ref().expect_err(&label);
+                            assert!(
+                                matches!(error, JpegError::RecoveryRequired { warning } if *warning == extraneous),
+                                "{label}: {error:?}"
+                            );
+                        } else if marker.is_none() {
+                            // The header walk's warning comes first.
+                            decoded(&[Warning::MissingEoi, extraneous], true);
+                        } else {
+                            decoded(&[extraneous], true);
+                        }
+                        recovered += 1;
+                    }
+                    ScanTailOutcome::Rejected { .. } => {
+                        let error = result.as_ref().expect_err(&label);
+                        assert!(
+                            !matches!(error, JpegError::RecoveryRequired { .. }),
+                            "{label}: {error:?}"
+                        );
+                        rejected += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        recovered > 0 && rejected > 0,
+        "{recovered} recovered, {rejected} rejected"
+    );
+}
+
+/// Where the entropy-coded data of a JPEG's first scan ends: the offset of
+/// the first marker after its SOS segment that isn't a restart marker.
+fn first_scan_end(bytes: &[u8]) -> usize {
+    let sos = bytes
+        .windows(2)
+        .position(|pair| pair == [0xff, 0xda])
+        .expect("SOS");
+    let length = usize::from(u16::from_be_bytes([bytes[sos + 2], bytes[sos + 3]]));
+    (sos + 2 + length..bytes.len() - 1)
+        .find(|&at| bytes[at] == 0xff && !matches!(bytes[at + 1], 0x00 | 0xd0..=0xd7))
+        .expect("the marker after the first scan")
+}
+
+/// Between two scans of a lossless frame, `0xFF` fill bytes may precede the
+/// next marker. Other bytes there, and a restart marker past the scan's last
+/// MCU, are extraneous data as they are after the frame's last scan: strict
+/// decoding needs a recovery, and lenient decoding returns the clean image's
+/// pixels with one warning for each scan they follow.
+#[test]
+fn extraneous_data_after_an_earlier_scan_of_a_split_lossless_frame_needs_recovery() {
+    let cases = j2k_test_support::lossless_matrix_cases()
+        .into_iter()
+        .filter(|case| case.scans.is_some() && case.reference_samples().is_some())
+        .collect::<Vec<_>>();
+    assert!(cases.len() >= 4, "{} split lossless cases", cases.len());
+    for seed in cases {
+        let fmt = if seed.precision > 8 {
+            PixelFormat::Rgb16
+        } else {
+            PixelFormat::Rgb8
+        };
+        let request = DecodeRequest::full(fmt);
+        let (clean, _) = decode(seed.jpeg, true, request)
+            .unwrap_or_else(|error| panic!("{} clean: {error}", seed.name));
+        let end = first_scan_end(seed.jpeg);
+        let next = seed.jpeg[end + 1];
+        let with = |inserted: &[u8], tail: &[u8]| {
+            let body = seed.jpeg.strip_suffix(&[0xff, 0xd9]).expect("clean seed");
+            [&body[..end], inserted, &body[end..], tail].concat()
+        };
+
+        // Fill bytes are no data.
+        for strict in [true, false] {
+            let (pixels, outcome) = decode(&with(&[0xff, 0xff], &[0xff, 0xd9]), strict, request)
+                .unwrap_or_else(|error| panic!("{} fill strict={strict}: {error}", seed.name));
+            assert!(pixels == clean, "{} fill: pixels", seed.name);
+            assert_eq!(outcome.warnings, [], "{} fill", seed.name);
+        }
+
+        let junk = Warning::ExtraneousData {
+            bytes: 3,
+            marker: Some(next),
+        };
+        let restart = Warning::ExtraneousData {
+            bytes: 0,
+            marker: Some(0xd3),
+        };
+        let last = Warning::ExtraneousData {
+            bytes: 1,
+            marker: Some(0xd9),
+        };
+        let eoi: &[u8] = &[0xff, 0xd9];
+        let inputs: [(&str, Vec<u8>, Vec<Warning>); 4] = [
+            ("junk", with(&[0x12, 0x34, 0x56], eoi), vec![junk.clone()]),
+            (
+                "fill after junk",
+                with(&[0x12, 0x34, 0x56, 0xff], eoi),
+                vec![junk.clone()],
+            ),
+            ("restart marker", with(&[0xff, 0xd3], eoi), vec![restart]),
+            (
+                "junk after two scans",
+                with(&[0x12, 0x34, 0x56], &[0x00, 0xff, 0xd9]),
+                vec![junk, last],
+            ),
+        ];
+        for (name, bytes, warnings) in inputs {
+            let label = format!("{} {name}", seed.name);
+            let error = decode(&bytes, true, request).expect_err(&label);
+            assert!(
+                matches!(&error, JpegError::RecoveryRequired { warning } if *warning == warnings[0]),
+                "{label}: {error:?}"
+            );
+            let (pixels, outcome) =
+                decode(&bytes, false, request).unwrap_or_else(|error| panic!("{label}: {error}"));
+            assert!(pixels == clean, "{label}: pixels");
+            assert_eq!(outcome.warnings, warnings, "{label}");
+            assert!(outcome.recovered, "{label}");
+        }
+    }
+}
