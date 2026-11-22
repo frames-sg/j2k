@@ -192,7 +192,10 @@ same count sizes automatic worker counts and retained worker sets). Up to four s
 threads for the call. A J2K worker is a broadcast job, so pool thread `t`
 runs workers `t`, `t + n`, and so on, and no thread picks up a second worker
 while it waits inside a decode. JPEG decodes never wait inside Rayon, so a
-JPEG batch spawns one task per worker and wakes only that many threads.
+JPEG batch runs worker zero on the caller and starts the others as pool
+tasks, each woken worker waking the next before it claims a job. One pool
+thread then signals each wake-up, instead of the caller signalling every
+worker before any decodes, and no worker wakes once every job is claimed.
 
 The caller must not be a Rayon worker: a Rayon worker that waits inside Rayon
 (`install`, `scope`, `join`) runs other queued jobs meanwhile, and could run

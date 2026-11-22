@@ -7,9 +7,13 @@
 //! runs other queued jobs meanwhile, and could run one that needs a lock it
 //! holds, or wait forever for threads of a shared pool that are all waiting
 //! for it. A batch called from a Rayon worker spawns its own threads.
+//!
+//! On a batch pool the caller runs the first worker itself, and each worker
+//! wakes the next one, while jobs remain unclaimed, before it claims any.
 
 use alloc::vec::Vec;
 use core::mem::size_of;
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -150,22 +154,41 @@ where
     match (threads.threads, pool) {
         (_, _) if worker_count == 1 => run_worker(0),
         (WorkerThreads::Pool, Some(pool)) => {
-            // One task per worker, so only as many threads wake as the
-            // batch has workers. JPEG decodes never wait inside Rayon, so a
+            // The caller runs worker zero and wakes the others on the pool
+            // (see `start_workers`). JPEG decodes never enter Rayon, so a
             // pool thread never takes up a second worker while it is still
-            // running one; the caller, not a Rayon worker, blocks without
-            // running pool jobs.
-            let run_worker = &run_worker;
+            // running one, and the caller, not a Rayon worker, never runs
+            // pool jobs: it decodes its own claims, then blocks until the
+            // pool's workers finish.
             pool.in_place_scope(|scope| {
-                for worker in 0..worker_count {
-                    scope.spawn(move |_| run_worker(worker));
-                }
+                start_workers(scope, 0..worker_count, &shared, &run_worker);
             });
         }
         _ => run_spawned(worker_count, &shared, &run_worker),
     }
     shared.finish()?;
     Ok(results)
+}
+
+/// Run the first of `workers` here after waking the next one on the pool,
+/// which wakes the one after it the same way. Each woken worker wakes the
+/// next before it claims a job, so one pool thread signals each wake-up
+/// instead of the caller signalling them all in turn, and no worker wakes
+/// once the running ones have claimed every job.
+fn start_workers<'s, T, R>(
+    scope: &rayon::Scope<'s>,
+    workers: Range<usize>,
+    shared: &'s DynamicJobs<'_, T, R>,
+    run_worker: &'s (impl Fn(usize) + Sync),
+) where
+    T: Send,
+    R: Send,
+{
+    let next = workers.start + 1..workers.end;
+    if !next.is_empty() && shared.has_unclaimed() {
+        scope.spawn(move |scope| start_workers(scope, next, shared, run_worker));
+    }
+    run_worker(workers.start);
 }
 
 /// Workers `1..worker_count` on spawned threads, worker zero on the caller.
@@ -215,6 +238,17 @@ impl<'a, T, R> DynamicJobs<'a, T, R> {
             stop: AtomicBool::new(false),
             failure: Mutex::new(None),
         }
+    }
+
+    /// Whether a worker starting now could still claim a job.
+    fn has_unclaimed(&self) -> bool {
+        !self.stop.load(Ordering::Acquire)
+            && !self
+                .unclaimed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .jobs
+                .is_empty()
     }
 
     #[expect(
@@ -745,6 +779,108 @@ mod tests {
                 "{error:?} on {label}"
             );
         }
+    }
+
+    /// A one-thread pool whose thread stays busy until the returned flag is
+    /// set, or for 10 seconds.
+    fn busy_pool() -> (rayon::ThreadPool, std::sync::Arc<AtomicBool>) {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("test pool");
+        let release = Arc::new(AtomicBool::new(false));
+        let busy = Arc::new(AtomicBool::new(false));
+        let (thread_release, thread_busy) = (Arc::clone(&release), Arc::clone(&busy));
+        pool.spawn(move || {
+            thread_busy.store(true, Ordering::SeqCst);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !thread_release.load(Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        while !busy.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        (pool, release)
+    }
+
+    /// Run `jobs` on `workers` slots and a busy one-thread pool, freeing the
+    /// pool once the last job is decoded. Returns the doubled jobs and the
+    /// threads that decoded them.
+    fn decode_on_a_busy_pool(
+        workers: &[Mutex<WorkerSlot>],
+        jobs: &mut [usize],
+    ) -> (
+        Result<Vec<BatchResultSlot<usize>>, BatchInfrastructureError>,
+        Vec<std::thread::ThreadId>,
+    ) {
+        let (pool, release) = busy_pool();
+        let plan = BatchPlan {
+            worker_count: workers.len(),
+            live_bytes: 0,
+            metadata_bytes: 0,
+            codec_bytes: 0,
+        };
+        let job_count = jobs.len();
+        let decoded = Mutex::new(Vec::new());
+        let results = run_chunks::<_, usize, _>(
+            workers,
+            jobs,
+            plan,
+            &BatchThreads::on_pool(pool),
+            |_, _, chunk, results| {
+                let mut decoded = decoded.lock().expect("decoded threads");
+                for (job, slot) in chunk.iter().zip(results.iter_mut()) {
+                    *slot = Some(Ok(*job * 2));
+                    decoded.push(std::thread::current().id());
+                }
+                if decoded.len() == job_count {
+                    release.store(true, Ordering::SeqCst);
+                }
+                Ok(())
+            },
+        );
+        (results, decoded.into_inner().expect("decoded threads"))
+    }
+
+    #[test]
+    fn the_caller_decodes_while_every_pool_thread_is_busy() {
+        let (workers, _) = two_workers();
+        let mut jobs = (0..6).collect::<Vec<usize>>();
+        let (results, decoded_on) = decode_on_a_busy_pool(&workers, &mut jobs);
+        let doubled = results
+            .expect("batch on a busy pool")
+            .into_iter()
+            .map(|slot| slot.and_then(Result::ok))
+            .collect::<Vec<_>>();
+        assert_eq!(doubled, (0..6).map(|job| Some(job * 2)).collect::<Vec<_>>());
+        let caller = std::thread::current().id();
+        assert!(
+            decoded_on.iter().all(|thread| *thread == caller),
+            "the caller runs worker zero instead of waiting for a pool thread"
+        );
+    }
+
+    #[test]
+    fn no_worker_starts_once_every_job_is_claimed() {
+        let workers = (0..4)
+            .map(|_| Mutex::new(WorkerSlot::default()))
+            .collect::<Vec<_>>();
+        // A worker that started would find its slot poisoned and fail the
+        // batch. The caller claims every job while the pool is busy, so
+        // worker 1 wakes and finds none left, and wakes no one.
+        for slot in &workers[2..] {
+            let poisoned = catch_unwind(AssertUnwindSafe(|| {
+                let _guard = slot.lock().expect("worker slot");
+                panic!("poison the worker slot");
+            }));
+            assert!(poisoned.is_err() && slot.is_poisoned());
+        }
+        let mut jobs = (0..6).collect::<Vec<usize>>();
+        let (results, _) = decode_on_a_busy_pool(&workers, &mut jobs);
+        assert_eq!(results.expect("the caller claims every job first").len(), 6);
     }
 
     #[test]

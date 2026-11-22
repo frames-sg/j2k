@@ -37,6 +37,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   decoding begins takes a third to two thirds of the time it did. With 16
   workers on an 8-core AMD Zen 3 CPU, batches of Kodak photos decode 2 to 5%
   faster and batches of whole-slide tiles up to 4% faster.
+- JPEG batch decodes with several workers start them sooner: the calling
+  thread now decodes as the first worker, and each worker wakes the next
+  instead of the calling thread waking all of them first. With 8 to 16
+  workers on a 12-core Apple M4 Pro, batches of whole-slide tiles decode 2
+  to 5% faster and batches of Kodak photos about 2% faster.
 
 ### Decoding
 
