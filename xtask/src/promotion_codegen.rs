@@ -269,7 +269,7 @@ fn generated_header() -> &'static str {
 fn render_cuda(manifest: &Manifest) -> Result<String, String> {
     let mut out = String::from(generated_header());
     out.push_str("use j2k_core::{CompressedPayloadKind as Payload, CompressedTransferSyntax as Syntax, PixelFormat};\n\nuse crate::routing::promotion::{PromotionCell, PromotionOperation as Operation};\n\n");
-    render_sources(&mut out, manifest, "cuda");
+    render_sources(&mut out, manifest, "cuda", None);
     out.push_str("\nconst fn cell(\n    surface: (u16, PixelFormat),\n    transfer_syntax: Syntax,\n    payload_kind: Payload,\n    operation: Operation,\n    minimum: (u32, u32),\n    minimum_count: usize,\n    source_evidence: &'static str,\n) -> PromotionCell {\n    PromotionCell {\n        source_components: surface.0,\n        format: surface.1,\n        transfer_syntax,\n        payload_kind,\n        operation,\n        minimum_width: minimum.0,\n        minimum_height: minimum.1,\n        minimum_count,\n        source_evidence,\n    }\n}\n\npub(crate) const PROMOTION_CELLS: &[PromotionCell] = &[\n");
     for cell in &manifest.cuda_decode {
         render_cuda_cell(&mut out, cell)?;
@@ -316,7 +316,13 @@ fn render_host_output_cells(out: &mut String, cells: &[HostOutputCell]) {
 fn render_metal(manifest: &Manifest) -> Result<String, String> {
     let mut out = String::from(generated_header());
     out.push_str("#[cfg(any(test, target_os = \"macos\"))]\nuse j2k_core::{CompressedPayloadKind as Payload, CompressedTransferSyntax as Syntax, PixelFormat};\n\n#[cfg(any(test, target_os = \"macos\"))]\nuse crate::routing::promotion::{PromotionCell, PromotionOperation as Operation};\n\n");
-    render_sources(&mut out, manifest, "metal");
+    // Off macOS, only a measured lossy RGB8 threshold reads the evidence; the
+    // decode and host-output tables that otherwise cite it are macOS-only.
+    let sources_cfg = manifest
+        .metal_lossy_rgb8
+        .is_none()
+        .then_some(MACOS_OR_TEST_CFG);
+    render_sources(&mut out, manifest, "metal", sources_cfg);
     out.push_str("\n#[cfg(any(test, target_os = \"macos\"))]\nconst fn decode_cell(\n    format: PixelFormat,\n    transfer_syntax: Syntax,\n    payload_kind: Payload,\n    operation: Operation,\n    boundary: (u32, u32, u64, usize),\n    source_evidence: &'static str,\n) -> PromotionCell {\n    PromotionCell {\n        format,\n        transfer_syntax,\n        payload_kind,\n        operation,\n        minimum_width: boundary.0,\n        minimum_height: boundary.1,\n        minimum_pixels: boundary.2,\n        minimum_count: boundary.3,\n        source_evidence,\n    }\n}\n\n#[cfg(any(test, target_os = \"macos\"))]\npub(crate) const PROMOTION_CELLS: &[PromotionCell] = &[\n");
     for cell in &manifest.metal_decode {
         render_metal_cell(&mut out, cell)?;
@@ -339,6 +345,9 @@ fn render_metal(manifest: &Manifest) -> Result<String, String> {
     Ok(out)
 }
 
+/// The `cfg` of generated Metal items that only macOS builds and tests use.
+const MACOS_OR_TEST_CFG: &str = "#[cfg(any(test, target_os = \"macos\"))]";
+
 /// rustfmt's `max_width`; generated lines that would exceed it are wrapped
 /// the way rustfmt wraps them, so the output is already formatted.
 const MAX_LINE_WIDTH: usize = 100;
@@ -347,7 +356,10 @@ const MAX_LINE_WIDTH: usize = 100;
 /// many columns stays on one line.
 const ARRAY_WIDTH: usize = 60;
 
-fn render_sources(out: &mut String, manifest: &Manifest, backend: &str) {
+/// Writes the evidence hashes for `backend` and the `SOURCE_EVIDENCE` list,
+/// each item under `cfg` when one is given.
+fn render_sources(out: &mut String, manifest: &Manifest, backend: &str, cfg: Option<&str>) {
+    let attribute = cfg.map_or_else(String::new, |cfg| format!("{cfg}\n"));
     let names = manifest
         .sources
         .iter()
@@ -357,9 +369,9 @@ fn render_sources(out: &mut String, manifest: &Manifest, backend: &str) {
     for (name, sha256) in &names {
         let line = format!("const {name}: &str = \"{sha256}\";");
         if line.len() <= MAX_LINE_WIDTH {
-            writeln!(out, "{line}")
+            writeln!(out, "{attribute}{line}")
         } else {
-            writeln!(out, "const {name}: &str =\n    \"{sha256}\";")
+            writeln!(out, "{attribute}const {name}: &str =\n    \"{sha256}\";")
         }
         .expect("writing to a String cannot fail");
     }
@@ -372,7 +384,7 @@ fn render_sources(out: &mut String, manifest: &Manifest, backend: &str) {
         list.join(", ")
     );
     if line.len() <= MAX_LINE_WIDTH {
-        writeln!(out, "\n{line}")
+        writeln!(out, "\n{attribute}{line}")
     } else {
         let mut items = String::new();
         for name in &list {
@@ -380,7 +392,7 @@ fn render_sources(out: &mut String, manifest: &Manifest, backend: &str) {
         }
         writeln!(
             out,
-            "\npub(crate) const SOURCE_EVIDENCE: &[&str] = &[\n{items}];"
+            "\n{attribute}pub(crate) const SOURCE_EVIDENCE: &[&str] = &[\n{items}];"
         )
     }
     .expect("writing to a String cannot fail");
@@ -589,6 +601,42 @@ mod tests {
             minimum_pixels: 0,
         });
         assert!(validate(&manifest).unwrap_err().contains("must be nonzero"));
+    }
+
+    #[test]
+    fn metal_evidence_without_a_lossy_threshold_builds_only_for_macos_and_tests() {
+        let mut manifest = manifest();
+        manifest.metal_lossy_rgb8 = None;
+        let source = rust_source_name(&metal_source_name(&manifest));
+
+        let output = metal_output(&manifest);
+
+        assert!(output.contains(&format!("{MACOS_OR_TEST_CFG}\nconst {source}: &str =")));
+        assert!(output.contains(&format!(
+            "{MACOS_OR_TEST_CFG}\npub(crate) const SOURCE_EVIDENCE: &[&str] ="
+        )));
+    }
+
+    #[test]
+    fn metal_evidence_for_a_lossy_threshold_builds_on_every_target() {
+        let mut manifest = manifest();
+        let source = metal_source_name(&manifest);
+        manifest.metal_lossy_rgb8 = Some(PixelThreshold {
+            source: source.clone(),
+            minimum_pixels: 4_194_304,
+        });
+
+        let output = metal_output(&manifest);
+
+        let source = rust_source_name(&source);
+        assert!(output.contains(&format!("\nconst {source}: &str =")));
+        assert!(!output.contains(&format!("{MACOS_OR_TEST_CFG}\nconst {source}: &str =")));
+        assert!(output.contains("\n\npub(crate) const SOURCE_EVIDENCE: &[&str] ="));
+    }
+
+    #[test]
+    fn cuda_evidence_builds_on_every_target() {
+        assert!(!cuda_output(&manifest()).contains("#[cfg("));
     }
 
     #[test]

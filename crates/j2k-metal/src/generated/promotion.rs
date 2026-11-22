@@ -7,8 +7,10 @@ use j2k_core::{CompressedPayloadKind as Payload, CompressedTransferSyntax as Syn
 #[cfg(any(test, target_os = "macos"))]
 use crate::routing::promotion::{PromotionCell, PromotionOperation as Operation};
 
+#[cfg(any(test, target_os = "macos"))]
 const METAL_M4: &str = "6f2b9815d7ca84c84ff4799ebf6f0e568bf909725b41b3dece4bdf9c45aa9aba";
 
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) const SOURCE_EVIDENCE: &[&str] = &[METAL_M4];
 
 #[cfg(any(test, target_os = "macos"))]
