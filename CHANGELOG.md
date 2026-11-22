@@ -111,6 +111,15 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   `partial_codestream`. Code that builds the struct with a literal must set
   it, or start from `DecodeSettings::strict()` or `DecodeSettings::lenient()`.
 
+- Whole-image decodes at reduced resolution, such as `decode_scaled_into` at
+  1/4 and 1/8 and `decode_native_components_at_reduction`, no longer allocate
+  wavelet coefficients for the resolution levels they skip. On a 16384 x
+  16384 image in 1024 x 1024 tiles on an Apple M4 Pro using all cores, an
+  HTJ2K `decode_scaled_into` at 1/8 takes 7.8 ms instead of 14.8 ms and peaks
+  at 54 MiB instead of 100 MiB, and a native decode at 1/32 takes 2.4 ms
+  instead of 10.4 ms and peaks at 5 MiB instead of 53 MiB. Decoded bytes are
+  unchanged.
+
 ### Encoding
 
 - Reversible 5/3 lossless encodes now dynamically raise a subband's `QCD`

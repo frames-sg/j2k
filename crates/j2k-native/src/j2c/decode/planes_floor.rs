@@ -7,11 +7,19 @@
 //! and every component's image-sized plane (`TileDecodeContext::reset`), then
 //! for each tile its code-block records, the coefficients of its largest
 //! component and that component's IDWT workspace (`build`'s allocation plan,
-//! with the component coefficient layout). Each charge here is the same or
-//! smaller, so a decode whose floor passes the budget is refused on the
-//! planes, serially or on tile workers, and a decode the planes can finish
-//! never has a floor past the budget. The floor leaves out what `build`
-//! counts by walking precincts (most tag-tree nodes) and every later stage.
+//! with the component coefficient layout). At full resolution each charge
+//! here is the same or smaller, so a decode whose floor passes the budget is
+//! refused on the planes, serially or on tile workers, and a decode the
+//! planes can finish never has a floor past the budget. The floor leaves out
+//! what `build` counts by walking precincts (most tag-tree nodes) and every
+//! later stage.
+//!
+//! At a reduction the floor still counts a tile's full-resolution
+//! coefficients, more than `build` stores, which is only those of the
+//! resolutions the decode reads. Callers choose the streamed rows from the
+//! floor, so reduced decodes keep the routes, and the memory, they were
+//! measured with: one whose planes fit the budget only by those
+//! coefficients streams rather than running on the planes.
 
 use core::mem::size_of;
 
@@ -153,8 +161,9 @@ fn tile_streams_rows(tile: &Tile<'_>, components: usize) -> bool {
 }
 
 /// What `build` charges for `tile` at least beside the planes: its records,
-/// its largest component's `f32` coefficients at full resolution, and the
-/// largest component IDWT workspace at the output resolution.
+/// its largest component's `f32` coefficients at full resolution (more than
+/// it stores at a reduction; see the module docs), and the largest
+/// component IDWT workspace at the output resolution.
 fn tile_workspace_floor(tile: &Tile<'_>, skipped: u8) -> usize {
     let mut records = RecordCounts::default();
     let mut coefficients = 0_usize;

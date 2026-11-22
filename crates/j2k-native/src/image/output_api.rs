@@ -727,8 +727,11 @@ impl<'a> Image<'a> {
     /// over the whole image could stream its rows instead and so need no
     /// planes. A caller holding the planes to `budget` bytes runs that
     /// region decode when the floor passes it: the planes decode would be
-    /// refused, and an image it can finish never has a floor past the
-    /// budget.
+    /// refused, and at full resolution an image it can finish never has a
+    /// floor past the budget. At a reduction the floor counts the
+    /// full-resolution coefficients, more than the planes decode stores, so
+    /// a reduced image whose planes fit the budget only by those streams
+    /// instead.
     ///
     /// `None` when the region decode could not stream (see
     /// [`Self::region_decode_streams_rows`], or a tile with an inverse MCT
