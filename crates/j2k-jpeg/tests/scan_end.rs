@@ -285,3 +285,37 @@ fn check_outcome(
         }
     }
 }
+
+/// Both warnings the end of a scan can leave join any number of header
+/// warnings: a lenient decode of a file with APP segments the decoder
+/// doesn't know, extraneous bytes after its last MCU and no EOI returns
+/// them all.
+#[test]
+fn extraneous_data_and_a_missing_eoi_join_any_number_of_header_warnings() {
+    let clean = &seeds()[0];
+    let request = DecodeRequest::full(clean.fmt);
+    let (expected, _) = decode(&clean.bytes, true, request).expect("clean seed");
+    for segments in 0..=9 {
+        let mut bytes = clean.bytes[..2].to_vec();
+        for _ in 0..segments {
+            bytes.extend_from_slice(&[0xff, 0xe1, 0x00, 0x04, b'a', b'b']);
+        }
+        bytes.extend_from_slice(&clean.bytes[2..clean.bytes.len() - 2]);
+        bytes.extend_from_slice(&[0x12, 0x34]);
+        let (pixels, outcome) = decode(&bytes, false, request)
+            .unwrap_or_else(|error| panic!("{segments} APP segments: {error}"));
+        assert!(pixels == expected, "{segments} APP segments: pixels");
+        assert!(outcome.recovered);
+        assert_eq!(outcome.warnings.len(), segments + 2);
+        assert_eq!(
+            outcome.warnings[segments..],
+            [
+                Warning::ExtraneousData {
+                    bytes: 2,
+                    marker: None
+                },
+                Warning::MissingEoi
+            ]
+        );
+    }
+}

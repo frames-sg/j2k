@@ -42,7 +42,9 @@ use j2k_core::{
 use std::time::{Duration, Instant};
 
 pub(crate) const DEFAULT_MAX_DECODE_BYTES: usize = 512 * 1024 * 1024;
-pub(super) const MAX_DECODE_SCAN_WARNINGS: usize = 1;
+/// The most warnings the end of a frame's scans can leave: extraneous data
+/// and a missing EOI.
+pub(super) const MAX_DECODE_SCAN_WARNINGS: usize = 2;
 const CPU_ROI_CHECKPOINT_MIN_TARGET_MCUS: u32 = 4096;
 
 std::thread_local! {
