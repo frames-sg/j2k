@@ -84,6 +84,13 @@ let decoder = Decoder::from_view(JpegView::parse_with_options(&bytes, options)?)
   complete: a progressive file without one needs every coefficient band of
   every component at its final approximation. A file that does end with EOI
   may stop its progressive script early.
+- In a single-scan file, EOI follows the last MCU, after any `0xFF` fill
+  bytes. Other bytes there, or another marker in place of EOI, are
+  extraneous data, which needs recovery. Lenient decoding accepts it with
+  the `ExtraneousData` warning when the marker is EOI, a restart marker, an
+  APPn or COM segment, or DNL, as libjpeg-turbo does. Any other marker there
+  is an error either way. A region that ends above the last MCU row doesn't
+  read that far.
 - Lenient decoding never reduces precision.
 - `DecodeOutcome::recovered`, `DecodedTile::recovered`, and
   `JpegBatchGroup::recovered()` say whether a recovery was used. Cosmetic

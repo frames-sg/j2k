@@ -141,6 +141,105 @@ fn damaged_entropy_leaves_a_plan_without_a_packet_that_carries_the_error() {
     assert_eq!(cache.diagnostics().entries, 1);
 }
 
+/// A plan is shared by every decoder of its bytes, so data after the last
+/// MCU that needs a recovery is recorded with the packet instead of judged:
+/// adapters with a CPU entropy route see no packet, and adapters that need
+/// one get it only for a lenient decoder, which CPU decode would let
+/// recover. A marker that is an error under either policy leaves no packet.
+#[test]
+fn scan_end_recovery_keeps_the_packet_for_lenient_decoders_only() {
+    let clean = JPEG_BASELINE_420_16X16;
+    let clean_packet = build_fast420_packet(clean).expect("clean packet");
+    for (tail, expected) in [
+        (
+            &[0x12, 0x34, 0x56, 0xff, 0xd9][..],
+            crate::Warning::ExtraneousData {
+                bytes: 3,
+                marker: Some(0xd9),
+            },
+        ),
+        (
+            &[0x12, 0x34, 0x56, 0xff, 0xfe, 0x00, 0x02, 0xff, 0xd9][..],
+            crate::Warning::ExtraneousData {
+                bytes: 3,
+                marker: Some(0xfe),
+            },
+        ),
+        (
+            &[0xff, 0xd0, 0xff, 0xd9][..],
+            crate::Warning::ExtraneousData {
+                bytes: 0,
+                marker: Some(0xd0),
+            },
+        ),
+    ] {
+        let bytes = j2k_test_support::with_jpeg_scan_tail(clean, tail);
+        assert!(
+            matches!(
+                build_fast420_packet(&bytes),
+                Err(crate::adapter::FastPacketError::Decode(crate::JpegError::RecoveryRequired { warning }))
+                    if warning == expected
+            ),
+            "{tail:x?}"
+        );
+        let plan = JpegCachedPlan::build(
+            SharedJpegInput::try_copy_from_slice(&bytes).expect("copy input"),
+        )
+        .expect("plan");
+        let JpegFastPacketState::NeedsRecovery { packet, warning } = plan.packet_state() else {
+            panic!("{tail:x?}: {:?}", plan.packet_state());
+        };
+        assert_eq!(*warning, expected, "{tail:x?}");
+        assert!(plan.fast_packet().is_none(), "{tail:x?}");
+        assert!(!plan.batch_summary().matches_fast_420, "{tail:x?}");
+        let packet = packet.fast420().expect("4:2:0 packet");
+        assert_eq!(packet.entropy_checkpoints, clean_packet.entropy_checkpoints);
+        assert!(packet
+            .entropy_bytes
+            .starts_with(&clean_packet.entropy_bytes));
+
+        let strict = Decoder::new(&bytes).expect("strict decoder");
+        assert!(
+            matches!(
+                plan.packet_for_decoder(Some(&strict)),
+                Err(crate::adapter::FastPacketError::Decode(
+                    crate::JpegError::RecoveryRequired { .. }
+                ))
+            ),
+            "{tail:x?}"
+        );
+        assert!(plan.packet_for_decoder(None).is_err(), "{tail:x?}");
+        let lenient = Decoder::from_view(
+            crate::JpegView::parse_with_options(
+                &bytes,
+                crate::DecodeOptions::default().with_strict(false),
+            )
+            .expect("view"),
+        )
+        .expect("lenient decoder");
+        assert!(
+            plan.packet_for_decoder(Some(&lenient))
+                .expect("lenient packet")
+                .is_some(),
+            "{tail:x?}"
+        );
+    }
+
+    let rejected = j2k_test_support::with_jpeg_scan_tail(clean, &[0x12, 0xff, 0x02, 0xff, 0xd9]);
+    let plan =
+        JpegCachedPlan::build(SharedJpegInput::try_copy_from_slice(&rejected).expect("copy input"))
+            .expect("plan");
+    assert!(
+        matches!(
+            plan.packet_state(),
+            JpegFastPacketState::MalformedEntropy(_)
+        ),
+        "{:?}",
+        plan.packet_state()
+    );
+    assert!(plan.packet_for_decoder(None).is_err());
+}
+
 #[test]
 fn plan_state_rejects_ambiguous_or_contradictory_family_summaries() {
     let unsupported = JpegCachedPlan::try_new(

@@ -95,7 +95,8 @@ fn dc_only_420_jpeg(width: u16, height: u16) -> Vec<u8> {
     let mcus_per_row = u32::from(width).div_ceil(16);
     let mcu_rows = u32::from(height).div_ceil(16);
     let entropy_bits = mcus_per_row * mcu_rows * 12;
-    let entropy_bytes = (entropy_bits as usize).div_ceil(8) + 8;
+    // Exactly the MCUs' bytes: anything more before EOI is extraneous data.
+    let entropy_bytes = (entropy_bits as usize).div_ceil(8);
     v.extend(core::iter::repeat_n(0u8, entropy_bytes));
     v.extend_from_slice(&[0xFF, 0xD9]);
     v

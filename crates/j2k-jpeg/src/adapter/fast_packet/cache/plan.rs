@@ -4,7 +4,8 @@ use super::{JpegPlanCacheError, SharedJpegFastPacket, SharedJpegInput};
 use crate::adapter::device_plan::DeviceBatchSummary;
 use crate::adapter::fast_packet::FastPacketError;
 use crate::adapter::fast_packet::JpegFastPacketFamily;
-use crate::ColorSpace;
+use crate::decoder::Decoder;
+use crate::{ColorSpace, JpegError, Warning};
 
 #[derive(Clone, Debug)]
 #[doc(hidden)]
@@ -20,6 +21,21 @@ pub enum JpegFastPacketState {
     /// adapters with a CPU entropy route decode the input there; adapters
     /// that need a packet return this error.
     MalformedEntropy(FastPacketError),
+    /// The packet is built, but its scan's last MCU is followed by data CPU
+    /// decode accepts only as a recovery (`warning`, a
+    /// [`Warning::ExtraneousData`]): strict decoding rejects requests that
+    /// read the end of the scan, and lenient decoding decodes them. Adapters
+    /// with a CPU entropy route decode the input there, as for
+    /// [`Self::MalformedEntropy`], so [`JpegCachedPlan::fast_packet`] is
+    /// `None`; adapters that need a packet take it from
+    /// [`JpegCachedPlan::packet_for_decoder`], which applies the decoder's
+    /// policy.
+    NeedsRecovery {
+        /// The packet a lenient decoder may decode.
+        packet: SharedJpegFastPacket,
+        /// What follows the scan's last MCU.
+        warning: Warning,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -52,7 +68,9 @@ impl JpegCachedPlan {
             + usize::from(summary.matches_fast_422)
             + usize::from(summary.matches_fast_444);
         match &packet_state {
-            JpegFastPacketState::Unsupported | JpegFastPacketState::MalformedEntropy(_)
+            JpegFastPacketState::Unsupported
+            | JpegFastPacketState::MalformedEntropy(_)
+            | JpegFastPacketState::NeedsRecovery { .. }
                 if family_count != 0 =>
             {
                 return Err(JpegPlanCacheError::Invariant(
@@ -78,7 +96,9 @@ impl JpegCachedPlan {
                     ));
                 }
             }
-            JpegFastPacketState::Unsupported | JpegFastPacketState::MalformedEntropy(_) => {}
+            JpegFastPacketState::Unsupported
+            | JpegFastPacketState::MalformedEntropy(_)
+            | JpegFastPacketState::NeedsRecovery { .. } => {}
         }
         Ok(Self {
             input,
@@ -112,12 +132,51 @@ impl JpegCachedPlan {
         &self.packet_state
     }
 
-    /// Borrow the ready shared packet, if this is a supported family.
+    /// Borrow the ready shared packet, if this is a supported family whose
+    /// packet any decoder may decode.
     #[must_use]
     pub const fn fast_packet(&self) -> Option<&SharedJpegFastPacket> {
         match &self.packet_state {
-            JpegFastPacketState::Unsupported | JpegFastPacketState::MalformedEntropy(_) => None,
+            JpegFastPacketState::Unsupported
+            | JpegFastPacketState::MalformedEntropy(_)
+            | JpegFastPacketState::NeedsRecovery { .. } => None,
             JpegFastPacketState::Ready(packet) => Some(packet),
+        }
+    }
+
+    /// The packet `decoder`, a decoder of this plan's input, may decode a
+    /// whole image from, for adapters that decode only through packets:
+    /// `None` when the input has no supported family, and the packet's error
+    /// when its entropy-coded data is malformed. A packet whose scan end
+    /// needs a recovery is the decoder's to accept: a strict decoder gets
+    /// [`crate::JpegError::RecoveryRequired`], as CPU decode of the whole
+    /// image returns. `None` for `decoder` judges by the default, strict
+    /// options.
+    ///
+    /// # Errors
+    ///
+    /// Returns the malformed-entropy or recovery error described above.
+    pub fn packet_for_decoder(
+        &self,
+        decoder: Option<&Decoder<'_>>,
+    ) -> Result<Option<&SharedJpegFastPacket>, FastPacketError> {
+        match &self.packet_state {
+            JpegFastPacketState::Unsupported => Ok(None),
+            JpegFastPacketState::Ready(packet) => Ok(Some(packet)),
+            JpegFastPacketState::MalformedEntropy(error) => Err(error.clone()),
+            JpegFastPacketState::NeedsRecovery { packet, warning } => {
+                let warnings = core::slice::from_ref(warning);
+                match decoder {
+                    Some(decoder) => decoder.validate_completed_warnings(warnings)?,
+                    None => {
+                        return Err(JpegError::RecoveryRequired {
+                            warning: warning.clone(),
+                        }
+                        .into());
+                    }
+                };
+                Ok(Some(packet))
+            }
         }
     }
 
@@ -125,7 +184,8 @@ impl JpegCachedPlan {
         let input_bytes = self.input.retained_cache_bytes()?;
         let packet_bytes = match &self.packet_state {
             JpegFastPacketState::Unsupported | JpegFastPacketState::MalformedEntropy(_) => 0,
-            JpegFastPacketState::Ready(packet) => packet.retained_cache_bytes()?,
+            JpegFastPacketState::Ready(packet)
+            | JpegFastPacketState::NeedsRecovery { packet, .. } => packet.retained_cache_bytes()?,
         };
         input_bytes
             .checked_add(packet_bytes)

@@ -11,13 +11,19 @@ pub fn minimal_grayscale_jpeg_with_dimensions(width: u16, height: u16) -> Vec<u8
     bytes
 }
 
-/// Baseline grayscale JPEG with one zero-DC entropy byte per MCU.
+/// Baseline grayscale JPEG whose MCUs are each one zero-DC block, two bits
+/// of entropy-coded data, padded to a byte with 1-bits (T.81 F.1.2.3)
+/// before EOI.
 pub fn baseline_grayscale_jpeg(width: u16, height: u16) -> Vec<u8> {
     let mut bytes = grayscale_jpeg_header(width, height);
     let mcu_cols = u32::from(width).div_ceil(8);
     let mcu_rows = u32::from(height).div_ceil(8);
-    let mcu_count = (mcu_cols * mcu_rows) as usize;
-    bytes.extend(core::iter::repeat_n(0x00, mcu_count));
+    let bits = (mcu_cols * mcu_rows) as usize * 2;
+    bytes.extend(core::iter::repeat_n(0x00, bits / 8));
+    if !bits.is_multiple_of(8) {
+        // Never 0xFF: at least two data bits lead the byte.
+        bytes.push(0xff >> (bits % 8));
+    }
     bytes.extend_from_slice(&[0xff, 0xd9]);
     bytes
 }

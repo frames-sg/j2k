@@ -19,6 +19,7 @@ mod gpu_gate;
 mod jpeg_encode_matrix;
 mod jpeg_entropy_stage;
 mod jpeg_fixtures;
+mod jpeg_scan_tails;
 mod lossless_matrix;
 pub mod malformed;
 mod manifest;
@@ -102,6 +103,9 @@ pub use jpeg_entropy_stage::{
 /// `jpeg_fixtures::builders`; the export-policy test below confines wildcard
 /// re-exports to the fixture catalog.
 pub use jpeg_fixtures::*;
+pub use jpeg_scan_tails::{
+    jpeg_scan_tail_cases, with_jpeg_scan_tail, ScanTailCase, ScanTailOutcome,
+};
 pub use lossless_matrix::{lossless_matrix_cases, LosslessMatrixCase};
 pub use manifest::{
     canonicalize_manifest_row_path, manifest_column, manifest_field, manifest_optional_value,

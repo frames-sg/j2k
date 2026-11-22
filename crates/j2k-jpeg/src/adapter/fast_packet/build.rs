@@ -17,7 +17,8 @@ use super::types::{
 };
 use crate::adapter::device_plan::retained_decoder_allocation_bytes;
 use crate::decoder::{Decoder, JpegView};
-use crate::internal::checkpoint::validate_scan_bytes;
+use crate::internal::checkpoint::{expected_restart_markers, validate_scan_bytes, WalkedScan};
+use crate::Warning;
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 pub use gray::build_gray_packet;
@@ -75,19 +76,23 @@ impl_from_color_fast_packet_parts!(JpegFast420PacketV1);
 impl_from_color_fast_packet_parts!(JpegFast422PacketV1);
 impl_from_color_fast_packet_parts!(JpegFast444PacketV1);
 
-/// Build a 4:2:0 fast-path packet from JPEG bytes.
+/// Build a 4:2:0 fast-path packet from JPEG bytes, decoded with the default,
+/// strict options: data after the last MCU that needs a recovery is a
+/// [`crate::JpegError::RecoveryRequired`] error.
 #[doc(hidden)]
 pub fn build_fast420_packet(bytes: &[u8]) -> Result<JpegFast420PacketV1, FastPacketError> {
     build_color_fast_packet(bytes, FAST420_LAYOUT).map(Into::into)
 }
 
-/// Build a 4:4:4 fast-path packet from JPEG bytes.
+/// Build a 4:4:4 fast-path packet from JPEG bytes, as
+/// [`build_fast420_packet`] does.
 #[doc(hidden)]
 pub fn build_fast444_packet(bytes: &[u8]) -> Result<JpegFast444PacketV1, FastPacketError> {
     build_color_fast_packet(bytes, FAST444_LAYOUT).map(Into::into)
 }
 
-/// Build a 4:2:2 fast-path packet from JPEG bytes.
+/// Build a 4:2:2 fast-path packet from JPEG bytes, as
+/// [`build_fast420_packet`] does.
 #[doc(hidden)]
 pub fn build_fast422_packet(bytes: &[u8]) -> Result<JpegFast422PacketV1, FastPacketError> {
     build_color_fast_packet(bytes, FAST422_LAYOUT).map(Into::into)
@@ -100,17 +105,23 @@ fn build_color_fast_packet(
     let view = JpegView::parse(bytes)?;
     let header = ColorFastHeader::inspect(view.parsed_header(), layout)?;
     let decoder = Decoder::from_view(view)?;
-    build_color_fast_packet_from_decoder(bytes, &decoder, header, 0)
+    let (parts, scan_end) = build_color_fast_packet_from_decoder(bytes, &decoder, header, 0)?;
+    decoder.validate_completed_warnings(&scan_end)?;
+    Ok(parts)
 }
+
+/// A fast packet and the warnings what follows its scan's last MCU leaves
+/// (see `scan_end_warnings`), which the decoder's policy judges.
+pub(super) type BuiltPacket<P> = (P, Vec<Warning>);
 
 pub(super) fn build_fast420_packet_from_decoder(
     bytes: &[u8],
     decoder: &Decoder<'_>,
     header: ColorFastHeader,
     external_live_bytes: usize,
-) -> Result<JpegFast420PacketV1, FastPacketError> {
+) -> Result<BuiltPacket<JpegFast420PacketV1>, FastPacketError> {
     build_color_fast_packet_from_decoder(bytes, decoder, header, external_live_bytes)
-        .map(Into::into)
+        .map(|(parts, scan_end)| (parts.into(), scan_end))
 }
 
 pub(super) fn build_fast422_packet_from_decoder(
@@ -118,9 +129,9 @@ pub(super) fn build_fast422_packet_from_decoder(
     decoder: &Decoder<'_>,
     header: ColorFastHeader,
     external_live_bytes: usize,
-) -> Result<JpegFast422PacketV1, FastPacketError> {
+) -> Result<BuiltPacket<JpegFast422PacketV1>, FastPacketError> {
     build_color_fast_packet_from_decoder(bytes, decoder, header, external_live_bytes)
-        .map(Into::into)
+        .map(|(parts, scan_end)| (parts.into(), scan_end))
 }
 
 pub(super) fn build_fast444_packet_from_decoder(
@@ -128,9 +139,9 @@ pub(super) fn build_fast444_packet_from_decoder(
     decoder: &Decoder<'_>,
     header: ColorFastHeader,
     external_live_bytes: usize,
-) -> Result<JpegFast444PacketV1, FastPacketError> {
+) -> Result<BuiltPacket<JpegFast444PacketV1>, FastPacketError> {
     build_color_fast_packet_from_decoder(bytes, decoder, header, external_live_bytes)
-        .map(Into::into)
+        .map(|(parts, scan_end)| (parts.into(), scan_end))
 }
 
 fn build_color_fast_packet_from_decoder(
@@ -138,10 +149,10 @@ fn build_color_fast_packet_from_decoder(
     decoder: &Decoder<'_>,
     header: ColorFastHeader,
     external_live_bytes: usize,
-) -> Result<ColorFastPacketParts, FastPacketError> {
+) -> Result<BuiltPacket<ColorFastPacketParts>, FastPacketError> {
     let validated_scan = validate_scan_bytes(
         &bytes[header.entropy_offset..],
-        header.restart_interval.is_some_and(|interval| interval > 0),
+        expected_restart_markers(header.total_mcus, header.restart_interval),
         header.entropy_offset,
     )?;
     let entropy_layout = inspect_entropy_segments_allow_missing_eoi(
@@ -167,7 +178,10 @@ fn build_color_fast_packet_from_decoder(
     )?;
 
     let mut live_bytes = initial_live_bytes;
-    let entropy_checkpoints = build_fast_entropy_checkpoints(
+    let WalkedScan {
+        checkpoints: entropy_checkpoints,
+        scan_end,
+    } = build_fast_entropy_checkpoints(
         decoder,
         validated_scan,
         checkpoint_layout,
@@ -195,7 +209,7 @@ fn build_color_fast_packet_from_decoder(
     )?;
     let restart_interval_mcus = u32::from(header.restart_interval.unwrap_or(0));
 
-    Ok(ColorFastPacketParts {
+    let parts = ColorFastPacketParts {
         dimensions: header.dimensions,
         mcus_per_row: header.mcus_per_row,
         mcu_rows: header.mcu_rows,
@@ -212,5 +226,6 @@ fn build_color_fast_packet_from_decoder(
         cr_dc_table: header.cr_dc_table,
         cr_ac_table: header.cr_ac_table,
         entropy_bytes,
-    })
+    };
+    Ok((parts, scan_end))
 }

@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! What may follow the last MCU of a single-scan JPEG, judged under the
+//! strict and lenient policies on every request that reads the end of the
+//! scan, and ignored by regions that stop before it.
+
+use j2k_jpeg::{
+    DecodeOptions, DecodeOutcome, DecodeRequest, Decoder, Downscale, HuffmanFailure, JpegError,
+    JpegView, PixelFormat, Rect, Warning,
+};
+use j2k_test_support::{jpeg_scan_tail_cases, with_jpeg_scan_tail, ScanTailOutcome};
+
+struct Seed {
+    name: &'static str,
+    bytes: Vec<u8>,
+    fmt: PixelFormat,
+    /// Whether a region in the first MCU row stops before the end of the
+    /// scan: it does for the colour DCT routes, never for lossless and
+    /// 12-bit decodes, which read the whole scan, and the grayscale route
+    /// decides by image size.
+    regions_stop_early: Option<bool>,
+    scaled: bool,
+}
+
+fn baseline(
+    subsampling: j2k_jpeg::JpegSubsampling,
+    size: (u32, u32),
+    restart: Option<u16>,
+) -> Vec<u8> {
+    let (width, height) = size;
+    let rgb = j2k_test_support::gpu_bench_rgb8(width, height);
+    let gray = rgb.iter().step_by(3).copied().collect::<Vec<_>>();
+    let samples = if subsampling == j2k_jpeg::JpegSubsampling::Gray {
+        j2k_jpeg::JpegSamples::Gray8 {
+            data: &gray,
+            width,
+            height,
+        }
+    } else {
+        j2k_jpeg::JpegSamples::Rgb8 {
+            data: &rgb,
+            width,
+            height,
+        }
+    };
+    j2k_jpeg::encode_jpeg_baseline(
+        samples,
+        j2k_jpeg::JpegEncodeOptions {
+            quality: 85,
+            subsampling,
+            restart_interval: restart,
+            backend: j2k_jpeg::JpegBackend::Cpu,
+        },
+    )
+    .expect("encode baseline seed")
+    .data
+}
+
+fn seeds() -> Vec<Seed> {
+    use j2k_jpeg::JpegSubsampling::{Gray, Ybr420, Ybr444};
+    let gray12 = (0..40_u16 * 24)
+        .map(|index| (index * 37) % 4096)
+        .collect::<Vec<_>>();
+    let extended12 = j2k_jpeg::encode_jpeg_extended12(
+        j2k_jpeg::JpegSamples12::Gray {
+            data: &gray12,
+            width: 40,
+            height: 24,
+        },
+        j2k_jpeg::JpegEncodeOptions {
+            quality: 90,
+            subsampling: Gray,
+            restart_interval: None,
+            backend: j2k_jpeg::JpegBackend::Cpu,
+        },
+    )
+    .expect("encode 12-bit seed")
+    .data;
+    let lossless_rgb = j2k_test_support::gpu_bench_rgb8(24, 16);
+    let lossless = j2k_jpeg::encode_jpeg_lossless(
+        j2k_jpeg::JpegLosslessSamples::Rgb8 {
+            data: &lossless_rgb,
+            width: 24,
+            height: 16,
+        },
+        j2k_jpeg::JpegLosslessEncodeOptions::new(8),
+    )
+    .expect("encode lossless seed")
+    .data;
+    let dct = |name, bytes, fmt| Seed {
+        name,
+        bytes,
+        fmt,
+        regions_stop_early: Some(true),
+        scaled: true,
+    };
+    vec![
+        dct("420", baseline(Ybr420, (64, 48), None), PixelFormat::Rgb8),
+        dct(
+            "420-restart2",
+            baseline(Ybr420, (64, 48), Some(2)),
+            PixelFormat::Rgb8,
+        ),
+        dct(
+            "444-restart3",
+            baseline(Ybr444, (48, 40), Some(3)),
+            PixelFormat::Rgb8,
+        ),
+        Seed {
+            regions_stop_early: None,
+            ..dct("gray", baseline(Gray, (40, 24), None), PixelFormat::Gray8)
+        },
+        Seed {
+            name: "gray12",
+            bytes: extended12,
+            fmt: PixelFormat::Gray16,
+            regions_stop_early: Some(false),
+            scaled: true,
+        },
+        Seed {
+            name: "lossless",
+            bytes: lossless,
+            fmt: PixelFormat::Rgb8,
+            regions_stop_early: Some(false),
+            scaled: false,
+        },
+    ]
+}
+
+fn decode(
+    bytes: &[u8],
+    strict: bool,
+    request: DecodeRequest,
+) -> Result<(Vec<u8>, DecodeOutcome), JpegError> {
+    let options = DecodeOptions::default().with_strict(strict);
+    Decoder::from_view(JpegView::parse_with_options(bytes, options)?)?.decode_request(request)
+}
+
+/// The requests of a seed, each with whether it reads the end of the scan
+/// when that is known.
+fn requests(seed: &Seed) -> Vec<(DecodeRequest, Option<bool>)> {
+    let (width, height) = Decoder::new(&seed.bytes).expect("seed").info().dimensions;
+    let top = Rect {
+        x: 0,
+        y: 0,
+        w: width / 2,
+        h: 8,
+    };
+    let bottom = Rect {
+        x: width / 4,
+        y: height - 4,
+        w: width / 2,
+        h: 4,
+    };
+    let mut requests = vec![
+        (DecodeRequest::full(seed.fmt), Some(true)),
+        (
+            DecodeRequest::region(seed.fmt, top),
+            seed.regions_stop_early.map(|early| !early),
+        ),
+        (DecodeRequest::region(seed.fmt, bottom), Some(true)),
+    ];
+    if seed.scaled {
+        requests.push((DecodeRequest::scaled(seed.fmt, Downscale::Half), Some(true)));
+    }
+    requests
+}
+
+/// Every tail after the last MCU decodes, needs a recovery, or fails as the
+/// rule says, under both policies, on every route a request takes: strict
+/// decoding accepts only EOI after fill bytes (or the end of the input),
+/// lenient decoding also accepts extraneous bytes and restart markers, APP
+/// and COM segments or DNL in place of EOI, and other markers are errors. A lenient decode that
+/// recovers returns the clean image's pixels.
+#[test]
+fn what_follows_the_last_mcu_is_judged_alike_on_every_request() {
+    for seed in seeds() {
+        let requests = requests(&seed);
+        let clean = requests
+            .iter()
+            .map(|&(request, _)| {
+                decode(&seed.bytes, true, request)
+                    .unwrap_or_else(|error| panic!("{} clean {request:?}: {error}", seed.name))
+                    .0
+            })
+            .collect::<Vec<_>>();
+        // A request reads the end of the scan exactly when a strict decode
+        // rejects three extraneous bytes before EOI.
+        let junk = with_jpeg_scan_tail(&seed.bytes, &[0x12, 0x34, 0x56, 0xff, 0xd9]);
+        let reads_end = requests
+            .iter()
+            .map(|&(request, known)| {
+                let reads = decode(&junk, true, request).is_err();
+                if let Some(known) = known {
+                    assert_eq!(reads, known, "{} {request:?} reads the end", seed.name);
+                }
+                reads
+            })
+            .collect::<Vec<_>>();
+        for case in jpeg_scan_tail_cases() {
+            let bytes = with_jpeg_scan_tail(&seed.bytes, &case.tail);
+            for ((&(request, _), &reads_end), expected) in
+                requests.iter().zip(&reads_end).zip(&clean)
+            {
+                for strict in [true, false] {
+                    let label = format!("{} {} strict={strict} {request:?}", seed.name, case.name);
+                    let result = decode(&bytes, strict, request);
+                    if lookahead_passes_the_input(&result, case.outcome) {
+                        continue;
+                    }
+                    if !reads_end {
+                        let (pixels, outcome) =
+                            result.unwrap_or_else(|error| panic!("{label}: {error}"));
+                        assert!(pixels == *expected, "{label}: pixels");
+                        assert!(
+                            outcome.warnings.is_empty(),
+                            "{label}: {:?}",
+                            outcome.warnings
+                        );
+                        continue;
+                    }
+                    check_outcome(&label, &result, case.outcome, strict, expected);
+                }
+            }
+        }
+    }
+}
+
+/// Whether a route failed on an input that ends without a marker because a
+/// Huffman code's lookahead passed the end of the input, before the end of
+/// the scan was judged. Some routes do so under either policy whatever the
+/// rule for the end of the scan; that limit is not this test's.
+fn lookahead_passes_the_input(
+    result: &Result<(Vec<u8>, DecodeOutcome), JpegError>,
+    outcome: ScanTailOutcome,
+) -> bool {
+    outcome == ScanTailOutcome::MissingEoi
+        && matches!(
+            result,
+            Err(JpegError::HuffmanDecode {
+                reason: HuffmanFailure::TableExhausted,
+                ..
+            })
+        )
+}
+
+fn check_outcome(
+    label: &str,
+    result: &Result<(Vec<u8>, DecodeOutcome), JpegError>,
+    outcome: ScanTailOutcome,
+    strict: bool,
+    expected: &[u8],
+) {
+    let decoded = |warnings: &[Warning], recovered: bool| {
+        let (pixels, outcome) = result
+            .as_ref()
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        assert!(pixels == expected, "{label}: pixels");
+        assert_eq!(outcome.warnings, warnings, "{label}");
+        assert_eq!(outcome.recovered, recovered, "{label}");
+    };
+    match outcome {
+        ScanTailOutcome::Accepted => decoded(&[], false),
+        ScanTailOutcome::MissingEoi => decoded(&[Warning::MissingEoi], false),
+        ScanTailOutcome::Recovery { bytes, marker } => {
+            let extraneous = Warning::ExtraneousData { bytes, marker };
+            if strict {
+                let error = result.as_ref().expect_err(label);
+                assert!(
+                    matches!(error, JpegError::RecoveryRequired { warning } if *warning == extraneous),
+                    "{label}: {error:?}"
+                );
+            } else if marker.is_none() {
+                decoded(&[extraneous, Warning::MissingEoi], true);
+            } else {
+                decoded(&[extraneous], true);
+            }
+        }
+        ScanTailOutcome::Rejected { marker } => {
+            let error = result.as_ref().expect_err(label);
+            assert!(
+                matches!(error, JpegError::UnexpectedMarker { found, .. } if *found == marker),
+                "{label}: {error:?}"
+            );
+        }
+    }
+}

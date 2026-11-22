@@ -89,8 +89,8 @@ fn direct_packet_checkpoints_match_device_checkpoint_conversion() {
     let bytes = j2k_test_support::baseline_420_restart_32x16_jpeg();
     let decoder = Decoder::new(&bytes).expect("fixture decoder");
     let scan = &decoder.bytes[decoder.plan.scan_offset..];
-    let validated =
-        validate_scan_bytes(scan, true, decoder.plan.scan_offset).expect("fixture scan validation");
+    let validated = validate_scan_bytes(scan, u32::MAX, decoder.plan.scan_offset)
+        .expect("fixture scan validation");
     let layout = inspect_fast_entropy_checkpoints(&decoder, total_mcus(&decoder.plan));
     let cap = j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;
 
@@ -107,7 +107,8 @@ fn direct_packet_checkpoints_match_device_checkpoint_conversion() {
         cap,
     )
     .expect("device checkpoints");
-    let converted = packet_checkpoints_from_device(&device, validated.payload(), cap)
+    let converted = packet_checkpoints_from_device(&device.checkpoints, validated.payload(), cap)
         .expect("legacy parity conversion");
-    assert_eq!(direct, converted);
+    assert_eq!(direct.checkpoints, converted);
+    assert_eq!(direct.scan_end, device.scan_end);
 }

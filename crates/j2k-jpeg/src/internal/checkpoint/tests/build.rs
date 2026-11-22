@@ -146,22 +146,67 @@ fn checkpoint_plan_applies_the_combined_cap_to_a_missing_eoi_copy() {
     assert_eq!(checkpoints.len(), 1);
 }
 
+/// The walk judges what follows the last MCU as CPU decode does, but leaves
+/// the policy to its caller: a marker that may follow the last MCU in place
+/// of EOI is a warning, and any other marker an error.
 #[test]
-fn checkpoint_plan_rejects_non_eoi_terminal_marker() {
-    let mut bytes = grayscale_jpeg(24, 24);
-    let tail = bytes.len() - 1;
-    bytes[tail] = 0xe0;
-
-    let decoder = Decoder::new(&bytes).expect("decoder");
-    let plan = &decoder.plan;
-    let scan_bytes = &decoder.bytes[plan.scan_offset..];
-    let error = build_checkpoint_plan(plan, scan_bytes, 1).expect_err("terminal APPn must fail");
-    assert!(matches!(
-        error,
-        JpegError::UnexpectedMarker {
-            expected: MarkerKind::Eoi,
-            found: 0xe0,
-            ..
+fn checkpoint_plan_reports_a_marker_in_place_of_eoi() {
+    // An encoded stream, whose data ends exactly before EOI (unlike
+    // `grayscale_jpeg`, which pads its scan).
+    let gray = alloc::vec![128u8; 24 * 24];
+    let clean = crate::encode_jpeg_baseline(
+        crate::JpegSamples::Gray8 {
+            data: &gray,
+            width: 24,
+            height: 24,
+        },
+        crate::JpegEncodeOptions {
+            subsampling: crate::JpegSubsampling::Gray,
+            ..crate::JpegEncodeOptions::default()
+        },
+    )
+    .expect("encode")
+    .data;
+    let tail = clean.len() - 1;
+    for (code, expected) in [
+        (
+            0xe0,
+            Ok(alloc::vec![crate::Warning::ExtraneousData {
+                bytes: 0,
+                marker: Some(0xe0),
+            }]),
+        ),
+        (0xc4, Err(0xc4)),
+    ] {
+        let mut bytes = clean.clone();
+        bytes[tail] = code;
+        let decoder = Decoder::new(&bytes).expect("decoder");
+        let plan = &decoder.plan;
+        let scan_bytes = &decoder.bytes[plan.scan_offset..];
+        let mut live_bytes = 0;
+        let walked =
+            crate::internal::checkpoint::build::build_checkpoint_plan_mapped_with_live_budget(
+                plan,
+                scan_bytes,
+                1,
+                &mut live_bytes,
+                j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
+                Ok::<_, JpegError>,
+            );
+        match (walked, expected) {
+            (Ok(walked), Ok(warnings)) => assert_eq!(walked.scan_end, warnings),
+            (Err(error), Err(found)) => assert!(
+                matches!(
+                    error,
+                    JpegError::UnexpectedMarker {
+                        expected: MarkerKind::Eoi,
+                        found: actual,
+                        ..
+                    } if actual == found
+                ),
+                "{code:#x}: {error:?}"
+            ),
+            (walked, expected) => panic!("{code:#x}: {walked:?} vs {expected:?}"),
         }
-    ));
+    }
 }

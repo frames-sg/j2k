@@ -34,7 +34,8 @@ pub(crate) use self::plan::{
     HuffmanPrimaryWidth, PreparedComponentPlan, PreparedDecodePlan, ResolvedPreparedComponentPlan,
 };
 pub(crate) use self::restart::{
-    finish_scan, restart_checkpoint_from_index, skip_mcu, McuPosition, McuSkipper, RestartState,
+    finish_scan, restart_checkpoint_from_index, scan_end_warnings, skip_mcu, McuPosition,
+    McuSkipper, RestartState,
 };
 use self::stripe::StripePlane;
 pub(crate) use self::stripe::{StripeBuffer, StripeLayout};

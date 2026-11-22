@@ -483,15 +483,17 @@ fn single_component_frames_decode_alike_whatever_their_sampling_factors() {
     }
 }
 
-/// The marker after a scan's last MCU must be EOI however many bytes lie
-/// between them. Before, a bogus marker beyond the bit reader's prefetch
-/// went unseen: full decode reported a missing EOI and returned the image,
-/// while the same marker a byte later was an error (and libjpeg-turbo
-/// rejects it either way). Regions that end above the last MCU row never
-/// read the end of the scan and still decode.
+/// What follows a scan's last MCU is judged wherever it lies. Before, a
+/// bogus marker beyond the bit reader's prefetch went unseen: full decode
+/// reported a missing EOI and returned the image, while the same marker a
+/// byte later was an error (and libjpeg-turbo rejects it either way). Bytes
+/// before EOI are extraneous data, which strict decoding rejects; a reserved
+/// marker is an error under either policy. Regions that end above the last
+/// MCU row never read the end of the scan and still decode. The full table
+/// of tails is in `tests/scan_end.rs`.
 #[test]
 fn the_marker_after_the_last_mcu_must_be_eoi_however_far_it_lies() {
-    use j2k_jpeg::{DecodeRequest, Rect};
+    use j2k_jpeg::{DecodeRequest, Rect, Warning};
     use j2k_test_support::malformed::{jpeg_case_by_id, JpegSeed};
     let (width, height) = (64_u32, 48_u32);
     let rgb = j2k_test_support::gpu_bench_rgb8(width, height);
@@ -526,6 +528,12 @@ fn the_marker_after_the_last_mcu_must_be_eoi_however_far_it_lies() {
             .expect("decoder")
             .decode_request(request)
     };
+    let lenient = |bytes: &[u8], request| {
+        let options = j2k_jpeg::DecodeOptions::default().with_strict(false);
+        Decoder::from_view(j2k_jpeg::JpegView::parse_with_options(bytes, options).expect("view"))
+            .expect("lenient decoder")
+            .decode_request(request)
+    };
     let (expected_full, _) = decode(&clean, full).expect("clean decode");
     let (expected_top, _) = decode(&clean, top).expect("clean region");
     let before_eoi = |inserted: &[u8]| {
@@ -534,21 +542,35 @@ fn the_marker_after_the_last_mcu_must_be_eoi_however_far_it_lies() {
         bytes.extend_from_slice(&[0xff, 0xd9]);
         bytes
     };
-    for gap in [0_usize, 1, 20, 200] {
+    for gap in [1_usize, 20, 200] {
         let padding = vec![0_u8; gap];
-        let (pixels, outcome) = decode(&before_eoi(&padding), full)
+        let extraneous = Warning::ExtraneousData {
+            bytes: gap,
+            marker: Some(0xd9),
+        };
+        let error = decode(&before_eoi(&padding), full).expect_err("strict needs a recovery");
+        assert!(
+            matches!(&error, JpegError::RecoveryRequired { warning } if *warning == extraneous),
+            "{gap}: {error:?}"
+        );
+        let (pixels, outcome) = lenient(&before_eoi(&padding), full)
             .unwrap_or_else(|error| panic!("{gap} bytes before EOI: {error}"));
         assert!(pixels == expected_full, "{gap} bytes before EOI");
-        assert!(outcome.warnings.is_empty(), "{gap}: {:?}", outcome.warnings);
-        for marker in [0x2b_u8, 0xd3] {
+        assert!(outcome.recovered, "{gap}");
+        assert_eq!(outcome.warnings, [extraneous], "{gap}");
+        for marker in [0x2b_u8, 0x02] {
             let mut inserted = padding.clone();
             inserted.extend_from_slice(&[0xff, marker]);
             let bytes = before_eoi(&inserted);
-            let error = decode(&bytes, full).expect_err("a stray marker before EOI");
-            assert!(
-                matches!(error, JpegError::UnexpectedMarker { found, .. } if found == marker),
-                "{gap} {marker:#x}: {error:?}"
-            );
+            for error in [
+                decode(&bytes, full).expect_err("a reserved marker before EOI"),
+                lenient(&bytes, full).expect_err("a reserved marker before EOI, lenient"),
+            ] {
+                assert!(
+                    matches!(error, JpegError::UnexpectedMarker { found, .. } if found == marker),
+                    "{gap} {marker:#x}: {error:?}"
+                );
+            }
             let (pixels, _) = decode(&bytes, top).expect("a region above the last row");
             assert!(pixels == expected_top, "{gap} {marker:#x} region");
         }
