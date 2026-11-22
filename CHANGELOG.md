@@ -43,6 +43,14 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   workers on a 12-core Apple M4 Pro, batches of whole-slide tiles decode 2
   to 5% faster and batches of Kodak photos about 2% faster.
 
+- `decode_tiles_into` with the default worker count decodes batches of
+  16-bit HTJ2K images such as 512×512 CT slices faster: the last images of
+  a batch now decode on one thread each, as the others do, instead of in
+  parallel on whole-image buffers. With 16 threads on an AMD Zen 3 CPU,
+  batches of CT slices decode 7-9% faster, and 21-31% faster with glibc's
+  default malloc settings; with 18 threads on an Apple M5 Max, 7-16%
+  faster.
+
 ### Decoding
 
 - Large three-component full-resolution classic images below 4 coded bits

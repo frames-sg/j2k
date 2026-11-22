@@ -35,6 +35,12 @@ impl BatchWorker {
         self.ctx.set_cpu_decode_parallelism(parallelism);
     }
 
+    /// Mark the current claim as one that parallelizes only because it comes
+    /// late in the batch (see `J2kDecoder::late_claim_decodes_alone`).
+    pub(crate) fn set_tail_claim(&mut self, tail: bool) {
+        self.tail_claim = tail;
+    }
+
     /// The leased pool this worker's parallel region decodes run on while it
     /// runs on a spawned thread (see `BatchThreads::inner_pool`).
     pub(crate) fn set_inner_pool(&mut self, pool: Option<std::sync::Arc<rayon::ThreadPool>>) {
@@ -63,9 +69,18 @@ impl BatchWorker {
     ) -> Result<(), BatchInfrastructureError> {
         super::ensure_disjoint_result_slots(jobs.len(), results.len())?;
         let parallelism = self.prepare_owned_decode();
+        let tail_claim = self.tail_claim;
         for (job, slot) in jobs.iter_mut().zip(results) {
             let outcome =
                 J2kDecoder::new_with_settings(job.input, settings).and_then(|mut decoder| {
+                    let parallelism = if tail_claim
+                        && parallelism == CpuDecodeParallelism::Auto
+                        && decoder.late_claim_decodes_alone(fmt)?
+                    {
+                        CpuDecodeParallelism::Serial
+                    } else {
+                        parallelism
+                    };
                     decoder.set_cpu_decode_parallelism(parallelism);
                     decoder.decode_into_with_workspace(
                         &mut self.native_workspace,

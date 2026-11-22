@@ -37,6 +37,9 @@ pub(crate) struct BatchWorker {
     /// Whether this batch's threads may parallelize inside an image; when
     /// not, every parallelism this worker is given decodes serially.
     inner_parallel_allowed: bool,
+    /// Whether the current claim parallelizes only because it comes late
+    /// in the batch (see `scheduler::claim_parallelism`), not by the plan.
+    tail_claim: bool,
     /// The leased pool a worker on a spawned thread runs its parallel
     /// region decodes on, after taking its admission claim here.
     inner_pool: Option<Arc<rayon::ThreadPool>>,
@@ -65,6 +68,7 @@ impl BatchWorker {
             allocation_budget,
             owned_inner_parallelism: CpuDecodeParallelism::Serial,
             inner_parallel_allowed: true,
+            tail_claim: false,
             inner_pool: None,
             #[cfg(test)]
             parallel_plan_decode_calls: 0,
