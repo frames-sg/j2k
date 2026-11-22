@@ -1346,6 +1346,75 @@ fn malformed_classic_tile_route_matches_serial_error() {
     }
 }
 
+/// An HT band whose QCD exponent leaves it no magnitude bitplanes, holding
+/// code-blocks that carry coding passes, is malformed. The serial decode,
+/// the pooled decode and the direct plan GPU decoders build all reject it
+/// the same way; the serial decode used to skip those blocks and decode it.
+#[cfg(feature = "parallel")]
+#[test]
+fn ht_band_without_bitplanes_fails_on_every_route() {
+    let mut state = 0x2545_f491_u32;
+    let pixels: Vec<u8> = (0..48 * 40)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 24) as u8
+        })
+        .collect();
+    let bytes = crate::encode_htj2k(
+        &pixels,
+        48,
+        40,
+        1,
+        8,
+        false,
+        &EncodeOptions {
+            reversible: true,
+            guard_bits: 1,
+            num_decomposition_levels: 3,
+            code_block_width_exp: 2,
+            code_block_height_exp: 2,
+            ..EncodeOptions::default()
+        },
+    )
+    .expect("HT fixture");
+    let qcd = bytes
+        .windows(2)
+        .position(|w| w == [0xff, 0x5c])
+        .expect("QCD");
+    assert_eq!(bytes[qcd + 4], 1 << 5, "one guard bit, no quantization");
+    // The finest level's HL band: exponent 0 with one guard bit gives
+    // `G + exponent - 1 = 0` bitplanes.
+    let mut malformed = bytes.clone();
+    malformed[qcd + 5 + 7] = 0;
+    let expected = crate::DecodeError::Decoding(crate::DecodingError::InvalidBitplaneCount);
+    let image = Image::new(&malformed, &DecodeSettings::default()).expect("malformed image");
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .expect("test pool");
+    pool.install(|| {
+        for mode in [
+            crate::CpuDecodeParallelism::Serial,
+            crate::CpuDecodeParallelism::Auto,
+        ] {
+            let mut context = DecoderContext::default();
+            context.set_cpu_decode_parallelism(mode);
+            let error = image
+                .decode_with_context(&mut context)
+                .err()
+                .unwrap_or_else(|| panic!("{mode:?} decode must fail"));
+            assert_eq!(error, expected, "{mode:?} decode");
+        }
+    });
+    let mut context = DecoderContext::default();
+    let Err(error) = image.build_direct_grayscale_plan_with_context(&mut context) else {
+        panic!("direct plan must fail");
+    };
+    assert_eq!(error, expected, "direct plan");
+}
+
 #[cfg(feature = "parallel")]
 #[test]
 fn failed_tile_route_clears_coefficients_before_serial_retry() {
