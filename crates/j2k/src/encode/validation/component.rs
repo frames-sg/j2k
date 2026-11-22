@@ -102,7 +102,10 @@ fn validate_component_roundtrip<'a>(
         codestream,
         "encoded JPEG 2000 component validation failed",
     )?;
-    if decoded.dimensions() != (width, height) || decoded.planes().len() != component_count {
+    if decoded.planes().len() != component_count
+        || decoded.dimensions()
+            != decoded_dimensions((width, height), component_count, &expected_plane)
+    {
         return Err(output_validation_error(format!(
             "{operation} failed round-trip geometry validation"
         )));
@@ -118,6 +121,25 @@ fn validate_component_roundtrip<'a>(
         )?;
     }
     Ok(())
+}
+
+/// The dimensions a decode of the encoded components reports: the image
+/// area, or, when every component shares one sampling other than `(1, 1)`,
+/// the grid those components lie on.
+fn decoded_dimensions<'a>(
+    reference_dimensions: (u32, u32),
+    component_count: usize,
+    expected_plane: &impl Fn(usize) -> ExpectedPlane<'a>,
+) -> (u32, u32) {
+    let sampling = expected_plane(0).sampling;
+    let shared = (1..component_count).all(|index| expected_plane(index).sampling == sampling);
+    if !shared || sampling.0 == 0 || sampling.1 == 0 {
+        return reference_dimensions;
+    }
+    (
+        reference_dimensions.0.div_ceil(u32::from(sampling.0)),
+        reference_dimensions.1.div_ceil(u32::from(sampling.1)),
+    )
 }
 
 #[derive(Clone, Copy)]

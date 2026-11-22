@@ -92,6 +92,70 @@ fn backend_preference_helpers_select_clear_routes() {
     );
 }
 
+/// Component planes that all share one sampling encode and pass the
+/// encoder's own round-trip check, which decodes them on the grid they lie
+/// on: a 17x13 image sampled 2x2 is a 9x7 grid. The check compared that
+/// decode with the image area and failed every such encode.
+#[test]
+fn lossless_component_plane_encode_accepts_planes_that_share_one_sampling() {
+    for (components, sampling) in [
+        (1_usize, (2_u8, 2_u8)),
+        (3, (2, 1)),
+        (3, (1, 2)),
+        (3, (3, 2)),
+    ] {
+        let grid = (
+            17_u32.div_ceil(u32::from(sampling.0)),
+            13_u32.div_ceil(u32::from(sampling.1)),
+        );
+        for (bits, signed) in [(8_u8, false), (12, false), (8, true)] {
+            let data = (0..components)
+                .map(|component| {
+                    (0..grid.0 * grid.1)
+                        .flat_map(|index| {
+                            let component = u32::try_from(component).expect("component");
+                            let value = (index * 37 + component * 91) % (1 << bits);
+                            value.to_le_bytes()[..if bits > 8 { 2 } else { 1 }].to_vec()
+                        })
+                        .collect::<Vec<u8>>()
+                })
+                .collect::<Vec<_>>();
+            let planes = data
+                .iter()
+                .map(|data| J2kLosslessComponentPlane {
+                    data,
+                    x_rsiz: sampling.0,
+                    y_rsiz: sampling.1,
+                })
+                .collect::<Vec<_>>();
+            let samples = J2kLosslessComponentSamples::new(&planes, 17, 13, bits, signed)
+                .expect("component samples");
+            for block_coding_mode in [
+                J2kBlockCodingMode::Classic,
+                J2kBlockCodingMode::HighThroughput,
+            ] {
+                let case = format!("{components} planes sampled {sampling:?}, {bits} bits");
+                let encoded = encode_j2k_lossless_components(
+                    samples,
+                    &cpu_options()
+                        .with_block_coding_mode(block_coding_mode)
+                        .with_validation(J2kEncodeValidation::CpuRoundTrip),
+                )
+                .unwrap_or_else(|error| panic!("{case}: {error}"));
+                let decoded = Image::new(&encoded.codestream, &DecodeSettings::default())
+                    .expect("decoder")
+                    .decode_native_components()
+                    .unwrap_or_else(|error| panic!("{case}: {error}"));
+                assert_eq!(decoded.dimensions(), grid, "{case}");
+                for (plane, source) in decoded.planes().iter().zip(&data) {
+                    assert_eq!(plane.sampling(), sampling, "{case}");
+                    assert_eq!(plane.data(), source, "{case}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn lossless_component_plane_encode_preserves_sampling_for_classic_and_htj2k() {
     let luma = vec![128_u8; 16 * 16];
