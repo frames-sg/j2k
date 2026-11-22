@@ -3,13 +3,16 @@
 //! What may follow a JPEG scan's last MCU, decoded on Metal under the strict
 //! and lenient policies. Explicit Metal decodes, single and batched, must
 //! accept exactly what CPU decode with the same policy accepts and return
-//! its bytes, for fast-packet and hybrid images alike.
+//! its bytes, for fast-packet and hybrid images alike. Fast-packet images
+//! that CPU decode accepts without a recovery, fill bytes before EOI or the
+//! end of the input included, decode on the GPU-only route.
 #![cfg(target_os = "macos")]
 
 use j2k_core::{
     BackendRequest, DeviceSubmission, Downscale, PixelFormat, Rect, SurfaceResidency,
     TileBatchDecodeSubmit,
 };
+use j2k_jpeg::adapter::JpegCachedPlan;
 use j2k_jpeg::{DecodeOptions, DecodeRequest, DecoderContext, JpegView};
 use j2k_jpeg_metal::{
     Codec, Decoder, MetalBackendSession, MetalDecodeRequest, MetalSession, ScratchPool,
@@ -51,28 +54,51 @@ fn seed(subsampling: j2k_jpeg::JpegSubsampling, size: (u32, u32), restart: Optio
 }
 
 /// Seeds on the fast-packet kernels (4:2:0, 4:2:2, 4:4:4, with and without
-/// restart intervals) and on the hybrid route (grayscale).
-fn seeds() -> Vec<(&'static str, Vec<u8>, PixelFormat)> {
+/// restart intervals) and on the hybrid route (grayscale), with whether
+/// they have a fast packet.
+fn seeds() -> Vec<(&'static str, Vec<u8>, PixelFormat, bool)> {
     use j2k_jpeg::JpegSubsampling::{Gray, Ybr420, Ybr422, Ybr444};
     vec![
-        ("420", seed(Ybr420, (64, 48), None), PixelFormat::Rgb8),
+        ("420", seed(Ybr420, (64, 48), None), PixelFormat::Rgb8, true),
         (
             "420-restart2",
             seed(Ybr420, (64, 48), Some(2)),
             PixelFormat::Rgb8,
+            true,
         ),
         (
             "422-restart1",
             seed(Ybr422, (48, 32), Some(1)),
             PixelFormat::Rgb8,
+            true,
         ),
         (
             "444-restart3",
             seed(Ybr444, (48, 40), Some(3)),
             PixelFormat::Rgb8,
+            true,
         ),
-        ("gray", seed(Gray, (40, 24), None), PixelFormat::Gray8),
+        (
+            "gray",
+            seed(Gray, (40, 24), None),
+            PixelFormat::Gray8,
+            false,
+        ),
     ]
+}
+
+/// Whether explicit Metal decodes `bytes` on its GPU-only route, the
+/// fast-packet kernels, rather than the hybrid route of CPU entropy decode
+/// and Metal reconstruction. Metal decoders, sessions and tile batches keep
+/// the packet of the plan `JpegCachedPlan` builds for the input when any
+/// decoder may decode it, and send a Gray8, Rgb8 or Rgba8 request with a
+/// packet to the kernels; an image whose scan end needs a recovery has no
+/// such packet.
+fn on_gpu_only_route(bytes: &[u8]) -> bool {
+    JpegView::parse(bytes)
+        .ok()
+        .and_then(|view| JpegCachedPlan::build_from_view_with_decoder(view, 0).ok())
+        .is_some_and(|(plan, _)| plan.fast_packet().is_some())
 }
 
 fn requests(fmt: PixelFormat, (width, height): (u32, u32)) -> Vec<DecodeRequest> {
@@ -193,6 +219,8 @@ fn batch_rgb8(bytes: &[u8], session: &MetalBackendSession) -> Result<Vec<u8>, St
 /// Every tail after the last MCU, under both policies, on full, region and
 /// scaled requests, through the session decode and the RGB8 tile batch:
 /// explicit Metal accepts and rejects what CPU decode does, with its bytes.
+/// On the fast-packet seeds, EOI and the end of the input, after fill bytes
+/// or not, take the GPU-only route, and every other tail the hybrid one.
 #[test]
 fn explicit_metal_judges_what_follows_the_last_mcu_as_cpu_decode_does() {
     if !should_run_metal_runtime() {
@@ -200,14 +228,26 @@ fn explicit_metal_judges_what_follows_the_last_mcu_as_cpu_decode_does() {
     }
     let session = MetalBackendSession::system_default().expect("Metal session");
     let mut failures = Vec::new();
-    let (mut accepted, mut rejected) = (0_usize, 0_usize);
-    for (name, clean, fmt) in seeds() {
+    let (mut accepted, mut rejected, mut gpu_only) = (0_usize, 0_usize, 0_usize);
+    for (name, clean, fmt, fast_packet) in seeds() {
         let dimensions = j2k_jpeg::Decoder::new(&clean)
             .expect("seed")
             .info()
             .dimensions;
         for case in jpeg_scan_tail_cases() {
             let bytes = with_jpeg_scan_tail(&clean, &case.tail);
+            let expect_gpu_only = fast_packet
+                && matches!(
+                    case.outcome,
+                    ScanTailOutcome::Accepted | ScanTailOutcome::MissingEoi
+                );
+            if on_gpu_only_route(&bytes) != expect_gpu_only {
+                failures.push(format!(
+                    "{name} {}: GPU-only route is {}, expected {expect_gpu_only}",
+                    case.name, !expect_gpu_only
+                ));
+            }
+            gpu_only += usize::from(expect_gpu_only);
             for strict in [true, false] {
                 let view = |bytes| JpegView::parse_with_options(bytes, options(strict));
                 for request in requests(fmt, dimensions) {
@@ -259,4 +299,5 @@ fn explicit_metal_judges_what_follows_the_last_mcu_as_cpu_decode_does() {
         accepted > 500 && rejected > 500,
         "{accepted} accepted, {rejected} rejected"
     );
+    assert_eq!(gpu_only, 16, "eoi, fill-eoi, end and fill-end on 4 seeds");
 }

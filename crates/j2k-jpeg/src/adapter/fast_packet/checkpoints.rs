@@ -52,6 +52,13 @@ impl<'a> DestuffedEntropyCursor<'a> {
                 .scan_bytes
                 .get(self.source_pos + 1)
                 .ok_or(FastPacketError::TruncatedEntropy)?;
+            if marker == 0xff {
+                // A fill byte (T.81 B.1.1.2) holds no data. A reader parks
+                // on the last 0xFF of the run before a marker, and reads
+                // `FF.. 00` as one stuffed 0xFF.
+                self.source_pos += 1;
+                continue;
+            }
             let marker_end = self
                 .source_pos
                 .checked_add(2)
@@ -88,7 +95,11 @@ pub(super) fn build_fast_entropy_checkpoints(
     live_bytes: &mut usize,
     allocation_cap: usize,
 ) -> Result<WalkedScan<JpegEntropyCheckpointV1>, FastPacketError> {
-    let mut entropy_offsets = DestuffedEntropyCursor::new(validated_scan.payload());
+    // Checkpoint offsets index the bytes the walk reads, which agree with
+    // the source up to the marker that ends the scan. A reader parked on
+    // that marker sits on its last fill byte, past the end of a payload that
+    // stops at the first.
+    let mut entropy_offsets = DestuffedEntropyCursor::new(validated_scan.source());
     let mut previous_mcu = None;
     let walked = build_checkpoint_plan_mapped_from_validated_with_live_budget(
         &decoder.plan,

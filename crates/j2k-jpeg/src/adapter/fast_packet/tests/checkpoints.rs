@@ -84,6 +84,40 @@ fn packet_checkpoint_conversion_destuffs_ordered_offsets_in_one_forward_pass() {
     assert_eq!(error, FastPacketError::TruncatedEntropy);
 }
 
+/// Fill bytes before a marker hold no data, and `FF FF 00` is one stuffed
+/// 0xFF, so a reader parked on the last fill byte before RST0 (offset 6) or
+/// EOI (offset 11) is at the end of the data before the marker.
+#[test]
+fn packet_checkpoint_conversion_skips_fill_before_markers() {
+    let scan_bytes = [
+        0x11, 0xff, 0xff, 0x00, 0x22, 0xff, 0xff, 0xd0, 0x33, 0xff, 0xff, 0xff, 0xd9,
+    ];
+    let source_offsets = [0usize, 4, 6, 8, 11, 13];
+    let checkpoints: Vec<_> = source_offsets
+        .into_iter()
+        .enumerate()
+        .map(|(mcu_index, scan_offset)| DeviceCheckpoint {
+            mcu_index: u32::try_from(mcu_index).expect("test MCU index fits u32"),
+            scan_offset,
+            bit_accumulator: 0,
+            bits_buffered: 0,
+            prev_dc: [0; 4],
+            expected_rst: 0,
+        })
+        .collect();
+    let allocation_cap = checkpoints.len() * core::mem::size_of::<JpegEntropyCheckpointV1>();
+
+    let converted = packet_checkpoints_from_device(&checkpoints, &scan_bytes, allocation_cap)
+        .expect("offsets around fill");
+    assert_eq!(
+        converted
+            .iter()
+            .map(|checkpoint| checkpoint.entropy_pos)
+            .collect::<Vec<_>>(),
+        [0, 2, 3, 3, 4, 4]
+    );
+}
+
 #[test]
 fn direct_packet_checkpoints_match_device_checkpoint_conversion() {
     let bytes = j2k_test_support::baseline_420_restart_32x16_jpeg();

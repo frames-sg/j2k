@@ -7,11 +7,12 @@ use super::super::{
 use super::{rewrite_first_sof_quant_table_selector, unsupported_summary};
 use crate::adapter::{
     build_fast420_packet, build_fast444_packet, summarize_device_batch, DeviceBatchSummary,
-    JpegFastPacketFamily,
+    JpegFastPacket, JpegFastPacketFamily,
 };
-use crate::{ColorSpace, Decoder};
+use crate::{ColorSpace, Decoder, JpegError, PixelFormat, Warning};
 use j2k_test_support::{
-    rgb_app14_8x8_jpeg, JPEG_BASELINE_420_16X16, JPEG_BASELINE_422_16X8, JPEG_BASELINE_444_8X8,
+    jpeg_scan_tail_cases, rgb_app14_8x8_jpeg, with_jpeg_scan_tail, ScanTailOutcome,
+    JPEG_BASELINE_420_16X16, JPEG_BASELINE_422_16X8, JPEG_BASELINE_444_8X8,
     JPEG_BASELINE_444_RESTART_67X45, JPEG_GRAYSCALE_8X8,
 };
 
@@ -238,6 +239,209 @@ fn scan_end_recovery_keeps_the_packet_for_lenient_decoders_only() {
         plan.packet_state()
     );
     assert!(plan.packet_for_decoder(None).is_err());
+}
+
+/// A baseline image of the GPU benchmark pattern or, when `flat`, of one
+/// grey, which codes each MCU in a few bytes.
+fn encoded(
+    subsampling: crate::JpegSubsampling,
+    (width, height): (u32, u32),
+    restart_interval: Option<u16>,
+    flat: bool,
+) -> Vec<u8> {
+    let mut rgb = j2k_test_support::gpu_bench_rgb8(width, height);
+    if flat {
+        rgb.fill(128);
+    }
+    crate::encode_jpeg_baseline(
+        crate::JpegSamples::Rgb8 {
+            data: &rgb,
+            width,
+            height,
+        },
+        crate::JpegEncodeOptions {
+            quality: 85,
+            subsampling,
+            restart_interval,
+            backend: crate::JpegBackend::Cpu,
+        },
+    )
+    .expect("encode seed")
+    .data
+}
+
+fn plan_for(bytes: &[u8]) -> JpegCachedPlan {
+    JpegCachedPlan::build(SharedJpegInput::try_copy_from_slice(bytes).expect("copy input"))
+        .expect("plan")
+}
+
+fn rgb8_decode(bytes: &[u8], strict: bool) -> Result<(Vec<u8>, crate::DecodeOutcome), JpegError> {
+    let options = crate::DecodeOptions::default().with_strict(strict);
+    crate::JpegView::parse_with_options(bytes, options)
+        .and_then(Decoder::from_view)
+        .and_then(|decoder| decoder.decode_request(crate::DecodeRequest::full(PixelFormat::Rgb8)))
+}
+
+/// The packet a plan keeps, and the recovery its scan end needs.
+fn kept_packet<'a>(
+    plan: &'a JpegCachedPlan,
+    label: &str,
+) -> (&'a JpegFastPacket, Option<&'a Warning>) {
+    match plan.packet_state() {
+        JpegFastPacketState::Ready(packet) => (packet.as_packet(), None),
+        JpegFastPacketState::NeedsRecovery { packet, warning } => {
+            (packet.as_packet(), Some(warning))
+        }
+        state => panic!("{label}: no packet: {state:?}"),
+    }
+}
+
+fn same_packet(left: &JpegFastPacket, right: &JpegFastPacket) -> bool {
+    match (left, right) {
+        (JpegFastPacket::Fast420(left), JpegFastPacket::Fast420(right)) => left == right,
+        (JpegFastPacket::Fast422(left), JpegFastPacket::Fast422(right)) => left == right,
+        (JpegFastPacket::Fast444(left), JpegFastPacket::Fast444(right)) => left == right,
+        _ => false,
+    }
+}
+
+/// The length of a packet's entropy bytes, and its last checkpoint's offset
+/// into them.
+fn entropy_end(packet: &JpegFastPacket) -> (usize, usize) {
+    let (bytes, checkpoints) = match packet {
+        JpegFastPacket::Fast420(packet) => (&packet.entropy_bytes, &packet.entropy_checkpoints),
+        JpegFastPacket::Fast422(packet) => (&packet.entropy_bytes, &packet.entropy_checkpoints),
+        JpegFastPacket::Fast444(packet) => (&packet.entropy_bytes, &packet.entropy_checkpoints),
+    };
+    let last = checkpoints.last().expect("a packet has a checkpoint");
+    let last = usize::try_from(last.entropy_pos).expect("checkpoint offset fits usize");
+    (bytes.len(), last)
+}
+
+/// Any number of 0xFF fill bytes may precede a marker (T.81 B.1.1.2), so
+/// fill after the last MCU is not data. CPU decode judges a scan tail with
+/// fill as it judges the tail without it, and the plan does too, with the
+/// same packet: EOI after fill, or the end of the input after fill (a
+/// `MissingEoi`, which neither policy rejects), leaves the clean image's
+/// ready packet, and junk before fill and EOI needs the recovery CPU decode
+/// reports, for the bytes before the fill. No fill reaches the entropy
+/// bytes. The flat images' walks park on the last fill byte before the
+/// marker at their last checkpoint, past the bytes that end the scan.
+#[test]
+fn fill_after_the_last_mcu_leaves_the_packet_of_the_tail_without_it() {
+    use crate::JpegSubsampling::{Ybr420, Ybr422, Ybr444};
+    let seeds = [
+        ("420", encoded(Ybr420, (64, 48), None, false), false),
+        (
+            "420-restart2",
+            encoded(Ybr420, (64, 48), Some(2), false),
+            false,
+        ),
+        (
+            "422-restart1",
+            encoded(Ybr422, (48, 32), Some(1), false),
+            false,
+        ),
+        (
+            "444-restart3",
+            encoded(Ybr444, (48, 40), Some(3), false),
+            false,
+        ),
+        ("flat-422", encoded(Ybr422, (32, 8), None, true), true),
+        ("flat-444", encoded(Ybr444, (16, 8), None, true), true),
+    ];
+    let cases = jpeg_scan_tail_cases();
+    let filled = cases
+        .iter()
+        .filter(|case| case.name.contains("fill"))
+        .collect::<Vec<_>>();
+    assert_eq!(filled.len(), 7);
+    let mut cpu_checked = 0;
+    for (name, clean, parks) in &seeds {
+        let clean_plan = plan_for(clean);
+        let (clean_packet, None) = kept_packet(&clean_plan, name) else {
+            panic!("{name}: the clean image needs a recovery");
+        };
+        let (entropy_len, last_offset) = entropy_end(clean_packet);
+        assert_eq!(
+            last_offset == entropy_len,
+            *parks,
+            "{name}: whether the last checkpoint parks on EOI"
+        );
+        for case in &filled {
+            let label = format!("{name} {}", case.name);
+            let unfilled_name = case.name.replace("fill-", "");
+            let unfilled = cases
+                .iter()
+                .find(|other| other.name == unfilled_name)
+                .unwrap_or_else(|| panic!("{label}: no tail without fill"));
+            let bytes = with_jpeg_scan_tail(clean, &case.tail);
+            let plan = plan_for(&bytes);
+            let unfilled_plan = plan_for(&with_jpeg_scan_tail(clean, &unfilled.tail));
+            let (packet, warning) = kept_packet(&plan, &label);
+            let (unfilled_packet, unfilled_warning) =
+                kept_packet(&unfilled_plan, &format!("{name} {unfilled_name}"));
+            assert!(same_packet(packet, unfilled_packet), "{label}: packet");
+            assert_eq!(warning, unfilled_warning, "{label}");
+            let expected = match case.outcome {
+                ScanTailOutcome::Accepted | ScanTailOutcome::MissingEoi => None,
+                ScanTailOutcome::Recovery { bytes, marker } => {
+                    Some(Warning::ExtraneousData { bytes, marker })
+                }
+                ScanTailOutcome::Rejected { .. } => panic!("{label}: a rejected tail"),
+            };
+            assert_eq!(warning, expected.as_ref(), "{label}");
+            if warning.is_none() {
+                assert!(same_packet(packet, clean_packet), "{label}: clean packet");
+                assert!(plan.fast_packet().is_some(), "{label}");
+                assert_eq!(plan.batch_summary(), clean_plan.batch_summary(), "{label}");
+            }
+            // Where a Huffman code's lookahead passes the end of an input
+            // without EOI, CPU decode fails before it judges the end of the
+            // scan; the plan builds without decoding pixels.
+            if let Ok((_, outcome)) = rgb8_decode(&bytes, false) {
+                let extraneous = outcome
+                    .warnings
+                    .iter()
+                    .find(|warning| matches!(warning, Warning::ExtraneousData { .. }));
+                assert_eq!(warning, extraneous, "{label}: CPU decode");
+                cpu_checked += 1;
+            }
+        }
+    }
+    assert!(
+        cpu_checked >= seeds.len() * (filled.len() - 1),
+        "{cpu_checked}"
+    );
+}
+
+/// Fill before the restart markers inside a scan is not data either: CPU
+/// decode returns the clean image, and the plan keeps its packet.
+#[test]
+fn fill_before_restart_markers_leaves_the_clean_packet() {
+    let clean = encoded(crate::JpegSubsampling::Ybr422, (48, 32), Some(1), false);
+    let scan_offset = Decoder::new(&clean).expect("decoder").plan.scan_offset;
+    let (header, scan) = clean.split_at(scan_offset);
+    let mut filled = header.to_vec();
+    let mut restarts = 0;
+    for (index, &byte) in scan.iter().enumerate() {
+        if byte == 0xff && matches!(scan.get(index + 1), Some(0xd0..=0xd7)) {
+            filled.extend_from_slice(&[0xff; 3]);
+            restarts += 1;
+        }
+        filled.push(byte);
+    }
+    assert_eq!(restarts, 11);
+
+    let (pixels, outcome) = rgb8_decode(&filled, true).expect("CPU decode with fill");
+    assert_eq!(pixels, rgb8_decode(&clean, true).expect("clean decode").0);
+    assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+    let plan = plan_for(&filled);
+    let clean_plan = plan_for(&clean);
+    assert!(same_packet(
+        plan.fast_packet().expect("ready packet").as_packet(),
+        clean_plan.fast_packet().expect("clean packet").as_packet(),
+    ));
 }
 
 #[test]

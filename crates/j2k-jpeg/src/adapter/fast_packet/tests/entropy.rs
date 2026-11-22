@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::adapter::fast_packet::entropy::extract_entropy_segments_with_cap;
+use crate::adapter::fast_packet::entropy::{
+    extract_entropy_segments_with_cap, inspect_entropy_segments_allow_missing_eoi,
+};
 use crate::adapter::fast_packet::FastPacketError;
 use crate::error::JpegError;
+use j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;
 
 #[test]
 fn entropy_extraction_ignores_trailing_bytes_when_reserving() {
@@ -69,4 +72,23 @@ fn entropy_extraction_bounds_entropy_and_restart_offsets_together() {
             cap: 0,
         })
     ));
+}
+
+/// Fill bytes before a marker (T.81 B.1.1.2) are not entropy data, and
+/// `FF FF 00` is one stuffed 0xFF, as CPU decode reads them.
+#[test]
+fn entropy_extraction_skips_fill_before_markers() {
+    let bytes = [
+        0x11, 0xff, 0xff, 0x00, 0x22, 0xff, 0xff, 0xd0, 0x33, 0xff, 0xff, 0xff, 0xd9,
+    ];
+    let segments =
+        extract_entropy_segments_with_cap(&bytes, Some(1), DEFAULT_MAX_HOST_ALLOCATION_BYTES)
+            .expect("markers after fill");
+    assert_eq!(segments.entropy_bytes, [0x11, 0xff, 0x22, 0x33]);
+    assert_eq!(segments.restart_offsets, [0, 3]);
+
+    let layout = inspect_entropy_segments_allow_missing_eoi(&[0x11, 0x22, 0xff, 0xff], None)
+        .expect("input that ends in fill");
+    assert_eq!(layout.entropy_len, 2);
+    assert_eq!(layout.restart_count, 1);
 }
