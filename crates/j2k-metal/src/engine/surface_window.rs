@@ -39,6 +39,15 @@ fn rows_end(offset: usize, pitch: usize, rows: usize, row_bytes: usize) -> Optio
         .checked_add(offset)
 }
 
+/// Whether `rows` rows of `row_bytes` at `offset` with `pitch` lie inside a
+/// buffer of `len` bytes, and every byte index the copy kernels compute for
+/// them, in 32 bits, fits.
+fn rows_fit(offset: usize, pitch: usize, rows: usize, row_bytes: usize, len: usize) -> bool {
+    pitch >= row_bytes
+        && rows_end(offset, pitch, rows, row_bytes)
+            .is_some_and(|end| end <= len && end <= u32::MAX as usize + 1)
+}
+
 /// Copies rows `rows` of the completed Metal `surface` into `window`, whose
 /// first row receives the first of them, on the current runtime's queue,
 /// and waits for the copy.
@@ -86,20 +95,18 @@ pub(crate) fn copy_surface_rows_into_window(
         .ok_or_else(|| Error::MetalKernel {
             message: "J2K Metal surface window source offset overflows usize".to_string(),
         })?;
-    let fits = |offset, pitch, len, row_bytes| {
-        pitch >= row_bytes
-            && rows_end(offset, pitch, row_count, row_bytes).is_some_and(|end| end <= len)
-    };
-    if !fits(
+    if !rows_fit(
         source_offset,
         surface.pitch_bytes,
-        source.length(),
+        row_count,
         row_bytes,
-    ) || !fits(
+        source.length(),
+    ) || !rows_fit(
         window.offset_bytes,
         window.pitch_bytes,
-        window.buffer.length(),
+        row_count,
         window_row_bytes,
+        window.buffer.length(),
     ) {
         return Err(Error::MetalStateInvariant {
             state: "J2K Metal surface window copy",
@@ -131,4 +138,21 @@ pub(crate) fn copy_surface_rows_into_window(
         encoder.endEncoding();
         commit_and_wait_metal(&command_buffer)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rows_fit;
+
+    /// The copy kernels index bytes in 32 bits, so rows that start below
+    /// 4 GiB but end past it would wrap and overwrite the buffer's first
+    /// rows. Such copies are rejected, as those starting past 4 GiB were.
+    #[test]
+    fn row_copies_stay_within_32_bit_byte_indices() {
+        let end = u32::MAX as usize + 1;
+        assert!(rows_fit(end - 200, 100, 2, 100, usize::MAX));
+        assert!(!rows_fit(end - 199, 100, 2, 100, usize::MAX));
+        assert!(!rows_fit(0, 100, 2, 100, 199), "past the buffer");
+        assert!(!rows_fit(0, 99, 2, 100, usize::MAX), "pitch under a row");
+    }
 }
