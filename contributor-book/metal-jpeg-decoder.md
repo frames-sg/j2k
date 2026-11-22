@@ -69,10 +69,13 @@ Don't widen `Auto` for a workload class unless the matching
 - **Pipelines** are built once per Metal device (by registry ID) and kept for
   the life of the process. Sessions share them but own their queues and
   mutable state. A failed initialization isn't cached.
-- **Validation happens up front.** Building a packet validates the entropy
-  stream, so a malformed Huffman stream fails in the constructor. Checkpoint
-  traversal uses the entropy-only `skip_block` and builds no coefficient
-  blocks.
+- **Validation happens up front.** Building a packet validates the whole
+  entropy stream; checkpoint traversal uses the entropy-only `skip_block` and
+  builds no coefficient blocks. Damaged entropy data leaves the decoder
+  without a packet (`JpegFastPacketState::MalformedEntropy`), so its requests
+  take hybrid decode, which fails a request that reads the damage and decodes
+  one that doesn't, as CPU decode does. Header errors still fail the
+  constructor.
 
 [storage-modes]: https://developer.apple.com/documentation/metal/choosing-a-resource-storage-mode-for-apple-gpus
 

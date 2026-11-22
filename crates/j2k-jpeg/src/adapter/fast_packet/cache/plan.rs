@@ -2,6 +2,7 @@
 
 use super::{JpegPlanCacheError, SharedJpegFastPacket, SharedJpegInput};
 use crate::adapter::device_plan::DeviceBatchSummary;
+use crate::adapter::fast_packet::FastPacketError;
 use crate::adapter::fast_packet::JpegFastPacketFamily;
 use crate::ColorSpace;
 
@@ -13,6 +14,12 @@ pub enum JpegFastPacketState {
     Unsupported,
     /// Exactly one validated fast-packet family is ready for an adapter.
     Ready(SharedJpegFastPacket),
+    /// The input has a supported packet family, but its entropy-coded data
+    /// is malformed, so no packet exists. CPU decode reports this damage for
+    /// requests that read it and decodes requests that stop before it, so
+    /// adapters with a CPU entropy route decode the input there; adapters
+    /// that need a packet return this error.
+    MalformedEntropy(FastPacketError),
 }
 
 #[derive(Clone, Debug)]
@@ -31,9 +38,10 @@ impl JpegCachedPlan {
     /// # Errors
     ///
     /// Returns an invariant error if a ready packet contradicts the device
-    /// batch summary. Parse, build, and allocation errors must be returned by
-    /// callers before constructing a cached plan; they are not cached as
-    /// [`JpegFastPacketState::Unsupported`].
+    /// batch summary. Parse, header, allocation, and internal errors must be
+    /// returned by callers before constructing a cached plan; they are not
+    /// cached as [`JpegFastPacketState::Unsupported`] or
+    /// [`JpegFastPacketState::MalformedEntropy`].
     pub fn try_new(
         input: SharedJpegInput,
         summary: DeviceBatchSummary,
@@ -44,7 +52,9 @@ impl JpegCachedPlan {
             + usize::from(summary.matches_fast_422)
             + usize::from(summary.matches_fast_444);
         match &packet_state {
-            JpegFastPacketState::Unsupported if family_count != 0 => {
+            JpegFastPacketState::Unsupported | JpegFastPacketState::MalformedEntropy(_)
+                if family_count != 0 =>
+            {
                 return Err(JpegPlanCacheError::Invariant(
                     "unsupported JPEG packet has a fast-family device batch summary",
                 ));
@@ -68,7 +78,7 @@ impl JpegCachedPlan {
                     ));
                 }
             }
-            JpegFastPacketState::Unsupported => {}
+            JpegFastPacketState::Unsupported | JpegFastPacketState::MalformedEntropy(_) => {}
         }
         Ok(Self {
             input,
@@ -106,7 +116,7 @@ impl JpegCachedPlan {
     #[must_use]
     pub const fn fast_packet(&self) -> Option<&SharedJpegFastPacket> {
         match &self.packet_state {
-            JpegFastPacketState::Unsupported => None,
+            JpegFastPacketState::Unsupported | JpegFastPacketState::MalformedEntropy(_) => None,
             JpegFastPacketState::Ready(packet) => Some(packet),
         }
     }
@@ -114,7 +124,7 @@ impl JpegCachedPlan {
     pub(super) fn retained_cache_bytes(&self) -> Result<usize, JpegPlanCacheError> {
         let input_bytes = self.input.retained_cache_bytes()?;
         let packet_bytes = match &self.packet_state {
-            JpegFastPacketState::Unsupported => 0,
+            JpegFastPacketState::Unsupported | JpegFastPacketState::MalformedEntropy(_) => 0,
             JpegFastPacketState::Ready(packet) => packet.retained_cache_bytes()?,
         };
         input_bytes

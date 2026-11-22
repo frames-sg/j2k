@@ -864,6 +864,98 @@ fn hybrid_regions_read_exactly_the_rows_cpu_region_decode_reads() {
     assert!(decoded > 50, "only {decoded} damaged regions decoded");
 }
 
+/// Fast-packet JPEGs whose entropy data is damaged (61 malformed-input
+/// harness cases, and case 10654 with a bogus marker after the last MCU) have
+/// no packet, so explicit Metal decodes them through hybrid decode: regions
+/// that stop before the damage decode as on the CPU, byte for byte, and
+/// requests that read it fail as CPU decode fails.
+#[test]
+fn explicit_metal_decodes_damaged_fast_packet_jpegs_as_cpu_decode_does() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let cases = harness_cases(&[
+        "jpeg/baseline-444-restart-67x45/dht/10822",
+        "jpeg/baseline-444-restart-67x45/file-bitflip/19812",
+        "jpeg/baseline-444-restart-67x45/file-bitflip/3282",
+        "jpeg/baseline-444-restart-67x45/scan-bitflip/18362",
+        "jpeg/baseline-444-restart-67x45/scan-bitflip/4964",
+        "jpeg/baseline-444-restart-67x45/scan-bitflip/6791",
+        "jpeg/baseline-444-restart-67x45/scan-byteset/1571",
+        "jpeg/baseline-444-restart-67x45/scan-byteset/19899",
+        "jpeg/baseline-444-restart-67x45/scan-byteset/4326",
+        "jpeg/baseline-444-restart-67x45/scan-fill-run/12910",
+        "jpeg/baseline-444-restart-67x45/scan-fill-run/5196",
+        "jpeg/baseline-444-restart-67x45/scan-splice/18507",
+        "jpeg/baseline-444-restart-67x45/scan-splice/3079",
+        "jpeg/baseline-444-restart-67x45/scan-splice/8038",
+        "jpeg/baseline-444-restart-67x45/scan-stuffed-run/14447",
+        "jpeg/baseline-444-restart-67x45/scan-stuffed-run/17753",
+        "jpeg/baseline-444-restart-67x45/sof/13983",
+        "jpeg/baseline-444-restart-67x45/truncate/16825",
+        "jpeg/baseline-444-restart-67x45/truncate/19580",
+        "jpeg/baseline-444-restart-67x45/truncate/6356",
+        "jpeg/gen-420-64x48-restart2/sof/10148",
+        "jpeg/gen-422-48x32-restart1/scan-bitflip/12701",
+        "jpeg/gen-422-48x32-restart1/scan-bitflip/16181",
+        "jpeg/gen-422-48x32-restart1/scan-bitflip/18762",
+        "jpeg/gen-422-48x32-restart1/scan-bitflip/4610",
+        "jpeg/gen-422-48x32-restart1/scan-bitflip/8293",
+        "jpeg/gen-422-48x32-restart1/scan-byteset/13861",
+        "jpeg/gen-422-48x32-restart1/scan-byteset/17573",
+        "jpeg/gen-422-48x32-restart1/scan-byteset/2696",
+        "jpeg/gen-422-48x32-restart1/scan-byteset/4349",
+        "jpeg/gen-422-48x32-restart1/scan-byteset/8206",
+        "jpeg/gen-422-48x32-restart1/scan-fill-run/12933",
+        "jpeg/gen-422-48x32-restart1/scan-fill-run/2464",
+        "jpeg/gen-422-48x32-restart1/scan-fill-run/260",
+        "jpeg/gen-422-48x32-restart1/scan-fill-run/4117",
+        "jpeg/gen-422-48x32-restart1/scan-fill-run/4668",
+        "jpeg/gen-422-48x32-restart1/scan-splice/12469",
+        "jpeg/gen-422-48x32-restart1/scan-splice/16877",
+        "jpeg/gen-422-48x32-restart1/scan-splice/5306",
+        "jpeg/gen-422-48x32-restart1/scan-stuffed-run/13368",
+        "jpeg/gen-422-48x32-restart1/scan-stuffed-run/2348",
+        "jpeg/gen-422-48x32-restart1/scan-stuffed-run/8409",
+        "jpeg/gen-422-48x32-restart1/scan-stuffed-run/9511",
+        "jpeg/gen-422-64x48/scan-bitflip/10523",
+        "jpeg/gen-422-64x48/scan-bitflip/13481",
+        "jpeg/gen-422-64x48/scan-bitflip/837",
+        "jpeg/gen-422-64x48/scan-fill-run/9595",
+        "jpeg/gen-422-64x48/sof/17454",
+        "jpeg/gen-422-64x48/truncate/13568",
+        "jpeg/gen-422-64x48/truncate/3215",
+        "jpeg/gen-444-48x40/scan-bitflip/13163",
+        "jpeg/gen-444-48x40/scan-bitflip/26",
+        "jpeg/gen-444-48x40/scan-bitflip/2810",
+        "jpeg/gen-444-48x40/scan-byteset/19282",
+        "jpeg/gen-444-48x40/scan-fill-run/3680",
+        "jpeg/gen-444-48x40/scan-splice/14091",
+        "jpeg/gen-444-48x40/scan-splice/16063",
+        "jpeg/gen-444-48x40/scan-splice/18035",
+        "jpeg/gen-444-48x40/truncate/10118",
+        "jpeg/gen-444-48x40/truncate/18499",
+        "jpeg/gen-444-48x40/truncate/8146",
+        "jpeg/gen-420-64x48/file-bitflip/10654",
+    ]);
+    let mut failures = Vec::new();
+    let mut decoded = 0;
+    for (name, jpeg) in &cases {
+        let dimensions = j2k_jpeg::Decoder::new(jpeg)
+            .expect("decoder")
+            .info()
+            .dimensions;
+        let mut requests = damaged_region_requests(dimensions);
+        requests.push(DecodeRequest::full(PixelFormat::Rgb8));
+        requests.push(DecodeRequest::scaled(PixelFormat::Rgb8, Downscale::Half));
+        for request in requests {
+            decoded += usize::from(check_against_cpu(name, jpeg, request, &mut failures));
+        }
+    }
+    assert_no_failures(&failures);
+    assert!(decoded > 200, "only {decoded} damaged requests decoded");
+}
+
 /// Region edges on and beside MCU boundaries for every layout and coding:
 /// windowed entropy decode must reproduce CPU region decode exactly.
 #[test]

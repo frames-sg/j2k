@@ -6,12 +6,13 @@ use super::super::{
 };
 use super::{rewrite_first_sof_quant_table_selector, unsupported_summary};
 use crate::adapter::{
-    build_fast420_packet, summarize_device_batch, DeviceBatchSummary, JpegFastPacketFamily,
+    build_fast420_packet, build_fast444_packet, summarize_device_batch, DeviceBatchSummary,
+    JpegFastPacketFamily,
 };
 use crate::{ColorSpace, Decoder};
 use j2k_test_support::{
     rgb_app14_8x8_jpeg, JPEG_BASELINE_420_16X16, JPEG_BASELINE_422_16X8, JPEG_BASELINE_444_8X8,
-    JPEG_GRAYSCALE_8X8,
+    JPEG_BASELINE_444_RESTART_67X45, JPEG_GRAYSCALE_8X8,
 };
 
 #[test]
@@ -98,6 +99,46 @@ fn malformed_decode_and_hard_packet_errors_remain_typed_and_uncached() {
     ));
     assert_eq!(cache.diagnostics().entries, 0);
     assert!(cache.get(&invalid_table).is_none());
+}
+
+/// Damaged entropy data fails only the decodes that read it, so a plan for
+/// a supported family still builds: without a packet, carrying the packet
+/// error, and cached like any other plan.
+#[test]
+fn damaged_entropy_leaves_a_plan_without_a_packet_that_carries_the_error() {
+    let mut damaged = JPEG_BASELINE_444_RESTART_67X45.to_vec();
+    let cut = damaged.len() * 3 / 4;
+    damaged.truncate(if damaged[cut - 1] == 0xff {
+        cut - 1
+    } else {
+        cut
+    });
+    damaged.extend_from_slice(&[0xff, 0xd9]);
+    let packet_error = build_fast444_packet(&damaged).expect_err("damaged packet");
+
+    let input = SharedJpegInput::try_copy_from_slice(&damaged).expect("copy damaged input");
+    let plan = JpegCachedPlan::build(input).expect("plan for damaged entropy");
+    assert!(
+        matches!(plan.packet_state(), JpegFastPacketState::MalformedEntropy(error) if *error == packet_error),
+        "{:?}",
+        plan.packet_state()
+    );
+    assert!(plan.fast_packet().is_none());
+    assert_eq!(plan.batch_summary(), {
+        let decoder = Decoder::new(&damaged).expect("decoder");
+        DeviceBatchSummary {
+            matches_fast_444: false,
+            ..summarize_device_batch(&decoder, 4)
+        }
+    });
+
+    let mut cache = JpegPlanCache::new();
+    let cached = cache.resolve(&damaged).expect("resolve damaged input");
+    assert!(matches!(
+        cached.packet_state(),
+        JpegFastPacketState::MalformedEntropy(_)
+    ));
+    assert_eq!(cache.diagnostics().entries, 1);
 }
 
 #[test]

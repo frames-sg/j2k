@@ -58,6 +58,12 @@ pub(super) fn materialize_packet_state(
             clear_fast_families(summary);
             Ok(JpegFastPacketState::Unsupported)
         }
+        // Damaged entropy data fails only the requests that read it, so it
+        // leaves the plan without a packet rather than failing the input.
+        Err(error) if error.is_malformed_entropy() => {
+            clear_fast_families(summary);
+            Ok(JpegFastPacketState::MalformedEntropy(error))
+        }
         Err(error) => Err(error.into()),
     }
 }

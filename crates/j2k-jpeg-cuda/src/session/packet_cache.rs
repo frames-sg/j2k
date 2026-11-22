@@ -8,8 +8,8 @@ use std::sync::{
 };
 
 use j2k_jpeg::adapter::{
-    decoder_retained_allocation_bytes, JpegCachedPlan, JpegCachedPlanBuildError, JpegPlanCache,
-    JpegPlanCacheDiagnostics, SharedJpegFastPacket,
+    decoder_retained_allocation_bytes, JpegCachedPlan, JpegCachedPlanBuildError,
+    JpegFastPacketState, JpegPlanCache, JpegPlanCacheDiagnostics, SharedJpegFastPacket,
 };
 use j2k_jpeg::Decoder as CpuDecoder;
 
@@ -108,6 +108,11 @@ impl OwnedPacketPlanCache {
                 });
             }
         };
+        if let JpegFastPacketState::MalformedEntropy(error) = plan.packet_state() {
+            // CUDA decodes only through packets, and only whole images, so it
+            // reports the damage as CPU full decode does.
+            return Err(Error::FastPacket(error.clone()));
+        }
         let Some(packet) = plan.fast_packet().cloned() else {
             return Ok(None);
         };

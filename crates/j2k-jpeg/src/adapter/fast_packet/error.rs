@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::error::JpegError;
+use crate::error::{JpegError, MarkerKind};
 use crate::info::{ColorSpace, SofKind};
 use j2k_core::CodecError;
 
@@ -63,6 +63,28 @@ impl FastPacketError {
                 | Self::UnsupportedSampling
                 | Self::UnsupportedComponentOrder
                 | Self::EntropyMarkerUnsupported { .. }
+        )
+    }
+
+    /// Whether malformed entropy-coded data, rather than the header, a
+    /// resource limit, or an internal failure, kept the packet from being
+    /// built: a bad Huffman code, restart marker, or marker inside the scan,
+    /// or a scan that ends early. CPU decode of a request that reads only
+    /// MCUs before the damage still succeeds.
+    pub(crate) const fn is_malformed_entropy(&self) -> bool {
+        matches!(
+            self,
+            Self::TruncatedEntropy
+                | Self::Decode(
+                    JpegError::HuffmanDecode { .. }
+                        | JpegError::RestartMismatch { .. }
+                        | JpegError::UnexpectedEoi { .. }
+                        | JpegError::UnexpectedMarker { .. }
+                        | JpegError::Truncated { .. }
+                        | JpegError::MissingMarker {
+                            marker: MarkerKind::Eoi,
+                        }
+                )
         )
     }
 }
