@@ -244,6 +244,18 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   Apple M5 Max a lossless 16384 x 16384 RGB8 image in 1024 x 1024 tiles
   decodes in 1.1 s (0.22 s for HTJ2K); the CPU takes 1.3 s (0.11 s).
 
+- Explicit Metal region and reduced-resolution decodes of a tiled image,
+  RGBA8 decodes of a tiled RGB image, and `J2kDecoder::decode_into_metal`
+  of a tiled image now decode a group of tiles at a time, as full decodes
+  do, instead of one GPU round trip per sub-band of each tile;
+  `decode_into_metal` rejected tiled images with `MetalDirectFallback`. On
+  an Apple M5 Max, a half-size decode of a lossless 2048 x 2048 RGB8 image
+  in 256 x 256 tiles went from 4.3 s to 13 ms (1.2 s to 7 ms for HTJ2K), a
+  region of it from 1.6 s to 9 ms, and an RGBA8 decode from 6.7 s to 30 ms.
+  A half-size decode of a 16384 x 16384 Gray8 image in 1024 x 1024 tiles
+  went from 16 s to 0.2 s, and the same RGB8 image, which failed, now
+  decodes at half size in 0.34 s. Decoded pixels are unchanged.
+
 - **Behavior change:** under `Auto`, a half-size Metal decode of a
   codestream with more than one tile now runs on the CPU, as full RGB8
   decodes of such codestreams already did. The routing measurements cover

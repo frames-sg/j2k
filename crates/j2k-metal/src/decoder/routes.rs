@@ -56,6 +56,40 @@ impl J2kDecoder<'_> {
         upload_surface(out, dims, fmt, BackendRequest::Cpu)
     }
 
+    /// Decodes `roi` at `scale` of a multi-tile image a group of tiles at a
+    /// time, or returns `None` for an image that doesn't take that route.
+    #[cfg(target_os = "macos")]
+    fn decode_tiled_region_scaled_to_metal_surface(
+        &mut self,
+        fmt: PixelFormat,
+        roi: Rect,
+        scale: Downscale,
+        session: Option<&MetalBackendSession>,
+    ) -> Result<Option<Surface>, Error> {
+        if !self.is_multi_tile()? {
+            return Ok(None);
+        }
+        let device_request = if scale == Downscale::None {
+            j2k::DeviceDecodeRequest::Region { roi }
+        } else {
+            j2k::DeviceDecodeRequest::RegionScaled { roi, scale }
+        };
+        let region =
+            DeviceDecodePlan::for_reference_grid(self.inner.reference_grid(), device_request)?
+                .output_rect();
+        let Ok(reduction) = u8::try_from(scale.denominator().trailing_zeros()) else {
+            return Ok(None);
+        };
+        self.decode_tiled_direct_to_surface(
+            super::tiled::TiledRequest {
+                fmt,
+                reduction,
+                region: Some(region),
+            },
+            session,
+        )
+    }
+
     #[cfg(target_os = "macos")]
     fn decode_region_scaled_to_metal_surface(
         &mut self,
@@ -63,6 +97,11 @@ impl J2kDecoder<'_> {
         roi: Rect,
         scale: Downscale,
     ) -> Result<Surface, Error> {
+        if let Some(surface) =
+            self.decode_tiled_region_scaled_to_metal_surface(fmt, roi, scale, None)?
+        {
+            return Ok(surface);
+        }
         if let Some(surface) =
             crate::hybrid::decode_region_scaled_direct_to_surface(self.bytes, fmt, roi, scale)?
         {
@@ -79,6 +118,11 @@ impl J2kDecoder<'_> {
         scale: Downscale,
         session: &MetalBackendSession,
     ) -> Result<Surface, Error> {
+        if let Some(surface) = crate::engine::with_runtime_for_session(session, |_| {
+            self.decode_tiled_region_scaled_to_metal_surface(fmt, roi, scale, Some(session))
+        })? {
+            return Ok(surface);
+        }
         if let Some(surface) = crate::hybrid::decode_region_scaled_direct_to_surface_with_session(
             self.bytes, fmt, roi, scale, session,
         )? {

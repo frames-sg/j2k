@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Full-image Metal decode of multi-tile codestreams, a rectangle of whole
-//! tiles at a time.
+//! Metal decodes of multi-tile codestreams, a rectangle of tiles at a time:
+//! full, region and reduced-resolution requests, RGBA8 output of RGB images,
+//! and `decode_into_metal`.
 //!
 //! The single-tile builders in `direct_paths` reject multi-tile images, which
 //! otherwise decode tile by tile through the native decoder's hooks: each
@@ -22,6 +23,12 @@
 //! doesn't fit is an error, as an oversized allocation is for a single-tile
 //! image. An output larger than one allocation is kept in bands of rows,
 //! each in its own buffer.
+//!
+//! A region request plans only the tiles it covers, each group pruned to
+//! what its stores read, and a reduced one plans the tiles of the reduced
+//! image. RGBA8 output decodes RGB8 groups and makes them opaque as they are
+//! copied, and a destination receives every group's copy in place of a new
+//! output.
 
 mod groups;
 mod output;
@@ -32,6 +39,7 @@ use std::sync::Arc;
 use objc2_metal::MTLDevice as _;
 
 use j2k_core::PixelFormat;
+use j2k_metal_support::MetalImageDestination;
 use j2k_native::{DecoderContext as NativeDecoderContext, Image as NativeImage};
 
 use self::groups::{TileGrid, TileGroup, TileRect};
@@ -212,6 +220,117 @@ impl TiledGroupPlan {
     }
 }
 
+/// What a tiled decode writes: `region` of the image at `reduction`
+/// resolution levels, in `fmt`.
+#[derive(Clone, Copy)]
+pub(super) struct TiledRequest {
+    pub(super) fmt: PixelFormat,
+    pub(super) reduction: u8,
+    /// The output rectangle on the reduced image, or `None` for all of it.
+    pub(super) region: Option<j2k_core::Rect>,
+}
+
+impl TiledRequest {
+    pub(super) const fn full(fmt: PixelFormat) -> Self {
+        Self {
+            fmt,
+            reduction: 0,
+            region: None,
+        }
+    }
+}
+
+/// The part of `tile` inside `region`, if any.
+fn clip(tile: TileRect, region: TileRect) -> Option<TileRect> {
+    let x0 = tile.0.max(region.0);
+    let y0 = tile.1.max(region.1);
+    let x1 = tile
+        .0
+        .saturating_add(tile.2)
+        .min(region.0.saturating_add(region.2));
+    let y1 = tile
+        .1
+        .saturating_add(tile.3)
+        .min(region.1.saturating_add(region.3));
+    (x0 < x1 && y0 < y1).then(|| (x0, y0, x1 - x0, y1 - y0))
+}
+
+/// An estimate of the device bytes per output pixel of a group of `image`'s
+/// tiles decoded into `fmt`, from `coded_bytes` of codestream.
+fn group_bytes_per_pixel(
+    image: &NativeImage<'_>,
+    coded_bytes: usize,
+    fmt: PixelFormat,
+    color: bool,
+) -> usize {
+    let components = if color { 3 } else { 1 };
+    let samples = (image.width() as usize)
+        .saturating_mul(image.height() as usize)
+        .saturating_mul(components)
+        .max(1);
+    // Coded bytes are charged at the image's average rate; each group's
+    // plan is checked against the budget once it is built.
+    let classic_scratch = if image.uses_high_throughput_block_coding() {
+        0
+    } else {
+        CLASSIC_SCRATCH_BYTES_PER_SAMPLE
+    };
+    let color_plane = if color {
+        COLOR_PLANE_BYTES_PER_SAMPLE
+    } else {
+        0
+    };
+    let per_sample =
+        COMPUTE_BYTES_PER_SAMPLE + color_plane + classic_scratch + coded_bytes.div_ceil(samples);
+    components * per_sample + fmt.bytes_per_pixel()
+}
+
+/// Plans the groups of one tiled decode.
+struct GroupPlanner<'s, 'a> {
+    image: &'s NativeImage<'a>,
+    context: &'s mut NativeDecoderContext<'a>,
+    bytes: &'a [u8],
+    session: Option<&'s MetalBackendSession>,
+    color: bool,
+    /// Whether the plans store a region that doesn't cover whole tiles, and
+    /// so drop the coefficients and transform rows outside it.
+    prune: bool,
+    /// The codestream copy every HTJ2K group's payload ranges point into.
+    shared_input: Option<Arc<[u8]>>,
+}
+
+impl GroupPlanner<'_, '_> {
+    /// The prepared plan of `rect`, or `None` when the image can't take
+    /// this route.
+    fn plan(&mut self, rect: TileRect) -> Result<Option<TiledGroupPlan>, Error> {
+        if self.shared_input.is_none() && self.image.uses_high_throughput_block_coding() {
+            if !referenced_payload_copy_is_bounded(self.bytes.len()) {
+                return Ok(None);
+            }
+            self.shared_input = Some(Arc::from(self.bytes));
+        }
+        let scope = TiledPlanScope::Tiles {
+            rect,
+            input: self.shared_input.as_ref(),
+        };
+        let (image, context, bytes, prune) =
+            (self.image, &mut *self.context, self.bytes, self.prune);
+        let mut build = || {
+            Ok(if self.color {
+                build_prepared_tiled_color_plan(image, context, bytes, scope, prune)?
+                    .map(|plan| TiledGroupPlan::Color(Arc::new(plan)))
+            } else {
+                build_prepared_tiled_gray_plan(image, context, bytes, scope, prune)?
+                    .map(|plan| TiledGroupPlan::Gray(Arc::new(plan)))
+            })
+        };
+        match self.session {
+            Some(session) => crate::engine::with_runtime_for_session(session, |_| build()),
+            None => build(),
+        }
+    }
+}
+
 impl J2kDecoder<'_> {
     /// Whether the codestream has more than one tile.
     pub(super) fn is_multi_tile(&mut self) -> Result<bool, Error> {
@@ -222,32 +341,83 @@ impl J2kDecoder<'_> {
             .is_some_and(|image| image.tile_count() > 1))
     }
 
-    /// Decodes a multi-tile image into a new surface, whole groups of tiles
-    /// at a time.
+    /// Decodes `request` of a multi-tile image into a new surface, whole
+    /// groups of tiles at a time.
     ///
     /// Returns `None` for a single-tile image, for a format the direct
     /// executors don't write, and for an image the referenced planners or the
     /// Metal kernels don't support, which then take the per-tile route.
     pub(super) fn decode_tiled_direct_to_surface(
         &mut self,
-        fmt: PixelFormat,
+        request: TiledRequest,
         session: Option<&MetalBackendSession>,
     ) -> Result<Option<Surface>, Error> {
-        // RGBA output of an RGB plan takes another route, as for one tile.
-        let color = match fmt {
-            PixelFormat::Gray8 | PixelFormat::Gray16 => false,
-            PixelFormat::Rgb8 | PixelFormat::Rgb16 => true,
-            _ => return Ok(None),
+        Ok(match self.decode_tiled(request, None, session)? {
+            TiledDecode::Surface(surface) => Some(surface),
+            TiledDecode::Declined | TiledDecode::Written => None,
+        })
+    }
+
+    /// Decodes a multi-tile image into the caller's `destination`, already
+    /// validated for the image in its format. Returns whether it did; see
+    /// [`Self::decode_tiled_direct_to_surface`] for when it doesn't.
+    pub(super) fn decode_tiled_direct_into(
+        &mut self,
+        destination: &MetalImageDestination,
+        session: Option<&MetalBackendSession>,
+    ) -> Result<bool, Error> {
+        let request = TiledRequest::full(destination.layout().pixel_format());
+        Ok(matches!(
+            self.decode_tiled(request, Some(destination), session)?,
+            TiledDecode::Written
+        ))
+    }
+
+    /// Decodes `request` into `destination`, or into a new surface.
+    fn decode_tiled(
+        &mut self,
+        request: TiledRequest,
+        destination: Option<&MetalImageDestination>,
+        session: Option<&MetalBackendSession>,
+    ) -> Result<TiledDecode, Error> {
+        // RGBA output of an RGB image decodes as RGB, made opaque as it is
+        // copied into the output.
+        let (color, plan_fmt) = match request.fmt {
+            PixelFormat::Gray8 | PixelFormat::Gray16 => (false, request.fmt),
+            PixelFormat::Rgb8 | PixelFormat::Rgb16 => (true, request.fmt),
+            PixelFormat::Rgba8 => (true, PixelFormat::Rgb8),
+            _ => return Ok(TiledDecode::Declined),
         };
         if !self.is_multi_tile()? {
-            return Ok(None);
+            return Ok(TiledDecode::Declined);
         }
-        let device = match session {
-            Some(session) => session.device_handle().clone(),
-            None => crate::engine::current_runtime()?.device().clone(),
+        let reduced = match request.reduction {
+            0 => None,
+            levels => Some(
+                NativeImage::new_with_reduction(
+                    self.bytes,
+                    &j2k_native::DecodeSettings::default(),
+                    levels,
+                )
+                .map_err(native_decode_error)?,
+            ),
         };
+        let Some(image) = reduced.as_ref().or(self.native_image.as_ref()) else {
+            return Err(Error::Decode(adapter_backend_error(
+                "native image cache missing".to_string(),
+            )));
+        };
+        let full = (0, 0, image.width(), image.height());
+        let region = request
+            .region
+            .map_or(full, |rect| (rect.x, rect.y, rect.w, rect.h));
+        let tiles = region_tiles(image, full, region)?;
+        if tiles.is_empty() {
+            return Ok(TiledDecode::Declined);
+        }
+        let device = target_device(session, destination)?;
         let budget = tile_group_budget(&device);
-        let (tiles, per_pixel) = self.tile_rects_and_cost(fmt, color)?;
+        let per_pixel = group_bytes_per_pixel(image, self.bytes.len(), plan_fmt, color);
         let grid = TileGrid::new(&tiles)?;
         let cost = |&(_, _, width, height): &TileRect| {
             (width as usize)
@@ -255,201 +425,263 @@ impl J2kDecoder<'_> {
                 .saturating_mul(per_pixel)
         };
         let mut groups = grid.groups(cost, budget)?;
+        let mut planner = GroupPlanner {
+            image,
+            context: &mut self.native_context,
+            bytes: self.bytes,
+            session,
+            color,
+            prune: region != full,
+            shared_input: None,
+        };
+        let mut prepared = None;
         if let [whole] = groups.as_slice() {
-            let whole = whole.clone();
-            let Some(plan) = self.whole_image_plan(color, device.registryID(), session)? else {
-                return Ok(None);
-            };
-            let bytes = plan.device_bytes(grid.rect(&whole), fmt)?;
-            if bytes <= budget {
-                return plan.execute(fmt, session);
+            // The decoder keeps the plan of a whole full-resolution image.
+            let cache = (region == full && reduced.is_none())
+                .then_some((&mut self.tiled_plans, device.registryID()));
+            let direct = destination.is_none() && plan_fmt == request.fmt;
+            match decode_sole_group(&mut planner, cache, &grid, whole, budget, plan_fmt, direct)? {
+                SoleGroup::Declined => return Ok(TiledDecode::Declined),
+                SoleGroup::Decoded(surface) => return Ok(TiledDecode::Surface(surface)),
+                SoleGroup::Prepared(plan) => prepared = Some(plan),
+                SoleGroup::Split(halves) => {
+                    self.tiled_plans = TiledPlans::default();
+                    groups.clear();
+                    groups.extend(halves);
+                }
             }
-            // The codestream carries more coded data than the estimate:
-            // decode it in two groups instead, without keeping the plan.
-            self.tiled_plans = TiledPlans::default();
-            let (first, second) = whole
-                .split()
-                .ok_or_else(|| tile_over_budget(bytes, budget))?;
-            groups.clear();
-            groups.extend([first, second]);
         }
-        self.decode_tile_groups(fmt, color, session, &grid, groups, budget)
-    }
-
-    /// The image's tile rectangles, and an estimate of the device bytes per
-    /// pixel of a group of them.
-    fn tile_rects_and_cost(
-        &mut self,
-        fmt: PixelFormat,
-        color: bool,
-    ) -> Result<(Vec<TileRect>, usize), Error> {
-        let Some(image) = self.native_image.as_ref() else {
-            return Err(Error::Decode(adapter_backend_error(
-                "native image cache missing".to_string(),
-            )));
+        let dimensions = (region.2, region.3);
+        let output = match destination {
+            Some(destination) => TiledOutput::destination(destination, dimensions, request.fmt),
+            None => TiledOutput::allocate(&device, dimensions, request.fmt)?,
         };
-        let tiles = image.output_tile_rects().map_err(native_decode_error)?;
-        let components = if color { 3 } else { 1 };
-        let samples = (image.width() as usize)
-            .saturating_mul(image.height() as usize)
-            .saturating_mul(components)
-            .max(1);
-        // Coded bytes are charged at the image's average rate; each group's
-        // plan is checked against the budget once it is built.
-        let classic_scratch = if image.uses_high_throughput_block_coding() {
-            0
-        } else {
-            CLASSIC_SCRATCH_BYTES_PER_SAMPLE
-        };
-        let color_plane = if color {
-            COLOR_PLANE_BYTES_PER_SAMPLE
-        } else {
-            0
-        };
-        let per_sample = COMPUTE_BYTES_PER_SAMPLE
-            + color_plane
-            + classic_scratch
-            + self.bytes.len().div_ceil(samples);
-        Ok((tiles, components * per_sample + fmt.bytes_per_pixel()))
-    }
-
-    /// The decoder's whole-image plan, built and kept on first use.
-    fn whole_image_plan(
-        &mut self,
-        color: bool,
-        device_registry_id: u64,
-        session: Option<&MetalBackendSession>,
-    ) -> Result<Option<TiledGroupPlan>, Error> {
-        if color {
-            if let Some(plan) =
-                TiledPlan::for_device(self.tiled_plans.color.as_ref(), device_registry_id)
-            {
-                return Ok(Some(TiledGroupPlan::Color(plan)));
-            }
-            let plan = self.build_tiled_plan(session, |image, context, bytes| {
-                build_prepared_tiled_color_plan(image, context, bytes, TiledPlanScope::Image)
-            })?;
-            self.tiled_plans.color = plan.clone().map(|plan| TiledPlan {
-                device_registry_id,
-                plan,
-            });
-            return Ok(plan.map(TiledGroupPlan::Color));
+        if !decode_tile_groups(
+            &mut planner,
+            &grid,
+            groups,
+            prepared,
+            budget,
+            plan_fmt,
+            (region.0, region.1),
+            &output,
+        )? {
+            return Ok(TiledDecode::Declined);
         }
-        if let Some(plan) =
-            TiledPlan::for_device(self.tiled_plans.gray.as_ref(), device_registry_id)
-        {
-            return Ok(Some(TiledGroupPlan::Gray(plan)));
-        }
-        let plan = self.build_tiled_plan(session, |image, context, bytes| {
-            build_prepared_tiled_gray_plan(image, context, bytes, TiledPlanScope::Image)
-        })?;
-        self.tiled_plans.gray = plan.clone().map(|plan| TiledPlan {
-            device_registry_id,
-            plan,
-        });
-        Ok(plan.map(TiledGroupPlan::Gray))
-    }
-
-    /// Decodes `groups` one after another into one output buffer. Each group
-    /// is planned, checked against `budget` (and split when its coded data
-    /// makes it larger), decoded into its own surface, and copied into place
-    /// before the next is planned.
-    fn decode_tile_groups(
-        &mut self,
-        fmt: PixelFormat,
-        color: bool,
-        session: Option<&MetalBackendSession>,
-        grid: &TileGrid<'_>,
-        mut groups: Vec<TileGroup>,
-        budget: usize,
-    ) -> Result<Option<Surface>, Error> {
-        let Some(image) = self.native_image.as_ref() else {
-            return Err(Error::Decode(adapter_backend_error(
-                "native image cache missing".to_string(),
-            )));
-        };
-        let dimensions = (image.width(), image.height());
-        let ht = image.uses_high_throughput_block_coding();
-        let device = match session {
-            Some(session) => session.device_handle().clone(),
-            None => crate::engine::current_runtime()?.device().clone(),
-        };
-        let output = TiledOutput::allocate(&device, dimensions, fmt)?;
-        // HTJ2K payload ranges point into one copy of the codestream that
-        // every group's plan shares.
-        let shared_input: Option<Arc<[u8]>> = if ht {
-            if !referenced_payload_copy_is_bounded(self.bytes.len()) {
-                return Ok(None);
-            }
-            Some(Arc::from(self.bytes))
-        } else {
-            None
-        };
-        // A stack of the groups left, first on top. A split replaces one
-        // group by two of its tiles, so there are never more groups than
-        // tiles, the vector's capacity.
-        groups.reverse();
-        while let Some(group) = groups.pop() {
-            let rect = grid.rect(&group);
-            let scope = TiledPlanScope::Tiles {
-                rect,
-                input: shared_input.as_ref(),
-            };
-            let plan = if color {
-                self.build_tiled_plan(session, |image, context, bytes| {
-                    build_prepared_tiled_color_plan(image, context, bytes, scope)
-                })?
-                .map(TiledGroupPlan::Color)
-            } else {
-                self.build_tiled_plan(session, |image, context, bytes| {
-                    build_prepared_tiled_gray_plan(image, context, bytes, scope)
-                })?
-                .map(TiledGroupPlan::Gray)
-            };
-            let Some(plan) = plan else {
-                return Ok(None);
-            };
-            let bytes = plan.device_bytes(rect, fmt)?;
-            if bytes > budget {
-                let (first, second) = group
-                    .split()
-                    .ok_or_else(|| tile_over_budget(bytes, budget))?;
-                groups.extend([second, first]);
-                continue;
-            }
-            let Some(surface) = plan.execute(fmt, session)? else {
-                return Ok(None);
-            };
-            drop(plan);
-            output.write_group(session, &surface, rect)?;
-        }
-        output.into_surface().map(Some)
+        Ok(match output.finish()? {
+            Some(surface) => TiledDecode::Surface(surface),
+            None => TiledDecode::Written,
+        })
     }
 }
 
-impl<'a> J2kDecoder<'a> {
-    fn build_tiled_plan<P>(
-        &mut self,
-        session: Option<&MetalBackendSession>,
-        build: impl FnOnce(
-            &NativeImage<'a>,
-            &mut NativeDecoderContext<'a>,
-            &'a [u8],
-        ) -> Result<Option<P>, Error>,
-    ) -> Result<Option<Arc<P>>, Error> {
-        let bytes = self.bytes;
-        let (Some(image), native_context) = (self.native_image.as_ref(), &mut self.native_context)
-        else {
-            return Err(Error::Decode(adapter_backend_error(
-                "native image cache missing".to_string(),
-            )));
-        };
-        let plan = match session {
-            Some(session) => crate::engine::with_runtime_for_session(session, |_| {
-                build(image, native_context, bytes)
-            })?,
-            None => build(image, native_context, bytes)?,
-        };
-        Ok(plan.map(Arc::new))
+/// The outcome of a tiled decode.
+enum TiledDecode {
+    /// The image doesn't take this route.
+    Declined,
+    /// The new surface it decoded.
+    Surface(Surface),
+    /// It wrote the caller's destination.
+    Written,
+}
+
+/// The tiles of `image` (whose rectangle is `full`) inside `region`, each
+/// clipped to it, or none when `region` isn't inside the image.
+fn region_tiles(
+    image: &NativeImage<'_>,
+    full: TileRect,
+    region: TileRect,
+) -> Result<Vec<TileRect>, Error> {
+    if clip(region, full) != Some(region) {
+        return Ok(Vec::new());
     }
+    let mut tiles = crate::batch_allocation::try_vec(
+        image.tile_count() as usize,
+        "J2K Metal tiled decode tile rectangles",
+    )?;
+    tiles.extend(
+        image
+            .output_tile_rects()
+            .map_err(native_decode_error)?
+            .into_iter()
+            .filter_map(|tile| clip(tile, region)),
+    );
+    Ok(tiles)
+}
+
+/// The device a tiled decode runs on, which a destination must belong to.
+fn target_device(
+    session: Option<&MetalBackendSession>,
+    destination: Option<&MetalImageDestination>,
+) -> Result<crate::metal_types::Device, Error> {
+    let device = match session {
+        Some(session) => session.device_handle().clone(),
+        None => crate::engine::current_runtime()?.device().clone(),
+    };
+    if let Some(destination) = destination {
+        destination.validate_device(&device).map_err(|source| {
+            crate::error::metal_kernel_support_error(
+                "J2K Metal decode destination validation failed",
+                source,
+            )
+        })?;
+    }
+    Ok(device)
+}
+
+/// What becomes of an image whose tiles form one group.
+enum SoleGroup {
+    /// The image doesn't take this route.
+    Declined,
+    /// The group decoded straight into its surface.
+    Decoded(Surface),
+    /// The group's plan fits the budget, for a decode into another output.
+    Prepared(TiledGroupPlan),
+    /// The group's coded data took it over the budget; decode its halves.
+    Split([TileGroup; 2]),
+}
+
+/// Plans the one group `whole`, from the decoder's `cache` of the whole
+/// image's plan when there is one, and when `direct` decodes it straight
+/// into its surface in `fmt` if it fits the budget.
+fn decode_sole_group(
+    planner: &mut GroupPlanner<'_, '_>,
+    cache: Option<(&mut TiledPlans, u64)>,
+    grid: &TileGrid<'_>,
+    whole: &TileGroup,
+    budget: usize,
+    fmt: PixelFormat,
+    direct: bool,
+) -> Result<SoleGroup, Error> {
+    let rect = grid.rect(whole);
+    let plan = match cache {
+        Some((plans, device_registry_id)) => {
+            cached_whole_image_plan(plans, planner, device_registry_id)?
+        }
+        None => planner.plan(rect)?,
+    };
+    let Some(plan) = plan else {
+        return Ok(SoleGroup::Declined);
+    };
+    let bytes = plan.device_bytes(rect, fmt)?;
+    if bytes > budget {
+        // The codestream carries more coded data than the estimate: decode
+        // it in two groups instead, without keeping the plan.
+        let (first, second) = whole
+            .split()
+            .ok_or_else(|| tile_over_budget(bytes, budget))?;
+        return Ok(SoleGroup::Split([first, second]));
+    }
+    if !direct {
+        return Ok(SoleGroup::Prepared(plan));
+    }
+    Ok(match plan.execute(fmt, planner.session)? {
+        Some(surface) => SoleGroup::Decoded(surface),
+        None => SoleGroup::Declined,
+    })
+}
+
+/// The decoder's whole-image plan, built and kept on first use.
+fn cached_whole_image_plan(
+    plans: &mut TiledPlans,
+    planner: &mut GroupPlanner<'_, '_>,
+    device_registry_id: u64,
+) -> Result<Option<TiledGroupPlan>, Error> {
+    if planner.color {
+        if let Some(plan) = TiledPlan::for_device(plans.color.as_ref(), device_registry_id) {
+            return Ok(Some(TiledGroupPlan::Color(plan)));
+        }
+    } else if let Some(plan) = TiledPlan::for_device(plans.gray.as_ref(), device_registry_id) {
+        return Ok(Some(TiledGroupPlan::Gray(plan)));
+    }
+    let (image, context, bytes, color) = (
+        planner.image,
+        &mut *planner.context,
+        planner.bytes,
+        planner.color,
+    );
+    let mut build = || {
+        Ok(if color {
+            build_prepared_tiled_color_plan(image, context, bytes, TiledPlanScope::Image, false)?
+                .map(|plan| TiledGroupPlan::Color(Arc::new(plan)))
+        } else {
+            build_prepared_tiled_gray_plan(image, context, bytes, TiledPlanScope::Image, false)?
+                .map(|plan| TiledGroupPlan::Gray(Arc::new(plan)))
+        })
+    };
+    let plan = match planner.session {
+        Some(session) => crate::engine::with_runtime_for_session(session, |_| build())?,
+        None => build()?,
+    };
+    match &plan {
+        Some(TiledGroupPlan::Color(plan)) => {
+            plans.color = Some(TiledPlan {
+                device_registry_id,
+                plan: plan.clone(),
+            });
+        }
+        Some(TiledGroupPlan::Gray(plan)) => {
+            plans.gray = Some(TiledPlan {
+                device_registry_id,
+                plan: plan.clone(),
+            });
+        }
+        None => {}
+    }
+    Ok(plan)
+}
+
+/// Decodes `groups` one after another into `output`, which starts at
+/// `origin` of the image. Each group is planned (the first may come
+/// `prepared`), checked against `budget` (and split when its coded data
+/// makes it larger), decoded in `fmt` into its own surface, and copied into
+/// place before the next is planned. Returns `false` when a group can't take
+/// this route.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the groups, their planner and their output are one decode's state"
+)]
+fn decode_tile_groups(
+    planner: &mut GroupPlanner<'_, '_>,
+    grid: &TileGrid<'_>,
+    mut groups: Vec<TileGroup>,
+    mut prepared: Option<TiledGroupPlan>,
+    budget: usize,
+    fmt: PixelFormat,
+    origin: (u32, u32),
+    output: &TiledOutput<'_>,
+) -> Result<bool, Error> {
+    // A stack of the groups left, first on top. A split replaces one group
+    // by two of its tiles, so there are never more groups than tiles, the
+    // vector's capacity.
+    groups.reverse();
+    while let Some(group) = groups.pop() {
+        let rect = grid.rect(&group);
+        let plan = match prepared.take() {
+            Some(plan) => plan,
+            None => match planner.plan(rect)? {
+                Some(plan) => plan,
+                None => return Ok(false),
+            },
+        };
+        let bytes = plan.device_bytes(rect, fmt)?;
+        if bytes > budget {
+            let (first, second) = group
+                .split()
+                .ok_or_else(|| tile_over_budget(bytes, budget))?;
+            groups.extend([second, first]);
+            continue;
+        }
+        let Some(surface) = plan.execute(fmt, planner.session)? else {
+            return Ok(false);
+        };
+        drop(plan);
+        let (Some(x), Some(y)) = (rect.0.checked_sub(origin.0), rect.1.checked_sub(origin.1))
+        else {
+            return Err(accounting_error("a group lies outside the decoded region"));
+        };
+        let placed = (x, y, rect.2, rect.3);
+        output.write_group(planner.session, &surface, placed)?;
+    }
+    Ok(true)
 }

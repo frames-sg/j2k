@@ -159,7 +159,8 @@ impl J2kDecoder<'_> {
         fmt: PixelFormat,
     ) -> Result<Option<Surface>, Error> {
         if self.is_multi_tile()? {
-            return self.decode_tiled_direct_to_surface(fmt, None);
+            return self
+                .decode_tiled_direct_to_surface(super::tiled::TiledRequest::full(fmt), None);
         }
         if matches!(fmt, PixelFormat::Gray8 | PixelFormat::Gray16) {
             let Some(plan) = self.ensure_prepared_direct_gray_plan()? else {
@@ -194,7 +195,10 @@ impl J2kDecoder<'_> {
         session: &MetalBackendSession,
     ) -> Result<Option<Surface>, Error> {
         if self.is_multi_tile()? {
-            return self.decode_tiled_direct_to_surface(fmt, Some(session));
+            return self.decode_tiled_direct_to_surface(
+                super::tiled::TiledRequest::full(fmt),
+                Some(session),
+            );
         }
         if matches!(fmt, PixelFormat::Gray8 | PixelFormat::Gray16) {
             let Some(plan) = self.ensure_prepared_direct_gray_plan_with_session(fmt, session)?

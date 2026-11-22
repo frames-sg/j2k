@@ -8,6 +8,8 @@ use crate::decoder::tiled::{
 };
 
 mod bands;
+mod into;
+mod requests;
 use crate::engine::{
     metal_command_buffers_for_test, peak_direct_command_buffer_bytes_for_test,
     reset_metal_command_buffers_for_test, reset_peak_direct_command_buffer_bytes_for_test,

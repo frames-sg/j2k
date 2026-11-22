@@ -176,9 +176,10 @@ See [Metal decode](../crates/j2k-c/docs/api.md#metal-decode).
   `MetalDirectFallback`.
 - The full-image and tile-batch decodes also handle RGB with subsampled
   components.
-- A full-image decode of a tiled codestream works on a group of tiles at a
-  time and holds at most 512 MiB of device memory besides its output; a tile
-  too large to decode within that returns an error. An output larger than one
+- Full, region and reduced-resolution decodes of a tiled codestream, and
+  `decode_into_metal`, work on a group of tiles at a time and hold at most
+  512 MiB of device memory besides the output; a tile too large to decode
+  within that returns an error. An output larger than one
   Metal allocation (512 MiB) is kept in several buffers: read it with
   `Surface::download_into`, since `resident_metal_image` returns `None` for it.
 - Under `Auto`, full RGB8 and half-size decodes of a codestream with more

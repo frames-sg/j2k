@@ -11,15 +11,17 @@ use j2k_metal_support::dispatch_2d_pipeline;
 
 use super::abi::J2kCopyRowsParams;
 use super::{commit_and_wait_metal, new_command_buffer, new_compute_command_encoder, with_runtime};
-use crate::metal_types::Buffer;
+use crate::metal_types::BufferRef;
 use crate::{Error, Surface};
 
 /// Where the rows of a surface go in a larger output buffer.
 pub(crate) struct SurfaceWindow<'a> {
-    pub(crate) buffer: &'a Buffer,
+    pub(crate) buffer: &'a BufferRef,
     /// Byte offset of the rectangle's first sample.
     pub(crate) offset_bytes: usize,
     pub(crate) pitch_bytes: usize,
+    /// Whether an RGB8 surface's pixels become opaque RGBA8 pixels.
+    pub(crate) opaque_rgba8: bool,
 }
 
 fn copy_u32(value: usize, what: &'static str) -> Result<u32, Error> {
@@ -57,11 +59,23 @@ pub(crate) fn copy_surface_rows_into_window(
             reason: "the copied rows lie outside the surface",
         });
     }
+    if window.opaque_rgba8 && surface.fmt != j2k_core::PixelFormat::Rgb8 {
+        return Err(Error::MetalStateInvariant {
+            state: "J2K Metal surface window copy",
+            reason: "only an RGB8 surface widens to RGBA8",
+        });
+    }
     let row_bytes = (surface.dimensions.0 as usize)
         .checked_mul(surface.fmt.bytes_per_pixel())
         .ok_or_else(|| Error::MetalKernel {
             message: "J2K Metal surface window row size overflows usize".to_string(),
         })?;
+    // The window's rows: RGBA8 rows of the same pixels when they widen.
+    let window_row_bytes = if window.opaque_rgba8 {
+        row_bytes / 3 * 4
+    } else {
+        row_bytes
+    };
     let row_count = rows.len();
     if row_count == 0 || row_bytes == 0 {
         return Ok(());
@@ -72,24 +86,28 @@ pub(crate) fn copy_surface_rows_into_window(
         .ok_or_else(|| Error::MetalKernel {
             message: "J2K Metal surface window source offset overflows usize".to_string(),
         })?;
-    let fits = |offset, pitch, len| {
+    let fits = |offset, pitch, len, row_bytes| {
         pitch >= row_bytes
             && rows_end(offset, pitch, row_count, row_bytes).is_some_and(|end| end <= len)
     };
-    if !fits(source_offset, surface.pitch_bytes, source.length())
-        || !fits(
-            window.offset_bytes,
-            window.pitch_bytes,
-            window.buffer.length(),
-        )
-    {
+    if !fits(
+        source_offset,
+        surface.pitch_bytes,
+        source.length(),
+        row_bytes,
+    ) || !fits(
+        window.offset_bytes,
+        window.pitch_bytes,
+        window.buffer.length(),
+        window_row_bytes,
+    ) {
         return Err(Error::MetalStateInvariant {
             state: "J2K Metal surface window copy",
             reason: "the surface or its window lies outside its buffer",
         });
     }
     let params = J2kCopyRowsParams {
-        row_bytes: copy_u32(row_bytes, "row size")?,
+        row_bytes: copy_u32(window_row_bytes, "row size")?,
         rows: copy_u32(row_count, "row count")?,
         src_offset: copy_u32(source_offset, "source offset")?,
         src_stride: copy_u32(surface.pitch_bytes, "source pitch")?,
@@ -97,7 +115,12 @@ pub(crate) fn copy_surface_rows_into_window(
         dst_stride: copy_u32(window.pitch_bytes, "pitch")?,
     };
     with_runtime(|runtime| {
-        let pipeline = &runtime.buffers()?.copy_rows;
+        let kernels = runtime.buffers()?;
+        let pipeline = if window.opaque_rgba8 {
+            &kernels.copy_rows_rgb8_to_rgba8
+        } else {
+            &kernels.copy_rows
+        };
         let command_buffer = new_command_buffer(&runtime.queue)?;
         let encoder = new_compute_command_encoder(&command_buffer)?;
         encoder.setComputePipelineState(pipeline);

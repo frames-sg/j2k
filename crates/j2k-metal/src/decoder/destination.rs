@@ -114,6 +114,9 @@ impl J2kDecoder<'_> {
         fmt: PixelFormat,
         destination: &MetalImageDestination,
     ) -> Result<(), Error> {
+        if self.is_multi_tile()? && self.decode_tiled_direct_into(destination, session)? {
+            return Ok(());
+        }
         if matches!(fmt, PixelFormat::Gray8 | PixelFormat::Gray16) {
             let plan = match session {
                 Some(session) => {

@@ -5,6 +5,7 @@
 use objc2_metal::MTLDevice as _;
 
 use j2k_core::PixelFormat;
+use j2k_metal_support::MetalImageDestination;
 
 use super::accounting_error;
 use super::groups::TileRect;
@@ -47,17 +48,32 @@ fn too_large(requested: usize, cap: usize) -> Error {
     )
 }
 
-/// A codec-owned output of `dimensions` in `fmt`: one buffer, or bands of
-/// whole rows when it is larger than one Metal allocation.
-pub(super) struct TiledOutput {
+/// Where the groups' rows go.
+enum Rows<'d> {
+    /// Codec-owned bands of `band_rows` rows (the last may hold fewer), one
+    /// buffer each; one band unless the output is larger than one
+    /// allocation.
+    Bands {
+        buffers: Vec<Buffer>,
+        band_rows: u32,
+    },
+    /// The caller's destination, whose layout fits the output.
+    Destination(&'d MetalImageDestination),
+}
+
+/// The output of `dimensions` in `fmt` that a tiled decode copies its
+/// groups' surfaces into. RGBA8 output takes RGB8 surfaces and makes them
+/// opaque.
+pub(super) struct TiledOutput<'d> {
     dimensions: (u32, u32),
     fmt: PixelFormat,
     pitch_bytes: usize,
-    band_rows: u32,
-    bands: Vec<Buffer>,
+    rows: Rows<'d>,
 }
 
-impl TiledOutput {
+impl<'d> TiledOutput<'d> {
+    /// A new codec-owned output, in bands when it is larger than one Metal
+    /// allocation.
     pub(super) fn allocate(
         device: &Device,
         dimensions: (u32, u32),
@@ -81,12 +97,12 @@ impl TiledOutput {
             return Err(too_large(pitch_bytes, band_cap));
         }
         let band_count = dimensions.1.div_ceil(band_rows).max(1);
-        let mut bands =
+        let mut buffers =
             crate::batch_allocation::try_vec(band_count as usize, "J2K Metal tiled output bands")?;
         for band in 0..band_count {
             let rows = band_rows.min(dimensions.1 - band * band_rows).max(1);
             let bytes = pitch_bytes * rows as usize;
-            bands.push(
+            buffers.push(
                 j2k_metal_support::checked_shared_buffer(device, bytes).map_err(|source| {
                     crate::error::metal_kernel_support_error(
                         "J2K Metal tiled decode output allocation",
@@ -99,9 +115,23 @@ impl TiledOutput {
             dimensions,
             fmt,
             pitch_bytes,
-            band_rows,
-            bands,
+            rows: Rows::Bands { buffers, band_rows },
         })
+    }
+
+    /// The caller's `destination`, already validated for an image of
+    /// `dimensions` in `fmt`.
+    pub(super) fn destination(
+        destination: &'d MetalImageDestination,
+        dimensions: (u32, u32),
+        fmt: PixelFormat,
+    ) -> Self {
+        Self {
+            dimensions,
+            fmt,
+            pitch_bytes: destination.layout().pitch_bytes(),
+            rows: Rows::Destination(destination),
+        }
     }
 
     /// Copies a completed group `surface` to its place `rect` in the output,
@@ -123,23 +153,41 @@ impl TiledOutput {
                 "a group surface does not fit its rectangle of the output",
             ));
         }
+        let opaque_rgba8 = self.fmt == PixelFormat::Rgba8;
         let column_bytes = (x as usize) * self.fmt.bytes_per_pixel();
+        let (band_rows, base_offset) = match &self.rows {
+            Rows::Bands { band_rows, .. } => (*band_rows, 0),
+            Rows::Destination(destination) => {
+                (self.dimensions.1, destination.layout().byte_offset())
+            }
+        };
         let mut row = y;
         while row < y + height {
-            let band = row / self.band_rows;
-            let band_start = band * self.band_rows;
-            let band_end = band_start
-                .saturating_add(self.band_rows)
-                .min(self.dimensions.1);
-            let end = band_end.min(y + height);
-            let buffer = self
-                .bands
-                .get(band as usize)
-                .ok_or_else(|| accounting_error("a group row lies past the output bands"))?;
+            let band = row / band_rows;
+            let band_start = band * band_rows;
+            let end = band_start
+                .saturating_add(band_rows)
+                .min(self.dimensions.1)
+                .min(y + height);
+            let buffer = match &self.rows {
+                Rows::Bands { buffers, .. } => {
+                    buffers
+                        .get(band as usize)
+                        .map(|buffer| &**buffer)
+                        .ok_or_else(|| accounting_error("a group row lies past the output bands"))?
+                }
+                // SAFETY: `decode_into_metal` validated the destination for
+                // this image, the copy writes only rows of its layout, and the
+                // decode waits for every copy before it returns.
+                Rows::Destination(destination) => unsafe { destination.raw_buffer() },
+            };
             let window = crate::engine::SurfaceWindow {
                 buffer,
-                offset_bytes: ((row - band_start) as usize) * self.pitch_bytes + column_bytes,
+                offset_bytes: base_offset
+                    + ((row - band_start) as usize) * self.pitch_bytes
+                    + column_bytes,
                 pitch_bytes: self.pitch_bytes,
+                opaque_rgba8,
             };
             let rows = (row - y)..(end - y);
             match session {
@@ -153,13 +201,21 @@ impl TiledOutput {
         Ok(())
     }
 
-    /// The output as a surface, once every group has been written.
-    pub(super) fn into_surface(mut self) -> Result<Surface, Error> {
-        if self.bands.len() == 1 {
-            if let Some(buffer) = self.bands.pop() {
-                return Surface::from_metal_buffer(buffer, self.dimensions, self.fmt);
+    /// The codec-owned output as a surface once every group is written, or
+    /// `None` for the caller's destination.
+    pub(super) fn finish(self) -> Result<Option<Surface>, Error> {
+        let Rows::Bands {
+            mut buffers,
+            band_rows,
+        } = self.rows
+        else {
+            return Ok(None);
+        };
+        if buffers.len() == 1 {
+            if let Some(buffer) = buffers.pop() {
+                return Surface::from_metal_buffer(buffer, self.dimensions, self.fmt).map(Some);
             }
         }
-        Surface::from_metal_bands(self.bands, self.dimensions, self.fmt, self.band_rows)
+        Surface::from_metal_bands(buffers, self.dimensions, self.fmt, band_rows).map(Some)
     }
 }

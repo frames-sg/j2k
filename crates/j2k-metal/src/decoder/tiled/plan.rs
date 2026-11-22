@@ -140,14 +140,22 @@ fn tiles_share_color_geometry(tiles: &[J2kReferencedTilePlan]) -> bool {
     })
 }
 
-/// The prepared plan with its tiles' Tier-1 steps merged, or `None` when its
-/// preparation rejected the image before any GPU work.
+/// A pass over a prepared plan.
+type PlanPass<P> = fn(&mut P) -> Result<(), Error>;
+
+/// The prepared plan, pruned to its stores when `prune` is set, with its
+/// tiles' Tier-1 steps merged, or `None` when its preparation rejected the
+/// image before any GPU work.
 fn merged<P>(
     prepared: Result<P, Error>,
+    prune: Option<PlanPass<P>>,
     merge: impl FnOnce(&mut P) -> Result<(), Error>,
 ) -> Result<Option<P>, Error> {
     match prepared {
         Ok(mut plan) => {
+            if let Some(prune) = prune {
+                prune(&mut plan)?;
+            }
             merge(&mut plan)?;
             Ok(Some(plan))
         }
@@ -157,12 +165,14 @@ fn merged<P>(
 }
 
 /// Builds and prepares one grayscale plan of the scope's tiles, or `None`
-/// when the image can't take this route.
+/// when the image can't take this route. A plan whose rectangle doesn't
+/// cover whole tiles is pruned to what its stores read when `prune` is set.
 pub(super) fn build_prepared_tiled_gray_plan<'a>(
     image: &NativeImage<'a>,
     context: &mut NativeDecoderContext<'a>,
     bytes: &'a [u8],
     scope: TiledPlanScope<'_>,
+    prune: bool,
 ) -> Result<Option<PreparedDirectGrayscalePlan>, Error> {
     if !matches!(image.color_space(), j2k_native::ColorSpace::Gray) || image.has_alpha() {
         return Ok(None);
@@ -181,16 +191,22 @@ pub(super) fn build_prepared_tiled_gray_plan<'a>(
             crate::engine::prepare_referenced_htj2k_grayscale_plan(plan, shared)
         }
     };
-    merged(prepared, crate::engine::merge_tile_tier1_steps)
+    let prune = prune.then_some(
+        crate::engine::prune_prepared_direct_grayscale_plan_to_stores
+            as PlanPass<PreparedDirectGrayscalePlan>,
+    );
+    merged(prepared, prune, crate::engine::merge_tile_tier1_steps)
 }
 
 /// Builds and prepares one RGB plan of the scope's tiles, or `None` when the
-/// image can't take this route.
+/// image can't take this route. Pruned as
+/// [`build_prepared_tiled_gray_plan`] is.
 pub(super) fn build_prepared_tiled_color_plan<'a>(
     image: &NativeImage<'a>,
     context: &mut NativeDecoderContext<'a>,
     bytes: &'a [u8],
     scope: TiledPlanScope<'_>,
+    prune: bool,
 ) -> Result<Option<PreparedDirectColorPlan>, Error> {
     if !matches!(image.color_space(), j2k_native::ColorSpace::RGB) || image.has_alpha() {
         return Ok(None);
@@ -209,5 +225,9 @@ pub(super) fn build_prepared_tiled_color_plan<'a>(
             crate::engine::prepare_referenced_htj2k_color_plan(plan, shared)
         }
     };
-    merged(prepared, crate::engine::merge_color_tile_tier1_steps)
+    let prune = prune.then_some(
+        crate::engine::prune_prepared_direct_color_plan_to_stores
+            as PlanPass<PreparedDirectColorPlan>,
+    );
+    merged(prepared, prune, crate::engine::merge_color_tile_tier1_steps)
 }
