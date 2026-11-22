@@ -39,6 +39,178 @@ pub enum DecodeOutcome {
     },
 }
 
+/// What the GPU returned for one input, for the comparison with the CPU.
+#[derive(Clone, Debug)]
+pub enum GpuOutput {
+    /// The GPU decoded the input: its output bytes, tightly packed, or why
+    /// they could not be read back.
+    Decoded(Result<Vec<u8>, String>),
+    /// The GPU returned an error.
+    Failed {
+        /// Short error label.
+        kind: String,
+        /// Set when the error is the backend's documented unsupported kind
+        /// (its `is_unsupported()` classification or a documented
+        /// limitation): the reason, which the run counts.
+        unsupported: Option<String>,
+    },
+}
+
+/// What the CPU decoder returned for the same request on the same input.
+#[derive(Clone, Debug)]
+pub enum CpuOutput {
+    /// The CPU decoded the input to these bytes, laid out as the GPU's.
+    Decoded(Vec<u8>),
+    /// The CPU rejected the input with this short error label.
+    Rejected(String),
+}
+
+/// The CPU results a target computes after its GPU call.
+#[derive(Clone, Debug)]
+pub struct CpuReference {
+    /// The CPU result for the malformed input.
+    pub case: CpuOutput,
+    /// The CPU result for the valid neighbour of a batch case.
+    pub neighbour: Option<CpuOutput>,
+}
+
+impl CpuReference {
+    /// A reference for a single-image case.
+    #[must_use]
+    pub const fn single(case: CpuOutput) -> Self {
+        Self {
+            case,
+            neighbour: None,
+        }
+    }
+}
+
+/// What comparing one GPU result with the CPU's concluded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Parity {
+    /// Both decoded the input to the same bytes.
+    Identical,
+    /// Both rejected the input, with these labels.
+    BothRejected {
+        /// The GPU's error label.
+        gpu: String,
+        /// The CPU's error label.
+        cpu: String,
+    },
+    /// The GPU rejected an input the CPU decodes, with an error the backend
+    /// documents as unsupported: a coverage gap, counted with its reason.
+    Unsupported(String),
+    /// The GPU broke the rule that it decodes exactly what the CPU decodes.
+    Finding(FindingKind, String),
+}
+
+impl Parity {
+    /// Compare what the GPU and the CPU returned for one input.
+    ///
+    /// - GPU output whose bytes differ from the CPU's, or that could not be
+    ///   read, is a [`FindingKind::CpuMismatch`].
+    /// - GPU output for an input the CPU rejects is a
+    ///   [`FindingKind::AcceptsCpuRejects`].
+    /// - A GPU error for an input the CPU decodes is a
+    ///   [`FindingKind::RejectsCpuDecodes`], unless the error is the
+    ///   backend's documented unsupported kind.
+    /// - Two errors are [`Parity::BothRejected`], whatever their kinds.
+    #[must_use]
+    pub fn classify(gpu: &GpuOutput, cpu: &CpuOutput) -> Self {
+        match (gpu, cpu) {
+            (GpuOutput::Decoded(Ok(actual)), CpuOutput::Decoded(expected)) => {
+                match first_difference(actual, expected) {
+                    None => Self::Identical,
+                    Some(difference) => {
+                        Self::Finding(FindingKind::CpuMismatch, format!("GPU output {difference}"))
+                    }
+                }
+            }
+            (GpuOutput::Decoded(Err(detail)), CpuOutput::Decoded(_)) => Self::Finding(
+                FindingKind::CpuMismatch,
+                format!("GPU output could not be read: {detail}"),
+            ),
+            (GpuOutput::Decoded(_), CpuOutput::Rejected(cpu)) => Self::Finding(
+                FindingKind::AcceptsCpuRejects,
+                format!("GPU decoded an input the CPU rejects with {cpu}"),
+            ),
+            (
+                GpuOutput::Failed {
+                    unsupported: Some(reason),
+                    ..
+                },
+                CpuOutput::Decoded(_),
+            ) => Self::Unsupported(reason.clone()),
+            (
+                GpuOutput::Failed {
+                    kind,
+                    unsupported: None,
+                },
+                CpuOutput::Decoded(_),
+            ) => Self::Finding(
+                FindingKind::RejectsCpuDecodes,
+                format!("GPU failed with {kind} on an input the CPU decodes"),
+            ),
+            (GpuOutput::Failed { kind, .. }, CpuOutput::Rejected(cpu)) => Self::BothRejected {
+                gpu: kind.clone(),
+                cpu: cpu.clone(),
+            },
+        }
+    }
+}
+
+/// Where `actual` first differs from `expected`, with both values there, or
+/// `None` when they are equal.
+#[must_use]
+pub fn first_difference(actual: &[u8], expected: &[u8]) -> Option<String> {
+    let first = actual.iter().zip(expected).position(|(a, b)| a != b);
+    if actual.len() == expected.len() && first.is_none() {
+        return None;
+    }
+    Some(match first {
+        Some(at) => format!(
+            "differs from CPU at byte {at}: {} vs {} (len {} vs {})",
+            actual[at],
+            expected[at],
+            actual.len(),
+            expected.len()
+        ),
+        None => format!(
+            "differs from CPU in length: {} vs {}",
+            actual.len(),
+            expected.len()
+        ),
+    })
+}
+
+/// The message part of an error label `[stage:]Variant(message)`, for
+/// telling whether two rejections have the same cause.
+fn label_message(label: &str) -> &str {
+    let label = ["parse:", "prepare:", "batch:"]
+        .iter()
+        .find_map(|prefix| label.strip_prefix(prefix))
+        .unwrap_or(label);
+    label
+        .split_once('(')
+        .and_then(|(_, rest)| rest.strip_suffix(')'))
+        .unwrap_or(label)
+        .trim()
+}
+
+/// Whether two error labels name different causes.
+pub(crate) fn labels_differ(gpu: &str, cpu: &str) -> bool {
+    !label_message(gpu).eq_ignore_ascii_case(label_message(cpu))
+}
+
+/// A seed a target leaves out before generating cases, and why.
+#[derive(Clone, Debug)]
+pub struct SeedExclusion {
+    /// Seed name.
+    pub seed: String,
+    /// Why the target never sends cases derived from it.
+    pub reason: String,
+}
+
 /// What a target observed for one case.
 #[derive(Clone, Debug)]
 pub struct CaseReport {
@@ -48,11 +220,18 @@ pub struct CaseReport {
     /// shows: an `Ok` device result, a device-stage error, or a nonzero
     /// dispatch count.
     pub reached_device: bool,
+    /// The bytes of an `Ok` decode, tightly packed, or why they could not be
+    /// read. An `Ok` report without them fails the comparison with the CPU.
+    pub output: Option<Result<Vec<u8>, String>>,
+    /// For an error outcome, why the error is the backend's documented
+    /// unsupported kind, when it is.
+    pub unsupported: Option<String>,
+    /// What the GPU returned for the valid neighbour of a batch case.
+    pub neighbour: Option<GpuOutput>,
     /// Problems found during the call itself, such as a CPU-resident result
-    /// for an explicit GPU request or a damaged neighbour in a batch.
+    /// for an explicit GPU request.
     pub findings: Vec<(FindingKind, String)>,
-    /// Observations worth counting that are not failures, such as a GPU
-    /// decode that succeeded where CPU decode rejects the input.
+    /// Observations worth counting that are not failures.
     pub notes: Vec<&'static str>,
 }
 
@@ -63,8 +242,54 @@ impl CaseReport {
         Self {
             outcome,
             reached_device,
+            output: None,
+            unsupported: None,
+            neighbour: None,
             findings: Vec::new(),
             notes: Vec::new(),
+        }
+    }
+
+    /// An `Ok` report carrying the decoded bytes, or why they could not be
+    /// read.
+    #[must_use]
+    pub const fn decoded(output: Result<Vec<u8>, String>, reached_device: bool) -> Self {
+        Self {
+            outcome: DecodeOutcome::Ok,
+            reached_device,
+            output: Some(output),
+            unsupported: None,
+            neighbour: None,
+            findings: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+
+    /// Mark an error report as the backend's documented unsupported kind.
+    #[must_use]
+    pub fn unsupported(mut self, reason: impl Into<String>) -> Self {
+        self.unsupported = Some(reason.into());
+        self
+    }
+
+    /// Record what the GPU returned for a batch case's valid neighbour.
+    #[must_use]
+    pub fn with_neighbour(mut self, neighbour: GpuOutput) -> Self {
+        self.neighbour = Some(neighbour);
+        self
+    }
+
+    /// This report's result for the malformed input, for the comparison.
+    #[must_use]
+    pub fn gpu_output(&self) -> GpuOutput {
+        match &self.outcome {
+            DecodeOutcome::Ok => GpuOutput::Decoded(self.output.clone().unwrap_or_else(|| {
+                Err("the target kept no output bytes for this decode".to_string())
+            })),
+            DecodeOutcome::Error { kind, .. } => GpuOutput::Failed {
+                kind: kind.clone(),
+                unsupported: self.unsupported.clone(),
+            },
         }
     }
 
@@ -127,7 +352,16 @@ pub enum FindingKind {
     SessionCorrupted,
     /// An explicit GPU request returned output that did not come from the GPU.
     CpuFallback,
-    /// A valid image decoded in the same batch as a malformed one was wrong.
+    /// The GPU decoded an input to bytes that differ from the CPU's for the
+    /// same request, or its output could not be read.
+    CpuMismatch,
+    /// The GPU decoded an input the CPU rejects.
+    AcceptsCpuRejects,
+    /// The GPU failed, with an error not documented as unsupported, on an
+    /// input the CPU decodes.
+    RejectsCpuDecodes,
+    /// A valid image decoded in the same batch as a malformed one was wrong,
+    /// missing, or failed where the CPU decodes it.
     BatchContamination,
     /// The session held more device memory than the limit.
     DeviceMemory,
@@ -151,6 +385,21 @@ pub struct Finding {
 /// Number of example case ids kept per note and slowest-call list.
 const EXAMPLES: usize = 5;
 
+/// How far the cases derived from one seed got.
+#[derive(Clone, Debug, Default)]
+pub struct SeedReach {
+    /// Cases derived from the seed.
+    pub cases: usize,
+    /// Of those, the cases whose bytes reached device work.
+    pub reached_device: usize,
+    /// Of those, the cases the GPU rejected as unsupported where the CPU
+    /// decodes them.
+    pub unsupported: usize,
+    /// GPU error labels and unsupported reasons of the cases that did not
+    /// reach the device, with counts: why the seed's cases stop early.
+    pub stopped_by: BTreeMap<String, usize>,
+}
+
 /// Counts and findings for one entry point.
 #[derive(Clone, Debug, Default)]
 pub struct MalformedTally {
@@ -168,12 +417,24 @@ pub struct MalformedTally {
     pub error_examples: BTreeMap<(&'static str, String), String>,
     /// Errors the crate reported as leaving the session unusable.
     pub session_unusable: usize,
+    /// Cases the GPU decoded to exactly the CPU's bytes.
+    pub identical: usize,
+    /// Cases both the GPU and the CPU rejected.
+    pub both_rejected: usize,
+    /// GPU rejections, documented as unsupported, of inputs the CPU decodes,
+    /// by reason, with up to five case ids each. Batch neighbours count
+    /// under reasons that start with `valid neighbour:`.
+    pub unsupported: BTreeMap<String, (usize, Vec<String>)>,
+    /// Reach per seed name.
+    pub per_seed: BTreeMap<String, SeedReach>,
+    /// Seeds the target left out before generating cases, and why.
+    pub excluded_seeds: Vec<SeedExclusion>,
     /// Known-good session checks run.
     pub health_checks: usize,
     /// Targets rebuilt after a panic, an unusable report, a failed check, or
     /// a timeout.
     pub resets: usize,
-    /// Robustness failures.
+    /// Robustness and parity failures.
     pub findings: Vec<Finding>,
     /// Cases per mutation family, and how many of them reached the device.
     pub per_mutation: BTreeMap<&'static str, (usize, usize)>,
@@ -199,12 +460,15 @@ impl MalformedTally {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "J2K_MALFORMED_SUMMARY {}: cases={} reached_device={} ok={} errors={} session_unusable={} health_checks={} resets={} findings={}",
+            "J2K_MALFORMED_SUMMARY {}: cases={} reached_device={} ok={} errors={} identical={} both_rejected={} unsupported={} session_unusable={} health_checks={} resets={} findings={}",
             self.label,
             self.cases,
             self.reached_device,
             self.ok,
             self.errors.values().sum::<usize>(),
+            self.identical,
+            self.both_rejected,
+            self.unsupported.values().map(|(count, _)| count).sum::<usize>(),
             self.session_unusable,
             self.health_checks,
             self.resets,
@@ -229,6 +493,13 @@ impl MalformedTally {
                 "  error stage={stage} kind={kind}: {count} (e.g. {example})"
             );
         }
+        for (reason, (count, examples)) in &self.unsupported {
+            let _ = writeln!(
+                out,
+                "  unsupported {reason}: {count} (e.g. {})",
+                examples.join(",")
+            );
+        }
         for (note, count) in &self.notes {
             let examples = self
                 .note_examples
@@ -243,6 +514,7 @@ impl MalformedTally {
                 "  mutation {mutation}: cases={cases} reached_device={device}"
             );
         }
+        self.write_seed_reach(&mut out);
         for (elapsed, case_id) in &self.slowest {
             let _ = writeln!(
                 out,
@@ -258,6 +530,40 @@ impl MalformedTally {
             );
         }
         out
+    }
+
+    /// Per-seed reach, then the seeds whose cases never reach the device
+    /// with the three most common reasons, then the excluded seeds.
+    fn write_seed_reach(&self, out: &mut String) {
+        for (seed, reach) in &self.per_seed {
+            let _ = writeln!(
+                out,
+                "  seed {seed}: cases={} reached_device={} unsupported={}",
+                reach.cases, reach.reached_device, reach.unsupported
+            );
+        }
+        for (seed, reach) in self.per_seed.iter().filter(|(_, r)| r.reached_device == 0) {
+            let mut reasons = reach.stopped_by.iter().collect::<Vec<_>>();
+            reasons.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
+            let reasons = reasons
+                .iter()
+                .take(3)
+                .map(|(reason, count)| format!("{reason} x{count}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            let _ = writeln!(
+                out,
+                "  never reaches the device: seed {seed} ({} cases): {reasons}",
+                reach.cases
+            );
+        }
+        for exclusion in &self.excluded_seeds {
+            let _ = writeln!(
+                out,
+                "  excluded seed {}: {}",
+                exclusion.seed, exclusion.reason
+            );
+        }
     }
 
     /// Fail with every finding listed when any were recorded.
@@ -281,6 +587,14 @@ impl MalformedTally {
             .entry(key.clone())
             .or_insert_with(|| case_id.to_string());
         *self.errors.entry(key).or_default() += 1;
+    }
+
+    pub(crate) fn record_unsupported(&mut self, reason: String, case_id: &str) {
+        let (count, examples) = self.unsupported.entry(reason).or_default();
+        *count += 1;
+        if examples.len() < EXAMPLES {
+            examples.push(case_id.to_string());
+        }
     }
 
     pub(crate) fn add_note(&mut self, note: &'static str, case_id: &str) {

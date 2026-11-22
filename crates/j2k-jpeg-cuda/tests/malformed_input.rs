@@ -6,9 +6,11 @@
 //! `j2k_test_support::malformed`). Every call must return `Ok` with a
 //! CUDA-resident surface or a typed error within the time limits, must not
 //! panic, must keep the session's device memory bounded, and must leave the
-//! session able to decode known-good images exactly as the CPU does. The
-//! batch test decodes a malformed tile and a valid one through one session
-//! call and compares the valid one with the CPU.
+//! session able to decode known-good images exactly as the CPU does. Every
+//! result is compared with the CPU decode of the same request: CUDA must
+//! decode exactly what the CPU decodes, to the same bytes, except inputs it
+//! rejects as unsupported. The batch test decodes a malformed tile and a
+//! valid one through one session call and compares both with the CPU.
 //!
 //! ```text
 //! cargo test --profile gpu-quick -p j2k-jpeg-cuda --features cuda-runtime \
@@ -21,15 +23,16 @@
 use std::sync::Arc;
 
 use j2k_core::{
-    BackendKind, BackendRequest, DeviceSubmission, DeviceSurface, Downscale, ImageDecodeSubmit,
-    PixelFormat, Rect, SurfaceResidency,
+    BackendKind, BackendRequest, CodecError, DeviceSubmission, DeviceSurface, Downscale,
+    ImageDecodeSubmit, PixelFormat, Rect, SurfaceResidency,
 };
 use j2k_jpeg::DecodeRequest;
 use j2k_jpeg_cuda::{Codec, CudaSession, Decoder, Error, Surface};
 use j2k_test_support::malformed::{
-    jpeg_case_by_id, jpeg_cases, jpeg_fixture_seed_bytes, run_malformed_cases, select_cases,
-    CaseReport, DecodeOutcome, DeviceMemory, ErrorStage, FindingKind, JpegSeed, MalformedCase,
-    MalformedConfig, MalformedTarget, SplitMix64, TargetFactory,
+    first_difference, jpeg_case_by_id, jpeg_cases, jpeg_fixture_seed_bytes, run_malformed_cases,
+    select_cases, CaseReport, CpuOutput, CpuReference, DeviceMemory, ErrorStage, FindingKind,
+    GpuOutput, JpegSeed, MalformedCase, MalformedConfig, MalformedTarget, SeedExclusion,
+    SplitMix64, TargetFactory,
 };
 
 const DEFAULT_SINGLE_CASES: usize = 2_000;
@@ -79,11 +82,52 @@ fn output_format(bytes: &[u8]) -> PixelFormat {
 }
 
 fn cpu_decode(bytes: &[u8], fmt: PixelFormat) -> Option<Vec<u8>> {
-    let decoder = j2k_jpeg::Decoder::new(bytes).ok()?;
+    cpu_request(bytes, Op::Full, fmt).ok()
+}
+
+/// The CPU decode of `op` on `bytes`, or the CPU's error label.
+fn cpu_request(bytes: &[u8], op: Op, fmt: PixelFormat) -> Result<Vec<u8>, String> {
+    let label =
+        |error: &j2k_jpeg::JpegError| numbers_replaced(&format!("{error:?}"), &error.to_string());
+    let decoder =
+        j2k_jpeg::Decoder::new(bytes).map_err(|error| format!("parse:{}", label(&error)))?;
+    let request = match op {
+        Op::Full => DecodeRequest::full(fmt),
+        Op::Region => {
+            let roi = region_of(decoder.info().dimensions);
+            DecodeRequest::region(
+                fmt,
+                j2k_jpeg::Rect {
+                    x: roi.x,
+                    y: roi.y,
+                    w: roi.w,
+                    h: roi.h,
+                },
+            )
+        }
+        Op::Scaled => DecodeRequest::scaled(fmt, Downscale::Half),
+    };
     decoder
-        .decode_request(DecodeRequest::full(fmt))
-        .ok()
+        .decode_request(request)
         .map(|(pixels, _)| pixels)
+        .map_err(|error| label(&error))
+}
+
+fn cpu_output(result: Result<Vec<u8>, String>) -> CpuOutput {
+    match result {
+        Ok(bytes) => CpuOutput::Decoded(bytes),
+        Err(label) => CpuOutput::Rejected(label),
+    }
+}
+
+/// The region a region case decodes: the middle half of each axis.
+const fn region_of(dims: (u32, u32)) -> Rect {
+    Rect {
+        x: dims.0 / 4,
+        y: dims.1 / 4,
+        w: if dims.0 / 2 > 0 { dims.0 / 2 } else { 1 },
+        h: if dims.1 / 2 > 0 { dims.1 / 2 } else { 1 },
+    }
 }
 
 /// Baseline JPEGs with more MCUs than the fixtures, with and without restart
@@ -149,14 +193,17 @@ fn seed_set() -> Arc<SeedSet> {
 /// Variant name and message prefix with numbers replaced by `N`, so counts
 /// aggregate.
 fn short_label(error: &Error) -> String {
-    let debug = format!("{error:?}");
+    numbers_replaced(&format!("{error:?}"), &error.to_string())
+}
+
+/// `Variant(message prefix)` from an error's `Debug` and `Display` forms.
+fn numbers_replaced(debug: &str, message: &str) -> String {
     let variant = debug
         .split(|c: char| !c.is_alphanumeric() && c != '_')
         .next()
         .unwrap_or("Unknown");
-    let message = error.to_string();
     let detail = message
-        .split([':', '(', '`'])
+        .split(['(', '`'])
         .next()
         .unwrap_or_default()
         .split_whitespace()
@@ -183,7 +230,16 @@ fn error_report(error: &Error, launched: bool) -> CaseReport {
     let label = short_label(error);
     // A poisoned session lock means a panic happened inside the session.
     let unusable = label.contains("Poisoned");
-    CaseReport::error(label, stage, unusable, launched)
+    let report = CaseReport::error(label, stage, unusable, launched);
+    match unsupported_reason(error) {
+        Some(reason) => report.unsupported(reason),
+        None => report,
+    }
+}
+
+/// The reason, when `error` is one CUDA documents as unsupported input.
+fn unsupported_reason(error: &Error) -> Option<String> {
+    error.is_unsupported().then(|| short_label(error))
 }
 
 #[cfg(feature = "cuda-runtime")]
@@ -254,20 +310,8 @@ fn fallback_finding(surface: &Surface) -> Option<String> {
         })
 }
 
-fn first_difference(actual: &[u8], expected: &[u8]) -> Option<String> {
-    let first = actual.iter().zip(expected).position(|(a, b)| a != b);
-    (actual.len() != expected.len() || first.is_some()).then(|| {
-        format!(
-            "differs from CPU at byte {} (len {} vs {})",
-            first.unwrap_or(actual.len().min(expected.len())),
-            actual.len(),
-            expected.len()
-        )
-    })
-}
-
 fn surface_report(surface: &Surface, launched: bool) -> CaseReport {
-    let report = CaseReport::new(DecodeOutcome::Ok, launched);
+    let report = CaseReport::decoded(surface_bytes(surface), launched);
     match fallback_finding(surface) {
         Some(detail) => report.with_finding(FindingKind::CpuFallback, detail),
         None => report,
@@ -286,13 +330,7 @@ fn submit(
     let submitted = match op {
         Op::Full => decoder.submit_to_device(session, fmt, cuda)?,
         Op::Region => {
-            let roi = Rect {
-                x: width / 4,
-                y: height / 4,
-                w: (width / 2).max(1),
-                h: (height / 2).max(1),
-            };
-            decoder.submit_region_to_device(session, fmt, roi, cuda)?
+            decoder.submit_region_to_device(session, fmt, region_of((width, height)), cuda)?
         }
         Op::Scaled => decoder.submit_scaled_to_device(session, fmt, Downscale::Half, cuda)?,
     };
@@ -302,46 +340,31 @@ fn submit(
 struct SingleImage {
     seeds: Arc<SeedSet>,
     session: CudaSession,
-    last_full: Option<Result<Vec<u8>, String>>,
 }
 
 impl MalformedTarget for SingleImage {
     fn decode(&mut self, case: &MalformedCase) -> CaseReport {
         let fmt = self.seeds.get(&case.seed).fmt;
-        self.last_full = None;
         if let Err(error) = Decoder::new(&case.bytes) {
             let label = format!("parse:{}", short_label(&error));
-            return CaseReport::error(label, ErrorStage::BeforeDevice, false, false);
+            let report = CaseReport::error(label, ErrorStage::BeforeDevice, false, false);
+            return match unsupported_reason(&error) {
+                Some(reason) => report.unsupported(reason),
+                None => report,
+            };
         }
-        let op = op_for(case);
         let before = launches(&self.session);
-        let result = submit(&case.bytes, &mut self.session, op, fmt);
+        let result = submit(&case.bytes, &mut self.session, op_for(case), fmt);
         let launched = launches(&self.session) > before;
         match result {
-            Ok(surface) => {
-                if matches!(op, Op::Full) {
-                    self.last_full = Some(surface_bytes(&surface));
-                }
-                surface_report(&surface, launched)
-            }
+            Ok(surface) => surface_report(&surface, launched),
             Err(error) => error_report(&error, launched),
         }
     }
 
-    fn compare_with_cpu(&mut self, case: &MalformedCase, report: CaseReport) -> CaseReport {
-        if !matches!(op_for(case), Op::Full) {
-            return report;
-        }
+    fn cpu_reference(&mut self, case: &MalformedCase) -> CpuReference {
         let fmt = self.seeds.get(&case.seed).fmt;
-        let gpu = self.last_full.take();
-        match (&report.outcome, gpu, cpu_decode(&case.bytes, fmt)) {
-            (DecodeOutcome::Ok, _, None) => report.with_note("cuda-ok-cpu-rejects"),
-            (DecodeOutcome::Ok, Some(Ok(gpu)), Some(cpu)) if gpu != cpu => {
-                report.with_note("cuda-ok-differs-from-cpu")
-            }
-            (DecodeOutcome::Error { .. }, _, Some(_)) => report.with_note("cuda-error-cpu-accepts"),
-            _ => report,
-        }
+        CpuReference::single(cpu_output(cpu_request(&case.bytes, op_for(case), fmt)))
     }
 
     fn health_check(&mut self) -> Result<(), String> {
@@ -370,9 +393,35 @@ struct Batch {
     session: CudaSession,
 }
 
+impl Batch {
+    /// The valid neighbour decoded in a batch of its own.
+    fn neighbour_alone(&mut self, seed: &Seed) -> GpuOutput {
+        let inputs: [&[u8]; 1] = [&seed.bytes];
+        match Codec::decode_tiles_to_device_with_session(
+            &inputs,
+            seed.fmt,
+            BackendRequest::Cuda,
+            &mut self.session,
+        ) {
+            Ok(batch) => batch.as_slice().first().map_or_else(
+                || GpuOutput::Failed {
+                    kind: "missing-result".to_string(),
+                    unsupported: None,
+                },
+                |surface| GpuOutput::Decoded(surface_bytes(surface)),
+            ),
+            Err(error) => GpuOutput::Failed {
+                kind: short_label(&error),
+                unsupported: unsupported_reason(&error),
+            },
+        }
+    }
+}
+
 impl MalformedTarget for Batch {
     fn decode(&mut self, case: &MalformedCase) -> CaseReport {
-        let seed = self.seeds.get(&case.seed);
+        let seeds = Arc::clone(&self.seeds);
+        let seed = seeds.get(&case.seed);
         let inputs: [&[u8]; 2] = [&case.bytes, &seed.bytes];
         let before = launches(&self.session);
         let result = Codec::decode_tiles_to_device_with_session(
@@ -383,8 +432,16 @@ impl MalformedTarget for Batch {
         );
         let launched = launches(&self.session) > before;
         let batch = match result {
+            // The call returns the first failing tile's error and no
+            // surfaces (see `decode_tiles_to_device_with_session`), so the
+            // neighbour is decoded again alone and that result is checked.
+            Err(error) => {
+                let neighbour = self.neighbour_alone(seed);
+                return error_report(&error, launched)
+                    .with_note("tile-batch-failed-as-a-whole")
+                    .with_neighbour(neighbour);
+            }
             Ok(batch) => batch,
-            Err(error) => return error_report(&error, launched),
         };
         let surfaces = batch.as_slice();
         let Some(malformed) = surfaces.first() else {
@@ -395,30 +452,27 @@ impl MalformedTarget for Batch {
                 );
         };
         let mut report = surface_report(malformed, launched);
-        let Some(neighbour) = surfaces.get(1) else {
-            return report.with_finding(
-                FindingKind::BatchContamination,
-                "batch returned no surface for the valid neighbour",
-            );
-        };
-        if let Some(detail) = fallback_finding(neighbour) {
-            report = report.with_finding(FindingKind::CpuFallback, detail);
-        }
-        let expected = seed.expected.as_ref().expect("seed decodes on CPU");
-        match surface_bytes(neighbour) {
-            Ok(actual) => {
-                if let Some(difference) = first_difference(&actual, expected) {
-                    report = report.with_finding(
-                        FindingKind::BatchContamination,
-                        format!("valid neighbour {} {difference}", seed.name),
-                    );
+        let neighbour = match surfaces.get(1) {
+            Some(neighbour) => {
+                if let Some(detail) = fallback_finding(neighbour) {
+                    report = report.with_finding(FindingKind::CpuFallback, detail);
                 }
+                GpuOutput::Decoded(surface_bytes(neighbour))
             }
-            Err(detail) => {
-                report = report.with_finding(FindingKind::BatchContamination, detail);
-            }
+            None => GpuOutput::Failed {
+                kind: "missing-result".to_string(),
+                unsupported: None,
+            },
+        };
+        report.with_neighbour(neighbour)
+    }
+
+    fn cpu_reference(&mut self, case: &MalformedCase) -> CpuReference {
+        let seed = self.seeds.get(&case.seed);
+        CpuReference {
+            case: cpu_output(cpu_request(&case.bytes, Op::Full, seed.fmt)),
+            neighbour: seed.expected.clone().map(CpuOutput::Decoded),
         }
-        report
     }
 
     fn health_check(&mut self) -> Result<(), String> {
@@ -447,19 +501,32 @@ impl MalformedTarget for Batch {
     }
 }
 
-/// The seeds the CUDA path decodes unmodified with its own kernels, so
-/// mutated cases reach them instead of stopping at capability checks.
-fn cuda_seed_set(seeds: &SeedSet) -> Arc<SeedSet> {
+/// The seeds cases use: every seed except those CUDA rejects unmodified as
+/// unsupported, which are returned with the reason so the run reports them.
+/// A seed CUDA fails on for any other reason, or decodes without its own
+/// kernels, stays, so its identity case reports the failure.
+fn cuda_seed_set(seeds: &SeedSet) -> (Arc<SeedSet>, Vec<SeedExclusion>) {
     let mut session = CudaSession::default();
-    let mut accepted = |seed: &Seed| {
+    let mut unsupported = |seed: &Seed| {
         submit(&seed.bytes, &mut session, Op::Full, seed.fmt)
-            .is_ok_and(|surface| fallback_finding(&surface).is_none())
+            .err()
+            .and_then(|error| unsupported_reason(&error))
     };
+    let mut excluded = Vec::new();
     let (kept, mutation_seeds): (Vec<_>, Vec<_>) = seeds
         .seeds
         .iter()
         .zip(&seeds.mutation_seeds)
-        .filter(|(seed, _)| accepted(seed))
+        .filter(|(seed, _)| match unsupported(seed) {
+            Some(reason) => {
+                excluded.push(SeedExclusion {
+                    seed: seed.name.clone(),
+                    reason: format!("CUDA rejects it as unsupported: {reason}"),
+                });
+                false
+            }
+            None => true,
+        })
         .map(|(seed, mutation)| (seed.clone(), mutation.clone()))
         .unzip();
     assert!(
@@ -469,11 +536,18 @@ fn cuda_seed_set(seeds: &SeedSet) -> Arc<SeedSet> {
         "every health seed must decode on CUDA; kept {:?}",
         kept.iter().map(|seed| &seed.name).collect::<Vec<_>>()
     );
-    eprintln!("CUDA-decodable JPEG seeds: {}", kept.len());
-    Arc::new(SeedSet {
-        seeds: kept,
-        mutation_seeds,
-    })
+    eprintln!(
+        "CUDA JPEG seeds: {} ({} excluded as unsupported)",
+        kept.len(),
+        excluded.len()
+    );
+    (
+        Arc::new(SeedSet {
+            seeds: kept,
+            mutation_seeds,
+        }),
+        excluded,
+    )
 }
 
 fn select(config: &MalformedConfig, seeds: &SeedSet) -> Vec<MalformedCase> {
@@ -489,16 +563,21 @@ fn select(config: &MalformedConfig, seeds: &SeedSet) -> Vec<MalformedCase> {
 #[ignore = "malformed-input GPU harness; needs a CUDA device and fails without one; run with --ignored --nocapture"]
 fn explicit_cuda_jpeg_decode_survives_malformed_inputs() {
     let config = MalformedConfig::from_env(DEFAULT_SINGLE_CASES);
-    let seeds = cuda_seed_set(&seed_set());
+    let (seeds, excluded) = cuda_seed_set(&seed_set());
     let cases = select(&config, &seeds);
     let factory: TargetFactory = Arc::new(move || {
         Ok(Box::new(SingleImage {
             seeds: Arc::clone(&seeds),
             session: CudaSession::default(),
-            last_full: None,
         }) as Box<dyn MalformedTarget>)
     });
-    let tally = run_malformed_cases("j2k-jpeg-cuda single-image", &factory, &cases, &config);
+    let tally = run_malformed_cases(
+        "j2k-jpeg-cuda single-image",
+        &factory,
+        &cases,
+        &excluded,
+        &config,
+    );
     tally.assert_no_findings();
 }
 
@@ -506,7 +585,7 @@ fn explicit_cuda_jpeg_decode_survives_malformed_inputs() {
 #[ignore = "malformed-input GPU harness; needs a CUDA device and fails without one; run with --ignored --nocapture"]
 fn explicit_cuda_jpeg_batch_decode_survives_malformed_inputs() {
     let config = MalformedConfig::from_env(DEFAULT_BATCH_CASES);
-    let seeds = cuda_seed_set(&seed_set());
+    let (seeds, excluded) = cuda_seed_set(&seed_set());
     let cases = select(&config, &seeds);
     let factory: TargetFactory = Arc::new(move || {
         Ok(Box::new(Batch {
@@ -514,6 +593,6 @@ fn explicit_cuda_jpeg_batch_decode_survives_malformed_inputs() {
             session: CudaSession::default(),
         }) as Box<dyn MalformedTarget>)
     });
-    let tally = run_malformed_cases("j2k-jpeg-cuda batch", &factory, &cases, &config);
+    let tally = run_malformed_cases("j2k-jpeg-cuda batch", &factory, &cases, &excluded, &config);
     tally.assert_no_findings();
 }

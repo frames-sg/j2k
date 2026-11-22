@@ -3,6 +3,12 @@
 //! Deterministic malformed-input generation and a hang-safe runner for GPU
 //! decode robustness tests.
 //!
+//! Every GPU result is compared with the CPU decoder's for the same request
+//! (see [`Parity::classify`]): output that differs, output for an input the
+//! CPU rejects, and an error for an input the CPU decodes are findings,
+//! except errors the backend documents as unsupported, which are counted
+//! with their reasons.
+//!
 //! Every case has a stable id such as `j2k/gen-ht-rgb8-53/ht-scup/41`. The
 //! mutation is derived only from the seed bytes, the mutation family, and a
 //! [`SplitMix64`] stream seeded from the id, so setting
@@ -46,7 +52,8 @@ pub use j2k::{
 };
 pub use jpeg::{jpeg_case_by_id, jpeg_cases, JpegLayout, JpegMutation, JpegSeed, JpegSegment};
 pub use report::{
-    CaseReport, DecodeOutcome, DeviceMemory, ErrorStage, Finding, FindingKind, MalformedTally,
+    first_difference, CaseReport, CpuOutput, CpuReference, DecodeOutcome, DeviceMemory, ErrorStage,
+    Finding, FindingKind, GpuOutput, MalformedTally, Parity, SeedExclusion, SeedReach,
 };
 #[cfg(feature = "j2k-native-fixtures")]
 pub use seeds::generated_j2k_seed_bytes;

@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Runs malformed cases against one GPU decode entry point with a deadline
-//! per call, panic capture, memory checks, and periodic known-good session
-//! checks.
+//! per call, panic capture, memory checks, a comparison of every result with
+//! the CPU's, and periodic known-good session checks.
 
 use std::{io::Write as _, sync::Arc, time::Instant};
 
 use super::{
+    report::labels_differ,
     worker::{Reply, Request, Stall, Worker},
-    CaseReport, DecodeOutcome, DeviceMemory, Finding, FindingKind, MalformedCase, MalformedConfig,
-    MalformedTally,
+    CaseReport, CpuReference, DecodeOutcome, DeviceMemory, Finding, FindingKind, GpuOutput,
+    MalformedCase, MalformedConfig, MalformedTally, Parity, SeedExclusion,
 };
 
 /// The run stops after this many timeouts: past that the device is likely
@@ -24,13 +25,14 @@ const PROGRESS_EVERY: usize = 250;
 /// it need not be `Send`.
 pub trait MalformedTarget {
     /// Decode one malformed case through an explicit GPU request. Only this
-    /// call is timed as GPU work.
+    /// call is timed as GPU work. An `Ok` report carries the output bytes; a
+    /// batch report also carries the valid neighbour's result.
     fn decode(&mut self, case: &MalformedCase) -> CaseReport;
-    /// Compare the last successful decode with the CPU, adding notes. Timed
-    /// separately so a slow CPU decode is never reported as a GPU problem.
-    fn compare_with_cpu(&mut self, _case: &MalformedCase, report: CaseReport) -> CaseReport {
-        report
-    }
+    /// Decode the same request on the CPU: the malformed input and, for a
+    /// batch case, its valid neighbour. The harness compares these with the
+    /// GPU results (see [`Parity::classify`]). Timed separately so a slow
+    /// CPU decode is never reported as a GPU problem.
+    fn cpu_reference(&mut self, case: &MalformedCase) -> CpuReference;
     /// Decode known-good inputs on the retained session and compare them with
     /// CPU decode.
     ///
@@ -60,9 +62,12 @@ pub(crate) fn emit(line: &str) {
 ///
 /// Every call has a deadline. A call that misses it is a `Timeout` finding:
 /// the stuck thread is abandoned and a fresh target is built for the next
-/// case. Panics, failed session checks, memory over the limit, and per-call
-/// findings are recorded the same way, so one run reports every problem it
-/// meets.
+/// case. Every result is compared with the CPU's for the same request, and
+/// a difference is a finding (see [`Parity::classify`]). Panics, failed
+/// session checks, memory over the limit, and per-call findings are recorded
+/// the same way, so one run reports every problem it meets. `excluded` lists
+/// the seeds the target left out, which the summary prints with their
+/// reasons.
 ///
 /// # Panics
 ///
@@ -73,9 +78,11 @@ pub fn run_malformed_cases(
     label: &str,
     factory: &TargetFactory,
     cases: &[MalformedCase],
+    excluded: &[SeedExclusion],
     config: &MalformedConfig,
 ) -> MalformedTally {
     let mut run = Run::start(label, factory, config, cases.len());
+    run.tally.excluded_seeds = excluded.to_vec();
     for (index, case) in cases.iter().enumerate() {
         if !run.case(index, case) {
             break;
@@ -145,7 +152,9 @@ impl<'a> Run<'a> {
             Ok(Ok(Reply::Checked(Err(detail), _))) => {
                 panic!("{label}: known-good decode failed before any malformed case: {detail}")
             }
-            Ok(Ok(Reply::Report(..))) => unreachable!("a health check answers with Checked"),
+            Ok(Ok(Reply::Report(..) | Reply::Cpu(_))) => {
+                unreachable!("a health check answers with Checked")
+            }
             Ok(Err(detail)) => {
                 panic!("{label}: known-good decode panicked before any malformed case: {detail}")
             }
@@ -179,6 +188,11 @@ impl<'a> Run<'a> {
     fn case(&mut self, index: usize, case: &MalformedCase) -> bool {
         self.tally.cases += 1;
         self.tally.per_mutation.entry(case.mutation).or_default().0 += 1;
+        self.tally
+            .per_seed
+            .entry(case.seed.clone())
+            .or_default()
+            .cases += 1;
         self.since_check.push(case.id.clone());
         if self.config.trace {
             emit(&format!(
@@ -197,7 +211,7 @@ impl<'a> Run<'a> {
                 self.host_growth_mib()
             ));
         }
-        let Some(report) = self.compare(case, report) else {
+        let Some(cpu) = self.cpu_reference(case) else {
             return self.recover(case);
         };
         if self.config.trace {
@@ -209,7 +223,7 @@ impl<'a> Run<'a> {
             ));
         }
         let periodic = (index + 1).is_multiple_of(self.config.health_every);
-        match self.tally_report(case, report, periodic) {
+        match self.tally_report(case, report, &cpu, periodic) {
             After::Next => true,
             After::Check => self.health_check(case),
             After::Rebuild => self.rebuild(case),
@@ -231,14 +245,14 @@ impl<'a> Run<'a> {
         let elapsed = started.elapsed();
         let (report, memory) = match reply? {
             Reply::Report(report, memory) => (report, memory),
-            Reply::Checked(..) => unreachable!("a decode answers with Report"),
+            Reply::Checked(..) | Reply::Cpu(_) => unreachable!("a decode answers with Report"),
         };
         self.tally.record_call_time(elapsed, &case.id);
         if elapsed > self.config.slow {
             let detail = format!(
-                "GPU call took {:.1}s (slow-call limit {}s)",
+                "GPU call took {:.1}s (slow-call limit {:.1}s)",
                 elapsed.as_secs_f64(),
-                self.config.slow.as_secs()
+                self.config.slow.as_secs_f64()
             );
             self.record_finding(case, FindingKind::SlowCall, detail);
         }
@@ -246,17 +260,19 @@ impl<'a> Run<'a> {
         Some(report)
     }
 
-    /// The CPU comparison, timed separately from the GPU call.
-    fn compare(&mut self, case: &MalformedCase, report: CaseReport) -> Option<CaseReport> {
+    /// The CPU decode of the same case, timed separately from the GPU call.
+    fn cpu_reference(&mut self, case: &MalformedCase) -> Option<CpuReference> {
         let started = Instant::now();
-        let request = Request::Compare(case.clone(), report);
+        let request = Request::CpuReference(case.clone());
         let reply = self.call(request, case, Step::CpuReference)?;
         if started.elapsed() > self.config.slow {
             self.tally.add_note("slow-cpu-reference", &case.id);
         }
         match reply {
-            Reply::Report(report, _) => Some(report),
-            Reply::Checked(..) => unreachable!("a comparison answers with Report"),
+            Reply::Cpu(cpu) => Some(cpu),
+            Reply::Report(..) | Reply::Checked(..) => {
+                unreachable!("a CPU reference answers with Cpu")
+            }
         }
     }
 
@@ -284,9 +300,9 @@ impl<'a> Run<'a> {
                     FindingKind::Timeout
                 };
                 let detail = format!(
-                    "{what} still running after {:.1}s (limit {}s); abandoned it",
+                    "{what} still running after {:.1}s (limit {:.1}s); abandoned it",
                     elapsed.as_secs_f64(),
-                    self.config.timeout.as_secs()
+                    self.config.timeout.as_secs_f64()
                 );
                 self.record_finding(case, kind, detail);
                 None
@@ -300,11 +316,18 @@ impl<'a> Run<'a> {
         }
     }
 
-    fn tally_report(&mut self, case: &MalformedCase, report: CaseReport, periodic: bool) -> After {
+    fn tally_report(
+        &mut self,
+        case: &MalformedCase,
+        report: CaseReport,
+        cpu: &CpuReference,
+        periodic: bool,
+    ) -> After {
         if report.reached_device {
             self.tally.reached_device += 1;
             self.tally.per_mutation.entry(case.mutation).or_default().1 += 1;
         }
+        self.check_parity(case, &report, cpu);
         let mut after = if periodic { After::Check } else { After::Next };
         match &report.outcome {
             DecodeOutcome::Ok => self.tally.ok += 1,
@@ -330,6 +353,73 @@ impl<'a> Run<'a> {
         after
     }
 
+    /// Compare the GPU results of `case` with the CPU's and record what that
+    /// shows, with the seed's reach.
+    fn check_parity(&mut self, case: &MalformedCase, report: &CaseReport, cpu: &CpuReference) {
+        let parity = Parity::classify(&report.gpu_output(), &cpu.case);
+        let seed = self.tally.per_seed.entry(case.seed.clone()).or_default();
+        if report.reached_device {
+            seed.reached_device += 1;
+        } else {
+            let why = match (&parity, &report.outcome) {
+                (Parity::Unsupported(reason), _) => format!("unsupported: {reason}"),
+                (_, DecodeOutcome::Error { kind, .. }) => kind.clone(),
+                (_, DecodeOutcome::Ok) => "ok without device work".to_string(),
+            };
+            *seed.stopped_by.entry(why).or_default() += 1;
+        }
+        match parity {
+            Parity::Identical => self.tally.identical += 1,
+            Parity::BothRejected { gpu, cpu } => {
+                self.tally.both_rejected += 1;
+                if labels_differ(&gpu, &cpu) {
+                    self.tally
+                        .add_note("both-rejected-different-kinds", &case.id);
+                }
+            }
+            Parity::Unsupported(reason) => {
+                seed.unsupported += 1;
+                self.tally.record_unsupported(reason, &case.id);
+            }
+            Parity::Finding(kind, detail) => self.record_finding(case, kind, detail),
+        }
+        match (&report.neighbour, &cpu.neighbour) {
+            (Some(gpu), Some(expected)) => self.check_neighbour(case, gpu, expected),
+            (None, None) => {}
+            (Some(_), None) | (None, Some(_)) => self.record_finding(
+                case,
+                FindingKind::BatchContamination,
+                "the valid neighbour has a GPU or a CPU result but not both".to_string(),
+            ),
+        }
+    }
+
+    /// Compare a batch case's valid neighbour with the CPU: any difference,
+    /// or a failure not documented as unsupported, is contamination.
+    fn check_neighbour(
+        &mut self,
+        case: &MalformedCase,
+        gpu: &GpuOutput,
+        cpu: &crate::malformed::CpuOutput,
+    ) {
+        match Parity::classify(gpu, cpu) {
+            Parity::Identical => {}
+            Parity::Unsupported(reason) => self
+                .tally
+                .record_unsupported(format!("valid neighbour: {reason}"), &case.id),
+            Parity::BothRejected { gpu, cpu } => self.record_finding(
+                case,
+                FindingKind::BatchContamination,
+                format!("valid neighbour rejected by the GPU ({gpu}) and the CPU ({cpu})"),
+            ),
+            Parity::Finding(_, detail) => self.record_finding(
+                case,
+                FindingKind::BatchContamination,
+                format!("valid neighbour: {detail}"),
+            ),
+        }
+    }
+
     /// Check the retained session with known-good decodes.
     fn health_check(&mut self, case: &MalformedCase) -> bool {
         self.tally.health_checks += 1;
@@ -338,7 +428,9 @@ impl<'a> Run<'a> {
         };
         let (health, memory) = match reply {
             Reply::Checked(health, memory) => (health, memory),
-            Reply::Report(..) => unreachable!("a health check answers with Checked"),
+            Reply::Report(..) | Reply::Cpu(_) => {
+                unreachable!("a health check answers with Checked")
+            }
         };
         self.check_device_memory(case, memory);
         self.check_host_memory(case);
@@ -523,13 +615,13 @@ mod tests {
     };
 
     use super::{
-        run_malformed_cases, CaseReport, DecodeOutcome, FindingKind, MalformedCase,
-        MalformedConfig, MalformedTarget, TargetFactory,
+        run_malformed_cases, CaseReport, CpuReference, FindingKind, MalformedCase, MalformedConfig,
+        MalformedTarget, SeedExclusion, TargetFactory,
     };
-    use crate::malformed::ErrorStage;
+    use crate::malformed::{CpuOutput, ErrorStage, GpuOutput};
 
     /// Sleeps for 100 ms per unit of the first byte, panics on 0xff, and
-    /// returns an unusable-session error on 0xfe.
+    /// returns an unusable-session error on 0xfe, which the CPU rejects too.
     struct Scripted;
 
     impl MalformedTarget for Scripted {
@@ -539,9 +631,16 @@ mod tests {
                 0xfe => CaseReport::error("Lost", ErrorStage::Device, true, true),
                 units => {
                     std::thread::sleep(Duration::from_millis(100 * u64::from(units)));
-                    CaseReport::new(DecodeOutcome::Ok, true)
+                    CaseReport::decoded(Ok(vec![units]), true)
                 }
             }
+        }
+
+        fn cpu_reference(&mut self, case: &MalformedCase) -> CpuReference {
+            CpuReference::single(match case.bytes.first().copied().unwrap_or(0) {
+                0xfe => CpuOutput::Rejected("Lost".to_string()),
+                units => CpuOutput::Decoded(vec![units]),
+            })
         }
 
         fn health_check(&mut self) -> Result<(), String> {
@@ -591,7 +690,7 @@ mod tests {
             case(5, 0),
         ];
         let factory = scripted_factory(&builds);
-        let tally = run_malformed_cases("scripted", &factory, &cases, &config(1_000, 60_000));
+        let tally = run_malformed_cases("scripted", &factory, &cases, &[], &config(1_000, 60_000));
         let kinds = tally
             .findings
             .iter()
@@ -606,6 +705,8 @@ mod tests {
         );
         assert_eq!(tally.cases, 6);
         assert_eq!(tally.ok, 3);
+        assert_eq!(tally.identical, 3);
+        assert_eq!(tally.both_rejected, 1);
         assert_eq!(tally.session_unusable, 1);
         // The first build, then one each after the timeout, the panic, and
         // the unusable session.
@@ -618,7 +719,13 @@ mod tests {
     fn slow_calls_that_finish_are_findings() {
         let builds = Arc::new(AtomicUsize::new(0));
         let factory = scripted_factory(&builds);
-        let tally = run_malformed_cases("scripted", &factory, &[case(0, 5)], &config(60_000, 200));
+        let tally = run_malformed_cases(
+            "scripted",
+            &factory,
+            &[case(0, 5)],
+            &[],
+            &config(60_000, 200),
+        );
         let kinds = tally
             .findings
             .iter()
@@ -633,7 +740,7 @@ mod tests {
         let builds = Arc::new(AtomicUsize::new(0));
         let factory = scripted_factory(&builds);
         let cases = (0..5).map(|index| case(index, 20)).collect::<Vec<_>>();
-        let tally = run_malformed_cases("scripted", &factory, &cases, &config(500, 60_000));
+        let tally = run_malformed_cases("scripted", &factory, &cases, &[], &config(500, 60_000));
         assert_eq!(tally.findings.len(), 3);
         assert!(tally
             .findings
@@ -641,5 +748,270 @@ mod tests {
             .all(|finding| finding.kind == FindingKind::Timeout));
         assert_eq!(tally.cases, 3);
         assert!(tally.stopped_early.is_some());
+    }
+
+    /// One GPU-versus-CPU scenario per case, named by the case's only byte.
+    #[derive(Clone, Copy)]
+    enum Scenario {
+        Identical,
+        Differs,
+        AcceptsCpuRejects,
+        FailsCpuDecodes,
+        UnsupportedCpuDecodes,
+        BothRejectSameCause,
+        BothRejectDifferentCauses,
+        OkWithoutBytes,
+        UnreadableOutput,
+        NeighbourDiffers,
+        NeighbourFailsWithGroup,
+        NeighbourFails,
+        NeighbourMissingReference,
+        NotReached,
+    }
+
+    const SCENARIOS: [Scenario; 14] = [
+        Scenario::Identical,
+        Scenario::Differs,
+        Scenario::AcceptsCpuRejects,
+        Scenario::FailsCpuDecodes,
+        Scenario::UnsupportedCpuDecodes,
+        Scenario::BothRejectSameCause,
+        Scenario::BothRejectDifferentCauses,
+        Scenario::OkWithoutBytes,
+        Scenario::UnreadableOutput,
+        Scenario::NeighbourDiffers,
+        Scenario::NeighbourFailsWithGroup,
+        Scenario::NeighbourFails,
+        Scenario::NeighbourMissingReference,
+        Scenario::NotReached,
+    ];
+
+    struct ParityScripted;
+
+    fn scenario(case: &MalformedCase) -> Scenario {
+        SCENARIOS[usize::from(case.bytes[0])]
+    }
+
+    fn pixels() -> Vec<u8> {
+        vec![10, 20, 30]
+    }
+
+    impl MalformedTarget for ParityScripted {
+        fn decode(&mut self, case: &MalformedCase) -> CaseReport {
+            let ok = CaseReport::decoded(Ok(pixels()), true);
+            let neighbour_ok = GpuOutput::Decoded(Ok(pixels()));
+            match scenario(case) {
+                Scenario::Identical | Scenario::AcceptsCpuRejects => ok,
+                Scenario::Differs => CaseReport::decoded(Ok(vec![10, 21, 30]), true),
+                Scenario::FailsCpuDecodes => {
+                    CaseReport::error("Kernel(status 3)", ErrorStage::Device, false, true)
+                }
+                Scenario::UnsupportedCpuDecodes | Scenario::NotReached => {
+                    CaseReport::error("Unsupported(tiles)", ErrorStage::BeforeDevice, false, false)
+                        .unsupported("multi-tile codestreams")
+                }
+                Scenario::BothRejectSameCause | Scenario::BothRejectDifferentCauses => {
+                    CaseReport::error(
+                        "NativeDecode(invalid marker)",
+                        ErrorStage::BeforeDevice,
+                        false,
+                        false,
+                    )
+                }
+                Scenario::OkWithoutBytes => {
+                    CaseReport::new(crate::malformed::DecodeOutcome::Ok, true)
+                }
+                Scenario::UnreadableOutput => {
+                    CaseReport::decoded(Err("map failed".to_string()), true)
+                }
+                Scenario::NeighbourDiffers => {
+                    ok.with_neighbour(GpuOutput::Decoded(Ok(vec![0, 0, 0])))
+                }
+                Scenario::NeighbourFailsWithGroup => {
+                    CaseReport::error("Kernel(status 3)", ErrorStage::Device, false, true)
+                        .with_neighbour(GpuOutput::Failed {
+                            kind: "Kernel(status 3)".to_string(),
+                            unsupported: Some("a batch group fails as a unit".to_string()),
+                        })
+                }
+                Scenario::NeighbourFails => ok.with_neighbour(GpuOutput::Failed {
+                    kind: "Kernel(status 3)".to_string(),
+                    unsupported: None,
+                }),
+                Scenario::NeighbourMissingReference => ok.with_neighbour(neighbour_ok),
+            }
+        }
+
+        fn cpu_reference(&mut self, case: &MalformedCase) -> CpuReference {
+            let decoded = CpuOutput::Decoded(pixels());
+            let cpu = |case| CpuReference {
+                case,
+                neighbour: Some(CpuOutput::Decoded(pixels())),
+            };
+            match scenario(case) {
+                Scenario::AcceptsCpuRejects | Scenario::BothRejectSameCause => {
+                    CpuReference::single(CpuOutput::Rejected("Native(invalid marker)".to_string()))
+                }
+                Scenario::BothRejectDifferentCauses => {
+                    CpuReference::single(CpuOutput::Rejected("Native(truncated)".to_string()))
+                }
+                Scenario::NeighbourDiffers
+                | Scenario::NeighbourFails
+                | Scenario::NeighbourFailsWithGroup => cpu(decoded),
+                _ => CpuReference::single(decoded),
+            }
+        }
+
+        fn health_check(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn parity_case(scenario: usize, seed: &str) -> MalformedCase {
+        MalformedCase {
+            id: format!("t/{seed}/parity/{scenario}"),
+            seed: seed.to_string(),
+            mutation: "parity",
+            bytes: vec![u8::try_from(scenario).expect("few scenarios")],
+        }
+    }
+
+    fn parity_run(scenarios: &[usize]) -> crate::malformed::MalformedTally {
+        let factory: TargetFactory =
+            Arc::new(|| Ok(Box::new(ParityScripted) as Box<dyn MalformedTarget>));
+        let cases = scenarios
+            .iter()
+            .map(|&index| {
+                let seed = if matches!(SCENARIOS[index], Scenario::NotReached) {
+                    "tiled"
+                } else {
+                    "s"
+                };
+                parity_case(index, seed)
+            })
+            .collect::<Vec<_>>();
+        let excluded = [SeedExclusion {
+            seed: "cmyk".to_string(),
+            reason: "the batch path decodes only RGB".to_string(),
+        }];
+        run_malformed_cases(
+            "parity",
+            &factory,
+            &cases,
+            &excluded,
+            &config(60_000, 60_000),
+        )
+    }
+
+    fn findings_of(scenario: usize) -> Vec<FindingKind> {
+        parity_run(&[scenario])
+            .findings
+            .iter()
+            .map(|finding| finding.kind)
+            .collect()
+    }
+
+    #[test]
+    fn identical_output_is_counted_and_not_a_finding() {
+        let tally = parity_run(&[0]);
+        assert!(tally.findings.is_empty());
+        assert_eq!(tally.identical, 1);
+    }
+
+    #[test]
+    fn output_that_differs_from_the_cpu_is_a_cpu_mismatch() {
+        let tally = parity_run(&[1]);
+        assert_eq!(tally.findings.len(), 1);
+        let finding = &tally.findings[0];
+        assert_eq!(finding.kind, FindingKind::CpuMismatch);
+        assert_eq!(finding.case_id, "t/s/parity/1");
+        assert!(
+            finding.detail.contains("byte 1: 21 vs 20"),
+            "{}",
+            finding.detail
+        );
+    }
+
+    #[test]
+    fn output_for_an_input_the_cpu_rejects_is_a_finding() {
+        assert_eq!(findings_of(2), [FindingKind::AcceptsCpuRejects]);
+    }
+
+    #[test]
+    fn an_error_for_an_input_the_cpu_decodes_is_a_finding() {
+        assert_eq!(findings_of(3), [FindingKind::RejectsCpuDecodes]);
+    }
+
+    #[test]
+    fn a_documented_unsupported_error_is_counted_with_its_reason() {
+        let tally = parity_run(&[4, 4]);
+        assert!(tally.findings.is_empty());
+        let (count, examples) = &tally.unsupported["multi-tile codestreams"];
+        assert_eq!(*count, 2);
+        assert_eq!(examples.len(), 2);
+        assert_eq!(tally.per_seed["s"].unsupported, 2);
+        assert!(tally
+            .summary()
+            .contains("unsupported multi-tile codestreams: 2"));
+    }
+
+    #[test]
+    fn two_rejections_are_fine_and_different_causes_are_a_note() {
+        let tally = parity_run(&[5, 6]);
+        assert!(tally.findings.is_empty());
+        assert_eq!(tally.both_rejected, 2);
+        assert_eq!(tally.notes["both-rejected-different-kinds"], 1);
+        assert_eq!(
+            tally.note_examples["both-rejected-different-kinds"],
+            ["t/s/parity/6"]
+        );
+    }
+
+    #[test]
+    fn output_missing_or_unreadable_is_a_cpu_mismatch() {
+        assert_eq!(findings_of(7), [FindingKind::CpuMismatch]);
+        assert_eq!(findings_of(8), [FindingKind::CpuMismatch]);
+    }
+
+    #[test]
+    fn a_neighbour_that_differs_or_fails_is_contamination() {
+        assert_eq!(findings_of(9), [FindingKind::BatchContamination]);
+        assert_eq!(findings_of(11), [FindingKind::BatchContamination]);
+        assert_eq!(findings_of(12), [FindingKind::BatchContamination]);
+    }
+
+    #[test]
+    fn an_atomic_group_failure_keeps_the_primary_finding_and_exempts_only_the_neighbour() {
+        let tally = parity_run(&[10]);
+        assert_eq!(
+            tally
+                .findings
+                .iter()
+                .map(|finding| finding.kind)
+                .collect::<Vec<_>>(),
+            [FindingKind::RejectsCpuDecodes]
+        );
+        assert_eq!(
+            tally.unsupported["valid neighbour: a batch group fails as a unit"].0,
+            1
+        );
+    }
+
+    #[test]
+    fn seed_reach_names_the_seeds_that_never_reach_the_device_and_why() {
+        let tally = parity_run(&[0, 13, 13]);
+        assert_eq!(tally.per_seed["s"].reached_device, 1);
+        let tiled = &tally.per_seed["tiled"];
+        assert_eq!((tiled.cases, tiled.reached_device), (2, 0));
+        assert_eq!(tiled.stopped_by["unsupported: multi-tile codestreams"], 2);
+        let summary = tally.summary();
+        assert!(
+            summary.contains(
+                "never reaches the device: seed tiled (2 cases): unsupported: multi-tile codestreams x2"
+            ),
+            "{summary}"
+        );
+        assert!(!summary.contains("never reaches the device: seed s "));
+        assert!(summary.contains("excluded seed cmyk: the batch path decodes only RGB"));
     }
 }

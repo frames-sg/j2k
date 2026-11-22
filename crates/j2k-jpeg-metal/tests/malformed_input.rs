@@ -6,8 +6,11 @@
 //! `j2k_test_support::malformed`). Every call must return `Ok` with a
 //! Metal-resident surface or a typed error within the time limits, must not
 //! panic, and must leave the session able to decode known-good images
-//! exactly as the CPU does. The batch test decodes a valid image beside each
-//! malformed one in one RGB8 batch and compares it with the CPU.
+//! exactly as the CPU does. Every result is compared with the CPU decode of
+//! the same request: Metal must decode exactly what the CPU decodes, to the
+//! same bytes, except inputs it rejects as unsupported. The batch test
+//! decodes a valid image beside each malformed one in one RGB8 batch and
+//! compares both with the CPU.
 //!
 //! ```text
 //! cargo test --profile gpu-quick -p j2k-jpeg-metal --test malformed_input -- --ignored --nocapture
@@ -21,7 +24,8 @@
 use std::sync::Arc;
 
 use j2k_core::{
-    BackendKind, BackendRequest, DeviceSurface, Downscale, PixelFormat, Rect, SurfaceResidency,
+    BackendKind, BackendRequest, CodecError, DeviceSurface, Downscale, PixelFormat, Rect,
+    SurfaceResidency,
 };
 use j2k_jpeg::DecodeRequest;
 use j2k_jpeg_metal::{
@@ -29,9 +33,10 @@ use j2k_jpeg_metal::{
     MetalDecodeRequest, Surface,
 };
 use j2k_test_support::malformed::{
-    jpeg_case_by_id, jpeg_cases, jpeg_fixture_seed_bytes, run_malformed_cases, select_cases,
-    CaseReport, DecodeOutcome, ErrorStage, FindingKind, JpegSeed, MalformedCase, MalformedConfig,
-    MalformedTarget, SplitMix64, TargetFactory,
+    first_difference, jpeg_case_by_id, jpeg_cases, jpeg_fixture_seed_bytes, run_malformed_cases,
+    select_cases, CaseReport, CpuOutput, CpuReference, ErrorStage, FindingKind, GpuOutput,
+    JpegSeed, MalformedCase, MalformedConfig, MalformedTarget, SeedExclusion, SplitMix64,
+    TargetFactory,
 };
 
 const DEFAULT_SINGLE_CASES: usize = 2_000;
@@ -84,11 +89,52 @@ fn output_format(bytes: &[u8]) -> PixelFormat {
 }
 
 fn cpu_decode(bytes: &[u8], fmt: PixelFormat) -> Option<Vec<u8>> {
-    let decoder = j2k_jpeg::Decoder::new(bytes).ok()?;
+    cpu_request(bytes, Op::Full, fmt).ok()
+}
+
+/// The CPU decode of `op` on `bytes`, or the CPU's error label.
+fn cpu_request(bytes: &[u8], op: Op, fmt: PixelFormat) -> Result<Vec<u8>, String> {
+    let label =
+        |error: &j2k_jpeg::JpegError| numbers_replaced(&format!("{error:?}"), &error.to_string());
+    let decoder =
+        j2k_jpeg::Decoder::new(bytes).map_err(|error| format!("parse:{}", label(&error)))?;
+    let request = match op {
+        Op::Full => DecodeRequest::full(fmt),
+        Op::Region => {
+            let roi = region_of(decoder.info().dimensions);
+            DecodeRequest::region(
+                fmt,
+                j2k_jpeg::Rect {
+                    x: roi.x,
+                    y: roi.y,
+                    w: roi.w,
+                    h: roi.h,
+                },
+            )
+        }
+        Op::Scaled => DecodeRequest::scaled(fmt, Downscale::Half),
+    };
     decoder
-        .decode_request(DecodeRequest::full(fmt))
-        .ok()
+        .decode_request(request)
         .map(|(pixels, _)| pixels)
+        .map_err(|error| label(&error))
+}
+
+fn cpu_output(result: Result<Vec<u8>, String>) -> CpuOutput {
+    match result {
+        Ok(bytes) => CpuOutput::Decoded(bytes),
+        Err(label) => CpuOutput::Rejected(label),
+    }
+}
+
+/// The region a region case decodes: the middle half of each axis.
+const fn region_of(dims: (u32, u32)) -> Rect {
+    Rect {
+        x: dims.0 / 4,
+        y: dims.1 / 4,
+        w: if dims.0 / 2 > 0 { dims.0 / 2 } else { 1 },
+        h: if dims.1 / 2 > 0 { dims.1 / 2 } else { 1 },
+    }
 }
 
 /// Baseline JPEGs with more MCUs than the fixtures, with and without restart
@@ -171,17 +217,20 @@ const fn error_stage(error: &Error) -> ErrorStage {
 }
 
 /// A short error label without offsets or sizes, so counts aggregate: the
-/// variant name and the message up to its first `:`, `(`, or `` ` ``, with
-/// numbers replaced by `N`.
+/// variant name and the message up to its first `(` or `` ` ``, with numbers
+/// replaced by `N`.
 fn short_label(error: &Error) -> String {
-    let debug = format!("{error:?}");
+    numbers_replaced(&format!("{error:?}"), &error.to_string())
+}
+
+/// `Variant(message prefix)` from an error's `Debug` and `Display` forms.
+fn numbers_replaced(debug: &str, message: &str) -> String {
     let variant = debug
         .split(|c: char| !c.is_alphanumeric() && c != '_')
         .next()
         .unwrap_or("Unknown");
-    let message = error.to_string();
     let detail = message
-        .split([':', '(', '`'])
+        .split(['(', '`'])
         .next()
         .unwrap_or_default()
         .split_whitespace()
@@ -201,12 +250,28 @@ fn error_report(error: &Error) -> CaseReport {
     let stage = error_stage(error);
     // A poisoned session lock means a panic happened inside the session.
     let unusable = matches!(error, Error::MetalStatePoisoned { .. });
-    CaseReport::error(
+    let report = CaseReport::error(
         short_label(error),
         stage,
         unusable,
         stage == ErrorStage::Device,
-    )
+    );
+    match unsupported_reason(error) {
+        Some(reason) => report.unsupported(reason),
+        None => report,
+    }
+}
+
+/// The reason, when `error` is one Metal documents as unsupported input.
+fn unsupported_reason(error: &Error) -> Option<String> {
+    error.is_unsupported().then(|| short_label(error))
+}
+
+fn failed_output(error: &Error) -> GpuOutput {
+    GpuOutput::Failed {
+        kind: short_label(error),
+        unsupported: unsupported_reason(error),
+    }
 }
 
 fn new_session() -> Result<MetalBackendSession, String> {
@@ -249,20 +314,8 @@ fn fallback_finding(surface: &Surface) -> Option<String> {
         })
 }
 
-fn first_difference(actual: &[u8], expected: &[u8]) -> Option<String> {
-    let first = actual.iter().zip(expected).position(|(a, b)| a != b);
-    (actual.len() != expected.len() || first.is_some()).then(|| {
-        format!(
-            "differs from CPU at byte {} (len {} vs {})",
-            first.unwrap_or(actual.len().min(expected.len())),
-            actual.len(),
-            expected.len()
-        )
-    })
-}
-
 fn surface_report(surface: &Surface) -> CaseReport {
-    let report = CaseReport::new(DecodeOutcome::Ok, true);
+    let report = CaseReport::decoded(surface_bytes(surface), true);
     match fallback_finding(surface) {
         Some(detail) => report.with_finding(FindingKind::CpuFallback, detail),
         None => report,
@@ -272,7 +325,6 @@ fn surface_report(surface: &Surface) -> CaseReport {
 struct SingleImage {
     seeds: Arc<SeedSet>,
     session: MetalBackendSession,
-    last_full: Option<Result<Vec<u8>, String>>,
 }
 
 impl SingleImage {
@@ -284,12 +336,7 @@ impl SingleImage {
             Op::Full => decoder.decode_to_device_with_session(fmt, &self.session),
             Op::Region => decoder.decode_request_to_device(MetalDecodeRequest::region(
                 fmt,
-                Rect {
-                    x: width / 4,
-                    y: height / 4,
-                    w: (width / 2).max(1),
-                    h: (height / 2).max(1),
-                },
+                region_of((width, height)),
                 BackendRequest::Metal,
             )),
             Op::Scaled => decoder.decode_request_to_device(MetalDecodeRequest::scaled(
@@ -304,42 +351,26 @@ impl SingleImage {
 impl MalformedTarget for SingleImage {
     fn decode(&mut self, case: &MalformedCase) -> CaseReport {
         let fmt = self.seeds.get(&case.seed).fmt;
-        self.last_full = None;
         let mut decoder = match Decoder::new(&case.bytes) {
             Ok(decoder) => decoder,
             Err(error) => {
                 let label = format!("parse:{}", short_label(&error));
-                return CaseReport::error(label, ErrorStage::BeforeDevice, false, false);
+                let report = CaseReport::error(label, ErrorStage::BeforeDevice, false, false);
+                return match unsupported_reason(&error) {
+                    Some(reason) => report.unsupported(reason),
+                    None => report,
+                };
             }
         };
-        let op = op_for(case);
-        match self.run(&mut decoder, op, fmt) {
-            Ok(surface) => {
-                if matches!(op, Op::Full) {
-                    self.last_full = Some(surface_bytes(&surface));
-                }
-                surface_report(&surface)
-            }
+        match self.run(&mut decoder, op_for(case), fmt) {
+            Ok(surface) => surface_report(&surface),
             Err(error) => error_report(&error),
         }
     }
 
-    fn compare_with_cpu(&mut self, case: &MalformedCase, report: CaseReport) -> CaseReport {
-        if !matches!(op_for(case), Op::Full) {
-            return report;
-        }
+    fn cpu_reference(&mut self, case: &MalformedCase) -> CpuReference {
         let fmt = self.seeds.get(&case.seed).fmt;
-        let gpu = self.last_full.take();
-        match (&report.outcome, gpu, cpu_decode(&case.bytes, fmt)) {
-            (DecodeOutcome::Ok, _, None) => report.with_note("metal-ok-cpu-rejects"),
-            (DecodeOutcome::Ok, Some(Ok(gpu)), Some(cpu)) if gpu != cpu => {
-                report.with_note("metal-ok-differs-from-cpu")
-            }
-            (DecodeOutcome::Error { .. }, _, Some(_)) => {
-                report.with_note("metal-error-cpu-accepts")
-            }
-            _ => report,
-        }
+        CpuReference::single(cpu_output(cpu_request(&case.bytes, op_for(case), fmt)))
     }
 
     fn health_check(&mut self) -> Result<(), String> {
@@ -367,36 +398,6 @@ struct Batch {
     session: MetalBackendSession,
 }
 
-impl Batch {
-    fn neighbour(seed: &Seed, result: Option<&Result<Surface, Error>>) -> CaseReport {
-        let report = CaseReport::new(DecodeOutcome::Ok, true);
-        match (result, &seed.expected_rgb8) {
-            (Some(Ok(surface)), Some(expected)) => {
-                let mut report = report;
-                if let Some(detail) = fallback_finding(surface) {
-                    report = report.with_finding(FindingKind::CpuFallback, detail);
-                }
-                match surface_bytes(surface) {
-                    Ok(actual) => match first_difference(&actual, expected) {
-                        Some(difference) => report.with_finding(
-                            FindingKind::BatchContamination,
-                            format!("valid neighbour {} {difference}", seed.name),
-                        ),
-                        None => report,
-                    },
-                    Err(detail) => report.with_finding(FindingKind::BatchContamination, detail),
-                }
-            }
-            (Some(Err(_)), Some(_)) => report.with_note("valid-neighbour-failed"),
-            (None, _) => report.with_finding(
-                FindingKind::BatchContamination,
-                "batch returned no result for the valid neighbour",
-            ),
-            (Some(_), None) => report,
-        }
-    }
-}
-
 impl MalformedTarget for Batch {
     fn decode(&mut self, case: &MalformedCase) -> CaseReport {
         let seed = self.seeds.get(&case.seed);
@@ -405,10 +406,11 @@ impl MalformedTarget for Batch {
             Ok(Some(results)) => results,
             Ok(None) => {
                 return CaseReport::error("batch-declined", ErrorStage::BeforeDevice, false, false)
+                    .unsupported("the RGB8 batch path declined the request")
             }
             Err(error) => return error_report(&error),
         };
-        let mut report = match results.first() {
+        let report = match results.first() {
             Some(Ok(surface)) => surface_report(surface),
             Some(Err(error)) => error_report(error),
             None => CaseReport::error("missing-result", ErrorStage::BeforeDevice, false, false)
@@ -417,10 +419,33 @@ impl MalformedTarget for Batch {
                     "batch returned no result for the malformed input",
                 ),
         };
-        let neighbour = Self::neighbour(seed, results.get(1));
-        report.findings.extend(neighbour.findings);
-        report.notes.extend(neighbour.notes);
-        report
+        if seed.expected_rgb8.is_none() {
+            return report;
+        }
+        let neighbour = match results.get(1) {
+            Some(Ok(surface)) => match fallback_finding(surface) {
+                Some(detail) => {
+                    return report
+                        .with_finding(FindingKind::CpuFallback, detail)
+                        .with_neighbour(GpuOutput::Decoded(surface_bytes(surface)));
+                }
+                None => GpuOutput::Decoded(surface_bytes(surface)),
+            },
+            Some(Err(error)) => failed_output(error),
+            None => GpuOutput::Failed {
+                kind: "missing-result".to_string(),
+                unsupported: None,
+            },
+        };
+        report.with_neighbour(neighbour)
+    }
+
+    fn cpu_reference(&mut self, case: &MalformedCase) -> CpuReference {
+        let seed = self.seeds.get(&case.seed);
+        CpuReference {
+            case: cpu_output(cpu_request(&case.bytes, Op::Full, PixelFormat::Rgb8)),
+            neighbour: seed.expected_rgb8.clone().map(CpuOutput::Decoded),
+        }
     }
 
     fn health_check(&mut self) -> Result<(), String> {
@@ -452,35 +477,56 @@ impl MalformedTarget for Batch {
     }
 }
 
-/// The seeds whose unmodified pair the RGB8 batch path decodes, so batch
-/// cases exercise that path instead of being declined.
-fn batch_seed_set(seeds: &SeedSet) -> Arc<SeedSet> {
+/// The seeds batch cases use: every seed except those whose unmodified pair
+/// the RGB8 batch path rejects as unsupported, which are returned with the
+/// reason so the run reports them. A seed the batch path fails on for any
+/// other reason stays, so its identity case reports the failure.
+fn batch_seed_set(seeds: &SeedSet) -> (Arc<SeedSet>, Vec<SeedExclusion>) {
     let session = new_session().unwrap_or_else(|error| panic!("{error}"));
-    let accepted = |seed: &Seed| {
+    let unsupported = |seed: &Seed| {
         let inputs: [&[u8]; 2] = [&seed.bytes, &seed.bytes];
-        seed.expected_rgb8.is_some()
-            && matches!(
-                decode_rgb8_batch_to_device_with_session(&inputs, &session),
-                Ok(Some(results)) if results.iter().all(Result::is_ok)
-            )
+        match decode_rgb8_batch_to_device_with_session(&inputs, &session) {
+            Ok(Some(results)) => results
+                .iter()
+                .find_map(|result| result.as_ref().err().and_then(unsupported_reason)),
+            Ok(None) => Some("the RGB8 batch path declined the request".to_string()),
+            Err(error) => unsupported_reason(&error),
+        }
     };
+    let mut excluded = Vec::new();
     let (kept, mutation_seeds): (Vec<_>, Vec<_>) = seeds
         .seeds
         .iter()
         .zip(&seeds.mutation_seeds)
-        .filter(|(seed, _)| accepted(seed))
+        .filter(|(seed, _)| match unsupported(seed) {
+            Some(reason) => {
+                excluded.push(SeedExclusion {
+                    seed: seed.name.clone(),
+                    reason: format!("the RGB8 batch path rejects it as unsupported: {reason}"),
+                });
+                false
+            }
+            None => true,
+        })
         .map(|(seed, mutation)| (seed.clone(), mutation.clone()))
         .unzip();
     assert!(
         kept.iter()
-            .any(|seed| HEALTH_SEEDS.contains(&seed.name.as_str())),
+            .any(|seed| HEALTH_SEEDS.contains(&seed.name.as_str()) && seed.expected_rgb8.is_some()),
         "no health seed decodes through the RGB8 batch path"
     );
-    eprintln!("RGB8 batch seeds: {}", kept.len());
-    Arc::new(SeedSet {
-        seeds: kept,
-        mutation_seeds,
-    })
+    eprintln!(
+        "RGB8 batch seeds: {} ({} excluded)",
+        kept.len(),
+        excluded.len()
+    );
+    (
+        Arc::new(SeedSet {
+            seeds: kept,
+            mutation_seeds,
+        }),
+        excluded,
+    )
 }
 
 fn select(config: &MalformedConfig, seeds: &SeedSet) -> Vec<MalformedCase> {
@@ -502,10 +548,15 @@ fn explicit_metal_jpeg_decode_survives_malformed_inputs() {
         Ok(Box::new(SingleImage {
             seeds: Arc::clone(&seeds),
             session: new_session()?,
-            last_full: None,
         }) as Box<dyn MalformedTarget>)
     });
-    let tally = run_malformed_cases("j2k-jpeg-metal single-image", &factory, &cases, &config);
+    let tally = run_malformed_cases(
+        "j2k-jpeg-metal single-image",
+        &factory,
+        &cases,
+        &[],
+        &config,
+    );
     tally.assert_no_findings();
 }
 
@@ -513,7 +564,7 @@ fn explicit_metal_jpeg_decode_survives_malformed_inputs() {
 #[ignore = "malformed-input GPU harness; needs a Metal device and fails without one; run with --ignored --nocapture"]
 fn explicit_metal_jpeg_batch_decode_survives_malformed_inputs() {
     let config = MalformedConfig::from_env(DEFAULT_BATCH_CASES);
-    let seeds = batch_seed_set(&seed_set());
+    let (seeds, excluded) = batch_seed_set(&seed_set());
     let cases = select(&config, &seeds);
     let factory: TargetFactory = Arc::new(move || {
         Ok(Box::new(Batch {
@@ -521,6 +572,6 @@ fn explicit_metal_jpeg_batch_decode_survives_malformed_inputs() {
             session: new_session()?,
         }) as Box<dyn MalformedTarget>)
     });
-    let tally = run_malformed_cases("j2k-jpeg-metal batch", &factory, &cases, &config);
+    let tally = run_malformed_cases("j2k-jpeg-metal batch", &factory, &cases, &excluded, &config);
     tally.assert_no_findings();
 }

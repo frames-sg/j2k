@@ -11,21 +11,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{harness::TargetFactory, CaseReport, DeviceMemory, MalformedCase};
+use super::{harness::TargetFactory, CaseReport, CpuReference, DeviceMemory, MalformedCase};
 
 /// Work sent to the target thread.
 pub(super) enum Request {
     Decode(MalformedCase),
-    Compare(MalformedCase, CaseReport),
+    CpuReference(MalformedCase),
     Health,
     Rebuild,
 }
 
 /// The target thread's answer to one [`Request`].
 pub(super) enum Reply {
-    /// A decode or comparison report, with the session's device memory after
-    /// a decode.
+    /// A decode report, with the session's device memory after it.
     Report(CaseReport, Option<DeviceMemory>),
+    /// The CPU results for the same case.
+    Cpu(CpuReference),
     /// A health check or rebuild result, with the session's device memory.
     Checked(Result<(), String>, Option<DeviceMemory>),
 }
@@ -138,9 +139,7 @@ fn serve(
                 let report = target.decode(&case);
                 Reply::Report(report, target.device_memory())
             }),
-            Request::Compare(case, report) => {
-                guarded(|| Reply::Report(target.compare_with_cpu(&case, report), None))
-            }
+            Request::CpuReference(case) => guarded(|| Reply::Cpu(target.cpu_reference(&case))),
             Request::Health => guarded(|| {
                 let health = target.health_check();
                 Reply::Checked(health, target.device_memory())
