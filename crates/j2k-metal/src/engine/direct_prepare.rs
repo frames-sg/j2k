@@ -47,3 +47,4 @@ use self::referenced::{
     finish_referenced_component_plan, validate_payload_record_span,
     validate_referenced_component_metadata,
 };
+pub(crate) use self::referenced::{merge_color_tile_tier1_steps, merge_tile_tier1_steps};

@@ -36,6 +36,8 @@ pub struct J2kDecoder<'a> {
         Option<Arc<crate::engine::PreparedDirectColorPlan>>,
     #[cfg(target_os = "macos")]
     pub(super) native_prepared_direct_color_device_registry_id: Option<u64>,
+    #[cfg(target_os = "macos")]
+    pub(super) tiled_plans: super::tiled::TiledPlans,
 }
 
 impl<'a> J2kDecoder<'a> {
@@ -58,6 +60,8 @@ impl<'a> J2kDecoder<'a> {
             native_prepared_direct_color_plan: None,
             #[cfg(target_os = "macos")]
             native_prepared_direct_color_device_registry_id: None,
+            #[cfg(target_os = "macos")]
+            tiled_plans: super::tiled::TiledPlans::default(),
         })
     }
 
@@ -82,6 +86,8 @@ impl<'a> J2kDecoder<'a> {
             native_prepared_direct_color_plan: None,
             #[cfg(target_os = "macos")]
             native_prepared_direct_color_device_registry_id: None,
+            #[cfg(target_os = "macos")]
+            tiled_plans: super::tiled::TiledPlans::default(),
         })
     }
 

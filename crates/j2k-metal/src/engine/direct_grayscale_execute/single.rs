@@ -194,6 +194,7 @@ fn encode_prepared_direct_grayscale_plan_in_command_buffer_inner(
         scratch_buffers,
         bands,
         final_surface: None,
+        final_gray_output: None,
         destination,
         native_destination,
         destination_item_index,

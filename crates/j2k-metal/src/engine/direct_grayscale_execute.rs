@@ -15,11 +15,11 @@ use super::decode_dispatch::{
     dispatch_irreversible97_single_decomposition_buffers_in_encoder_with_offsets,
     dispatch_reversible53_single_decomposition_buffers_in_encoder_with_offsets,
     dispatch_store_component_buffer_in_encoder_with_offsets,
-    encode_gray_store_to_destination_in_encoder, encode_gray_store_to_surface_in_encoder,
+    encode_gray_store_to_destination_in_encoder,
     encode_prepared_classic_sub_band_to_buffer_in_encoder,
     encode_prepared_ht_sub_band_group_to_buffer_in_encoder,
-    encode_prepared_ht_sub_band_to_buffer_in_encoder, GrayStoreDestinationRequest,
-    IdwtSubBandBuffers, SingleIdwtDispatch,
+    encode_prepared_ht_sub_band_to_buffer_in_encoder, new_gray_surface_buffer,
+    GrayStoreDestinationRequest, IdwtSubBandBuffers, SingleIdwtDispatch,
 };
 use super::direct_roi::{
     idwt_input_windows_from_slices, prepared_idwt_output_len, prepared_idwt_params,

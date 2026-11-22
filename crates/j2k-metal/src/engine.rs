@@ -222,11 +222,13 @@ pub(crate) use self::test_counters::{
     reset_lossless_deinterleave_rct_fused_dispatches_for_test,
     reset_metal_command_buffers_for_test, reset_metal_compute_encoders_for_test,
     reset_resident_codestream_command_buffer_waits_for_test,
-    reset_resident_gpu_timestamp_queries_for_test, reset_shared_classic_tier1_passes_for_test,
-    reset_stacked_component_batches_for_test, reset_thread_hybrid_cpu_decode_inputs_for_test,
+    reset_resident_gpu_timestamp_queries_for_test, reset_retired_tier1_status_checks_for_test,
+    reset_shared_classic_tier1_passes_for_test, reset_stacked_component_batches_for_test,
+    reset_thread_hybrid_cpu_decode_inputs_for_test,
     resident_codestream_command_buffer_waits_for_test, resident_gpu_timestamp_queries_for_test,
-    set_classic_tier1_buffer_limit_for_test, shared_classic_tier1_passes_for_test,
-    stacked_component_batches_for_test, thread_hybrid_cpu_decode_inputs_for_test,
+    retired_tier1_status_checks_for_test, set_classic_tier1_buffer_limit_for_test,
+    shared_classic_tier1_passes_for_test, stacked_component_batches_for_test,
+    thread_hybrid_cpu_decode_inputs_for_test,
 };
 
 #[cfg(target_os = "macos")]
@@ -307,10 +309,10 @@ mod direct_prepare;
 use self::direct_prepare::{append_span_rects, band_cells, BandCells};
 #[cfg(target_os = "macos")]
 pub(crate) use self::direct_prepare::{
-    prepare_direct_grayscale_plan, prepare_referenced_classic_color_plan,
-    prepare_referenced_classic_grayscale_plan, prepare_referenced_classic_rgba_plan,
-    prepare_referenced_htj2k_color_plan, prepare_referenced_htj2k_grayscale_plan,
-    prepare_referenced_htj2k_rgba_plan,
+    merge_color_tile_tier1_steps, merge_tile_tier1_steps, prepare_direct_grayscale_plan,
+    prepare_referenced_classic_color_plan, prepare_referenced_classic_grayscale_plan,
+    prepare_referenced_classic_rgba_plan, prepare_referenced_htj2k_color_plan,
+    prepare_referenced_htj2k_grayscale_plan, prepare_referenced_htj2k_rgba_plan,
 };
 #[cfg(target_os = "macos")]
 mod direct_roi;

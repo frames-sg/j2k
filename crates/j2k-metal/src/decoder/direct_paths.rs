@@ -158,6 +158,9 @@ impl J2kDecoder<'_> {
         &mut self,
         fmt: PixelFormat,
     ) -> Result<Option<Surface>, Error> {
+        if self.is_multi_tile()? {
+            return self.decode_tiled_direct_to_surface(fmt, None);
+        }
         if matches!(fmt, PixelFormat::Gray8 | PixelFormat::Gray16) {
             let Some(plan) = self.ensure_prepared_direct_gray_plan()? else {
                 return Ok(None);
@@ -190,6 +193,9 @@ impl J2kDecoder<'_> {
         fmt: PixelFormat,
         session: &MetalBackendSession,
     ) -> Result<Option<Surface>, Error> {
+        if self.is_multi_tile()? {
+            return self.decode_tiled_direct_to_surface(fmt, Some(session));
+        }
         if matches!(fmt, PixelFormat::Gray8 | PixelFormat::Gray16) {
             let Some(plan) = self.ensure_prepared_direct_gray_plan_with_session(fmt, session)?
             else {
@@ -799,7 +805,7 @@ pub(super) const fn referenced_payload_copy_is_bounded(input_len: usize) -> bool
 /// copy no longer waits for the packet headers to be parsed. The copy is
 /// returned whether or not the plan builds.
 #[cfg(target_os = "macos")]
-fn build_referenced_plan_copying_codestream<'a>(
+pub(super) fn build_referenced_plan_copying_codestream<'a>(
     image: &NativeImage<'a>,
     context: &mut NativeDecoderContext<'a>,
     bytes: &'a [u8],

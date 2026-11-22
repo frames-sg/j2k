@@ -10,6 +10,8 @@ mod direct_paths;
 mod request;
 mod routes;
 mod surface;
+#[cfg(target_os = "macos")]
+mod tiled;
 
 #[cfg(target_os = "macos")]
 use std::sync::Arc;

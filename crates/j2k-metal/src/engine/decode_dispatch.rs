@@ -98,7 +98,6 @@ pub(in crate::engine) use self::store::{
     dispatch_store_component_buffer_in_encoder_with_offsets,
     dispatch_store_component_repeated_in_command_buffer,
     dispatch_store_component_repeated_in_encoder, encode_gray_store_to_destination_in_encoder,
-    encode_gray_store_to_surface_in_encoder,
     encode_repeated_gray_store_to_surfaces_in_command_buffer, gray_store_kind,
-    GrayStoreDestinationRequest, GrayStoreSource,
+    new_gray_surface_buffer, GrayStoreDestinationRequest, GrayStoreSource,
 };

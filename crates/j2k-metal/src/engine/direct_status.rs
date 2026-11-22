@@ -111,6 +111,8 @@ pub(super) fn retire_direct_status_checks(
     let mut first_validation_error = None;
     let mut first_recycle_error = None;
     for mut status_check in status_checks {
+        #[cfg(test)]
+        super::test_counters::record_retired_tier1_status_check();
         if mode == DirectStatusRetirementMode::Validate {
             if let Err(error) = validate_direct_status_contents(&status_check) {
                 if first_validation_error.is_none() {

@@ -225,6 +225,14 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   components have different precisions. Before, Metal returned samples the
   CPU decoder refuses to produce.
 
+- Explicit Metal decodes of a whole JPEG 2000 or HTJ2K image made of several
+  tiles now plan all the tiles once and decode them together, with every
+  tile's code blocks in one pass per component. Before, each sub-band of each
+  tile was a separate GPU round trip. On an Apple M5 Max, a lossless
+  2048 x 2048 RGB8 image in 256 x 256 tiles went from 11.2 s to 25 ms for
+  Part 1 (the CPU takes 46 ms) and from 1.7 s to 9 ms for HTJ2K, and its
+  Gray8 version from 3.1 s to 19 ms; decoded pixels are unchanged.
+
 - Metal decodes and encodes no longer issue commands that Metal API
   validation (on in Xcode debug runs) rejects by aborting the process:
   compute dispatches with an empty grid, buffers bound at their end or
