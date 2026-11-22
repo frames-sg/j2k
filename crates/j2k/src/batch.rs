@@ -134,15 +134,17 @@ pub fn decode_tile_region_scaled_into_in_context(
 /// bound.
 ///
 /// Workers take the next undecoded tiles as they finish earlier ones, so a
-/// slow tile or a slow core does not hold back the rest of the batch. When
-/// `options.workers` is unset, the workers run on the global Rayon pool; if
-/// fewer workers are admitted than the pool has threads, each worker decodes
-/// its tile with internal code-block and wavelet parallelism, and the
-/// batch's last tiles do so once other workers run out of tiles. An explicit
-/// worker count runs the batch on a retained pool of that many threads and
-/// keeps every decode of a multi-tile batch on its worker's thread. A batch
-/// of one tile may always use internal parallelism. None of this changes the
-/// decoded bytes.
+/// slow tile or a slow core does not hold back the rest of the batch. They
+/// run on a pool of threads the library keeps between calls, never on the
+/// global Rayon pool. When `options.workers` is unset there is one thread per
+/// logical CPU, or `RAYON_NUM_THREADS` threads when that is set. If memory
+/// admission then grants fewer workers, each worker decodes its tile with
+/// internal code-block and wavelet parallelism; and once every worker has its
+/// first tile, the batch's last tiles do so too as other workers run out. An
+/// explicit worker count keeps every decode of a multi-tile batch on its
+/// worker's thread. A batch of one tile may always use internal parallelism,
+/// and a batch called from a Rayon worker decodes each tile on one thread of
+/// its own. None of this changes the decoded bytes.
 ///
 /// The process keeps worker decode workspaces (decoded-component, Tier-1
 /// with its coefficient storage, and IDWT allocations) between calls, so
