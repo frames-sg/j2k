@@ -7,6 +7,7 @@ use objc2::Message as _;
 #[cfg(target_os = "macos")]
 use crate::metal_types::prelude::*;
 
+use super::budget::BudgetedTarget;
 use super::resident::{GroupPlans, ResidentGroupView};
 use super::{
     validate_group_contract, BatchColor, Error, MetalBatchDecoder, MetalBatchGroupCompletion,
@@ -54,10 +55,20 @@ impl MetalBatchDecoder {
                     source,
                 )
             })?;
-        match group.info().color {
-            BatchColor::Gray => {
-                let plans = self.prepared_gray_group_plans(group.into(), fmt, false)?;
-                let runtime = self.backend_session().runtime()?;
+        if !matches!(
+            group.info().color,
+            BatchColor::Gray | BatchColor::Rgb | BatchColor::Rgba
+        ) {
+            return Err(Error::capability_rejected(
+                j2k_core::CapabilityRejection::unsupported_format(
+                    "J2K Metal exact external final-store received an unknown color contract",
+                ),
+            ));
+        }
+        let automatic_cpu_workers = super::automatic_cpu_tier1_workers(group.options());
+        let runtime = self.backend_session().runtime()?;
+        match self.prepared_group_plans(group.into(), fmt, false)? {
+            GroupPlans::Gray(plans) => {
                 crate::engine::submit_prepared_direct_grayscale_plan_batch_into_group(
                     runtime,
                     &plans,
@@ -68,9 +79,7 @@ impl MetalBatchDecoder {
                 )?
                 .wait()?;
             }
-            BatchColor::Rgb | BatchColor::Rgba => {
-                let plans = self.prepared_color_group_plans(group.into(), fmt)?;
-                let runtime = self.backend_session().runtime()?;
+            GroupPlans::Color(plans) => {
                 crate::engine::submit_prepared_direct_color_plan_batch_into_group(
                     runtime,
                     &plans,
@@ -79,16 +88,23 @@ impl MetalBatchDecoder {
                     destination,
                     Some(group.source_indices()),
                     crate::engine::DirectDestinationConsumerOrdering::HostCompletionOnly,
-                    super::automatic_cpu_tier1_workers(group.options()),
+                    automatic_cpu_workers,
                 )?
                 .wait()?;
             }
-            _ => {
-                return Err(Error::capability_rejected(
-                    j2k_core::CapabilityRejection::unsupported_format(
-                        "J2K Metal exact external final-store received an unknown color contract",
-                    ),
-                ))
+            GroupPlans::Budgeted(plans) => {
+                self.decode_budgeted_group(
+                    group.into(),
+                    &plans,
+                    BudgetedTarget {
+                        fmt,
+                        destination,
+                        consumer_ordering:
+                            crate::engine::DirectDestinationConsumerOrdering::HostCompletionOnly,
+                        automatic_cpu_workers,
+                    },
+                )?
+                .wait()?;
             }
         }
         self.record_submission();
@@ -205,6 +221,10 @@ impl MetalBatchDecoder {
             );
         }
 
+        // Budgeted groups decode first, a run at a time, before any other
+        // group's command buffer holds its memory.
+        let budgeted = self.decode_budgeted_external_groups(&prepared)?;
+
         let runtime = self.backend_session().runtime()?;
         let mut color = budget.try_vec(prepared.len(), "J2K submitted external color groups")?;
         for external in prepared.iter().flatten() {
@@ -225,7 +245,7 @@ impl MetalBatchDecoder {
                 .into_iter();
 
         let mut results = budget.try_vec(prepared.len(), "J2K submitted external group results")?;
-        for external in prepared {
+        for (external, budgeted) in prepared.into_iter().zip(budgeted) {
             let external = match external {
                 Ok(external) => external,
                 Err(error) => {
@@ -234,6 +254,10 @@ impl MetalBatchDecoder {
                 }
             };
             let submission = match &external.plans {
+                GroupPlans::Budgeted(_) => budgeted.unwrap_or(Err(Error::MetalStateInvariant {
+                    state: "J2K submitted external budgeted groups",
+                    reason: "a budgeted group was not decoded",
+                })),
                 GroupPlans::Color(_) => {
                     color_results
                         .next()
@@ -272,6 +296,44 @@ impl MetalBatchDecoder {
         Ok(results)
     }
 
+    /// Decodes the budgeted groups of `prepared`, a run at a time,
+    /// returning each one's completed submission at its position. A
+    /// session-fatal failure returns `Err`; nothing is left in flight.
+    fn decode_budgeted_external_groups(
+        &self,
+        prepared: &[Result<ExternalGroup<'_>, MetalBatchGroupError>],
+    ) -> Result<Vec<Option<Result<crate::engine::SubmittedDirectDestination, Error>>>, Error> {
+        let mut budgeted = crate::batch_allocation::try_vec(
+            prepared.len(),
+            "J2K decoded budgeted external groups",
+        )?;
+        for external in prepared {
+            let Ok(ExternalGroup {
+                group,
+                fmt,
+                plans: GroupPlans::Budgeted(plans),
+                destination,
+                automatic_cpu_workers,
+                ..
+            }) = external
+            else {
+                budgeted.push(None);
+                continue;
+            };
+            let target = BudgetedTarget {
+                fmt: *fmt,
+                destination,
+                consumer_ordering: crate::engine::DirectDestinationConsumerOrdering::Deferred,
+                automatic_cpu_workers: *automatic_cpu_workers,
+            };
+            match self.decode_budgeted_group(*group, plans, target) {
+                Err(source) if source.session_is_unusable() => return Err(source),
+                result => budgeted.push(Some(result)),
+            }
+        }
+        Ok(budgeted)
+    }
+
     fn submit_prepared_group_into_with_ordering(
         &mut self,
         group: ResidentGroupView<'_>,
@@ -306,6 +368,16 @@ impl MetalBatchDecoder {
                     external.automatic_cpu_workers,
                 )?
             }
+            GroupPlans::Budgeted(plans) => self.decode_budgeted_group(
+                group,
+                plans,
+                BudgetedTarget {
+                    fmt: external.fmt,
+                    destination: &external.destination,
+                    consumer_ordering,
+                    automatic_cpu_workers: external.automatic_cpu_workers,
+                },
+            )?,
         };
         self.record_submission();
         Ok(SubmittedMetalGroupDecodeInto {
@@ -331,7 +403,7 @@ impl MetalBatchDecoder {
                     source,
                 )
             })?;
-        let plans = self.prepared_group_plans(group, fmt)?;
+        let plans = self.prepared_group_plans(group, fmt, true)?;
         Ok(ExternalGroup {
             group,
             fmt,

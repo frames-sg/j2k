@@ -193,7 +193,11 @@ See [Metal decode](../crates/j2k-c/docs/api.md#metal-decode).
   than one tile run on the CPU: the routing measurements cover single-tile
   images only.
 - `MetalBatchDecoder` decodes prepared batches (`decode_prepared`, or
-  `submit_prepared` to overlap with other work). For groups of at least
+  `submit_prepared` to overlap with other work). A group with a tiled image
+  keeps each GPU submission to the same 512 MiB: when its images don't fit
+  together, they decode a few at a time, and a tiled image larger than that
+  a group of its tiles at a time, before `submit_prepared` returns. A
+  group's output must still fit one Metal allocation. For groups of at least
   eight distinct classic JPEG 2000 images with unsigned 8-bit RGB and
   subsampled components, it moves block decoding to CPU workers on its own.
 - `MetalBatchDecoder::decode_prepared_cooperative(&prepared, workers)` shares

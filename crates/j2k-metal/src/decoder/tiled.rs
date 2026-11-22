@@ -30,6 +30,7 @@
 //! copied, and a destination receives every group's copy in place of a new
 //! output.
 
+mod batch;
 mod groups;
 mod output;
 mod plan;
@@ -42,6 +43,9 @@ use j2k_core::PixelFormat;
 use j2k_metal_support::MetalImageDestination;
 use j2k_native::{DecoderContext as NativeDecoderContext, Image as NativeImage};
 
+pub(crate) use self::batch::{
+    add_dispatches, decode_tiled_batch_image, BatchTiledImage, BatchTiledTarget,
+};
 use self::groups::{TileGrid, TileGroup, TileRect};
 #[cfg(test)]
 pub(crate) use self::output::set_output_band_bytes_for_test;
@@ -146,8 +150,8 @@ fn record_planned_group_bytes(bytes: usize) {
 /// completes: no more than one Metal allocation may be (the 512 MiB a
 /// decode's working memory is limited to), and no more than one of the
 /// runtime's buffer pools keeps for reuse, so the next group takes its
-/// scratch back from the pool.
-fn tile_group_budget(device: &crate::metal_types::Device) -> usize {
+/// scratch back from the pool. A batch's command buffers keep to it too.
+pub(crate) fn tile_group_budget(device: &crate::metal_types::Device) -> usize {
     #[cfg(test)]
     if let Some(budget) = GROUP_BUDGET_FOR_TEST.with(std::cell::Cell::get) {
         return budget;
@@ -274,6 +278,23 @@ fn clip(tile: TileRect, region: TileRect) -> Option<TileRect> {
     (x0 < x1 && y0 < y1).then(|| (x0, y0, x1 - x0, y1 - y0))
 }
 
+/// An estimate of the device bytes per output pixel of a plan of tiles
+/// with `components` (one, or three for colour) decoded into `fmt`, besides
+/// their coded input.
+pub(crate) fn working_bytes_per_pixel(components: usize, ht: bool, fmt: PixelFormat) -> usize {
+    let classic_scratch = if ht {
+        0
+    } else {
+        CLASSIC_SCRATCH_BYTES_PER_SAMPLE
+    };
+    let color_plane = if components > 1 {
+        COLOR_PLANE_BYTES_PER_SAMPLE
+    } else {
+        0
+    };
+    components * (COMPUTE_BYTES_PER_SAMPLE + color_plane + classic_scratch) + fmt.bytes_per_pixel()
+}
+
 /// An estimate of the device bytes per output pixel of a group of `image`'s
 /// tiles decoded into `fmt`, from `coded_bytes` of codestream.
 fn group_bytes_per_pixel(
@@ -289,19 +310,8 @@ fn group_bytes_per_pixel(
         .max(1);
     // Coded bytes are charged at the image's average rate; each group's
     // plan is checked against the budget once it is built.
-    let classic_scratch = if image.uses_high_throughput_block_coding() {
-        0
-    } else {
-        CLASSIC_SCRATCH_BYTES_PER_SAMPLE
-    };
-    let color_plane = if color {
-        COLOR_PLANE_BYTES_PER_SAMPLE
-    } else {
-        0
-    };
-    let per_sample =
-        COMPUTE_BYTES_PER_SAMPLE + color_plane + classic_scratch + coded_bytes.div_ceil(samples);
-    components * per_sample + fmt.bytes_per_pixel()
+    working_bytes_per_pixel(components, image.uses_high_throughput_block_coding(), fmt)
+        + components * coded_bytes.div_ceil(samples)
 }
 
 /// Plans the groups of one tiled decode.

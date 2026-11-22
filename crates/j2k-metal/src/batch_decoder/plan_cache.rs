@@ -2,7 +2,9 @@
 
 //! Persistent prepared-plan caches for exact Metal batch output.
 
-use super::resident::{GroupImage, ResidentGroupView};
+#[cfg(target_os = "macos")]
+use super::budget::{budgeted_image, group_budget, tiled_group_budget, BudgetedGroup, GroupBudget};
+use super::resident::{GroupImage, GroupPlans, ResidentGroupView};
 use super::{Arc, Error, MetalBackendSession, MetalBatchDecoder, PixelFormat};
 
 fn prepare_referenced_gray_plan(
@@ -117,29 +119,92 @@ impl MetalBatchDecoder {
             }
         })?;
         for image in group.images() {
-            if let Some(plan) = self.prepared_gray_plan_for_image(image, fmt)? {
-                plans.push(plan);
-                continue;
-            }
-            if !image.is_full_resolution_image() {
-                let reason = if asynchronous {
-                    "J2K Metal asynchronous external ROI/reduction requires a prepared HTJ2K offset plan"
-                } else {
-                    "J2K Metal external ROI/reduction requires a prepared HTJ2K offset plan"
-                };
-                return Err(Error::capability_rejected(
-                    j2k_core::CapabilityRejection::missing_prepared_plan(reason),
-                ));
-            }
-            plans.push(
-                crate::decoder::prepare_full_grayscale_direct_plan_with_session(
-                    image.bytes(),
-                    fmt,
-                    self.backend_session(),
-                )?,
-            );
+            plans.push(self.gray_group_image_plan(image, fmt, asynchronous)?);
         }
         Ok(plans)
+    }
+
+    /// The plan of one image of a grayscale group.
+    #[cfg(target_os = "macos")]
+    fn gray_group_image_plan(
+        &mut self,
+        image: GroupImage<'_>,
+        fmt: PixelFormat,
+        asynchronous: bool,
+    ) -> Result<Arc<crate::engine::PreparedDirectGrayscalePlan>, Error> {
+        if let Some(plan) = self.prepared_gray_plan_for_image(image, fmt)? {
+            return Ok(plan);
+        }
+        if !image.is_full_resolution_image() {
+            let reason = if asynchronous {
+                "J2K Metal asynchronous external ROI/reduction requires a prepared HTJ2K offset plan"
+            } else {
+                "J2K Metal external ROI/reduction requires a prepared HTJ2K offset plan"
+            };
+            return Err(Error::capability_rejected(
+                j2k_core::CapabilityRejection::missing_prepared_plan(reason),
+            ));
+        }
+        crate::decoder::prepare_full_grayscale_direct_plan_with_session(
+            image.bytes(),
+            fmt,
+            self.backend_session(),
+        )
+    }
+
+    /// [`Self::prepared_gray_group_plans`], or runs of them for a group
+    /// with a tiled image that doesn't fit one command buffer. A tiled image
+    /// larger than the budget builds no whole-image plan.
+    #[cfg(target_os = "macos")]
+    pub(super) fn budgeted_gray_group_plans(
+        &mut self,
+        group: ResidentGroupView<'_>,
+        fmt: PixelFormat,
+        asynchronous: bool,
+    ) -> Result<GroupPlans, Error> {
+        let Some(budget) = tiled_group_budget(self.backend_session(), group) else {
+            return Ok(GroupPlans::Gray(self.prepared_gray_group_plans(
+                group,
+                fmt,
+                asynchronous,
+            )?));
+        };
+        let mut images =
+            crate::batch_allocation::try_vec(group.len(), "J2K Metal budgeted gray images")?;
+        for image in group.images() {
+            images.push(budgeted_image(group.info, image, fmt, budget, || {
+                self.gray_group_image_plan(image, fmt, asynchronous)
+            })?);
+        }
+        Ok(match group_budget(images, budget)? {
+            GroupBudget::Fits(plans) => GroupPlans::Gray(plans),
+            GroupBudget::Runs(runs) => GroupPlans::Budgeted(BudgetedGroup::Gray(runs)),
+        })
+    }
+
+    /// [`Self::budgeted_gray_group_plans`] for colour groups.
+    #[cfg(target_os = "macos")]
+    pub(super) fn budgeted_color_group_plans(
+        &mut self,
+        group: ResidentGroupView<'_>,
+        fmt: PixelFormat,
+    ) -> Result<GroupPlans, Error> {
+        let Some(budget) = tiled_group_budget(self.backend_session(), group) else {
+            return Ok(GroupPlans::Color(
+                self.prepared_color_group_plans(group, fmt)?,
+            ));
+        };
+        let mut images =
+            crate::batch_allocation::try_vec(group.len(), "J2K Metal budgeted colour images")?;
+        for image in group.images() {
+            images.push(budgeted_image(group.info, image, fmt, budget, || {
+                self.color_group_image_plan(image, fmt)
+            })?);
+        }
+        Ok(match group_budget(images, budget)? {
+            GroupBudget::Fits(plans) => GroupPlans::Color(plans),
+            GroupBudget::Runs(runs) => GroupPlans::Budgeted(BudgetedGroup::Color(runs)),
+        })
     }
 
     #[cfg(target_os = "macos")]
@@ -156,7 +221,20 @@ impl MetalBatchDecoder {
             }
         })?;
         for image in group.images() {
-            let Some(plan) = self.prepared_color_plan_for_image(image, fmt)? else {
+            plans.push(self.color_group_image_plan(image, fmt)?);
+        }
+        Ok(plans)
+    }
+
+    /// The plan of one image of a colour group.
+    #[cfg(target_os = "macos")]
+    fn color_group_image_plan(
+        &mut self,
+        image: GroupImage<'_>,
+        fmt: PixelFormat,
+    ) -> Result<Arc<crate::engine::PreparedDirectColorPlan>, Error> {
+        self.prepared_color_plan_for_image(image, fmt)?
+            .ok_or_else(|| {
                 let reason = if matches!(
                     fmt,
                     PixelFormat::Rgba8 | PixelFormat::Rgba16 | PixelFormat::RgbaI16
@@ -165,13 +243,10 @@ impl MetalBatchDecoder {
                 } else {
                     "J2K Metal exact RGB final-store requires a prepared classic or HTJ2K three-component offset plan"
                 };
-                return Err(Error::capability_rejected(
-                    j2k_core::CapabilityRejection::missing_prepared_plan(reason),
-                ));
-            };
-            plans.push(plan);
-        }
-        Ok(plans)
+                Error::capability_rejected(j2k_core::CapabilityRejection::missing_prepared_plan(
+                    reason,
+                ))
+            })
     }
 
     #[cfg(target_os = "macos")]

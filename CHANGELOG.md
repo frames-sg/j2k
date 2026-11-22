@@ -264,6 +264,17 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   100 ms; in 512 x 512 tiles, from 106 ms to 43 ms. Decoded pixels are
   unchanged.
 
+- `MetalBatchDecoder` keeps each GPU submission of a group with a tiled
+  image within the 512 MiB of device memory a single tiled decode uses:
+  images that don't fit together decode a few at a time, and a tiled image
+  larger than that a group of its tiles at a time, before `submit_prepared`
+  returns, and a tile that alone needs more fails its group with
+  `BufferAllocationTooLarge`. On an Apple M5 Max a batch of lossless
+  16384 x 16384 Gray8 images in 1024 x 1024 tiles took 3 GiB of device
+  memory per image and now takes 0.7 GiB in all, while a batch of four
+  2048 x 2048 RGB8 images in 256 x 256 tiles takes 0.6 GiB instead of
+  1 GiB and 31 ms instead of 21 ms. Decoded pixels are unchanged.
+
 - Explicit Metal decodes of a tiled classic JPEG 2000 grayscale image now
   share each tile group's code blocks between the GPU and the CPU pool, as
   RGB images already did. On an Apple M5 Max a lossless 16384 x 16384 Gray8

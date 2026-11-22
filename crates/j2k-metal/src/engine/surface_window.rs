@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Copying a decoded surface into a rectangle of a larger output buffer.
+//! Copying a decoded surface, or rows of a buffer, into a rectangle of a
+//! larger output buffer.
 
 #[cfg(target_os = "macos")]
 use crate::metal_types::prelude::*;
@@ -10,7 +11,10 @@ use std::ops::Range;
 use j2k_metal_support::dispatch_2d_pipeline;
 
 use super::abi::J2kCopyRowsParams;
-use super::{commit_and_wait_metal, new_command_buffer, new_compute_command_encoder, with_runtime};
+use super::{
+    commit_and_wait_metal, new_command_buffer, new_compute_command_encoder, with_runtime,
+    MetalRuntime,
+};
 use crate::metal_types::BufferRef;
 use crate::{Error, Surface};
 
@@ -46,6 +50,74 @@ fn rows_fit(offset: usize, pitch: usize, rows: usize, row_bytes: usize, len: usi
     pitch >= row_bytes
         && rows_end(offset, pitch, rows, row_bytes)
             .is_some_and(|end| end <= len && end <= u32::MAX as usize + 1)
+}
+
+/// Rows of bytes copied from one place in a buffer to another.
+pub(crate) struct BufferRowsCopy {
+    pub(crate) src_offset: usize,
+    pub(crate) src_pitch: usize,
+    pub(crate) dst_offset: usize,
+    pub(crate) dst_pitch: usize,
+    pub(crate) row_bytes: usize,
+    pub(crate) rows: usize,
+}
+
+/// Makes each of `copies` from `source` into `destination` in one command
+/// buffer on `runtime`'s queue, and waits for it. The copies' destination
+/// rows must not overlap.
+pub(crate) fn copy_buffer_rows(
+    runtime: &MetalRuntime,
+    source: &BufferRef,
+    destination: &BufferRef,
+    copies: &[BufferRowsCopy],
+) -> Result<(), Error> {
+    let mut params = crate::batch_allocation::try_vec(copies.len(), "J2K Metal row copies")?;
+    for copy in copies {
+        if copy.rows == 0 || copy.row_bytes == 0 {
+            continue;
+        }
+        if !rows_fit(
+            copy.src_offset,
+            copy.src_pitch,
+            copy.rows,
+            copy.row_bytes,
+            source.length(),
+        ) || !rows_fit(
+            copy.dst_offset,
+            copy.dst_pitch,
+            copy.rows,
+            copy.row_bytes,
+            destination.length(),
+        ) {
+            return Err(Error::MetalStateInvariant {
+                state: "J2K Metal buffer row copy",
+                reason: "copied rows lie outside their buffer or 32-bit offsets",
+            });
+        }
+        params.push(J2kCopyRowsParams {
+            row_bytes: copy_u32(copy.row_bytes, "row size")?,
+            rows: copy_u32(copy.rows, "row count")?,
+            src_offset: copy_u32(copy.src_offset, "source offset")?,
+            src_stride: copy_u32(copy.src_pitch, "source pitch")?,
+            dst_offset: copy_u32(copy.dst_offset, "offset")?,
+            dst_stride: copy_u32(copy.dst_pitch, "pitch")?,
+        });
+    }
+    if params.is_empty() {
+        return Ok(());
+    }
+    let pipeline = &runtime.buffers()?.copy_rows;
+    let command_buffer = new_command_buffer(&runtime.queue)?;
+    let encoder = new_compute_command_encoder(&command_buffer)?;
+    encoder.setComputePipelineState(pipeline);
+    encoder.set_buffer(0, Some(source), 0);
+    encoder.set_buffer(1, Some(destination), 0);
+    for params in &params {
+        encoder.set_bytes::<J2kCopyRowsParams>(2, params);
+        dispatch_2d_pipeline(&encoder, pipeline, (params.row_bytes, params.rows));
+    }
+    encoder.endEncoding();
+    commit_and_wait_metal(&command_buffer)
 }
 
 /// Copies rows `rows` of the completed Metal `surface` into `window`, whose

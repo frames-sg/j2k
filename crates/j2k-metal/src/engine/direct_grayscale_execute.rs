@@ -81,8 +81,8 @@ pub(in crate::engine) use self::component_plane::{
     DirectComponentPlaneRequest, FinalLevelInputs,
 };
 pub(crate) use self::destination::{
-    submit_prepared_direct_grayscale_plan_batch_into_group, DirectDestinationConsumerOrdering,
-    SubmittedDirectDestination,
+    submit_completed_direct_destination, submit_prepared_direct_grayscale_plan_batch_into_group,
+    DirectDestinationConsumerOrdering, SubmittedDirectDestination,
 };
 pub(crate) use self::grayscale_batch::{
     execute_prepared_direct_grayscale_plan_batch, execute_repeated_prepared_direct_grayscale_plan,

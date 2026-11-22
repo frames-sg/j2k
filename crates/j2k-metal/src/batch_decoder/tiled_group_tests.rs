@@ -20,7 +20,7 @@ fn options() -> BatchDecodeOptions {
 
 /// A 200 x 136 image in 64 x 64 tiles (4 x 3 of them, the last column and
 /// row narrow), textured by `seed` so images of one geometry differ.
-fn tiled(components: u16, ht: bool, seed: u32) -> Arc<[u8]> {
+pub(super) fn tiled(components: u16, ht: bool, seed: u32) -> Arc<[u8]> {
     let (width, height) = (200_u32, 136_u32);
     let pixels: Vec<u8> = (0..width * height * u32::from(components))
         .map(|index| {
@@ -42,7 +42,14 @@ fn tiled(components: u16, ht: bool, seed: u32) -> Arc<[u8]> {
 }
 
 fn cpu_images(inputs: &[EncodedImage]) -> Vec<Vec<u8>> {
-    let result = CpuBatchDecoder::new(options())
+    cpu_images_in(inputs, BatchLayout::Nhwc)
+}
+
+/// The CPU's images of `inputs` in `layout`, by input index.
+pub(super) fn cpu_images_in(inputs: &[EncodedImage], layout: BatchLayout) -> Vec<Vec<u8>> {
+    let mut options = options();
+    options.layout = layout;
+    let result = CpuBatchDecoder::new(options)
         .decode(inputs.to_vec())
         .expect("CPU oracle");
     assert!(result.errors().is_empty(), "{:?}", result.errors());

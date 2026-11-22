@@ -200,7 +200,9 @@ mod shader_source;
 #[cfg(target_os = "macos")]
 mod surface_window;
 #[cfg(target_os = "macos")]
-pub(crate) use self::surface_window::{copy_surface_rows_into_window, SurfaceWindow};
+pub(crate) use self::surface_window::{
+    copy_buffer_rows, copy_surface_rows_into_window, BufferRowsCopy, SurfaceWindow,
+};
 #[cfg(test)]
 mod test_counters;
 #[cfg(test)]
@@ -305,7 +307,8 @@ pub(crate) use self::direct_grayscale_execute::{
     execute_prepared_direct_grayscale_plan_sharing_tier1_with_device,
     execute_prepared_direct_grayscale_plan_with_device,
     execute_repeated_prepared_direct_grayscale_plan, prepare_component_grid_color_plan,
-    submit_cooperative_cpu_color_group, submit_prepared_direct_color_plan_batch_into_group,
+    submit_completed_direct_destination, submit_cooperative_cpu_color_group,
+    submit_prepared_direct_color_plan_batch_into_group,
     submit_prepared_direct_color_plan_batches_into_groups,
     submit_prepared_direct_grayscale_plan_batch_into_group, ColorGroupSubmission,
     DirectDestinationConsumerOrdering, SubmittedDirectDestination,

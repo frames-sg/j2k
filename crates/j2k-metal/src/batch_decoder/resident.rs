@@ -176,6 +176,33 @@ impl<'g> GroupImage<'g> {
         }
     }
 
+    /// The native decoder's settings for the image's own strictness.
+    pub(super) fn native_settings(self) -> j2k_native::DecodeSettings {
+        j2k_native::DecodeSettings {
+            strict: self.decode_settings().is_strict(),
+            ..j2k_native::DecodeSettings::strict()
+        }
+    }
+
+    /// Resolution levels the image's decode discards.
+    pub(super) fn reduction_levels(self) -> u8 {
+        match self {
+            Self::Prepared(image) => {
+                u8::try_from(image.plan().scale().denominator().trailing_zeros()).unwrap_or(u8::MAX)
+            }
+            Self::Operation(operation) => operation.reduction_levels(),
+        }
+    }
+
+    /// Whether the image's prepared plan covers more than one tile.
+    pub(super) fn is_multi_tile(self) -> bool {
+        match (self.htj2k_plan(), self.classic_plan()) {
+            (Some(plan), _) => plan.geometry().tiles().len() > 1,
+            (None, Some(plan)) => plan.geometry().tiles().len() > 1,
+            (None, None) => false,
+        }
+    }
+
     /// Persistent plan-cache identity: exact operations never share a key with
     /// their source's own prepared plan.
     pub(super) fn plan_cache_key(
@@ -210,6 +237,9 @@ impl<'g> GroupImage<'g> {
 pub(super) enum GroupPlans {
     Gray(Vec<Arc<crate::engine::PreparedDirectGrayscalePlan>>),
     Color(Vec<Arc<crate::engine::PreparedDirectColorPlan>>),
+    /// A group with a tiled image whose images don't fit one command
+    /// buffer, decoded a run at a time.
+    Budgeted(super::budget::BudgetedGroup),
 }
 
 /// A resident group whose output is allocated and plans resolved.
@@ -293,7 +323,7 @@ impl MetalBatchDecoder {
         let fmt = validate_codec_owned_resident_group(group)?;
         let allocation =
             allocate_codec_owned_group_destination(self.backend_session(), group, fmt)?;
-        let plans = self.prepared_group_plans(group, fmt)?;
+        let plans = self.prepared_group_plans(group, fmt, true)?;
         Ok(PreparedResidentGroup {
             group,
             fmt,
@@ -304,19 +334,18 @@ impl MetalBatchDecoder {
         })
     }
 
+    /// The group's plans: one command buffer of them, or, for a group with
+    /// a tiled image that doesn't fit the device budget, runs of them.
     #[cfg(target_os = "macos")]
     pub(super) fn prepared_group_plans(
         &mut self,
         group: ResidentGroupView<'_>,
         fmt: PixelFormat,
+        asynchronous: bool,
     ) -> Result<GroupPlans, Error> {
         match group.info.color {
-            BatchColor::Gray => Ok(GroupPlans::Gray(
-                self.prepared_gray_group_plans(group, fmt, true)?,
-            )),
-            BatchColor::Rgb | BatchColor::Rgba => Ok(GroupPlans::Color(
-                self.prepared_color_group_plans(group, fmt)?,
-            )),
+            BatchColor::Gray => self.budgeted_gray_group_plans(group, fmt, asynchronous),
+            BatchColor::Rgb | BatchColor::Rgba => self.budgeted_color_group_plans(group, fmt),
             _ => Err(Error::capability_rejected(
                 j2k_core::CapabilityRejection::unsupported_format(
                     "J2K Metal prepared group received an unknown color contract",
@@ -327,8 +356,10 @@ impl MetalBatchDecoder {
 
     /// Submits resident groups together with `extra` color work. Compatible
     /// color groups, including the extra ones, decode their classic Tier-1 in
-    /// one shared dispatch. A session-fatal failure returns `Err` after
-    /// retiring every committed group.
+    /// one shared dispatch. Budgeted groups decode first, a run at a time,
+    /// before any other group's command buffer holds its memory. A
+    /// session-fatal failure returns `Err` after retiring every committed
+    /// group.
     #[cfg(target_os = "macos")]
     pub(super) fn submit_resident_groups(
         &mut self,
@@ -340,6 +371,7 @@ impl MetalBatchDecoder {
         let extra_count = extra.len();
         let mut budget =
             crate::batch_allocation::BatchMetadataBudget::new("J2K submitted resident groups");
+        let budgeted = self.decode_budgeted_resident_groups(&groups, allow_automatic_cpu_tier1)?;
         let mut color = budget.try_vec(
             extra_count.saturating_add(groups.len()),
             "J2K submitted resident color groups",
@@ -368,8 +400,12 @@ impl MetalBatchDecoder {
         extra_results.extend(color_results.by_ref().take(extra_count));
 
         let mut submitted = budget.try_vec(groups.len(), "J2K submitted resident group results")?;
-        for prepared in groups {
+        for (prepared, budgeted) in groups.into_iter().zip(budgeted) {
             let submission = match &prepared.plans {
+                GroupPlans::Budgeted(_) => budgeted.unwrap_or(Err(Error::MetalStateInvariant {
+                    state: "J2K submitted resident budgeted groups",
+                    reason: "a budgeted group was not decoded",
+                })),
                 GroupPlans::Color(_) => {
                     color_results
                         .next()
@@ -410,5 +446,38 @@ impl MetalBatchDecoder {
             }
         }
         Ok((submitted, extra_results))
+    }
+
+    /// Decodes the budgeted groups of `groups`, a run at a time, returning
+    /// each one's completed submission at its position. A session-fatal
+    /// failure returns `Err`; nothing is left in flight.
+    #[cfg(target_os = "macos")]
+    fn decode_budgeted_resident_groups(
+        &self,
+        groups: &[PreparedResidentGroup<'_>],
+        allow_automatic_cpu_tier1: bool,
+    ) -> Result<Vec<Option<Result<crate::engine::SubmittedDirectDestination, Error>>>, Error> {
+        let mut budgeted =
+            crate::batch_allocation::try_vec(groups.len(), "J2K decoded budgeted resident groups")?;
+        for prepared in groups {
+            let GroupPlans::Budgeted(plans) = &prepared.plans else {
+                budgeted.push(None);
+                continue;
+            };
+            let target = super::budget::BudgetedTarget {
+                fmt: prepared.fmt,
+                destination: &prepared.allocation.destination,
+                consumer_ordering:
+                    crate::engine::DirectDestinationConsumerOrdering::HostCompletionOnly,
+                automatic_cpu_workers: prepared
+                    .automatic_cpu_workers
+                    .filter(|_| allow_automatic_cpu_tier1),
+            };
+            match self.decode_budgeted_group(prepared.group, plans, target) {
+                Err(source) if source.session_is_unusable() => return Err(source),
+                result => budgeted.push(Some(result)),
+            }
+        }
+        Ok(budgeted)
     }
 }

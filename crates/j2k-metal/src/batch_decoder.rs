@@ -25,6 +25,8 @@ use crate::metal_types::Buffer;
 
 use crate::{Error, MetalBackendSession, Surface};
 
+#[cfg(target_os = "macos")]
+mod budget;
 mod contracts;
 #[cfg(target_os = "macos")]
 mod cooperative;
@@ -48,6 +50,8 @@ mod sampled_group_tests;
 mod shared_tier1_tests;
 #[cfg(target_os = "macos")]
 mod submission;
+#[cfg(all(test, target_os = "macos"))]
+mod tiled_budget_tests;
 #[cfg(all(test, target_os = "macos"))]
 mod tiled_group_tests;
 
