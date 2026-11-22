@@ -126,6 +126,9 @@ pub struct J2kDecoder<'a> {
     inner: CpuDecoder<'a>,
     transfer_syntax: Option<j2k_core::CompressedTransferSyntax>,
     payload_kind: Option<j2k_core::CompressedPayloadKind>,
+    /// Whether any component's sampling is not `(1, 1)`. `Auto` keeps such
+    /// images on the CPU.
+    subsampled: bool,
     pool: CpuJ2kScratchPool,
 }
 
@@ -649,3 +652,48 @@ mod dispatch_tests {
 
 #[cfg(all(test, feature = "cuda-runtime"))]
 mod sample_depth_tests;
+
+#[cfg(test)]
+mod auto_subsampling_tests {
+    use super::J2kDecoder;
+    use j2k_native::{encode_typed_component_planes_53, EncodeOptions, EncodeTypedComponentPlane};
+
+    fn rgb(samplings: [(u8, u8); 3]) -> Vec<u8> {
+        let planes_data = samplings.map(|(x, y)| {
+            vec![96_u8; (16_u32.div_ceil(u32::from(x)) * 16_u32.div_ceil(u32::from(y))) as usize]
+        });
+        let planes = [0, 1, 2].map(|index| EncodeTypedComponentPlane {
+            data: &planes_data[index],
+            x_rsiz: samplings[index].0,
+            y_rsiz: samplings[index].1,
+            bit_depth: 8,
+            signed: false,
+        });
+        encode_typed_component_planes_53(
+            &planes,
+            16,
+            16,
+            &EncodeOptions {
+                num_decomposition_levels: 1,
+                use_mct: false,
+                ..EncodeOptions::default()
+            },
+        )
+        .expect("encode fixture")
+    }
+
+    /// `Auto` keeps an image on the CPU when any component is subsampled,
+    /// whether the components differ in sampling or all share one.
+    #[test]
+    fn the_decoder_knows_whether_any_component_is_subsampled() {
+        for (samplings, subsampled) in [
+            ([(1, 1); 3], false),
+            ([(1, 1), (2, 2), (2, 2)], true),
+            ([(2, 1); 3], true),
+        ] {
+            let bytes = rgb(samplings);
+            let decoder = J2kDecoder::new(&bytes).expect("decoder");
+            assert_eq!(decoder.subsampled, subsampled, "{samplings:?}");
+        }
+    }
+}

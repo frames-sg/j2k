@@ -276,7 +276,10 @@ impl TileBatchDecodeManyDevice for Codec {
             && inputs_repeat_one_slice(inputs)
         {
             let support = CpuDecoder::inspect_support(inputs[0])?;
-            if support.info.bit_depth <= crate::decoder::MAX_CUDA_DECODE_PRECISION
+            // Images with subsampled components stay on the CPU, as for
+            // single-image Auto decodes.
+            if !support.has_component_subsampling()
+                && support.info.bit_depth <= crate::decoder::MAX_CUDA_DECODE_PRECISION
                 && auto_repeated_decode_uses_cuda(
                     support.info.dimensions,
                     support.info.components,

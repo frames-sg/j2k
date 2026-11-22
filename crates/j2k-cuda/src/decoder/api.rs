@@ -29,11 +29,15 @@ impl<'a> J2kDecoder<'a> {
         let (transfer_syntax, payload_kind) = view.support_info().map_or((None, None), |support| {
             (Some(support.transfer_syntax), Some(support.payload_kind))
         });
+        let subsampled = view
+            .support_info()
+            .is_some_and(j2k::J2kSupportInfo::has_component_subsampling);
         Ok(Self {
             bytes: input,
             inner: CpuDecoder::from_view(view)?,
             transfer_syntax,
             payload_kind,
+            subsampled,
             pool: CpuJ2kScratchPool::new(),
         })
     }
@@ -115,10 +119,13 @@ impl<'a> J2kDecoder<'a> {
             } => Some(AutoDecodeOperation::ScaledHalf),
             DeviceDecodeRequest::Scaled { .. } | DeviceDecodeRequest::RegionScaled { .. } => None,
         };
-        // Auto keeps components wider than CUDA decodes exactly on the CPU;
-        // an explicit CUDA request is rejected by the resident decode.
+        // Auto keeps components wider than CUDA decodes exactly on the CPU.
+        // It also keeps images with subsampled components on the CPU: no
+        // routing measurement covers them, and CUDA declines components that
+        // differ in sampling. An explicit CUDA request is unchanged.
         let use_cuda = backend == BackendRequest::Cuda
             || (backend == BackendRequest::Auto
+                && !self.subsampled
                 && self.inner.info().bit_depth <= super::MAX_CUDA_DECODE_PRECISION
                 && auto_operation
                     .is_some_and(|operation| self.auto_decode_uses_cuda(dims, fmt, operation))
@@ -427,11 +434,15 @@ impl<'a> CpuBackedImageDecode<'a> for J2kDecoder<'a> {
         let (transfer_syntax, payload_kind) = view.support_info().map_or((None, None), |support| {
             (Some(support.transfer_syntax), Some(support.payload_kind))
         });
+        let subsampled = view
+            .support_info()
+            .is_some_and(j2k::J2kSupportInfo::has_component_subsampling);
         Ok(Self {
             bytes,
             inner: CpuDecoder::from_view(view)?,
             transfer_syntax,
             payload_kind,
+            subsampled,
             pool: CpuJ2kScratchPool::new(),
         })
     }
