@@ -70,6 +70,8 @@ pub use self::cpu_operation::{
 use self::cpu_operation::{CpuOperationCache, CpuPreparedImage};
 mod cpu_materialize;
 mod cpu_staged_execute;
+#[cfg(test)]
+mod cpu_staged_tests;
 pub use self::cpu::{CpuBatchDecodeResult, CpuBatchDecoder, CpuBatchGroup, CpuBatchSamples};
 mod cpu_diagnostics;
 pub use self::cpu_diagnostics::CpuBatchWorkspaceStats;

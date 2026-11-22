@@ -87,8 +87,9 @@ fn external_cleanup_magref_and_generated_sigprop_jobs_decode_in_batches() {
     let (cleanup, cleanup_pixels) = layered_ht_fixture(1);
     let (sigprop, sigprop_pixels) = layered_ht_fixture(2);
     let (magref, magref_pixels) = layered_ht_fixture(3);
-    // One worker decodes a group's images serially, on the staged route that
-    // flattens their payloads into pass-bucket jobs.
+    // One worker decodes a group's images serially, each image on its own;
+    // the unit tests decode the same matrix on the staged route's pass
+    // buckets too.
     let options = {
         let mut options = BatchDecodeOptions::default();
         options.layout = BatchLayout::Nhwc;
@@ -166,17 +167,8 @@ fn external_cleanup_magref_and_generated_sigprop_jobs_decode_in_batches() {
         result.errors()
     );
     let stats = decoder.workspace_stats();
-    assert!(stats.flattened_group_plans() > 0);
-    assert_eq!(
-        stats.flattened_payload_jobs(),
-        stats.flattened_cleanup_jobs()
-            + stats.flattened_sigprop_jobs()
-            + stats.flattened_magref_jobs()
-    );
-    assert!(stats.flattened_cleanup_jobs() > 0);
-    assert!(stats.flattened_sigprop_jobs() > 0);
-    assert!(stats.flattened_magref_jobs() > 0);
-    assert_eq!(stats.flattened_classic_jobs(), 0);
+    assert_eq!(stats.flattened_group_plans(), 0);
+    assert_eq!(stats.flattened_payload_jobs(), 0);
     let generated = result
         .groups()
         .iter()

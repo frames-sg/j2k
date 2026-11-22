@@ -51,6 +51,16 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   default malloc settings; with 18 threads on an Apple M5 Max, 7-16%
   faster.
 
+- `CpuBatchDecoder::decode_prepared` decodes each prepared image on its
+  own instead of first decoding the code blocks of all the images of a
+  group together, which was slower for every image measured. Batches of
+  512×512 CT slices decode 1.3 times as fast on one thread and 3.7 to 5
+  times as fast with 16 to 18 threads, and 256×256 MR slices 5 to 6 times
+  as fast with 16 to 18 threads, on an AMD Zen 3 CPU and an Apple M5 Max.
+  The `flattened_*`, `entropy_job_dispatches`,
+  `cross_image_entropy_windows` and compressed-arena counters of
+  `CpuBatchWorkspaceStats` now read 0.
+
 ### Decoding
 
 - Large three-component full-resolution classic images below 4 coded bits

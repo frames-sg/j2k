@@ -3,6 +3,12 @@
 //! Observable reuse and retained-memory counters for CPU batch sessions.
 
 /// Aggregate reuse counters for native workspaces retained by a CPU batch session.
+///
+/// A CPU batch decodes each prepared image on its own, so the counters of
+/// entropy work staged across the images of a group read 0: the
+/// `flattened_*` counters, [`Self::entropy_job_dispatches`],
+/// [`Self::cross_image_entropy_windows`], [`Self::compressed_arena_reuses`]
+/// and [`Self::retained_compressed_arena_bytes`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CpuBatchWorkspaceStats {
     pub(super) preparation_calls: u64,

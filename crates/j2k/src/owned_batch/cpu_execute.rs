@@ -18,6 +18,50 @@ use super::{
 };
 use crate::batch::allocation::try_vec_with_capacity;
 
+/// Whether a group may take the staged route, which decodes the entropy work
+/// of all its images before any image's wavelet levels. It doesn't: on an
+/// Apple M5 Max, decoding each prepared image on its own was as fast or
+/// faster for every image size and coding measured, from 16 x 16 to
+/// 512 x 512, HTJ2K and classic, gray and RGB: up to 1.8 times at one
+/// thread and 2-15 times at 18 threads (58 CT slices of 512 x 512 took
+/// 28.7 ms instead of 38.8 ms at one thread, 3.0 ms instead of 14.4 ms at
+/// 18). Unit tests still take the route to check its output against the
+/// others (see `StageEntropyForTest`).
+const STAGES_ENTROPY_ACROSS_IMAGES: bool = false;
+
+#[cfg(test)]
+std::thread_local! {
+    static STAGE_ENTROPY_FOR_TEST: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Test-only: groups decoded on this thread take the staged route where they
+/// otherwise could, while the guard lives.
+#[cfg(test)]
+pub(super) struct StageEntropyForTest;
+
+#[cfg(test)]
+impl StageEntropyForTest {
+    pub(super) fn hold() -> Self {
+        STAGE_ENTROPY_FOR_TEST.with(|stage| stage.set(true));
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for StageEntropyForTest {
+    fn drop(&mut self) {
+        STAGE_ENTROPY_FOR_TEST.with(|stage| stage.set(false));
+    }
+}
+
+fn stages_entropy_across_images() -> bool {
+    #[cfg(test)]
+    if STAGE_ENTROPY_FOR_TEST.with(core::cell::Cell::get) {
+        return true;
+    }
+    STAGES_ENTROPY_ACROSS_IMAGES
+}
+
 #[expect(
     clippy::too_many_lines,
     clippy::too_many_arguments,
@@ -41,12 +85,13 @@ pub(super) fn decode_cpu_group(
         *staged_workspace = CpuStagedWorkspace::default();
     }
     let tile_options = TileBatchOptions::new(workers_option);
-    // The staged route flattens entropy work across images for a few serial
-    // workers. When workers may parallelize inside one image, each prepared
-    // plan decodes faster on its own: its code-block rows and wavelet bands
-    // spread over every core, still without reparsing. A group with an image
-    // whose rows stream never stages: streamed images hold a band of rows
-    // instead of whole-image scratch, at every worker count.
+    // The staged route, when it is taken (see `STAGES_ENTROPY_ACROSS_IMAGES`),
+    // flattens entropy work across images for a few serial workers. When
+    // workers may parallelize inside one image, each prepared plan decodes
+    // faster on its own: its code-block rows and wavelet bands spread over
+    // every core, still without reparsing. A group with an image whose rows
+    // stream never stages: streamed images hold a band of rows instead of
+    // whole-image scratch, at every worker count.
     let streams_rows = group
         .images
         .iter()
@@ -55,7 +100,8 @@ pub(super) fn decode_cpu_group(
     // flattening and staged-window caps (see `classic_staging_fits`): a
     // classic group beyond them decodes its plans one image at a time
     // instead of failing.
-    let staged = !streams_rows
+    let staged = stages_entropy_across_images()
+        && !streams_rows
         && group.images.iter().all(|image| image.control().is_none())
         && group
             .images

@@ -543,6 +543,7 @@ enum Pattern {
 
 #[test]
 fn groups_whose_images_stream_never_stage_and_others_stage_at_one_worker() {
+    let _staged = crate::owned_batch::cpu_execute::StageEntropyForTest::hold();
     let limit = crate::batch::allocation::generic_batch_worker_limit();
     for is_gray in [false, true] {
         let (width, height, components) = if is_gray { (80, 72, 1) } else { (96, 64, 3) };
@@ -804,6 +805,7 @@ fn plans_beyond_the_flattening_cap_decode_one_image_at_a_time() {
             FLATTENED_METADATA_CAP_OVERRIDE.with(|cap| cap.set(None));
         }
     }
+    let _staged = crate::owned_batch::cpu_execute::StageEntropyForTest::hold();
     let images = (0..3)
         .map(|seed| seeded_fixture(96, 64, 3, 8, false, seed))
         .collect::<Vec<_>>();
