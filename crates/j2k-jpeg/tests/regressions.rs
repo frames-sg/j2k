@@ -319,6 +319,54 @@ fn decoder_new_rejects_a_component_coded_in_two_split_scans() {
     );
 }
 
+/// A 12-bit or lossless scan that names one component twice leaves another
+/// uncoded. libjpeg-turbo rejects it, as baseline scans already were.
+#[test]
+fn decoder_new_rejects_a_component_named_twice_in_12bit_and_lossless_scans() {
+    let lossless = j2k_test_support::lossless_matrix_cases()
+        .into_iter()
+        .find(|case| {
+            case.layout == "ycbcr422"
+                && case
+                    .jpeg
+                    .windows(2)
+                    .filter(|marker| *marker == [0xff, 0xda])
+                    .count()
+                    == 1
+        })
+        .expect("single-scan lossless 4:2:2 case");
+    for (name, jpeg) in [
+        (
+            "extended12",
+            fixtures::extended_12bit_ycbcr_420_restart_32x32_jpeg(),
+        ),
+        ("lossless", lossless.jpeg.to_vec()),
+    ] {
+        let mut bytes = jpeg;
+        let sos = bytes
+            .windows(2)
+            .position(|marker| marker == [0xff, 0xda])
+            .expect("fixture SOS");
+        assert_eq!(bytes[sos + 4], 3, "{name}: one scan codes three components");
+        let third_id = bytes[sos + 9];
+        // Name the third component in the second slot too.
+        bytes[sos + 7] = third_id;
+
+        let err = Decoder::new(&bytes).expect_err("a component named twice must be rejected");
+        assert!(
+            matches!(err, JpegError::DuplicateScanComponent { component, .. } if component == third_id),
+            "{name}: {err:?}"
+        );
+        assert!(
+            matches!(
+                Decoder::inspect(&bytes),
+                Err(JpegError::DuplicateScanComponent { .. })
+            ),
+            "{name}: inspect must reject it too"
+        );
+    }
+}
+
 /// A split sequential frame reports every scan, from `inspect` and from the
 /// parsed decoder alike.
 #[test]

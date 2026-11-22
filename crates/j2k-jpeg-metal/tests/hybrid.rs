@@ -576,6 +576,38 @@ fn malformed_lossless_streams_fail_like_cpu_decode() {
     assert!(errors > 30, "only {errors} malformed streams failed");
 }
 
+/// A lossless scan that names one component twice leaves another uncoded;
+/// CPU decode and Metal both reject it when parsing, before any decode.
+#[test]
+fn lossless_scan_naming_a_component_twice_is_rejected_like_cpu_decode() {
+    let case = j2k_test_support::lossless_matrix_cases()
+        .into_iter()
+        .find(|case| case.name == "ycbcr422_33x17_8bit_p2_pt0")
+        .expect("lossless 4:2:2 case");
+    let mut jpeg = case.jpeg.to_vec();
+    let sos = jpeg
+        .windows(2)
+        .position(|marker| marker == [0xff, 0xda])
+        .expect("SOS");
+    jpeg[sos + 7] = jpeg[sos + 9];
+
+    let cpu = j2k_jpeg::Decoder::new(&jpeg).map(drop);
+    let metal = Decoder::new(&jpeg).map(drop);
+    assert!(
+        matches!(cpu, Err(j2k_jpeg::JpegError::DuplicateScanComponent { .. })),
+        "{cpu:?}"
+    );
+    assert!(
+        matches!(
+            metal,
+            Err(Error::Decode(
+                j2k_jpeg::JpegError::DuplicateScanComponent { .. }
+            ))
+        ),
+        "{metal:?}"
+    );
+}
+
 /// A batch of unrelated JPEGs (fast-packet tiles, grayscale, progressive,
 /// CMYK, 12-bit, lossless) decodes entirely on Metal under explicit Metal
 /// requests: fast tiles through the packet kernels and everything else
