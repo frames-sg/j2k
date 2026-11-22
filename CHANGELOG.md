@@ -32,6 +32,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   workspaces instead of the second call decoding with throwaway ones. Idle
   workspaces stay bounded by 256 MiB in total; above it the largest are
   released first.
+- JPEG batch decodes (`decode_tiles_into` and `JpegBatchSession`) start
+  their workers sooner: the work done on one thread for every image before
+  decoding begins takes a third to two thirds of the time it did. With 16
+  workers on an 8-core AMD Zen 3 CPU, batches of Kodak photos decode 2 to 5%
+  faster and batches of whole-slide tiles up to 4% faster.
 
 ### Decoding
 
