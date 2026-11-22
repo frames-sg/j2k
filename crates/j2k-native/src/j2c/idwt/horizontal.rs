@@ -114,7 +114,7 @@ pub(super) fn filter_row_at<S: Simd>(
     }
 }
 
-/// The 1D FILTER 5-3R procedure from F.3.8.1, in integer arithmetic.
+/// The 1D FILTER 5-3R procedure from F.3.8.1.
 #[expect(
     clippy::inline_always,
     reason = "inlined into filter_row_at so it compiles at the caller's SIMD level"

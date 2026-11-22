@@ -502,7 +502,17 @@ fn public_idwt_function_signatures_stay_stable() {
         apply_single_decomposition_idwt_job;
 }
 
-/// Deterministic xorshift values: small integers for 5/3, fractions for 9/7.
+/// The coefficients each transform's bands hold, as `(transform, integral)`:
+/// integers for an unquantized 5/3 component, fractions for a 9/7 one and
+/// for a 5/3 one with scalar quantization (T.803 codes such streams, e.g.
+/// `p0_03` and `p0_15`), whose lifting floors fractional sums.
+const COEFFICIENT_KINDS: [(WaveletTransform, bool); 3] = [
+    (WaveletTransform::Reversible53, true),
+    (WaveletTransform::Reversible53, false),
+    (WaveletTransform::Irreversible97, false),
+];
+
+/// Deterministic xorshift values: small integers, or sevenths of them.
 #[expect(
     clippy::cast_precision_loss,
     reason = "the drawn value is at most 10000 in magnitude and exact in f32"
@@ -581,9 +591,40 @@ fn reversible_53_lifting_terms_are_exact_floor_divisions() {
     }
 }
 
-/// The `f32` path holds integer-valued 5-3 coefficients. Where `f32` holds
-/// them exactly, its horizontal and vertical lifting must equal the exact
-/// integer reference sample for sample, at every origin parity.
+/// A 5/3 component with scalar quantization dequantizes its coefficients to
+/// fractions. The scalar lifting terms, which finish the rows the SIMD lanes
+/// leave, must floor the `f32` sums of those neighbors as the lanes and the
+/// GPU kernels do (T.800 F-5 and F-6), not truncate each neighbor first.
+#[test]
+#[expect(
+    clippy::manual_midpoint,
+    reason = "the reference rounds the sum in f32 as the SIMD lanes do; f32::midpoint widens to f64"
+)]
+fn reversible_53_lifting_terms_floor_fractional_sums_like_the_simd_lanes() {
+    use super::filter_common::{reversible_53_predict, reversible_53_update};
+
+    let values = pseudo_random_coefficients(48, 13, false);
+    for s in [0.0_f32, 2.5, -3.25, 1.0 / 7.0] {
+        for &left in &values {
+            for &right in &values {
+                assert_eq!(
+                    reversible_53_predict(s, left, right).to_bits(),
+                    (s - ((left + right + 2.0) * 0.25).floor()).to_bits(),
+                    "(F-5) s={s} left={left} right={right}"
+                );
+                assert_eq!(
+                    reversible_53_update(s, left, right).to_bits(),
+                    (s + ((left + right) * 0.5).floor()).to_bits(),
+                    "(F-6) s={s} left={left} right={right}"
+                );
+            }
+        }
+    }
+}
+
+/// An unquantized 5-3 component holds integer-valued coefficients. Where
+/// `f32` holds them exactly, its horizontal and vertical lifting must equal
+/// the exact integer reference sample for sample, at every origin parity.
 ///
 /// A lone sample at an odd origin is not lifted but halved (F.3.7). The
 /// `f32` path keeps that half as a fraction and the integer reference
@@ -651,10 +692,7 @@ fn banded_2d_matches_plain_2d_bit_for_bit() {
         .build()
         .expect("test pool");
     let mut seed = 1_u64;
-    for transform in [
-        WaveletTransform::Reversible53,
-        WaveletTransform::Irreversible97,
-    ] {
+    for (transform, integral) in COEFFICIENT_KINDS {
         for (x0, y0) in [(0, 0), (1, 0), (0, 1), (1, 1), (3, 6)] {
             for (width, height) in [
                 (64, 65),
@@ -689,7 +727,6 @@ fn banded_2d_matches_plain_2d_bit_for_bit() {
                 let high_w = (u1 / 2 - u0 / 2) as usize;
                 let low_h = (v1.div_ceil(2) - v0.div_ceil(2)) as usize;
                 let high_h = (v1 / 2 - v0 / 2) as usize;
-                let integral = transform == WaveletTransform::Reversible53;
                 seed += 1;
                 let ll = pseudo_random_coefficients(low_w * low_h, seed, integral);
                 let mut storage = DecompositionStorage::default();
@@ -727,7 +764,9 @@ fn banded_2d_matches_plain_2d_bit_for_bit() {
                 let mut plain = Vec::new();
                 filter_2d(input, &mut plain, &decomposition, transform, &storage)
                     .expect("plain level");
-                let label = format!("{transform:?} origin=({x0},{y0}) size={width}x{height}");
+                let label = format!(
+                    "{transform:?} integral={integral} origin=({x0},{y0}) size={width}x{height}"
+                );
 
                 let mut serial = Vec::new();
                 let mut scratch = Vec::new();
@@ -1036,11 +1075,7 @@ fn streamed_rows_match_the_whole_window_levels_bit_for_bit() {
     use super::lines::{reconstruct_rows, ring_samples};
 
     let mut seed = 7_u64;
-    for transform in [
-        WaveletTransform::Reversible53,
-        WaveletTransform::Irreversible97,
-    ] {
-        let integral = transform == WaveletTransform::Reversible53;
+    for (transform, integral) in COEFFICIENT_KINDS {
         for (x0, y0) in [(0, 0), (1, 0), (0, 1), (1, 1), (5, 2), (8, 3)] {
             for (width, height) in [
                 (16, 9),
@@ -1070,7 +1105,7 @@ fn streamed_rows_match_the_whole_window_levels_bit_for_bit() {
                     [1, 0, 1, 0],
                 ] {
                     let label = format!(
-                        "{transform:?} origin=({x0},{y0}) size={width}x{height} clip={clip:?}"
+                        "{transform:?} integral={integral} origin=({x0},{y0}) size={width}x{height} clip={clip:?}"
                     );
                     let window = IntRect::from_xywh(x0, y0, width, height);
                     // A sub-band without code-blocks stores nothing and
@@ -1243,11 +1278,7 @@ fn streamed_rows_match_the_whole_window_levels_bit_for_bit() {
 fn wide_empty_band_rows_match_the_whole_window_level_bit_for_bit() {
     use super::lines::{reconstruct_rows, ring_samples};
 
-    for transform in [
-        WaveletTransform::Reversible53,
-        WaveletTransform::Irreversible97,
-    ] {
-        let integral = transform == WaveletTransform::Reversible53;
+    for (transform, integral) in COEFFICIENT_KINDS {
         for (x0, empty) in [(0, 3), (1, 2), (1, 3)] {
             let window = IntRect::from_xywh(x0, 2, 16_400, 6);
             let mut seed = 31_u64;
@@ -1293,7 +1324,7 @@ fn wide_empty_band_rows_match_the_whole_window_level_bit_for_bit() {
             assert_eq!(
                 bits(&streamed),
                 bits(&expected),
-                "{transform:?} origin x {x0}, empty band {empty}"
+                "{transform:?} integral={integral} origin x {x0}, empty band {empty}"
             );
         }
     }
