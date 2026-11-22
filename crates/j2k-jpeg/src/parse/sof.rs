@@ -178,6 +178,13 @@ pub(crate) fn parse_sof(
         component_ids.push(component_id)?;
         quant_table_ids.push(tq)?;
     }
+    // A lone component's factors are both the maximum, so it spans the whole
+    // image (T.81 A.1.1), and its scans are non-interleaved, one block per
+    // MCU (A.2.2): whatever it declares, it decodes as 1x1, as libjpeg-turbo
+    // decodes it. Recording 1x1 keeps every route on that geometry.
+    if nf == 1 {
+        components[0] = (1, 1);
+    }
 
     Ok(ParsedSof {
         sof_kind,

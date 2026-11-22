@@ -367,6 +367,122 @@ fn decoder_new_rejects_a_component_named_twice_in_12bit_and_lossless_scans() {
     }
 }
 
+/// `bytes` with the first frame component's SOF sampling byte set to
+/// `sampling`, found by walking the marker segments.
+fn with_first_component_sampling(bytes: &[u8], sampling: u8) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let mut at = 2;
+    loop {
+        let marker = out[at + 1];
+        let length = usize::from(u16::from_be_bytes([out[at + 2], out[at + 3]]));
+        if matches!(marker, 0xc0..=0xc3) {
+            out[at + 11] = sampling;
+            return out;
+        }
+        at += 2 + length;
+    }
+}
+
+/// A single-component frame codes one block per MCU, and its component
+/// spans the whole image, whatever sampling factors the SOF declares (T.81
+/// A.1.1 and A.2.2). libjpeg-turbo decodes every such variant to the same
+/// pixels, so CPU decode, its routes, and the device coefficient decode must
+/// too.
+#[test]
+fn single_component_frames_decode_alike_whatever_their_sampling_factors() {
+    use j2k_jpeg::{
+        adapter, encode_jpeg_baseline, encode_jpeg_extended12, DecodeRequest, JpegBackend,
+        JpegEncodeOptions, JpegSamples, JpegSamples12, JpegSubsampling, Rect,
+    };
+    let (width, height) = (41_u32, 23_u32);
+    let gray8: Vec<u8> = (0..width * height)
+        .map(|i| u8::try_from((i * 7 + i / width * 13) % 251).expect("byte"))
+        .collect();
+    let gray12: Vec<u16> = gray8.iter().map(|&v| u16::from(v) * 16 + 3).collect();
+    let encode8 = |restart_interval| {
+        encode_jpeg_baseline(
+            JpegSamples::Gray8 {
+                data: &gray8,
+                width,
+                height,
+            },
+            JpegEncodeOptions {
+                quality: 85,
+                subsampling: JpegSubsampling::Gray,
+                restart_interval,
+                backend: JpegBackend::Cpu,
+            },
+        )
+        .expect("encode 8-bit gray")
+        .data
+    };
+    let extended12 = encode_jpeg_extended12(
+        JpegSamples12::Gray {
+            data: &gray12,
+            width,
+            height,
+        },
+        JpegEncodeOptions {
+            quality: 85,
+            subsampling: JpegSubsampling::Gray,
+            restart_interval: Some(2),
+            backend: JpegBackend::Cpu,
+        },
+    )
+    .expect("encode 12-bit gray")
+    .data;
+    let region = Rect {
+        x: 9,
+        y: 5,
+        w: 20,
+        h: 12,
+    };
+    let cases = [
+        ("gray8", encode8(None), PixelFormat::Gray8),
+        ("gray8_restart", encode8(Some(3)), PixelFormat::Gray8),
+        ("gray12_restart", extended12, PixelFormat::Gray16),
+    ];
+    for (name, jpeg, fmt) in cases {
+        let requests = [
+            DecodeRequest::full(fmt),
+            DecodeRequest::region(fmt, region),
+            DecodeRequest::scaled(fmt, Downscale::Half),
+        ];
+        let reference = Decoder::new(&jpeg).expect("1x1 decoder");
+        let expected: Vec<Vec<u8>> = requests
+            .iter()
+            .map(|&request| reference.decode_request(request).expect("1x1 decode").0)
+            .collect();
+        let expected_layout = adapter::device_dct_layout(&reference).expect("1x1 layout");
+        let mut expected_blocks =
+            vec![[0_i16; 64]; expected_layout.total_blocks().expect("1x1 blocks")];
+        adapter::decode_device_dct_blocks_into(&reference, &mut expected_blocks)
+            .expect("1x1 device coefficients");
+        for sampling in [0x12_u8, 0x21, 0x22, 0x13, 0x41, 0x44] {
+            let bytes = with_first_component_sampling(&jpeg, sampling);
+            let decoder = Decoder::new(&bytes)
+                .unwrap_or_else(|error| panic!("{name} {sampling:#x}: {error}"));
+            assert_eq!(
+                decoder.info().sampling.components(),
+                [(1, 1)],
+                "{name} {sampling:#x}"
+            );
+            for (request, expected) in requests.iter().zip(&expected) {
+                let decoded = decoder
+                    .decode_request(*request)
+                    .unwrap_or_else(|error| panic!("{name} {sampling:#x} {request:?}: {error}"));
+                assert!(&decoded.0 == expected, "{name} {sampling:#x} {request:?}");
+            }
+            let layout = adapter::device_dct_layout(&decoder).expect("layout");
+            assert_eq!(layout, expected_layout, "{name} {sampling:#x}");
+            let mut blocks = vec![[0_i16; 64]; expected_blocks.len()];
+            adapter::decode_device_dct_blocks_into(&decoder, &mut blocks)
+                .unwrap_or_else(|error| panic!("{name} {sampling:#x} device: {error}"));
+            assert!(blocks == expected_blocks, "{name} {sampling:#x} device");
+        }
+    }
+}
+
 /// A split sequential frame reports every scan, from `inspect` and from the
 /// parsed decoder alike.
 #[test]
