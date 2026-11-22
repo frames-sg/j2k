@@ -148,7 +148,9 @@ where
         mcus_since_restart += 1;
     }
 
-    match br.take_marker() {
+    // The same end-of-scan check as CPU decode (`finish_scan`), wherever
+    // the next marker lies.
+    match br.take_next_marker() {
         Some(0xd9) | None => {}
         Some(found) => {
             return Err(E::from(JpegError::UnexpectedMarker {

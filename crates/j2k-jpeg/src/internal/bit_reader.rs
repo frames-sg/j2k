@@ -13,6 +13,7 @@
 //! MCU loop detects end-of-scan without a separate length cursor.
 
 use crate::error::{HuffmanFailure, JpegError};
+use crate::parse::markers::{next_entropy_marker, EntropyMarker};
 
 mod terminal;
 
@@ -476,6 +477,25 @@ impl<'a> BitReader<'a> {
         self.pos = self.marker_end;
         self.marker_end = 0;
         Some(m)
+    }
+
+    /// Consume and return the marker that follows the data this reader has
+    /// loaded: the one a refill paused at, else the first marker in the
+    /// unread input past its data, stuffed, and fill bytes. Unlike
+    /// [`Self::take_marker`], the answer does not depend on how far the
+    /// reader prefetched, so every route sees the same marker after a scan's
+    /// last MCU. `None` means the input ends first.
+    pub(crate) fn take_next_marker(&mut self) -> Option<u8> {
+        if let Some(marker) = self.take_marker() {
+            return Some(marker);
+        }
+        match next_entropy_marker(self.bytes, self.pos)? {
+            EntropyMarker::Marker { code_pos, code, .. } => {
+                self.pos = code_pos + 1;
+                Some(code)
+            }
+            EntropyMarker::Unterminated { .. } => None,
+        }
     }
 
     /// By-value [`Self::consume_restart_marker`] for hot loops that keep the

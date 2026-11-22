@@ -483,6 +483,88 @@ fn single_component_frames_decode_alike_whatever_their_sampling_factors() {
     }
 }
 
+/// The marker after a scan's last MCU must be EOI however many bytes lie
+/// between them. Before, a bogus marker beyond the bit reader's prefetch
+/// went unseen: full decode reported a missing EOI and returned the image,
+/// while the same marker a byte later was an error (and libjpeg-turbo
+/// rejects it either way). Regions that end above the last MCU row never
+/// read the end of the scan and still decode.
+#[test]
+fn the_marker_after_the_last_mcu_must_be_eoi_however_far_it_lies() {
+    use j2k_jpeg::{DecodeRequest, Rect};
+    use j2k_test_support::malformed::{jpeg_case_by_id, JpegSeed};
+    let (width, height) = (64_u32, 48_u32);
+    let rgb = j2k_test_support::gpu_bench_rgb8(width, height);
+    let clean = j2k_jpeg::encode_jpeg_baseline(
+        j2k_jpeg::JpegSamples::Rgb8 {
+            data: &rgb,
+            width,
+            height,
+        },
+        j2k_jpeg::JpegEncodeOptions {
+            quality: 85,
+            subsampling: j2k_jpeg::JpegSubsampling::Ybr420,
+            restart_interval: None,
+            backend: j2k_jpeg::JpegBackend::Cpu,
+        },
+    )
+    .expect("encode")
+    .data;
+    assert_eq!(&clean[clean.len() - 2..], [0xff, 0xd9]);
+    let full = DecodeRequest::full(PixelFormat::Rgb8);
+    let top = DecodeRequest::region(
+        PixelFormat::Rgb8,
+        Rect {
+            x: 8,
+            y: 4,
+            w: 40,
+            h: 12,
+        },
+    );
+    let decode = |bytes: &[u8], request| {
+        Decoder::new(bytes)
+            .expect("decoder")
+            .decode_request(request)
+    };
+    let (expected_full, _) = decode(&clean, full).expect("clean decode");
+    let (expected_top, _) = decode(&clean, top).expect("clean region");
+    let before_eoi = |inserted: &[u8]| {
+        let mut bytes = clean[..clean.len() - 2].to_vec();
+        bytes.extend_from_slice(inserted);
+        bytes.extend_from_slice(&[0xff, 0xd9]);
+        bytes
+    };
+    for gap in [0_usize, 1, 20, 200] {
+        let padding = vec![0_u8; gap];
+        let (pixels, outcome) = decode(&before_eoi(&padding), full)
+            .unwrap_or_else(|error| panic!("{gap} bytes before EOI: {error}"));
+        assert!(pixels == expected_full, "{gap} bytes before EOI");
+        assert!(outcome.warnings.is_empty(), "{gap}: {:?}", outcome.warnings);
+        for marker in [0x2b_u8, 0xd3] {
+            let mut inserted = padding.clone();
+            inserted.extend_from_slice(&[0xff, marker]);
+            let bytes = before_eoi(&inserted);
+            let error = decode(&bytes, full).expect_err("a stray marker before EOI");
+            assert!(
+                matches!(error, JpegError::UnexpectedMarker { found, .. } if found == marker),
+                "{gap} {marker:#x}: {error:?}"
+            );
+            let (pixels, _) = decode(&bytes, top).expect("a region above the last row");
+            assert!(pixels == expected_top, "{gap} {marker:#x} region");
+        }
+    }
+
+    // The malformed-input harness case: bit flips leave a bogus FF2B 13
+    // bytes before EOI, after the last MCU.
+    let seeds = [JpegSeed::new("gen-420-64x48", clean)];
+    let case = jpeg_case_by_id(&seeds, "jpeg/gen-420-64x48/file-bitflip/10654").expect("case");
+    let error = decode(&case.bytes, full).expect_err("harness case 10654");
+    assert!(
+        matches!(error, JpegError::UnexpectedMarker { found: 0x2b, .. }),
+        "{error:?}"
+    );
+}
+
 /// A split sequential frame reports every scan, from `inspect` and from the
 /// parsed decoder alike.
 #[test]

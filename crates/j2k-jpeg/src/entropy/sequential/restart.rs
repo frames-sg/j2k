@@ -10,6 +10,11 @@ use crate::internal::checkpoint::DeviceCheckpoint;
 use crate::parse::markers::{next_entropy_marker, EntropyMarker};
 use alloc::vec::Vec;
 
+/// After a scan's last MCU, when `validate_eoi`: the next marker must be EOI
+/// (T.81 B.2.1; libjpeg-turbo rejects any other), and an input that ends
+/// first is a missing EOI. Bytes between the last MCU and the marker are
+/// ignored. The marker is found wherever it lies, not only within the
+/// reader's prefetch, so every route accepts the same streams.
 pub(crate) fn finish_scan(
     br: &mut BitReader<'_>,
     validate_eoi: bool,
@@ -18,7 +23,7 @@ pub(crate) fn finish_scan(
         return Ok(Vec::new());
     }
 
-    match br.take_marker() {
+    match br.take_next_marker() {
         Some(0xD9) => Ok(Vec::new()),
         Some(found) => Err(JpegError::UnexpectedMarker {
             offset: br.position().saturating_sub(2),
