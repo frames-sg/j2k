@@ -17,6 +17,8 @@ use j2k_metal_support::{MetalImageLayout, ResidentMetalImage};
 use crate::error::metal_kernel_support_error;
 use crate::Error;
 
+#[cfg(target_os = "macos")]
+mod bands;
 mod readback;
 #[cfg(all(test, target_os = "macos"))]
 #[path = "surface/tests.rs"]
@@ -29,6 +31,9 @@ pub(crate) enum Storage {
     Host(Arc<Vec<u8>>),
     #[cfg(target_os = "macos")]
     Metal(ResidentMetalImage),
+    /// The row bands of an image larger than one Metal allocation.
+    #[cfg(target_os = "macos")]
+    MetalBands(self::bands::MetalBands),
 }
 
 impl Storage {
@@ -125,6 +130,8 @@ impl Surface {
                     )),
                 }
             }
+            #[cfg(target_os = "macos")]
+            Storage::MetalBands(bands) => self.banded_bytes(bands).map(Cow::Owned),
         }
     }
 
@@ -133,6 +140,11 @@ impl Surface {
     /// Host-backed surfaces are borrowed without copying. Metal-backed surfaces
     /// are copied into owned storage. Synchronization, readback, and validated
     /// range failures are returned through the backend's typed error contract.
+    ///
+    /// A surface split across several Metal buffers (see
+    /// [`Self::resident_metal_image`]) is larger than one host allocation may
+    /// be, so this returns [`Error::Buffer`] for it; copy it into your own
+    /// memory with [`Self::download_into`] instead.
     pub fn as_bytes(&self) -> Result<Cow<'_, [u8]>, Error> {
         self.storage_bytes()
     }
@@ -179,11 +191,16 @@ impl Surface {
                 copy_tight_pixels_to_strided_output(bytes, self.dimensions, self.fmt, out, stride)
                     .map_err(Error::from)
             }
+            #[cfg(target_os = "macos")]
+            Storage::MetalBands(bands) => self.download_bands_into(bands, out, stride),
         }
     }
 
     #[cfg(target_os = "macos")]
     /// Return the Metal buffer and byte offset when the surface is Metal-backed.
+    ///
+    /// Returns `None` for a host surface, and for a surface split across
+    /// several Metal buffers (see [`Self::resident_metal_image`]).
     ///
     /// # Safety
     ///
@@ -213,25 +230,33 @@ impl Surface {
                 // immutable resident-image contract.
                 Some((unsafe { image.raw_buffer() }, image.byte_offset()))
             }
-            Storage::Host(_) => None,
+            Storage::Host(_) | Storage::MetalBands(_) => None,
         }
     }
 
     #[cfg(target_os = "macos")]
     /// Borrow the immutable resident image when this surface is Metal-backed.
+    ///
+    /// Returns `None` for a host surface, and for a Metal surface larger than
+    /// one Metal allocation (512 MiB, or the device's `maxBufferLength` if
+    /// smaller), whose rows are split across several buffers. Read such a
+    /// surface with [`Self::download_into`], or decode the image into your
+    /// own buffer with [`crate::J2kDecoder::decode_into_metal`].
     pub fn resident_metal_image(&self) -> Option<&ResidentMetalImage> {
         match &self.storage {
             Storage::Metal(image) => Some(image),
-            Storage::Host(_) => None,
+            Storage::Host(_) | Storage::MetalBands(_) => None,
         }
     }
 
     #[cfg(target_os = "macos")]
     /// Consume this surface and return its immutable resident image.
+    ///
+    /// Returns `None` where [`Self::resident_metal_image`] does.
     pub fn into_resident_metal_image(self) -> Option<ResidentMetalImage> {
         match self.storage {
             Storage::Metal(image) => Some(image),
-            Storage::Host(_) => None,
+            Storage::Host(_) | Storage::MetalBands(_) => None,
         }
     }
 
@@ -345,6 +370,8 @@ impl DeviceSurface for Surface {
                 image.byte_offset(),
                 self.byte_len(),
             )),
+            #[cfg(target_os = "macos")]
+            Storage::MetalBands(_) => None,
         }
     }
 }

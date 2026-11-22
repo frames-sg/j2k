@@ -5,6 +5,8 @@
 #[cfg(target_os = "macos")]
 use crate::metal_types::prelude::*;
 
+use std::ops::Range;
+
 use j2k_metal_support::dispatch_2d_pipeline;
 
 use super::abi::J2kCopyRowsParams;
@@ -35,29 +37,44 @@ fn rows_end(offset: usize, pitch: usize, rows: usize, row_bytes: usize) -> Optio
         .checked_add(offset)
 }
 
-/// Copies every row of the completed Metal `surface` into `window` on the
-/// current runtime's queue and waits for the copy.
-pub(crate) fn copy_surface_into_window(
+/// Copies rows `rows` of the completed Metal `surface` into `window`, whose
+/// first row receives the first of them, on the current runtime's queue,
+/// and waits for the copy.
+pub(crate) fn copy_surface_rows_into_window(
     surface: &Surface,
+    rows: Range<u32>,
     window: &SurfaceWindow<'_>,
 ) -> Result<(), Error> {
-    let Some((source, source_offset)) = surface.metal_buffer_trusted() else {
+    let Some((source, surface_offset)) = surface.metal_buffer_trusted() else {
         return Err(Error::MetalStateInvariant {
             state: "J2K Metal surface window copy",
-            reason: "the copied surface is not Metal-resident",
+            reason: "the copied surface is not in one Metal buffer",
         });
     };
-    let rows = surface.dimensions.1 as usize;
+    if rows.end > surface.dimensions.1 {
+        return Err(Error::MetalStateInvariant {
+            state: "J2K Metal surface window copy",
+            reason: "the copied rows lie outside the surface",
+        });
+    }
     let row_bytes = (surface.dimensions.0 as usize)
         .checked_mul(surface.fmt.bytes_per_pixel())
         .ok_or_else(|| Error::MetalKernel {
             message: "J2K Metal surface window row size overflows usize".to_string(),
         })?;
-    if rows == 0 || row_bytes == 0 {
+    let row_count = rows.len();
+    if row_count == 0 || row_bytes == 0 {
         return Ok(());
     }
+    let source_offset = (rows.start as usize)
+        .checked_mul(surface.pitch_bytes)
+        .and_then(|offset| offset.checked_add(surface_offset))
+        .ok_or_else(|| Error::MetalKernel {
+            message: "J2K Metal surface window source offset overflows usize".to_string(),
+        })?;
     let fits = |offset, pitch, len| {
-        pitch >= row_bytes && rows_end(offset, pitch, rows, row_bytes).is_some_and(|end| end <= len)
+        pitch >= row_bytes
+            && rows_end(offset, pitch, row_count, row_bytes).is_some_and(|end| end <= len)
     };
     if !fits(source_offset, surface.pitch_bytes, source.length())
         || !fits(
@@ -73,7 +90,7 @@ pub(crate) fn copy_surface_into_window(
     }
     let params = J2kCopyRowsParams {
         row_bytes: copy_u32(row_bytes, "row size")?,
-        rows: copy_u32(rows, "row count")?,
+        rows: copy_u32(row_count, "row count")?,
         src_offset: copy_u32(source_offset, "source offset")?,
         src_stride: copy_u32(surface.pitch_bytes, "source pitch")?,
         dst_offset: copy_u32(window.offset_bytes, "offset")?,

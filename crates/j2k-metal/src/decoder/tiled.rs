@@ -17,12 +17,14 @@
 //! of the device's recommended working set, from 256 MiB to 1 GiB). An
 //! image that fits decodes as one group straight into its surface, and its
 //! plan is kept for later calls. A larger one is planned, decoded and copied
-//! into one output buffer a group at a time, each group waiting for the
-//! last so that its scratch buffers come back from the pool; a single tile
-//! that doesn't fit is an error, as an oversized allocation is for a
-//! single-tile image.
+//! into the output a group at a time, each group waiting for the last so
+//! that its scratch buffers come back from the pool; a single tile that
+//! doesn't fit is an error, as an oversized allocation is for a single-tile
+//! image. An output larger than one allocation is kept in bands of rows,
+//! each in its own buffer.
 
 mod groups;
+mod output;
 mod plan;
 
 use std::sync::Arc;
@@ -33,6 +35,9 @@ use j2k_core::PixelFormat;
 use j2k_native::{DecoderContext as NativeDecoderContext, Image as NativeImage};
 
 use self::groups::{TileGrid, TileGroup, TileRect};
+#[cfg(test)]
+pub(crate) use self::output::set_output_band_bytes_for_test;
+use self::output::TiledOutput;
 use self::plan::{build_prepared_tiled_color_plan, build_prepared_tiled_gray_plan, TiledPlanScope};
 use super::direct_paths::{is_direct_runtime_fallback_error, referenced_payload_copy_is_bounded};
 use super::J2kDecoder;
@@ -365,16 +370,11 @@ impl J2kDecoder<'_> {
         };
         let dimensions = (image.width(), image.height());
         let ht = image.uses_high_throughput_block_coding();
-        let pitch_bytes = (dimensions.0 as usize)
-            .checked_mul(fmt.bytes_per_pixel())
-            .ok_or_else(|| accounting_error("output pitch overflows usize"))?;
-        let output_bytes = surface_bytes((0, 0, dimensions.0, dimensions.1), fmt)?;
-        let output = match session {
-            Some(session) => crate::engine::with_runtime_for_session(session, |runtime| {
-                runtime.new_output_buffer(output_bytes)
-            })?,
-            None => crate::engine::current_runtime()?.new_output_buffer(output_bytes)?,
+        let device = match session {
+            Some(session) => session.device_handle().clone(),
+            None => crate::engine::current_runtime()?.device().clone(),
         };
+        let output = TiledOutput::allocate(&device, dimensions, fmt)?;
         // HTJ2K payload ranges point into one copy of the codestream that
         // every group's plan shares.
         let shared_input: Option<Arc<[u8]>> = if ht {
@@ -421,23 +421,9 @@ impl J2kDecoder<'_> {
                 return Ok(None);
             };
             drop(plan);
-            let offset_bytes = (rect.1 as usize)
-                .checked_mul(pitch_bytes)
-                .and_then(|row| row.checked_add((rect.0 as usize) * fmt.bytes_per_pixel()))
-                .ok_or_else(|| accounting_error("group offset overflows usize"))?;
-            let window = crate::engine::SurfaceWindow {
-                buffer: &output,
-                offset_bytes,
-                pitch_bytes,
-            };
-            match session {
-                Some(session) => crate::engine::with_runtime_for_session(session, |_| {
-                    crate::engine::copy_surface_into_window(&surface, &window)
-                })?,
-                None => crate::engine::copy_surface_into_window(&surface, &window)?,
-            }
+            output.write_group(session, &surface, rect)?;
         }
-        Surface::from_metal_buffer(output, dimensions, fmt).map(Some)
+        output.into_surface().map(Some)
     }
 }
 

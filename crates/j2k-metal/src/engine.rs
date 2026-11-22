@@ -200,7 +200,7 @@ mod shader_source;
 #[cfg(target_os = "macos")]
 mod surface_window;
 #[cfg(target_os = "macos")]
-pub(crate) use self::surface_window::{copy_surface_into_window, SurfaceWindow};
+pub(crate) use self::surface_window::{copy_surface_rows_into_window, SurfaceWindow};
 #[cfg(test)]
 mod test_counters;
 #[cfg(test)]

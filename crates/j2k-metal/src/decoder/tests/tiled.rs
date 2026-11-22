@@ -6,6 +6,8 @@ use super::*;
 use crate::decoder::tiled::{
     reset_tile_groups_for_test, set_tile_group_budget_for_test, tile_groups_for_test,
 };
+
+mod bands;
 use crate::engine::{
     metal_command_buffers_for_test, peak_direct_command_buffer_bytes_for_test,
     reset_metal_command_buffers_for_test, reset_peak_direct_command_buffer_bytes_for_test,

@@ -235,6 +235,15 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   which failed before, now decodes in 0.75 s (45 ms for HTJ2K) with under
   700 MiB; decoded pixels are unchanged.
 
+- Explicit Metal decodes of a tiled image whose output is over 512 MiB, the
+  most one Metal allocation holds, now succeed instead of failing with
+  `BufferAllocationTooLarge`: the surface keeps its rows in several buffers.
+  Read such a surface with `Surface::download_into`; `resident_metal_image`,
+  `metal_buffer` and `memory_range` return `None` for it, and `as_bytes`
+  returns an error because its bytes don't fit one host allocation. On an
+  Apple M5 Max a lossless 16384 x 16384 RGB8 image in 1024 x 1024 tiles
+  decodes in 1.1 s (0.22 s for HTJ2K); the CPU takes 1.3 s (0.11 s).
+
 - **Behavior change:** under `Auto`, a half-size Metal decode of a
   codestream with more than one tile now runs on the CPU, as full RGB8
   decodes of such codestreams already did. The routing measurements cover

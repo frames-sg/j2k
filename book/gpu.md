@@ -178,7 +178,9 @@ See [Metal decode](../crates/j2k-c/docs/api.md#metal-decode).
   components.
 - A full-image decode of a tiled codestream works on a group of tiles at a
   time and holds at most 512 MiB of device memory besides its output; a tile
-  too large to decode within that returns an error.
+  too large to decode within that returns an error. An output larger than one
+  Metal allocation (512 MiB) is kept in several buffers: read it with
+  `Surface::download_into`, since `resident_metal_image` returns `None` for it.
 - Under `Auto`, full RGB8 and half-size decodes of a codestream with more
   than one tile run on the CPU: the routing measurements cover single-tile
   images only.
