@@ -109,6 +109,9 @@ pub(crate) fn decode_tiled_batch_image(
         color: image.color,
         prune: region != full,
         shared_input: Some(image.bytes.clone()),
+        // A batch group fills the batch's own output, so a group the Metal
+        // kernels reject fails the batch group rather than taking the hooks.
+        hooks_fallback: false,
     };
     let runtime = session.runtime()?;
     let mut report = MetalDecodeDispatchReport::new();

@@ -150,3 +150,57 @@ fn tiled_rgba8_decodes_take_the_grouped_route() {
         }
     }
 }
+
+/// A tile group whose code blocks the Metal kernels reject decodes alone
+/// through the native decoder's hooks, and the image's other groups keep the
+/// grouped route, for every kind of request, to the CPU's pixels. The whole
+/// image fell back to the hooks, which hold every component of the image on
+/// the host, so a large image failed with the native decoder's 512 MiB
+/// limit where the CPU decodes it.
+#[test]
+fn tiled_decodes_take_the_hooks_for_a_rejected_group_alone() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let backend = BackendRequest::Metal;
+    for ht in [false, true] {
+        for (components, fmt) in [(1, PixelFormat::Gray8), (3, PixelFormat::Rgb16)] {
+            let bytes = tiled_fixture(components, ht);
+            let mut requests = vec![MetalDecodeRequest::full(fmt, backend)];
+            requests.extend(tiled_requests(fmt, backend));
+            if components == 3 {
+                requests.push(MetalDecodeRequest::full(PixelFormat::Rgba8, backend));
+            }
+            for request in requests {
+                let label = format!("ht={ht} {:?} {:?}", request.fmt, request.op);
+                let expected = cpu_request_pixels(&bytes, request);
+                reset_tile_groups_for_test();
+                let _ = metal_request(&bytes, request);
+                let _budget = GroupBudget::set(planned_group_bytes_for_test() / 3);
+                reset_tile_groups_for_test();
+                let (pixels, _) = metal_request(&bytes, request);
+                assert_eq!(pixels, expected, "{label}: tile groups match the CPU");
+                let groups = tile_groups_for_test();
+                assert!(groups >= 2, "{label}: {groups} groups");
+
+                let _rejected = RejectedGroup::set(1);
+                reset_tile_groups_for_test();
+                let (pixels, _) = metal_request(&bytes, request);
+                assert_eq!(
+                    pixels, expected,
+                    "{label}: a rejected group matches the CPU"
+                );
+                assert_eq!(
+                    hook_tile_groups_for_test(),
+                    1,
+                    "{label}: only the rejected group takes the hooks"
+                );
+                assert_eq!(
+                    tile_groups_for_test(),
+                    groups - 1,
+                    "{label}: the other groups keep the grouped route"
+                );
+            }
+        }
+    }
+}

@@ -29,6 +29,13 @@
 //! image. RGBA8 output decodes RGB8 groups and makes them opaque as they are
 //! copied, and a destination receives every group's copy in place of a new
 //! output.
+//!
+//! A group whose code blocks the Metal kernels reject decodes alone through
+//! the native decoder's hooks, and the other groups keep this route: the
+//! hooks hold the components of what they decode on the host, so a whole
+//! large image would pass the native decoder's working-memory limit. A
+//! destination takes only the direct route, so its decode returns
+//! `MetalDirectFallback` instead.
 
 mod batch;
 mod groups;
@@ -105,6 +112,41 @@ std::thread_local! {
     static TILE_GROUPS_FOR_TEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PLANNED_GROUP_BYTES_FOR_TEST: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
+    static HOOK_GROUPS_FOR_TEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static GROUP_ATTEMPTS_FOR_TEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static REJECTED_GROUP_FOR_TEST: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Makes the `index`th tile group a decode of several groups runs on this
+/// thread, counted from 0 since the last reset, fail as one whose code
+/// blocks the Metal kernels reject does.
+#[cfg(test)]
+pub(crate) fn set_rejected_tile_group_for_test(index: Option<usize>) {
+    REJECTED_GROUP_FOR_TEST.with(|cell| cell.set(index));
+}
+
+/// Tile groups decoded through the native decoder's hooks on this thread
+/// since the last reset.
+#[cfg(test)]
+pub(crate) fn hook_tile_groups_for_test() -> usize {
+    HOOK_GROUPS_FOR_TEST.with(std::cell::Cell::get)
+}
+
+/// Whether a test made the group about to run fail as a rejected one.
+#[cfg(test)]
+fn rejected_for_test() -> bool {
+    let attempt = GROUP_ATTEMPTS_FOR_TEST.with(|count| {
+        let attempt = count.get();
+        count.set(attempt.saturating_add(1));
+        attempt
+    });
+    REJECTED_GROUP_FOR_TEST.with(|cell| cell.get() == Some(attempt))
+}
+
+#[cfg(not(test))]
+const fn rejected_for_test() -> bool {
+    false
 }
 
 /// Overrides the device-byte budget of a tile group on this thread.
@@ -117,6 +159,8 @@ pub(crate) fn set_tile_group_budget_for_test(budget: Option<usize>) {
 pub(crate) fn reset_tile_groups_for_test() {
     TILE_GROUPS_FOR_TEST.with(|count| count.set(0));
     PLANNED_GROUP_BYTES_FOR_TEST.with(|bytes| bytes.set(0));
+    HOOK_GROUPS_FOR_TEST.with(|count| count.set(0));
+    GROUP_ATTEMPTS_FOR_TEST.with(|count| count.set(0));
 }
 
 /// The most device bytes a decoded group's plan was charged on this thread
@@ -136,6 +180,11 @@ pub(crate) fn tile_groups_for_test() -> usize {
 fn record_tile_group() {
     #[cfg(test)]
     TILE_GROUPS_FOR_TEST.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+fn record_hook_group() {
+    #[cfg(test)]
+    HOOK_GROUPS_FOR_TEST.with(|count| count.set(count.get().saturating_add(1)));
 }
 
 /// Records the device bytes of a group's plan that fits its budget.
@@ -326,9 +375,35 @@ struct GroupPlanner<'s, 'a> {
     prune: bool,
     /// The codestream copy every HTJ2K group's payload ranges point into.
     shared_input: Option<Arc<[u8]>>,
+    /// Whether a group whose code blocks the Metal kernels reject decodes
+    /// through the native decoder's hooks; not into a caller's destination,
+    /// which takes only the direct route.
+    hooks_fallback: bool,
 }
 
 impl GroupPlanner<'_, '_> {
+    /// Decodes `rect` of the image in `fmt` through the native decoder's
+    /// hooks, as the image would decode without this route, for a group
+    /// whose code blocks the Metal kernels reject. Only the group's tiles
+    /// decode, so the host holds its components and not the whole image's.
+    fn decode_through_hooks(&mut self, rect: TileRect, fmt: PixelFormat) -> Result<Surface, Error> {
+        let roi = j2k_core::Rect {
+            x: rect.0,
+            y: rect.1,
+            w: rect.2,
+            h: rect.3,
+        };
+        let (image, context) = (self.image, &mut *self.context);
+        let surface = match self.session {
+            Some(session) => crate::engine::with_runtime_for_session(session, |_| {
+                crate::engine::decode_image_region_to_surface(image, context, fmt, roi)
+            })?,
+            None => crate::engine::decode_image_region_to_surface(image, context, fmt, roi)?,
+        };
+        record_hook_group();
+        Ok(surface)
+    }
+
     /// The prepared plan of `rect`, or `None` when the image can't take
     /// this route.
     fn plan(&mut self, rect: TileRect) -> Result<Option<TiledGroupPlan>, Error> {
@@ -462,6 +537,7 @@ impl J2kDecoder<'_> {
             color,
             prune: region != full,
             shared_input: None,
+            hooks_fallback: destination.is_none(),
         };
         let mut prepared = None;
         if let [whole] = groups.as_slice() {
@@ -664,9 +740,10 @@ fn cached_whole_image_plan(
 /// Decodes `groups` one after another into `output`, which starts at
 /// `origin` of the image. Each group is planned (the first may come
 /// `prepared`), checked against `budget` (and split when its coded data
-/// makes it larger), decoded in `fmt` into its own surface, and copied into
-/// place before the next is planned. Returns `false` when a group can't take
-/// this route.
+/// makes it larger), decoded in `fmt` into its own surface, through the
+/// native decoder's hooks when the Metal kernels reject its code blocks and
+/// the planner allows it, and copied into place before the next is planned.
+/// Returns `false` when a group can't take this route.
 #[expect(
     clippy::too_many_arguments,
     reason = "the groups, their planner and their output are one decode's state"
@@ -703,10 +780,17 @@ fn decode_tile_groups(
             continue;
         }
         record_planned_group_bytes(bytes);
-        let Some(surface) = plan.execute(fmt, planner.session)? else {
-            return Ok(false);
+        let executed = if rejected_for_test() {
+            None
+        } else {
+            plan.execute(fmt, planner.session)?
         };
         drop(plan);
+        let surface = match executed {
+            Some(surface) => surface,
+            None if planner.hooks_fallback => planner.decode_through_hooks(rect, fmt)?,
+            None => return Ok(false),
+        };
         let (Some(x), Some(y)) = (rect.0.checked_sub(origin.0), rect.1.checked_sub(origin.1))
         else {
             return Err(accounting_error("a group lies outside the decoded region"));

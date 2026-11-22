@@ -140,3 +140,59 @@ fn tiled_full_decode_of_an_output_over_512_mib_matches_the_cpu() {
         ))
     ));
 }
+
+/// A 9472 x 9472 12-bit RGB image in 1024 x 1024 tiles, one of whose tile
+/// groups the Metal kernels reject, decodes that group through the native
+/// decoder's hooks and the rest on the grouped route, to the CPU's pixels.
+/// The whole image fell back to the hooks, whose decode holds every
+/// component on the host and failed with the native decoder's 512 MiB limit.
+#[test]
+#[ignore = "encodes and decodes a 538 MB image; run with --ignored"]
+fn tiled_decode_over_the_native_limit_takes_the_hooks_for_a_rejected_group_alone() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let (width, height) = (9472u32, 9472u32);
+    let pixels = (0..height)
+        .flat_map(|y| (0..width).flat_map(move |x| (0..3u32).map(move |c| (x, y, c))))
+        .flat_map(|(x, y, c)| {
+            let value = u16::try_from((x * 3 + y * 2 + c * 700) % 4096).unwrap_or(0);
+            value.to_le_bytes()
+        })
+        .collect::<Vec<u8>>();
+    let bytes = j2k_native::encode(
+        &pixels,
+        width,
+        height,
+        3,
+        12,
+        false,
+        &j2k_native::EncodeOptions {
+            reversible: true,
+            num_decomposition_levels: 3,
+            tile_size: Some((1024, 1024)),
+            ..j2k_native::EncodeOptions::default()
+        },
+    )
+    .expect("encode a tiled image over the native limit");
+    drop(pixels);
+    let fmt = PixelFormat::Rgb16;
+    let stride = width as usize * fmt.bytes_per_pixel();
+    let mut expected = vec![0; stride * height as usize];
+    j2k::J2kDecoder::new(&bytes)
+        .expect("CPU decoder")
+        .decode_into(&mut expected, stride, fmt)
+        .expect("CPU decode");
+    let _rejected = RejectedGroup::set(1);
+    reset_tile_groups_for_test();
+    let surface = J2kDecoder::new(&bytes)
+        .expect("Metal decoder")
+        .decode_request_to_device(MetalDecodeRequest::full(fmt, BackendRequest::Metal))
+        .expect("Metal decode with a rejected tile group");
+    assert_eq!(hook_tile_groups_for_test(), 1);
+    let mut decoded = vec![0; expected.len()];
+    surface
+        .download_into(&mut decoded, stride)
+        .expect("download the decode");
+    assert!(decoded == expected, "Metal matches the CPU");
+}
