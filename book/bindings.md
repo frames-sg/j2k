@@ -9,9 +9,11 @@ documentation; this page shows what each is for and how to start.
 The `j2k` Python extension decodes JPEG 2000 and HTJ2K, and 8-bit JPEG in
 batches, to NumPy arrays or PyTorch tensors of the image's own sample type
 (`uint8`, `uint16`, or `int16`). It handles regions, reduced resolutions,
-prepared batches for training loops, and wavelet coefficients, and it
-encodes on the CPU. Built with CUDA, it decodes into PyTorch CUDA memory;
-built with Metal, it returns `mps` tensors on Apple Silicon.
+prepared batches for training loops, wavelet coefficients, and [partial
+codestreams](decoding.md#partial-codestreams), and it encodes on the CPU.
+Built with CUDA, it decodes into PyTorch CUDA memory; built with Metal, it
+returns `mps` tensors on Apple Silicon. It also decodes and encodes the
+JPEG-LS and RLE frames of DICOM files, as sample bytes rather than tensors.
 
 Install it from PyPI (CPython 3.11 or later; NumPy and PyTorch are optional):
 
@@ -45,10 +47,11 @@ relocatable package with the shared library, a static archive, and CMake and
 pkg-config files. It inspects images; keeps one decoder across codestreams;
 decodes full images, regions, and reduced resolutions into
 your buffers as native U8, U16, or I16 samples; streams full images row by row;
-and encodes losslessly or to a rate, size, or PSNR target. It runs on the CPU
-by default; builds with the `metal` feature add a strict full-image Metal GPU
-decode route through `j2k_decoder_metal_init` and
-`j2k_decoder_metal_decode_into`.
+and encodes losslessly or to a rate, size, or PSNR target. It opens partial
+codestreams with `J2K_OPEN_PARTIAL`, and decodes and encodes JPEG-LS
+codestreams and DICOM RLE frames. It runs on the CPU by default; builds with
+the `metal` feature add a strict full-image Metal GPU decode route through
+`j2k_decoder_metal_init` and `j2k_decoder_metal_decode_into`.
 
 Each [GitHub release](https://github.com/frames-sg/j2k/releases) has a
 prebuilt package for Linux x86-64 and arm64 (glibc 2.28 or newer), macOS 11

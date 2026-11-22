@@ -3,7 +3,8 @@
 This page lists which parts of JPEG 2000 Part 1 and HTJ2K (Part 15) J2K
 implements, and their limits. It is a feature list, not a conformance
 statement: results from the ISO/IEC 15444-4 test suite are in
-[Conformance](conformance.md).
+[Conformance](conformance.md). [Other formats](#other-formats) covers JPEG-LS
+and DICOM RLE.
 
 ## Support matrix
 
@@ -108,3 +109,54 @@ codestreams](decoding.md#partial-codestreams).
 
 `cargo xtask public-support` checks this page against the support inventory;
 see [Testing](../contributor-book/testing.md).
+
+## Other formats
+
+Regular JPEG is described in [JPEG](jpeg.md). The Python and C bindings read
+and write JPEG-LS and DICOM RLE too; see [Python, C, and the command
+line](bindings.md).
+
+### JPEG-LS
+
+`j2k-jpegls` decodes and encodes JPEG-LS (ISO/IEC 14495-1, ITU-T T.87)
+codestreams, as stored under DICOM's JPEG-LS lossless and near-lossless
+transfer syntaxes. It reads the codestream from a DICOM file's pixel data,
+not the DICOM file itself, and runs on the CPU.
+
+- 2 to 16 bits per sample and 1 to 255 components. Decoded samples are one
+  byte each up to 8 bits and two bytes above.
+- All three interleave modes: one component per scan, line interleaved, and
+  sample interleaved. A line- or sample-interleaved scan holds at most four
+  components. Decoding returns samples interleaved by pixel whatever the
+  file's interleave mode.
+- Lossless and near-lossless coding, with `NEAR` up to
+  `min(255, MAXVAL / 2)`.
+- Restart intervals and preset coding parameters (LSE ID 1), in decode and
+  encode.
+- The encoder decodes its output and checks it against the input before
+  returning, unless you turn that off. For the same parameters, its output
+  matches CharLS byte for byte.
+
+These return an error:
+
+- Mapping tables, subsampled components, point transforms, HP color
+  transforms, and frames whose height is set by a DNL marker.
+- Images wider or taller than 65535 pixels.
+- Truncated or malformed data. The decoder never returns a partial image.
+- Decoded images above 512 MiB, unless you raise the limit with
+  `DecodeOptions::with_max_output_bytes`.
+
+### DICOM RLE and TIFF tiles
+
+`j2k-tilecodec` decodes and encodes DICOM RLE Lossless frames with 8, 16, or
+32 bits allocated, and as many samples per pixel as the format's 15 segments
+allow. You describe the frame from the data set's attributes and choose
+color-by-pixel or color-by-plane samples. Decoding is strict by default;
+`DicomRleCodec::decode_frame_lenient` also reads frames with extra data after
+a segment or nonzero unused header offsets, as some encoders write them, and
+reports what it accepted. 1-bit frames and other sample widths return an
+error.
+
+The same crate decompresses Deflate, Zstd, LZW, and PackBits tiles, as in
+TIFF, into a buffer you provide. A malformed or oversized tile returns an
+error.

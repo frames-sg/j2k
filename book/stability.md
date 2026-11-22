@@ -6,7 +6,7 @@ much you can rely on its API.
 | Tier | Crates | What we promise |
 | --- | --- | --- |
 | Stable | `j2k`, `j2k-core`, `j2k-jpeg`, `j2k-tilecodec` | The API for applications. Documented behavior is the long-term compatibility promise. |
-| Experimental | `j2k-native`, `j2k-cuda`, `j2k-metal`, `j2k-jpeg-cuda`, `j2k-jpeg-metal`, `j2k-transcode`, `j2k-transcode-cuda`, `j2k-transcode-metal`, `j2k-ml`, `j2k-mpsgraph` | Patch releases don't break them. A minor release before 1.0 can, and the release notes say how to migrate. What they support at run time also depends on features and hardware; see [Format support](format-support.md). |
+| Experimental | `j2k-native`, `j2k-cuda`, `j2k-metal`, `j2k-jpeg-cuda`, `j2k-jpeg-metal`, `j2k-jpegls`, `j2k-transcode`, `j2k-transcode-cuda`, `j2k-transcode-metal`, `j2k-ml`, `j2k-mpsgraph` | Patch releases don't break them. A minor release before 1.0 can, and the release notes say how to migrate. What they support at run time also depends on features and hardware; see [Format support](format-support.md). |
 | Implementation | `j2k-codec-math`, `j2k-profile`, `j2k-types`, `j2k-cuda-build-support`, `j2k-cuda-runtime`, `j2k-cuda-j2k-engine`, `j2k-cuda-jpeg-engine`, `j2k-cuda-transcode-engine`, `j2k-metal-support`, `j2k-mpsgraph-support` | Published so the other J2K crates can depend on them. Don't build on them directly. They follow the same release rules as experimental crates. |
 | Binary | `j2k-cli` | The commands, output, and exit codes described [below](#command-line). |
 
