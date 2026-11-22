@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! What may follow a JPEG scan's last MCU, decoded on Metal under the strict
+//! and lenient policies. Explicit Metal decodes, single and batched, must
+//! accept exactly what CPU decode with the same policy accepts and return
+//! its bytes, for fast-packet and hybrid images alike.
+#![cfg(target_os = "macos")]
+
+use j2k_core::{
+    BackendRequest, DeviceSubmission, Downscale, PixelFormat, Rect, SurfaceResidency,
+    TileBatchDecodeSubmit,
+};
+use j2k_jpeg::{DecodeOptions, DecodeRequest, DecoderContext, JpegView};
+use j2k_jpeg_metal::{
+    Codec, Decoder, MetalBackendSession, MetalDecodeRequest, MetalSession, ScratchPool,
+};
+use j2k_test_support::{jpeg_scan_tail_cases, with_jpeg_scan_tail, ScanTailOutcome};
+
+fn should_run_metal_runtime() -> bool {
+    j2k_test_support::metal_runtime_gate(module_path!())
+}
+
+fn seed(subsampling: j2k_jpeg::JpegSubsampling, size: (u32, u32), restart: Option<u16>) -> Vec<u8> {
+    let (width, height) = size;
+    let rgb = j2k_test_support::gpu_bench_rgb8(width, height);
+    let gray = rgb.iter().step_by(3).copied().collect::<Vec<_>>();
+    let samples = if subsampling == j2k_jpeg::JpegSubsampling::Gray {
+        j2k_jpeg::JpegSamples::Gray8 {
+            data: &gray,
+            width,
+            height,
+        }
+    } else {
+        j2k_jpeg::JpegSamples::Rgb8 {
+            data: &rgb,
+            width,
+            height,
+        }
+    };
+    j2k_jpeg::encode_jpeg_baseline(
+        samples,
+        j2k_jpeg::JpegEncodeOptions {
+            quality: 85,
+            subsampling,
+            restart_interval: restart,
+            backend: j2k_jpeg::JpegBackend::Cpu,
+        },
+    )
+    .expect("encode seed")
+    .data
+}
+
+/// Seeds on the fast-packet kernels (4:2:0, 4:2:2, 4:4:4, with and without
+/// restart intervals) and on the hybrid route (grayscale).
+fn seeds() -> Vec<(&'static str, Vec<u8>, PixelFormat)> {
+    use j2k_jpeg::JpegSubsampling::{Gray, Ybr420, Ybr422, Ybr444};
+    vec![
+        ("420", seed(Ybr420, (64, 48), None), PixelFormat::Rgb8),
+        (
+            "420-restart2",
+            seed(Ybr420, (64, 48), Some(2)),
+            PixelFormat::Rgb8,
+        ),
+        (
+            "422-restart1",
+            seed(Ybr422, (48, 32), Some(1)),
+            PixelFormat::Rgb8,
+        ),
+        (
+            "444-restart3",
+            seed(Ybr444, (48, 40), Some(3)),
+            PixelFormat::Rgb8,
+        ),
+        ("gray", seed(Gray, (40, 24), None), PixelFormat::Gray8),
+    ]
+}
+
+fn requests(fmt: PixelFormat, (width, height): (u32, u32)) -> Vec<DecodeRequest> {
+    let rect = |x, y, w, h| j2k_jpeg::Rect { x, y, w, h };
+    vec![
+        DecodeRequest::full(fmt),
+        DecodeRequest::region(fmt, rect(0, 0, width / 2, 8)),
+        DecodeRequest::region(fmt, rect(width / 4, height - 4, width / 2, 4)),
+        DecodeRequest::scaled(fmt, Downscale::Half),
+    ]
+}
+
+fn metal_request(request: DecodeRequest) -> MetalDecodeRequest {
+    match request.region {
+        None => MetalDecodeRequest::scaled(request.fmt, request.scale, BackendRequest::Metal),
+        Some(roi) => MetalDecodeRequest::region_scaled(
+            request.fmt,
+            Rect {
+                x: roi.x,
+                y: roi.y,
+                w: roi.w,
+                h: roi.h,
+            },
+            request.scale,
+            BackendRequest::Metal,
+        ),
+    }
+}
+
+fn options(strict: bool) -> DecodeOptions {
+    DecodeOptions::default().with_strict(strict)
+}
+
+fn cpu_decode(
+    bytes: &[u8],
+    strict: bool,
+    request: DecodeRequest,
+) -> Result<Vec<u8>, j2k_jpeg::JpegError> {
+    let view = JpegView::parse_with_options(bytes, options(strict))?;
+    j2k_jpeg::Decoder::from_view(view)
+        .and_then(|decoder| decoder.decode_request(request))
+        .map(|(pixels, _)| pixels)
+}
+
+/// Whether CPU decode of an input that ends straight after the scan's data,
+/// without EOI, failed because its last Huffman code's lookahead passed the
+/// end of the input. The restart-coded CPU routes do; Metal, which walks the
+/// scan with EOI appended, decodes such inputs. That difference predates the
+/// rule for what follows the last MCU and is not this test's.
+fn lookahead_passes_the_input(
+    cpu: &Result<Vec<u8>, j2k_jpeg::JpegError>,
+    outcome: ScanTailOutcome,
+) -> bool {
+    outcome == ScanTailOutcome::MissingEoi
+        && matches!(
+            cpu,
+            Err(j2k_jpeg::JpegError::HuffmanDecode {
+                reason: j2k_jpeg::HuffmanFailure::TableExhausted,
+                ..
+            })
+        )
+}
+
+fn metal_bytes(surface: &j2k_jpeg_metal::Surface) -> Result<Vec<u8>, String> {
+    if surface.residency() != SurfaceResidency::MetalResidentDecode {
+        return Err(format!("residency {:?}", surface.residency()));
+    }
+    surface
+        .as_bytes()
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|error| error.to_string())
+}
+
+/// Record a failure unless Metal accepted exactly what CPU decode accepted,
+/// with the same bytes. Returns whether CPU decode accepted it.
+fn compare(
+    label: &str,
+    cpu: Result<Vec<u8>, j2k_jpeg::JpegError>,
+    metal: Result<Vec<u8>, String>,
+    failures: &mut Vec<String>,
+) -> bool {
+    match (cpu, metal) {
+        (Ok(expected), Ok(actual)) => {
+            if expected != actual {
+                failures.push(format!("{label}: Metal bytes differ from CPU decode"));
+            }
+            true
+        }
+        (Ok(_), Err(error)) => {
+            failures.push(format!("{label}: CPU decodes, Metal failed: {error}"));
+            true
+        }
+        (Err(error), Ok(_)) => {
+            failures.push(format!("{label}: CPU rejects ({error}), Metal decoded"));
+            false
+        }
+        (Err(_), Err(_)) => false,
+    }
+}
+
+fn batch_rgb8(bytes: &[u8], session: &MetalBackendSession) -> Result<Vec<u8>, String> {
+    let mut tiles = MetalSession::with_backend_session(session.clone());
+    let mut ctx = DecoderContext::default();
+    let mut pool = ScratchPool::default();
+    <Codec as TileBatchDecodeSubmit>::submit_tile_to_device(
+        &mut ctx,
+        &mut tiles,
+        &mut pool,
+        bytes,
+        PixelFormat::Rgb8,
+        BackendRequest::Metal,
+    )
+    .and_then(DeviceSubmission::wait)
+    .map_err(|error| error.to_string())
+    .and_then(|surface| metal_bytes(&surface))
+}
+
+/// Every tail after the last MCU, under both policies, on full, region and
+/// scaled requests, through the session decode and the RGB8 tile batch:
+/// explicit Metal accepts and rejects what CPU decode does, with its bytes.
+#[test]
+fn explicit_metal_judges_what_follows_the_last_mcu_as_cpu_decode_does() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let session = MetalBackendSession::system_default().expect("Metal session");
+    let mut failures = Vec::new();
+    let (mut accepted, mut rejected) = (0_usize, 0_usize);
+    for (name, clean, fmt) in seeds() {
+        let dimensions = j2k_jpeg::Decoder::new(&clean)
+            .expect("seed")
+            .info()
+            .dimensions;
+        for case in jpeg_scan_tail_cases() {
+            let bytes = with_jpeg_scan_tail(&clean, &case.tail);
+            for strict in [true, false] {
+                let view = |bytes| JpegView::parse_with_options(bytes, options(strict));
+                for request in requests(fmt, dimensions) {
+                    let label = format!("{name} {} strict={strict} {request:?}", case.name);
+                    let metal = view(&bytes)
+                        .map_err(|error| error.to_string())
+                        .and_then(|view| Decoder::from_view(view).map_err(|e| e.to_string()))
+                        .and_then(|mut decoder| {
+                            decoder
+                                .decode_request_to_device(metal_request(request))
+                                .map_err(|error| error.to_string())
+                        })
+                        .and_then(|surface| metal_bytes(&surface));
+                    let cpu = cpu_decode(&bytes, strict, request);
+                    if lookahead_passes_the_input(&cpu, case.outcome) {
+                        continue;
+                    }
+                    if compare(&label, cpu, metal, &mut failures) {
+                        accepted += 1;
+                    } else {
+                        rejected += 1;
+                    }
+                }
+                let label = format!("{name} {} strict={strict} session", case.name);
+                let metal = view(&bytes)
+                    .map_err(|error| error.to_string())
+                    .and_then(|view| Decoder::from_view(view).map_err(|e| e.to_string()))
+                    .and_then(|mut decoder| {
+                        decoder
+                            .decode_to_device_with_session(fmt, &session)
+                            .map_err(|error| error.to_string())
+                    })
+                    .and_then(|surface| metal_bytes(&surface));
+                let cpu = cpu_decode(&bytes, strict, DecodeRequest::full(fmt));
+                if !lookahead_passes_the_input(&cpu, case.outcome) {
+                    compare(&label, cpu, metal, &mut failures);
+                }
+            }
+            // Tile batches decode with the default, strict options.
+            let label = format!("{name} {} batch", case.name);
+            let cpu = cpu_decode(&bytes, true, DecodeRequest::full(PixelFormat::Rgb8));
+            if !lookahead_passes_the_input(&cpu, case.outcome) {
+                compare(&label, cpu, batch_rgb8(&bytes, &session), &mut failures);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(
+        accepted > 500 && rejected > 500,
+        "{accepted} accepted, {rejected} rejected"
+    );
+}
