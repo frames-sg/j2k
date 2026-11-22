@@ -635,6 +635,16 @@ pub(in crate::engine) struct DecodedFirstGroup {
     end_step: usize,
 }
 
+impl DecodedFirstGroup {
+    /// The sub-band slices of a group without sparse sub-bands, and the step
+    /// after it, or `None` when it has sparse sub-bands.
+    pub(in crate::engine) fn into_dense_bands(self) -> Option<(Vec<DirectBandSlice>, usize)> {
+        self.band_cells
+            .is_empty()
+            .then_some((self.bands, self.end_step))
+    }
+}
+
 /// Decodes the first-step HT groups of every `(plan, last level)` into one
 /// coefficient buffer with one set of HT dispatches, so the serial MEL/VLC
 /// walks of all components share each dispatch; `None` when a plan does not

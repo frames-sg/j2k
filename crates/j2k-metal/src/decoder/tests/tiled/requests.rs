@@ -101,10 +101,10 @@ fn tiled_region_decode_splits_into_groups_under_the_device_budget() {
         let bytes = tiled_fixture(3, ht);
         let request = MetalDecodeRequest::region(PixelFormat::Rgb8, ROI, BackendRequest::Metal);
         let expected = cpu_request_pixels(&bytes, request);
-        reset_peak_direct_command_buffer_bytes_for_test();
+        reset_tile_groups_for_test();
         let (pixels, _) = metal_request(&bytes, request);
         assert_eq!(pixels, expected, "ht={ht}: one group");
-        let budget = peak_direct_command_buffer_bytes_for_test() / 3;
+        let budget = planned_group_bytes_for_test() / 3;
         let _budget = GroupBudget::set(budget);
         reset_tile_groups_for_test();
         reset_peak_direct_command_buffer_bytes_for_test();

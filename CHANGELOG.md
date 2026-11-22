@@ -264,6 +264,13 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   100 ms; in 512 x 512 tiles, from 106 ms to 43 ms. Decoded pixels are
   unchanged.
 
+- Explicit Metal decodes of a tiled classic JPEG 2000 grayscale image now
+  share each tile group's code blocks between the GPU and the CPU pool, as
+  RGB images already did. On an Apple M5 Max a lossless 16384 x 16384 Gray8
+  image in 1024 x 1024 tiles decodes in 0.34 s instead of 0.57 s (the CPU
+  takes 0.49 s), and at half size in 0.15 s instead of 0.2 s. Decoded pixels
+  are unchanged.
+
 - **Behavior change:** under `Auto`, a half-size Metal decode of a
   codestream with more than one tile now runs on the CPU, as full RGB8
   decodes of such codestreams already did. The routing measurements cover

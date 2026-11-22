@@ -99,6 +99,8 @@ std::thread_local! {
     static GROUP_BUDGET_FOR_TEST: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
     static TILE_GROUPS_FOR_TEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PLANNED_GROUP_BYTES_FOR_TEST: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// Overrides the device-byte budget of a tile group on this thread.
@@ -110,6 +112,15 @@ pub(crate) fn set_tile_group_budget_for_test(budget: Option<usize>) {
 #[cfg(test)]
 pub(crate) fn reset_tile_groups_for_test() {
     TILE_GROUPS_FOR_TEST.with(|count| count.set(0));
+    PLANNED_GROUP_BYTES_FOR_TEST.with(|bytes| bytes.set(0));
+}
+
+/// The most device bytes a decoded group's plan was charged on this thread
+/// since the last reset: what groups are split by, and an upper bound of
+/// what their command buffers hold.
+#[cfg(test)]
+pub(crate) fn planned_group_bytes_for_test() -> usize {
+    PLANNED_GROUP_BYTES_FOR_TEST.with(std::cell::Cell::get)
 }
 
 /// Tile groups decoded on this thread since the last reset.
@@ -121,6 +132,14 @@ pub(crate) fn tile_groups_for_test() -> usize {
 fn record_tile_group() {
     #[cfg(test)]
     TILE_GROUPS_FOR_TEST.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+/// Records the device bytes of a group's plan that fits its budget.
+fn record_planned_group_bytes(bytes: usize) {
+    #[cfg(test)]
+    PLANNED_GROUP_BYTES_FOR_TEST.with(|planned| planned.set(planned.get().max(bytes)));
+    #[cfg(not(test))]
+    let _ = bytes;
 }
 
 /// Device bytes one group of tiles may hold until its command buffer
@@ -189,14 +208,14 @@ impl TiledGroupPlan {
     ) -> Result<Option<Surface>, Error> {
         let surface = match (self, session) {
             (Self::Gray(plan), Some(session)) => {
-                crate::engine::execute_prepared_direct_grayscale_plan_with_device(
+                crate::engine::execute_prepared_direct_grayscale_plan_sharing_tier1_with_device(
                     plan,
                     fmt,
                     session.device_handle(),
                 )
             }
             (Self::Gray(plan), None) => {
-                crate::engine::execute_prepared_direct_grayscale_plan(plan, fmt)
+                crate::engine::execute_prepared_direct_grayscale_plan_sharing_tier1(plan, fmt)
             }
             (Self::Color(plan), Some(session)) => {
                 crate::engine::execute_prepared_direct_color_plan_with_device(
@@ -572,6 +591,7 @@ fn decode_sole_group(
             .ok_or_else(|| tile_over_budget(bytes, budget))?;
         return Ok(SoleGroup::Split([first, second]));
     }
+    record_planned_group_bytes(bytes);
     if !direct {
         return Ok(SoleGroup::Prepared(plan));
     }
@@ -672,6 +692,7 @@ fn decode_tile_groups(
             groups.extend([second, first]);
             continue;
         }
+        record_planned_group_bytes(bytes);
         let Some(surface) = plan.execute(fmt, planner.session)? else {
             return Ok(false);
         };

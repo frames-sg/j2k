@@ -69,10 +69,8 @@ fn tiled_decode_into_metal_writes_the_destination_rows() {
             let pitch = row_bytes + ROW_PADDING;
             for several_groups in [false, true] {
                 let label = format!("ht={ht} {fmt:?} several_groups={several_groups}");
-                let _budget = several_groups.then(|| {
-                    let (_, _, whole_image_bytes) = budgeted_decode(&bytes, fmt);
-                    GroupBudget::set(whole_image_bytes / 3)
-                });
+                let _budget = several_groups
+                    .then(|| GroupBudget::set(budgeted_decode(&bytes, fmt).planned_bytes / 3));
                 let (contents, command_buffers) = decode_into_padded(&bytes, fmt, &session);
                 assert!(
                     contents[..OFFSET].iter().all(|&byte| byte == FILL),

@@ -87,7 +87,10 @@ pub(crate) use self::destination::{
 pub(crate) use self::grayscale_batch::{
     execute_prepared_direct_grayscale_plan_batch, execute_repeated_prepared_direct_grayscale_plan,
 };
-pub(in crate::engine) use self::single::encode_prepared_direct_grayscale_plan_in_command_buffer;
+pub(in crate::engine) use self::single::{
+    encode_prepared_direct_grayscale_plan_after_first_group_in_command_buffer,
+    encode_prepared_direct_grayscale_plan_in_command_buffer,
+};
 pub(in crate::engine) use self::single::{
     encode_prepared_direct_grayscale_plan_as_surface_into_command_buffer,
     encode_prepared_direct_grayscale_plan_into_in_encoder,
@@ -99,29 +102,102 @@ pub(crate) fn execute_prepared_direct_grayscale_plan(
     plan: &PreparedDirectGrayscalePlan,
     fmt: PixelFormat,
 ) -> Result<Surface, Error> {
+    execute_prepared_direct_grayscale_plan_with_tier1_share(plan, fmt, false)
+}
+
+/// [`execute_prepared_direct_grayscale_plan`] with the plan's first classic
+/// Tier-1 group decoded by the GPU and the CPU pool together, as a colour
+/// decode shares each component's (see
+/// [`encode_split_classic_first_groups`]). A tiled image's groups decode
+/// this way, a merged group of its tiles' code blocks at a time.
+#[cfg(target_os = "macos")]
+pub(crate) fn execute_prepared_direct_grayscale_plan_sharing_tier1(
+    plan: &PreparedDirectGrayscalePlan,
+    fmt: PixelFormat,
+) -> Result<Surface, Error> {
+    execute_prepared_direct_grayscale_plan_with_tier1_share(plan, fmt, true)
+}
+
+/// [`execute_prepared_direct_grayscale_plan_sharing_tier1`] on `device`.
+#[cfg(target_os = "macos")]
+pub(crate) fn execute_prepared_direct_grayscale_plan_sharing_tier1_with_device(
+    plan: &PreparedDirectGrayscalePlan,
+    fmt: PixelFormat,
+    device: &Device,
+) -> Result<Surface, Error> {
+    with_runtime_for_device(device, |_| {
+        execute_prepared_direct_grayscale_plan_sharing_tier1(plan, fmt)
+    })
+}
+
+/// The plan's first classic group decoded by the GPU and the CPU pool
+/// together, or `None` when the plan doesn't start with one or the split
+/// doesn't apply.
+#[cfg(target_os = "macos")]
+fn share_first_gray_classic_group(
+    runtime: &MetalRuntime,
+    plan: &PreparedDirectGrayscalePlan,
+    metadata: &mut DirectExecutionMetadata,
+) -> Result<Option<DecodedFirstGroup>, Error> {
+    if plan.tier1_prepare_mode != DirectTier1Mode::Metal {
+        return Ok(None);
+    }
+    // The CPU share is kept per wavelet transform.
+    let Some(transform) = plan.steps.iter().find_map(|step| match step {
+        PreparedDirectGrayscaleStep::Idwt(idwt) => Some(idwt.step.transform),
+        _ => None,
+    }) else {
+        return Ok(None);
+    };
+    Ok(encode_split_classic_first_groups(
+        runtime,
+        std::slice::from_ref(plan),
+        transform,
+        &mut metadata.retained_buffers,
+        &mut metadata.status_checks,
+        &mut metadata.scratch_buffers,
+    )?
+    .and_then(|mut groups| groups.pop()))
+}
+
+#[cfg(target_os = "macos")]
+fn execute_prepared_direct_grayscale_plan_with_tier1_share(
+    plan: &PreparedDirectGrayscalePlan,
+    fmt: PixelFormat,
+    share_tier1: bool,
+) -> Result<Surface, Error> {
     ensure_direct_grayscale_plan_supports_runtime(plan)?;
     with_runtime(|runtime| {
-        let DirectExecutionMetadata {
-            mut retained_buffers,
-            mut status_checks,
-            mut scratch_buffers,
-            dispatch_report: _,
-        } = allocate_direct_execution_metadata(
+        let mut metadata = allocate_direct_execution_metadata(
             plan.steps.len(),
             direct_ht_job_count([plan], "J2K Metal direct grayscale execution HT jobs")?,
             crate::batch_allocation::BatchMetadataBudget::new(
                 "J2K Metal direct grayscale execution resources",
             ),
         )?;
+        let decoded = if share_tier1 {
+            share_first_gray_classic_group(runtime, plan, &mut metadata)?
+        } else {
+            None
+        };
+        let DirectExecutionMetadata {
+            mut retained_buffers,
+            mut status_checks,
+            mut scratch_buffers,
+            dispatch_report: _,
+        } = metadata;
         let command_buffer = new_command_buffer(&runtime.queue)?;
-        let surface = encode_prepared_direct_grayscale_plan_in_command_buffer(
+        let surface = encode_prepared_direct_grayscale_plan_after_first_group_in_command_buffer(
             runtime,
             &command_buffer,
             plan,
             fmt,
-            &mut retained_buffers,
-            &mut status_checks,
-            &mut scratch_buffers,
+            (
+                &mut retained_buffers,
+                &mut status_checks,
+                &mut scratch_buffers,
+            ),
+            decoded,
         )?;
         #[cfg(test)]
         record_held_bytes_for_test(&retained_buffers, &scratch_buffers, &status_checks);

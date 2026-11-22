@@ -179,9 +179,13 @@ See [Metal decode](../crates/j2k-c/docs/api.md#metal-decode).
 - Full, region and reduced-resolution decodes of a tiled codestream, and
   `decode_into_metal`, work on a group of tiles at a time and hold at most
   512 MiB of device memory besides the output; a tile too large to decode
-  within that returns an error. An output larger than one
-  Metal allocation (512 MiB) is kept in several buffers: read it with
-  `Surface::download_into`, since `resident_metal_image` returns `None` for it.
+  within that returns an error. An output larger than one Metal allocation
+  (512 MiB) is kept in several buffers: read it with `Surface::download_into`,
+  since `resident_metal_image` returns `None` for it.
+- A Metal decode of a classic JPEG 2000 RGB image, or of a tiled grayscale
+  one, shares block decoding between the GPU and the CPU's worker threads,
+  which take the finest sub-bands; the inverse wavelet transform and the
+  output stay on the GPU.
 - Under `Auto`, full RGB8 and half-size decodes of a codestream with more
   than one tile run on the CPU: the routing measurements cover single-tile
   images only.

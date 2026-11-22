@@ -301,6 +301,8 @@ pub(crate) use self::direct_grayscale_execute::{
     execute_prepared_direct_color_plan_batch, execute_prepared_direct_color_plan_with_device,
     execute_prepared_direct_grayscale_plan, execute_prepared_direct_grayscale_plan_batch,
     execute_prepared_direct_grayscale_plan_into,
+    execute_prepared_direct_grayscale_plan_sharing_tier1,
+    execute_prepared_direct_grayscale_plan_sharing_tier1_with_device,
     execute_prepared_direct_grayscale_plan_with_device,
     execute_repeated_prepared_direct_grayscale_plan, prepare_component_grid_color_plan,
     submit_cooperative_cpu_color_group, submit_prepared_direct_color_plan_batch_into_group,

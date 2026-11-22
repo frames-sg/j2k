@@ -4,7 +4,8 @@
 
 use super::*;
 use crate::decoder::tiled::{
-    reset_tile_groups_for_test, set_tile_group_budget_for_test, tile_groups_for_test,
+    planned_group_bytes_for_test, reset_tile_groups_for_test, set_tile_group_budget_for_test,
+    tile_groups_for_test,
 };
 
 mod bands;
@@ -137,6 +138,36 @@ fn tiled_full_decode_batches_every_tile_into_one_command_buffer() {
     }
 }
 
+/// The tiles of a classic grayscale image decode their code blocks on the
+/// GPU and the CPU pool together, as a colour image's components do, in a
+/// command buffer ahead of the transforms and stores; HTJ2K blocks stay on
+/// the GPU. The GPU decoded every classic block alone, so a 16384 x 16384
+/// Gray8 image in 1024 x 1024 tiles took 570 ms, more than the CPU's 500 ms.
+#[test]
+fn tiled_classic_gray_decodes_share_tier1_with_the_cpu_pool() {
+    if !should_run_metal_runtime()
+        || !j2k_test_support::run_under_metal_api_validation(
+            module_path!(),
+            "tiled_classic_gray_decodes_share_tier1_with_the_cpu_pool",
+        )
+    {
+        return;
+    }
+    for ht in [false, true] {
+        for fmt in [PixelFormat::Gray8, PixelFormat::Gray16] {
+            let label = format!("ht={ht} {fmt:?}");
+            let bytes = tiled_fixture(1, ht);
+            let decoded = metal_decode(&bytes, fmt, None);
+            assert_eq!(decoded.pixels, cpu_pixels(&bytes, fmt), "{label}");
+            assert_eq!(
+                decoded.command_buffers,
+                if ht { 1 } else { 2 },
+                "{label}: a classic image's shared Tier-1 has a command buffer of its own"
+            );
+        }
+    }
+}
+
 /// The session route takes the same all-tile plan as the plain one.
 #[test]
 fn tiled_full_decode_with_session_matches_cpu() {
@@ -207,17 +238,29 @@ impl Drop for GroupBudget {
     }
 }
 
-/// One explicit Metal decode: its pixels, the tile groups it took, and the
-/// most device bytes one of its command buffers held.
-fn budgeted_decode(bytes: &[u8], fmt: PixelFormat) -> (Vec<u8>, usize, usize) {
+/// One explicit Metal decode of a tiled image.
+struct BudgetedDecode {
+    pixels: Vec<u8>,
+    /// The tile groups it took.
+    groups: usize,
+    /// The most device bytes one of its command buffers held.
+    peak_bytes: usize,
+    /// The most device bytes one of its groups was charged, which groups
+    /// are split by. It doesn't depend on how much of a classic image's
+    /// Tier-1 the CPU pool took, as the bytes command buffers hold do.
+    planned_bytes: usize,
+}
+
+fn budgeted_decode(bytes: &[u8], fmt: PixelFormat) -> BudgetedDecode {
     reset_tile_groups_for_test();
     reset_peak_direct_command_buffer_bytes_for_test();
     let pixels = metal_decode(bytes, fmt, None).pixels;
-    (
+    BudgetedDecode {
         pixels,
-        tile_groups_for_test(),
-        peak_direct_command_buffer_bytes_for_test(),
-    )
+        groups: tile_groups_for_test(),
+        peak_bytes: peak_direct_command_buffer_bytes_for_test(),
+        planned_bytes: planned_group_bytes_for_test(),
+    }
 }
 
 /// A tiled image whose working set is over the device budget decodes in
@@ -244,21 +287,34 @@ fn tiled_full_decode_splits_into_groups_under_the_device_budget() {
             let label = format!("ht={ht} {fmt:?}");
             let bytes = tiled_fixture(components, ht);
             let expected = cpu_pixels(&bytes, fmt);
-            let (pixels, groups, whole_image_bytes) = budgeted_decode(&bytes, fmt);
-            assert_eq!(pixels, expected, "{label}: one group matches the CPU");
-            assert_eq!(groups, 1, "{label}: the default budget takes one group");
-
-            let budget = whole_image_bytes / 3;
-            let _budget = GroupBudget::set(budget);
-            let (pixels, groups, peak_bytes) = budgeted_decode(&bytes, fmt);
-            assert_eq!(pixels, expected, "{label}: tile groups match the CPU");
-            assert!(
-                (3..=TILES).contains(&groups),
-                "{label}: {groups} groups for a third of {whole_image_bytes} bytes"
+            let whole = budgeted_decode(&bytes, fmt);
+            assert_eq!(whole.pixels, expected, "{label}: one group matches the CPU");
+            assert_eq!(
+                whole.groups, 1,
+                "{label}: the default budget takes one group"
             );
             assert!(
-                peak_bytes <= budget,
-                "{label}: a group held {peak_bytes} bytes over its {budget}-byte budget"
+                whole.peak_bytes <= whole.planned_bytes,
+                "{label}: the image held more than it was charged"
+            );
+
+            let budget = whole.planned_bytes / 3;
+            let _budget = GroupBudget::set(budget);
+            let grouped = budgeted_decode(&bytes, fmt);
+            assert_eq!(
+                grouped.pixels, expected,
+                "{label}: tile groups match the CPU"
+            );
+            assert!(
+                (3..=TILES).contains(&grouped.groups),
+                "{label}: {} groups for a third of {} bytes",
+                grouped.groups,
+                whole.planned_bytes
+            );
+            assert!(
+                grouped.peak_bytes <= budget,
+                "{label}: a group held {} bytes over its {budget}-byte budget",
+                grouped.peak_bytes
             );
         }
     }

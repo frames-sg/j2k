@@ -57,8 +57,8 @@ fn tiled_full_decode_splits_an_output_over_one_allocation_into_row_bands() {
             let label = format!("ht={ht} {fmt:?}");
             let bytes = tiled_fixture(components, ht);
             let expected = cpu_pixels(&bytes, fmt);
-            let (_, _, whole_image_bytes) = budgeted_decode(&bytes, fmt);
-            let _budget = GroupBudget::set(whole_image_bytes / 3);
+            let whole = budgeted_decode(&bytes, fmt);
+            let _budget = GroupBudget::set(whole.planned_bytes / 3);
             // 50 of the 136 rows a band: bands of 50, 50 and 36 rows.
             let _bands = BandBytes::set(DIMENSIONS.0 as usize * fmt.bytes_per_pixel() * 50);
             let surface = J2kDecoder::new(&bytes)
