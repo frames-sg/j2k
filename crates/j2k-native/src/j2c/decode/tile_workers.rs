@@ -345,6 +345,9 @@ fn add_counts(into: &mut DecodeDebugCounters, from: &DecodeDebugCounters) {
         into.deferred_zeroed_coefficients += from.deferred_zeroed_coefficients;
         into.integer_idwt_components += from.integer_idwt_components;
         into.integer_rct_tiles += from.integer_rct_tiles;
+        into.integer_line_levels += from.integer_line_levels;
+        into.integer_line_levels_mid_image += from.integer_line_levels_mid_image;
+        into.integer_rct_rows += from.integer_rct_rows;
     }
 }
 

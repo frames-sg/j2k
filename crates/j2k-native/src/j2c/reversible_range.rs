@@ -116,6 +116,62 @@ pub(crate) fn header_sample_bound(info: &ComponentInfo) -> Result<Option<u64>> {
     })
 }
 
+/// What the header of reversible `info` says about its levels, from the
+/// coarsest, for a decode that checks them as it reads their rows.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HeaderLevels {
+    /// The levels whose transform values the header bounds within
+    /// [`F32_EXACT_INTEGER_LIMIT`]: they need no check.
+    pub(crate) proven: u8,
+    /// For each of those, the bound on the samples it reconstructs.
+    pub(crate) bounds: [u64; 32],
+    /// For each level, the header bounds on its HL, LH and HH coefficients
+    /// when they keep its transform values within the limit beside an LL
+    /// input of a few times the samples' range, as decoded data reconstructs
+    /// it: the check then reads only its LL rows. Where the header allows
+    /// wider bands, it reads them too.
+    pub(crate) bands: [Option<[u64; 3]>; 32],
+}
+
+/// [`HeaderLevels`] of `info`. Components coded otherwise, and headers
+/// whose step sizes don't cover the bands, prove nothing.
+pub(crate) fn header_levels(info: &ComponentInfo) -> HeaderLevels {
+    let mut levels = HeaderLevels {
+        proven: 0,
+        bounds: [0; 32],
+        bands: [None; 32],
+    };
+    if !is_reversible(info) {
+        return levels;
+    }
+    // An LL input of four times the samples' range: the LL band of the
+    // reversible 5/3 transform keeps their range, and the RCT doubles it.
+    let sampled_low = 1_u64 << (u32::from(info.size_info.precision) + 2).min(40);
+    for (resolution, bands) in (1..=info.num_decomposition_levels()).zip(&mut levels.bands) {
+        *bands = header_band_bounds(info, resolution)
+            .ok()
+            .flatten()
+            .filter(|&bands| {
+                sample_bound(sampled_low, 1, |_| Ok(Some(bands))).is_ok_and(|bound| bound.is_some())
+            });
+    }
+    let Ok(Some(low)) = coefficient_bound(info, SubBandType::LowLow, 0) else {
+        return levels;
+    };
+    for (count, slot) in (1..=info.num_decomposition_levels()).zip(&mut levels.bounds) {
+        match sample_bound(low, count, |resolution| {
+            header_band_bounds(info, resolution)
+        }) {
+            Ok(Some(bound)) => {
+                *slot = bound;
+                levels.proven = count;
+            }
+            _ => break,
+        }
+    }
+    levels
+}
+
 /// The header bounds on the HL, LH and HH coefficients of `resolution`, or
 /// `None` when one exceeds what `f32` holds exactly.
 ///

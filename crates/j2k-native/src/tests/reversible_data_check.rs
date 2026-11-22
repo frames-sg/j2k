@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Reversible streams whose headers allow transform values `f32` can't hold
-//! decode to the integer transforms' samples on every whole-window route.
+//! decode to the integer transforms' samples on every whole-window route
+//! (`reversible_streamed_check` takes the row-streamed ones).
 //!
 //! The QCD exponents below are raised past what any encoder writes for
 //! 16-bit samples, so the decoded coefficients are scaled up and the 5/3 and
@@ -16,10 +17,9 @@
 //! level, they match each other.
 
 use alloc::vec::Vec;
-use core::sync::atomic::Ordering;
 
 use crate::j2c::codestream::FORCE_EXACT_INTEGER_DECODE;
-use crate::j2c::KEEP_WIDE_SAMPLES;
+use crate::j2c::keeping_wide_samples;
 use crate::{
     encode, encode_htj2k, encode_precomputed_htj2k_53_with_mct, encode_precomputed_j2k_53_with_mct,
     CpuDecodeParallelism, DecodeSettings, DecoderContext, EncodeOptions, Image,
@@ -27,12 +27,12 @@ use crate::{
     PrecomputedHtj2k53Image,
 };
 
-const WIDTH: u32 = 96;
-const HEIGHT: u32 = 80;
+pub(super) const WIDTH: u32 = 96;
+pub(super) const HEIGHT: u32 = 80;
 
 /// A 16-bit source, coded losslessly over four levels: noise where `noisy`
 /// holds, mid-grey elsewhere.
-fn codestream(
+pub(super) fn codestream(
     (width, height): (u32, u32),
     components: u16,
     mct: bool,
@@ -89,7 +89,7 @@ fn qcd(bytes: &[u8]) -> (usize, usize) {
 
 /// `bytes` with the main header's no-quantization exponents changed by
 /// `change`, which takes the band index and exponent.
-fn with_qcd_exponents(bytes: &[u8], change: impl Fn(usize, u8) -> u8) -> Vec<u8> {
+pub(super) fn with_qcd_exponents(bytes: &[u8], change: impl Fn(usize, u8) -> u8) -> Vec<u8> {
     let mut bytes = bytes.to_vec();
     let (at, length) = qcd(&bytes);
     assert_eq!(bytes[at + 4] & 0x1F, 0, "no quantization");
@@ -101,7 +101,7 @@ fn with_qcd_exponents(bytes: &[u8], change: impl Fn(usize, u8) -> u8) -> Vec<u8>
 
 /// `bytes` with a QCC after the QCD giving `component` the QCD's exponents
 /// changed by `change`, which takes the band index and exponent.
-fn with_component_exponents(
+pub(super) fn with_component_exponents(
     bytes: &[u8],
     component: u8,
     change: impl Fn(usize, u8) -> u8,
@@ -128,12 +128,12 @@ fn with_component_exponents(
 /// bits: their coefficients stay integers `f32` holds, but the coarse
 /// levels reconstruct samples near 2^24, and the finest level's sums of
 /// those with its odd detail coefficients pass it.
-fn coarse_bands_raised(ceiling: u8) -> impl Fn(usize, u8) -> u8 {
+pub(super) fn coarse_bands_raised(ceiling: u8) -> impl Fn(usize, u8) -> u8 {
     move |band, exponent| if band < 10 { ceiling } else { exponent }
 }
 
 /// The exponent that gives `bytes`' QCD 24 magnitude bits.
-fn exponent_of_24_bits(bytes: &[u8]) -> u8 {
+pub(super) fn exponent_of_24_bits(bytes: &[u8]) -> u8 {
     let (at, _) = qcd(bytes);
     25 - (bytes[at + 4] >> 5)
 }
@@ -175,7 +175,8 @@ fn decodes(bytes: &[u8]) -> Decodes {
         for roi in [(0, 0, image.width(), image.height()), (17, 9, 40, 33)] {
             let mut context = DecoderContext::default();
             context.set_cpu_decode_parallelism(parallelism);
-            // The row-streamed region IDWT keeps the `f32` transforms.
+            // On the whole-window IDWT; `reversible_streamed_check` takes the
+            // row-streamed routes.
             context.set_line_region_idwt(false);
             regions.push(
                 image
@@ -287,10 +288,10 @@ fn assert_wide_samples_decode_like_the_integer_transforms(
     switches: (usize, usize),
     label: &str,
 ) {
-    KEEP_WIDE_SAMPLES.store(true, Ordering::Relaxed);
-    assert_eq!(integer_switches(bytes), switches, "{label}: wide samples");
-    assert_matches_integer_decode(bytes, &alloc::format!("{label}: wide samples"));
-    KEEP_WIDE_SAMPLES.store(false, Ordering::Relaxed);
+    keeping_wide_samples(|| {
+        assert_eq!(integer_switches(bytes), switches, "{label}: wide samples");
+        assert_matches_integer_decode(bytes, &alloc::format!("{label}: wide samples"));
+    });
 }
 
 #[test]
@@ -385,10 +386,12 @@ fn reversible_streams_past_the_f32_range_decode_like_the_integer_transforms() {
 }
 
 /// Random odd coefficients of four 5/3 levels of the image, each near the
-/// largest magnitude its band takes for 20-bit samples with one guard bit:
-/// 20 bits in LL, 21 in HL and LH, 22 in HH. They are integers `f32` holds,
-/// but their inverse transform passes 2^24.
-fn crafted_dwt(state: &mut u32) -> J2kForwardDwt53Output {
+/// largest magnitude its band takes for 20-bit samples with `guard_bits`
+/// guard bits: with one, 20 bits in LL, 21 in HL and LH, 22 in HH, and a
+/// bit more in each for every guard bit more, up to 24 in HH. They are
+/// integers `f32` holds, but their inverse transform passes 2^24.
+fn crafted_dwt(state: &mut u32, guard_bits: u8) -> J2kForwardDwt53Output {
+    let extra = u32::from(guard_bits) - 1;
     let mut coefficients = |count: u32, bits: u32| -> Vec<f32> {
         (0..count)
             .map(|_| {
@@ -419,9 +422,9 @@ fn crafted_dwt(state: &mut u32) -> J2kForwardDwt53Output {
             let (low_width, low_height) = (width.div_ceil(2), height.div_ceil(2));
             let (high_width, high_height) = (width / 2, height / 2);
             J2kForwardDwt53Level {
-                hl: coefficients(high_width * low_height, 21),
-                lh: coefficients(low_width * high_height, 21),
-                hh: coefficients(high_width * high_height, 22),
+                hl: coefficients(high_width * low_height, 21 + extra),
+                lh: coefficients(low_width * high_height, 21 + extra),
+                hh: coefficients(high_width * high_height, 22 + extra),
                 width,
                 height,
                 low_width,
@@ -432,11 +435,50 @@ fn crafted_dwt(state: &mut u32) -> J2kForwardDwt53Output {
         })
         .collect();
     J2kForwardDwt53Output {
-        ll: coefficients(width * height, 20),
+        ll: coefficients(width * height, 20 + extra),
         ll_width: width,
         ll_height: height,
         levels,
     }
+}
+
+/// A 20-bit stream of `components` components of [`crafted_dwt`]
+/// coefficients for `guard_bits` guard bits, with the RCT when `mct`.
+pub(super) fn crafted_codestream(
+    high_throughput: bool,
+    components: u16,
+    mct: bool,
+    guard_bits: u8,
+) -> Vec<u8> {
+    let mut state = 0x9e37_79b9_u32;
+    let image = PrecomputedHtj2k53Image {
+        width: WIDTH,
+        height: HEIGHT,
+        bit_depth: 20,
+        signed: false,
+        components: (0..components)
+            .map(|_| PrecomputedHtj2k53Component {
+                x_rsiz: 1,
+                y_rsiz: 1,
+                dwt: crafted_dwt(&mut state, guard_bits),
+            })
+            .collect(),
+    };
+    let options = EncodeOptions {
+        num_decomposition_levels: 4,
+        reversible: true,
+        use_ht_block_coding: high_throughput,
+        use_mct: mct,
+        guard_bits,
+        validate_high_throughput_codestream: false,
+        ..EncodeOptions::default()
+    };
+    if high_throughput {
+        encode_precomputed_htj2k_53_with_mct(&image, &options, mct)
+    } else {
+        encode_precomputed_j2k_53_with_mct(&image, &options, mct)
+    }
+    .expect("encode crafted coefficients")
 }
 
 #[test]
@@ -447,34 +489,7 @@ fn crafted_coefficients_past_the_f32_range_take_the_integer_transforms() {
                 "{} x{components} crafted",
                 if high_throughput { "HT" } else { "classic" }
             );
-            let mut state = 0x9e37_79b9_u32;
-            let image = PrecomputedHtj2k53Image {
-                width: WIDTH,
-                height: HEIGHT,
-                bit_depth: 20,
-                signed: false,
-                components: (0..components)
-                    .map(|_| PrecomputedHtj2k53Component {
-                        x_rsiz: 1,
-                        y_rsiz: 1,
-                        dwt: crafted_dwt(&mut state),
-                    })
-                    .collect(),
-            };
-            let options = EncodeOptions {
-                num_decomposition_levels: 4,
-                reversible: true,
-                use_ht_block_coding: high_throughput,
-                use_mct: mct,
-                validate_high_throughput_codestream: false,
-                ..EncodeOptions::default()
-            };
-            let bytes = if high_throughput {
-                encode_precomputed_htj2k_53_with_mct(&image, &options, mct)
-            } else {
-                encode_precomputed_j2k_53_with_mct(&image, &options, mct)
-            }
-            .unwrap_or_else(|error| panic!("{label}: encode: {error}"));
+            let bytes = crafted_codestream(high_throughput, components, mct, 1);
             assert_eq!(
                 integer_switches(&bytes),
                 (usize::from(components), usize::from(mct)),

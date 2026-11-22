@@ -10,7 +10,7 @@ pub(crate) mod coefficient_view;
 mod completeness;
 mod decode;
 #[cfg(test)]
-pub(crate) use decode::KEEP_WIDE_SAMPLES;
+pub(crate) use decode::keeping_wide_samples;
 #[cfg(all(test, feature = "parallel"))]
 pub(crate) use decode::MIN_BAND_WORK;
 pub(crate) mod encode;

@@ -14,17 +14,24 @@
 //! step then reads its row's neighbours exactly as the previous step left
 //! them, so every read sees the value the whole-window filter would see, and
 //! a row is final as soon as the inputs its last step needs have arrived.
+//!
+//! A reversible component whose header bounds don't show its `f32`
+//! transforms exact streams through the data check of [`super::lines_exact`],
+//! which bounds each level from the rows it reads and switches it to
+//! integers before it would pass the `f32` range.
 
 use alloc::vec::Vec;
 
 use super::super::codestream::WaveletTransform;
 use super::super::decode::DecompositionStorage;
 use super::super::rect::IntRect;
+use super::super::reversible_range::HeaderLevels;
 use super::banded::{
     horizontal_scratch_elements, lift_ring_arrivals, synthesize_band_row, Lifting, RowGeometry,
     MIN_SIMD_ROW_WIDTH,
 };
 use super::horizontal::filter_row;
+use super::lines_exact::{self, LowSource};
 use super::model::CoefficientSource;
 use super::roi::interleave_samples_roi;
 use super::vertical::{
@@ -70,6 +77,13 @@ fn level_ring_samples(window: IntRect, transform: WaveletTransform) -> Result<us
 /// Scratch for the horizontal synthesis of a row of the widest level.
 fn synthesis_scratch_samples(widest: usize) -> Result<usize> {
     horizontal_scratch_elements(widest)
+}
+
+/// Samples a checked reconstruction of `windows` holds beside
+/// [`ring_samples`]: a row of the last level, which receives its integer
+/// rows rounded to `f32`.
+pub(crate) fn checked_row_samples(windows: &[IntRect]) -> usize {
+    windows.last().map_or(0, |window| window.width() as usize)
 }
 
 /// Where the streamed IDWT reads the rows of a component's stored sub-bands.
@@ -121,6 +135,18 @@ struct LevelRows<'r> {
     /// Arrivals whose vertical steps have run: one per fed row, then the
     /// arrivals past the last row that finish the rows above it.
     arrived: usize,
+    /// Whether the level's lifting runs in integers, its ring holding `i32`
+    /// samples (see [`super::lines_exact`]).
+    integer: bool,
+    /// The largest magnitudes a checked level's rows have read: the LL and
+    /// HL samples of its even rows, the LH and HH samples of its odd ones.
+    read: [u64; 4],
+    /// The bound `read` gives the samples of a checked level running in
+    /// `f32`.
+    bound: Option<u64>,
+    /// The header bounds a checked level takes for its HL, LH and HH
+    /// samples instead of reading them (see `HeaderLevels::bands`).
+    header_bands: Option<[u64; 3]>,
 }
 
 impl LevelRows<'_> {
@@ -192,25 +218,55 @@ impl LevelRows<'_> {
 
     /// The vertical steps of this level's next arrival, which must not have
     /// to wait for a row: every row is fed, or the arrival's row is.
-    fn lift_next_arrival(&mut self, transform: WaveletTransform) {
+    fn lift_next_arrival(&mut self, transform: WaveletTransform) -> Result<()> {
         let (width, arrival) = (self.width(), self.arrived);
-        let level = Lifting {
-            transform,
-            y0: self.window.y0 as usize,
-            height: self.height(),
-        };
-        lift_ring_arrivals(level, width, self.ring, arrival..arrival + 1);
+        if self.integer {
+            lines_exact::lift_arrival(self.ring, width, (self.window.y0, self.height()), arrival)?;
+        } else {
+            let level = Lifting {
+                transform,
+                y0: self.window.y0 as usize,
+                height: self.height(),
+            };
+            lift_ring_arrivals(level, width, self.ring, arrival..arrival + 1);
+        }
         self.arrived += 1;
+        Ok(())
+    }
+
+    /// Run the rest of the tile's lifting in integers, from the exact
+    /// integers below 2^24 the ring holds.
+    fn switch_to_integers(&mut self) {
+        lines_exact::convert_ring(self.ring);
+        self.integer = true;
     }
 }
 
-/// What every level reads besides its own LL input, and the scratch its
-/// rows' horizontal synthesis shares.
+/// The data check of a reversible component's streamed reconstruction (see
+/// [`super::lines_exact`]).
+struct Exactness {
+    /// Whether the levels bound what they read and switch to integers.
+    checked: bool,
+    /// The first level that does: the levels before it are proven by the
+    /// header.
+    scan_from: usize,
+    /// The coarsest level that runs in integers, with every finer one; the
+    /// level count while none does.
+    first_integer: usize,
+    /// Levels that switched to integers, and of those, the ones that had
+    /// already reconstructed rows in `f32`.
+    #[cfg(test)]
+    switches: (usize, usize),
+}
+
+/// What every level reads besides its own LL input, the scratch its rows'
+/// horizontal synthesis shares, and the data check they share.
 struct Inputs<'r> {
     rows: &'r mut dyn SubBandRows,
     ll_sub_band: usize,
     transform: WaveletTransform,
     scratch: &'r mut [f32],
+    exact: &'r mut Exactness,
 }
 
 /// Reconstruct a component's active levels from its stored sub-bands, read
@@ -221,6 +277,7 @@ struct Inputs<'r> {
 /// at least [`ring_samples`] of them. Adds the samples it reconstructs to
 /// `output_samples`; rows below the last one any level needs are never
 /// computed.
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
     reason = "the streamed IDWT keeps its plan, storage, scratch, and output explicit"
@@ -248,21 +305,44 @@ pub(super) fn reconstruct_rows(
     result
 }
 
-/// [`reconstruct_rows`] one row at a time, so that several components can
-/// advance together.
+/// A row of the last level that a reconstruction hands over.
+pub(crate) struct StreamedRow<'a> {
+    /// Its absolute row.
+    pub(crate) y: u32,
+    /// Its samples inside the copy rectangle, which the caller may
+    /// transform in place: rounded once to `f32` where they come from
+    /// integers past 2^24.
+    pub(crate) samples: &'a mut [f32],
+    /// The same samples as integers, once the last level of a checked
+    /// reconstruction runs in integers.
+    pub(crate) integers: Option<&'a [i32]>,
+}
+
+/// The streamed reconstruction of a component's active levels from its
+/// stored sub-bands, read through a [`SubBandRows`], handing over the last
+/// level's rows inside a copy rectangle one at a time, so that several
+/// components can advance together. Rows below the last one any level needs
+/// are never computed.
 pub(crate) struct LineReconstruction<'r> {
     levels: Vec<LevelRows<'r>>,
     /// Scratch for the horizontal synthesis of one row at a time.
     scratch: &'r mut [f32],
+    /// A checked reconstruction's row for the last level's integer rows,
+    /// rounded to `f32`; empty otherwise.
+    out_row: &'r mut [f32],
     ll_sub_band: usize,
     transform: WaveletTransform,
     /// The rows of the last level still to return.
     rows: core::ops::Range<u32>,
     columns: core::ops::Range<usize>,
+    exact: Exactness,
 }
 
 impl<'r> LineReconstruction<'r> {
-    /// Plan the reconstruction that [`reconstruct_rows`] describes.
+    /// Plan the reconstruction of the levels with IDWT windows `windows`
+    /// from the ROI plan and their decompositions' `sub_bands`, in `f32`
+    /// throughout, with `ring` holding at least [`ring_samples`] of them.
+    #[cfg(test)]
     pub(crate) fn new(
         sub_bands: &[[usize; 3]],
         windows: &[IntRect],
@@ -271,7 +351,28 @@ impl<'r> LineReconstruction<'r> {
         ring: &'r mut [f32],
         copy: IntRect,
     ) -> Result<Self> {
-        if windows.is_empty() || windows.len() != sub_bands.len() {
+        Self::build(sub_bands, windows, ll_sub_band, transform, ring, copy, None)
+    }
+
+    /// Plan the reconstruction, checked when `checked` gives the levels the
+    /// header proves exact and the decomposition of the first window: the
+    /// other 5/3 levels of a reversible component then bound what they read
+    /// and switch to integers before their `f32` lifting would pass 2^24
+    /// (see [`super::lines_exact`]). `ring` then holds
+    /// [`checked_row_samples`] more.
+    pub(crate) fn build(
+        sub_bands: &[[usize; 3]],
+        windows: &[IntRect],
+        ll_sub_band: usize,
+        transform: WaveletTransform,
+        ring: &'r mut [f32],
+        copy: IntRect,
+        checked: Option<(&HeaderLevels, usize)>,
+    ) -> Result<Self> {
+        if windows.is_empty()
+            || windows.len() != sub_bands.len()
+            || (checked.is_some() && transform != WaveletTransform::Reversible53)
+        {
             return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
         let mut levels = Vec::new();
@@ -292,14 +393,44 @@ impl<'r> LineReconstruction<'r> {
                 ring: level_ring,
                 fed: 0,
                 arrived: 0,
+                integer: false,
+                read: [0; 4],
+                bound: Some(0),
+                header_bands: None,
             });
         }
         let widest = levels.iter().map(LevelRows::width).max().unwrap_or(0);
         let scratch_len = synthesis_scratch_samples(widest)?;
-        if rest.len() < scratch_len {
+        let out_len = if checked.is_some() {
+            checked_row_samples(windows)
+        } else {
+            0
+        };
+        // Levels the header proves exact keep its bound and read nothing;
+        // the others take its band bounds where they suffice.
+        let scan_from = checked.map_or(0, |(header, first_level)| {
+            let proven = usize::from(header.proven).saturating_sub(first_level);
+            let first = first_level.min(header.bounds.len());
+            for (index, (level, (bound, bands))) in levels
+                .iter_mut()
+                .zip(header.bounds[first..].iter().zip(&header.bands[first..]))
+                .enumerate()
+            {
+                if index < proven {
+                    level.bound = Some(*bound);
+                } else if let Some(bands) = bands {
+                    level.header_bands = Some(*bands);
+                    level.read[1..].copy_from_slice(bands);
+                    level.bound = lines_exact::level_bound(level.read);
+                }
+            }
+            proven
+        });
+        if rest.len() < scratch_len + out_len {
             return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
-        let (scratch, _) = core::mem::take(&mut rest).split_at_mut(scratch_len);
+        let (scratch, tail) = core::mem::take(&mut rest).split_at_mut(scratch_len);
+        let (out_row, _) = tail.split_at_mut(out_len);
 
         let window = levels[levels.len() - 1].window;
         let (rows, columns) = if copy.is_empty() {
@@ -316,54 +447,108 @@ impl<'r> LineReconstruction<'r> {
                 (copy.x0 - window.x0) as usize..(copy.x1 - window.x0) as usize,
             )
         };
+        let exact = Exactness {
+            checked: checked.is_some(),
+            scan_from,
+            first_integer: levels.len(),
+            #[cfg(test)]
+            switches: (0, 0),
+        };
         Ok(Self {
             levels,
             scratch,
+            out_row,
             ll_sub_band,
             transform,
             rows,
             columns,
+            exact,
         })
     }
 
     /// The next row of the last level inside the copy rectangle, as its
     /// absolute row and its samples, or `None` after the last one. The
     /// samples stay valid until the next call.
+    #[cfg(test)]
     pub(crate) fn next_row(&mut self, rows: &mut dyn SubBandRows) -> Result<Option<(u32, &[f32])>> {
-        let Some(y) = self.rows.next() else {
-            return Ok(None);
-        };
-        let row = self.advance(rows, y, Ready::Final)?;
-        let last = self.levels.len() - 1;
-        Ok(Some((y, &self.levels[last].row(row)[self.columns.clone()])))
+        Ok(self
+            .next_row_in_place(rows, Ready::Final)?
+            .map(|row| (row.y, &*row.samples)))
     }
 
-    /// [`Self::next_row`], handed over once no vertical step reads the row
-    /// any more, so that the caller may transform it in place. That takes
-    /// the arrival of one more row than [`Self::next_row`] waits for, which
-    /// the ring holds; the last row needs none, since nothing reconstructs
-    /// after it, so the bands a decode reads stay those final rows read.
+    /// [`Self::next_row_unread`] without the row's integers.
+    #[cfg(test)]
     pub(crate) fn next_row_mut(
         &mut self,
         rows: &mut dyn SubBandRows,
     ) -> Result<Option<(u32, &mut [f32])>> {
-        let Some(y) = self.rows.next() else {
-            return Ok(None);
-        };
-        let ready = if self.rows.is_empty() {
+        Ok(self.next_row_unread(rows)?.map(|row| (row.y, row.samples)))
+    }
+
+    /// [`Self::next_row`], with the row's integers when the last level runs
+    /// in integers.
+    pub(crate) fn next_row_final(
+        &mut self,
+        rows: &mut dyn SubBandRows,
+    ) -> Result<Option<StreamedRow<'_>>> {
+        self.next_row_in_place(rows, Ready::Final)
+    }
+
+    /// [`Self::next_row_final`], handed over once no vertical step reads the
+    /// row any more, so that the caller may transform it in place. That
+    /// takes the arrival of one more row than a final row waits for, which
+    /// the ring holds; the last row needs none, since nothing reconstructs
+    /// after it, so the bands a decode reads stay those final rows read.
+    pub(crate) fn next_row_unread(
+        &mut self,
+        rows: &mut dyn SubBandRows,
+    ) -> Result<Option<StreamedRow<'_>>> {
+        let ready = if self.rows.len() <= 1 {
             Ready::Final
         } else {
             Ready::Unread
         };
+        self.next_row_in_place(rows, ready)
+    }
+
+    /// The next row of the last level, handed over once it is `ready`.
+    fn next_row_in_place(
+        &mut self,
+        rows: &mut dyn SubBandRows,
+        ready: Ready,
+    ) -> Result<Option<StreamedRow<'_>>> {
+        let Some(y) = self.rows.next() else {
+            return Ok(None);
+        };
         let row = self.advance(rows, y, ready)?;
-        let last = self.levels.len() - 1;
         let columns = self.columns.clone();
-        Ok(Some((y, &mut self.levels[last].row_mut(row)[columns])))
+        let last = self
+            .levels
+            .last_mut()
+            .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+        if !last.integer {
+            return Ok(Some(StreamedRow {
+                y,
+                samples: &mut last.row_mut(row)[columns],
+                integers: None,
+            }));
+        }
+        let integers = lines_exact::integers(&last.row(row)[columns]);
+        let samples = self
+            .out_row
+            .get_mut(..integers.len())
+            .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+        lines_exact::round_into(integers, samples);
+        Ok(Some(StreamedRow {
+            y,
+            samples,
+            integers: Some(integers),
+        }))
     }
 
     /// Advance the last level until its next row is final, as
     /// [`Self::next_row`] does, without handing the row over. A caller that
-    /// takes a row of several reconstructions with [`Self::next_row_mut`]
+    /// takes a row of several reconstructions with [`Self::next_row_unread`]
     /// takes them all here first: their bands then decode in the order that
     /// handing the rows over final reads them.
     pub(crate) fn finish_next_row(&mut self, rows: &mut dyn SubBandRows) -> Result<()> {
@@ -371,6 +556,22 @@ impl<'r> LineReconstruction<'r> {
             .clone()
             .next()
             .map_or(Ok(()), |y| self.advance(rows, y, Ready::Final).map(drop))
+    }
+
+    /// A bound on the magnitude of every row the last level of a checked
+    /// reconstruction has handed over, while it runs in `f32`, or `None`.
+    pub(crate) fn output_bound(&self) -> Option<u64> {
+        self.levels
+            .last()
+            .filter(|last| self.exact.checked && !last.integer)
+            .and_then(|last| last.bound)
+    }
+
+    /// The levels that switched to integers, and of those, the ones that
+    /// had already reconstructed rows in `f32`.
+    #[cfg(test)]
+    pub(crate) fn integer_switches(&self) -> (usize, usize) {
+        self.exact.switches
     }
 
     /// Advance the last level until its absolute row `y` is `ready`,
@@ -383,6 +584,7 @@ impl<'r> LineReconstruction<'r> {
             ll_sub_band: self.ll_sub_band,
             transform: self.transform,
             scratch: &mut *self.scratch,
+            exact: &mut self.exact,
         };
         advance_until(&mut self.levels, last, row, &mut inputs, ready)?;
         Ok(row)
@@ -449,7 +651,7 @@ fn advance_until(
         } else if height == 1 || current.arrived >= height + steps {
             return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
-        levels[level].lift_next_arrival(inputs.transform);
+        levels[level].lift_next_arrival(inputs.transform)?;
     }
     if levels[level].fed > row + ring_rows {
         // The requested row has already left the ring.
@@ -486,33 +688,53 @@ fn feed_row(levels: &mut [LevelRows<'_>], level: usize, inputs: &mut Inputs<'_>)
     // The LL band is the stored sub-band for the first level, otherwise the
     // level below, whose window may not reach this row.
     let ll = match lower.len().checked_sub(1) {
-        None => source(inputs.rows, inputs.ll_sub_band),
+        None => LowSource::Float(source(inputs.rows, inputs.ll_sub_band)),
         Some(below) => {
             let below_window = lower[below].window;
             if y.is_multiple_of(2) && band_y >= below_window.y0 && band_y < below_window.y1 {
                 let below_row = (band_y - below_window.y0) as usize;
                 finish_row(lower, below, below_row, inputs)?;
-                CoefficientSource::new(
-                    lower[below].row(below_row),
-                    IntRect::from_ltrb(below_window.x0, band_y, below_window.x1, band_y + 1),
-                    below_window.width(),
-                )
+                let rect = IntRect::from_ltrb(below_window.x0, band_y, below_window.x1, band_y + 1);
+                let row = lower[below].row(below_row);
+                if lower[below].integer {
+                    LowSource::Integer(CoefficientSource::new(
+                        lines_exact::integers(row),
+                        rect,
+                        below_window.width(),
+                    ))
+                } else {
+                    LowSource::Float(CoefficientSource::new(row, rect, below_window.width()))
+                }
             } else {
-                CoefficientSource::new(&[], IntRect::from_xywh(0, 0, 0, 0), 0)
+                LowSource::Float(CoefficientSource::new(
+                    &[],
+                    IntRect::from_xywh(0, 0, 0, 0),
+                    0,
+                ))
             }
         }
     };
     let band = |index: usize| source(inputs.rows, index);
+    // The low band holds the even columns, the high band the odd ones.
+    let (low, high) = if y.is_multiple_of(2) {
+        (ll, band(sub_bands[0]))
+    } else {
+        (LowSource::Float(band(sub_bands[1])), band(sub_bands[2]))
+    };
+    check_row(current, level, (low, high), y, inputs.exact);
     let window = current.window;
     let height = current.height();
     let width = current.width();
     let slot = current.slot(local);
     let target = &mut current.ring[slot * width..][..width];
-    // The low band holds the even columns, the high band the odd ones.
-    let (low, high) = if y.is_multiple_of(2) {
-        (ll, band(sub_bands[0]))
-    } else {
-        (band(sub_bands[1]), band(sub_bands[2]))
+    if current.integer {
+        lines_exact::feed_row(target, window, y, (low, high))?;
+        current.fed += 1;
+        return Ok(());
+    }
+    // A level runs in `f32` only while every level below it does.
+    let (LowSource::Float(ll), LowSource::Float(low)) = (ll, low) else {
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     };
     let low_len = (window.x1.div_ceil(2) - window.x0.div_ceil(2)) as usize;
     // Rows of one sample keep their own scaling, and narrow rows and band
@@ -591,6 +813,70 @@ fn feed_row(levels: &mut [LevelRows<'_>], level: usize, inputs: &mut Inputs<'_>)
     }
     current.fed += 1;
     Ok(())
+}
+
+/// For a checked level running in `f32`, take the largest magnitudes of
+/// row `y`'s inputs `low` and `high` into what it has read and bound its
+/// samples again. Where the bound passes the `f32` range, this level and
+/// every finer one switch to integers; a level whose level below runs in
+/// integers switches too. Nothing it computed before is lost: those
+/// samples are exact integers below 2^24.
+fn check_row(
+    current: &mut LevelRows<'_>,
+    level: usize,
+    (low, high): (LowSource<'_>, CoefficientSource<'_>),
+    y: u32,
+    exact: &mut Exactness,
+) {
+    if !exact.checked || level < exact.scan_from {
+        return;
+    }
+    if level < exact.first_integer {
+        match low {
+            // A level that takes its band bounds from the header reads only
+            // its LL rows: the low samples of its even rows.
+            LowSource::Float(_) if current.header_bands.is_some() && !y.is_multiple_of(2) => {}
+            LowSource::Float(low) => {
+                let window = current.window;
+                let low_len = (window.x1.div_ceil(2) - window.x0.div_ceil(2)) as usize;
+                let band_y = y / 2;
+                let maxima = [
+                    lines_exact::source_row_magnitude(low, window.x0.div_ceil(2), low_len, band_y),
+                    match current.header_bands {
+                        Some([hl, ..]) => hl,
+                        None => lines_exact::source_row_magnitude(
+                            high,
+                            window.x0 / 2,
+                            current.width() - low_len,
+                            band_y,
+                        ),
+                    },
+                ];
+                let first = if y.is_multiple_of(2) { 0 } else { 2 };
+                let mut grew = false;
+                for (read, largest) in current.read[first..first + 2].iter_mut().zip(maxima) {
+                    grew |= largest > *read;
+                    *read = (*read).max(largest);
+                }
+                // The bound changes only with what the level has read.
+                if grew {
+                    current.bound = lines_exact::level_bound(current.read);
+                }
+                if current.bound.is_none() {
+                    exact.first_integer = level;
+                }
+            }
+            LowSource::Integer(_) => exact.first_integer = exact.first_integer.min(level),
+        }
+    }
+    if level >= exact.first_integer && !current.integer {
+        #[cfg(test)]
+        {
+            exact.switches.0 += 1;
+            exact.switches.1 += usize::from(current.fed > 0);
+        }
+        current.switch_to_integers();
+    }
 }
 
 /// Zero samples for band rows that lie wholly outside their stored
@@ -731,6 +1017,10 @@ mod tests {
                         ring: &mut ring,
                         fed: 0,
                         arrived: 0,
+                        integer: false,
+                        read: [0; 4],
+                        bound: Some(0),
+                        header_bands: None,
                     };
                     let mut handed_over = 0;
                     for arrived in 0..=height + steps {
@@ -784,6 +1074,10 @@ mod tests {
                         ring: &mut ring,
                         fed: 0,
                         arrived: 0,
+                        integer: false,
+                        read: [0; 4],
+                        bound: Some(0),
+                        header_bands: None,
                     };
                     for fed in 0..=height {
                         level.fed = fed;

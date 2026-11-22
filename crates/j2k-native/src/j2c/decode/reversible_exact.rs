@@ -11,15 +11,22 @@
 //! doesn't cover runs its IDWT in integers from the same coefficients, which
 //! convert exactly, and a tile whose sample bounds don't cover its colour
 //! transform runs that in integers too, at the end of the decode. Nothing is
-//! decoded twice. The decodes that stream rows or pipeline levels keep the
-//! `f32` transforms unchecked.
+//! decoded twice.
+//!
+//! The row-streamed region IDWT reads its bands a row at a time, so it
+//! bounds each level from the rows it has read, before every row, and
+//! switches a level and every finer one to integers once that bound passes
+//! the `f32` range (see `idwt::lines_exact`). Its colour transform is
+//! checked row by row where the rows stream to a sink, and per tile from the
+//! samples written where they go to planes.
 
 use alloc::vec::Vec;
 use core::ops::Range;
 
 use super::super::build::{self, SubBandType};
 use super::super::codestream::{ComponentInfo, Header, WaveletTransform};
-use super::super::idwt;
+use super::super::idwt::{self, largest_magnitude};
+use super::super::rect::IntRect;
 use super::super::reversible_range::{
     self, header_band_bounds, rct_fits, sample_bound, tile_applies_rct, F32_EXACT_INTEGER_LIMIT,
 };
@@ -32,10 +39,32 @@ use crate::{try_reserve_decode_elements, HtCodeBlockDecoder};
 /// Set by tests to keep the samples of every integer component that a
 /// colour transform follows, and to run those tiles' transform in integers,
 /// whatever the samples' bounds. Tile workers read it, so it is shared by
-/// every thread; it changes no decoded sample.
+/// every thread; it changes no decoded sample. Tests set it through
+/// [`keeping_wide_samples`], one at a time.
 #[cfg(test)]
-pub(crate) static KEEP_WIDE_SAMPLES: core::sync::atomic::AtomicBool =
+static KEEP_WIDE_SAMPLES: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
+
+/// Serializes the tests that set [`KEEP_WIDE_SAMPLES`].
+#[cfg(test)]
+static KEEP_WIDE_SAMPLES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Run `decode` with [`KEEP_WIDE_SAMPLES`] set, while no other test sets it.
+#[cfg(test)]
+pub(crate) fn keeping_wide_samples<R>(decode: impl FnOnce() -> R) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            KEEP_WIDE_SAMPLES.store(false, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let _lock = KEEP_WIDE_SAMPLES_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    KEEP_WIDE_SAMPLES.store(true, core::sync::atomic::Ordering::Relaxed);
+    let _reset = Reset;
+    decode()
+}
 
 #[cfg(test)]
 fn keep_wide_samples() -> bool {
@@ -45,6 +74,242 @@ fn keep_wide_samples() -> bool {
 #[cfg(not(test))]
 const fn keep_wide_samples() -> bool {
     false
+}
+
+/// How a component's row-streamed IDWT checks its transform values.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct LineCheck {
+    /// The levels its header proves exact, which need no check, when its
+    /// levels bound what they read and switch to integers.
+    pub(crate) checked: Option<reversible_range::HeaderLevels>,
+    /// Whether the inverse RCT follows it, which needs its samples past
+    /// 2^24 exactly.
+    pub(crate) colour: bool,
+}
+
+/// How component `component_idx` of `tile` checks its streamed IDWT: a
+/// reversible component of a tile that needs the data check, from the first
+/// level its header doesn't prove exact.
+pub(crate) fn line_check(tile: &Tile<'_>, component_idx: usize) -> LineCheck {
+    let checked = tile
+        .component_infos
+        .get(component_idx)
+        .filter(|info| reversible_range::is_reversible(info) && tile_needs_data_check(tile))
+        .map(reversible_range::header_levels);
+    LineCheck {
+        checked,
+        colour: checked.is_some() && component_idx < 3 && tile_applies_rct(tile),
+    }
+}
+
+/// Whether the inverse RCT of a streamed row, whose first three
+/// components' rows are `rows`, with their integers where their last level
+/// runs in integers and the bounds their reconstructions give, must run in
+/// integers: neither the bounds nor the rows' own largest magnitudes show
+/// the `f32` transform exact.
+pub(crate) fn streamed_rct_needs_integers(
+    rows: [&[f32]; 3],
+    integers: [Option<&[i32]>; 3],
+    bounds: [Option<u64>; 3],
+) -> bool {
+    if keep_wide_samples() && integers.iter().any(Option::is_some) {
+        return true;
+    }
+    if let [Some(y), Some(cb), Some(cr)] = bounds {
+        if rct_fits([y, cb, cr]) {
+            return false;
+        }
+    }
+    let largest = |index: usize| {
+        integers[index].map_or_else(
+            || idwt::largest_magnitude(rows[index]),
+            idwt::largest_integer_magnitude,
+        )
+    };
+    !rct_fits([largest(0), largest(1), largest(2)])
+}
+
+/// Whether bounds on the samples of a tile's first three components show
+/// its `f32` inverse RCT exact.
+pub(crate) fn bounds_fit_rct(bounds: &[Option<u64>]) -> bool {
+    match bounds {
+        [Some(y), Some(cb), Some(cr), ..] => rct_fits([*y, *cb, *cr]),
+        _ => false,
+    }
+}
+
+/// Whether a streamed row whose last level runs in integers keeps those
+/// integers for the inverse RCT: `f32` can't hold some of its samples.
+pub(crate) fn row_keeps_integers(integers: &[i32]) -> bool {
+    keep_wide_samples() || idwt::past_f32(idwt::largest_integer_magnitude(integers))
+}
+
+/// Keep `integers` in `out` as their bits, which [`integer_bits`] reads
+/// back.
+pub(crate) fn store_integer_bits(integers: &[i32], out: &mut [f32]) {
+    for (out, &value) in out.iter_mut().zip(integers) {
+        *out = f32::from_bits(value.cast_unsigned());
+    }
+}
+
+/// The integers [`store_integer_bits`] kept in `row`.
+pub(crate) fn integer_bits(row: &[f32]) -> &[i32] {
+    bytemuck::cast_slice(row)
+}
+
+/// Round the integers [`store_integer_bits`] kept in `row` to `f32` in
+/// place: exact up to 2^24, where an integer output clamps what lies past
+/// it.
+pub(crate) fn round_integer_bits(row: &mut [f32]) {
+    for sample in row {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "samples past 2^24 round once; integer outputs clamp them"
+        )]
+        let value = sample.to_bits().cast_signed() as f32;
+        *sample = value;
+    }
+}
+
+/// What a checked component's streamed IDWT writes into its plane: a bound
+/// on its samples and, when the inverse RCT follows and a row holds samples
+/// `f32` can't, every row of `rect` as integers, for the transform after
+/// them. Rows written before that one hold samples `f32` holds, and are read
+/// back from the plane. While the last level runs in `f32`, its rows take
+/// their bound from the reconstruction rather than from a pass over them.
+#[derive(Debug)]
+pub(crate) struct StreamedSamples {
+    component: usize,
+    colour: bool,
+    /// The rows and columns the reconstruction writes, on the plane's grid.
+    rect: IntRect,
+    largest: u64,
+    /// Whether `largest` is the reconstruction's bound rather than the
+    /// samples' own largest magnitude.
+    estimated: bool,
+    wide: Vec<i64>,
+    /// Rows of `rect` written so far, and of those, the first ones, written
+    /// while the last level ran in `f32`.
+    rows: usize,
+    float_rows: usize,
+}
+
+impl StreamedSamples {
+    pub(crate) fn new(component: usize, colour: bool, rect: IntRect) -> Self {
+        Self {
+            component,
+            colour,
+            rect,
+            largest: 0,
+            estimated: false,
+            wide: Vec::new(),
+            rows: 0,
+            float_rows: 0,
+        }
+    }
+
+    /// Bound the rows written in `f32` once every row is written, with
+    /// `bound`, the reconstruction's bound on its rows while its last level
+    /// runs in `f32`, or else from the plane, `plane_width` samples a row
+    /// over `region`, whose rows hold them exactly.
+    pub(crate) fn close(
+        &mut self,
+        bound: Option<u64>,
+        (plane, plane_width): (&[f32], usize),
+        region: IntRect,
+    ) -> Result<()> {
+        if self.float_rows == 0 {
+            return Ok(());
+        }
+        if let Some(bound) = bound.filter(|_| self.float_rows == self.rows) {
+            self.largest = self.largest.max(bound);
+            self.estimated = true;
+            return Ok(());
+        }
+        let width = self.rect.width() as usize;
+        for y in (self.rect.y0..).take(self.float_rows) {
+            let start =
+                (y - region.y0) as usize * plane_width + (self.rect.x0 - region.x0) as usize;
+            let row = plane
+                .get(start..start + width)
+                .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+            self.largest = self.largest.max(idwt::largest_magnitude(row));
+        }
+        Ok(())
+    }
+
+    /// Take the next row of `rect` before it is written into `plane`, the
+    /// samples of `region` with rows `plane_width` apart.
+    pub(crate) fn take_row(
+        &mut self,
+        row: &idwt::StreamedRow<'_>,
+        (plane, plane_width): (&[f32], usize),
+        region: IntRect,
+    ) -> Result<()> {
+        let width = self.rect.width() as usize;
+        let expected_y = u32::try_from(self.rows)
+            .ok()
+            .and_then(|rows| self.rect.y0.checked_add(rows));
+        if row.samples.len() != width || Some(row.y) != expected_y {
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
+        }
+        let largest = match row.integers {
+            Some(integers) => idwt::largest_integer_magnitude(integers),
+            // Its bound comes when every row is written (see `close`).
+            None if self.float_rows == self.rows => {
+                self.float_rows += 1;
+                0
+            }
+            None => idwt::largest_magnitude(row.samples),
+        };
+        self.largest = self.largest.max(largest);
+        if self.colour
+            && self.wide.is_empty()
+            && (idwt::past_f32(largest) || (keep_wide_samples() && row.integers.is_some()))
+        {
+            self.start_wide((plane, plane_width), region)?;
+        }
+        if self.wide.capacity() > 0 {
+            match row.integers {
+                Some(integers) => self
+                    .wide
+                    .extend(integers.iter().map(|&sample| i64::from(sample))),
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "f32 samples of a row without integers are integers it holds"
+                )]
+                None => self
+                    .wide
+                    .extend(row.samples.iter().map(|&sample| sample as i64)),
+            }
+        }
+        self.rows += 1;
+        Ok(())
+    }
+
+    /// Reserve the integers of every row of `rect`, and take the rows
+    /// written before this one back from the plane.
+    fn start_wide(&mut self, (plane, plane_width): (&[f32], usize), region: IntRect) -> Result<()> {
+        let width = self.rect.width() as usize;
+        let count = width
+            .checked_mul(self.rect.height() as usize)
+            .ok_or(ValidationError::ImageTooLarge)?;
+        try_reserve_decode_elements(&mut self.wide, count.max(1))?;
+        for y in (self.rect.y0..).take(self.rows) {
+            let start =
+                (y - region.y0) as usize * plane_width + (self.rect.x0 - region.x0) as usize;
+            let earlier = plane
+                .get(start..start + width)
+                .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "rows before the first wide one hold integers f32 holds"
+            )]
+            self.wide
+                .extend(earlier.iter().map(|&sample| sample as i64));
+        }
+        Ok(())
+    }
 }
 
 /// Whether `tile` takes the `f32` reversible transforms though its header
@@ -90,20 +355,56 @@ impl ExactRctTile {
 #[derive(Default)]
 pub(super) struct TileSampleBounds {
     bounds: [Option<u64>; 3],
+    /// Which bounds are a streamed reconstruction's rather than the
+    /// samples' own largest magnitudes, which the planes then hold.
+    estimated: [bool; 3],
     wide: [Vec<i64>; 3],
 }
 
 impl TileSampleBounds {
+    /// Record what a checked component's streamed IDWT wrote, whose samples
+    /// must cover the tile's MCT rectangle when it keeps them as integers.
+    pub(super) fn record_streamed(
+        &mut self,
+        samples: StreamedSamples,
+        tile: &Tile<'_>,
+        header: &Header<'_>,
+        tile_ctx: &TileDecodeContext,
+    ) -> Result<()> {
+        let Some(bound) = self.bounds.get_mut(samples.component) else {
+            return Ok(());
+        };
+        *bound = Some(samples.largest);
+        self.estimated[samples.component] = samples.estimated;
+        if samples.wide.capacity() > 0 {
+            let (plane_rect, _) = plane_rect_and_stride(header, tile_ctx);
+            if mct_tile_rect(tile, header, plane_rect)? != samples.rect
+                || samples.wide.len() != samples.rect.width() as usize * samples.rows
+                || samples.rows != samples.rect.height() as usize
+            {
+                return Err(DecodingError::CodeBlockDecodeFailure.into());
+            }
+            self.wide[samples.component] = samples.wide;
+        }
+        Ok(())
+    }
+
     /// Records that `tile` transforms its colour in integers when its
     /// sample bounds don't show the `f32` transform exact.
-    pub(super) fn finish(self, tile: &Tile<'_>, tile_ctx: &mut TileDecodeContext) -> Result<()> {
+    pub(super) fn finish(
+        mut self,
+        tile: &Tile<'_>,
+        header: &Header<'_>,
+        tile_ctx: &mut TileDecodeContext,
+    ) -> Result<()> {
         if !tile_applies_rct(tile) {
             return Ok(());
         }
-        let fits = match self.bounds {
-            [Some(y), Some(cb), Some(cr)] => rct_fits([y, cb, cr]),
-            _ => false,
-        } && !(keep_wide_samples() && self.wide.iter().any(|wide| !wide.is_empty()));
+        let kept_wide = keep_wide_samples() && self.wide.iter().any(|wide| !wide.is_empty());
+        if !kept_wide && !bounds_fit_rct(&self.bounds) && self.estimated.contains(&true) {
+            self.tighten(tile, header, tile_ctx)?;
+        }
+        let fits = bounds_fit_rct(&self.bounds) && !kept_wide;
         if !fits {
             #[cfg(test)]
             {
@@ -117,6 +418,42 @@ impl TileSampleBounds {
                 tile: tile.idx,
                 wide: self.wide,
             });
+        }
+        Ok(())
+    }
+
+    /// Replace the bounds a streamed reconstruction gave by the largest
+    /// magnitudes of the samples in the planes, over the tile's MCT
+    /// rectangle, which they hold exactly.
+    fn tighten(
+        &mut self,
+        tile: &Tile<'_>,
+        header: &Header<'_>,
+        tile_ctx: &TileDecodeContext,
+    ) -> Result<()> {
+        let (plane_rect, stride) = plane_rect_and_stride(header, tile_ctx);
+        let rect = mct_tile_rect(tile, header, plane_rect)?;
+        let width = rect.width() as usize;
+        for (component, bound) in self.bounds.iter_mut().enumerate() {
+            if !self.estimated[component] {
+                continue;
+            }
+            let plane = &tile_ctx
+                .channel_data
+                .get(component)
+                .ok_or(DecodingError::CodeBlockDecodeFailure)?
+                .container;
+            let mut largest = 0;
+            for y in rect.y0..rect.y1 {
+                let start =
+                    (y - plane_rect.y0) as usize * stride + (rect.x0 - plane_rect.x0) as usize;
+                let row = plane
+                    .get(start..start + width)
+                    .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+                largest = largest.max(largest_magnitude(row));
+            }
+            *bound = Some(largest);
+            self.estimated[component] = false;
         }
         Ok(())
     }
@@ -254,21 +591,6 @@ fn largest_output_sample(tile_ctx: &TileDecodeContext) -> Option<u64> {
     let output = &tile_ctx.idwt_output;
     (output.placement == idwt::IdwtPlacement::Coefficients)
         .then(|| largest_magnitude(&output.coefficients))
-}
-
-/// The largest magnitude of `values`, integers of at most 2^24 and never
-/// NaN, whose magnitudes order as their bit patterns do.
-fn largest_magnitude(values: &[f32]) -> u64 {
-    let largest = values.iter().fold(0_u32, |largest, value| {
-        largest.max(value.to_bits() & 0x7FFF_FFFF)
-    });
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a non-negative integer of at most 24 bits"
-    )]
-    let largest = f32::from_bits(largest) as u64;
-    largest
 }
 
 /// The IDWT of component `component_idx` in integers. Returns the largest

@@ -20,6 +20,7 @@ mod parallel_bands;
 mod progression_matrix;
 mod reversible_data_check;
 mod reversible_exactness;
+mod reversible_streamed_check;
 mod row_sink;
 mod streamed_publication;
 mod workspace_peak;

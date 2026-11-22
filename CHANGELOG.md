@@ -65,11 +65,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 - Lossless (reversible) JPEG 2000 decodes now return exact samples for
   streams whose quantization exponents let the wavelet or colour transform
-  values grow past 2^24, such as corrupt or crafted files. Before, those
-  values lost low bits, and the result depended on the CPU's vector unit.
-  Region decodes that stream their rows don't check yet. Ordinary streams,
-  including the 16-bit T.803 `file7` files, decode at the same speed as
-  before.
+  values grow past 2^24, such as corrupt or crafted files, on every route,
+  region decodes that stream their rows included. Before, those values lost
+  low bits, and the result depended on the CPU's vector unit and the decode
+  route. Ordinary streams, including the 16-bit T.803 `file7` files, decode
+  at the same speed and in the same memory as before.
 
 - Large three-component full-resolution classic images below 4 coded bits
   per pixel stream on pools of 12 threads or more only from 0.8 bits per

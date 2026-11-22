@@ -241,6 +241,84 @@ pub(super) fn transform_streamed_rows(
     Ok(())
 }
 
+/// [`transform_streamed_rows`] for a tile with an inverse RCT whose rows'
+/// bounds don't show the `f32` transform exact: the transform in integers,
+/// from `integers` where a component's last level runs in integers, else
+/// from its row, which holds integers `f32` holds.
+pub(super) fn transform_streamed_rows_exact(
+    tile: &Tile<'_>,
+    round_irreversible_output: bool,
+    rows: &mut [&mut [f32]],
+    integers: &[Option<&[i32]>],
+) -> Result<()> {
+    let ([r, g, b, extra @ ..], [r_wide, g_wide, b_wide, ..]) = (rows, integers) else {
+        bail!(DecodingError::CodeBlockDecodeFailure);
+    };
+    if !tile.mct {
+        bail!(DecodingError::CodeBlockDecodeFailure);
+    }
+    super::mct::apply_inverse_rct_rows_exact(
+        &tile.component_infos,
+        (&mut **r, &mut **g, &mut **b),
+        [*r_wide, *g_wide, *b_wide],
+    );
+    for (row, component_info) in extra.iter_mut().zip(&tile.component_infos[3..]) {
+        SampleShift::for_transform(
+            component_info.unsigned_level_shift(),
+            component_info.wavelet_transform(),
+            round_irreversible_output,
+        )
+        .apply(row);
+    }
+    Ok(())
+}
+
+/// [`transform_streamed_rows`] for one row of each component of a checked
+/// tile's batch, where the rows `held` marks hold their integers as bits
+/// (see `reversible_exact::store_integer_bits`). With `exact`, the inverse
+/// RCT runs in integers from them; otherwise, and for components after the
+/// first three, they are rounded to `f32` first.
+pub(super) fn transform_streamed_rows_held(
+    tile: &Tile<'_>,
+    round_irreversible_output: bool,
+    rows: &mut [&mut [f32]],
+    (held, exact): (&[bool], bool),
+) -> Result<()> {
+    if !exact {
+        for (row, _) in rows.iter_mut().zip(held).filter(|(_, held)| **held) {
+            super::reversible_exact::round_integer_bits(row);
+        }
+        return transform_streamed_rows(tile, round_irreversible_output, rows);
+    }
+    let ([r, g, b, extra @ ..], [r_held, g_held, b_held, extra_held @ ..]) = (rows, held) else {
+        bail!(DecodingError::CodeBlockDecodeFailure);
+    };
+    if !tile.mct {
+        bail!(DecodingError::CodeBlockDecodeFailure);
+    }
+    super::mct::apply_inverse_rct_rows_exact_held(
+        &tile.component_infos,
+        (&mut **r, &mut **g, &mut **b),
+        [*r_held, *g_held, *b_held],
+    );
+    for ((row, component_info), held) in extra
+        .iter_mut()
+        .zip(&tile.component_infos[3..])
+        .zip(extra_held)
+    {
+        if *held {
+            super::reversible_exact::round_integer_bits(row);
+        }
+        SampleShift::for_transform(
+            component_info.unsigned_level_shift(),
+            component_info.wavelet_transform(),
+            round_irreversible_output,
+        )
+        .apply(row);
+    }
+    Ok(())
+}
+
 fn plane_row<'p>(plane: &'p mut ComponentData, row: &Range<usize>) -> Result<&'p mut [f32]> {
     Ok(plane
         .container

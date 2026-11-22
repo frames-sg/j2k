@@ -149,6 +149,9 @@ pub(crate) struct DecompositionStorage<'a> {
     /// Whether every component's IDWT rings are live at once, because the
     /// tile streams its rows to a sink, finishing them in the rings.
     pub(crate) lockstep_lines: bool,
+    /// How the component the streamed IDWT reconstructs next, one component
+    /// at a time, checks its transform values (see `reversible_exact`).
+    pub(crate) line_check: super::reversible_exact::LineCheck,
     /// IDWT workspace elements charged for this tile, in its active sample type.
     pub(crate) roi_idwt_charge_elements: usize,
     /// While a band is decoded, the first row of its code-blocks: Tier-1
@@ -194,6 +197,7 @@ impl DecompositionStorage<'_> {
         self.shared_pool_band_rings = false;
         self.one_synthesis_reader = false;
         self.lockstep_lines = false;
+        self.line_check = super::reversible_exact::LineCheck::default();
         self.roi_idwt_charge_elements = 0;
         self.tier1_band = None;
         self.structural_workspace_bytes = 0;
@@ -466,6 +470,9 @@ pub(crate) struct TileDecodeContext {
     /// Tiles whose inverse RCT runs in integers: their samples' bounds
     /// don't show the `f32` transform exact (see `reversible_exact`).
     pub(crate) exact_rct_tiles: Vec<super::reversible_exact::ExactRctTile>,
+    /// What the last checked component's streamed IDWT wrote into its
+    /// plane, for the tile's colour transform (see `reversible_exact`).
+    pub(crate) checked_line_samples: Option<super::reversible_exact::StreamedSamples>,
     /// The last IDWT level this decode leaves to the RGB8 pack with the
     /// deferred MCT: the IDWT stops one level short, at the level's LL band,
     /// and each plane receives the level's other sub-bands instead of samples.

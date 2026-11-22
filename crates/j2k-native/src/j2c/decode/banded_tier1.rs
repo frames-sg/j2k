@@ -22,7 +22,7 @@ use super::{
     DecodeAllocationBudget, DecodeProfileTimings, DecompositionStorage, Header, Result, Tile,
     TileDecodeContext,
 };
-use super::{record_workspace, store};
+use super::{record_workspace, reversible_exact, store};
 use crate::error::{DecodeError, DecodingError, ValidationError};
 use crate::j2c::build;
 use crate::j2c::codestream::WaveletTransform;
@@ -199,11 +199,21 @@ fn stream_rows<'a>(
             .and_then(|()| rows.decode_remaining_bands());
         *tier1_us = rows.tier1_us;
         output_samples = lines.iter().map(LineReconstruction::output_samples).sum();
+        #[cfg(test)]
+        for line in &lines {
+            rows.tile_ctx
+                .debug_counters
+                .add_integer_line_switches(line.integer_switches());
+        }
         result
     })();
     storage.structural_workspace_bytes -= index_bytes;
     tile_ctx.idwt_line_rings = buffer;
     tile_ctx.streamed_samples = tile_ctx.streamed_samples.saturating_add(output.streamed);
+    #[cfg(test)]
+    {
+        tile_ctx.debug_counters.integer_rct_rows += output.integer_rct_rows;
+    }
     tile_ctx.debug_counters.idwt_output_samples = tile_ctx
         .debug_counters
         .idwt_output_samples
@@ -230,13 +240,14 @@ pub(super) fn plan_tile_lines(
     for (component_idx, (component_info, levels)) in
         tile.component_infos.iter().zip(active_levels).enumerate()
     {
+        let check = reversible_exact::line_check(tile, component_idx);
         if let Some(plan) = LinePlan::new(
             storage,
             tile_ctx,
             component_idx,
             levels?,
             header,
-            component_info.wavelet_transform(),
+            (component_info.wavelet_transform(), check.checked.as_ref()),
         )? {
             line_plans.push(plan);
         }
@@ -379,6 +390,13 @@ pub(super) struct RowOutput<'o, 't, 'l> {
     /// The inverse MCT of three 8-bit components, which finishes their rows
     /// for an RGB8 destination (see [`DeferredMct::pack_rgb8_row`]).
     mct: Option<DeferredMct>,
+    /// Whether the tile's inverse RCT follows reconstructions that run the
+    /// data check (see `reversible_exact`), so that a row whose bounds
+    /// don't show the `f32` transform exact runs it in integers.
+    pub(super) checked_rct: bool,
+    /// Rows whose inverse RCT ran in integers.
+    #[cfg(test)]
+    pub(super) integer_rct_rows: usize,
     /// Samples handed to the sink.
     pub(super) streamed: usize,
 }
@@ -414,6 +432,9 @@ impl<'o, 't, 'l> RowOutput<'o, 't, 'l> {
             mct: (rgb8 && tile.mct).then(|| {
                 DeferredMct::for_rows(&tile.component_infos, tile_ctx.round_irreversible_output)
             }),
+            checked_rct: reversible_exact::line_check(tile, 0).colour,
+            #[cfg(test)]
+            integer_rct_rows: 0,
             streamed: 0,
         }
     }
@@ -495,25 +516,63 @@ impl<'o, 't, 'l> RowOutput<'o, 't, 'l> {
             for line in lines.iter_mut() {
                 line.finish_next_row(rows)?;
             }
+            // The bounds cover every row handed over so far, this one too.
+            let mut bounds = [None; 3];
+            if self.checked_rct {
+                for (bound, line) in bounds.iter_mut().zip(lines.iter()) {
+                    *bound = line.output_bound();
+                }
+            }
             let mut outputs: [&mut [f32]; 4] = Default::default();
-            for (line, output) in lines.iter_mut().zip(outputs.iter_mut()) {
-                let (row_y, row) = line
-                    .next_row_mut(rows)?
+            let mut integers: [Option<&[i32]>; 4] = Default::default();
+            for ((line, output), row_integers) in lines
+                .iter_mut()
+                .zip(outputs.iter_mut())
+                .zip(integers.iter_mut())
+            {
+                let row = line
+                    .next_row_unread(rows)?
                     .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-                if row_y != y || row.len() != width {
+                if row.y != y || row.samples.len() != width {
                     return Err(DecodingError::CodeBlockDecodeFailure.into());
                 }
-                *output = row;
+                *output = row.samples;
+                *row_integers = row.integers;
             }
             let outputs = &mut outputs[..components];
+            let exact = self.checked_rct
+                && match &*outputs {
+                    [red, green, blue, ..] => reversible_exact::streamed_rct_needs_integers(
+                        [red, green, blue],
+                        [integers[0], integers[1], integers[2]],
+                        bounds,
+                    ),
+                    _ => false,
+                };
+            let transform_rows = |outputs: &mut [&mut [f32]]| {
+                if exact {
+                    store::transform_streamed_rows_exact(
+                        tile,
+                        round_irreversible_output,
+                        outputs,
+                        &integers[..components],
+                    )
+                } else {
+                    store::transform_streamed_rows(tile, round_irreversible_output, outputs)
+                }
+            };
+            #[cfg(test)]
+            {
+                self.integer_rct_rows += usize::from(exact);
+            }
             if let Some(mut rgb8) = self.rgb8_rows(y, 1)? {
                 let pixels = rgb8.pixels(0, width)?;
-                match (mct, outputs) {
+                match (mct.filter(|_| !exact), outputs) {
                     (Some(mct), [red, green, blue]) => {
                         mct.pack_rgb8_row([red, green, blue], pixels, crate::color::pack_rgb8);
                     }
                     (_, outputs) => {
-                        store::transform_streamed_rows(tile, round_irreversible_output, outputs)?;
+                        transform_rows(outputs)?;
                         let [red, green, blue, ..] = outputs else {
                             return Err(DecodingError::CodeBlockDecodeFailure.into());
                         };
@@ -523,7 +582,7 @@ impl<'o, 't, 'l> RowOutput<'o, 't, 'l> {
                 self.streamed = self.streamed.saturating_add(width * components);
                 continue;
             }
-            store::transform_streamed_rows(tile, round_irreversible_output, outputs)?;
+            transform_rows(outputs)?;
             let component_rows: [ComponentPlane<'_>; 4] =
                 core::array::from_fn(|index| ComponentPlane {
                     samples: outputs.get(index).map_or(&[][..], |row| &**row),
@@ -581,18 +640,26 @@ impl RowOutput<'_, '_, '_> {
         // `scratch`.
         let pipelined = rest.len() >= half;
         let mut halves = [now, rest];
+        // A checked tile's batches keep the rows whose samples `f32` can't
+        // hold as integers, for the inverse RCT.
+        if self.checked_rct && batch > BatchIntegers::MAX_ROWS {
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
+        }
+        let checked = self.checked_rct;
+        let mut integers = [BatchIntegers::default(); 2];
         // The rows, from a row, of the batch in `halves[1]` left to finish.
         let mut pending = None;
         let mut y = copy.y0;
         loop {
             let rows = (copy.y1.saturating_sub(y) as usize).min(batch);
             let [now, before] = &mut halves;
+            let [now_integers, before_integers] = &mut integers;
             let done = pending.take();
             if rows == 0 {
                 if let Some(done) = done {
                     self.finish_batch(
                         transform,
-                        before,
+                        (before, checked.then_some(&*before_integers)),
                         done,
                         (batch_len, components, tasks),
                         None,
@@ -601,12 +668,19 @@ impl RowOutput<'_, '_, '_> {
                 return Ok(());
             }
             let mut parts = batch_parts(now, batch_len, rows * width, components)?;
-            let mut reconstruct =
-                || reconstruct_batch(lines, readers, &mut parts[..components], y, width);
+            let mut reconstruct = || {
+                reconstruct_batch(
+                    lines,
+                    readers,
+                    &mut parts[..components],
+                    (y, width),
+                    checked.then_some(&mut *now_integers),
+                )
+            };
             match done {
                 Some(done) => self.finish_batch(
                     transform,
-                    before,
+                    (before, checked.then_some(&*before_integers)),
                     done,
                     (batch_len, components, tasks),
                     Some(&mut reconstruct),
@@ -616,11 +690,12 @@ impl RowOutput<'_, '_, '_> {
             if pipelined {
                 pending = Some((y, rows));
                 halves.swap(0, 1);
+                integers.swap(0, 1);
             } else {
                 let [now, _] = &mut halves;
                 self.finish_batch(
                     transform,
-                    now,
+                    (now, checked.then_some(&integers[0])),
                     (y, rows),
                     (batch_len, components, tasks),
                     None,
@@ -643,7 +718,7 @@ impl RowOutput<'_, '_, '_> {
     fn finish_batch(
         &mut self,
         transform: (&Tile<'_>, bool),
-        buffer: &mut [f32],
+        (buffer, integers): (&mut [f32], Option<&BatchIntegers>),
         (y, rows): (u32, usize),
         (batch_len, components, tasks): (usize, usize, usize),
         alongside: Option<&mut dyn FnMut() -> Result<()>>,
@@ -656,12 +731,12 @@ impl RowOutput<'_, '_, '_> {
         let mct = mct.filter(|_| packed);
         let finished = match alongside {
             Some(alongside) => {
-                let mut finished = Ok(());
+                let mut finished = Ok(0);
                 let mut alongside_result = Ok(());
                 overlap(
                     || {
                         finished = finish_rows(
-                            (transform, mct),
+                            (transform, mct, integers),
                             &mut parts[..components],
                             width,
                             destination,
@@ -673,13 +748,18 @@ impl RowOutput<'_, '_, '_> {
                 alongside_result.and(finished)
             }
             None => finish_rows(
-                (transform, mct),
+                (transform, mct, integers),
                 &mut parts[..components],
                 width,
                 destination,
                 tasks,
             ),
         };
+        #[cfg(test)]
+        if let Ok(rows) = finished {
+            self.integer_rct_rows += rows;
+        }
+        let finished = finished.map(drop);
         let samples = rows * width * components;
         if packed {
             // The rows are in the destination once they are packed, whatever
@@ -758,61 +838,125 @@ fn overlap(spawned: impl FnOnce() + Send, inline: impl FnOnce()) {
     });
 }
 
+/// What a batch of a tile whose inverse RCT follows checked reconstructions
+/// holds besides its rows (see `reversible_exact`): for each component, the
+/// bound its reconstruction gave once it reconstructed the batch, and the
+/// rows that hold its integers, as their `i32` bits, because `f32` can't
+/// hold their samples.
+#[cfg(feature = "parallel")]
+#[derive(Clone, Copy, Default)]
+struct BatchIntegers {
+    bounds: [Option<u64>; 4],
+    rows: [[u64; 8]; 4],
+}
+
+/// A component's part of a [`BatchIntegers`]: its bound and its rows that
+/// hold integers.
+#[cfg(feature = "parallel")]
+type HeldRows<'a> = (&'a mut Option<u64>, &'a mut [u64; 8]);
+
+#[cfg(feature = "parallel")]
+impl BatchIntegers {
+    /// The rows a batch's bitsets cover; batches hold at most 512 rows (see
+    /// `idwt::streamed_batch_rows`).
+    const MAX_ROWS: usize = 512;
+
+    fn holds_integers(&self, component: usize, row: usize) -> bool {
+        self.rows
+            .get(component)
+            .and_then(|rows| rows.get(row / 64))
+            .is_some_and(|bits| bits & (1 << (row % 64)) != 0)
+    }
+}
+
 /// Reconstruct the next `parts[c].len() / width` rows of each component `c`,
 /// from row `first_y`, into `parts[c]`, through its own reader: on the pool,
-/// one component per task.
+/// one component per task. With `integers`, rows whose samples `f32` can't
+/// hold keep their integers there.
 #[cfg(feature = "parallel")]
 fn reconstruct_batch(
     lines: &mut [LineReconstruction<'_>],
     readers: &mut [&mut (dyn SubBandRows + Send)],
     parts: &mut [&mut [f32]],
-    first_y: u32,
-    width: usize,
+    (first_y, width): (u32, usize),
+    integers: Option<&mut BatchIntegers>,
 ) -> Result<()> {
     if readers.len() < lines.len() {
         return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     let mut results: [Result<()>; 4] = core::array::from_fn(|_| Ok(()));
+    let mut unchecked = BatchIntegers::default();
+    let checked = integers.is_some();
+    let integers = integers.unwrap_or(&mut unchecked);
     rayon::in_place_scope(|scope| {
         let mut tasks = lines
             .iter_mut()
             .zip(readers.iter_mut())
             .zip(parts.iter_mut())
-            .zip(results.iter_mut());
+            .zip(results.iter_mut())
+            .zip(integers.bounds.iter_mut().zip(integers.rows.iter_mut()));
         let first = tasks.next();
-        for (((line, reader), part), result) in tasks {
+        for ((((line, reader), part), result), held) in tasks {
             scope.spawn(move |_| {
-                *result = reconstruct_rows_into(line, &mut **reader, part, first_y, width);
+                *result = reconstruct_rows_into(
+                    line,
+                    &mut **reader,
+                    (part, checked.then_some(held)),
+                    (first_y, width),
+                );
             });
         }
-        if let Some((((line, reader), part), result)) = first {
-            *result = reconstruct_rows_into(line, &mut **reader, part, first_y, width);
+        if let Some(((((line, reader), part), result), held)) = first {
+            *result = reconstruct_rows_into(
+                line,
+                &mut **reader,
+                (part, checked.then_some(held)),
+                (first_y, width),
+            );
         }
     });
     results.into_iter().collect()
 }
 
 /// The next rows of `line`, from row `first_y`, through `rows`, into `out`,
-/// `width` samples each.
+/// `width` samples each. With `held`, a row whose samples `f32` can't hold
+/// goes into `out` as its integers' bits, and is marked there, and the
+/// line's bound after the rows is recorded.
 #[cfg(feature = "parallel")]
 fn reconstruct_rows_into(
     line: &mut LineReconstruction<'_>,
     rows: &mut dyn SubBandRows,
-    out: &mut [f32],
-    first_y: u32,
-    width: usize,
+    (out, mut held): (&mut [f32], Option<HeldRows<'_>>),
+    (first_y, width): (u32, usize),
 ) -> Result<()> {
+    if let Some((_, marked)) = held.as_mut() {
+        **marked = [0; 8];
+    }
     for (index, chunk) in out.chunks_exact_mut(width).enumerate() {
-        let (row_y, row) = line
-            .next_row(rows)?
+        let row = line
+            .next_row_final(rows)?
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
         let expected = u32::try_from(index)
             .ok()
             .and_then(|index| first_y.checked_add(index));
-        if Some(row_y) != expected || row.len() != width {
+        if Some(row.y) != expected || row.samples.len() != width {
             return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
-        chunk.copy_from_slice(row);
+        match (row.integers, held.as_mut()) {
+            (Some(integers), Some((_, marked)))
+                if reversible_exact::row_keeps_integers(integers) =>
+            {
+                let bits = marked
+                    .get_mut(index / 64)
+                    .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+                *bits |= 1 << (index % 64);
+                reversible_exact::store_integer_bits(integers, chunk);
+            }
+            _ => chunk.copy_from_slice(row.samples),
+        }
+    }
+    if let Some((bound, _)) = held {
+        *bound = line.output_bound();
     }
     Ok(())
 }
@@ -867,26 +1011,49 @@ impl Rgb8Rows<'_, '_> {
     }
 }
 
-/// One range of a batch's rows: each component's rows and their output.
+/// One range of a batch's rows: each component's rows and their output,
+/// and for a checked tile, what the batch holds as integers from its row
+/// `first`.
 #[cfg(feature = "parallel")]
-struct BatchRows<'p, 'o, 'l> {
+struct BatchRows<'p, 'o, 'l, 'i> {
     parts: [&'p mut [f32]; 4],
     rgb8: Option<Rgb8Rows<'o, 'l>>,
+    integers: Option<(&'i BatchIntegers, usize)>,
 }
 
+/// How a batch's rows are transformed: the tile and whether irreversible
+/// samples round, the RGB8 pack's MCT, and a checked tile's integers.
 #[cfg(feature = "parallel")]
-impl BatchRows<'_, '_, '_> {
+type BatchTransform<'t, 'i> = (
+    (&'t Tile<'t>, bool),
+    Option<DeferredMct>,
+    Option<&'i BatchIntegers>,
+);
+
+#[cfg(feature = "parallel")]
+impl BatchRows<'_, '_, '_, '_> {
     /// Transform the rows one at a time, as [`RowOutput::write`] does, then
     /// pack them into the RGB8 rows if there are any; with the `mct` of
     /// three components and RGB8 rows, each row finishes through
-    /// [`DeferredMct::pack_rgb8_row`] instead.
+    /// [`DeferredMct::pack_rgb8_row`] instead. Returns the rows whose
+    /// inverse RCT ran in integers.
     fn finish(
         mut self,
         ((tile, round_irreversible_output), mct): ((&Tile<'_>, bool), Option<DeferredMct>),
         components: usize,
         width: usize,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         let rows = self.parts[0].len().checked_div(width).unwrap_or(0);
+        if let Some((integers, first)) = self.integers {
+            if !batch_rct_fits(integers, first..first + rows, components) {
+                return self.finish_checked(
+                    (tile, round_irreversible_output),
+                    (integers, first),
+                    components,
+                    width,
+                );
+            }
+        }
         if let (Some(mct), Some(rgb8)) = (mct, self.rgb8.as_mut()) {
             let [red, green, blue, _] = &mut self.parts;
             let samples = red
@@ -897,7 +1064,7 @@ impl BatchRows<'_, '_, '_> {
                 let pixels = rgb8.pixels(index, width)?;
                 mct.pack_rgb8_row([red, green, blue], pixels, crate::color::pack_rgb8);
             }
-            return Ok(());
+            return Ok(0);
         }
         for row in 0..rows {
             let mut outputs: [&mut [f32]; 4] = Default::default();
@@ -912,6 +1079,12 @@ impl BatchRows<'_, '_, '_> {
                 &mut outputs[..components],
             )?;
         }
+        self.pack(width)?;
+        Ok(0)
+    }
+
+    /// Pack the transformed rows into the RGB8 rows, if there are any.
+    fn pack(self, width: usize) -> Result<()> {
         let Some(mut rgb8) = self.rgb8 else {
             return Ok(());
         };
@@ -926,6 +1099,62 @@ impl BatchRows<'_, '_, '_> {
         }
         Ok(())
     }
+
+    /// [`Self::finish`] for a checked tile's rows whose bounds don't show
+    /// the `f32` inverse RCT exact, or some of which hold integers: each row
+    /// whose samples, or largest magnitudes, need it runs the transform in
+    /// integers, then the rows are packed.
+    fn finish_checked(
+        mut self,
+        (tile, round_irreversible_output): (&Tile<'_>, bool),
+        (integers, first): (&BatchIntegers, usize),
+        components: usize,
+        width: usize,
+    ) -> Result<usize> {
+        let rows = self.parts[0].len().checked_div(width).unwrap_or(0);
+        let mut exact_rows = 0;
+        for row in 0..rows {
+            let held: [bool; 4] =
+                core::array::from_fn(|component| integers.holds_integers(component, first + row));
+            let mut outputs: [&mut [f32]; 4] = Default::default();
+            for (output, part) in outputs.iter_mut().zip(self.parts.iter_mut()) {
+                *output = part
+                    .get_mut(row * width..(row + 1) * width)
+                    .unwrap_or_default();
+            }
+            let exact = match &outputs {
+                [red, green, blue, _] => reversible_exact::streamed_rct_needs_integers(
+                    [red, green, blue],
+                    [
+                        held[0].then(|| reversible_exact::integer_bits(red)),
+                        held[1].then(|| reversible_exact::integer_bits(green)),
+                        held[2].then(|| reversible_exact::integer_bits(blue)),
+                    ],
+                    [integers.bounds[0], integers.bounds[1], integers.bounds[2]],
+                ),
+            };
+            store::transform_streamed_rows_held(
+                tile,
+                round_irreversible_output,
+                &mut outputs[..components],
+                (&held[..components], exact),
+            )?;
+            exact_rows += usize::from(exact);
+        }
+        self.pack(width)?;
+        Ok(exact_rows)
+    }
+}
+
+/// Whether a checked tile's batch rows `rows` take the `f32` inverse RCT as
+/// they are: none of them holds integers, and the bounds of the first three
+/// components show the transform exact.
+#[cfg(feature = "parallel")]
+fn batch_rct_fits(integers: &BatchIntegers, rows: Range<usize>, components: usize) -> bool {
+    let holds = rows
+        .clone()
+        .any(|row| (0..components).any(|component| integers.holds_integers(component, row)));
+    !holds && reversible_exact::bounds_fit_rct(&integers.bounds)
 }
 
 /// Transform each component's rows in `parts`, `width` samples each, and
@@ -933,25 +1162,27 @@ impl BatchRows<'_, '_, '_> {
 /// the first spawned on the pool.
 #[cfg(feature = "parallel")]
 fn finish_rows(
-    transform: ((&Tile<'_>, bool), Option<DeferredMct>),
+    (tile_transform, mct, integers): BatchTransform<'_, '_>,
     parts: &mut [&mut [f32]],
     width: usize,
     mut rgb8: Option<Rgb8Rows<'_, '_>>,
     tasks: usize,
-) -> Result<()> {
+) -> Result<usize> {
+    let transform = (tile_transform, mct);
     let components = parts.len();
     let rows = parts
         .first()
         .map_or(0, |part| part.len().checked_div(width).unwrap_or(0));
     if components == 0 || components > 4 || rows == 0 {
-        return Ok(());
+        return Ok(0);
     }
     let range_rows = rows.div_ceil(tasks.clamp(1, 4));
     let mut rest: [&mut [f32]; 4] = Default::default();
     for (rest, part) in rest.iter_mut().zip(parts.iter_mut()) {
         *rest = &mut **part;
     }
-    let mut ranges: [Option<BatchRows<'_, '_, '_>>; 4] = Default::default();
+    let mut ranges: [Option<BatchRows<'_, '_, '_, '_>>; 4] = Default::default();
+    let mut first = 0;
     for range in &mut ranges {
         let take = range_rows.min(rest[0].len() / width);
         if take == 0 {
@@ -975,9 +1206,11 @@ fn finish_rows(
         *range = Some(BatchRows {
             parts: range_parts,
             rgb8: range_rgb8,
+            integers: integers.map(|integers| (integers, first)),
         });
+        first += take;
     }
-    let mut results: [Result<()>; 4] = core::array::from_fn(|_| Ok(()));
+    let mut results: [Result<usize>; 4] = core::array::from_fn(|_| Ok(0));
     rayon::in_place_scope(|scope| {
         let mut jobs = ranges.into_iter().zip(results.iter_mut());
         let first = jobs.next();
@@ -990,7 +1223,7 @@ fn finish_rows(
             *result = range.finish(transform, components, width);
         }
     });
-    results.into_iter().collect()
+    results.into_iter().sum()
 }
 
 /// When a lockstep decode fails, rerun Tier-1 over whole windows one
