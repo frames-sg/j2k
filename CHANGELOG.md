@@ -256,6 +256,14 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   went from 16 s to 0.2 s, and the same RGB8 image, which failed, now
   decodes at half size in 0.34 s. Decoded pixels are unchanged.
 
+- `MetalBatchDecoder` now decodes the code blocks of a tiled image's tiles
+  in one pass per component, and those of several such images of one
+  geometry together, instead of one pass per tile. On an Apple M5 Max a
+  lossless 2048 x 2048 RGB8 image in 256 x 256 tiles went from 360 ms to
+  65 ms (16 ms to 4 ms for HTJ2K), and a batch of four from 560 ms to
+  100 ms; in 512 x 512 tiles, from 106 ms to 43 ms. Decoded pixels are
+  unchanged.
+
 - **Behavior change:** under `Auto`, a half-size Metal decode of a
   codestream with more than one tile now runs on the CPU, as full RGB8
   decodes of such codestreams already did. The routing measurements cover

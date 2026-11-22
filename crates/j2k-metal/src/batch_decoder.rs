@@ -48,6 +48,8 @@ mod sampled_group_tests;
 mod shared_tier1_tests;
 #[cfg(target_os = "macos")]
 mod submission;
+#[cfg(all(test, target_os = "macos"))]
+mod tiled_group_tests;
 
 #[cfg(target_os = "macos")]
 pub use self::contracts::MetalResidentBatch;

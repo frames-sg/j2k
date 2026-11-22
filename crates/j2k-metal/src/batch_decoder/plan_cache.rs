@@ -32,6 +32,7 @@ fn prepare_referenced_gray_plan(
     if image.stores_a_region() {
         crate::engine::prune_prepared_direct_grayscale_plan_to_stores(&mut plan)?;
     }
+    crate::engine::merge_tile_tier1_steps(&mut plan)?;
     Ok(Some(plan))
 }
 
@@ -86,6 +87,7 @@ fn prepare_referenced_color_plan(
     if image.stores_a_region() {
         crate::engine::prune_prepared_direct_color_plan_to_stores(&mut plan)?;
     }
+    crate::engine::merge_color_tile_tier1_steps(&mut plan)?;
     Ok(Some(plan))
 }
 
