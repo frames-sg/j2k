@@ -123,6 +123,8 @@ pub(crate) fn execute_prepared_direct_grayscale_plan(
             &mut status_checks,
             &mut scratch_buffers,
         )?;
+        #[cfg(test)]
+        record_held_bytes_for_test(&retained_buffers, &scratch_buffers, &status_checks);
         let completion = commit_and_wait_metal(&command_buffer);
         let status_retirement = retire_direct_status_checks(
             runtime,
@@ -138,6 +140,25 @@ pub(crate) fn execute_prepared_direct_grayscale_plan(
         completion.and(status_retirement).and(scratch_retirement)?;
         Ok(surface)
     })
+}
+
+/// Records the device bytes a direct command buffer holds when committed.
+#[cfg(test)]
+fn record_held_bytes_for_test(
+    retained_buffers: &[Buffer],
+    scratch_buffers: &[DirectScratchBuffer],
+    status_checks: &[DirectStatusCheck],
+) {
+    super::test_counters::record_direct_command_buffer_bytes(
+        retained_buffers
+            .iter()
+            .chain(
+                scratch_buffers
+                    .iter()
+                    .map(|scratch| scratch.buffer.buffer()),
+            )
+            .chain(status_checks.iter().map(DirectStatusCheck::buffer)),
+    );
 }
 
 /// [`execute_prepared_direct_grayscale_plan`], storing into `destination`
@@ -458,6 +479,12 @@ fn encode_single_command_direct_color_batch(
         )?,
     };
 
+    #[cfg(test)]
+    record_held_bytes_for_test(
+        &metadata.retained_buffers,
+        &metadata.scratch_buffers,
+        &metadata.status_checks,
+    );
     command_buffer.commit();
     complete_direct_color_batch_command(
         runtime,

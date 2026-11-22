@@ -176,6 +176,9 @@ See [Metal decode](../crates/j2k-c/docs/api.md#metal-decode).
   `MetalDirectFallback`.
 - The full-image and tile-batch decodes also handle RGB with subsampled
   components.
+- A full-image decode of a tiled codestream works on a group of tiles at a
+  time and holds at most 512 MiB of device memory besides its output; a tile
+  too large to decode within that returns an error.
 - Under `Auto`, full RGB8 and half-size decodes of a codestream with more
   than one tile run on the CPU: the routing measurements cover single-tile
   images only.

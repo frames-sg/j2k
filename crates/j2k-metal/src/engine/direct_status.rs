@@ -42,6 +42,15 @@ pub(super) enum DirectStatusRetirementMode {
 }
 
 impl DirectStatusCheck {
+    #[cfg(test)]
+    pub(super) fn buffer(&self) -> &Buffer {
+        match self {
+            Self::Classic { buffer, .. }
+            | Self::ClassicShared { buffer, .. }
+            | Self::Ht { buffer, .. } => buffer,
+        }
+    }
+
     fn attributed_sources_mut(&mut self, state: &'static str) -> Result<&mut Vec<usize>, Error> {
         let (len, source_indices) = match self {
             Self::Classic {

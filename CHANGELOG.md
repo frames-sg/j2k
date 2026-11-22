@@ -226,12 +226,14 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   CPU decoder refuses to produce.
 
 - Explicit Metal decodes of a whole JPEG 2000 or HTJ2K image made of several
-  tiles now plan all the tiles once and decode them together, with every
-  tile's code blocks in one pass per component. Before, each sub-band of each
-  tile was a separate GPU round trip. On an Apple M5 Max, a lossless
-  2048 x 2048 RGB8 image in 256 x 256 tiles went from 11.2 s to 25 ms for
-  Part 1 (the CPU takes 46 ms) and from 1.7 s to 9 ms for HTJ2K, and its
-  Gray8 version from 3.1 s to 19 ms; decoded pixels are unchanged.
+  tiles now decode a group of tiles at a time, with the group's code blocks in
+  one pass per component, instead of one GPU round trip per sub-band of each
+  tile. On an Apple M5 Max, a lossless 2048 x 2048 RGB8 image in 256 x 256
+  tiles went from 11.2 s to 25 ms for Part 1 (the CPU takes 46 ms) and from
+  1.7 s to 9 ms for HTJ2K. A group holds at most 512 MiB of device memory
+  besides the output, so a 16384 x 16384 Gray8 image in 1024 x 1024 tiles,
+  which failed before, now decodes in 0.75 s (45 ms for HTJ2K) with under
+  700 MiB; decoded pixels are unchanged.
 
 - **Behavior change:** under `Auto`, a half-size Metal decode of a
   codestream with more than one tile now runs on the CPU, as full RGB8

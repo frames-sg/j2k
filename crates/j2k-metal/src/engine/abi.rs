@@ -33,6 +33,18 @@ pub(crate) struct J2kCopyInterleavedParams {
 #[cfg(target_os = "macos")]
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct J2kCopyRowsParams {
+    pub(crate) row_bytes: u32,
+    pub(crate) rows: u32,
+    pub(crate) src_offset: u32,
+    pub(crate) src_stride: u32,
+    pub(crate) dst_offset: u32,
+    pub(crate) dst_stride: u32,
+}
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct J2kLosslessDeinterleaveParams {
     pub(crate) src_width: u32,
     pub(crate) src_height: u32,
@@ -1165,6 +1177,7 @@ impl_gpu_readback_abi!(
     J2kValidateBytesParams,
     J2kValidateBytesStatus,
     J2kCopyInterleavedParams,
+    J2kCopyRowsParams,
     J2kLosslessDeinterleaveParams,
     J2kFusedInputMctParams,
     J2kLosslessCoefficientJob,

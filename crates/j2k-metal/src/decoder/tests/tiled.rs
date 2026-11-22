@@ -3,8 +3,12 @@
 //! Full-image explicit Metal decodes of multi-tile codestreams.
 
 use super::*;
+use crate::decoder::tiled::{
+    reset_tile_groups_for_test, set_tile_group_budget_for_test, tile_groups_for_test,
+};
 use crate::engine::{
-    metal_command_buffers_for_test, reset_metal_command_buffers_for_test,
+    metal_command_buffers_for_test, peak_direct_command_buffer_bytes_for_test,
+    reset_metal_command_buffers_for_test, reset_peak_direct_command_buffer_bytes_for_test,
     reset_retired_tier1_status_checks_for_test, retired_tier1_status_checks_for_test,
 };
 
@@ -181,6 +185,111 @@ fn tiled_full_decode_reuses_the_decoder_plan() {
     ));
     assert_eq!(first.as_bytes().expect("first pixels").as_ref(), expected);
     assert_eq!(second.as_bytes().expect("second pixels").as_ref(), expected);
+}
+
+/// Restores the default tile-group budget when a test ends.
+struct GroupBudget;
+
+impl GroupBudget {
+    fn set(budget: usize) -> Self {
+        set_tile_group_budget_for_test(Some(budget));
+        Self
+    }
+}
+
+impl Drop for GroupBudget {
+    fn drop(&mut self) {
+        set_tile_group_budget_for_test(None);
+    }
+}
+
+/// One explicit Metal decode: its pixels, the tile groups it took, and the
+/// most device bytes one of its command buffers held.
+fn budgeted_decode(bytes: &[u8], fmt: PixelFormat) -> (Vec<u8>, usize, usize) {
+    reset_tile_groups_for_test();
+    reset_peak_direct_command_buffer_bytes_for_test();
+    let pixels = metal_decode(bytes, fmt, None).pixels;
+    (
+        pixels,
+        tile_groups_for_test(),
+        peak_direct_command_buffer_bytes_for_test(),
+    )
+}
+
+/// A tiled image whose working set is over the device budget decodes in
+/// several groups of tiles, each command buffer holding no more than the
+/// budget, to the same pixels. One plan of every tile held the whole
+/// image's working set until it completed.
+#[test]
+fn tiled_full_decode_splits_into_groups_under_the_device_budget() {
+    if !should_run_metal_runtime()
+        || !j2k_test_support::run_under_metal_api_validation(
+            module_path!(),
+            "tiled_full_decode_splits_into_groups_under_the_device_budget",
+        )
+    {
+        return;
+    }
+    let cases = [
+        (1, PixelFormat::Gray8),
+        (3, PixelFormat::Rgb8),
+        (3, PixelFormat::Rgb16),
+    ];
+    for ht in [false, true] {
+        for (components, fmt) in cases {
+            let label = format!("ht={ht} {fmt:?}");
+            let bytes = tiled_fixture(components, ht);
+            let expected = cpu_pixels(&bytes, fmt);
+            let (pixels, groups, whole_image_bytes) = budgeted_decode(&bytes, fmt);
+            assert_eq!(pixels, expected, "{label}: one group matches the CPU");
+            assert_eq!(groups, 1, "{label}: the default budget takes one group");
+
+            let budget = whole_image_bytes / 3;
+            let _budget = GroupBudget::set(budget);
+            let (pixels, groups, peak_bytes) = budgeted_decode(&bytes, fmt);
+            assert_eq!(pixels, expected, "{label}: tile groups match the CPU");
+            assert!(
+                (3..=TILES).contains(&groups),
+                "{label}: {groups} groups for a third of {whole_image_bytes} bytes"
+            );
+            assert!(
+                peak_bytes <= budget,
+                "{label}: a group held {peak_bytes} bytes over its {budget}-byte budget"
+            );
+        }
+    }
+}
+
+/// A tile that alone needs more device memory than a group may hold fails
+/// with the allocation-size error an oversized single-tile image returns.
+#[test]
+fn tiled_full_decode_rejects_a_tile_over_the_device_budget() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let bytes = tiled_fixture(1, false);
+    let _budget = GroupBudget::set(4096);
+    let error = J2kDecoder::new(&bytes)
+        .expect("Metal decoder")
+        .decode_request_to_device(MetalDecodeRequest::full(
+            PixelFormat::Gray8,
+            BackendRequest::Metal,
+        ))
+        .err()
+        .expect("a 64 x 64 tile is over a 4 KiB budget");
+    assert!(
+        matches!(
+            error,
+            Error::MetalSupport {
+                source: j2k_metal_support::MetalSupportError::BufferAllocationTooLarge {
+                    cap: 4096,
+                    ..
+                },
+                ..
+            }
+        ),
+        "{error:?}"
+    );
 }
 
 /// The routing measurements cover single-tile codestreams, so `Auto` sends a

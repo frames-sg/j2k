@@ -197,6 +197,10 @@ use self::resident_stage_timing::{
 };
 #[cfg(target_os = "macos")]
 mod shader_source;
+#[cfg(target_os = "macos")]
+mod surface_window;
+#[cfg(target_os = "macos")]
+pub(crate) use self::surface_window::{copy_surface_into_window, SurfaceWindow};
 #[cfg(test)]
 mod test_counters;
 #[cfg(test)]
@@ -210,7 +214,7 @@ pub(crate) use self::test_counters::{
     hybrid_stacked_component_batches_for_test, idwt97_stage_sequences_for_test,
     idwt_host_transfer_counters_for_test, lossless_deinterleave_rct_fused_dispatches_for_test,
     metal_command_buffers_for_test, metal_compute_encoders_for_test,
-    reset_classic_gpu_token_pack_dispatches_for_test,
+    peak_direct_command_buffer_bytes_for_test, reset_classic_gpu_token_pack_dispatches_for_test,
     reset_classic_split_mq_byte_gpu_token_pack_dispatches_for_test,
     reset_classic_tier1_runs_for_test, reset_direct_destination_event_bridge_for_test,
     reset_direct_tier1_input_buffer_prepares_for_test,
@@ -221,6 +225,7 @@ pub(crate) use self::test_counters::{
     reset_idwt_host_transfer_counters_for_test,
     reset_lossless_deinterleave_rct_fused_dispatches_for_test,
     reset_metal_command_buffers_for_test, reset_metal_compute_encoders_for_test,
+    reset_peak_direct_command_buffer_bytes_for_test,
     reset_resident_codestream_command_buffer_waits_for_test,
     reset_resident_gpu_timestamp_queries_for_test, reset_retired_tier1_status_checks_for_test,
     reset_shared_classic_tier1_passes_for_test, reset_stacked_component_batches_for_test,
