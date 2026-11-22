@@ -12,7 +12,10 @@ transcoding have their own GPU crates, covered in [JPEG](jpeg.md#gpu-jpeg) and
 The CPU still reads the file's structure: headers, packets, and where each
 code block's data is. The GPU does the expensive parts: block decoding,
 dequantization, the inverse wavelet transform, color conversion, and writing
-out pixels. Decoded pixels can stay in GPU memory and go straight into a
+out pixels. For classic (Part 1) JPEG 2000, whose block decoding is serial
+within each code block, Metal can also hand part of the block decoding to
+CPU threads so both work at once; the inverse transform, color conversion,
+and output still run on the GPU, also under an explicit Metal request. Decoded pixels can stay in GPU memory and go straight into a
 GPU-side pipeline without a copy back to the CPU. The result's `residency()`
 says where the pixels are, for example `SurfaceResidency::CudaResidentDecode`
 or `MetalResidentDecode`.
