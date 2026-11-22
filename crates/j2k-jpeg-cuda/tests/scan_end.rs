@@ -15,7 +15,7 @@ use j2k_core::{
 };
 use j2k_jpeg::{DecodeOptions, DecodeRequest, JpegError, JpegView};
 use j2k_jpeg_cuda::{Codec, CudaSession, Decoder, Surface};
-use j2k_test_support::{jpeg_scan_tail_cases, with_jpeg_scan_tail, ScanTailOutcome};
+use j2k_test_support::{jpeg_scan_tail_cases, with_jpeg_scan_tail};
 
 fn seed(subsampling: j2k_jpeg::JpegSubsampling, size: (u32, u32), restart: Option<u16>) -> Vec<u8> {
     let (width, height) = size;
@@ -46,22 +46,6 @@ fn cpu_decode(bytes: &[u8], strict: bool) -> Result<Vec<u8>, JpegError> {
     j2k_jpeg::Decoder::from_view(view)
         .and_then(|decoder| decoder.decode_request(DecodeRequest::full(PixelFormat::Rgb8)))
         .map(|(pixels, _)| pixels)
-}
-
-/// Whether CPU decode of an input that ends straight after the scan's data,
-/// without EOI, failed because its last Huffman code's lookahead passed the
-/// end of the input. The restart-coded CPU routes do; CUDA, which walks the
-/// scan with EOI appended, decodes such inputs. That difference predates the
-/// rule for what follows the last MCU and is not this test's.
-fn lookahead_passes_the_input(cpu: &Result<Vec<u8>, JpegError>, outcome: ScanTailOutcome) -> bool {
-    outcome == ScanTailOutcome::MissingEoi
-        && matches!(
-            cpu,
-            Err(JpegError::HuffmanDecode {
-                reason: j2k_jpeg::HuffmanFailure::TableExhausted,
-                ..
-            })
-        )
 }
 
 fn surface_bytes(surface: &Surface) -> Result<Vec<u8>, String> {
@@ -141,9 +125,6 @@ fn explicit_cuda_judges_what_follows_the_last_mcu_as_cpu_decode_does() {
             let bytes = with_jpeg_scan_tail(clean, &case.tail);
             for strict in [true, false] {
                 let cpu = cpu_decode(&bytes, strict);
-                if lookahead_passes_the_input(&cpu, case.outcome) {
-                    continue;
-                }
                 let label = format!("{name} {} strict={strict}", case.name);
                 compare(
                     &label,
@@ -154,10 +135,8 @@ fn explicit_cuda_judges_what_follows_the_last_mcu_as_cpu_decode_does() {
             }
             // Tile batches decode with the default, strict options.
             let cpu = cpu_decode(&bytes, true);
-            if !lookahead_passes_the_input(&cpu, case.outcome) {
-                let label = format!("{name} {} batch", case.name);
-                compare(&label, cpu, cuda_batch(&bytes, &mut session), &mut failures);
-            }
+            let label = format!("{name} {} batch", case.name);
+            compare(&label, cpu, cuda_batch(&bytes, &mut session), &mut failures);
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

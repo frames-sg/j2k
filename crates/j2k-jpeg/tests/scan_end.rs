@@ -5,8 +5,8 @@
 //! scan, and ignored by regions that stop before it.
 
 use j2k_jpeg::{
-    DecodeOptions, DecodeOutcome, DecodeRequest, Decoder, Downscale, HuffmanFailure, JpegError,
-    JpegView, PixelFormat, Rect, Warning,
+    DecodeOptions, DecodeOutcome, DecodeRequest, Decoder, Downscale, JpegError, JpegView,
+    PixelFormat, Rect, Warning,
 };
 use j2k_test_support::{jpeg_scan_tail_cases, with_jpeg_scan_tail, ScanTailOutcome};
 
@@ -205,9 +205,6 @@ fn what_follows_the_last_mcu_is_judged_alike_on_every_request() {
                 for strict in [true, false] {
                     let label = format!("{} {} strict={strict} {request:?}", seed.name, case.name);
                     let result = decode(&bytes, strict, request);
-                    if lookahead_passes_the_input(&result, case.outcome) {
-                        continue;
-                    }
                     if !reads_end {
                         let (pixels, outcome) =
                             result.unwrap_or_else(|error| panic!("{label}: {error}"));
@@ -224,24 +221,6 @@ fn what_follows_the_last_mcu_is_judged_alike_on_every_request() {
             }
         }
     }
-}
-
-/// Whether a route failed on an input that ends without a marker because a
-/// Huffman code's lookahead passed the end of the input, before the end of
-/// the scan was judged. Some routes do so under either policy whatever the
-/// rule for the end of the scan; that limit is not this test's.
-fn lookahead_passes_the_input(
-    result: &Result<(Vec<u8>, DecodeOutcome), JpegError>,
-    outcome: ScanTailOutcome,
-) -> bool {
-    outcome == ScanTailOutcome::MissingEoi
-        && matches!(
-            result,
-            Err(JpegError::HuffmanDecode {
-                reason: HuffmanFailure::TableExhausted,
-                ..
-            })
-        )
 }
 
 fn check_outcome(
@@ -316,6 +295,62 @@ fn extraneous_data_and_a_missing_eoi_join_any_number_of_header_warnings() {
                 },
                 Warning::MissingEoi
             ]
+        );
+    }
+}
+
+/// An input that ends without a marker decodes as the same input with EOI
+/// appended does, wherever it ends: the same pixels with a missing-EOI
+/// warning added when the scan's data is all there, and an error when it is
+/// not. The GPU backends walk such a scan with EOI appended, so this is also
+/// what keeps them and CPU decode accepting the same inputs.
+#[test]
+fn an_input_that_ends_early_decodes_as_it_does_with_eoi_appended() {
+    for seed in seeds() {
+        let body = seed.bytes.strip_suffix(&[0xff, 0xd9]).expect("clean seed");
+        let scan_start = body
+            .windows(2)
+            .rposition(|pair| pair == [0xff, 0xda])
+            .expect("SOS");
+        // Every end in the last restart intervals, and a spread of earlier ones.
+        let ends = (scan_start + 16..body.len().saturating_sub(96))
+            .step_by(37)
+            .chain(body.len().saturating_sub(96).max(scan_start + 16)..=body.len());
+        let (mut decoded, mut failed) = (0_usize, 0_usize);
+        for end in ends {
+            let cut = &body[..end];
+            let terminated = [cut, &[0xff, 0xd9]].concat();
+            for (request, _) in requests(&seed) {
+                for strict in [true, false] {
+                    let label = format!("{} end={end} strict={strict} {request:?}", seed.name);
+                    match (
+                        decode(cut, strict, request),
+                        decode(&terminated, strict, request),
+                    ) {
+                        (Ok((pixels, outcome)), Ok((expected, with_eoi))) => {
+                            assert!(pixels == expected, "{label}: pixels");
+                            assert_eq!(outcome.recovered, with_eoi.recovered, "{label}");
+                            let mut warnings = outcome.warnings;
+                            if warnings != with_eoi.warnings {
+                                assert_eq!(warnings.pop(), Some(Warning::MissingEoi), "{label}");
+                                assert_eq!(warnings, with_eoi.warnings, "{label}");
+                            }
+                            decoded += 1;
+                        }
+                        (Err(_), Err(_)) => failed += 1,
+                        (cut, terminated) => panic!(
+                            "{label}: {:?} without EOI, {:?} with it",
+                            cut.map(|(_, outcome)| outcome),
+                            terminated.map(|(_, outcome)| outcome)
+                        ),
+                    }
+                }
+            }
+        }
+        assert!(
+            decoded > 0 && failed > 0,
+            "{}: {decoded} decoded, {failed} failed",
+            seed.name
         );
     }
 }

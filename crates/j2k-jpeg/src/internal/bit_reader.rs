@@ -67,7 +67,8 @@ pub(crate) struct BitReader<'a> {
     marker: Option<u8>,
     /// Cursor immediately after the observed marker code, including FF fill.
     marker_end: usize,
-    /// Permit libjpeg-compatible synthetic lookahead at physical EOF.
+    /// Pad Huffman lookahead at the end of the input as at a marker, so a
+    /// scan cut off before its terminating marker decodes as if EOI followed.
     allow_eof_padding: bool,
 }
 
@@ -75,10 +76,17 @@ impl<'a> BitReader<'a> {
     /// Build a reader over an entropy-coded scan. `bytes` must start at the
     /// first entropy byte — i.e. the byte *after* an SOS payload, what
     /// `ParsedHeader.sos_offset` points at.
+    ///
+    /// The end of `bytes` ends the scan as an EOI marker would: a file with
+    /// all its entropy data and no EOI decodes like the same file with one,
+    /// and the scan's finish reports `Warning::MissingEoi`.
     pub(crate) fn new(bytes: &'a [u8]) -> Self {
-        Self::new_with_eof_padding(bytes, false)
+        Self::new_with_eof_padding(bytes, true)
     }
 
+    /// [`Self::new`], with the end of `bytes` ending the scan only when
+    /// `allow_eof_padding` is set. Without it, Huffman lookahead that runs
+    /// off the end of the input is an error.
     pub(crate) fn new_with_eof_padding(bytes: &'a [u8], allow_eof_padding: bool) -> Self {
         Self {
             bytes,
@@ -214,9 +222,10 @@ impl<'a> BitReader<'a> {
     /// over-read yields invalid Huffman codes rather than spurious short-code
     /// matches.
     ///
-    /// Physical EOF normally returns `TableExhausted`. The progressive parser
-    /// can explicitly permit the same one-bit lookahead policy when it has
-    /// recorded EOF as the scan boundary and retained `Warning::MissingEoi`.
+    /// The end of the input pads the same way unless the reader was built
+    /// without EOF padding, which returns `TableExhausted` there. Only `0xFF`
+    /// fill bytes left at the end, the start of a marker that was cut off,
+    /// count as the end of the input.
     #[expect(
         clippy::inline_always,
         reason = "measured bit-buffer hot path requires cross-helper inlining"
@@ -244,9 +253,9 @@ impl<'a> BitReader<'a> {
         let mut refilled = false;
         while self.bits < n {
             if !self.refill_one_byte() {
-                if self.marker.is_none()
-                    && !(self.allow_eof_padding && self.pos == self.bytes.len())
-                {
+                // No byte and no marker: the input is used up, or only the
+                // `0xFF` fill bytes of a marker that was cut off remain.
+                if self.marker.is_none() && !self.allow_eof_padding {
                     return None;
                 }
                 while self.bits < n {
@@ -565,7 +574,7 @@ impl<'a> BitReader<'a> {
             synthetic_pushed: 0,
             marker: None,
             marker_end: 0,
-            allow_eof_padding: false,
+            allow_eof_padding: true,
         }
     }
 }
@@ -828,6 +837,40 @@ pub(crate) mod tests {
                 ..
             }
         ));
+    }
+
+    /// Huffman lookahead past the end of the input, or past the fill bytes
+    /// of a marker that was cut off, is padded with ones and leaves the data
+    /// read so far where it ended. Value bits are never padded, and a reader
+    /// built without EOF padding fails the lookahead.
+    #[test]
+    fn huffman_lookahead_is_padded_at_the_end_of_the_input() {
+        for data in [&[0x55u8][..], &[0x55, 0xFF], &[0x55, 0xFF, 0xFF]] {
+            let mut br = BitReader::new(data);
+            br.ensure_bits_padded(16).unwrap();
+            assert_eq!(br.peek_bits(16), 0x55FF);
+            br.consume_bits(8);
+            assert_eq!(br.unread_real_bits(), 0);
+            assert_eq!(br.data_end(), 1);
+            assert_eq!(br.take_marker(), None);
+
+            let mut value = BitReader::new(data);
+            assert_eq!(value.read_bits(8).unwrap(), 0x55);
+            assert!(value.read_bits(1).is_err());
+
+            let mut restored = BitReader::from_snapshot(data, BitReader::new(data).snapshot());
+            restored.ensure_bits_padded(16).unwrap();
+            assert_eq!(restored.peek_bits(16), 0x55FF);
+
+            let mut unpadded = BitReader::new_with_eof_padding(data, false);
+            assert!(matches!(
+                unpadded.ensure_bits_padded(16),
+                Err(JpegError::HuffmanDecode {
+                    reason: HuffmanFailure::TableExhausted,
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]

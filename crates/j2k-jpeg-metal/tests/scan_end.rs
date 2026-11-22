@@ -17,7 +17,7 @@ use j2k_jpeg::{DecodeOptions, DecodeRequest, DecoderContext, JpegView};
 use j2k_jpeg_metal::{
     Codec, Decoder, MetalBackendSession, MetalDecodeRequest, MetalSession, ScratchPool,
 };
-use j2k_test_support::{jpeg_scan_tail_cases, with_jpeg_scan_tail, ScanTailOutcome};
+use j2k_test_support::{jpeg_scan_tail_cases, with_jpeg_scan_tail};
 
 fn should_run_metal_runtime() -> bool {
     j2k_test_support::metal_runtime_gate(module_path!())
@@ -143,25 +143,6 @@ fn cpu_decode(
         .map(|(pixels, _)| pixels)
 }
 
-/// Whether CPU decode of an input that ends straight after the scan's data,
-/// without EOI, failed because its last Huffman code's lookahead passed the
-/// end of the input. The restart-coded CPU routes do; Metal, which walks the
-/// scan with EOI appended, decodes such inputs. That difference predates the
-/// rule for what follows the last MCU and is not this test's.
-fn lookahead_passes_the_input(
-    cpu: &Result<Vec<u8>, j2k_jpeg::JpegError>,
-    outcome: ScanTailOutcome,
-) -> bool {
-    outcome == ScanTailOutcome::MissingEoi
-        && matches!(
-            cpu,
-            Err(j2k_jpeg::JpegError::HuffmanDecode {
-                reason: j2k_jpeg::HuffmanFailure::TableExhausted,
-                ..
-            })
-        )
-}
-
 fn metal_bytes(surface: &j2k_jpeg_metal::Surface) -> Result<Vec<u8>, String> {
     if surface.residency() != SurfaceResidency::MetalResidentDecode {
         return Err(format!("residency {:?}", surface.residency()));
@@ -262,9 +243,6 @@ fn explicit_metal_judges_what_follows_the_last_mcu_as_cpu_decode_does() {
                         })
                         .and_then(|surface| metal_bytes(&surface));
                     let cpu = cpu_decode(&bytes, strict, request);
-                    if lookahead_passes_the_input(&cpu, case.outcome) {
-                        continue;
-                    }
                     if compare(&label, cpu, metal, &mut failures) {
                         accepted += 1;
                     } else {
@@ -282,16 +260,12 @@ fn explicit_metal_judges_what_follows_the_last_mcu_as_cpu_decode_does() {
                     })
                     .and_then(|surface| metal_bytes(&surface));
                 let cpu = cpu_decode(&bytes, strict, DecodeRequest::full(fmt));
-                if !lookahead_passes_the_input(&cpu, case.outcome) {
-                    compare(&label, cpu, metal, &mut failures);
-                }
+                compare(&label, cpu, metal, &mut failures);
             }
             // Tile batches decode with the default, strict options.
             let label = format!("{name} {} batch", case.name);
             let cpu = cpu_decode(&bytes, true, DecodeRequest::full(PixelFormat::Rgb8));
-            if !lookahead_passes_the_input(&cpu, case.outcome) {
-                compare(&label, cpu, batch_rgb8(&bytes, &session), &mut failures);
-            }
+            compare(&label, cpu, batch_rgb8(&bytes, &session), &mut failures);
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
