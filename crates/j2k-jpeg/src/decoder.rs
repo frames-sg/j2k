@@ -354,8 +354,6 @@ struct PreparedLosslessScan {
     point_transform: u8,
     restart_interval: Option<u16>,
     entropy_offset: usize,
-    /// Marker ending the entropy data (`0xD9` for EOI, zero at EOF).
-    terminal_code: u8,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -29,18 +29,49 @@ const fn may_follow_last_mcu(code: u8) -> bool {
     matches!(code, 0xd0..=0xd7 | 0xd9 | 0xdc | 0xe0..=0xef | 0xfe)
 }
 
+/// Where the `APPn` and COM segments that lie straight after `from` in `bytes`
+/// end: `from` when no such segment starts there, after any `0xFF` fill
+/// bytes. A segment that runs past the end of the input isn't skipped.
+fn skip_metadata_segments(bytes: &[u8], from: usize) -> usize {
+    let mut end = from;
+    while let Some(EntropyMarker::Marker {
+        fill_start,
+        code_pos,
+        code: 0xe0..=0xef | 0xfe,
+    }) = next_entropy_marker(bytes, end)
+    {
+        let Some(&[high, low]) = bytes
+            .get(code_pos + 1..)
+            .and_then(|rest| rest.first_chunk::<2>())
+        else {
+            break;
+        };
+        let length = usize::from(u16::from_be_bytes([high, low]));
+        let next = code_pos + 1 + length;
+        if fill_start != end || length < 2 || next > bytes.len() {
+            break;
+        }
+        end = next;
+    }
+    end
+}
+
 /// The warnings left by what follows a scan's last MCU, whose entropy-coded
 /// data ends at `data_end` in `bytes`, or the error it is.
 ///
 /// T.81 B.2.1 puts EOI there, after any `0xFF` fill bytes (B.1.1.2): that
 /// leaves no warning, and an input that ends first leaves
-/// [`Warning::MissingEoi`]. Other bytes before the marker, or a marker other
-/// than EOI, are [`Warning::ExtraneousData`], a recovery, when the marker is
-/// one [`may_follow_last_mcu`] accepts; any other marker is an
+/// [`Warning::MissingEoi`]. `APPn` and COM segments straight after the data
+/// are metadata that doesn't affect samples, as libjpeg-turbo reads them:
+/// they are skipped, and what follows them is judged in their place. Other
+/// bytes before the marker, or a marker other than EOI, are
+/// [`Warning::ExtraneousData`], a recovery, when the marker is one
+/// [`may_follow_last_mcu`] accepts; any other marker is an
 /// [`JpegError::UnexpectedMarker`] error. Every route judges the bytes from
 /// the same `data_end`, wherever its reader's prefetch stopped, so all of
 /// them accept and reject the same streams.
 pub(crate) fn scan_end_warnings(bytes: &[u8], data_end: usize) -> Result<Vec<Warning>, JpegError> {
+    let data_end = skip_metadata_segments(bytes, data_end);
     let (extraneous_end, marker) = match next_entropy_marker(bytes, data_end) {
         Some(EntropyMarker::Marker {
             fill_start,

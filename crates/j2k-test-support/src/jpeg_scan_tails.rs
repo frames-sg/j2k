@@ -7,11 +7,11 @@
 /// How CPU decode of a whole image judges a scan tail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScanTailOutcome {
-    /// EOI after any `0xFF` fill bytes: decoded under both policies, without
-    /// a warning.
+    /// EOI after any `0xFF` fill bytes and `APPn` or COM segments: decoded
+    /// under both policies, without a warning.
     Accepted,
-    /// The input ends after the data and any fill bytes: decoded under both
-    /// policies with a missing-EOI warning.
+    /// The input ends after the data and any fill bytes and `APPn` or COM
+    /// segments: decoded under both policies with a missing-EOI warning.
     MissingEoi,
     /// Extraneous data: strict decoding requires a recovery, and lenient
     /// decoding decodes with an extraneous-data warning of these `bytes`
@@ -64,8 +64,9 @@ const REJECTED_MARKERS: &[(u8, &[u8])] = &[
 ///
 /// They are EOI with and without fill, the end of the input, extraneous
 /// bytes (including a stuffed `FF 00` pair) before EOI, fill, each accepted
-/// and each rejected marker, and the end of the input, and those markers
-/// straight after the data.
+/// and each rejected marker, and the end of the input, those markers
+/// straight after the data, and `APPn` and COM segments straight after the
+/// data with each of those after them.
 #[must_use]
 pub fn jpeg_scan_tail_cases() -> Vec<ScanTailCase> {
     let mut cases = vec![
@@ -124,12 +125,18 @@ pub fn jpeg_scan_tail_cases() -> Vec<ScanTailCase> {
         cases.push(case(
             &format!("{marker:02x}"),
             &[segment, EOI],
-            ScanTailOutcome::Recovery {
-                bytes: 0,
-                marker: Some(marker),
+            // An APPn or COM segment straight after the data is metadata.
+            if matches!(marker, 0xe0..=0xef | 0xfe) {
+                ScanTailOutcome::Accepted
+            } else {
+                ScanTailOutcome::Recovery {
+                    bytes: 0,
+                    marker: Some(marker),
+                }
             },
         ));
     }
+    cases.extend(metadata_segment_cases());
     cases.push(case(
         "fill-d3",
         &[&[0xff], ACCEPTED_MARKERS[0].1, EOI],
@@ -146,6 +153,46 @@ pub fn jpeg_scan_tail_cases() -> Vec<ScanTailCase> {
         ));
     }
     cases
+}
+
+/// Tails that start with `APPn` or COM segments straight after the data.
+/// What follows the segments is judged as if it followed the data, and a
+/// segment the input cuts off is no segment.
+fn metadata_segment_cases() -> Vec<ScanTailCase> {
+    let (app1, com) = (ACCEPTED_MARKERS[1].1, ACCEPTED_MARKERS[2].1);
+    let recovery = |bytes, marker| ScanTailOutcome::Recovery { bytes, marker };
+    vec![
+        case("fill-fe", &[&[0xff], com, EOI], ScanTailOutcome::Accepted),
+        case("e1-fe", &[app1, com, EOI], ScanTailOutcome::Accepted),
+        case("fe-end", &[com], ScanTailOutcome::MissingEoi),
+        case(
+            "fe-fill-end",
+            &[com, &[0xff, 0xff]],
+            ScanTailOutcome::MissingEoi,
+        ),
+        case(
+            "fe-junk1-eoi",
+            &[com, &[0x00], EOI],
+            recovery(1, Some(0xd9)),
+        ),
+        case("fe-junk1-end", &[com, &[0x00]], recovery(1, None)),
+        case(
+            "fe-d3",
+            &[com, ACCEPTED_MARKERS[0].1, EOI],
+            recovery(0, Some(0xd3)),
+        ),
+        case(
+            "fe-junk1-fe",
+            &[com, &[0x00], com, EOI],
+            recovery(1, Some(0xfe)),
+        ),
+        case(
+            "fe-c4",
+            &[com, REJECTED_MARKERS[0].1, EOI],
+            ScanTailOutcome::Rejected { marker: 0xc4 },
+        ),
+        case("fe-cut", &[&com[..5]], recovery(0, Some(0xfe))),
+    ]
 }
 
 fn case(name: &str, parts: &[&[u8]], outcome: ScanTailOutcome) -> ScanTailCase {

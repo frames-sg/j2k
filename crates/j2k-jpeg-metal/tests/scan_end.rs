@@ -17,7 +17,7 @@ use j2k_jpeg::{DecodeOptions, DecodeRequest, DecoderContext, JpegView};
 use j2k_jpeg_metal::{
     Codec, Decoder, MetalBackendSession, MetalDecodeRequest, MetalSession, ScratchPool,
 };
-use j2k_test_support::{jpeg_scan_tail_cases, with_jpeg_scan_tail};
+use j2k_test_support::{jpeg_scan_tail_cases, with_jpeg_scan_tail, ScanTailOutcome};
 
 fn should_run_metal_runtime() -> bool {
     j2k_test_support::metal_runtime_gate(module_path!())
@@ -273,7 +273,10 @@ fn explicit_metal_judges_what_follows_the_last_mcu_as_cpu_decode_does() {
         accepted > 500 && rejected > 500,
         "{accepted} accepted, {rejected} rejected"
     );
-    assert_eq!(gpu_only, 16, "eoi, fill-eoi, end and fill-end on 4 seeds");
+    assert_eq!(
+        gpu_only, 40,
+        "the ten tails that end in EOI or the end of the input, after fill and APPn or COM segments, on 4 seeds"
+    );
 }
 
 /// Lossless frames coded in several scans: what follows each scan's last

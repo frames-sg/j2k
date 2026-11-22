@@ -85,9 +85,10 @@ let decoder = Decoder::from_view(JpegView::parse_with_options(&bytes, options)?)
   every component at its final approximation. A file that does end with EOI
   may stop its progressive script early.
 - In a single-scan file, EOI follows the last MCU, after any `0xFF` fill
-  bytes. Other bytes there, or another marker in place of EOI, are
-  extraneous data, which needs recovery. Lenient decoding accepts it with
-  the `ExtraneousData` warning when the marker is EOI, a restart marker, an
+  bytes. APPn and COM segments there are metadata and are skipped. Other
+  bytes there, or another marker in place of EOI, are extraneous data,
+  which needs recovery. Lenient decoding accepts it with the
+  `ExtraneousData` warning when the marker is EOI, a restart marker, an
   APPn or COM segment, or DNL, as libjpeg-turbo does. Any other marker there
   is an error either way. A file that ends there, with all its image data
   and no EOI, decodes with the `MissingEoi` warning under either policy. A

@@ -111,11 +111,12 @@ impl Decoder<'_> {
             entropy_offset: scan.entropy_offset,
             // The header walk ends a scan at the next marker that isn't a
             // restart marker. After the frame's last scan that is EOI, a
-            // marker the walk reads on its way to EOI, or (code zero) the
-            // end of the input; the end of the scan is judged in each case.
+            // marker the walk reads on its way to EOI, or the end of the
+            // input; the end of the scan is judged in each case. The walk
+            // reads on to EOI, and warns when the input ends first.
             end: if index + 1 != plan.split_scans.len() {
                 LosslessScanEnd::NextScan
-            } else if scan.terminal_code == 0 {
+            } else if self.warnings.contains(&crate::error::Warning::MissingEoi) {
                 LosslessScanEnd::FrameWithoutEoi
             } else {
                 LosslessScanEnd::Frame

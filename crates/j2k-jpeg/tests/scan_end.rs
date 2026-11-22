@@ -360,8 +360,8 @@ fn an_input_that_ends_early_decodes_as_it_does_with_eoi_appended() {
 /// the tails are judged from where the scan's data ends, under both
 /// policies. The header walk reads the markers between scans before any
 /// scan decodes, so it differs in what it rejects outright: DNL, which no
-/// frame of several scans may hold there, and an input that ends inside a
-/// marker's fill bytes.
+/// frame of several scans may hold there, and an `APPn` or COM segment the
+/// input cuts off.
 #[test]
 fn what_follows_a_split_lossless_frames_last_scan_is_judged_as_a_single_scans_end_is() {
     let cases = j2k_test_support::lossless_matrix_cases()
@@ -401,10 +401,10 @@ fn what_follows_a_split_lossless_frames_last_scan_is_judged_as_a_single_scans_en
                 };
                 match case.outcome {
                     ScanTailOutcome::Accepted => decoded(&[], false),
-                    ScanTailOutcome::MissingEoi if case.tail.is_empty() => {
-                        decoded(&[Warning::MissingEoi], false);
-                    }
-                    ScanTailOutcome::MissingEoi => {
+                    ScanTailOutcome::MissingEoi => decoded(&[Warning::MissingEoi], false),
+                    // The header walk reads the segments after the last
+                    // scan, and one the input cuts off is truncated.
+                    ScanTailOutcome::Recovery { .. } if case.name == "fe-cut" => {
                         let error = result.as_ref().expect_err(&label);
                         assert!(
                             matches!(error, JpegError::Truncated { .. }),

@@ -355,7 +355,7 @@ fn fill_after_the_last_mcu_leaves_the_packet_of_the_tail_without_it() {
         .iter()
         .filter(|case| case.name.contains("fill"))
         .collect::<Vec<_>>();
-    assert_eq!(filled.len(), 7);
+    assert_eq!(filled.len(), 9);
     let mut cpu_checked = 0;
     for (name, clean, parks) in &seeds {
         let clean_plan = plan_for(clean);
