@@ -128,6 +128,16 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   instead of 10.4 ms and peaks at 5 MiB instead of 53 MiB. Decoded bytes are
   unchanged.
 
+- On x86-64, 16-bit HTJ2K gray images of 512×512 or more, such as
+  radiographs and mammograms, decode several times faster in parallel:
+  they now stream their rows on the CPU's threads instead of decoding into
+  whole-image buffers, which on an AMD Zen 3 CPU with 16 threads under
+  WSL2 was slower than one thread. A 3733×3439 radiograph decodes in about
+  14 ms instead of 35 ms, and `decode_tiles_into` with the default worker
+  count decodes two radiographs in 17 ms instead of 52 ms and four
+  mammograms in 15 ms instead of 49 ms, faster than with any worker count
+  chosen.
+
 ### Encoding
 
 - Reversible 5/3 lossless encodes now dynamically raise a subband's `QCD`

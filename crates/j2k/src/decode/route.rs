@@ -170,6 +170,30 @@ pub(super) fn planes_fit(
 /// untiled image decodes 3-6% faster on the planes.
 const CLASSIC_SYNTHESIS_THREADS: usize = 12;
 
+/// Whether an untiled HTJ2K gray image decoded at full resolution into
+/// `Gray16`, of [`MIN_STREAMED_SAMPLES`] or more, streams on a pool too,
+/// its code-block bands decoded on the pool's threads, instead of decoding
+/// into planes. On x86-64 it does, as measured on one AMD Zen 3 with 16
+/// threads under WSL2 (Linux 5.15, glibc); native Linux on x86-64 has not
+/// been measured. There the planes decoded these images more slowly than one
+/// thread does: one image at a time, two 3733 x 3439 and 3366 x 3006
+/// radiographs took 70 ms on the planes, 59 ms on one thread and 27 ms
+/// streamed; four 2394 x 3062 mammograms 73, 60 and 41 ms; 58 512 x 512 CT
+/// slices 68, 60 and 52 ms. All at once, as a batch with fewer images than
+/// workers decodes them, the radiographs took 58 ms on the planes and 17 ms
+/// streamed, the mammograms 63 and 14 ms. The planes page-faulted 1,200 to
+/// 1,600 times per radiograph or mammogram, but with their buffers kept
+/// between decodes, faulting no more, they were still slower than streaming:
+/// 39 ms one at a time and 37 ms all at once for the radiographs, 48 and
+/// 43 ms for the mammograms. On `aarch64` the planes stay: on an Apple
+/// M5 Max with 18 threads they were faster for one large image at a time,
+/// 8.5 ms against 12.2 ms streamed for the radiographs and 10.3 ms against
+/// 16.0 ms for the mammograms. All at once they took 6.5 ms against 7.4 ms
+/// for the radiographs and 6.6 ms against 5.3 ms for the mammograms, and a
+/// batch with the default worker count was as fast as any explicit count
+/// or faster.
+const SIXTEEN_BIT_HTJ2K_GRAY_STREAMS_ON_POOLS: bool = cfg!(target_arch = "x86_64");
+
 /// Samples from which a full-resolution classic image streams on 1 to 11
 /// pool threads (a 512 x 512 image at 6.6 coded bits per pixel and 768 x 512
 /// ones at 9.6 decode 5-10% faster streamed on 6 threads, 1% slower on one,
@@ -300,7 +324,8 @@ const MAX_LOW_RATE_SHARED_READER_THREADS: usize = 6;
 /// A one-component classic image streams as [`gray_streams`] says, or on
 /// one thread at full resolution in tiles of
 /// [`MIN_STREAMED_TILE_SAMPLES_ON_ONE_THREAD`] or more, and a 16-bit output
-/// on one thread as [`sixteen_bit_streams_on_one_thread`] says. Otherwise
+/// on one thread as [`sixteen_bit_streams_on_one_thread`] says, and on pools
+/// on x86-64 as [`SIXTEEN_BIT_HTJ2K_GRAY_STREAMS_ON_POOLS`] says. Otherwise
 /// untiled HTJ2K images at full resolution (whose streamed IDWT and pack
 /// cost more per sample than the planes' fused last level: 5-28% slower on
 /// one thread), HTJ2K gray images, small images and, on pools, reduced tiled
@@ -324,7 +349,11 @@ fn streams_by_default(image: &Image<'_>, request: RouteRequest) -> bool {
     if request.components == 1 {
         let reduced = request.scale != Downscale::None;
         if htj2k {
-            return false;
+            return SIXTEEN_BIT_HTJ2K_GRAY_STREAMS_ON_POOLS
+                && request.fmt == PixelFormat::Gray16
+                && !reduced
+                && !tiled
+                && samples >= MIN_STREAMED_SAMPLES;
         }
         if tiled && !reduced && threads == 1 {
             return average_tile_samples(image, samples)
