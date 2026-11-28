@@ -316,9 +316,8 @@ impl MagSgnEncoder {
 
     #[cfg(test)]
     #[expect(
-        clippy::cast_possible_truncation,
         clippy::inline_always,
-        reason = "take and the flushed reservoir are byte-bounded in this magnitude/sign hot path"
+        reason = "matches the inlining of the masked writer the tests exercise through it"
     )]
     #[inline(always)]
     pub(super) fn encode(
