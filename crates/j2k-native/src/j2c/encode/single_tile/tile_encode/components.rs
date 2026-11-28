@@ -7,11 +7,12 @@ use alloc::vec::Vec;
 use crate::j2c::encode::allocation::{
     checked_add_bytes, checked_element_bytes, host_allocation_failed,
 };
+use crate::j2c::encode::magnitude::code_block_maximum;
 use crate::j2c::encode::{
     profile, roi_subband_scale, EncodeComponentSampleInfo, EncodeOptions,
     J2kEncodeStageAccelerator, NativeEncodePipelineError, NativeEncodePipelineResult,
-    NativeEncodeSession, PreparedCodeBlockCoefficients, PreparedEncodeSubband,
-    PreparedResolutionPacket, SubBandType, MAX_REVERSIBLE_NO_QUANT_EXPONENT,
+    NativeEncodeSession, PreparedEncodeSubband, PreparedResolutionPacket, SubBandType,
+    MAX_REVERSIBLE_NO_QUANT_EXPONENT,
 };
 use crate::EncodeError;
 
@@ -511,7 +512,8 @@ fn prepare_band_with_reversible_exponent(
         Err(error) => return Err(error),
     };
     if can_bump && subband.preencoded_ht_code_blocks.is_none() {
-        let max_abs = prepared_subband_max_abs(&subband);
+        let parallel = accelerator.prefer_parallel_cpu_code_block_fallback();
+        let max_abs = prepared_subband_max_abs(&subband, parallel);
         let required_bits = crate::math::bit_width_u64(max_abs);
         if required_bits > subband.total_bitplanes {
             let delta = required_bits - subband.total_bitplanes;
@@ -567,24 +569,22 @@ fn dwt_band_max_abs_i32(band: DwtBandView<'_>) -> u32 {
     maximum
 }
 
-fn prepared_subband_max_abs(subband: &PreparedEncodeSubband) -> u64 {
-    let mut maximum = 0_u64;
-    for block in &subband.code_blocks {
-        match &block.coefficients {
-            PreparedCodeBlockCoefficients::I32(values) => {
-                for &v in values {
-                    maximum = maximum.max(u64::from(v.unsigned_abs()));
-                }
-            }
-            PreparedCodeBlockCoefficients::I64(values) => {
-                for &v in values {
-                    maximum = maximum.max(v.unsigned_abs());
-                }
-            }
-            PreparedCodeBlockCoefficients::Empty => {}
-        }
+/// `parallel` lets the code blocks be scanned on the Rayon pool.
+fn prepared_subband_max_abs(subband: &PreparedEncodeSubband, parallel: bool) -> u64 {
+    let blocks = &subband.code_blocks;
+    let block_maximum = |block| code_block_maximum(block).0;
+    #[cfg(feature = "parallel")]
+    if parallel && blocks.len() > 1 && rayon::current_num_threads() > 1 {
+        use rayon::prelude::*;
+        return blocks
+            .par_iter()
+            .with_min_len(8)
+            .map(block_maximum)
+            .reduce(|| 0, u64::max);
     }
-    maximum
+    #[cfg(not(feature = "parallel"))]
+    let _ = parallel;
+    blocks.iter().map(block_maximum).fold(0, u64::max)
 }
 
 fn bump_reversible_subband_exponent(
