@@ -60,6 +60,7 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 - CPU HTJ2K block encoding now uses SIMD-dispatched cleanup, paired UVLC
   lookups, 8-byte SWAR VLC drains, and single-dispatch block quantization
   while remaining safe Rust (`#![forbid(unsafe_code)]`).
+  ([#346](https://github.com/frames-sg/j2k/issues/346))
 
 - Parallel CPU packet assembly and large single-tile codestream writes now
   use zero-initialized buffers and parallel chunk copies to avoid
