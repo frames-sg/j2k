@@ -756,7 +756,7 @@ fn reversible_53_high_contrast_bumps_subband_exponents_losslessly() {
                     };
                     let v = if phase { max_val } else { 0 };
                     if bps == 1 {
-                        pixels.push(v as u8);
+                        pixels.push(u8::try_from(v).expect("an 8-bit sample fits u8"));
                     } else {
                         pixels.extend_from_slice(&v.to_le_bytes());
                     }
