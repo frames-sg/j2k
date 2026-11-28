@@ -1369,13 +1369,14 @@ mod tests {
             let mut pixels = Vec::with_capacity(n * bytes_per_sample);
             let mut expected = Vec::with_capacity(n);
             for i in 0..n {
-                let raw = ((i * 251 + 17) as u16) & (u16::MAX >> (16 - bit_depth));
+                let mask = usize::from(u16::MAX >> (16 - bit_depth));
+                let raw = u16::try_from((i * 251 + 17) & mask).expect("masked sample fits u16");
                 if bytes_per_sample == 1 {
-                    let b = raw as u8;
+                    let b = u8::try_from(raw).expect("a sample of at most 8 bits fits u8");
                     pixels.push(b);
                     if signed {
                         let shift = 8 - bit_depth;
-                        expected.push(f32::from(((b << shift) as i8) >> shift));
+                        expected.push(f32::from((b << shift).cast_signed() >> shift));
                     } else {
                         expected.push(f32::from(b) - f32::from(1_u16 << (bit_depth - 1)));
                     }
@@ -1383,9 +1384,9 @@ mod tests {
                     pixels.extend_from_slice(&raw.to_le_bytes());
                     if signed {
                         let shift = 16 - bit_depth;
-                        expected.push(f32::from(((raw << shift) as i16) >> shift));
+                        expected.push(f32::from((raw << shift).cast_signed() >> shift));
                     } else {
-                        expected.push(f32::from(raw) - (1_u32 << (bit_depth - 1)) as f32);
+                        expected.push(f32::from(raw) - f32::from(1_u16 << (bit_depth - 1)));
                     }
                 }
             }
