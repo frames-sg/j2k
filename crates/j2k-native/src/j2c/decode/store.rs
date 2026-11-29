@@ -482,12 +482,56 @@ pub(super) fn store<'a>(
     Ok(())
 }
 
-/// The last IDWT level a decode can leave to the RGB8 pack with its deferred
-/// MCT, or `None` to store samples. The tile must cover the whole image with
-/// three 8-bit components at full resolution that share one transform, each
-/// ending in a banded level of at least two whose sub-bands are packed as
-/// built, and each coefficient buffer must hold enough capacity for SIMD tail
-/// padding, so that [`store_last_level_bands`] can swap one for the other.
+/// The last IDWT level a single-component decode can leave to the native
+/// sample pack, or `None` to store samples. The tile must cover the whole
+/// image with one component of at most 16 bits at full resolution, ending in
+/// a banded level of at least two whose sub-bands are packed as built.
+fn fused_gray_last_level(
+    tile: &Tile<'_>,
+    header: &Header<'_>,
+    tile_ctx: &TileDecodeContext,
+    storage: &DecompositionStorage<'_>,
+) -> Option<LastLevel> {
+    let (x0, y0) = output_grid_offset(&header.size_data);
+    let (width, height) = (
+        header.size_data.image_width(),
+        header.size_data.image_height(),
+    );
+    let image = IntRect::from_xywh(x0, y0, width, height);
+    let info = header.component_infos.first()?;
+    let channel = tile_ctx.channel_data.first()?;
+    let transform = tile.component_infos.first()?.wavelet_transform();
+    let decompositions = storage.tile_decompositions.first()?.decompositions.clone();
+    let decompositions = &storage.decompositions[decompositions];
+    let last = decompositions
+        .last()
+        .filter(|_| decompositions.len() >= 2)?;
+    let size = &info.size_info;
+    let bands = last.sub_bands.map(|band| &storage.sub_bands[band]);
+    let plane_len = tile_ctx
+        .deferred_plane
+        .unwrap_or_else(|| channel.container.truncated().len());
+    if !(1..=16).contains(&size.precision)
+        || (size.horizontal_resolution, size.vertical_resolution) != (1, 1)
+        || channel.integer_container.is_some()
+        || plane_len != storage.coefficients.len()
+        || last.rect != image
+        || bands.iter().any(|band| band.storage_rect != band.rect)
+    {
+        return None;
+    }
+    let bands = bands.map(|band| (band.rect, band.coefficients.clone()));
+    LastLevel::new(last.rect, bands, transform)
+}
+
+/// The last IDWT level a decode can leave to its pack, or `None` to store
+/// samples: the RGB8 pack with its deferred MCT, or the native sample pack of
+/// a single component (see [`fused_gray_last_level`]). For the RGB8 pack the
+/// tile must cover the whole image with three 8-bit components at full
+/// resolution that share one transform, each ending in a banded level of at
+/// least two whose sub-bands are packed as built. Either way each coefficient
+/// buffer must hold enough capacity for SIMD tail padding, so that
+/// [`store_last_level_bands`] can swap one for the other.
 pub(super) fn fused_last_level(
     tile: &Tile<'_>,
     header: &Header<'_>,
@@ -518,36 +562,7 @@ pub(super) fn fused_last_level(
         && header.component_infos.len() == 1
         && tile_ctx.channel_data.len() == 1
     {
-        let (x0, y0) = output_grid_offset(&header.size_data);
-        let (width, height) = (
-            header.size_data.image_width(),
-            header.size_data.image_height(),
-        );
-        let image = IntRect::from_xywh(x0, y0, width, height);
-        let info = &header.component_infos[0];
-        let channel = &tile_ctx.channel_data[0];
-        let transform = tile.component_infos.first()?.wavelet_transform();
-        let decompositions = storage.tile_decompositions.first()?.decompositions.clone();
-        let decompositions = &storage.decompositions[decompositions];
-        let last = decompositions
-            .last()
-            .filter(|_| decompositions.len() >= 2)?;
-        let size = &info.size_info;
-        let bands = last.sub_bands.map(|band| &storage.sub_bands[band]);
-        let plane_len = tile_ctx
-            .deferred_plane
-            .unwrap_or_else(|| channel.container.truncated().len());
-        if !(1..=16).contains(&size.precision)
-            || (size.horizontal_resolution, size.vertical_resolution) != (1, 1)
-            || channel.integer_container.is_some()
-            || plane_len != storage.coefficients.len()
-            || last.rect != image
-            || bands.iter().any(|band| band.storage_rect != band.rect)
-        {
-            return None;
-        }
-        let bands = bands.map(|band| (band.rect, band.coefficients.clone()));
-        return LastLevel::new(last.rect, bands, transform);
+        return fused_gray_last_level(tile, header, tile_ctx, storage);
     }
     if !tile_ctx.defer_mct
         || !tile.mct
