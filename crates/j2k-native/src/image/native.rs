@@ -678,56 +678,132 @@ mod tests {
         assert_eq!(out, [0, 0, 255, 255]);
     }
 
+    /// Deterministic noise as `bit_depth`-bit samples in little-endian native
+    /// containers, so every sub-band carries significant coefficients. Signed
+    /// samples are sign-extended to their container.
+    fn noisy_gray_samples(len: usize, bit_depth: u8, signed: bool) -> Vec<u8> {
+        let sign_extension = u16::MAX.checked_shl(u32::from(bit_depth)).unwrap_or(0);
+        let mut state = 0x9e37_79b9_u32;
+        let mut samples = Vec::new();
+        for _ in 0..len {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let [.., low, high] = state.to_le_bytes();
+            let mut sample = u16::from_le_bytes([low, high]) >> (16 - bit_depth);
+            if signed && sample >> (bit_depth - 1) != 0 {
+                sample |= sign_extension;
+            }
+            let bytes = sample.to_le_bytes();
+            samples.extend_from_slice(&bytes[..usize::from(bit_depth.div_ceil(8))]);
+        }
+        samples
+    }
+
+    /// A single-component decode to native samples leaves its last IDWT level
+    /// to the pack. That must match the staged decode, which stores the last
+    /// level as a plane first, byte for byte: at sizes that are and are not a
+    /// multiple of the SIMD width, serial or in parallel strips, for both
+    /// transforms and block coders. A single level and a tiled image must keep
+    /// the staged path.
     #[test]
     fn fused_gray_last_level_native_decode_matches_separate_idwt() {
-        use crate::{DecodeSettings, DecoderContext, EncodeOptions};
+        use crate::{CpuDecodeParallelism, DecodeSettings, DecoderContext, EncodeOptions};
 
-        let (width, height) = (131_u32, 97_u32);
-        let n = (width * height) as usize;
-        for (bit_depth, signed, reversible) in [
-            (8_u8, false, true),
-            (8, true, true),
-            (12, false, true),
-            (12, true, false),
-            (16, false, false),
-            (16, true, true),
-        ] {
-            let bytes_per_sample = if bit_depth <= 8 { 1 } else { 2 };
-            let mut pixels = Vec::with_capacity(n * bytes_per_sample);
-            for i in 0..n {
-                let raw = ((i * 197 + 13) as u16) & (u16::MAX >> (16 - bit_depth));
-                if bytes_per_sample == 1 {
-                    pixels.push(raw as u8);
-                } else {
-                    pixels.extend_from_slice(&raw.to_le_bytes());
+        struct Case {
+            size: (u32, u32),
+            levels: u8,
+            tile_size: Option<(u32, u32)>,
+            fuses: bool,
+        }
+        let case = |size, levels, fuses| Case {
+            size,
+            levels,
+            tile_size: None,
+            fuses,
+        };
+        let cases = [
+            case((131, 97), 3, true),
+            case((96, 80), 2, true),
+            // Large enough for several parallel strips.
+            case((520, 136), 5, true),
+            case((64, 2_048), 5, true),
+            // A single level and a tiled image stay staged.
+            case((96, 75), 1, false),
+            Case {
+                tile_size: Some((128, 64)),
+                ..case((256, 128), 4, false)
+            },
+        ];
+        for Case {
+            size: (width, height),
+            levels,
+            tile_size,
+            fuses,
+        } in cases
+        {
+            for (bit_depth, signed) in [
+                (5_u8, false),
+                (8, false),
+                (8, true),
+                (12, false),
+                (12, true),
+                (16, false),
+                (16, true),
+            ] {
+                let pixels = noisy_gray_samples((width * height) as usize, bit_depth, signed);
+                for (reversible, high_throughput) in
+                    [(true, true), (false, true), (true, false), (false, false)]
+                {
+                    let options = EncodeOptions {
+                        reversible,
+                        num_decomposition_levels: levels,
+                        tile_size,
+                        ..EncodeOptions::default()
+                    };
+                    let encode = if high_throughput {
+                        crate::encode_htj2k
+                    } else {
+                        crate::encode
+                    };
+                    let encoded = encode(&pixels, width, height, 1, bit_depth, signed, &options)
+                        .expect("encode grayscale");
+                    let image =
+                        Image::new(&encoded, &DecodeSettings::default()).expect("parse image");
+                    for parallelism in [CpuDecodeParallelism::Auto, CpuDecodeParallelism::Serial] {
+                        let label = alloc::format!(
+                            "{width}x{height} levels={levels} tile={tile_size:?} \
+                             depth={bit_depth} signed={signed} reversible={reversible} \
+                             ht={high_throughput} {parallelism:?}"
+                        );
+                        let decode = |staged: bool| {
+                            let mut context = DecoderContext::default();
+                            context.set_cpu_decode_parallelism(parallelism);
+                            context.tile_decode_context.staged_rgb8_pack = staged;
+                            let first = image
+                                .decode_native_components_with_context(&mut context)
+                                .expect("native decode");
+                            // A second decode reuses the first one's buffers.
+                            let second = image
+                                .decode_native_components_with_context(&mut context)
+                                .expect("native decode with a reused context");
+                            assert_eq!(second.planes[0].data, first.planes[0].data, "{label}");
+                            let idwt_samples = context
+                                .tile_decode_context
+                                .debug_counters
+                                .idwt_output_samples;
+                            (second.planes.into_iter().next().unwrap().data, idwt_samples)
+                        };
+                        let (staged, staged_idwt_samples) = decode(true);
+                        let (fused, fused_idwt_samples) = decode(false);
+                        // Only the fused pass leaves the last level to the pack.
+                        assert_eq!(fused_idwt_samples < staged_idwt_samples, fuses, "{label}");
+                        assert_eq!(fused, staged, "{label}");
+                        if reversible {
+                            assert_eq!(fused, pixels, "{label}");
+                        }
+                    }
                 }
-            }
-            let opts = EncodeOptions {
-                reversible,
-                num_decomposition_levels: 3,
-                ..EncodeOptions::default()
-            };
-            let encoded = crate::encode_htj2k(&pixels, width, height, 1, bit_depth, signed, &opts)
-                .expect("encode HTJ2K grayscale");
-            let image = Image::new(&encoded, &DecodeSettings::default()).expect("parse image");
-            let mut fused_ctx = DecoderContext::default();
-            let fused = image
-                .decode_native_components_with_context(&mut fused_ctx)
-                .expect("fused native decode");
-            let mut separate_ctx = DecoderContext::default();
-            separate_ctx.tile_decode_context.separate_last_idwt_level = true;
-            let separate = image
-                .decode_native_components_with_context(&mut separate_ctx)
-                .expect("separate native decode");
-            assert_eq!(
-                fused.planes[0].data, separate.planes[0].data,
-                "fused vs separate mismatch for b={bit_depth} signed={signed} rev={reversible}"
-            );
-            if reversible {
-                assert_eq!(
-                    fused.planes[0].data, pixels,
-                    "lossless round-trip mismatch for b={bit_depth} signed={signed}"
-                );
             }
         }
     }

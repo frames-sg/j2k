@@ -2648,4 +2648,98 @@ mod tests {
             }
         }
     }
+
+    /// Hands every row over as the bits of its samples.
+    struct SampleBits;
+
+    impl GrayRowEmitter for SampleBits {
+        fn emit<S: Simd>(&self, _simd: S, row: &mut [f32], out_row: &mut [u8]) {
+            for (bytes, sample) in out_row.as_chunks_mut::<4>().0.iter_mut().zip(row.iter()) {
+                *bytes = sample.to_bits().to_le_bytes();
+            }
+        }
+    }
+
+    /// A single component's last level streamed a row at a time to its pack
+    /// gives every sample the bits of the banded level, for both transforms,
+    /// at even and odd origins, on one thread and in parallel strips, whether
+    /// the workers take their rings from the caller's scratch or allocate them.
+    #[test]
+    fn gray_last_level_rows_match_the_banded_level() {
+        #[cfg(feature = "parallel")]
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .expect("pool");
+        let high_pass = super::super::OPENJPEG_NORMALIZED_HIGH_PASS_F32;
+        let mut seed = 31_u64;
+        for transform in [
+            WaveletTransform::Reversible53,
+            WaveletTransform::Irreversible97,
+        ] {
+            let integral = transform == WaveletTransform::Reversible53;
+            for (x0, y0) in [(0, 0), (5, 3), (7, 1), (4, 9)] {
+                // The last two are large enough for several parallel strips.
+                for (width, height) in [(97, 71), (64, 65), (131, 520), (520, 136)] {
+                    let rect = IntRect::from_xywh(x0, y0, width, height);
+                    let label = format!("{transform:?} {rect:?}");
+                    let packed = packed_band_rects(rect);
+                    let mut band = |rect: IntRect| {
+                        seed += 1;
+                        samples((rect.width() * rect.height()) as usize, seed, integral)
+                    };
+                    let coarse = band(packed[0]);
+                    // The plane keeps the high bands behind room for the coarse band.
+                    let mut plane = alloc::vec![0.0; coarse.len()];
+                    let high_bands = [packed[1], packed[2], packed[3]].map(|rect| {
+                        let start = plane.len();
+                        plane.extend(band(rect));
+                        (rect, start..plane.len())
+                    });
+                    let level =
+                        LastLevel::new(rect, high_bands.clone(), transform).expect("fused level");
+                    let samples_len = (width * height) as usize;
+                    let mut banded = alloc::vec![0.0; samples_len];
+                    let [first, second, third] = high_bands.map(|(_, range)| &plane[range]);
+                    filter_2d_banded_from_bands(
+                        rect,
+                        [&coarse, first, second, third],
+                        &mut banded,
+                        &mut Vec::new(),
+                        transform,
+                        high_pass,
+                        false,
+                    )
+                    .expect("banded level");
+                    let expected: Vec<u8> = banded
+                        .iter()
+                        .flat_map(|sample| sample.to_bits().to_le_bytes())
+                        .collect();
+                    let pack = |parallel: bool, spare: usize| {
+                        let mut output = alloc::vec![0; 4 * samples_len];
+                        let mut scratch = [alloc::vec![0.0; spare], alloc::vec![0.0; spare]];
+                        let [rings, bands] = &mut scratch;
+                        pack_last_level_gray(
+                            level,
+                            &plane,
+                            &coarse,
+                            [rings, bands],
+                            &mut output,
+                            4,
+                            parallel,
+                            &SampleBits,
+                        )
+                        .expect("fused level rows");
+                        output
+                    };
+                    assert_eq!(pack(false, 0), expected, "serial {label}");
+                    #[cfg(feature = "parallel")]
+                    for spare in [0, samples_len] {
+                        let rows = pool.install(|| pack(true, spare));
+                        assert_eq!(rows, expected, "parallel, spare {spare}, {label}");
+                    }
+                }
+            }
+        }
+    }
 }

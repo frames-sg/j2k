@@ -321,8 +321,9 @@ pub(crate) struct TileDecodeContext {
     /// can be compared against it.
     #[cfg(test)]
     pub(crate) separate_last_idwt_level: bool,
-    /// Test-only switch that keeps an RGB8 decode's last IDWT level and its
-    /// pack apart, so the fused pass can be compared against them.
+    /// Test-only switch that keeps the last IDWT level of an RGB8 or
+    /// single-component decode and its pack apart, so the fused pass can be
+    /// compared against them.
     #[cfg(test)]
     pub(crate) staged_rgb8_pack: bool,
     /// Test-only switch that lets an `Auto` decode of a small image run
