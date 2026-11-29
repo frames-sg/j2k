@@ -9,6 +9,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- Single-component 1- to 16-bit grayscale CPU decodes now fuse the finest
+  IDWT level directly into native sample packing, avoiding intermediate
+  full-plane `f32` materialization and redundant zero-fill touches.
+  ([#346](https://github.com/frames-sg/j2k/issues/346))
 - Fused last-level CPU IDWT now applies when `width * height` is not a
   multiple of `SIMD_WIDTH` (8), reserving at most 7 floats of tail padding
   in component-layout coefficient buffers instead of falling back to staged

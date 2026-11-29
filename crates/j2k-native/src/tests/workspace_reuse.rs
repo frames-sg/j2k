@@ -436,6 +436,53 @@ fn small_auto_decodes_run_serially_with_the_same_bytes() {
     });
 }
 
+/// A native decode of an image too small to repay forking keeps its pack off
+/// the pool as well, the fused last level of a single component included,
+/// with the same bytes.
+#[cfg(feature = "parallel")]
+#[test]
+fn small_auto_native_decodes_pack_serially_with_the_same_bytes() {
+    let bytes = parallel_gray_fixture(257, 263, true, false);
+    let image = Image::new(&bytes, &DecodeSettings::default()).expect("small image");
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(8)
+        .build()
+        .expect("test pool");
+    pool.install(|| {
+        let mut parallel = DecoderContext::default();
+        let expected = image
+            .decode_native_components_with_context(&mut parallel)
+            .expect("parallel decode");
+        assert!(
+            parallel
+                .tile_decode_context
+                .debug_counters
+                .native_pack_on_pool
+        );
+        let mut small = DecoderContext::default();
+        small.tile_decode_context.serial_small_decodes = true;
+        let actual = image
+            .decode_native_components_with_context(&mut small)
+            .expect("small decode");
+        assert!(!small.tile_decode_context.debug_counters.native_pack_on_pool);
+        assert_eq!(actual.planes[0].data, expected.planes[0].data);
+        // A larger image still packs on the pool.
+        let large = parallel_gray_fixture(1024, 1024, true, false);
+        let large = Image::new(&large, &DecodeSettings::default()).expect("large image");
+        let mut context = DecoderContext::default();
+        context.tile_decode_context.serial_small_decodes = true;
+        large
+            .decode_native_components_with_context(&mut context)
+            .expect("large decode");
+        assert!(
+            context
+                .tile_decode_context
+                .debug_counters
+                .native_pack_on_pool
+        );
+    });
+}
+
 #[cfg(feature = "parallel")]
 #[test]
 fn ht_task_workspaces_match_serial_and_reuse_capacity() {
