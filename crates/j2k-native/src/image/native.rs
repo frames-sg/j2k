@@ -178,6 +178,11 @@ impl Image<'_> {
     ) -> Result<Vec<u8>> {
         let mut data = Vec::new();
         if let Some(fused) = fused_gray {
+            // The fused level goes onto the pool for the planes the plain pack
+            // would. On a smaller plane, waking the pool costs more than the
+            // level takes.
+            #[cfg(feature = "parallel")]
+            let parallel = parallel && sample_count >= PARALLEL_PACK_SAMPLES;
             crate::try_zero_fill_decode_elements(&mut data, capacity)?;
             budget.include_capacity_overage::<u8>(capacity, data.capacity())?;
             pack_last_level_gray_native(
