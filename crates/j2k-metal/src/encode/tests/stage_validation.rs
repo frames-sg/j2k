@@ -322,6 +322,38 @@ fn metal_quantize_subband_compute_rejects_invalid_shape_structured() {
 
 #[test]
 fn auto_encode_deinterleave_disabled_fallback_still_encodes() {
+    // Two components keep the staged deinterleave. Grayscale takes the fused
+    // CPU path instead when Auto declines every stage.
+    let mut pixels = Vec::with_capacity(8 * 8 * 2 * 2);
+    for idx in 0..8 * 8 * 2 {
+        let sample = u16::try_from((idx * 257 + 19) & 0xffff).expect("masked sample fits u16");
+        pixels.extend_from_slice(&sample.to_le_bytes());
+    }
+    let samples =
+        J2kLosslessSamples::new(&pixels, 8, 8, 2, 16, false).expect("valid GrayAlpha16 samples");
+    let options = J2kLosslessEncodeOptions::default().with_max_decomposition_levels(Some(0));
+    let mut accelerator = MetalEncodeStageAccelerator::for_auto_host_output();
+
+    let encoded = encode_j2k_lossless_with_accelerator(
+        samples,
+        &options,
+        j2k_core::BackendKind::Metal,
+        &mut accelerator,
+    )
+    .expect("GrayAlpha16 encode should succeed with CPU deinterleave fallback");
+    let decoded = Image::new(&encoded.codestream, &DecodeSettings::default())
+        .expect("codestream parses")
+        .decode_native()
+        .expect("codestream decodes");
+
+    assert_eq!(decoded.data, pixels);
+    assert_eq!(encoded.dispatch_report.deinterleave, 0);
+    assert_eq!(accelerator.deinterleave_attempts(), 1);
+    assert_eq!(accelerator.deinterleave_dispatches(), 0);
+}
+
+#[test]
+fn auto_gray16_encode_fuses_cpu_stages_without_a_deinterleave_attempt() {
     let mut pixels = Vec::with_capacity(8 * 8 * 2);
     for idx in 0..8 * 8 {
         let sample = u16::try_from((idx * 257 + 19) & 0xffff).expect("masked sample fits u16");
@@ -338,7 +370,7 @@ fn auto_encode_deinterleave_disabled_fallback_still_encodes() {
         j2k_core::BackendKind::Metal,
         &mut accelerator,
     )
-    .expect("Gray16 encode should succeed with CPU deinterleave fallback");
+    .expect("Gray16 encode should succeed on the fused CPU path");
     let decoded = Image::new(&encoded.codestream, &DecodeSettings::default())
         .expect("codestream parses")
         .decode_native()
@@ -346,7 +378,7 @@ fn auto_encode_deinterleave_disabled_fallback_still_encodes() {
 
     assert_eq!(decoded.data, pixels);
     assert_eq!(encoded.dispatch_report.deinterleave, 0);
-    assert_eq!(accelerator.deinterleave_attempts(), 1);
+    assert_eq!(accelerator.deinterleave_attempts(), 0);
     assert_eq!(accelerator.deinterleave_dispatches(), 0);
 }
 
