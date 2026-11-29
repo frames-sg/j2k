@@ -852,6 +852,7 @@ fn reversible_53_high_contrast_bumps_subband_exponents_losslessly() {
 
 #[test]
 fn reversible_53_high_contrast_planes_of_mixed_depth_raise_their_own_exponents() {
+    use crate::j2c::codestream::markers;
     use crate::{DecodeSettings, EncodeTypedComponentPlane, Image};
 
     // Planes with their own bit depths carry per-component `QCC` exponents.
@@ -883,9 +884,25 @@ fn reversible_53_high_contrast_planes_of_mixed_depth_raise_their_own_exponents()
                     .unwrap_or_else(|error| panic!("encode failed ({label}): {error:?}"))
             };
             let codestream = encode_planes(&checkerboard);
-            assert_ne!(
-                quantization_segments(&codestream),
-                quantization_segments(&encode_planes(&flat)),
+            let flat_codestream = encode_planes(&flat);
+            let raised = quantization_segments(&codestream);
+            let nominal = quantization_segments(&flat_codestream);
+            assert_eq!(raised.len(), nominal.len(), "{label}");
+            // The second plane's `QCC` changes and nothing else does. A
+            // `QCC` segment names its component after the marker and length.
+            for (raised, nominal) in raised.iter().zip(&nominal) {
+                let second_plane = raised[1] == markers::QCC && raised[4] == 1;
+                assert_eq!(
+                    raised != nominal,
+                    second_plane,
+                    "only the checkerboard plane raises its exponents ({label})"
+                );
+            }
+            assert!(
+                raised
+                    .iter()
+                    .zip(&nominal)
+                    .any(|(raised, nominal)| raised != nominal),
                 "the checkerboard must need raised exponents ({label})"
             );
             let decoded = Image::new(&codestream, &DecodeSettings::default())

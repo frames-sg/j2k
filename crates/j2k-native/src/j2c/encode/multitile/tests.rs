@@ -268,43 +268,57 @@ fn multi_tile_lossless_encode_rejects_coefficients_beyond_the_header_exponents()
     // the nominal bitplane count. A single-tile encode raises its exponents
     // for it. Every tile shares the main header's exponents, so a tile must
     // report the overflow instead of coding more bitplanes than they declare.
-    let (width, height) = (64_u32, 64_u32);
-    let pixels: Vec<u8> = (0..height)
-        .flat_map(|y| (0..width).map(move |x| if ((x / 2) ^ (y / 2)) & 1 == 0 { 255 } else { 0 }))
-        .collect();
-    for use_ht_block_coding in [false, true] {
-        let options = |tile_size| EncodeOptions {
-            reversible: true,
-            num_decomposition_levels: 1,
-            use_ht_block_coding,
-            tile_size,
-            ..EncodeOptions::default()
-        };
-        let whole = crate::encode(&pixels, width, height, 1, 8, false, &options(None))
-            .expect("a single-tile encode raises its exponents");
-        let decoded = crate::Image::new(&whole, &DecodeSettings::default())
-            .and_then(|image| image.decode())
-            .expect("decode the single-tile codestream");
-        assert_eq!(decoded, pixels, "HT={use_ht_block_coding}");
+    // Only one tile holds the checkerboard, so the error has to come from
+    // that tile, whether it is the first tile or a later one.
+    let (width, height, tile) = (64_u32, 64_u32, 32_u32);
+    for busy_tile in [(0_u32, 0_u32), (1, 0), (1, 1)] {
+        let pixels: Vec<u8> = (0..height)
+            .flat_map(|y| {
+                (0..width).map(move |x| {
+                    let lit = (x / tile, y / tile) == busy_tile && ((x / 2) ^ (y / 2)) & 1 == 0;
+                    if lit {
+                        255
+                    } else {
+                        0
+                    }
+                })
+            })
+            .collect();
+        for use_ht_block_coding in [false, true] {
+            let label = format!("busy tile={busy_tile:?}, HT={use_ht_block_coding}");
+            let options = |tile_size| EncodeOptions {
+                reversible: true,
+                num_decomposition_levels: 1,
+                use_ht_block_coding,
+                tile_size,
+                ..EncodeOptions::default()
+            };
+            let whole = crate::encode(&pixels, width, height, 1, 8, false, &options(None))
+                .expect("a single-tile encode raises its exponents");
+            let decoded = crate::Image::new(&whole, &DecodeSettings::default())
+                .and_then(|image| image.decode())
+                .expect("decode the single-tile codestream");
+            assert_eq!(decoded, pixels, "{label}");
 
-        let tiled = crate::encode(
-            &pixels,
-            width,
-            height,
-            1,
-            8,
-            false,
-            &options(Some((32, 32))),
-        )
-        .map(|codestream| codestream.len());
-        assert!(
-            matches!(
-                tiled,
-                Err(EncodeError::InvalidInput { what })
-                    if what.contains("magnitude exceeds configured bitplane count")
-            ),
-            "HT={use_ht_block_coding}: {tiled:?}"
-        );
+            let tiled = crate::encode(
+                &pixels,
+                width,
+                height,
+                1,
+                8,
+                false,
+                &options(Some((tile, tile))),
+            )
+            .map(|codestream| codestream.len());
+            assert!(
+                matches!(
+                    tiled,
+                    Err(EncodeError::InvalidInput { what })
+                        if what.contains("magnitude exceeds configured bitplane count")
+                ),
+                "{label}: {tiled:?}"
+            );
+        }
     }
 }
 
