@@ -731,60 +731,110 @@ fn declining_thread_bound_accelerator_encodes_the_cpu_only_bytes() {
     }
 }
 
+/// One checkerboard per component: its cell size in pixels, where zero leaves
+/// the component flat, and whether its phase is swapped.
+type CheckerboardLayout = [(u32, bool)];
+
+/// Interleaved samples of a full-scale checkerboard per component.
+///
+/// Cells a few pixels wide make the 5/3 low-pass filter overshoot, so a
+/// subband needs more bitplanes than its nominal `bit_depth + gain` count
+/// with one guard bit.
+fn high_contrast_checkerboard(
+    width: u32,
+    height: u32,
+    bit_depth: u8,
+    components: &CheckerboardLayout,
+) -> Vec<u8> {
+    let full_scale = u16::MAX >> (16 - bit_depth);
+    let mut pixels = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            for &(cell, swapped) in components {
+                let lit = cell != 0 && (((x / cell) ^ (y / cell)) & 1 == 0) != swapped;
+                let sample = if lit { full_scale } else { 0 };
+                if bit_depth <= 8 {
+                    pixels.push(u8::try_from(sample).expect("an 8-bit sample fits u8"));
+                } else {
+                    pixels.extend_from_slice(&sample.to_le_bytes());
+                }
+            }
+        }
+    }
+    pixels
+}
+
+/// The main header's `QCD` and `QCC` marker segments, in order.
+fn quantization_segments(codestream: &[u8]) -> Vec<&[u8]> {
+    use crate::j2c::codestream::markers;
+
+    let mut segments = Vec::new();
+    let mut position = 2;
+    while codestream[position + 1] != markers::SOT {
+        let length = usize::from(u16::from_be_bytes([
+            codestream[position + 2],
+            codestream[position + 3],
+        ]));
+        let segment = &codestream[position..position + 2 + length];
+        if matches!(segment[1], markers::QCD | markers::QCC) {
+            segments.push(segment);
+        }
+        position += 2 + length;
+    }
+    segments
+}
+
 #[test]
 fn reversible_53_high_contrast_bumps_subband_exponents_losslessly() {
     use crate::{DecodeSettings, Image};
 
-    // High-contrast 2D checkerboard / alternating bands maximize 5/3 lifting
-    // overshoot across decomposition levels, exceeding nominal bit_depth + gain
-    // bitplanes when guard_bits = 1.
     let (width, height) = (128_u32, 128_u32);
-    for (num_components, bit_depth, num_levels) in [(1_u16, 8_u8, 1_u8), (1, 12, 5), (3, 8, 5)] {
-        let max_val: u16 = u16::MAX >> (16 - bit_depth);
+    // Checkerboard layout, bit depth, decomposition levels, color transform.
+    // In the layouts that leave the leading components flat, only the last
+    // component raises an exponent, after the others are already prepared.
+    let cases: [(&CheckerboardLayout, u8, u8, bool); 7] = [
+        (&[(2, false)], 8, 1, false),
+        (&[(3, false)], 12, 2, false),
+        (&[(4, false)], 16, 2, false),
+        (&[(0, false), (2, false)], 12, 1, false),
+        (&[(0, false), (0, false), (3, false)], 8, 2, false),
+        (&[(3, false), (3, false), (3, false)], 8, 1, false),
+        (&[(3, false), (3, true), (3, false)], 8, 2, true),
+    ];
+    for (layout, bit_depth, num_levels, use_mct) in cases {
+        let num_components = u16::try_from(layout.len()).expect("a few components");
         let bps = if bit_depth <= 8 { 1 } else { 2 };
-        let mut pixels =
-            Vec::with_capacity((width * height) as usize * usize::from(num_components) * bps);
-        for y in 0..height {
-            for x in 0..width {
-                for c in 0..num_components {
-                    // Mix 1-pixel and 2-pixel alternating patterns so both
-                    // low and high subbands at multiple levels overshoot.
-                    let phase = match c {
-                        0 => ((x ^ y) & 1) == 0,
-                        1 => (((x >> 1) ^ (y >> 1)) & 1) == 0,
-                        _ => ((x + y * 3) & 1) == 0,
-                    };
-                    let v = if phase { max_val } else { 0 };
-                    if bps == 1 {
-                        pixels.push(u8::try_from(v).expect("an 8-bit sample fits u8"));
-                    } else {
-                        pixels.extend_from_slice(&v.to_le_bytes());
-                    }
-                }
-            }
-        }
+        let pixels = high_contrast_checkerboard(width, height, bit_depth, layout);
+        let flat = vec![0_u8; pixels.len()];
         for use_ht in [true, false] {
+            let label = format!("layout={layout:?} b={bit_depth} lv={num_levels} ht={use_ht}");
             let options = EncodeOptions {
                 reversible: true,
                 use_ht_block_coding: use_ht,
                 num_decomposition_levels: num_levels,
-                use_mct: num_components == 3,
+                use_mct,
                 ..EncodeOptions::default()
             };
-            let codestream = encode(
-                &pixels,
-                width,
-                height,
-                num_components,
-                bit_depth,
-                false,
-                &options,
-            )
-            .unwrap_or_else(|e| {
-                panic!(
-                    "encode failed (c={num_components} b={bit_depth} lv={num_levels} ht={use_ht}): {e:?}"
+            let encode_image = |samples: &[u8]| {
+                encode(
+                    samples,
+                    width,
+                    height,
+                    num_components,
+                    bit_depth,
+                    false,
+                    &options,
                 )
-            });
+                .unwrap_or_else(|error| panic!("encode failed ({label}): {error:?}"))
+            };
+            let codestream = encode_image(&pixels);
+            // A flat image keeps the nominal exponents. If the checkerboard
+            // kept them too, it would no longer exercise the raised ones.
+            assert_ne!(
+                quantization_segments(&codestream),
+                quantization_segments(&encode_image(&flat)),
+                "the checkerboard must need raised exponents ({label})"
+            );
             let image = Image::new(&codestream, &DecodeSettings::default()).expect("parse");
             let decoded = image.decode_native_components().expect("decode");
             assert_eq!(decoded.planes.len(), usize::from(num_components));
@@ -795,10 +845,56 @@ fn reversible_53_high_contrast_bumps_subband_exponents_losslessly() {
                     roundtrip.extend_from_slice(&plane.data[start..start + bps]);
                 }
             }
-            assert_eq!(
-                roundtrip, pixels,
-                "lossless mismatch (c={num_components} b={bit_depth} lv={num_levels} ht={use_ht})"
+            assert_eq!(roundtrip, pixels, "lossless mismatch ({label})");
+        }
+    }
+}
+
+#[test]
+fn reversible_53_high_contrast_planes_of_mixed_depth_raise_their_own_exponents() {
+    use crate::{DecodeSettings, EncodeTypedComponentPlane, Image};
+
+    // Planes with their own bit depths carry per-component `QCC` exponents.
+    // The first plane is flat, so only the second plane's exponents rise.
+    let (width, height) = (128_u32, 128_u32);
+    for (depths, cell, num_levels) in [([8_u8, 12_u8], 2_u32, 1_u8), ([12, 8], 3, 2)] {
+        let plane = |index: usize, cell| {
+            high_contrast_checkerboard(width, height, depths[index], &[(cell, false)])
+        };
+        let checkerboard = [plane(0, 0), plane(1, cell)];
+        let flat = [plane(0, 0), plane(1, 0)];
+        for use_ht in [true, false] {
+            let label = format!("depths={depths:?} cell={cell} lv={num_levels} ht={use_ht}");
+            let options = EncodeOptions {
+                reversible: true,
+                use_ht_block_coding: use_ht,
+                num_decomposition_levels: num_levels,
+                ..EncodeOptions::default()
+            };
+            let encode_planes = |planes: &[Vec<u8>; 2]| {
+                let typed = [0, 1].map(|index| EncodeTypedComponentPlane {
+                    data: &planes[index],
+                    x_rsiz: 1,
+                    y_rsiz: 1,
+                    bit_depth: depths[index],
+                    signed: false,
+                });
+                crate::encode_typed_component_planes_53(&typed, width, height, &options)
+                    .unwrap_or_else(|error| panic!("encode failed ({label}): {error:?}"))
+            };
+            let codestream = encode_planes(&checkerboard);
+            assert_ne!(
+                quantization_segments(&codestream),
+                quantization_segments(&encode_planes(&flat)),
+                "the checkerboard must need raised exponents ({label})"
             );
+            let decoded = Image::new(&codestream, &DecodeSettings::default())
+                .and_then(|image| image.decode_native_components())
+                .expect("decode");
+            assert_eq!(decoded.planes.len(), checkerboard.len());
+            for (decoded_plane, source) in decoded.planes.iter().zip(&checkerboard) {
+                assert_eq!(decoded_plane.data, *source, "lossless mismatch ({label})");
+            }
         }
     }
 }
