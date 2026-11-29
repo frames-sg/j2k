@@ -920,7 +920,10 @@ impl<'a> Image<'a> {
         retained_baseline_bytes: usize,
     ) -> Result<DecodedNativeComponents> {
         self.with_packet_cache_retry(|| {
-            let parallel = decoder_context.cpu_decode_parallelism() == CpuDecodeParallelism::Auto;
+            // The pack follows the decode: an image too small to repay waking
+            // the pool packs on this thread, its fused last level included.
+            let parallel =
+                self.decode_parallelism(decoder_context, None) == CpuDecodeParallelism::Auto;
             let defer_gray = self.permits_line_region_idwt()
                 && self.header.component_infos.len() == 1
                 && !self.has_alpha;
@@ -930,6 +933,10 @@ impl<'a> Image<'a> {
             decoder_context.set_defer_gray_last_level(false);
             let retained_baseline_bytes = decoded?;
             let tile_ctx = &mut decoder_context.tile_decode_context;
+            #[cfg(all(test, feature = "parallel"))]
+            {
+                tile_ctx.debug_counters.native_pack_on_pool = parallel;
+            }
             let fused_gray = tile_ctx.deferred_gray_last_level.take();
             let decoded_image = self.finish_decoded_image(
                 &mut tile_ctx.channel_data,

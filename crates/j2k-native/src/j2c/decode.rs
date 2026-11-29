@@ -826,6 +826,9 @@ pub(crate) struct DecodeDebugCounters {
     pub(crate) ht_phase_stats: ht_block_decode::HtBlockDecodeStats,
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) ht_parallel_tasks: usize,
+    /// Whether the last native component pack was allowed onto the pool.
+    #[cfg(all(test, feature = "parallel"))]
+    pub(crate) native_pack_on_pool: bool,
     #[cfg(all(test, feature = "parallel"))]
     pub(crate) ht_task_workspace_growths: usize,
     #[cfg(all(test, feature = "parallel"))]
