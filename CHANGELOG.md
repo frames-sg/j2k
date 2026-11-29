@@ -58,7 +58,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 - Reversible 5/3 lossless encodes now dynamically raise a subband's `QCD`
   or `QCC` exponent when multi-level lifting coefficients exceed the
   nominal bitplane range, fixing failures on high-contrast 8- and 12-bit
-  images for both HTJ2K and Classic J2K.
+  images for both HTJ2K and Classic J2K. Multi-tile encodes of such images
+  still return an error, because every tile shares the main header's
+  exponents.
   ([#345](https://github.com/frames-sg/j2k/issues/345))
 
 - CPU HTJ2K block encoding now uses SIMD-dispatched cleanup, paired UVLC

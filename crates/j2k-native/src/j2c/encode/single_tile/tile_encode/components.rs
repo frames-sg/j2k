@@ -475,7 +475,8 @@ fn prepare_band_with_reversible_exponent(
             accelerator,
         )
     };
-    let can_bump = request.options.reversible && roi_shift == 0;
+    let can_bump =
+        plan.reversible_exponents_may_grow && request.options.reversible && roi_shift == 0;
     let mut subband = match attempt {
         Ok(subband) => subband,
         Err(error) if can_bump && is_ht_bitplane_overflow(&error) => {

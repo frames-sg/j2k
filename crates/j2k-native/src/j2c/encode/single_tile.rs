@@ -42,6 +42,16 @@ pub use retained::IrreversibleScaleEncoder;
 use reversible_i64::{encode_reversible_i64_single_tile_packets, ReversibleI64SingleTileRequest};
 use tile_encode::{encode_tile_packets, EncodedTilePackets};
 
+/// Where a single-tile encode sits in its image.
+#[derive(Clone, Copy)]
+enum TilePlacement {
+    /// The tile is the whole image and writes its own main header.
+    WholeImage,
+    /// The tile starts at this reference-grid origin in a multi-tile image,
+    /// whose main header signals one quantization for every tile.
+    InGrid { origin: (u32, u32) },
+}
+
 enum PreparedSingleTile {
     ReversibleI64 {
         packetized_tile: packet_encode::PacketizedTileData,
@@ -146,7 +156,7 @@ pub(super) fn encode_impl(
         session,
         profile_enabled,
         accelerator,
-        (0, 0),
+        TilePlacement::WholeImage,
     )?;
     finalize_prepared_single_tile(prepared, options, profile_enabled, total_start, session)
 }
@@ -205,7 +215,9 @@ pub(in crate::j2c::encode) fn encode_single_tile_packets_impl(
         session,
         profile::profile_stages_enabled(),
         accelerator,
-        tile_origin,
+        TilePlacement::InGrid {
+            origin: tile_origin,
+        },
     )?;
     Ok(prepared.into_packetized_tile())
 }
@@ -229,7 +241,7 @@ fn prepare_validated_single_tile(
     session: &NativeEncodeSession<'_>,
     profile_enabled: bool,
     accelerator: &mut impl J2kEncodeStageAccelerator,
-    tile_origin: (u32, u32),
+    placement: TilePlacement,
 ) -> NativeEncodePipelineResult<PreparedSingleTile> {
     let mut plan = build_single_tile_plan(
         validated,
@@ -245,7 +257,10 @@ fn prepare_validated_single_tile(
         session,
     )?;
 
-    plan.tile_origin = tile_origin;
+    if let TilePlacement::InGrid { origin } = placement {
+        plan.tile_origin = origin;
+        plan.reversible_exponents_may_grow = false;
+    }
 
     begin_encode_route(
         accelerator,

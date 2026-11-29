@@ -39,6 +39,11 @@ pub(super) struct SingleTilePlan {
     pub(super) step_sizes: Vec<QuantStepSize>,
     pub(super) quant_params: Vec<(u16, u16)>,
     pub(super) component_step_sizes: Vec<Vec<QuantStepSize>>,
+    /// Whether a reversible subband's exponent may be raised when its
+    /// coefficients need more bitplanes than the nominal count. A tile of a
+    /// multi-tile image is coded against the main header's exponents, which
+    /// it cannot change, so it must keep them.
+    pub(super) reversible_exponents_may_grow: bool,
     pub(super) roi_plans: Vec<ComponentRoiEncodePlan>,
     pub(super) roi_component_shifts: Vec<u8>,
     pub(super) cb_width: u32,
