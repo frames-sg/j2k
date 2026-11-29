@@ -588,7 +588,7 @@ fn tiles_at_once_report_the_first_failing_tile() {
 /// Full-resolution classic images stream from 4 coded bits per pixel on 1
 /// to 11 pool threads from 512 x 512 samples and on larger pools too below
 /// 2^19 samples; at fewer bits per pixel from 4096 x 2048 samples on pools
-/// of up to 6 threads and of 12 or more.
+/// of up to 6 threads, and of 12 or more from 0.8 bits per pixel.
 #[test]
 fn full_resolution_images_stream_when_tier1_bound() {
     use super::full_resolution_streams;
@@ -656,6 +656,56 @@ fn full_resolution_images_stream_when_tier1_bound() {
         assert!(!full_resolution_streams(512 * 384, 118_125, threads));
         assert!(!full_resolution_streams(512 * 512, 64_947, threads));
     }
+}
+
+/// Large low-rate images keep the planes below 0.8 bits per pixel on 12+
+/// pool threads while keeping their streamed route on 1 to 6 threads and
+/// the planes on 7 to 11.
+#[test]
+fn low_rate_full_resolution_streams_on_a_large_pool_when_tier1_bound() {
+    use super::full_resolution_streams;
+    let full_4k = 4096 * 2160;
+    let flat_4k = 3996 * 2160;
+    for threads in [12, 16, 18] {
+        assert!(
+            full_resolution_streams(full_4k, 1_041_682, threads),
+            "4096x2160 at 0.94 bpp on {threads} threads"
+        );
+        assert!(
+            !full_resolution_streams(flat_4k, 781_228, threads),
+            "3996x2160 at 0.72 bpp on {threads} threads"
+        );
+        assert!(
+            !full_resolution_streams(flat_4k, 614_984, threads),
+            "3996x2160 at 0.57 bpp on {threads} threads"
+        );
+    }
+    // Shared-reader pools below the synthesis split are unchanged.
+    for threads in [1, 2, 6] {
+        assert!(
+            full_resolution_streams(flat_4k, 781_228, threads),
+            "{threads}"
+        );
+    }
+    // Pools of 7 to 11 threads already kept low-rate images on the planes.
+    for threads in [7, 10, 11] {
+        assert!(
+            !full_resolution_streams(full_4k, 1_041_682, threads),
+            "{threads}"
+        );
+        assert!(
+            !full_resolution_streams(flat_4k, 781_228, threads),
+            "{threads}"
+        );
+    }
+    let samples = 8_400_000;
+    let four_fifths_bpp_bytes = 840_000;
+    assert!(full_resolution_streams(samples, four_fifths_bpp_bytes, 12));
+    assert!(!full_resolution_streams(
+        samples,
+        four_fifths_bpp_bytes - 1,
+        12
+    ));
 }
 
 /// Reduced decodes stream from a 1024 x 512 output on any pool, HTJ2K on two

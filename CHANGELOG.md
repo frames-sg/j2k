@@ -9,6 +9,13 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- Large three-component full-resolution classic images below 4 coded bits
+  per pixel stream on pools of 12 threads or more only from 0.8 bits per
+  pixel. Before, a 3996 x 2160 image at 0.72 bits per pixel streamed on 12
+  threads and decoded 3-4 times slower than on the planes, while a
+  4096 x 2160 one at 0.94 decodes 26% faster streamed. Pools of 1 to 11
+  threads and the 4-bit floor are unchanged.
+
 - Single-component 1- to 16-bit grayscale CPU decodes now fuse the finest
   IDWT level directly into native sample packing, avoiding intermediate
   full-plane `f32` materialization and redundant zero-fill touches.
