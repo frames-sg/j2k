@@ -13,6 +13,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   IDWT level directly into native sample packing, avoiding intermediate
   full-plane `f32` materialization and redundant zero-fill touches.
   ([#346](https://github.com/frames-sg/j2k/issues/346))
+- Fused last-level CPU IDWT now applies when `width * height` is not a
+  multiple of `SIMD_WIDTH` (8), reserving at most 7 floats of tail padding
+  in component-layout coefficient buffers instead of falling back to staged
+  plane storage. ([#346](https://github.com/frames-sg/j2k/issues/346))
 
 - Lossless encodes can hold more than 512 MiB of host memory in one phase
   when the caller asks for it, for images such as 4096 x 4096 RGBA and
@@ -48,6 +52,29 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 - **Breaking:** `j2k_native::DecodeSettings` has a new public field,
   `partial_codestream`. Code that builds the struct with a literal must set
   it, or start from `DecodeSettings::strict()` or `DecodeSettings::lenient()`.
+
+### Encoding
+
+- Reversible 5/3 lossless encodes now dynamically raise a subband's `QCD`
+  or `QCC` exponent when multi-level lifting coefficients exceed the
+  nominal bitplane range, fixing failures on high-contrast 8- and 12-bit
+  images for both HTJ2K and Classic J2K.
+  ([#345](https://github.com/frames-sg/j2k/issues/345))
+
+- CPU HTJ2K block encoding now uses SIMD-dispatched cleanup, paired UVLC
+  lookups, 8-byte SWAR VLC drains, and single-dispatch block quantization
+  while remaining safe Rust (`#![forbid(unsafe_code)]`).
+  ([#346](https://github.com/frames-sg/j2k/issues/346))
+
+- Parallel CPU packet assembly and large single-tile codestream writes now
+  use zero-initialized buffers and parallel chunk copies to avoid
+  main-thread page-fault stalls before worker copies.
+  ([#346](https://github.com/frames-sg/j2k/issues/346))
+
+- Single-component 1- to 16-bit grayscale CPU lossless encodes now fuse
+  sample unpacking into single-pass forward 5/3 lifting and partition
+  parallel lifting stripes without lock contention.
+  ([#346](https://github.com/frames-sg/j2k/issues/346))
 
 ### JPEG-LS
 
