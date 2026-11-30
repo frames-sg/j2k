@@ -32,6 +32,49 @@ use crate::{DecodeSettings, EncodeError, Image, PrequantizedHtj2k97CodeBlock};
 use alloc::{vec, vec::Vec};
 
 #[test]
+fn raw_pixel_encodes_reject_guard_bits_past_the_marker_field() {
+    let pixels = gradient_u8(8, 8);
+    for use_ht_block_coding in [false, true] {
+        for reversible in [false, true] {
+            let options = EncodeOptions {
+                num_decomposition_levels: 1,
+                reversible,
+                guard_bits: 7,
+                use_ht_block_coding,
+                ..EncodeOptions::default()
+            };
+            let codestream = encode(&pixels, 8, 8, 1, 8, false, &options)
+                .expect("the largest marker-representable guard-bit count encodes");
+            Image::new(&codestream, &DecodeSettings::strict())
+                .and_then(|image| image.decode_native())
+                .expect("maximum valid guard-bit codestream decodes");
+
+            for guard_bits in [8, u8::MAX] {
+                let error = encode(
+                    &pixels,
+                    8,
+                    8,
+                    1,
+                    8,
+                    false,
+                    &EncodeOptions {
+                        guard_bits,
+                        ..options.clone()
+                    },
+                )
+                .expect_err("guard bits outside the marker field must be rejected");
+                assert_eq!(
+                    error,
+                    EncodeError::InvalidInput {
+                        what: "guard bits exceed the JPEG 2000 quantization marker field",
+                    }
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn qfactor_encode_writes_openhtj2k_compatible_qcd_and_qcc() {
     let mut pixels = Vec::with_capacity(64 * 64 * 3);
     for index in 0_usize..64 * 64 {

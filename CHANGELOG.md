@@ -113,6 +113,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Encoding
 
+- `j2k-native` now rejects encode requests with more than 7 guard bits,
+  which do not fit in the JPEG 2000 quantization marker field. Such requests
+  could produce a classic codestream that failed to decode or fail HTJ2K
+  self-validation. ([#356](https://github.com/frames-sg/j2k/issues/356))
+
 - Reversible 5/3 lossless encodes now dynamically raise a subband's `QCD`
   or `QCC` exponent when multi-level lifting coefficients exceed the
   nominal bitplane range, fixing failures on high-contrast 8- and 12-bit
