@@ -133,9 +133,12 @@ def header_functions(header=None):
 
 
 def dll_exports(dumpbin_output):
-    """Parse the export names from `dumpbin /EXPORTS` output."""
-    return re.findall(r"^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]{8}\s+(\S+)\s*$",
-                      dumpbin_output, re.MULTILINE)
+    """Parse named J2K exports from `dumpbin /EXPORTS` output.
+
+    Dumpbin may print an eight-digit RVA contiguously or as two four-digit groups.
+    """
+    return re.findall(r"^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]{4}\s*"
+                      r"[0-9A-Fa-f]{4}\s+(j2k_\w+)\b", dumpbin_output, re.MULTILINE)
 
 
 def module_definition(dll_name, functions):
@@ -362,7 +365,8 @@ def write_tar_gz(package, name, archive):
 
 def write_zip(package, name, archive):
     """Archive the package under top directory `name`; zip has no portable symlinks."""
-    with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as zipped:
+    with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED,
+                         strict_timestamps=False) as zipped:
         for path in package_entries(package):
             mode = path.lstat().st_mode
             if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
