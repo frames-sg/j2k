@@ -234,15 +234,16 @@ const MIN_STREAMED_GRAY_SAMPLES_ON_ONE_THREAD: u64 = 1 << 20;
 /// 4096 x 4096 are 3-14% slower.
 const MIN_STREAMED_GRAY_SAMPLES_ON_A_LARGE_POOL: u64 = 5792 * 5792;
 
-/// Coded bits per sample from which a full-resolution untiled classic image
+/// Coded bits per pixel from which a full-resolution untiled classic image
 /// streams as [`full_resolution_streams`] says: below it Tier-1 is light, the
 /// decode is bound by the inverse transforms and the pack, and the planes'
 /// fused last level does those faster on small images.
-const MIN_STREAMED_CODED_BITS_PER_SAMPLE: u64 = 4;
+const MIN_STREAMED_CODED_BITS_PER_PIXEL: u64 = 4;
 
 /// Samples from which a full-resolution classic image below
-/// [`MIN_STREAMED_CODED_BITS_PER_SAMPLE`] streams on a pool of up to
-/// [`MAX_LOW_RATE_SHARED_READER_THREADS`] threads or of
+/// [`MIN_STREAMED_CODED_BITS_PER_PIXEL`] streams on a pool of up to
+/// [`MAX_LOW_RATE_SHARED_READER_THREADS`] threads or, from
+/// [`MIN_LOW_RATE_BITS_PER_PIXEL_ON_A_LARGE_POOL`], of
 /// [`CLASSIC_SYNTHESIS_THREADS`] or more: with its rows packed through the
 /// fused RGB8 pack, a 4096 x 2048 image at 2 bits per pixel decodes 4-7%
 /// faster streamed on 4 to 6 threads and 5% faster on 18, in less than half
@@ -253,8 +254,18 @@ const MIN_STREAMED_CODED_BITS_PER_SAMPLE: u64 = 4;
 /// threads.
 const MIN_STREAMED_LOW_RATE_SAMPLES: u64 = 1 << 23;
 
+/// Coded bits per pixel (`(bits, pixels)` = 0.8) from which a large
+/// three-component full-resolution classic image below
+/// [`MIN_STREAMED_CODED_BITS_PER_PIXEL`] also streams on
+/// [`CLASSIC_SYNTHESIS_THREADS`] pool threads or more. Below it Tier-1 is so
+/// light that the three readers of a large pool's streamed route wait on
+/// bands and decode them themselves: a 4096 x 2160 image at 0.94 bits per
+/// pixel decodes 26% faster streamed on 12 threads, while a 3996 x 2160 one
+/// at 0.72 decodes 3-4 times slower.
+const MIN_LOW_RATE_BITS_PER_PIXEL_ON_A_LARGE_POOL: (u64, u64) = (4, 5);
+
 /// Pool threads up to which a large image below
-/// [`MIN_STREAMED_CODED_BITS_PER_SAMPLE`] streams while one pool reader
+/// [`MIN_STREAMED_CODED_BITS_PER_PIXEL`] streams while one pool reader
 /// reconstructs all of its components (below [`CLASSIC_SYNTHESIS_THREADS`]):
 /// on more, Tier-1 of so few coded bits outruns that reader, and the
 /// 4096 x 2048 image decodes 16-19% slower streamed on 10 threads.
@@ -275,12 +286,14 @@ const MAX_LOW_RATE_SHARED_READER_THREADS: usize = 6;
 ///   one; on one thread a tiled one too (4096 x 4096 RGB in 1024 x 1024
 ///   tiles at 1/2 and 1/4 1-4% faster, in a fiftieth of the memory);
 /// - a full-resolution classic image of at least 4 coded bits per pixel, or a
-///   large one at fewer on most pools and on one thread (see
+///   large one at fewer on 1 to 6 pool threads and on 12 or more from
+///   [`MIN_LOW_RATE_BITS_PER_PIXEL_ON_A_LARGE_POOL`] (see
 ///   [`full_resolution_streams`]); a tiled one whose tiles do not decode at
 ///   once streams them one after another, so each of its tiles must meet
-///   that as an image of its own, of [`MIN_STREAMED_TILE_SAMPLES`] or more
-///   (4096 x 4096 RGB in 16 tiles of 1024 x 1024: 116.9 vs 124.9 ms on the
-///   planes with 6 threads); on one thread any classic tile of
+///   that as an image of its own, of
+///   [`MIN_STREAMED_TILE_SAMPLES`] or more (4096 x 4096 RGB in 16 tiles of
+///   1024 x 1024: 116.9 vs 124.9 ms on the planes with 6 threads); on one
+///   thread any classic tile of
 ///   [`MIN_STREAMED_TILE_SAMPLES_ON_ONE_THREAD`] or more streams, and any
 ///   HTJ2K tile of [`MIN_STREAMED_SAMPLES`] or more.
 ///
@@ -415,21 +428,21 @@ fn reduced_streams(samples: u64, scale: Downscale, htj2k: bool, threads: usize) 
 }
 
 /// Whether a full-resolution three-component classic image (or tile) of
-/// `samples` pixels coded in `coded_bytes` streams on `threads` pool threads:
-/// from [`MIN_STREAMED_SAMPLES`] and [`MIN_STREAMED_CODED_BITS_PER_SAMPLE`]
-/// below [`CLASSIC_SYNTHESIS_THREADS`] pool threads, and on more when it is
-/// below [`MAX_STREAMED_SAMPLES_ON_A_LARGE_POOL`]; at fewer coded bits, from
-/// [`MIN_STREAMED_LOW_RATE_SAMPLES`] on up to
-/// [`MAX_LOW_RATE_SHARED_READER_THREADS`] pool threads and from
-/// [`CLASSIC_SYNTHESIS_THREADS`].
+/// `samples` pixels coded in `coded_bytes` streams on `threads` pool threads.
 fn full_resolution_streams(samples: u64, coded_bytes: usize, threads: usize) -> bool {
     let coded_bits = u64::try_from(coded_bytes)
         .unwrap_or(u64::MAX)
         .saturating_mul(8);
-    if coded_bits < samples.saturating_mul(MIN_STREAMED_CODED_BITS_PER_SAMPLE) {
+    if coded_bits < samples.saturating_mul(MIN_STREAMED_CODED_BITS_PER_PIXEL) {
+        let (min_bits, per_pixels) = MIN_LOW_RATE_BITS_PER_PIXEL_ON_A_LARGE_POOL;
         return samples >= MIN_STREAMED_LOW_RATE_SAMPLES
-            && (matches!(threads, 1..=MAX_LOW_RATE_SHARED_READER_THREADS)
-                || threads >= CLASSIC_SYNTHESIS_THREADS);
+            && match threads {
+                1..=MAX_LOW_RATE_SHARED_READER_THREADS => true,
+                CLASSIC_SYNTHESIS_THREADS.. => {
+                    coded_bits.saturating_mul(per_pixels) >= samples.saturating_mul(min_bits)
+                }
+                _ => false,
+            };
     }
     samples >= MIN_STREAMED_SAMPLES
         && match threads {
