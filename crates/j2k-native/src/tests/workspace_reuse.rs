@@ -1481,6 +1481,34 @@ fn native_samples_with_workspace(
 }
 
 #[test]
+fn default_context_releases_decomposition_buffers_after_native_decode() {
+    let options = EncodeOptions {
+        reversible: false,
+        num_decomposition_levels: 3,
+        ..EncodeOptions::default()
+    };
+    let (bytes, _) = noisy_and_blank_fixtures(128, 96, 1, 12, &options);
+    let image = Image::new(&bytes, &DecodeSettings::default()).expect("one-shot image");
+    let expected = image.decode_native().expect("reference native decode");
+    let mut context = DecoderContext::default();
+
+    let decoded = image
+        .decode_native_with_context(&mut context)
+        .expect("one-shot native decode");
+
+    assert_eq!(decoded.data, expected.data);
+    assert_eq!(
+        context
+            .tile_decode_context
+            .decomposition_owners
+            .capacity_bytes()
+            .expect("retained decomposition bytes"),
+        0,
+        "a default context must not retain the decomposition owners beside its output"
+    );
+}
+
+#[test]
 fn kept_decomposition_buffers_never_leak_a_previous_images_coefficients() {
     let classic_97 = EncodeOptions {
         reversible: false,
@@ -1636,7 +1664,7 @@ fn kept_decomposition_buffers_give_way_to_an_output_near_the_limit() {
     let (bytes, _) = noisy_and_blank_fixtures(128, 96, 1, 12, &options);
     let image = Image::new(&bytes, &DecodeSettings::default()).expect("near-limit image");
     let serial = || {
-        let mut context = DecoderContext::default();
+        let mut context = DecoderContext::from_workspace(crate::DecoderWorkspace::default());
         context.set_cpu_decode_parallelism(crate::CpuDecodeParallelism::Serial);
         context
     };

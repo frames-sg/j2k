@@ -193,8 +193,10 @@ pub struct DecoderContext<'a> {
     /// Tests turn it off to compare against the whole-window IDWT.
     pub(crate) line_region_idwt: bool,
     /// Whether a decode keeps its decomposition buffers for the next one.
-    /// Off only while an operation runs again without them (see
-    /// `DecoderContext::without_kept_buffers_on_capacity`).
+    /// Contexts created from a reusable workspace keep them; default contexts
+    /// release them so a one-shot decode does not hold coefficient storage
+    /// beside its output. Also off while an operation runs again without them
+    /// (see `DecoderContext::without_kept_buffers_on_capacity`).
     pub(super) keep_decomposition_buffers: bool,
     workspace_stats: DecoderWorkspaceStats,
 }
@@ -208,7 +210,7 @@ impl Default for DecoderContext<'_> {
             direct_plan_code_blocks: 0,
             cpu_decode_parallelism: CpuDecodeParallelism::Auto,
             line_region_idwt: true,
-            keep_decomposition_buffers: true,
+            keep_decomposition_buffers: false,
             workspace_stats: DecoderWorkspaceStats::default(),
         }
     }
