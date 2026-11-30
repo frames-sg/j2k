@@ -159,6 +159,12 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### GPU
 
+- Lossy HTJ2K GPU encodes with a per-component quantization profile now use
+  the staged device pipeline, preserving each component's QCD/QCC steps.
+  The whole-tile route used one component's table for every component and
+  could produce a codestream that failed to decode.
+  ([#357](https://github.com/frames-sg/j2k/issues/357))
+
 - **Behavior change:** `CudaLosslessEncoder::encode` with
   `EncodeBackendPreference::Auto` now uses CUDA only for image shapes where
   CUDA was measured to be faster than the CPU, the same way decode routing

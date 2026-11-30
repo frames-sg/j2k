@@ -507,6 +507,53 @@ fn metal_htj2k_lossy_facade_require_device_dispatches_supported_stages() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn metal_component_quantization_profiles_use_staged_device_encoding() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+
+    let pixels = j2k_test_support::patterned_rgb8(64, 64);
+    let samples = J2kLossySamples::new(&pixels, 64, 64, 3, 8, false).expect("valid RGB8 samples");
+    let options = J2kLossyEncodeOptions::default()
+        .with_backend(EncodeBackendPreference::RequireDevice)
+        .with_block_coding_mode(J2kBlockCodingMode::HighThroughput)
+        .with_max_decomposition_levels(Some(2))
+        .with_quantization_profile(Some(vec![vec![1.0; 7], vec![2.0; 7], vec![1.0; 7]]))
+        .with_validation(J2kEncodeValidation::CpuRoundTrip);
+    let scalar = j2k::encode_j2k_lossy(
+        samples,
+        &options
+            .clone()
+            .with_backend(EncodeBackendPreference::CpuOnly),
+    )
+    .expect("scalar profiled encode");
+    let mut accelerator = MetalEncodeStageAccelerator::default();
+
+    let encoded =
+        encode_j2k_lossy_with_accelerator(samples, &options, BackendKind::Metal, &mut accelerator)
+            .expect("strict profiled Metal encode");
+    let decoded = Image::new(&encoded.codestream, &DecodeSettings::strict())
+        .expect("profiled Metal codestream parses")
+        .decode_native()
+        .expect("profiled Metal codestream decodes on the CPU");
+
+    assert_eq!(encoded.backend, BackendKind::Metal);
+    assert_eq!(encoded.codestream, scalar.codestream);
+    assert_eq!(
+        (decoded.width, decoded.height, decoded.num_components),
+        (64, 64, 3)
+    );
+    assert!(accelerator.ht_tile_required_magnitude_bound().is_none());
+    assert!(accelerator.deinterleave_dispatches() > 0);
+    assert!(accelerator.forward_ict_dispatches() > 0);
+    assert!(accelerator.forward_dwt97_dispatches() > 0);
+    assert!(accelerator.quantize_subband_dispatches() > 0);
+    assert!(accelerator.ht_code_block_dispatches() > 0);
+    assert!(accelerator.packetization_dispatches() > 0);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn metal_htj2k_quality_layers_use_native_candidates_and_match_scalar_output() {
     if !should_run_metal_runtime() {
         return;
