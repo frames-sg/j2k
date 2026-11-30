@@ -48,6 +48,7 @@ File Type: DLL
 
           1    0 00012340 j2k_abi_version
           2    1 0001A2B0 j2k_version
+          3    2 0002 F240 j2k_buffer_free
 
   Summary
 
@@ -117,7 +118,8 @@ class LibraryLayoutTest(unittest.TestCase):
             package.header_functions(header)
 
     def test_dumpbin_exports_are_parsed_by_name(self) -> None:
-        self.assertEqual(package.dll_exports(DUMPBIN), ["j2k_abi_version", "j2k_version"])
+        self.assertEqual(package.dll_exports(DUMPBIN),
+                         ["j2k_abi_version", "j2k_version", "j2k_buffer_free"])
 
     def test_module_definition_names_the_packaged_dll(self) -> None:
         self.assertEqual(
@@ -200,10 +202,14 @@ class ArchiveTest(unittest.TestCase):
             self.assertEqual(os.readlink(unpacked / "lib" / "libj2k.so"), "libj2k.so.1")
 
     def test_zip_round_trips_and_rejects_symlinks(self) -> None:
+        readme = self.package_dir / "README.md"
+        os.utime(readme, (0, 0))
         archive, _, digest = self.archive("zip")
         self.assertEqual(test_package.verify_checksum(archive), digest)
         with zipfile.ZipFile(archive) as zipped:
             self.assertIn("j2k-c-1.2.3-test/lib/cmake/J2KConfig.cmake", zipped.namelist())
+            self.assertEqual(zipped.getinfo("j2k-c-1.2.3-test/README.md").date_time[:3],
+                             (1980, 1, 1))
         unpacked = test_package.extract(archive, "j2k-c-1.2.3-test", self.root / "unpacked")
         self.assertEqual((unpacked / "README.md").read_text(encoding="utf-8"), "readme\n")
 
