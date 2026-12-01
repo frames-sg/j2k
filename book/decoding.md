@@ -199,6 +199,19 @@ for inputs it can't handle instead of falling back to the CPU. The Python
 `Decoder`, the C operation API, and the Burn adapters in [Machine
 learning](machine-learning.md) expose the same operations.
 
+## Multiprocessing
+
+Prefer the `spawn` or `forkserver` start method for Python multiprocessing
+and data loaders. A child created with `fork` can use the CPU batch APIs only
+when the parent was idle at the fork: no thread may be inside a J2K or JPEG
+codec call. The child then replaces the parent's retained worker pools with
+its own.
+
+Forking while a codec call is active is unsupported. The child can inherit a
+lock whose owning thread no longer exists and deadlock on its first codec
+call. If you must use `fork`, do it before the first codec call, or wait for
+every codec call in the parent to return before forking.
+
 ## Limits and cancellation
 
 Every decode is limited to 512 MiB of working memory, so a hostile file

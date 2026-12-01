@@ -357,9 +357,11 @@ const MAX_BATCH_POOLS: usize = 4;
 /// Batch pools, built on first use and kept for the process.
 static BATCH_POOLS: BatchPools = BatchPools::new();
 
-/// Idle pools and the count of pools built, for the process that built
-/// them. A child forked from a process with pools inherits them without
-/// their threads; its first checkout discards them and starts over.
+/// Idle pools and the count of pools built, for the process that built them.
+/// After a supported idle-parent fork, the child inherits idle pools without
+/// their threads; its first checkout discards them and starts over. This PID
+/// check cannot make a fork during active codec work safe because the child
+/// may inherit a scheduler mutex held by a vanished thread.
 struct BatchPools {
     state: Mutex<PoolState>,
 }
@@ -383,7 +385,7 @@ impl BatchPools {
         }
     }
 
-    /// The pool state of process `pid`, discarding a forked parent's.
+    /// The pool state of process `pid`, discarding an idle forked parent's.
     fn lock_for(&self, pid: u32) -> MutexGuard<'_, PoolState> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.pid != pid {
@@ -825,11 +827,13 @@ mod tests {
     }
 
     #[test]
-    fn pools_built_before_a_fork_are_discarded_in_the_child() {
-        // Process ids stand in for a parent and its forked child.
+    fn pid_change_bookkeeping_discards_stale_pools_and_leases() {
+        // Synthetic process IDs exercise bookkeeping only. They do not model
+        // fork synchronization or show that forking during codec work is safe.
         let pools = test_pools();
         let parent = pools.checkout_for(1).expect("parent pool");
         drop(parent);
+        // A stale lease must not re-enter the replacement process's pool set.
         let held_at_fork = pools.checkout_for(1).expect("idle parent pool");
         let child = pools.checkout_for(2).expect("child pool");
         assert_eq!(pools.live(), 1, "the parent's pools no longer count");

@@ -204,10 +204,10 @@ never on the global pool:
 
 - When the caller leaves the worker count to the codec, a batch's last claims
   decode with `Auto` parallelism on the batch's pool once other workers run
-  out of jobs. The first round of claims, one per worker, keeps the plan's
-  parallelism: every worker is busy then, and parallel decodes on a busy
-  pool slow large images down (16 images of 2592 x 1944 on 16 Zen 3 threads
-  took nearly twice as long).
+  out of jobs. The first `worker_count` claims keep the plan's parallelism;
+  with at most one job per worker, no claim turns on extra parallelism.
+  Parallel decodes on a busy pool slow large images down (16 images of
+  2592 x 1944 on 16 Zen 3 threads took nearly twice as long).
 - A batch with one worker runs on the caller's thread. When it may decode in
   parallel, the caller hands the worker to the shared pool with `install`
   and blocks. Preparation never decodes in parallel and stays on the
@@ -228,11 +228,14 @@ planned workers, which memory admission bounds, not the core count. On a
 batch pool, a worker count above the core count runs at most one worker per
 core at a time.
 
-Pools remember the process that built them. A child forked from a process
-with pools, as Python's `multiprocessing` and data loaders do, inherits them
-without their threads; its first batch discards them (leaking, not dropping,
-since dropping would signal threads that don't exist) and builds its own.
-The shared pool and `CpuBatchDecoder`'s stream pool do the same.
+Retained pools store the process ID that built them. After an idle parent
+forks, the child's first pool access sees the new ID, leaks the inherited
+Rayon pool whose threads no longer exist, and builds a replacement. The J2K
+batch and shared pools, `CpuBatchDecoder`'s stream pool, and the JPEG batch
+pool all use this bookkeeping. It only repairs idle retained state: a fork
+during codec work can inherit a scheduler mutex held by a vanished thread.
+The supported use and process-start guidance are in [Decoding:
+Multiprocessing](../book/decoding.md#multiprocessing).
 
 Within one image, `CpuDecodeParallelism::Auto` does the following:
 

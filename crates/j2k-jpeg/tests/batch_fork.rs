@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A child forked after its parent ran batches, as Python's multiprocessing
-//! and data loaders do, runs batches of its own: the batch pools the parent
-//! kept have no threads in the child, so the child must build its own. Its
-//! own test process, so no other test's threads are running when it forks.
+//! A child forked from a codec-idle parent after a completed batch runs a
+//! batch of its own. The retained parent pools have no threads in the child,
+//! so the child builds its own. Forking while codec work is active is
+//! unsupported. This is the only test in its integration-test binary.
 
 #![cfg(unix)]
 
@@ -75,14 +75,15 @@ fn decode(tiles: &[Vec<u8>]) -> Vec<Vec<u8>> {
 }
 
 #[test]
-fn a_forked_child_runs_batches_on_pools_of_its_own() {
+fn a_child_forked_from_an_idle_parent_runs_batches_on_pools_of_its_own() {
     let tiles = tiles(8);
     let expected = tiles.iter().map(|tile| reference(tile)).collect::<Vec<_>>();
     // The parent builds a batch pool and keeps it, idle, for later batches.
     assert_eq!(decode(&tiles), expected);
 
-    // SAFETY: the child runs only the batch under test and `_exit`; it never
-    // returns into the test harness or runs the parent's destructors.
+    // SAFETY: no codec operation is active in the parent. The child runs only
+    // the supported idle-parent batch case before `_exit`; it never returns
+    // into the test harness or runs the parent's destructors.
     let child = unsafe { libc::fork() };
     assert!(child >= 0, "fork failed");
     if child == 0 {

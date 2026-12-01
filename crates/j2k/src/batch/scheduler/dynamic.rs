@@ -488,9 +488,11 @@ const MAX_BATCH_POOLS: usize = 4;
 /// Batch pools, built on first use and kept for the process.
 static BATCH_POOLS: BatchPools = BatchPools::new();
 
-/// Idle pools and the count of pools built, for the process that built
-/// them. A child forked from a process with pools inherits them without
-/// their threads; its first checkout discards them and starts over.
+/// Idle pools and the count of pools built, for the process that built them.
+/// After a supported idle-parent fork, the child inherits idle pools without
+/// their threads; its first checkout discards them and starts over. This PID
+/// check cannot make a fork during active codec work safe because the child
+/// may inherit a scheduler mutex held by a vanished thread.
 struct BatchPools {
     state: Mutex<PoolState>,
 }
@@ -514,7 +516,7 @@ impl BatchPools {
         }
     }
 
-    /// The pool state of process `pid`, discarding a forked parent's.
+    /// The pool state of process `pid`, discarding an idle forked parent's.
     fn lock_for(&self, pid: u32) -> MutexGuard<'_, PoolState> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.pid != pid {
@@ -617,8 +619,8 @@ impl Drop for PoolLease {
 /// each other down, as they would on the global pool.
 static SHARED_POOL: SharedPool = SharedPool::new();
 
-/// The shared pool and the process that built it, which a forked child
-/// replaces as it does batch pools.
+/// The shared pool and the process that built it, which a child of a
+/// supported idle-parent fork replaces as it does batch pools.
 struct SharedPool {
     pool: Mutex<Option<(u32, Arc<rayon::ThreadPool>)>>,
 }
@@ -644,7 +646,8 @@ impl SharedPool {
                 *slot = Some((built, pool));
                 return Some(shared);
             }
-            // Built before a fork: leaked, like a batch pool.
+            // Built before a supported idle-parent fork: leaked, like a batch
+            // pool.
             Some((_, stale)) => core::mem::forget(stale),
             None => {}
         }

@@ -426,12 +426,13 @@ fn a_fifth_concurrent_batch_runs_on_spawned_threads() {
 }
 
 #[test]
-fn pools_built_before_a_fork_are_discarded_in_the_child() {
-    // Process ids stand in for a parent and its forked child.
+fn pid_change_bookkeeping_discards_stale_pools_and_leases() {
+    // Synthetic process IDs exercise bookkeeping only. They do not model
+    // fork synchronization or show that forking during codec work is safe.
     let pools = test_pools();
     let parent = pools.checkout_for(1).expect("parent pool");
     drop(parent);
-    // A lease the parent still held when it forked comes back in the child.
+    // A stale lease must not re-enter the replacement process's pool set.
     let held_at_fork = pools.checkout_for(1).expect("idle parent pool");
     let child = pools.checkout_for(2).expect("child pool");
     assert_eq!(pools.live(), 1, "the parent's pools no longer count");

@@ -289,8 +289,9 @@ impl CpuStreamPool {
             stale => {
                 if let Some((built, pool)) = stale {
                     if built != pid {
-                        // Built before a fork: its threads don't exist in
-                        // this process, so dropping it could wait on them.
+                        // Built before an idle-parent fork: its threads don't
+                        // exist in this process, so dropping it could wait on
+                        // them. This does not make an active-thread fork safe.
                         core::mem::forget(pool);
                     }
                 }
