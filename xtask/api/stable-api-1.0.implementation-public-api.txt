@@ -2646,6 +2646,7 @@ pub fn j2k_native::Image<'a>::region_rows_blocker(&self) -> core::option::Option
 pub fn j2k_native::Image<'a>::region_rows_plan(&self, (u32, u32, u32, u32), j2k_native::CpuDecodeParallelism) -> j2k_native::Result<bool>
 pub fn j2k_native::Image<'a>::region_rows_plan_with_operation_control(&self, (u32, u32, u32, u32), j2k_native::CpuDecodeParallelism, usize, &j2k_native::DecodeOperationControl) -> j2k_native::Result<bool>
 pub fn j2k_native::Image<'a>::retained_allocation_bytes(&self) -> j2k_native::Result<usize>
+pub fn j2k_native::Image<'a>::reversible_transforms_fit_f32(&self) -> j2k_native::Result<bool>
 pub fn j2k_native::Image<'a>::srgb8_alpha_is_premultiplied(&self) -> j2k_native::Result<bool>
 pub fn j2k_native::Image<'a>::streamed_rows_native_precision(&self) -> core::option::Option<u8>
 pub fn j2k_native::Image<'a>::supports_direct_device_plane_reuse(&self) -> bool
