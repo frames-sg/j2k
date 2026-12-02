@@ -141,10 +141,9 @@ impl Surface {
     /// are copied into owned storage. Synchronization, readback, and validated
     /// range failures are returned through the backend's typed error contract.
     ///
-    /// A surface split across several Metal buffers (see
-    /// [`Self::resident_metal_image`]) is larger than one host allocation may
-    /// be, so this returns [`Error::Buffer`] for it; copy it into your own
-    /// memory with [`Self::download_into`] instead.
+    /// If the surface is too large for one host allocation, this returns
+    /// [`Error::Buffer`]. Use [`Self::download_into`] to copy the surface into
+    /// a caller-provided buffer.
     pub fn as_bytes(&self) -> Result<Cow<'_, [u8]>, Error> {
         self.storage_bytes()
     }
