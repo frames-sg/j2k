@@ -127,6 +127,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 - JPEG: a 12-bit or lossless scan that lists a component twice is rejected,
   as libjpeg-turbo rejects it.
 
+- Explicit Metal JPEG decodes of damaged 4:2:0, 4:2:2 and 4:4:4 files now
+  succeed or fail exactly as CPU decode does, including regions that stop
+  before the damage.
+
 - Codestreams that are cut off, such as the bytes a progressive viewer has
   fetched so far, can be decoded with
   `DecodeSettings::with_partial_codestream(true)`.
