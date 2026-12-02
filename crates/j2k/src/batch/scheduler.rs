@@ -44,9 +44,11 @@ pub(super) type ScopedWorkerHandle<'scope> = (
 /// finish their current jobs find nothing left and take its work. The first
 /// `worker_count` claims keep the plan's parallelism. Thus, when the batch has
 /// at most one job per worker, no claim turns on extra parallelism on a busy
-/// pool. The bytes are the same either way. A caller that chose the worker
-/// count keeps every decode on its worker's thread, and a batch whose threads
-/// may not parallelize (see [`BatchThreads::for_batch`]) decodes serially.
+/// pool. Some 16-bit images still decode on their worker's thread (see
+/// `J2kDecoder::late_claim_decodes_alone`). The bytes are the same either
+/// way. A caller that chose the worker count keeps every decode on its
+/// worker's thread, and a batch whose threads may not parallelize (see
+/// [`BatchThreads::for_batch`]) decodes serially.
 pub(crate) fn claim_parallelism<J, R>(
     plan_parallelism: CpuDecodeParallelism,
     claim: &Claim<'_, J, R>,

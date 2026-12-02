@@ -43,6 +43,24 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   workers on a 12-core Apple M4 Pro, batches of whole-slide tiles decode 2
   to 5% faster and batches of Kodak photos about 2% faster.
 
+- `decode_tiles_into` with the default worker count decodes batches of
+  16-bit HTJ2K images such as 512×512 CT slices faster: the last images of
+  a batch now decode on one thread each, as the others do, instead of in
+  parallel on whole-image buffers. With 16 threads on an AMD Zen 3 CPU,
+  batches of CT slices decode 7-9% faster, and 21-31% faster with glibc's
+  default malloc settings; with 18 threads on an Apple M5 Max, 7-16%
+  faster.
+
+- `CpuBatchDecoder::decode_prepared` decodes each prepared image on its
+  own instead of first decoding the code blocks of all the images of a
+  group together, which was slower for every image measured. Batches of
+  512×512 CT slices decode 1.3 times as fast on one thread and 3.7 to 5
+  times as fast with 16 to 18 threads, and 256×256 MR slices 5 to 6 times
+  as fast with 16 to 18 threads, on an AMD Zen 3 CPU and an Apple M5 Max.
+  The `flattened_*`, `entropy_job_dispatches`,
+  `cross_image_entropy_windows` and compressed-arena counters of
+  `CpuBatchWorkspaceStats` now read 0.
+
 ### Decoding
 
 - Large three-component full-resolution classic images below 4 coded bits
@@ -120,6 +138,25 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 - **Breaking:** `j2k_native::DecodeSettings` has a new public field,
   `partial_codestream`. Code that builds the struct with a literal must set
   it, or start from `DecodeSettings::strict()` or `DecodeSettings::lenient()`.
+
+- Whole-image decodes at reduced resolution, such as `decode_scaled_into` at
+  1/4 and 1/8 and `decode_native_components_at_reduction`, no longer allocate
+  wavelet coefficients for the resolution levels they skip. On a 16384 x
+  16384 image in 1024 x 1024 tiles on an Apple M4 Pro using all cores, an
+  HTJ2K `decode_scaled_into` at 1/8 takes 7.8 ms instead of 14.8 ms and peaks
+  at 54 MiB instead of 100 MiB, and a native decode at 1/32 takes 2.4 ms
+  instead of 10.4 ms and peaks at 5 MiB instead of 53 MiB. Decoded bytes are
+  unchanged.
+
+- On x86-64, 16-bit HTJ2K gray images of 512×512 or more, such as
+  radiographs and mammograms, decode several times faster in parallel:
+  they now stream their rows on the CPU's threads instead of decoding into
+  whole-image buffers, which on an AMD Zen 3 CPU with 16 threads under
+  WSL2 was slower than one thread. A 3733×3439 radiograph decodes in about
+  14 ms instead of 35 ms, and `decode_tiles_into` with the default worker
+  count decodes two radiographs in 17 ms instead of 52 ms and four
+  mammograms in 15 ms instead of 49 ms, faster than with any worker count
+  chosen.
 
 ### Encoding
 

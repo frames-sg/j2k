@@ -538,6 +538,46 @@ impl<'a> J2kDecoder<'a> {
         self.decode_into_cached(out, stride, fmt)
     }
 
+    /// Whether a batch claim that may decode in parallel (see
+    /// `scheduler::claim_parallelism`) decodes this image into `fmt` on its
+    /// worker's thread instead: a 16-bit HTJ2K image whose rows stream on one
+    /// thread. On a pool such an image takes the planes, which allocate
+    /// whole-image planes and pack the 16-bit samples from them in a second
+    /// pass, or, on x86-64, streams on the pool's threads (see
+    /// `decode::route`). Either cost such images more than the pool's
+    /// threads gained: on an Apple M5 Max, a batch of 58 512 x 512 CT slices
+    /// with the codec's own worker count took 2.25 ms with its late images
+    /// on the planes and 2.08 ms with them on their workers' threads, on an
+    /// AMD Zen 3 with 16 threads 7.30 ms and 6.75 ms. Classic images keep the
+    /// pool, whose threads gain them more: the same slices coded classic
+    /// took 41 ms on the M5 Max with their late images on the planes and
+    /// 48 ms on their workers' threads.
+    pub(crate) fn late_claim_decodes_alone(&mut self, fmt: PixelFormat) -> Result<bool, J2kError> {
+        if !matches!(
+            fmt,
+            PixelFormat::Gray16 | PixelFormat::Rgb16 | PixelFormat::Rgba16
+        ) {
+            return Ok(false);
+        }
+        self.ensure_image()?;
+        let image = self
+            .image
+            .as_ref()
+            .ok_or_else(|| J2kError::internal_backend("internal image cache missing"))?;
+        if !image.uses_high_throughput_block_coding() {
+            return Ok(false);
+        }
+        let request = RouteRequest {
+            fmt,
+            budget: self.full_decode_planes_budget(),
+            parallelism: j2k_native::CpuDecodeParallelism::Serial,
+            components: self.info.components,
+            coded_bytes: self.bytes.len(),
+            scale: Downscale::None,
+        };
+        Ok(full_image_route(image, request).streams())
+    }
+
     /// Decode like [`Self::decode_into`], borrowing the decoded-component,
     /// Tier-1, and IDWT allocations of a retained worker workspace.
     pub(crate) fn decode_into_with_workspace(

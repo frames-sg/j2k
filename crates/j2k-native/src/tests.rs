@@ -2081,6 +2081,71 @@ fn region_decode_stores_only_the_code_blocks_it_needs() {
     }
 }
 
+/// A whole-image decode at a reduction stores the coefficients of the
+/// resolutions it decodes and none of the levels it skips, and decodes the
+/// bytes of a region decode of the whole reduced image, which never stored
+/// them.
+#[test]
+fn reduced_decode_stores_only_the_resolutions_it_decodes() {
+    let (width, height) = (608_u32, 400_u32);
+    for components in [1_u8, 3] {
+        let pixels = gradient_pixels(width, height, components);
+        for (reversible, tile_size) in [(true, None), (false, Some((256, 128)))] {
+            let options = EncodeOptions {
+                reversible,
+                num_decomposition_levels: 5,
+                tile_size,
+                ..EncodeOptions::default()
+            };
+            let bytes = encode(
+                &pixels,
+                width,
+                height,
+                components.into(),
+                8,
+                false,
+                &options,
+            )
+            .expect("encode reduction fixture");
+            for reduction in 0..5 {
+                let label = alloc::format!(
+                    "{components} components, reversible {reversible}, tiles {tile_size:?}, \
+                     reduction {reduction}"
+                );
+                let image =
+                    Image::new_with_reduction(&bytes, &DecodeSettings::default(), reduction)
+                        .expect("parse reduction fixture");
+                let mut context = DecoderContext::default();
+                context.set_cpu_decode_parallelism(CpuDecodeParallelism::Serial);
+                let whole = image
+                    .decode_native_with_context(&mut context)
+                    .expect("whole-image decode")
+                    .data;
+                // One component at a time: each tile holds one component's
+                // coefficients, those of its decoded resolution.
+                assert_eq!(
+                    context
+                        .tile_decode_context
+                        .debug_counters
+                        .stored_coefficients,
+                    (image.width() * image.height()) as usize,
+                    "{label}"
+                );
+                let mut context = DecoderContext::default();
+                context.set_cpu_decode_parallelism(CpuDecodeParallelism::Serial);
+                let region = image
+                    .decode_native_region_with_context(
+                        (0, 0, image.width(), image.height()),
+                        &mut context,
+                    )
+                    .expect("region decode")
+                    .data;
+                assert!(whole == region, "{label}");
+            }
+        }
+    }
+}
+
 #[test]
 fn region_decode_reuses_region_sized_component_storage() {
     let bytes = fixture();

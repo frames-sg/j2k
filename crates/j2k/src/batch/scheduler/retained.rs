@@ -140,6 +140,7 @@ where
     for worker in workers.iter_mut() {
         worker.allow_inner_parallelism(threads.inner_parallel());
         worker.set_owned_inner_parallelism(plan.inner_parallelism);
+        worker.set_tail_claim(false);
     }
     let result = run_dynamic(
         workers,
@@ -148,13 +149,15 @@ where
         results,
         |worker: &mut BatchWorker, claim| {
             if inner == RetainedInner::PlannedWithTail {
-                worker.set_owned_inner_parallelism(claim_parallelism(
+                let parallelism = claim_parallelism(
                     plan.inner_parallelism,
                     &claim,
                     worker_count,
                     &threads,
                     options,
-                ));
+                );
+                worker.set_tail_claim(parallelism != plan.inner_parallelism);
+                worker.set_owned_inner_parallelism(parallelism);
             }
             decode_chunk(worker, claim.jobs, claim.results)
         },

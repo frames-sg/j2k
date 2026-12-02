@@ -15,8 +15,11 @@ use super::fixtures::{
 use super::oracles::{decoded_samples_for_source, native_request_oracle};
 use super::payload_plan::native_prepared_classic_plan;
 
+/// A group of prepared images decodes each image on its own, into one dense
+/// output allocation per decode; no entropy work is staged across images
+/// (the `flattened_*` stats read 0).
 #[test]
-fn cpu_fast_group_uses_one_flattened_arena_and_one_direct_output_allocation() {
+fn cpu_group_decodes_each_image_alone_into_one_direct_output_allocation() {
     let options = {
         let mut options = BatchDecodeOptions::default();
         options.workers = NonZeroUsize::new(1);
@@ -30,59 +33,29 @@ fn cpu_fast_group_uses_one_flattened_arena_and_one_direct_output_allocation() {
         ],
         options,
     )
-    .expect("prepare repeated fast group");
-    let payloads_per_image = prepared.groups()[0].images()[0]
-        .htj2k_plan()
-        .expect("HT offset plan")
-        .payload_count();
+    .expect("prepare repeated group");
     let mut session = CpuBatchDecoder::new(options);
 
-    let first = session
-        .decode_prepared(&prepared)
-        .expect("first flattened decode");
+    let first = session.decode_prepared(&prepared).expect("first decode");
     let first_stats = session.workspace_stats();
-    let second = session
-        .decode_prepared(&prepared)
-        .expect("second flattened decode");
+    let second = session.decode_prepared(&prepared).expect("second decode");
     let second_stats = session.workspace_stats();
 
     assert!(
         first.errors().is_empty(),
-        "flattened decode errors: {:?}",
+        "decode errors: {:?}",
         first.errors()
     );
     assert_eq!(first.groups(), second.groups());
-    assert_eq!(first_stats.flattened_group_plans(), 1);
-    assert_eq!(
-        first_stats.flattened_payload_jobs(),
-        2 * payloads_per_image as u64
-    );
-    assert_eq!(
-        first_stats.entropy_job_dispatches(),
-        2 * payloads_per_image as u64,
-        "every flattened code block must be dispatched as scheduler work"
-    );
-    assert_eq!(
-        first_stats.cross_image_entropy_windows(),
-        1,
-        "the two images must share one entropy-dispatch window"
-    );
+    for stats in [first_stats, second_stats] {
+        assert_eq!(stats.flattened_group_plans(), 0);
+        assert_eq!(stats.flattened_payload_jobs(), 0);
+        assert_eq!(stats.entropy_job_dispatches(), 0);
+        assert_eq!(stats.cross_image_entropy_windows(), 0);
+        assert_eq!(stats.output_compaction_copied_samples(), 0);
+    }
     assert_eq!(first_stats.output_group_allocations(), 1);
-    assert_eq!(first_stats.output_compaction_copied_samples(), 0);
-    assert!(first_stats.retained_compressed_arena_bytes() > 0);
-    assert_eq!(second_stats.flattened_group_plans(), 2);
-    assert_eq!(
-        second_stats.entropy_job_dispatches(),
-        4 * payloads_per_image as u64
-    );
-    assert_eq!(second_stats.cross_image_entropy_windows(), 2);
     assert_eq!(second_stats.output_group_allocations(), 2);
-    assert_eq!(second_stats.output_compaction_copied_samples(), 0);
-    assert_eq!(second_stats.compressed_arena_reuses(), 1);
-    assert_eq!(
-        second_stats.retained_compressed_arena_bytes(),
-        first_stats.retained_compressed_arena_bytes()
-    );
 }
 
 #[test]

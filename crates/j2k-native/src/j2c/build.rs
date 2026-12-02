@@ -116,10 +116,20 @@ fn build_components(
         }
         let d_start = storage.decompositions.len();
         let mut resolution_tiles = component_tile.resolution_tiles();
+        // A decode that skips resolution levels stores no coefficients for
+        // the sub-bands of the levels it skips, which nothing reads.
+        let active_decompositions = workspace.active_decomposition_count(usize::from(
+            component_tile
+                .component_info
+                .coding_style
+                .parameters
+                .num_decomposition_levels,
+        ));
 
         let mut build_sub_band = |sub_band_type: SubBandType,
                                   resolution_tile: &ResolutionTile<'_>,
                                   run: usize,
+                                  stored: bool,
                                   storage: &mut DecompositionStorage<'_>|
          -> Result<usize> {
             let sub_band_rect = resolution_tile.sub_band_rect(sub_band_type);
@@ -153,8 +163,13 @@ fn build_components(
                 storage,
             )?;
 
-            let added_coefficients = (sub_band_rect.width() as usize)
-                .checked_mul(sub_band_rect.height() as usize)
+            let storage_rect = if stored {
+                sub_band_rect
+            } else {
+                IntRect::from_xywh(sub_band_rect.x0, sub_band_rect.y0, 0, 0)
+            };
+            let added_coefficients = (storage_rect.width() as usize)
+                .checked_mul(storage_rect.height() as usize)
                 .ok_or(ValidationError::ImageTooLarge)?;
             let coefficient_end = coefficient_counter
                 .checked_add(added_coefficients)
@@ -174,7 +189,7 @@ fn build_components(
                     rect: sub_band_rect,
                     precincts: precincts.clone(),
                     coefficients,
-                    storage_rect: sub_band_rect,
+                    storage_rect,
                 },
             )?;
 
@@ -189,17 +204,25 @@ fn build_components(
             SubBandType::LowLow,
             &ll_resolution_tile,
             resolution_run,
+            true,
             storage,
         )?;
         resolution_run += 1;
 
-        for resolution_tile in resolution_tiles {
+        for (level, resolution_tile) in resolution_tiles.enumerate() {
             let run = resolution_run;
+            let stored = active_decompositions.is_none_or(|active| level < active);
             let decomposition = Decomposition {
                 sub_bands: [
-                    build_sub_band(SubBandType::HighLow, &resolution_tile, run, storage)?,
-                    build_sub_band(SubBandType::LowHigh, &resolution_tile, run, storage)?,
-                    build_sub_band(SubBandType::HighHigh, &resolution_tile, run, storage)?,
+                    build_sub_band(SubBandType::HighLow, &resolution_tile, run, stored, storage)?,
+                    build_sub_band(SubBandType::LowHigh, &resolution_tile, run, stored, storage)?,
+                    build_sub_band(
+                        SubBandType::HighHigh,
+                        &resolution_tile,
+                        run,
+                        stored,
+                        storage,
+                    )?,
                 ],
                 rect: resolution_tile.rect,
             };

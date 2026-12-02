@@ -1530,3 +1530,56 @@ fn tiles_their_share_refuses_decode_alone_afterwards() {
         }
     }
 }
+
+/// On a pool, a `Gray16` output of an untiled HTJ2K gray image of 512 x 512
+/// samples or more streams on x86-64 and keeps the planes on other targets
+/// (see `SIXTEEN_BIT_HTJ2K_GRAY_STREAMS_ON_POOLS`); a smaller or reduced
+/// image, and an 8-bit output, keep the planes everywhere.
+#[test]
+fn sixteen_bit_htj2k_gray_streams_on_pools_on_x86_64() {
+    use FullImageRoute::{Planes, StreamedRegion};
+    let gray_ht = codestream(
+        1,
+        &EncodeOptions {
+            num_decomposition_levels: 3,
+            reversible: false,
+            use_ht_block_coding: true,
+            ..EncodeOptions::default()
+        },
+    );
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(6)
+        .build()
+        .expect("pool");
+    let route = |bytes: &[u8], fmt, scale| {
+        let image = image_at_scale(bytes, DecodeSettings::default(), scale).expect("image");
+        let request = RouteRequest {
+            scale,
+            ..default_request(bytes, 1, fmt, CpuDecodeParallelism::Auto)
+        };
+        pool.install(|| full_image_route(&image, request))
+    };
+    let on_pools = if cfg!(target_arch = "x86_64") {
+        StreamedRegion
+    } else {
+        Planes
+    };
+    for (width, height) in [(512, 512), (3733, 3439)] {
+        let bytes = claiming(&gray_ht, (width, height));
+        let label = format!("{width} x {height}");
+        assert_eq!(
+            route(&bytes, PixelFormat::Gray16, Downscale::None),
+            on_pools,
+            "{label}"
+        );
+        assert_eq!(
+            route(&bytes, PixelFormat::Gray8, Downscale::None),
+            Planes,
+            "{label}"
+        );
+    }
+    let small = claiming(&gray_ht, (512, 384));
+    assert_eq!(route(&small, PixelFormat::Gray16, Downscale::None), Planes);
+    let large = claiming(&gray_ht, (3733, 3439));
+    assert_eq!(route(&large, PixelFormat::Gray16, Downscale::Half), Planes);
+}

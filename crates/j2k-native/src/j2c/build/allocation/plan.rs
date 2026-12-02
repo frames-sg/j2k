@@ -10,7 +10,7 @@ use crate::j2c::codestream::WaveletTransform;
 use crate::j2c::idwt::planned_workspace_elements;
 use crate::j2c::rect::IntRect;
 use crate::j2c::roi::RoiPlan;
-use crate::j2c::tile::{ResolutionTile, Tile};
+use crate::j2c::tile::{ComponentTile, ResolutionTile, Tile};
 
 #[derive(Clone, Copy)]
 pub(in crate::j2c::build) struct CodeBlockGrid {
@@ -47,8 +47,19 @@ pub(super) fn build_allocation_plan(
     };
 
     for component_tile in tile.component_tiles() {
-        let coefficient_count = checked_rect_elements(component_tile.rect)?;
-        plan.add_component_coefficients(coefficient_count)?;
+        let total_decomposition_count = usize::from(
+            component_tile
+                .component_info
+                .coding_style
+                .parameters
+                .num_decomposition_levels,
+        );
+        let active_decomposition_count =
+            workspace.active_decomposition_count(total_decomposition_count);
+        plan.add_component_coefficients(stored_coefficient_count(
+            &component_tile,
+            active_decomposition_count,
+        )?)?;
         DecompositionAllocationPlan::checked_add_count(&mut plan.tile_decompositions, 1)?;
 
         let mut resolution_tiles = component_tile.resolution_tiles();
@@ -66,15 +77,8 @@ pub(super) fn build_allocation_plan(
         )?;
         resolution_run += 1;
 
-        let total_decomposition_count = usize::from(
-            component_tile
-                .component_info
-                .coding_style
-                .parameters
-                .num_decomposition_levels,
-        );
         let mut idwt_tracker = IdwtWorkspaceTracker::new(
-            workspace.active_decomposition_count(total_decomposition_count),
+            active_decomposition_count,
             component_tile.component_info.wavelet_transform(),
         );
         let mut observed_decomposition_count = 0usize;
@@ -444,6 +448,41 @@ fn required_code_block_count(
         window.y1,
     );
     columns * rows
+}
+
+/// The coefficients `build` stores for `component_tile`: those of its LL
+/// band and of the sub-bands of its first `active_decompositions`
+/// decompositions, every one when `None`. A decode that skips resolution
+/// levels never reads the sub-bands of the levels it skips, so they get no
+/// storage, and the component then stores the samples of its decoded
+/// resolution.
+///
+/// # Errors
+/// Returns `ImageTooLarge` when the count overflows, and `InvalidPrecinct`
+/// for a component tile without resolutions.
+fn stored_coefficient_count(
+    component_tile: &ComponentTile<'_>,
+    active_decompositions: Option<usize>,
+) -> Result<usize> {
+    let mut resolution_tiles = component_tile.resolution_tiles();
+    let ll = resolution_tiles
+        .next()
+        .ok_or(DecodingError::InvalidPrecinct)?;
+    let mut count = checked_rect_elements(ll.sub_band_rect(SubBandType::LowLow))?;
+    for resolution_tile in resolution_tiles.take(active_decompositions.unwrap_or(usize::MAX)) {
+        for sub_band_type in [
+            SubBandType::HighLow,
+            SubBandType::LowHigh,
+            SubBandType::HighHigh,
+        ] {
+            count = count
+                .checked_add(checked_rect_elements(
+                    resolution_tile.sub_band_rect(sub_band_type),
+                )?)
+                .ok_or(ValidationError::ImageTooLarge)?;
+        }
+    }
+    Ok(count)
 }
 
 fn checked_rect_elements(rect: IntRect) -> Result<usize> {
