@@ -810,8 +810,10 @@ mod allocation_tests {
 
     #[test]
     fn exact_sample_sidecars_share_the_live_decode_budget() {
-        let mut storage = DecompositionStorage::default();
-        storage.structural_workspace_bytes = DEFAULT_MAX_DECODE_BYTES - 1;
+        let mut storage = DecompositionStorage {
+            structural_workspace_bytes: DEFAULT_MAX_DECODE_BYTES - 1,
+            ..DecompositionStorage::default()
+        };
         let mut wide = Vec::new();
         let error = reserve_wide_samples(&mut storage, &mut wide, 1)
             .expect_err("one i64 cannot fit in the last byte");

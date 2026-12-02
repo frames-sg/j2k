@@ -24,7 +24,7 @@ fn worker_results_only_append_into_preallocated_capacity() {
         .expect("reserve worker results");
     worker.extend(0..reserved_capacity);
     append_reserved(&destination, &mut worker).expect("worker results");
-    assert!(worker.is_empty());
+    assert_eq!(worker, [] as [usize; 0]);
     let destination = destination.into_inner().expect("destination");
     assert_eq!(destination.len(), reserved_capacity);
     assert_eq!(destination.capacity(), reserved_capacity);
