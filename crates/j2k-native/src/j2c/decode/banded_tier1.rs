@@ -108,15 +108,15 @@ pub(super) fn decode_component<'a>(
 }
 
 /// Decode every component of a banded tile together and hand the region's
-/// rows to `sink` as they are finished: each output row of every component,
-/// transformed as [`store::transform_streamed_rows`] transforms the planes,
-/// then the bands the IDWT never reached.
+/// rows to `target` as they are finished: each output row of every
+/// component, transformed as [`store::transform_streamed_rows`] transforms
+/// the planes, then the bands the IDWT never reached.
 pub(super) fn decode_tile_rows<'a>(
     tile: &Tile<'a>,
     header: &Header<'_>,
     tile_ctx: &mut TileDecodeContext,
     storage: &mut DecompositionStorage<'a>,
-    sink: &mut dyn ComponentRowSink,
+    target: RowTarget<'_, '_>,
     profile_enabled: bool,
     profile_timings: &mut DecodeProfileTimings,
 ) -> Result<()> {
@@ -137,7 +137,7 @@ pub(super) fn decode_tile_rows<'a>(
         header,
         tile_ctx,
         storage,
-        sink,
+        target,
         profile_enabled,
         &mut tier1_us,
     );
@@ -156,7 +156,7 @@ fn stream_rows<'a>(
     header: &Header<'_>,
     tile_ctx: &mut TileDecodeContext,
     storage: &mut DecompositionStorage<'a>,
-    sink: &mut dyn ComponentRowSink,
+    target: RowTarget<'_, '_>,
     profile_enabled: bool,
     tier1_us: &mut u128,
 ) -> Result<()> {
@@ -179,7 +179,7 @@ fn stream_rows<'a>(
             return Err(error);
         }
     };
-    let mut output = RowOutput::new(tile, sink, tile_ctx, copy, region);
+    let mut output = RowOutput::new(tile, target, tile_ctx, copy, region);
     let mut output_samples = 0usize;
     let result = (|| {
         let mut lines = line_reconstructions(&line_plans, &ring_lens, &mut buffer)?;
@@ -310,10 +310,65 @@ pub(super) fn take_line_buffer(
     Ok((buffer, ring_lens))
 }
 
-/// Where a tile's reconstructed rows go: transformed, then to the sink.
-pub(super) struct RowOutput<'o, 't> {
+/// Where a streamed tile hands its rows over.
+pub(super) enum RowTarget<'o, 'l> {
+    /// The decode's row sink.
+    Sink(&'o mut (dyn ComponentRowSink + 'l)),
+    /// A tile worker's own lines of the RGB8 region the decode's sink
+    /// offers (see `tile_workers::decode_region_tiles`).
+    #[cfg_attr(
+        not(feature = "parallel"),
+        expect(dead_code, reason = "only tile workers hand a tile its own lines")
+    )]
+    Lines(&'o mut TileLines<'l>),
+}
+
+#[cfg(feature = "parallel")]
+impl<'l> RowTarget<'_, 'l> {
+    /// The same target, borrowed for a shorter time.
+    pub(super) fn reborrow(&mut self) -> RowTarget<'_, 'l> {
+        match self {
+            Self::Sink(sink) => RowTarget::Sink(&mut **sink),
+            Self::Lines(lines) => RowTarget::Lines(lines),
+        }
+    }
+}
+
+impl RowTarget<'_, '_> {
+    /// Hand rows of component samples to the sink. Lines take only packed
+    /// RGB8 rows, so they refuse samples.
+    fn write_rows(&mut self, x: u32, y: u32, planes: &[ComponentPlane<'_>]) -> Result<()> {
+        match self {
+            Self::Sink(sink) => {
+                sink.write_rows(x, y, planes);
+                Ok(())
+            }
+            Self::Lines(_) => Err(DecodingError::CodeBlockDecodeFailure.into()),
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        match self {
+            Self::Sink(sink) => sink.stopped(),
+            Self::Lines(_) => false,
+        }
+    }
+}
+
+/// One tile's own lines of the RGB8 region a row sink offers (see
+/// `ComponentRowSink::rgb8_region`): for each row the tile reconstructs, the
+/// bytes of exactly its columns, which no other tile's lines hold.
+pub(super) struct TileLines<'l> {
+    /// The rows and columns the tile reconstructs, relative to the region.
+    pub(super) rect: IntRect,
+    /// A line of `3 * rect.width()` bytes for each of `rect`'s rows.
+    pub(super) lines: Vec<&'l mut [u8]>,
+}
+
+/// Where a tile's reconstructed rows go: transformed, then to the target.
+pub(super) struct RowOutput<'o, 't, 'l> {
     tile: &'o Tile<'t>,
-    sink: &'o mut dyn ComponentRowSink,
+    target: RowTarget<'o, 'l>,
     round_irreversible_output: bool,
     control: crate::DecodeOperationControl,
     /// Each component's bit depth and signedness.
@@ -328,12 +383,12 @@ pub(super) struct RowOutput<'o, 't> {
     pub(super) streamed: usize,
 }
 
-impl<'o, 't> RowOutput<'o, 't> {
+impl<'o, 't, 'l> RowOutput<'o, 't, 'l> {
     /// The output of `tile`'s rows `copy`, in the coordinates of `region`,
-    /// to `sink`.
+    /// to `target`.
     pub(super) fn new(
         tile: &'o Tile<'t>,
-        sink: &'o mut dyn ComponentRowSink,
+        target: RowTarget<'o, 'l>,
         tile_ctx: &TileDecodeContext,
         copy: IntRect,
         region: IntRect,
@@ -350,7 +405,7 @@ impl<'o, 't> RowOutput<'o, 't> {
             tile.component_infos.len() == 3 && depths[..3].iter().all(|(depth, _)| *depth == 8);
         Self {
             tile,
-            sink,
+            target,
             round_irreversible_output: tile_ctx.round_irreversible_output,
             control: tile_ctx.operation_control.clone(),
             depths,
@@ -363,30 +418,56 @@ impl<'o, 't> RowOutput<'o, 't> {
         }
     }
 
-    /// The sink's RGB8 rows for `rows` rows of the tile from row `y`, when
-    /// it has a destination for three 8-bit components.
-    fn rgb8_rows(&mut self, y: u32, rows: usize) -> Result<Option<Rgb8Rows<'_>>> {
+    /// The target's RGB8 rows for `rows` rows of the tile from row `y`,
+    /// when it has a destination for three 8-bit components. A tile's own
+    /// lines must be the rows and columns it reconstructs, and only take
+    /// three 8-bit components.
+    fn rgb8_rows(&mut self, y: u32, rows: usize) -> Result<Option<Rgb8Rows<'_, 'l>>> {
         let (copy, region) = (self.copy, self.region);
         let rgb8 = self.depths.len() >= 3
             && self.tile.component_infos.len() == 3
             && self.depths[..3].iter().all(|(depth, _)| *depth == 8);
-        if !rgb8 {
-            return Ok(None);
+        match &mut self.target {
+            RowTarget::Sink(sink) => {
+                if !rgb8 {
+                    return Ok(None);
+                }
+                let Some(out) = sink.rgb8_region(region.width(), region.height()) else {
+                    return Ok(None);
+                };
+                let stride = region.width() as usize * 3;
+                let start = (y - region.y0) as usize * stride;
+                let out = out
+                    .get_mut(start..start + rows * stride)
+                    .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+                Ok(Some(Rgb8Rows {
+                    lines: Rgb8Lines::Strided { out, stride },
+                    x: (copy.x0 - region.x0) as usize * 3,
+                }))
+            }
+            RowTarget::Lines(tile) => {
+                let own = IntRect::from_ltrb(
+                    copy.x0 - region.x0,
+                    copy.y0 - region.y0,
+                    copy.x1 - region.x0,
+                    copy.y1 - region.y0,
+                );
+                // A mismatch fails the tile, and the region decodes again on
+                // the serial loop.
+                if !rgb8 || tile.rect != own {
+                    return Err(DecodingError::CodeBlockDecodeFailure.into());
+                }
+                let first = (y - copy.y0) as usize;
+                let lines = tile
+                    .lines
+                    .get_mut(first..first + rows)
+                    .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+                Ok(Some(Rgb8Rows {
+                    lines: Rgb8Lines::Lines(lines),
+                    x: 0,
+                }))
+            }
         }
-        let Some(out) = self.sink.rgb8_region(region.width(), region.height()) else {
-            return Ok(None);
-        };
-        let stride = region.width() as usize * 3;
-        let start = (y - region.y0) as usize * stride;
-        let out = out
-            .get_mut(start..start + rows * stride)
-            .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-        Ok(Some(Rgb8Rows {
-            out,
-            #[cfg(feature = "parallel")]
-            stride,
-            x: (copy.x0 - region.x0) as usize * 3,
-        }))
     }
 
     /// Advance every component's reconstruction a row at a time and finish
@@ -425,11 +506,8 @@ impl<'o, 't> RowOutput<'o, 't> {
                 *output = row;
             }
             let outputs = &mut outputs[..components];
-            if let Some(rgb8) = self.rgb8_rows(y, 1)? {
-                let pixels = rgb8
-                    .out
-                    .get_mut(rgb8.x..rgb8.x + width * 3)
-                    .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+            if let Some(mut rgb8) = self.rgb8_rows(y, 1)? {
+                let pixels = rgb8.pixels(0, width)?;
                 match (mct, outputs) {
                     (Some(mct), [red, green, blue]) => {
                         mct.pack_rgb8_row([red, green, blue], pixels, crate::color::pack_rgb8);
@@ -454,13 +532,13 @@ impl<'o, 't> RowOutput<'o, 't> {
                     signed: self.depths[index].1,
                     sampling: (1, 1),
                 });
-            self.sink.write_rows(
+            self.target.write_rows(
                 copy.x0 - self.region.x0,
                 y - self.region.y0,
                 &component_rows[..components],
-            );
+            )?;
             self.streamed = self.streamed.saturating_add(width * components);
-            if self.sink.stopped() {
+            if self.target.stopped() {
                 return Err(DecodingError::SinkStopped.into());
             }
         }
@@ -469,7 +547,7 @@ impl<'o, 't> RowOutput<'o, 't> {
 }
 
 #[cfg(feature = "parallel")]
-impl RowOutput<'_, '_> {
+impl RowOutput<'_, '_, '_> {
     /// [`Self::write`] through one reader per component, each on its own
     /// pool task, `batch` rows at a time. Each component's reconstruction
     /// advances `batch` rows into its own rows of `scratch`, then the rows
@@ -611,9 +689,9 @@ impl RowOutput<'_, '_> {
             return finished;
         }
         finished?;
-        self.write_component_rows(&parts[..components], y, rows);
+        self.write_component_rows(&parts[..components], y, rows)?;
         self.streamed = self.streamed.saturating_add(samples);
-        if self.sink.stopped() {
+        if self.target.stopped() {
             return Err(DecodingError::SinkStopped.into());
         }
         Ok(())
@@ -621,7 +699,7 @@ impl RowOutput<'_, '_> {
 
     /// Hand `rows` rows of each component in `parts`, from row `y`, to the
     /// sink.
-    fn write_component_rows(&mut self, parts: &[&mut [f32]], y: u32, rows: usize) {
+    fn write_component_rows(&mut self, parts: &[&mut [f32]], y: u32, rows: usize) -> Result<()> {
         let (copy, region) = (self.copy, self.region);
         #[expect(
             clippy::cast_possible_truncation,
@@ -635,11 +713,11 @@ impl RowOutput<'_, '_> {
                 signed: self.depths[index].1,
                 sampling: (1, 1),
             });
-        self.sink.write_rows(
+        self.target.write_rows(
             copy.x0 - region.x0,
             y - region.y0,
             &component_rows[..parts.len()],
-        );
+        )
     }
 }
 
@@ -740,24 +818,64 @@ fn reconstruct_rows_into(
 }
 
 /// Output rows that take three 8-bit components packed as RGB8.
-struct Rgb8Rows<'o> {
-    /// Whole output rows, `stride` bytes each, one per reconstructed row.
-    out: &'o mut [u8],
-    #[cfg(feature = "parallel")]
-    stride: usize,
-    /// Where the reconstructed samples start in each output row, in bytes.
+struct Rgb8Rows<'o, 'l> {
+    /// One output line per reconstructed row.
+    lines: Rgb8Lines<'o, 'l>,
+    /// Where the reconstructed samples start in each output line, in bytes.
     x: usize,
+}
+
+/// The lines of [`Rgb8Rows`].
+enum Rgb8Lines<'o, 'l> {
+    /// Whole output rows, `stride` bytes each.
+    Strided { out: &'o mut [u8], stride: usize },
+    /// A tile worker's own lines (see [`TileLines`]).
+    Lines(&'o mut [&'l mut [u8]]),
+}
+
+impl Rgb8Rows<'_, '_> {
+    /// The pixels of line `index` that `width` reconstructed samples fill.
+    fn pixels(&mut self, index: usize, width: usize) -> Result<&mut [u8]> {
+        let line = match &mut self.lines {
+            Rgb8Lines::Strided { out, stride } => index
+                .checked_mul(*stride)
+                .and_then(|start| out.get_mut(start..start.checked_add(*stride)?)),
+            Rgb8Lines::Lines(lines) => lines.get_mut(index).map(|line| &mut **line),
+        };
+        line.and_then(|line| line.get_mut(self.x..self.x.checked_add(width.checked_mul(3)?)?))
+            .ok_or_else(|| DecodingError::CodeBlockDecodeFailure.into())
+    }
+
+    /// The first `rows` lines, and the rest.
+    #[cfg(feature = "parallel")]
+    fn split_at(self, rows: usize) -> (Self, Self) {
+        let x = self.x;
+        let (head, tail) = match self.lines {
+            Rgb8Lines::Strided { out, stride } => {
+                let (head, tail) = out.split_at_mut(rows.saturating_mul(stride).min(out.len()));
+                (
+                    Rgb8Lines::Strided { out: head, stride },
+                    Rgb8Lines::Strided { out: tail, stride },
+                )
+            }
+            Rgb8Lines::Lines(lines) => {
+                let (head, tail) = lines.split_at_mut(rows.min(lines.len()));
+                (Rgb8Lines::Lines(head), Rgb8Lines::Lines(tail))
+            }
+        };
+        (Self { lines: head, x }, Self { lines: tail, x })
+    }
 }
 
 /// One range of a batch's rows: each component's rows and their output.
 #[cfg(feature = "parallel")]
-struct BatchRows<'p, 'o> {
+struct BatchRows<'p, 'o, 'l> {
     parts: [&'p mut [f32]; 4],
-    rgb8: Option<Rgb8Rows<'o>>,
+    rgb8: Option<Rgb8Rows<'o, 'l>>,
 }
 
 #[cfg(feature = "parallel")]
-impl BatchRows<'_, '_> {
+impl BatchRows<'_, '_, '_> {
     /// Transform the rows one at a time, as [`RowOutput::write`] does, then
     /// pack them into the RGB8 rows if there are any; with the `mct` of
     /// three components and RGB8 rows, each row finishes through
@@ -775,11 +893,8 @@ impl BatchRows<'_, '_> {
                 .chunks_exact_mut(width)
                 .zip(green.chunks_exact_mut(width))
                 .zip(blue.chunks_exact_mut(width));
-            for (line, ((red, green), blue)) in rgb8.out.chunks_exact_mut(rgb8.stride).zip(samples)
-            {
-                let pixels = line
-                    .get_mut(rgb8.x..rgb8.x + width * 3)
-                    .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+            for (index, ((red, green), blue)) in samples.enumerate() {
+                let pixels = rgb8.pixels(index, width)?;
                 mct.pack_rgb8_row([red, green, blue], pixels, crate::color::pack_rgb8);
             }
             return Ok(());
@@ -797,7 +912,7 @@ impl BatchRows<'_, '_> {
                 &mut outputs[..components],
             )?;
         }
-        let Some(rgb8) = self.rgb8 else {
+        let Some(mut rgb8) = self.rgb8 else {
             return Ok(());
         };
         let [red, green, blue, _] = &self.parts;
@@ -805,10 +920,8 @@ impl BatchRows<'_, '_> {
             .chunks_exact(width)
             .zip(green.chunks_exact(width))
             .zip(blue.chunks_exact(width));
-        for (line, ((red, green), blue)) in rgb8.out.chunks_exact_mut(rgb8.stride).zip(samples) {
-            let pixels = line
-                .get_mut(rgb8.x..rgb8.x + width * 3)
-                .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+        for (index, ((red, green), blue)) in samples.enumerate() {
+            let pixels = rgb8.pixels(index, width)?;
             crate::color::pack_rgb8([red, green, blue], pixels);
         }
         Ok(())
@@ -823,7 +936,7 @@ fn finish_rows(
     transform: ((&Tile<'_>, bool), Option<DeferredMct>),
     parts: &mut [&mut [f32]],
     width: usize,
-    mut rgb8: Option<Rgb8Rows<'_>>,
+    mut rgb8: Option<Rgb8Rows<'_, '_>>,
     tasks: usize,
 ) -> Result<()> {
     let components = parts.len();
@@ -838,7 +951,7 @@ fn finish_rows(
     for (rest, part) in rest.iter_mut().zip(parts.iter_mut()) {
         *rest = &mut **part;
     }
-    let mut ranges: [Option<BatchRows<'_, '_>>; 4] = Default::default();
+    let mut ranges: [Option<BatchRows<'_, '_, '_>>; 4] = Default::default();
     for range in &mut ranges {
         let take = range_rows.min(rest[0].len() / width);
         if take == 0 {
@@ -852,18 +965,10 @@ fn finish_rows(
             *rest = tail;
         }
         let range_rgb8 = match rgb8.take() {
-            Some(Rgb8Rows { out, stride, x }) => {
-                let (head, tail) = out.split_at_mut((take * stride).min(out.len()));
-                rgb8 = Some(Rgb8Rows {
-                    out: tail,
-                    stride,
-                    x,
-                });
-                Some(Rgb8Rows {
-                    out: head,
-                    stride,
-                    x,
-                })
+            Some(rows) => {
+                let (head, tail) = rows.split_at(take);
+                rgb8 = Some(tail);
+                Some(head)
             }
             None => None,
         };

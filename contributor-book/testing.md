@@ -140,6 +140,42 @@ Seed corpora are in `crates/j2k/fuzz/corpus/` and
 [its fuzz README](../crates/j2k-native/fuzz/README.md). Add a target to
 `FUZZ_TARGETS` so CI runs it.
 
+## GPU malformed input
+
+Fuzzing covers only the CPU crates. The GPU decoders have ignored
+`malformed_input` tests in `j2k-metal`, `j2k-jpeg-metal`, `j2k-cuda`, and
+`j2k-jpeg-cuda`, which send deterministic mutations of valid seeds through
+explicit Metal or CUDA single-image and batch decodes:
+
+```bash
+cargo test --profile gpu-quick -p j2k-metal --test malformed_input -- --ignored --nocapture --test-threads=1
+cargo test --profile gpu-quick -p j2k-cuda --features cuda-runtime --test malformed_input -- --ignored --nocapture --test-threads=1
+```
+
+The JPEG crates take the same commands. Each call must return output from
+the requested device or a typed error. A panic, a CPU-resident result, a
+wrong valid neighbour in a batch, a known-good decode that no longer matches
+the CPU, too much memory, or a slow or stuck call is a finding; the test
+lists every finding with its case id and fails. Without a device it fails
+rather than skips.
+
+A case id such as `j2k/gen-ht-rgb8-53/ht-scup/41` always regenerates the
+same bytes. These variables control a run:
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `J2K_MALFORMED_CASE` | | Run only these comma-separated case ids |
+| `J2K_MALFORMED_CASES` | 2,000 single-image, 800 batch | Cases per test |
+| `J2K_MALFORMED_DUMP_DIR` | | Write the bytes of each case with a finding here |
+| `J2K_MALFORMED_TIMEOUT_SECS` | 30 | Longer calls are timeouts; the run abandons the call, starts a new session, and stops after three |
+| `J2K_MALFORMED_SLOW_SECS` | 5 | Longer GPU calls that still return are findings |
+| `J2K_MALFORMED_MEMORY_LIMIT_MB` | 2048 | Limit on CUDA session device memory and on host memory growth |
+| `J2K_MALFORMED_TRACE` | | `1` prints each case id and the host memory growth after it, so a crash names its case |
+
+Use an optimized profile; a debug build is about three times slower. Under
+`MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1` or `compute-sanitizer`, raise
+both time limits.
+
 ## T.803 conformance
 
 `j2k-t803` runs the ISO/IEC 15444-4 / ITU-T T.803 conformance tests. The

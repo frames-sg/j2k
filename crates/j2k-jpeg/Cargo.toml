@@ -46,6 +46,9 @@ jpeg-decoder = { workspace = true }
 zune-core = { workspace = true }
 zune-jpeg = { workspace = true }
 
+[target.'cfg(unix)'.dev-dependencies]
+libc = { workspace = true }
+
 [[bench]]
 name = "compare"
 harness = false

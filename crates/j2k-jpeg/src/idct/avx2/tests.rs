@@ -8,9 +8,10 @@
 
 use super::{
     first_pass_fits_i16, idct_islow, idct_islow_i16, idct_islow_i32, ISLOW_GAINS,
-    MAX_COLUMN_ABS_SUM, MAX_COLUMN_ABS_SUM_I16, SHAPES,
+    MAX_COLUMN_ABS_SUM_I16, SHAPES,
 };
 use crate::idct::scalar::idct_islow as idct_scalar;
+use crate::idct::MAX_COLUMN_ABS_SUM;
 use crate::simd::x86::{exact_avx2_kernel, ExactAvx2};
 
 exact_avx2_kernel! {

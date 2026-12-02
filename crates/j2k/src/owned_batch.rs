@@ -14,7 +14,10 @@ use crate::{
     backend,
     batch::{
         allocation::J2K_BATCH_METADATA_ALLOWANCE_BYTES,
-        scheduler::{retained_inner_parallelism, retained_worker_count, run_retained_chunks},
+        scheduler::{
+            retained_inner_parallelism, retained_worker_count, run_retained_chunks,
+            run_retained_serial_chunks,
+        },
         worker::BatchWorker,
     },
     decode::decode_warnings_for_recovery,

@@ -104,4 +104,18 @@ impl DecodeOperationControl {
     pub(crate) fn cancellation(&self) -> Option<Arc<AtomicBool>> {
         self.cancellation.clone()
     }
+
+    /// This policy, cancelled by `flag`, for helpers that stop together
+    /// when one of them sets it. `None` when the operation has a
+    /// cancellation flag already.
+    #[cfg(feature = "parallel")]
+    pub(crate) fn with_stop_flag(&self, flag: Arc<AtomicBool>) -> Option<Self> {
+        if self.cancellation.is_some() {
+            return None;
+        }
+        Some(Self {
+            cancellation: Some(flag),
+            ..self.clone()
+        })
+    }
 }

@@ -295,7 +295,8 @@ impl RestartState {
         }
         let (restarted, next_rst) =
             br.clone()
-                .restarted(self.expected_rst, position.current, position.total)?;
+                .restarted(self.expected_rst, position.current, position.total);
+        let next_rst = next_rst?;
         *br = restarted;
         self.expected_rst = next_rst;
         self.mcus_since_restart = 0;

@@ -18,6 +18,20 @@ pub(super) struct Row {
     pub(super) expected: Outcome,
 }
 
+/// Peak increases accepted into the baseline, and why each stays bounded,
+/// as the table's header states them.
+const ACCEPTED_CHANGES: &[&str] = &[
+    "Accepted pool-scratch change: two RGB16 row cases add at most 74 KiB and six TERMALL full-image cases",
+    "add at most 105 KiB because pool routes reserve one bounded Tier-1 scratch owner per worker up front.",
+    "Accepted region tile workers: RGB8 pool decodes that stream rows from several tiles add at most 528 KiB.",
+    "Up to one worker per pool thread decodes one tile at a time with scratch of its own, and only when the",
+    "decode cap holds 16 bytes per tile sample at the decoded resolution plus 256 KiB for every worker.",
+    "Accepted decomposition reuse: a decoder keeps its sub-band coefficients and code-block records for its",
+    "next decode, charged to the decode cap as retained scratch. Decodes that allocate their output after",
+    "decoding (16-bit, native, RGBA and five-component outputs) hold both, adding at most 265 KiB here and",
+    "never more than the smaller of that output and the kept buffers, the largest this decoder has used.",
+];
+
 /// The table in the baseline's format: a header and one line per case.
 pub(super) fn table(rows: &[Row]) -> String {
     let mut table = String::new();
@@ -51,14 +65,9 @@ pub(super) fn table(rows: &[Row]) -> String {
         target(),
         COMPLEMENTARY_STYLES.join(", ")
     );
-    let _ = writeln!(
-        table,
-        "# Accepted pool-scratch change: two RGB16 row cases add at most 74 KiB and six TERMALL full-image cases"
-    );
-    let _ = writeln!(
-        table,
-        "# add at most 105 KiB because pool routes reserve one bounded Tier-1 scratch owner per worker up front."
-    );
+    for line in ACCEPTED_CHANGES {
+        let _ = writeln!(table, "# {line}");
+    }
     for row in rows {
         let _ = writeln!(
             table,

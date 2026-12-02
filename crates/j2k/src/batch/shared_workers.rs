@@ -1,30 +1,35 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Worker workspaces the free full-tile batch API keeps between calls.
+//! Worker workspaces the free batch functions keep between calls.
 //!
-//! Each decode allocates several image-sized planes. Freeing them after every
-//! call lets the allocator return the memory to the kernel, so the next call
-//! page-faults and zero-fills it again; with many workers that churn dominates.
-//! Keeping one bounded set of workers avoids it without an API change.
+//! Each decode allocates several image-sized buffers. Freeing them after
+//! every call lets the allocator return the memory to the kernel, so the next
+//! call page-faults and zero-fills it again; with many workers that churn
+//! dominates. The process keeps idle worker sets instead, bounded in bytes.
+//! A call takes a set (or starts an empty one), decodes on it and returns
+//! it, so concurrent calls never wait for each other and each keeps its
+//! workspaces.
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use j2k_core::PixelFormat;
+use j2k_core::{BatchInfrastructureError, PixelFormat};
 
 use super::allocation::try_vec_with_capacity;
-use super::scheduler::{decode_batch, decode_retained_tiles, plan_batch};
+use super::scheduler::{decode_retained_jobs, decode_retained_tiles, plan_batch};
 use super::worker::BatchWorker;
-use super::{BatchOutcome, TileBatchError, TileBatchOptions, TileDecodeJob};
+use super::{
+    BatchOutcome, J2kBatchResultSlot, TileBatchError, TileBatchOptions, TileDecodeJob,
+    TileRegionDecodeJob, TileScaledDecodeJob,
+};
 use crate::DecodeSettings;
 
-/// Workers whose decoded-component, Tier-1, and IDWT allocations
-/// [`decode_tiles_into`](super::decode_tiles_into) keeps between calls.
+/// Workers whose allocations the free batch functions keep between calls.
 static SHARED_TILE_WORKERS: SharedWorkers = SharedWorkers::new();
 
-/// Workspace bytes the shared workers may keep after a call. A larger set,
-/// such as after decoding unusually large tiles, is released instead.
+/// Workspace bytes the idle worker sets may keep together after a call.
+/// Beyond it, the workers holding the most are released first.
 const SHARED_WORKSPACE_CAP_BYTES: usize = 256 * 1024 * 1024;
 
 pub(super) fn decode_tiles_with_shared_workers(
@@ -35,6 +40,32 @@ pub(super) fn decode_tiles_with_shared_workers(
     SHARED_TILE_WORKERS.decode(jobs, fmt, options, SHARED_WORKSPACE_CAP_BYTES)
 }
 
+pub(super) fn decode_regions_with_shared_workers(
+    jobs: &mut [TileRegionDecodeJob<'_, '_>],
+    fmt: PixelFormat,
+    options: TileBatchOptions,
+) -> Result<Vec<BatchOutcome>, TileBatchError> {
+    SHARED_TILE_WORKERS.decode_with(
+        jobs,
+        options,
+        SHARED_WORKSPACE_CAP_BYTES,
+        |worker, chunk, results| worker.decode_tile_region_jobs(chunk, results, fmt),
+    )
+}
+
+pub(super) fn decode_scaled_with_shared_workers(
+    jobs: &mut [TileScaledDecodeJob<'_, '_>],
+    fmt: PixelFormat,
+    options: TileBatchOptions,
+) -> Result<Vec<BatchOutcome>, TileBatchError> {
+    SHARED_TILE_WORKERS.decode_with(
+        jobs,
+        options,
+        SHARED_WORKSPACE_CAP_BYTES,
+        |worker, chunk, results| worker.decode_tile_scaled_jobs(chunk, results, fmt),
+    )
+}
+
 pub(super) fn shared_tile_workspace_bytes() -> usize {
     SHARED_TILE_WORKERS.retained_bytes()
 }
@@ -43,22 +74,24 @@ pub(super) fn release_shared_tile_workers() {
     SHARED_TILE_WORKERS.release();
 }
 
-/// One bounded set of retained workers. Only a decode ever holds the lock;
-/// reading the retained size and requesting a release never wait for it.
+/// Idle worker sets. The lock is held only to take or return a set, never
+/// while decoding, so reading the retained size or releasing never waits
+/// for a running batch.
 struct SharedWorkers {
-    workers: Mutex<Vec<BatchWorker>>,
-    /// Workspace bytes retained after the most recent call.
+    idle: Mutex<Vec<Vec<BatchWorker>>>,
+    /// Workspace bytes the idle sets hold; updated under the idle lock.
     retained_bytes: AtomicUsize,
-    /// Set by `release`; whichever call next holds the workers drops them.
-    release_requested: AtomicBool,
+    /// Advanced by `release` under the idle lock; a set taken before it is
+    /// dropped on return.
+    generation: AtomicU64,
 }
 
 impl SharedWorkers {
     const fn new() -> Self {
         Self {
-            workers: Mutex::new(Vec::new()),
+            idle: Mutex::new(Vec::new()),
             retained_bytes: AtomicUsize::new(0),
-            release_requested: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
         }
     }
 
@@ -66,12 +99,15 @@ impl SharedWorkers {
         self.retained_bytes.load(Ordering::Relaxed)
     }
 
-    /// Free the retained workers now, or as soon as the decode using them ends.
+    /// Free the idle sets now; sets in use are freed when their call ends.
     fn release(&self) {
-        self.release_requested.store(true, Ordering::Release);
-        if let Some(mut workers) = self.try_hold() {
-            self.drop_if_requested(&mut workers);
-        }
+        let mut idle = self.lock_idle();
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        let released = core::mem::take(&mut *idle);
+        self.retained_bytes.store(0, Ordering::Relaxed);
+        drop(idle);
+        // Freed outside the lock, so other calls never wait on it.
+        drop(released);
     }
 
     fn decode(
@@ -84,81 +120,160 @@ impl SharedWorkers {
         if jobs.is_empty() {
             return Ok(Vec::new());
         }
-        let Some(mut workers) = self.try_hold() else {
-            // Another call is using the shared workers. Decode with per-call
-            // workers rather than wait for it.
-            return decode_batch(jobs, options, |worker, chunk, results| {
-                worker.decode_tile_jobs(chunk, results, fmt)
-            });
-        };
-        self.drop_if_requested(&mut workers);
-        let result = decode_on(&mut workers, jobs, fmt, options);
-        if retained_workspace_bytes(&workers) > retention_cap_bytes {
-            *workers = Vec::new();
+        self.with_set(jobs.len(), options, retention_cap_bytes, |workers| {
+            decode_retained_tiles(workers, jobs, fmt, options, DecodeSettings::default())
+        })
+    }
+
+    /// Decode with `decode_chunk` on a retained set, as the region and
+    /// scaled batch functions do.
+    fn decode_with<J, F>(
+        &self,
+        jobs: &mut [J],
+        options: TileBatchOptions,
+        retention_cap_bytes: usize,
+        decode_chunk: F,
+    ) -> Result<Vec<BatchOutcome>, TileBatchError>
+    where
+        J: Send,
+        F: Fn(
+                &mut BatchWorker,
+                &mut [J],
+                &mut [J2kBatchResultSlot],
+            ) -> Result<(), BatchInfrastructureError>
+            + Sync,
+    {
+        if jobs.is_empty() {
+            return Ok(Vec::new());
         }
-        self.drop_if_requested(&mut workers);
-        self.retained_bytes
-            .store(retained_workspace_bytes(&workers), Ordering::Relaxed);
-        drop(workers);
-        // A release requested after the check above still frees the workers
-        // now instead of waiting for the next call.
-        if self.release_requested.load(Ordering::Acquire) {
-            self.release();
+        self.with_set(jobs.len(), options, retention_cap_bytes, |workers| {
+            decode_retained_jobs(workers, jobs, options, decode_chunk)
+        })
+    }
+
+    /// Run `decode` on a set grown to the planned worker count, then keep
+    /// the set unless a release came meanwhile or a worker panicked.
+    fn with_set<T>(
+        &self,
+        job_count: usize,
+        options: TileBatchOptions,
+        retention_cap_bytes: usize,
+        decode: impl FnOnce(&mut [BatchWorker]) -> Result<T, TileBatchError>,
+    ) -> Result<T, TileBatchError> {
+        let worker_count = plan_batch(job_count, options)?.worker_count;
+        let (mut workers, generation) = self.take_set();
+        if workers.len() < worker_count {
+            let mut grown = match try_vec_with_capacity(worker_count, "J2K shared tile workers") {
+                Ok(grown) => grown,
+                Err(error) => {
+                    // The taken set is still whole: keep it for later calls.
+                    self.keep_set(workers, generation, retention_cap_bytes);
+                    return Err(error.into());
+                }
+            };
+            grown.append(&mut workers);
+            grown.resize_with(worker_count, || BatchWorker::new_owned(worker_count.max(2)));
+            workers = grown;
+        }
+        let result = decode(&mut workers);
+        // A worker that panicked may hold a workspace that was taken out and
+        // never returned, so its whole set is dropped. A panic outranks any
+        // other failure of the batch, so it is never hidden behind one.
+        let panicked = matches!(
+            result,
+            Err(TileBatchError::Infrastructure(
+                BatchInfrastructureError::WorkerPanicked { .. }
+            ))
+        );
+        if !panicked {
+            self.keep_set(workers, generation, retention_cap_bytes);
         }
         result
     }
 
-    /// Hold the workers unless a decode already does. Workers left by a
-    /// caller that panicked mid-decode may hold a workspace that was taken out
-    /// and never returned, so they are discarded.
-    fn try_hold(&self) -> Option<MutexGuard<'_, Vec<BatchWorker>>> {
-        match self.workers.try_lock() {
-            Ok(workers) => Some(workers),
-            Err(TryLockError::Poisoned(poisoned)) => {
-                let mut workers = poisoned.into_inner();
-                *workers = Vec::new();
-                self.retained_bytes.store(0, Ordering::Relaxed);
-                self.workers.clear_poison();
-                Some(workers)
+    fn lock_idle(&self) -> MutexGuard<'_, Vec<Vec<BatchWorker>>> {
+        // Only pushes, pops and trims happen under the lock, never a decode,
+        // so a set behind a poisoned lock is still whole.
+        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// An idle set, or an empty one, and the release generation it was
+    /// taken in.
+    fn take_set(&self) -> (Vec<BatchWorker>, u64) {
+        let mut idle = self.lock_idle();
+        let set = idle.pop().unwrap_or_default();
+        self.retained_bytes
+            .store(sets_workspace_bytes(&idle), Ordering::Relaxed);
+        let generation = self.generation.load(Ordering::Acquire);
+        drop(idle);
+        (set, generation)
+    }
+
+    /// Return `workers`, taken in `generation`, to the idle sets, then
+    /// release the workers holding the most bytes until all idle sets fit
+    /// `cap_bytes`. A set taken before a release is dropped instead.
+    fn keep_set(&self, workers: Vec<BatchWorker>, generation: u64, cap_bytes: usize) {
+        let mut released = Vec::new();
+        let mut idle = self.lock_idle();
+        if self.generation.load(Ordering::Acquire) != generation || idle.try_reserve(1).is_err() {
+            drop(idle);
+            drop(workers);
+            return;
+        }
+        idle.push(workers);
+        let mut total = sets_workspace_bytes(&idle);
+        while total > cap_bytes {
+            let Some((set, worker, bytes)) = largest_worker(&idle) else {
+                break;
+            };
+            let worker = idle[set].swap_remove(worker);
+            if released.try_reserve(1).is_ok() {
+                released.push(worker);
             }
-            Err(TryLockError::WouldBlock) => None,
+            total = total.saturating_sub(bytes);
         }
-    }
-
-    fn drop_if_requested(&self, workers: &mut Vec<BatchWorker>) {
-        if self.release_requested.swap(false, Ordering::AcqRel) {
-            *workers = Vec::new();
-            self.retained_bytes.store(0, Ordering::Relaxed);
-        }
+        idle.retain(|set| !set.is_empty());
+        self.retained_bytes.store(total, Ordering::Relaxed);
+        drop(idle);
+        // Freed outside the lock, so other calls never wait on it.
+        drop(released);
     }
 }
 
-/// Grow the held workers to the planned count and decode on them.
-fn decode_on(
-    workers: &mut Vec<BatchWorker>,
-    jobs: &mut [TileDecodeJob<'_, '_>],
-    fmt: PixelFormat,
-    options: TileBatchOptions,
-) -> Result<Vec<BatchOutcome>, TileBatchError> {
-    let worker_count = plan_batch(jobs.len(), options)?.worker_count;
-    if workers.len() < worker_count {
-        let mut grown = try_vec_with_capacity(worker_count, "J2K shared tile workers")?;
-        grown.append(workers);
-        grown.resize_with(worker_count, || BatchWorker::new_owned(worker_count.max(2)));
-        *workers = grown;
-    }
-    decode_retained_tiles(workers, jobs, fmt, options, DecodeSettings::default())
+/// The set and index of the worker holding the most workspace bytes.
+fn largest_worker(sets: &[Vec<BatchWorker>]) -> Option<(usize, usize, usize)> {
+    sets.iter()
+        .enumerate()
+        .flat_map(|(set, workers)| {
+            workers
+                .iter()
+                .enumerate()
+                .map(move |(index, worker)| (set, index, worker_workspace_bytes(worker)))
+        })
+        .max_by_key(|&(_, _, bytes)| bytes)
 }
 
-/// Decoded-component, Tier-1, and IDWT bytes the workers keep allocated.
+fn sets_workspace_bytes(sets: &[Vec<BatchWorker>]) -> usize {
+    sets.iter()
+        .map(|set| retained_workspace_bytes(set))
+        .fold(0, usize::saturating_add)
+}
+
+/// Decoded-component, Tier-1, IDWT and row-scratch bytes the workers keep
+/// allocated.
 fn retained_workspace_bytes(workers: &[BatchWorker]) -> usize {
-    workers.iter().fold(0_usize, |total, worker| {
-        let stats = worker.native_workspace_stats();
-        total
-            .saturating_add(stats.retained_component_bytes())
-            .saturating_add(stats.retained_tier1_bytes())
-            .saturating_add(stats.retained_idwt_bytes())
-    })
+    workers
+        .iter()
+        .map(worker_workspace_bytes)
+        .fold(0, usize::saturating_add)
+}
+
+fn worker_workspace_bytes(worker: &BatchWorker) -> usize {
+    let stats = worker.native_workspace_stats();
+    stats
+        .retained_component_bytes()
+        .saturating_add(stats.retained_scratch_bytes())
+        .saturating_add(worker.retained_row_scratch_bytes())
 }
 
 #[cfg(test)]

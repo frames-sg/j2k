@@ -135,7 +135,9 @@ impl DecoderWorkspaceStats {
         self.retained_component_bytes
     }
 
-    /// Retained classic and HT Tier-1 capacity after the most recent call.
+    /// Retained classic and HT Tier-1 capacity after the most recent call,
+    /// including the sub-band coefficient storage and code-block records that
+    /// Tier-1 decodes into.
     #[must_use]
     pub const fn retained_tier1_bytes(self) -> usize {
         self.retained_tier1_bytes
@@ -158,8 +160,11 @@ impl DecoderWorkspaceStats {
 /// Lifetime-free allocation owner that can be moved between borrowing decoder contexts.
 ///
 /// Parsed packet and tile graphs remain in [`DecoderContext`] and are always
-/// released before this value is recovered. Decoded component, Tier-1, and
-/// IDWT allocations are retained for reuse with unrelated encoded inputs.
+/// released before this value is recovered. Decoded component, Tier-1
+/// (including sub-band coefficient storage), and IDWT allocations are
+/// retained for reuse with unrelated encoded inputs. A decode charges them
+/// against its memory limit and drops them first when the limit would
+/// otherwise reject a request a fresh workspace could decode.
 #[derive(Default)]
 pub struct DecoderWorkspace {
     tile_decode_context: TileDecodeContext,
@@ -187,6 +192,12 @@ pub struct DecoderContext<'a> {
     /// without palette, component-definition or sYCC/CIELab post-processing.
     /// Tests turn it off to compare against the whole-window IDWT.
     pub(crate) line_region_idwt: bool,
+    /// Whether a decode keeps its decomposition buffers for the next one.
+    /// Contexts created from a reusable workspace keep them; default contexts
+    /// release them so a one-shot decode does not hold coefficient storage
+    /// beside its output. Also off while an operation runs again without them
+    /// (see `DecoderContext::without_kept_buffers_on_capacity`).
+    pub(super) keep_decomposition_buffers: bool,
     workspace_stats: DecoderWorkspaceStats,
 }
 
@@ -199,6 +210,7 @@ impl Default for DecoderContext<'_> {
             direct_plan_code_blocks: 0,
             cpu_decode_parallelism: CpuDecodeParallelism::Auto,
             line_region_idwt: true,
+            keep_decomposition_buffers: false,
             workspace_stats: DecoderWorkspaceStats::default(),
         }
     }
@@ -293,6 +305,7 @@ impl DecoderContext<'_> {
             direct_plan_code_blocks: 0,
             cpu_decode_parallelism: workspace.cpu_decode_parallelism,
             line_region_idwt: true,
+            keep_decomposition_buffers: true,
             workspace_stats: workspace.stats,
         }
     }
@@ -300,7 +313,8 @@ impl DecoderContext<'_> {
     /// Release input-borrowing graph owners and recover the reusable workspace.
     #[must_use]
     pub fn into_workspace(mut self) -> DecoderWorkspace {
-        self.storage.release_all_allocations();
+        self.storage
+            .release_into(&mut self.tile_decode_context.decomposition_owners);
         self.tile_decode_context.shared_pool = false;
         self.tile_decode_context.operation_control = crate::DecodeOperationControl::default();
         self.tile_decode_context.straight_alpha_output = false;

@@ -219,15 +219,17 @@ impl<'a> Image<'a> {
         decoder_context: &mut DecoderContext<'a>,
         retained_baseline_bytes: usize,
     ) -> Result<RawBitmap> {
-        #[cfg(feature = "parallel")]
-        if self.enters_pool(decoder_context) {
-            // As in `decode_into`: one entry into the pool for the whole
-            // decode, so its later parallel stages start from a pool thread.
-            return rayon::scope(|_| {
-                self.decode_native_here(decoder_context, retained_baseline_bytes)
-            });
-        }
-        self.decode_native_here(decoder_context, retained_baseline_bytes)
+        decoder_context.without_kept_buffers_on_capacity(|decoder_context| {
+            #[cfg(feature = "parallel")]
+            if self.enters_pool(decoder_context) {
+                // As in `decode_into`: one entry into the pool for the whole
+                // decode, so its later parallel stages start from a pool thread.
+                return rayon::scope(|_| {
+                    self.decode_native_here(decoder_context, retained_baseline_bytes)
+                });
+            }
+            self.decode_native_here(decoder_context, retained_baseline_bytes)
+        })
     }
 
     fn decode_native_here(
@@ -320,81 +322,85 @@ impl<'a> Image<'a> {
         roi: (u32, u32, u32, u32),
         decoder_context: &mut DecoderContext<'a>,
     ) -> Result<RawBitmap> {
-        self.with_packet_cache_retry(|| {
-            validate_roi((self.width(), self.height()), roi)?;
-            let bit_depth = self.uniform_header_bit_depth()?;
-            let retained_image_bytes = self.retained_header_metadata_bytes()?;
-            let parallel = decoder_context.cpu_decode_parallelism() == CpuDecodeParallelism::Auto;
-            let retained_image_bytes =
-                self.run_decode(decoder_context, Some(roi), None, true, retained_image_bytes)?;
-            self.drop_ignored_components(&mut decoder_context.tile_decode_context.channel_data);
+        decoder_context.without_kept_buffers_on_capacity(|decoder_context| {
+            self.with_packet_cache_retry(|| {
+                validate_roi((self.width(), self.height()), roi)?;
+                let bit_depth = self.uniform_header_bit_depth()?;
+                let retained_image_bytes = self.retained_header_metadata_bytes()?;
+                let parallel =
+                    decoder_context.cpu_decode_parallelism() == CpuDecodeParallelism::Auto;
+                let retained_image_bytes =
+                    self.run_decode(decoder_context, Some(roi), None, true, retained_image_bytes)?;
+                self.drop_ignored_components(&mut decoder_context.tile_decode_context.channel_data);
 
-            let components = &decoder_context.tile_decode_context.channel_data;
-            let component_owner_capacity = components.capacity();
-            let num_components =
-                u16::try_from(components.len()).map_err(|_| ValidationError::TooManyChannels)?;
-            let bytes_per_sample = native_bytes_per_sample(bit_depth)?;
-            let (_x, _y, width, height) = roi;
-            let capacity = checked_decode_byte_len4(
-                width as usize,
-                height as usize,
-                usize::from(num_components),
-                bytes_per_sample,
-            )?;
-            let mut budget = NativeOutputBudget::for_decoded_channels(
-                retained_image_bytes,
-                components,
-                component_owner_capacity,
-            )?;
-            budget.include_bit_capacity(components.len())?;
-            budget.include_elements::<u8>(capacity)?;
-            let mut data = Vec::new();
-            let component_signed = Self::try_component_signedness(components)?;
-            budget.include_bit_capacity_overage(components.len(), component_signed.capacity())?;
-            try_reserve_decode_elements(&mut data, capacity)?;
-            budget.include_capacity_overage::<u8>(capacity, data.capacity())?;
-            let signed = component_signed.iter().all(|signed| *signed);
-
-            let pixel_count = width as usize * height as usize;
-            if let [component] = components.as_slice() {
-                Self::extend_component_native_sample_bytes(
-                    &mut data,
-                    component,
-                    0..pixel_count,
-                    bit_depth,
-                    parallel,
-                );
-            } else {
-                Self::extend_interleaved_native_sample_bytes(
-                    &mut data,
+                let components = &decoder_context.tile_decode_context.channel_data;
+                let component_owner_capacity = components.capacity();
+                let num_components = u16::try_from(components.len())
+                    .map_err(|_| ValidationError::TooManyChannels)?;
+                let bytes_per_sample = native_bytes_per_sample(bit_depth)?;
+                let (_x, _y, width, height) = roi;
+                let capacity = checked_decode_byte_len4(
+                    width as usize,
+                    height as usize,
+                    usize::from(num_components),
+                    bytes_per_sample,
+                )?;
+                let mut budget = NativeOutputBudget::for_decoded_channels(
+                    retained_image_bytes,
                     components,
-                    pixel_count,
-                    bit_depth,
-                    parallel,
-                );
-            }
-            if data.len() != capacity {
-                bail!(DecodingError::CodeBlockDecodeFailure);
-            }
+                    component_owner_capacity,
+                )?;
+                budget.include_bit_capacity(components.len())?;
+                budget.include_elements::<u8>(capacity)?;
+                let mut data = Vec::new();
+                let component_signed = Self::try_component_signedness(components)?;
+                budget
+                    .include_bit_capacity_overage(components.len(), component_signed.capacity())?;
+                try_reserve_decode_elements(&mut data, capacity)?;
+                budget.include_capacity_overage::<u8>(capacity, data.capacity())?;
+                let signed = component_signed.iter().all(|signed| *signed);
 
-            let bitmap = RawBitmap {
-                data,
-                width,
-                height,
-                bit_depth,
-                signed,
-                component_signed,
-                num_components,
-                bytes_per_sample: u8::try_from(bytes_per_sample)
-                    .map_err(|_| ValidationError::ImageTooLarge)?,
-            };
-            NativeOutputBudget::validate_raw_pack(
-                retained_image_bytes,
-                components,
-                component_owner_capacity,
-                &bitmap,
-            )?;
-            Ok(bitmap)
+                let pixel_count = width as usize * height as usize;
+                if let [component] = components.as_slice() {
+                    Self::extend_component_native_sample_bytes(
+                        &mut data,
+                        component,
+                        0..pixel_count,
+                        bit_depth,
+                        parallel,
+                    );
+                } else {
+                    Self::extend_interleaved_native_sample_bytes(
+                        &mut data,
+                        components,
+                        pixel_count,
+                        bit_depth,
+                        parallel,
+                    );
+                }
+                if data.len() != capacity {
+                    bail!(DecodingError::CodeBlockDecodeFailure);
+                }
+
+                let bitmap = RawBitmap {
+                    data,
+                    width,
+                    height,
+                    bit_depth,
+                    signed,
+                    component_signed,
+                    num_components,
+                    bytes_per_sample: u8::try_from(bytes_per_sample)
+                        .map_err(|_| ValidationError::ImageTooLarge)?,
+                };
+                NativeOutputBudget::validate_raw_pack(
+                    retained_image_bytes,
+                    components,
+                    component_owner_capacity,
+                    &bitmap,
+                )?;
+                Ok(bitmap)
+            })
         })
     }
 

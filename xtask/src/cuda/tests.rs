@@ -4,8 +4,8 @@ use super::{
     clippy_non_library_suite_args, clippy_suite_args, exact_suite_args, listed_rust_tests,
     passed_rust_tests, reject_cuda_skip_markers, require_cuda_host, runtime_suite_args,
     successful_test_summaries, validate_complete_test_run, validate_cuda_device_probe,
-    validate_exact_named_run, CUDA_CLIPPY_SUITES, CUDA_RUNTIME_SUITES, EXACT_CUDA_SUITES,
-    HTJ2K_ENCODE_PARITY_TESTS, ML_CUDA_TESTS, TRANSCODE_PARITY_TESTS,
+    validate_exact_named_run, CUDA_CLIPPY_SUITES, CUDA_OPTIONAL_IGNORED_TESTS, CUDA_RUNTIME_SUITES,
+    EXACT_CUDA_SUITES, HTJ2K_ENCODE_PARITY_TESTS, ML_CUDA_TESTS, TRANSCODE_PARITY_TESTS,
 };
 use crate::gpu_validation::ValidationMode;
 
@@ -140,6 +140,49 @@ fn complete_test_validation_rejects_missing_zero_and_partial_runs() {
     )
     .is_err());
     assert!(validate_complete_test_run("test result: CANCELLED.", "CUDA").is_err());
+}
+
+#[test]
+fn complete_test_validation_accepts_only_inventoried_ignored_tests() {
+    let inventoried = "\
+test alpha ... ok
+test explicit_cuda_batch_decode_survives_malformed_inputs ... ignored, malformed-input GPU harness
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out
+";
+    validate_complete_test_run(inventoried, "CUDA").unwrap();
+
+    let other = "\
+test alpha ... ok
+test slow_soak ... ignored, long
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out
+";
+    let error = validate_complete_test_run(other, "CUDA").unwrap_err();
+    assert!(error.contains("slow_soak"), "{error}");
+
+    let unaccounted = "\
+test alpha ... ok
+test explicit_cuda_batch_decode_survives_malformed_inputs ... ignored
+test result: ok. 1 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out
+";
+    assert!(validate_complete_test_run(unaccounted, "CUDA").is_err());
+}
+
+#[test]
+fn optional_ignored_inventory_names_ignored_tests_that_exist() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let sources = [
+        "crates/j2k-cuda/tests/malformed_input.rs",
+        "crates/j2k-jpeg-cuda/tests/malformed_input.rs",
+    ]
+    .map(|path| std::fs::read_to_string(root.join(path)).expect("read harness test"))
+    .join("\n");
+    for name in CUDA_OPTIONAL_IGNORED_TESTS {
+        let declaration = format!("#[ignore = \"malformed-input GPU harness; needs a CUDA device and fails without one; run with --ignored --nocapture\"]\nfn {name}()");
+        assert!(
+            sources.contains(&declaration),
+            "{name} is not an ignored harness test"
+        );
+    }
 }
 
 #[test]

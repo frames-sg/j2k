@@ -208,8 +208,8 @@ fn decode_scan_mcus_local<const KIND: u8>(
     let mut expected_rst = 0u8;
     for mcu_index in 0..total_mcus {
         if restart > 0 && mcus_since_restart == restart {
-            let (restarted, next_rst) =
-                br.clone().restarted(expected_rst, mcu_index, total_mcus)?;
+            let (restarted, next_rst) = br.clone().restarted(expected_rst, mcu_index, total_mcus);
+            let next_rst = next_rst?;
             *br = restarted;
             expected_rst = next_rst;
             dc_predictors.fill(0);
@@ -303,7 +303,8 @@ fn decode_single_component_scan<const KIND: u8>(
         for (block, nonzero) in row.iter_mut().zip(masks) {
             if restart > 0 && mcus_since_restart == restart {
                 let (restarted, next_rst) =
-                    br.clone().restarted(expected_rst, mcu_index, total_mcus)?;
+                    br.clone().restarted(expected_rst, mcu_index, total_mcus);
+                let next_rst = next_rst?;
                 *br = restarted;
                 expected_rst = next_rst;
                 dc_predictors.fill(0);

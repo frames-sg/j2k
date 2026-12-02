@@ -47,7 +47,6 @@ fn requested_worker_count_reduces_to_fit_aggregate_claims() {
     )
     .expect("two workers fit");
     assert_eq!(plan.worker_count, 2);
-    assert_eq!(plan.chunk_size, 2);
 }
 
 #[test]
@@ -111,19 +110,17 @@ fn generic_worker_claims_are_bounded_by_the_given_limit() {
     )
     .expect("four claims fit");
     assert_eq!(plan.worker_count, 4);
-    assert_eq!(plan.chunk_size, 16);
 }
 
 #[test]
 fn dynamically_admitted_direct_batch_is_not_clamped_to_generic_workers() {
     let plan = select_direct_batch_plan(16, 12).expect("bounded direct metadata plan");
 
-    // The scheduler's chunking contract turns 12 desired workers over 16 jobs
-    // into eight two-job workers. Aggregate direct allocations are admitted at
-    // runtime, so the fixed four-generic-worker ceiling must not truncate this
-    // metadata-only plan.
-    assert_eq!(plan.worker_count, 8);
-    assert_eq!(plan.chunk_size, 2);
+    // Workers claim jobs dynamically, so all 12 desired workers run over 16
+    // jobs. Aggregate direct allocations are admitted at runtime, so the
+    // fixed four-generic-worker ceiling must not truncate this metadata-only
+    // plan.
+    assert_eq!(plan.worker_count, 12);
     assert!(plan.metadata_bytes <= J2K_BATCH_METADATA_ALLOWANCE_BYTES);
 }
 
@@ -133,5 +130,4 @@ fn dynamically_admitted_workers_remain_structurally_bounded() {
     let plan = select_direct_batch_plan(jobs, jobs).expect("bounded direct metadata plan");
 
     assert_eq!(plan.worker_count, admitted_batch_worker_limit());
-    assert_eq!(plan.chunk_size, 8);
 }

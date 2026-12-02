@@ -17,10 +17,11 @@ use crate::J2kDecodeWarning;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct BatchPlan {
+    /// Workers that claim jobs as they finish earlier ones, so every one
+    /// stays busy while jobs remain.
     pub(super) worker_count: usize,
     /// Parallelism each worker uses inside one decode.
     pub(super) inner_parallelism: crate::CpuDecodeParallelism,
-    pub(super) chunk_size: usize,
     pub(super) live_bytes: usize,
     pub(super) metadata_bytes: usize,
     pub(super) warning_bytes: usize,
@@ -96,9 +97,7 @@ fn select_batch_plan_with_worker_limit(
     }
     let mut smallest_rejected = usize::MAX;
 
-    for requested_workers in (1..=desired_workers).rev() {
-        let chunk_size = job_count.div_ceil(requested_workers);
-        let worker_count = job_count.div_ceil(chunk_size);
+    for worker_count in (1..=desired_workers).rev() {
         let (metadata_bytes, warning_bytes) = batch_metadata_bytes(job_count, worker_count)?;
         if metadata_bytes > metadata_cap {
             smallest_rejected = smallest_rejected.min(metadata_bytes);
@@ -125,7 +124,6 @@ fn select_batch_plan_with_worker_limit(
             return Ok(BatchPlan {
                 worker_count,
                 inner_parallelism: crate::CpuDecodeParallelism::Serial,
-                chunk_size,
                 live_bytes,
                 metadata_bytes,
                 warning_bytes,

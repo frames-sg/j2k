@@ -3,7 +3,6 @@
 //! Persistent JPEG batch decode session.
 
 use alloc::vec::Vec;
-use core::num::NonZeroUsize;
 use j2k_core::{BatchInfrastructureError, PixelFormat, TileBatchOptions};
 use std::sync::Mutex;
 
@@ -31,7 +30,7 @@ use planning::{
     min_output_len, plan_per_tile_jobs, plan_prepared_regular_jobs, plan_regular_jobs,
     planned_job_chunk, restore_regular_plans, PreparedRegularPlanning,
 };
-use scheduler::{run_chunks_rayon, run_chunks_scoped};
+use scheduler::{run_chunks, BatchThreads};
 use worker::WorkerSlot;
 
 const SMALL_OUTPUT_DEFAULT_WORKER_CAP: usize = 4;
@@ -208,9 +207,7 @@ impl JpegBatchSession {
         };
         let min_output_len = min_output_len(jobs);
         let desired_workers = self.desired_batch_worker_count(job_count, min_output_len);
-        let candidate_workers = desired_workers.max(1).min(job_count);
-        let candidate_chunk_size = job_count.div_ceil(candidate_workers);
-        let expected_worker_count = job_count.div_ceil(candidate_chunk_size);
+        let expected_worker_count = desired_workers.max(1).min(job_count);
         let plan_capacity_bytes = vec_capacity_bytes(&plans)?;
         let prepared_metadata_bytes = match &decoder_indices {
             Some(indices) => ensure_metadata_bytes(
@@ -284,11 +281,13 @@ impl JpegBatchSession {
                         fmt,
                     )
                 };
-            if self.options.workers.is_some() {
-                run_chunks_scoped(&self.workers, jobs, batch, decode_chunk)?
-            } else {
-                run_chunks_rayon(&self.workers, jobs, batch, decode_chunk)?
-            }
+            run_chunks(
+                &self.workers,
+                jobs,
+                batch,
+                &BatchThreads::for_batch(batch.worker_count),
+                decode_chunk,
+            )?
         } else if prepared.is_none() && decoder_indices.is_none() {
             let decode_chunk =
                 |worker: &mut WorkerSlot,
@@ -298,11 +297,13 @@ impl JpegBatchSession {
                     let chunk_plans = planned_job_chunk(planned_jobs, start_index, chunk.len())?;
                     worker.decode_tile_job_chunk(chunk, results, chunk_plans, fmt, decode_options)
                 };
-            if self.options.workers.is_some() {
-                run_chunks_scoped(&self.workers, jobs, batch, decode_chunk)?
-            } else {
-                run_chunks_rayon(&self.workers, jobs, batch, decode_chunk)?
-            }
+            run_chunks(
+                &self.workers,
+                jobs,
+                batch,
+                &BatchThreads::for_batch(batch.worker_count),
+                decode_chunk,
+            )?
         } else {
             return Err(BatchInfrastructureError::SchedulerPoisoned.into());
         };
@@ -379,11 +380,13 @@ impl JpegBatchSession {
                 let chunk_plans = planned_job_chunk(planned_jobs, start_index, chunk.len())?;
                 worker.decode_prepared_tile_job_chunk(chunk, results, chunk_plans)
             };
-        let results = if self.options.workers.is_some() {
-            run_chunks_scoped(&self.workers, jobs, batch, decode_chunk)?
-        } else {
-            run_chunks_rayon(&self.workers, jobs, batch, decode_chunk)?
-        };
+        let results = run_chunks(
+            &self.workers,
+            jobs,
+            batch,
+            &BatchThreads::for_batch(batch.worker_count),
+            decode_chunk,
+        )?;
         let retained = retained_live_bytes(
             &self.workers,
             vec_capacity_bytes(&self.workers)?,
@@ -463,11 +466,13 @@ impl JpegBatchSession {
                     decode_options,
                 )
             };
-        let results = if self.options.workers.is_some() {
-            run_chunks_scoped(&self.workers, jobs, batch, decode_chunk)?
-        } else {
-            run_chunks_rayon(&self.workers, jobs, batch, decode_chunk)?
-        };
+        let results = run_chunks(
+            &self.workers,
+            jobs,
+            batch,
+            &BatchThreads::for_batch(batch.worker_count),
+            decode_chunk,
+        )?;
         let retained = retained_live_bytes(
             &self.workers,
             vec_capacity_bytes(&self.workers)?,
@@ -543,11 +548,13 @@ impl JpegBatchSession {
                     decode_options,
                 )
             };
-        let results = if self.options.workers.is_some() {
-            run_chunks_scoped(&self.workers, jobs, batch, decode_chunk)?
-        } else {
-            run_chunks_rayon(&self.workers, jobs, batch, decode_chunk)?
-        };
+        let results = run_chunks(
+            &self.workers,
+            jobs,
+            batch,
+            &BatchThreads::for_batch(batch.worker_count),
+            decode_chunk,
+        )?;
         let retained = retained_live_bytes(
             &self.workers,
             vec_capacity_bytes(&self.workers)?,
@@ -559,8 +566,10 @@ impl JpegBatchSession {
     }
 }
 
+/// Workers a batch that leaves the worker count to the codec may use: one
+/// per core, the size of a batch pool.
 fn available_tile_batch_workers() -> usize {
-    std::thread::available_parallelism().map_or(1, NonZeroUsize::get)
+    scheduler::batch_pool_threads()
 }
 
 #[cfg(test)]

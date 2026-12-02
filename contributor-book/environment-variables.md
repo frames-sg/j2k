@@ -150,13 +150,14 @@ JPEG Metal benches.
 
 | Variable | Effect |
 | --- | --- |
-| `J2K_BATCH_COMPARE_THREADS` | Thread budget for every decoder; also sizes Grok's pool and J2K's Rayon pool. Exits if `RAYON_NUM_THREADS` differs. Default: available parallelism. |
+| `J2K_BATCH_COMPARE_THREADS` | Thread budget for every decoder; also sizes Grok's pool, the global Rayon pool and J2K's batch threads (by setting `RAYON_NUM_THREADS`), and is J2K's batch worker count. Exits if `RAYON_NUM_THREADS` differs. Default: available parallelism, with J2K on its default worker policy. |
 | `J2K_BATCH_COMPARE_REPEATS` | Repeats. |
 | `J2K_BATCH_COMPARE_MAX_ABS_DIFF` | Largest allowed sample difference from any comparator, checked before timing. Default: `1`. Use `0` for lossless inputs. |
 | `J2K_BATCH_COMPARE_KEEP_GOING` | Any value: record a failing comparator as `failed: ...` and leave it out of the timing, instead of exiting. |
 | `J2K_BATCH_COMPARE_DECODER` | Time only one decoder (`j2k`, `openjpeg`, `grok`, `openhtj2k`, `openjph`). Parity still runs for all. |
 | `J2K_BATCH_COMPARE_EXCLUDE` | Comma-separated comparators to skip entirely, such as OpenJPH on Part 1 inputs. |
 | `J2K_BATCH_COMPARE_J2K_COLD` | Any value: drop J2K's retained workspaces before every timed sample. |
+| `J2K_BATCH_COMPARE_SCHEDULE` | `dynamic` (default): workers on the Rayon pool claim images as they finish others, as J2K's batch workers do. `static`: contiguous chunks on threads spawned per batch. Applies to the decoders the harness schedules (the comparators and J2K viewport requests). |
 | `J2K_BATCH_COMPARE_VIEWPORT` | `<reduce>:<count>:<size>:<seed>`: turn the single input into `count` region requests of `size` x `size` pixels at reduction `reduce` (0-6). OpenJPH is excluded. |
 | `J2K_ROI_COMPARE_REPEATS`, `J2K_ROI_COMPARE_THREADS` | Repeats and workers for `jp2k_roi_batch_compare`. |
 

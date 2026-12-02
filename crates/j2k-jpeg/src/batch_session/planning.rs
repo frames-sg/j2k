@@ -21,21 +21,44 @@ use crate::decoder::{
 };
 use crate::error::JpegError;
 
+/// Bytes that worker slots and the owned context retain outside the planning
+/// context. Planning changes only the planning context, so these are summed
+/// once per batch instead of once per job.
+struct IdleRetainedBytes(usize);
+
+impl IdleRetainedBytes {
+    fn new(
+        workers: &mut [Mutex<WorkerSlot>],
+        owned_context: &DecoderContext,
+    ) -> Result<Self, BatchInfrastructureError> {
+        let mut retained = owned_context.retained_allocation_bytes();
+        for slot in &mut *workers {
+            retained = retained.saturating_add(
+                slot.get_mut()
+                    .map_err(|_| BatchInfrastructureError::SchedulerPoisoned)?
+                    .retained_bytes(),
+            );
+        }
+        let planning = match workers.first_mut() {
+            Some(slot) => slot
+                .get_mut()
+                .map_err(|_| BatchInfrastructureError::SchedulerPoisoned)?
+                .planning_context()
+                .retained_allocation_bytes(),
+            None => owned_context.retained_allocation_bytes(),
+        };
+        Ok(Self(retained.saturating_sub(planning)))
+    }
+}
+
 fn plan_job<T, P>(
     job: &T,
     workers: &mut [Mutex<WorkerSlot>],
     owned_context: &mut DecoderContext,
+    idle: &mut IdleRetainedBytes,
     retained_codec_bytes: usize,
     planner: &mut impl FnMut(&T, &mut DecoderContext, usize) -> Result<P, JpegError>,
 ) -> Result<Result<P, JpegError>, BatchInfrastructureError> {
-    let mut retained_context_bytes = owned_context.retained_allocation_bytes();
-    for slot in &mut *workers {
-        retained_context_bytes = retained_context_bytes.saturating_add(
-            slot.get_mut()
-                .map_err(|_| BatchInfrastructureError::SchedulerPoisoned)?
-                .retained_bytes(),
-        );
-    }
     let context = match workers.first_mut() {
         Some(slot) => slot
             .get_mut()
@@ -43,9 +66,8 @@ fn plan_job<T, P>(
             .planning_context(),
         None => &mut *owned_context,
     };
-    let external_live_bytes = retained_codec_bytes
-        .saturating_add(retained_context_bytes)
-        .saturating_sub(context.retained_allocation_bytes());
+    let retained_context_bytes = idle.0.saturating_add(context.retained_allocation_bytes());
+    let external_live_bytes = retained_codec_bytes.saturating_add(idle.0);
     let result = planner(job, context, external_live_bytes);
     if retained_context_bytes != 0 && matches!(result, Err(JpegError::MemoryCapExceeded { .. })) {
         // Parsing and construction charge all warm storage to the same codec
@@ -56,6 +78,7 @@ fn plan_job<T, P>(
                 .release_allocations();
         }
         owned_context.clear();
+        idle.0 = 0;
         return Ok(match workers.first_mut() {
             Some(slot) => planner(
                 job,
@@ -175,6 +198,7 @@ pub(super) fn plan_prepared_regular_jobs<'a, 'out>(
         .ok_or(BatchInfrastructureError::SchedulerPoisoned)?;
     let mut retained_prepared_bytes = prepared_storage_bytes;
     let mut content_scan_budget = RECENT_INPUT_CONTENT_SCAN_BUDGET_BYTES;
+    let mut idle = IdleRetainedBytes::new(workers, &owned_context)?;
 
     for (index, job) in jobs.iter().enumerate() {
         // Inputs stay immutably borrowed for this call, and format/options are
@@ -189,6 +213,7 @@ pub(super) fn plan_prepared_regular_jobs<'a, 'out>(
                 job,
                 workers,
                 &mut owned_context,
+                &mut idle,
                 retained_prepared_bytes,
                 &mut planner,
             )? {
@@ -421,8 +446,9 @@ pub(super) fn plan_regular_jobs<T>(
     )?;
     ensure_planning_phase(planning_metadata)?;
     let mut owned_context = DecoderContext::new();
+    let mut idle = IdleRetainedBytes::new(workers, &owned_context)?;
     for (index, job) in jobs.iter().enumerate() {
-        match plan_job(job, workers, &mut owned_context, 0, &mut planner)? {
+        match plan_job(job, workers, &mut owned_context, &mut idle, 0, &mut planner)? {
             Ok(plan) => plans.push(planned_job(plan)),
             Err(source) => {
                 return Err(BatchDecodeError::Tile(IndexedTileBatchError {
@@ -453,8 +479,9 @@ pub(super) fn plan_per_tile_jobs<T>(
     )?;
     ensure_planning_phase(planning_metadata)?;
     let mut owned_context = DecoderContext::new();
+    let mut idle = IdleRetainedBytes::new(workers, &owned_context)?;
     for job in jobs {
-        match plan_job(job, workers, &mut owned_context, 0, &mut planner)? {
+        match plan_job(job, workers, &mut owned_context, &mut idle, 0, &mut planner)? {
             Ok(plan) => plans.push(planned_job(plan)),
             Err(error) => plans.push(PlannedJob::Reject(error)),
         }

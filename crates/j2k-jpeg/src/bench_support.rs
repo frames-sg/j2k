@@ -515,7 +515,7 @@ impl BenchAvx2Idct {
 
     /// Largest per-column `sum(|coefficient|)` the 16-bit kernel accepts;
     /// columns above it take the 32-bit kernel.
-    pub const MAX_COLUMN_ABS_SUM: i16 = crate::idct::avx2::MAX_COLUMN_ABS_SUM_I16;
+    pub const MAX_COLUMN_ABS_SUM: i16 = crate::idct::MAX_COLUMN_ABS_SUM_I16;
 }
 
 /// A sparse AVX2 IDCT entry point from [`BenchAvx2Idct::SHAPES`].

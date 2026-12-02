@@ -7,6 +7,42 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ## Unreleased
 
+### Batch decoding
+
+- CPU batch decodes (`decode_tiles_into` and the region and scaled
+  variants, `CpuBatchDecoder`, and `JpegBatchSession`) now hand out images
+  to workers as they finish earlier ones instead of splitting the batch into
+  fixed chunks up front, so a slow image or a slow core no longer holds back
+  the rest. Workers run on threads the library keeps between calls instead
+  of threads spawned for every batch, and never on the global Rayon pool, so
+  a batch called while that pool is busy still runs. A batch uses one thread
+  per core, or `RAYON_NUM_THREADS` threads when that is set, which is also
+  the default worker count. Output bytes and error reporting (the first
+  failing image in input order) are unchanged.
+- **Behavior change:** a batch called from inside a Rayon pool decodes each
+  image on one thread, on threads of its own, so it can't deadlock with the
+  pool it was called from. A one-image batch, which may decode in parallel,
+  does that on the library's batch threads too instead of the global pool.
+- Reusable JPEG 2000 decoder workspaces now also keep the sub-band
+  coefficient storage and code-block records between images, so batches of
+  similar tiles no longer allocate and zero them for every tile. The kept
+  memory counts toward the decode's memory limit and is dropped first when
+  a request would otherwise not fit.
+- Concurrent `decode_tiles_into` calls each keep their own worker
+  workspaces instead of the second call decoding with throwaway ones. Idle
+  workspaces stay bounded by 256 MiB in total; above it the largest are
+  released first.
+- JPEG batch decodes (`decode_tiles_into` and `JpegBatchSession`) start
+  their workers sooner: the work done on one thread for every image before
+  decoding begins takes a third to two thirds of the time it did. With 16
+  workers on an 8-core AMD Zen 3 CPU, batches of Kodak photos decode 2 to 5%
+  faster and batches of whole-slide tiles up to 4% faster.
+- JPEG batch decodes with several workers start them sooner: the calling
+  thread now decodes as the first worker, and each worker wakes the next
+  instead of the calling thread waking all of them first. With 8 to 16
+  workers on a 12-core Apple M4 Pro, batches of whole-slide tiles decode 2
+  to 5% faster and batches of Kodak photos about 2% faster.
+
 ### Decoding
 
 - Large three-component full-resolution classic images below 4 coded bits
@@ -48,6 +84,21 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   rounded its own way, so pixels could be one code value off.
   ([#332](https://github.com/frames-sg/j2k/pull/332),
   [#333](https://github.com/frames-sg/j2k/issues/333))
+- Region decodes into a tightly packed RGB8 buffer now decode the tiles the
+  region covers in parallel under `CpuDecodeParallelism::Auto`. On a
+  16384 x 16384 image in 1024 x 1024 tiles with 18 threads, a 1024 x 1024
+  window at 1/4 resolution decodes 7 to 8 times faster for HTJ2K and about
+  twice as fast for classic JPEG 2000, and a thumbnail of the whole image 4
+  times faster for HTJ2K and 12 times for classic. Decoded bytes are
+  unchanged.
+- JPEG decoding is faster on x86-64 CPUs with AVX2: about 4-5% for 4:2:0
+  images and 1-3% for other layouts, measured single-threaded on an AMD Zen 3
+  CPU. 4:2:0 chroma upsampling and color conversion now run in one pass.
+- JPEG decoding is faster on AArch64: the NEON inverse DCT now works in
+  16-bit lanes with widening multiply-accumulates. Single-threaded on an
+  Apple M5 Max, 4:2:0 images decode 6% faster on a Super core and 8% faster
+  on a Performance core, 4:4:4 images 9% and 13%. Decoded pixels are
+  unchanged.
 - Codestreams that are cut off, such as the bytes a progressive viewer has
   fetched so far, can be decoded with
   `DecodeSettings::with_partial_codestream(true)`.

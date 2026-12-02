@@ -2118,3 +2118,125 @@ fn dense_batch_groups_by_size_and_keeps_the_rest_of_a_group_when_one_input_fails
         assert_eq!(groups[1].samples(), arrange(&small_rgb), "{layout:?}");
     }
 }
+
+/// RGB JPEGs of several sizes and samplings, so their decode times differ.
+fn heterogeneous_jpegs() -> Vec<Vec<u8>> {
+    let mut inputs = vec![BASELINE_420.to_vec()];
+    for (seed, (width, height), subsampling) in [
+        (1_u32, (48_u32, 40_u32), JpegSubsampling::Ybr444),
+        (2, (96, 64), JpegSubsampling::Ybr420),
+        (3, (24, 72), JpegSubsampling::Ybr422),
+        (4, (128, 96), JpegSubsampling::Ybr444),
+    ] {
+        let pixels = (0..width * height * 3)
+            .map(|index| u8::try_from((index * 7 + seed * 41 + index / 29) & 0xff).expect("masked"))
+            .collect::<Vec<_>>();
+        inputs.push(
+            encode_jpeg_baseline(
+                JpegSamples::Rgb8 {
+                    data: &pixels,
+                    width,
+                    height,
+                },
+                JpegEncodeOptions {
+                    subsampling,
+                    ..JpegEncodeOptions::default()
+                },
+            )
+            .expect("encode heterogeneous JPEG")
+            .data,
+        );
+    }
+    inputs
+}
+
+#[test]
+fn session_batches_keep_order_and_bytes_for_every_worker_shape() {
+    let inputs = heterogeneous_jpegs();
+    let references = inputs
+        .iter()
+        .map(|input| decode_tile_rgb8_reference(input))
+        .collect::<Vec<_>>();
+    for workers in [None, Some(1_usize), Some(2), Some(3), Some(7), Some(18)] {
+        let mut session = JpegBatchSession::new(TileBatchOptions {
+            workers: workers.and_then(NonZeroUsize::new),
+        });
+        let count = workers.unwrap_or(4);
+        for job_count in [1, count.saturating_sub(1).max(1), count, count + 1, 24] {
+            let order = (0..job_count)
+                .map(|job| (job * 3 + job / 4) % inputs.len())
+                .collect::<Vec<_>>();
+            let mut outputs = order
+                .iter()
+                .map(|&input| vec![0_u8; references[input].0.len()])
+                .collect::<Vec<_>>();
+            let outcomes = {
+                let mut jobs = order
+                    .iter()
+                    .zip(outputs.iter_mut())
+                    .map(|(&input, out)| TileDecodeJob {
+                        input: &inputs[input],
+                        out: out.as_mut_slice(),
+                        stride: references[input].1,
+                    })
+                    .collect::<Vec<_>>();
+                session
+                    .decode_tiles_into(&mut jobs, PixelFormat::Rgb8)
+                    .expect("heterogeneous session batch")
+            };
+            assert_eq!(outcomes.len(), job_count);
+            if let Some(workers) = workers {
+                assert_eq!(session.worker_count(), workers.min(job_count));
+            }
+            for (job, (&input, out)) in order.iter().zip(&outputs).enumerate() {
+                assert_eq!(
+                    *out, references[input].0,
+                    "job {job} of {job_count} on {workers:?} workers"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn session_reports_the_first_failing_tile_on_every_run() {
+    let inputs = heterogeneous_jpegs();
+    let references = inputs
+        .iter()
+        .map(|input| decode_tile_rgb8_reference(input))
+        .collect::<Vec<_>>();
+    let failing = [5_usize, 9, 17];
+    for workers in [None, Some(2_usize), Some(3), Some(7), Some(18)] {
+        let mut session = JpegBatchSession::new(TileBatchOptions {
+            workers: workers.and_then(NonZeroUsize::new),
+        });
+        for _ in 0..3 {
+            let mut outputs = (0..24)
+                .map(|job| vec![0_u8; references[job % inputs.len()].0.len()])
+                .collect::<Vec<_>>();
+            let error = {
+                let mut jobs = outputs
+                    .iter_mut()
+                    .enumerate()
+                    .map(|(job, out)| TileDecodeJob {
+                        input: if failing.contains(&job) {
+                            b"not a jpeg".as_slice()
+                        } else {
+                            inputs[job % inputs.len()].as_slice()
+                        },
+                        out: out.as_mut_slice(),
+                        stride: references[job % inputs.len()].1,
+                    })
+                    .collect::<Vec<_>>();
+                session
+                    .decode_tiles_into(&mut jobs, PixelFormat::Rgb8)
+                    .expect_err("failing tiles")
+            };
+            assert_eq!(
+                error.tile_error().map(|error| error.index),
+                Some(failing[0]),
+                "{workers:?} workers"
+            );
+        }
+    }
+}

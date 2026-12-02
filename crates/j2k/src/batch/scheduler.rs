@@ -3,7 +3,6 @@
 //! Fallible scoped scheduling over one preallocated disjoint result-slot vector.
 
 use alloc::vec::Vec;
-use core::num::NonZeroUsize;
 use std::sync::Arc;
 
 use j2k_core::{
@@ -22,10 +21,15 @@ use super::worker::BatchWorker;
 use super::{BatchOutcome, J2kBatchResultSlot, TileBatchError};
 use crate::CpuDecodeParallelism;
 
+mod dynamic;
 mod retained;
 
+pub(crate) use self::dynamic::{
+    batch_pool_threads, on_rayon_worker, run_dynamic, BatchThreads, Claim, WorkerThreads,
+};
 pub(crate) use self::retained::{
-    decode_retained_tiles, retained_inner_parallelism, retained_worker_count, run_retained_chunks,
+    decode_retained_jobs, decode_retained_tiles, retained_inner_parallelism, retained_worker_count,
+    run_retained_chunks, run_retained_serial_chunks,
 };
 
 pub(super) type ScopedWorkerHandle<'scope> = (
@@ -33,6 +37,37 @@ pub(super) type ScopedWorkerHandle<'scope> = (
     std::thread::ScopedJoinHandle<'scope, Result<(), BatchInfrastructureError>>,
 );
 
+/// Parallelism one claim of a batch decodes with. On a batch pool, when the
+/// caller left the worker count to the codec, a claim after the first
+/// `worker_count` claims that leaves fewer jobs unclaimed than there are other
+/// workers parallelizes inside its decodes on the batch's pool: workers that
+/// finish their current jobs find nothing left and take its work. The first
+/// `worker_count` claims keep the plan's parallelism. Thus, when the batch has
+/// at most one job per worker, no claim turns on extra parallelism on a busy
+/// pool. The bytes are the same either way. A caller that chose the worker
+/// count keeps every decode on its worker's thread, and a batch whose threads
+/// may not parallelize (see [`BatchThreads::for_batch`]) decodes serially.
+pub(crate) fn claim_parallelism<J, R>(
+    plan_parallelism: CpuDecodeParallelism,
+    claim: &Claim<'_, J, R>,
+    worker_count: usize,
+    threads: &BatchThreads,
+    options: TileBatchOptions,
+) -> CpuDecodeParallelism {
+    if !threads.inner_parallel() {
+        CpuDecodeParallelism::Serial
+    } else if threads.kind() == WorkerThreads::Pool
+        && options.workers.is_none()
+        && claim.index >= worker_count
+        && claim.unclaimed.saturating_add(1) < worker_count
+    {
+        CpuDecodeParallelism::Auto
+    } else {
+        plan_parallelism
+    }
+}
+
+#[cfg(test)]
 pub(super) fn decode_batch<J, F>(
     jobs: &mut [J],
     options: TileBatchOptions,
@@ -51,7 +86,7 @@ where
         return Ok(Vec::new());
     }
     let plan = plan_batch(jobs.len(), options)?;
-    let results = run_chunks_scoped(jobs, plan, None, decode_chunk)?;
+    let results = run_chunks_scoped(jobs, plan, options, None, decode_chunk)?;
     collect_results(results)
 }
 
@@ -96,10 +131,14 @@ fn with_inner_parallelism(
     plan
 }
 
+/// Decode `jobs` on fresh workers, which are dropped before the results are
+/// returned. Workers with an `allocation_budget` may wait for memory
+/// admission, so they run on spawned threads of their own.
 pub(super) fn run_chunks_scoped<J, F>(
     jobs: &mut [J],
     plan: BatchPlan,
-    allocation_budget: Option<Arc<BatchAllocationBudget>>,
+    options: TileBatchOptions,
+    allocation_budget: Option<&Arc<BatchAllocationBudget>>,
     decode_chunk: F,
 ) -> Result<Vec<J2kBatchResultSlot>, BatchInfrastructureError>
 where
@@ -114,100 +153,55 @@ where
     let (mut results, result_capacity_extra) = allocate_result_slots(jobs.len())?;
     ensure_pre_execution_capacity(plan, result_capacity_extra)?;
 
-    let handle_capacity_extra = if plan.worker_count == 1 {
-        let mut worker = BatchWorker::new(plan.inner_parallelism, allocation_budget);
-        let decode_result = decode_chunk(&mut worker, jobs, &mut results);
-        // Worker contexts and both scratch owners end before collection.
-        drop(worker);
-        decode_result?;
-        0
-    } else {
-        run_parallel_chunks(
-            jobs,
-            &mut results,
-            plan,
-            result_capacity_extra,
-            allocation_budget.as_ref(),
-            &decode_chunk,
-        )?
-    };
-
+    let mut workers =
+        try_vec_with_capacity::<BatchWorker>(plan.worker_count, "J2K batch worker contexts")?;
+    let worker_capacity_extra =
+        capacity_extra_bytes(plan.worker_count, &workers, "J2K batch worker contexts")?;
     let capacity_extra = result_capacity_extra
-        .checked_add(handle_capacity_extra)
+        .checked_add(worker_capacity_extra)
         .ok_or(BatchInfrastructureError::AllocationTooLarge {
             what: "J2K scheduler capacity",
             requested: usize::MAX,
             cap: J2K_BATCH_METADATA_ALLOWANCE_BYTES,
         })?;
+    ensure_pre_execution_capacity(plan, capacity_extra)?;
+    let threads = if allocation_budget.is_some() {
+        BatchThreads::spawned(plan.inner_parallelism)
+    } else {
+        BatchThreads::for_batch(plan.worker_count, plan.inner_parallelism)
+    };
+    workers.resize_with(plan.worker_count, || {
+        let mut worker = BatchWorker::new(plan.inner_parallelism, allocation_budget.cloned());
+        worker.allow_inner_parallelism(threads.inner_parallel());
+        worker.set_inner_pool(threads.inner_pool());
+        worker
+    });
+    let worker_count = plan.worker_count;
+    let decode_result = run_dynamic(
+        &mut workers,
+        &threads,
+        jobs,
+        &mut results,
+        |worker: &mut BatchWorker, claim| {
+            worker.set_owned_inner_parallelism(claim_parallelism(
+                plan.inner_parallelism,
+                &claim,
+                worker_count,
+                &threads,
+                options,
+            ));
+            decode_chunk(worker, claim.jobs, claim.results)
+        },
+    );
+    // Worker contexts and both scratch owners end before collection, and
+    // before the leased pool goes back for another batch.
+    drop(workers);
+    drop(threads);
+    decode_result?;
+
     let warning_bytes = actual_warning_owner_bytes(&results)?;
     ensure_execution_capacity(plan, capacity_extra, warning_bytes)?;
     Ok(results)
-}
-
-fn run_parallel_chunks<J, F>(
-    jobs: &mut [J],
-    results: &mut [J2kBatchResultSlot],
-    plan: BatchPlan,
-    result_capacity_extra: usize,
-    allocation_budget: Option<&Arc<BatchAllocationBudget>>,
-    decode_chunk: &F,
-) -> Result<usize, BatchInfrastructureError>
-where
-    J: Send,
-    F: Fn(
-            &mut BatchWorker,
-            &mut [J],
-            &mut [J2kBatchResultSlot],
-        ) -> Result<(), BatchInfrastructureError>
-        + Sync,
-{
-    let inner_parallelism = plan.inner_parallelism;
-    std::thread::scope(|scope| {
-        let mut handles = try_vec_with_capacity::<ScopedWorkerHandle<'_>>(
-            plan.worker_count,
-            "J2K scoped worker handles",
-        )?;
-        let handle_capacity_extra =
-            capacity_extra_bytes(plan.worker_count, &handles, "J2K scoped worker handles")?;
-        let capacity_extra = result_capacity_extra
-            .checked_add(handle_capacity_extra)
-            .ok_or(BatchInfrastructureError::AllocationTooLarge {
-                what: "J2K scheduler capacity",
-                requested: usize::MAX,
-                cap: J2K_BATCH_METADATA_ALLOWANCE_BYTES,
-            })?;
-        ensure_pre_execution_capacity(plan, capacity_extra)?;
-
-        let mut spawn_error = None;
-        for (worker_index, (job_chunk, result_chunk)) in jobs
-            .chunks_mut(plan.chunk_size)
-            .zip(results.chunks_mut(plan.chunk_size))
-            .enumerate()
-        {
-            if worker_index >= plan.worker_count {
-                spawn_error = Some(BatchInfrastructureError::WorkerSlotMissing {
-                    worker: worker_index,
-                    available: plan.worker_count,
-                });
-                break;
-            }
-            let worker_budget = allocation_budget.cloned();
-            let Ok(handle) = std::thread::Builder::new().spawn_scoped(scope, move || {
-                let mut worker = BatchWorker::new(inner_parallelism, worker_budget);
-                let result = decode_chunk(&mut worker, job_chunk, result_chunk);
-                drop(worker);
-                result
-            }) else {
-                spawn_error = Some(BatchInfrastructureError::WorkerSpawnFailed {
-                    worker: worker_index,
-                });
-                break;
-            };
-            handles.push((worker_index, handle));
-        }
-        join_batch_workers(handles, spawn_error)?;
-        Ok(handle_capacity_extra)
-    })
 }
 
 pub(super) fn collect_results(
@@ -228,28 +222,6 @@ pub(super) fn collect_results(
     )
 }
 
-fn join_batch_workers(
-    handles: Vec<ScopedWorkerHandle<'_>>,
-    mut first_error: Option<BatchInfrastructureError>,
-) -> Result<(), BatchInfrastructureError> {
-    for (worker, handle) in handles {
-        match handle.join() {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                if first_error.is_none() {
-                    first_error = Some(error);
-                }
-            }
-            Err(_) => {
-                if first_error.is_none() {
-                    first_error = Some(BatchInfrastructureError::WorkerPanicked { worker });
-                }
-            }
-        }
-    }
-    first_error.map_or(Ok(()), Err)
-}
-
 fn allocate_result_slots(
     job_count: usize,
 ) -> Result<(Vec<J2kBatchResultSlot>, usize), BatchInfrastructureError> {
@@ -260,12 +232,17 @@ fn allocate_result_slots(
     Ok((results, capacity_extra))
 }
 
+/// Workers a batch that leaves the worker count to the codec may use: the
+/// size of a batch pool. Retained worker sets are sized from the same
+/// count, and the global Rayon pool is never touched for it.
 fn available_tile_batch_workers() -> usize {
-    std::thread::available_parallelism().map_or(1, NonZeroUsize::get)
+    batch_pool_threads()
 }
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZeroUsize;
+
     use super::*;
 
     #[test]
@@ -290,6 +267,58 @@ mod tests {
     }
 
     #[test]
+    fn only_claims_after_the_first_worker_count_may_parallelize_the_tail() {
+        let workers = 4;
+        let threads = BatchThreads::on_pool(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .expect("test pool"),
+        );
+        let parallelism = |index: usize, unclaimed: usize, options: TileBatchOptions| {
+            let (mut jobs, mut results) = ([0_u8], [None::<u8>]);
+            let claim = Claim {
+                start: index,
+                jobs: &mut jobs,
+                results: &mut results,
+                unclaimed,
+                index,
+            };
+            claim_parallelism(
+                CpuDecodeParallelism::Serial,
+                &claim,
+                workers,
+                &threads,
+                options,
+            )
+        };
+        let automatic = TileBatchOptions::default();
+        // Four jobs on four workers: every claim index is below the worker
+        // count, so no claim turns on extra parallelism.
+        for index in 0..workers {
+            assert_eq!(
+                parallelism(index, workers - 1 - index, automatic),
+                CpuDecodeParallelism::Serial,
+                "initial claim {index}"
+            );
+        }
+        // Nine jobs: claims 4 and 5 leave at least a job for each of the
+        // three other workers; claims 6 to 8 leave idle workers to help.
+        assert_eq!(parallelism(4, 4, automatic), CpuDecodeParallelism::Serial);
+        assert_eq!(parallelism(5, 3, automatic), CpuDecodeParallelism::Serial);
+        for index in 6..9 {
+            assert_eq!(
+                parallelism(index, 8 - index, automatic),
+                CpuDecodeParallelism::Auto,
+                "claim {index} of the tail"
+            );
+        }
+        // A caller that chose the worker count keeps every decode serial.
+        let chosen = TileBatchOptions::new(NonZeroUsize::new(workers));
+        assert_eq!(parallelism(8, 0, chosen), CpuDecodeParallelism::Serial);
+    }
+
+    #[test]
     fn empty_batch_is_allocation_free() {
         let mut jobs: [u8; 0] = [];
         let outcomes = decode_batch(&mut jobs, TileBatchOptions::default(), |_, _, _| Ok(()))
@@ -298,23 +327,29 @@ mod tests {
     }
 
     #[test]
-    fn parallel_panic_is_reported_after_other_chunks_finish() {
+    fn parallel_panic_is_reported_after_claimed_jobs_finish() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         for workers in [2, 4] {
-            let completed = AtomicUsize::new(0);
-            let mut jobs = [0, 1, 2, 3, 4, 5, 6, 7];
-            let plan = select_batch_plan(jobs.len(), workers).unwrap();
-            let error = run_chunks_scoped(&mut jobs, plan, None, |_, jobs, _| {
-                assert_ne!(jobs[0], 0, "first chunk panics");
-                completed.fetch_add(jobs.len(), Ordering::Relaxed);
-                Ok(())
-            })
-            .unwrap_err();
-            assert!(matches!(
-                error,
-                BatchInfrastructureError::WorkerPanicked { worker: 0 }
-            ));
-            assert_eq!(completed.load(Ordering::Relaxed), 8 - plan.chunk_size);
+            let options = TileBatchOptions::new(NonZeroUsize::new(workers));
+            for budget in [None, Some(BatchAllocationBudget::with_baseline(0).unwrap())] {
+                let spawned = budget.is_some();
+                let completed = AtomicUsize::new(0);
+                let mut jobs = [0, 1, 2, 3, 4, 5, 6, 7];
+                let plan = select_batch_plan(jobs.len(), workers).unwrap();
+                let error =
+                    run_chunks_scoped(&mut jobs, plan, options, budget.as_ref(), |_, jobs, _| {
+                        assert!(!jobs.contains(&5), "job 5 panics");
+                        completed.fetch_add(jobs.len(), Ordering::SeqCst);
+                        Ok(())
+                    })
+                    .unwrap_err();
+                assert!(
+                    matches!(error, BatchInfrastructureError::WorkerPanicked { worker } if worker < workers),
+                    "{error:?}"
+                );
+                // Claims follow input order: jobs before the panic all ran.
+                assert!(completed.load(Ordering::SeqCst) >= 5, "spawned: {spawned}");
+            }
         }
     }
 }

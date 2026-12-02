@@ -606,3 +606,268 @@ fn reduced_tile_regions_of_an_odd_origin_image_match_single_image_decodes() {
         }
     }
 }
+
+/// A tile of `width` x `height` with `components` 8- or 16-bit samples that
+/// differ per tile, coded with `options`.
+fn varied_tile(
+    seed: u32,
+    (width, height): (u32, u32),
+    components: u8,
+    bit_depth: u8,
+    options: &EncodeOptions,
+) -> Vec<u8> {
+    let samples = width * height * u32::from(components);
+    let pixels = if bit_depth > 8 {
+        (0..samples)
+            .flat_map(|index| {
+                let value = (index.wrapping_mul(2_654_435_761) ^ seed.wrapping_mul(97)) & 0xffff;
+                u16::try_from(value).expect("masked").to_le_bytes()
+            })
+            .collect::<Vec<_>>()
+    } else {
+        (0..samples)
+            .map(|index| u8::try_from((index * 7 + seed * 29 + index / 13) & 0xff).expect("masked"))
+            .collect::<Vec<_>>()
+    };
+    let encoded = if options.use_ht_block_coding {
+        encode_htj2k(
+            &pixels,
+            width,
+            height,
+            components.into(),
+            bit_depth,
+            false,
+            options,
+        )
+    } else {
+        encode(
+            &pixels,
+            width,
+            height,
+            components.into(),
+            bit_depth,
+            false,
+            options,
+        )
+    };
+    encoded.expect("encode varied tile")
+}
+
+/// Classic 9/7, classic 5/3 and HTJ2K tiles of three sizes, so their decode
+/// times differ and workers finish them unevenly.
+fn heterogeneous_tiles(components: u8, bit_depth: u8) -> Vec<Vec<u8>> {
+    let classic_97 = EncodeOptions {
+        reversible: false,
+        num_decomposition_levels: 2,
+        ..EncodeOptions::default()
+    };
+    let classic_53 = EncodeOptions {
+        reversible: true,
+        ..classic_97.clone()
+    };
+    let ht = EncodeOptions {
+        use_ht_block_coding: true,
+        ..classic_53.clone()
+    };
+    let mut tiles = Vec::new();
+    for (seed, size) in [(16, 16), (48, 40), (96, 64)].into_iter().enumerate() {
+        for options in [&classic_97, &classic_53, &ht] {
+            let seed = u32::try_from(seed * 3 + tiles.len()).expect("seed");
+            tiles.push(varied_tile(seed, size, components, bit_depth, options));
+        }
+    }
+    tiles
+}
+
+/// Each tile decoded alone, after checking serial and parallel decodes agree.
+fn single_decodes(tiles: &[Vec<u8>], fmt: PixelFormat) -> Vec<(Vec<u8>, usize)> {
+    tiles
+        .iter()
+        .map(|tile| {
+            let mut decoder = J2kDecoder::new(tile).expect("reference decoder");
+            let (width, height) = decoder.info().dimensions;
+            let stride = width as usize * fmt.bytes_per_pixel();
+            let mut outputs = [
+                j2k::CpuDecodeParallelism::Serial,
+                j2k::CpuDecodeParallelism::Auto,
+            ]
+            .map(|parallelism| {
+                decoder.set_cpu_decode_parallelism(parallelism);
+                let mut out = vec![0_u8; stride * height as usize];
+                decoder
+                    .decode_into(&mut out, stride, fmt)
+                    .expect("reference decode");
+                out
+            });
+            assert_eq!(outputs[0], outputs[1], "serial and parallel decodes agree");
+            (core::mem::take(&mut outputs[0]), stride)
+        })
+        .collect()
+}
+
+#[test]
+fn heterogeneous_batches_keep_order_and_bytes_for_every_worker_shape() {
+    for (components, bit_depth, fmt) in [(3, 8, PixelFormat::Rgb8), (1, 16, PixelFormat::Gray16)] {
+        let tiles = heterogeneous_tiles(components, bit_depth);
+        let references = single_decodes(&tiles, fmt);
+        for workers in [None, Some(1_usize), Some(2), Some(3), Some(7), Some(18)] {
+            let count = workers.unwrap_or(4);
+            let job_counts = [1, count.saturating_sub(1).max(1), count, count + 1, 24];
+            for job_count in job_counts {
+                // Uneven: each job takes the next tile, so sizes and codecs mix.
+                let order = (0..job_count)
+                    .map(|job| (job * 5 + job / 3) % tiles.len())
+                    .collect::<Vec<_>>();
+                let mut outputs = order
+                    .iter()
+                    .map(|&tile| vec![0_u8; references[tile].0.len()])
+                    .collect::<Vec<_>>();
+                let mut jobs = order
+                    .iter()
+                    .zip(outputs.iter_mut())
+                    .map(|(&tile, out)| TileDecodeJob {
+                        input: &tiles[tile],
+                        out: out.as_mut_slice(),
+                        stride: references[tile].1,
+                    })
+                    .collect::<Vec<_>>();
+                let outcomes = decode_tiles_into(
+                    &mut jobs,
+                    fmt,
+                    TileBatchOptions::new(workers.and_then(NonZeroUsize::new)),
+                )
+                .expect("heterogeneous batch");
+                drop(jobs);
+                assert_eq!(outcomes.len(), job_count);
+                for (job, (&tile, out)) in order.iter().zip(&outputs).enumerate() {
+                    assert_eq!(
+                        *out, references[tile].0,
+                        "{fmt:?}: job {job} of {job_count} on {workers:?} workers"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_first_failing_tile_is_reported_on_every_run_and_worker_count() {
+    let tiles = heterogeneous_tiles(3, 8);
+    let references = single_decodes(&tiles, PixelFormat::Rgb8);
+    let failing = [5_usize, 9, 17];
+    for _ in 0..3 {
+        for workers in [None, Some(2_usize), Some(3), Some(7), Some(18)] {
+            let mut outputs = (0..24)
+                .map(|job| vec![0_u8; references[job % tiles.len()].0.len()])
+                .collect::<Vec<_>>();
+            let mut jobs = outputs
+                .iter_mut()
+                .enumerate()
+                .map(|(job, out)| TileDecodeJob {
+                    input: if failing.contains(&job) {
+                        b"not j2k".as_slice()
+                    } else {
+                        tiles[job % tiles.len()].as_slice()
+                    },
+                    out: out.as_mut_slice(),
+                    stride: references[job % tiles.len()].1,
+                })
+                .collect::<Vec<_>>();
+            let error = decode_tiles_into(
+                &mut jobs,
+                PixelFormat::Rgb8,
+                TileBatchOptions::new(workers.and_then(NonZeroUsize::new)),
+            )
+            .expect_err("failing tiles");
+            assert_eq!(
+                error.tile_error().map(|error| error.index),
+                Some(failing[0]),
+                "{workers:?} workers"
+            );
+        }
+    }
+}
+
+#[test]
+fn region_and_scaled_batches_match_single_decodes_on_every_worker_shape() {
+    let tiles = heterogeneous_tiles(3, 8);
+    for workers in [None, Some(1_usize), Some(3), Some(18)] {
+        let options = TileBatchOptions::new(workers.and_then(NonZeroUsize::new));
+        let mut expected = Vec::new();
+        let mut outputs = Vec::new();
+        for tile in &tiles {
+            let mut decoder = J2kDecoder::new(tile).expect("reference decoder");
+            let (width, height) = decoder.info().dimensions;
+            let roi = Rect {
+                x: 1,
+                y: 2,
+                w: width - 3,
+                h: height - 5,
+            };
+            let mut out = vec![0_u8; roi.w as usize * roi.h as usize * 3];
+            decoder
+                .decode_region_into(
+                    &mut j2k::J2kScratchPool::new(),
+                    &mut out,
+                    roi.w as usize * 3,
+                    PixelFormat::Rgb8,
+                    roi,
+                )
+                .expect("reference region");
+            expected.push((out, roi));
+            outputs.push(vec![0_u8; roi.w as usize * roi.h as usize * 3]);
+        }
+        let mut jobs = tiles
+            .iter()
+            .zip(&expected)
+            .zip(outputs.iter_mut())
+            .map(|((tile, (_, roi)), out)| TileRegionDecodeJob {
+                input: tile,
+                out: out.as_mut_slice(),
+                stride: roi.w as usize * 3,
+                roi: *roi,
+            })
+            .collect::<Vec<_>>();
+        decode_tiles_region_into(&mut jobs, PixelFormat::Rgb8, options).expect("region batch");
+        drop(jobs);
+        for (job, (out, (reference, _))) in outputs.iter().zip(&expected).enumerate() {
+            assert_eq!(out, reference, "region job {job} on {workers:?} workers");
+        }
+
+        let mut expected = Vec::new();
+        let mut outputs = Vec::new();
+        for tile in &tiles {
+            let mut decoder = J2kDecoder::new(tile).expect("reference decoder");
+            let (width, height) = decoder.info().dimensions;
+            let (width, height) = (width.div_ceil(2) as usize, height.div_ceil(2) as usize);
+            let mut out = vec![0_u8; width * height * 3];
+            decoder
+                .decode_scaled_into(
+                    &mut j2k::J2kScratchPool::new(),
+                    &mut out,
+                    width * 3,
+                    PixelFormat::Rgb8,
+                    Downscale::Half,
+                )
+                .expect("reference scaled");
+            expected.push((out, width * 3));
+            outputs.push(vec![0_u8; width * height * 3]);
+        }
+        let mut jobs = tiles
+            .iter()
+            .zip(&expected)
+            .zip(outputs.iter_mut())
+            .map(|((tile, (_, stride)), out)| TileScaledDecodeJob {
+                input: tile,
+                out: out.as_mut_slice(),
+                stride: *stride,
+                scale: Downscale::Half,
+            })
+            .collect::<Vec<_>>();
+        decode_tiles_scaled_into(&mut jobs, PixelFormat::Rgb8, options).expect("scaled batch");
+        drop(jobs);
+        for (job, (out, (reference, _))) in outputs.iter().zip(&expected).enumerate() {
+            assert_eq!(out, reference, "scaled job {job} on {workers:?} workers");
+        }
+    }
+}

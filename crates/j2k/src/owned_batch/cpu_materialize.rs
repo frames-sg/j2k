@@ -34,20 +34,18 @@ pub(super) fn ensure_batch_output_within_cap(
     Ok(())
 }
 
-pub(super) fn try_zeroed_vec<T: Clone>(
+/// A group's output samples, zeroed by the allocator: fresh memory comes
+/// zeroed from the system, so the workers that write each image take its
+/// page faults instead of the calling thread zeroing the whole group first.
+pub(super) fn try_zeroed_vec<T: bytemuck::Zeroable>(
     len: usize,
-    zero: T,
 ) -> Result<Vec<T>, BatchInfrastructureError> {
-    let bytes = len.saturating_mul(size_of::<T>());
-    let mut values = Vec::new();
-    values
-        .try_reserve_exact(len)
-        .map_err(|_| BatchInfrastructureError::HostAllocationFailed {
+    bytemuck::allocation::try_zeroed_vec(len).map_err(|()| {
+        BatchInfrastructureError::HostAllocationFailed {
             what: "J2K owned batch output",
-            bytes,
-        })?;
-    values.resize(len, zero);
-    Ok(values)
+            bytes: len.saturating_mul(size_of::<T>()),
+        }
+    })
 }
 
 fn image_components<'ctx, 'input>(

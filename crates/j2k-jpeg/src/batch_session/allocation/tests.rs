@@ -67,7 +67,6 @@ fn planner_reduces_concurrency_to_fit_aggregate_worker_claims() {
     let plan = select_batch_plan_with_limits(&jobs, 4, zero_metadata(), |_| 0, limits(0, 120, 120))
         .expect("two sequential worker chunks fit");
     assert_eq!(plan.worker_count, 2);
-    assert_eq!(plan.chunk_size, 2);
     assert_eq!(plan.live_bytes, 120);
 }
 

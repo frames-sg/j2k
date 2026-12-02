@@ -3,7 +3,7 @@
 //! Concurrent inspection, representability validation, and homogeneous grouping.
 
 use super::{
-    run_retained_chunks, size_of, Arc, BatchDecodeOptions, BatchErrorStage, BatchGroupInfo,
+    run_retained_serial_chunks, size_of, Arc, BatchDecodeOptions, BatchErrorStage, BatchGroupInfo,
     BatchInfrastructureError, BatchItemError, BatchWorker, CpuExecution, EncodedImage,
     IndexedBatchError, J2kError, NonZeroUsize, PrepareImageResult, PrepareJob, PreparedBatch,
     PreparedBatchGroup, PreparedImage, TileBatchOptions, Vec, J2K_BATCH_METADATA_ALLOWANCE_BYTES,
@@ -35,7 +35,7 @@ pub fn prepare_batch(
     options: BatchDecodeOptions,
 ) -> Result<PreparedBatch, BatchInfrastructureError> {
     let input_count = inputs.len();
-    let available = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    let available = crate::batch::scheduler::batch_pool_threads();
     let worker_count = options
         .worker_limit(options.workers.map_or(available, NonZeroUsize::get))
         .min(input_count.max(1));
@@ -65,7 +65,9 @@ pub(super) fn prepare_batch_with_workers(
     }
     let mut prepared = try_prepare_vec(input_count, "J2K preparation result slots")?;
     prepared.resize_with(input_count, || None);
-    run_retained_chunks(
+    // Preparation never decodes in parallel, so a lone worker stays on the
+    // caller's thread.
+    run_retained_serial_chunks(
         workers,
         &mut jobs,
         &mut prepared,

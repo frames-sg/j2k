@@ -63,8 +63,9 @@ pub(super) struct BatchMetadataLayout {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct BatchPlan {
+    /// Workers that claim jobs as they finish earlier ones; any worker may
+    /// decode any job, so each is charged for the batch's largest.
     pub(super) worker_count: usize,
-    pub(super) chunk_size: usize,
     pub(super) live_bytes: usize,
     pub(super) metadata_bytes: usize,
     pub(super) codec_bytes: usize,
@@ -156,13 +157,10 @@ fn select_batch_plan_with_shared_codec_bytes_and_limits(
         cap: limits.aggregate,
     };
 
-    for requested_workers in (1..=desired_workers).rev() {
-        let chunk_size = jobs.len().div_ceil(requested_workers);
-        let worker_count = jobs.len().div_ceil(chunk_size);
+    for worker_count in (1..=desired_workers).rev() {
         let live = match planned_live_bytes(
             jobs,
             worker_count,
-            chunk_size,
             metadata,
             shared_codec_bytes,
             &retained_worker_bytes,
@@ -177,7 +175,6 @@ fn select_batch_plan_with_shared_codec_bytes_and_limits(
         };
         return Ok(BatchPlan {
             worker_count,
-            chunk_size,
             live_bytes: live.aggregate,
             metadata_bytes: live.metadata,
             codec_bytes: live.codec,
@@ -190,7 +187,6 @@ fn select_batch_plan_with_shared_codec_bytes_and_limits(
 fn planned_live_bytes(
     jobs: &[PlannedJob],
     worker_count: usize,
-    chunk_size: usize,
     metadata: BatchMetadataLayout,
     shared_codec_bytes: usize,
     retained_worker_bytes: &impl Fn(usize) -> usize,
@@ -257,14 +253,9 @@ fn planned_live_bytes(
         limits.codec,
         "JPEG shared prepared codec claims",
     )?;
-    for (worker_index, chunk) in jobs.chunks(chunk_size).enumerate() {
-        if worker_index >= worker_count {
-            return Err(BatchInfrastructureError::WorkerSlotMissing {
-                worker: worker_index,
-                available: worker_count,
-            });
-        }
-        let operation_bytes = chunk.iter().map(PlannedJob::live_bytes).max().unwrap_or(0);
+    // Workers claim jobs dynamically, so each may decode the largest one.
+    let operation_bytes = jobs.iter().map(PlannedJob::live_bytes).max().unwrap_or(0);
+    for worker_index in 0..worker_count {
         // A stale pool can remain live while the next decoder constructs its
         // prepared metadata. Count both rather than assuming the operation
         // claim replaces every retained owner; `prepare_batch` may explicitly

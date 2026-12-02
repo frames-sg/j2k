@@ -89,6 +89,26 @@ impl CoefficientBlock {
         self.ac_written = true;
     }
 
+    /// [`Self::store`] without the flag store; the caller records any AC
+    /// store once with [`Self::mark_ac_written`] after its coefficient loop.
+    #[expect(
+        clippy::inline_always,
+        reason = "measured entropy-block hot path requires cross-helper inlining"
+    )]
+    #[inline(always)]
+    fn store_unmarked(&mut self, idx: usize, value: i16) {
+        self.coeffs[idx] = value;
+    }
+
+    #[expect(
+        clippy::inline_always,
+        reason = "measured entropy-block hot path requires cross-helper inlining"
+    )]
+    #[inline(always)]
+    fn mark_ac_written(&mut self, written: bool) {
+        self.ac_written |= written;
+    }
+
     #[expect(
         clippy::inline_always,
         reason = "measured entropy-block hot path requires cross-helper inlining"
@@ -174,15 +194,19 @@ pub(crate) fn decode_block_with_activity<const N: usize>(
     block.store_dc(clamp_i16(dc_dequant));
 
     let mut ac_index_or = 0usize;
-    drive_ac_fast::<N, false, _>(br, ac_table, |k, value| {
+    let decoded = drive_ac_fast::<N, false, _>(br, ac_table, |k, value| {
         let natural_idx = ZIGZAG[k] as usize;
         // Quant table entries are stored in zigzag order per T.81 §B.2.4.1,
         // so `quant[k]` is the matching coefficient (not `quant[natural_idx]`).
         let dequant = value.wrapping_mul(i32::from(quant[k]));
-        block.store(natural_idx, clamp_i16(dequant));
+        block.store_unmarked(natural_idx, clamp_i16(dequant));
         ac_index_or |= natural_idx;
         Ok(())
-    })?;
+    });
+    // AC indices are nonzero, so the OR is nonzero exactly when an AC
+    // coefficient was stored, whether or not the block then failed.
+    block.mark_ac_written(ac_index_or != 0);
+    decoded?;
     Ok(activity_from_ac_indices(ac_index_or))
 }
 
@@ -425,6 +449,16 @@ fn invalid_huffman_symbol() -> JpegError {
     reason = "dequantized coefficients are explicitly clamped to i16 before storage"
 )]
 pub(crate) fn clamp_i16(v: i32) -> i16 {
+    // Dequantized coefficients almost always fit. On x86 one predicted
+    // branch costs less than the two compare-and-select pairs below.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        let narrow = v as i16;
+        if i32::from(narrow) == v {
+            return narrow;
+        }
+        core::hint::cold_path();
+    }
     if v > i32::from(i16::MAX) {
         i16::MAX
     } else if v < i32::from(i16::MIN) {
@@ -467,6 +501,24 @@ mod tests {
             values: HuffmanValues::from_slice(&[0x00]),
         };
         HuffmanTable::from_raw(&raw, HuffmanTableRole::Ac).unwrap()
+    }
+
+    #[test]
+    fn clamp_i16_saturates_only_values_outside_i16() {
+        for (value, expected) in [
+            (i32::MIN, i16::MIN),
+            (-65_536, i16::MIN),
+            (-32_769, i16::MIN),
+            (-32_768, i16::MIN),
+            (-1, -1),
+            (0, 0),
+            (32_767, i16::MAX),
+            (32_768, i16::MAX),
+            (65_536, i16::MAX),
+            (i32::MAX, i16::MAX),
+        ] {
+            assert_eq!(clamp_i16(value), expected, "{value}");
+        }
     }
 
     #[test]

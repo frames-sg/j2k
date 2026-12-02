@@ -336,7 +336,8 @@ impl<'a, 't> LosslessScan<'a, 't> {
         let (br, next_rst) = self
             .br
             .clone()
-            .restarted(self.expected_rst, mcu_at, mcu_total)?;
+            .restarted(self.expected_rst, mcu_at, mcu_total);
+        let next_rst = next_rst?;
         self.br = br;
         self.expected_rst = next_rst;
         self.rows_to_go = self.restart_rows;
