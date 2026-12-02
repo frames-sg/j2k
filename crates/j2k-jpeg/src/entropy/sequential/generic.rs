@@ -50,6 +50,22 @@ impl<W: OutputWriter + InterleavedRgbWriter> StripeEmitter for RgbStripeEmitter<
     }
 }
 
+/// The MCU rows [`decode_scan_baseline_rgb`] (`interleaved_rgb`) or
+/// [`decode_scan_baseline`] reads to decode `output_rect` at `downscale`.
+pub(crate) fn baseline_decode_rows(
+    plan: &PreparedDecodePlan,
+    downscale: DownscaleFactor,
+    output_rect: Rect,
+    interleaved_rgb: bool,
+) -> core::ops::Range<u32> {
+    let mode = if interleaved_rgb {
+        ScanOutputMode::InterleavedRgb
+    } else {
+        ScanOutputMode::ComponentRows
+    };
+    ScanSetup::new(plan, downscale, output_rect, mode).decode_rows()
+}
+
 pub(crate) fn decode_scan_baseline<W: OutputWriter>(
     plan: &PreparedDecodePlan,
     backend: Backend,

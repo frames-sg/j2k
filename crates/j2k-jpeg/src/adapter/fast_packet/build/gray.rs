@@ -14,7 +14,7 @@ use super::super::header::GrayFastHeader;
 use super::super::types::JpegGrayPacketV1;
 use super::materialization::scan_live_bytes;
 use crate::decoder::JpegView;
-use crate::internal::checkpoint::validate_scan_bytes;
+use crate::internal::checkpoint::{expected_restart_markers, validate_scan_bytes};
 use j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;
 
 /// Build a grayscale fast-path packet from JPEG bytes.
@@ -23,9 +23,11 @@ pub fn build_gray_packet(bytes: &[u8]) -> Result<JpegGrayPacketV1, FastPacketErr
     let view = JpegView::parse(bytes)?;
     let header = GrayFastHeader::inspect(view.parsed_header())?;
     drop(view);
+    let (width, height) = header.dimensions;
+    let total_mcus = width.div_ceil(8).saturating_mul(height.div_ceil(8));
     let validated_scan = validate_scan_bytes(
         &bytes[header.entropy_offset..],
-        header.restart_interval.is_some_and(|interval| interval > 0),
+        expected_restart_markers(total_mcus, header.restart_interval),
         header.entropy_offset,
     )?;
     let entropy_layout = inspect_entropy_segments_allow_missing_eoi(
@@ -60,7 +62,6 @@ pub fn build_gray_packet(bytes: &[u8]) -> Result<JpegGrayPacketV1, FastPacketErr
         DEFAULT_MAX_HOST_ALLOCATION_BYTES,
     )?;
     let restart_interval_mcus = u32::from(header.restart_interval.unwrap_or(0));
-    let (width, height) = header.dimensions;
 
     Ok(JpegGrayPacketV1 {
         dimensions: header.dimensions,

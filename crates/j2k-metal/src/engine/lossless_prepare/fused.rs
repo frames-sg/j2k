@@ -44,11 +44,16 @@ pub(super) fn prepare_fused_lossless_device_code_blocks(
         fused_dwt53_bands(job, levels, &code_blocks)?;
     let (input_byte_offset, input) = lossless_deinterleave_params(job)?;
     // Levels alternate between two LL planes; the second holds level 1's.
+    // Without a second level it is still bound, as level 0's unread input,
+    // so it holds one sample: Metal API validation rejects a binding shorter
+    // than one element.
     let low_plane_bytes = |level: usize| {
-        levels.get(level).map_or(1, |&(width, height)| {
-            let low_samples = width.div_ceil(2) as usize * height.div_ceil(2) as usize;
-            low_samples * usize::from(job.component_count) * size_of::<f32>()
-        })
+        levels
+            .get(level)
+            .map_or(size_of::<f32>(), |&(width, height)| {
+                let low_samples = width.div_ceil(2) as usize * height.div_ceil(2) as usize;
+                low_samples * usize::from(job.component_count) * size_of::<f32>()
+            })
     };
 
     with_runtime_for_session(session, |runtime| {
@@ -93,7 +98,7 @@ pub(super) fn prepare_fused_lossless_device_code_blocks(
             encoder.set_buffer(3, Some(&coefficient_buffer), 0);
             encoder.set_buffer(4, Some(&band_buffer), 0);
             encoder.set_bytes::<J2kFusedDwt53LevelParams>(5, &params);
-            encoder.dispatchThreadgroups_threadsPerThreadgroup(
+            encoder.dispatch_threadgroups(
                 j2k_metal_support::mtl_size(
                     u64::from(width.div_ceil(FUSED_DWT53_TILE)),
                     u64::from(height.div_ceil(FUSED_DWT53_TILE)),

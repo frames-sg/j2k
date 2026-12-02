@@ -35,6 +35,20 @@ impl MetalTileBatch {
         }
     }
 
+    /// Create an empty tile batch that submits through `session`.
+    ///
+    /// With a session from `MetalSession::with_backend_session`, Metal
+    /// decodes run on that backend session's device, queue, and prepared-plan
+    /// caches, so a codestream decoded earlier on the same backend session
+    /// reuses its plan. A default session uses the calling thread's default
+    /// Metal runtime and prepares every codestream again.
+    pub fn with_session(session: MetalSession) -> Self {
+        Self {
+            session,
+            queue: FallibleSubmissionQueue::default(),
+        }
+    }
+
     /// Number of queued tile requests.
     pub fn len(&self) -> usize {
         self.queue.len()

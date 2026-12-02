@@ -5,7 +5,7 @@ use crate::metal_types::prelude::*;
 
 use std::mem::{size_of, size_of_val};
 
-use j2k_metal_support::{dispatch_2d_pipeline, dispatch_3d_pipeline};
+use j2k_metal_support::{dispatch_1d_pipeline, dispatch_2d_pipeline, dispatch_3d_pipeline};
 
 use crate::profile_env::{label_command_buffer, label_compute_encoder};
 
@@ -94,10 +94,12 @@ pub(crate) fn encode_deinterleave_mct_to_f32(
         encoder.set_buffer(2, Some(&plane_buffers[1]), 0);
         encoder.set_buffer(3, Some(&plane_buffers[2]), 0);
         encoder.set_bytes::<J2kFusedInputMctParams>(4, &params);
-        dispatch_2d_pipeline(
+        // The kernel takes a one-dimensional thread position; Metal API
+        // validation rejects the rows of a two-dimensional threadgroup.
+        dispatch_1d_pipeline(
             &encoder,
             &runtime.encode()?.encode_deinterleave_mct,
-            (len, 1),
+            u64::from(len),
         );
         encoder.endEncoding();
         commit_and_wait_metal(&command_buffer)?;

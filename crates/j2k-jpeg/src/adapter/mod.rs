@@ -37,8 +37,8 @@ pub(crate) use baseline_encode::{
     JpegBaselineFrameMetadata,
 };
 pub use device_dct::{
-    decode_device_dct_blocks_into, decode_device_dct_window_into, device_component_geometry,
-    device_dct_layout, device_dct_mcu_window, device_dct_window_layout,
+    decode_device_dct_blocks_into, decode_device_dct_request_into, decode_device_dct_window_into,
+    device_component_geometry, device_dct_layout, device_dct_mcu_window, device_dct_window_layout,
     JpegDeviceComponentGeometry, JpegDeviceDctComponentLayout, JpegDeviceDctLayout,
     JpegDeviceMcuWindow, JpegDeviceUpsample, JPEG_DEVICE_MAX_COMPONENTS,
 };

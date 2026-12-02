@@ -128,9 +128,13 @@ impl DecodeIntegrity {
                 // Only lenient decode gets here with the interpretation left
                 // to the libjpeg-turbo default; strict was rejected above.
                 Warning::AdobeApp14Ambiguous { .. } => self.defaults_interpretation(),
-                // Current producers do not emit these notices. A future
+                // Bytes or a marker in the place of EOI after the last MCU:
+                // the image data is complete, but the stream is not. Current
+                // producers do not emit the other two notices; a future
                 // supported salvage must initialize all output before success.
-                Warning::SofDimensionsPatched { .. } | Warning::RestartRecovered { .. } => true,
+                Warning::ExtraneousData { .. }
+                | Warning::SofDimensionsPatched { .. }
+                | Warning::RestartRecovered { .. } => true,
                 Warning::NonstandardTables
                 | Warning::IccProfileIgnored { .. }
                 | Warning::UnknownAppMarker { .. }
@@ -211,6 +215,35 @@ impl Decoder<'_> {
 mod tests {
     use super::*;
     use crate::error::TableKind;
+
+    /// Data after a scan's last MCU other than fill and EOI needs recovery:
+    /// strict decoding refuses it and lenient decoding reports a recovery.
+    #[test]
+    fn extraneous_data_after_the_last_mcu_needs_recovery() {
+        for warning in [
+            Warning::ExtraneousData {
+                bytes: 3,
+                marker: Some(0xd9),
+            },
+            Warning::ExtraneousData {
+                bytes: 0,
+                marker: Some(0xfe),
+            },
+            Warning::ExtraneousData {
+                bytes: 2,
+                marker: None,
+            },
+        ] {
+            let strict = DecodeIntegrity::sequential(DecodeOptions::default(), 3)
+                .validate(core::slice::from_ref(&warning));
+            assert!(
+                matches!(strict, Err(JpegError::RecoveryRequired { warning: actual }) if actual == warning)
+            );
+            let lenient =
+                DecodeIntegrity::sequential(DecodeOptions::default().with_strict(false), 1);
+            assert!(lenient.validate(core::slice::from_ref(&warning)).unwrap());
+        }
+    }
 
     #[test]
     fn strictness_classifies_all_warning_meanings_without_treating_cosmetics_as_recovery() {

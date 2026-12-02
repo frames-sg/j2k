@@ -313,6 +313,47 @@ fn malformed_input_is_never_cached() {
     );
 }
 
+/// A fast-family JPEG whose entropy data is damaged gets a cached plan
+/// without a packet; CUDA, which decodes only whole images through packets,
+/// still returns the packet error, on a cache hit too.
+#[test]
+fn damaged_entropy_returns_the_fast_packet_error() {
+    let (width, height) = (64, 48);
+    let rgb = j2k_test_support::gpu_bench_rgb8(width, height);
+    let mut damaged = j2k_jpeg::encode_jpeg_baseline(
+        j2k_jpeg::JpegSamples::Rgb8 {
+            data: &rgb,
+            width,
+            height,
+        },
+        j2k_jpeg::JpegEncodeOptions {
+            quality: 85,
+            subsampling: j2k_jpeg::JpegSubsampling::Ybr420,
+            restart_interval: None,
+            backend: j2k_jpeg::JpegBackend::Cpu,
+        },
+    )
+    .expect("encode")
+    .data;
+    let cut = damaged.len() * 3 / 4;
+    damaged.truncate(if damaged[cut - 1] == 0xff {
+        cut - 1
+    } else {
+        cut
+    });
+    damaged.extend_from_slice(&[0xff, 0xd9]);
+    let expected = j2k_jpeg::adapter::build_fast420_packet(&damaged).expect_err("damaged");
+
+    let session = CudaSession::default();
+    for _ in 0..2 {
+        assert!(matches!(
+            session.resolve_owned_packet(&damaged),
+            Err(Error::FastPacket(error)) if error == expected
+        ));
+    }
+    assert_eq!(session.owned_cuda_packet_cache_len(), 1);
+}
+
 #[test]
 fn disabled_and_oversized_admission_return_current_plans_without_retention() {
     let disabled =

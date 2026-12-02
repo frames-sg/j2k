@@ -335,7 +335,6 @@ impl Decoder<'_> {
                     point_transform: parsed.scan.al,
                     restart_interval: parsed.restart_interval,
                     entropy_offset: parsed.entropy_offset,
-                    terminal_code: parsed.terminal_code,
                 });
             }
             if components.len() != expected_components {

@@ -32,6 +32,49 @@ use crate::{DecodeSettings, EncodeError, Image, PrequantizedHtj2k97CodeBlock};
 use alloc::{vec, vec::Vec};
 
 #[test]
+fn raw_pixel_encodes_reject_guard_bits_past_the_marker_field() {
+    let pixels = gradient_u8(8, 8);
+    for use_ht_block_coding in [false, true] {
+        for reversible in [false, true] {
+            let options = EncodeOptions {
+                num_decomposition_levels: 1,
+                reversible,
+                guard_bits: 7,
+                use_ht_block_coding,
+                ..EncodeOptions::default()
+            };
+            let codestream = encode(&pixels, 8, 8, 1, 8, false, &options)
+                .expect("the largest marker-representable guard-bit count encodes");
+            Image::new(&codestream, &DecodeSettings::strict())
+                .and_then(|image| image.decode_native())
+                .expect("maximum valid guard-bit codestream decodes");
+
+            for guard_bits in [8, u8::MAX] {
+                let error = encode(
+                    &pixels,
+                    8,
+                    8,
+                    1,
+                    8,
+                    false,
+                    &EncodeOptions {
+                        guard_bits,
+                        ..options.clone()
+                    },
+                )
+                .expect_err("guard bits outside the marker field must be rejected");
+                assert_eq!(
+                    error,
+                    EncodeError::InvalidInput {
+                        what: "guard bits exceed the JPEG 2000 quantization marker field",
+                    }
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn qfactor_encode_writes_openhtj2k_compatible_qcd_and_qcc() {
     let mut pixels = Vec::with_capacity(64 * 64 * 3);
     for index in 0_usize..64 * 64 {
@@ -683,12 +726,21 @@ struct CountingHtEncodeAccelerator {
     deinterleave: usize,
     forward_dwt53: usize,
     forward_dwt97: usize,
+    whole_tiles: usize,
     ht_batches: usize,
     ht_jobs: usize,
     ht_single_blocks: usize,
 }
 
 impl crate::J2kEncodeStageAccelerator for CountingHtEncodeAccelerator {
+    fn encode_htj2k_tile(
+        &mut self,
+        _job: crate::J2kHtj2kTileEncodeJob<'_>,
+    ) -> crate::J2kEncodeStageResult<Option<Vec<u8>>> {
+        self.whole_tiles += 1;
+        Ok(None)
+    }
+
     fn encode_deinterleave(
         &mut self,
         _job: crate::J2kDeinterleaveToF32Job<'_>,
@@ -729,6 +781,32 @@ impl crate::J2kEncodeStageAccelerator for CountingHtEncodeAccelerator {
         self.ht_single_blocks += 1;
         Ok(None)
     }
+}
+
+#[test]
+fn component_quantization_profiles_bypass_the_single_table_whole_tile_job() {
+    let pixels = (0_u32..8 * 8 * 3)
+        .map(|index| u8::try_from((index * 29 + index / 5) & 0xff).expect("masked sample"))
+        .collect::<Vec<_>>();
+    let options = EncodeOptions {
+        num_decomposition_levels: 1,
+        reversible: false,
+        use_ht_block_coding: true,
+        irreversible_quantization_profile: Some(vec![vec![1.0; 4], vec![2.0; 4], vec![1.0; 4]]),
+        ..EncodeOptions::default()
+    };
+    let mut accelerator = CountingHtEncodeAccelerator::default();
+
+    let codestream =
+        encode_with_accelerator(&pixels, 8, 8, 3, 8, false, &options, &mut accelerator)
+            .expect("profiled staged HTJ2K encode");
+    Image::new(&codestream, &DecodeSettings::strict())
+        .and_then(|image| image.decode_native())
+        .expect("profiled staged codestream decodes");
+
+    assert_eq!(accelerator.whole_tiles, 0);
+    assert_eq!(accelerator.forward_dwt97, 3);
+    assert!(accelerator.ht_batches > 0);
 }
 
 #[test]

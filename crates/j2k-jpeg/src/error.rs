@@ -829,6 +829,25 @@ pub enum Warning {
         /// Table id.
         id: u8,
     },
+    /// Something other than fill bytes and EOI followed a scan's last MCU:
+    /// `bytes` bytes that are neither entropy-coded data nor `0xFF` fill
+    /// (T.81 B.1.1.2), then `marker`, or the end of the input when `marker`
+    /// is `None`. With `bytes` of zero, `marker` is a marker other than EOI
+    /// in the place of EOI.
+    ///
+    /// Strict decoding returns [`JpegError::RecoveryRequired`] with this
+    /// warning. Lenient decoding accepts it, as libjpeg-turbo does, when the
+    /// marker is EOI, a restart marker, an APP or COM segment, or DNL, and
+    /// marks the image recovered; any other marker there is an
+    /// [`JpegError::UnexpectedMarker`] error under either policy.
+    ExtraneousData {
+        /// Bytes between the last MCU's data and `marker`, `0xFF` fill
+        /// excluded.
+        bytes: usize,
+        /// The marker code that followed them, or `None` at the end of the
+        /// input.
+        marker: Option<u8>,
+    },
 }
 
 impl core::fmt::Display for Warning {
@@ -861,6 +880,19 @@ impl core::fmt::Display for Warning {
             Self::TableCacheMismatch { which, id } => {
                 write!(f, "table cache mismatch for {which:?} {id}")
             }
+            Self::ExtraneousData { bytes, marker } => match marker {
+                Some(marker) if *bytes == 0 => {
+                    write!(f, "marker FF{marker:02X} after the last MCU instead of EOI")
+                }
+                Some(marker) => write!(
+                    f,
+                    "{bytes} extraneous bytes after the last MCU before marker FF{marker:02X}"
+                ),
+                None => write!(
+                    f,
+                    "{bytes} extraneous bytes after the last MCU before the end of the input"
+                ),
+            },
         }
     }
 }

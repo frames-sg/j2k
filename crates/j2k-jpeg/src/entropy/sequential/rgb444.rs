@@ -9,13 +9,12 @@
 //! so the stripe has no halo row; 4:2:2's horizontal context comes from the
 //! decoded window's margin columns.
 
-use super::dct::sequential_mcu_size;
 use super::deposit::{
     assert_stripe_deposit_capacity, deposit_block, FastRowState, FastTile420Components,
     LocalEntropy,
 };
 use super::emit::FastRgbRowsEmitter;
-use super::layout::{last_mcu_row_for_rect, McuColumns};
+use super::layout::McuColumns;
 use super::restart::finish_scan;
 use super::{FastRgbRequest, HuffmanPrimaryWidth, PreparedDecodePlan, StripeBuffer};
 use crate::adapter::JpegFastPacketFamily;
@@ -75,8 +74,8 @@ fn decode_scan_fast_rgb_rows_with_entries<
 
     let roi = request.roi;
     let (columns, crop) = request.columns(plan);
-    let first_row = JpegFastPacketFamily::Fast444.first_decode_row(plan, roi);
-    let row_end = last_mcu_row_for_rect(roi, sequential_mcu_size(plan).1, columns.mcu_rows) + 1;
+    let rows = JpegFastPacketFamily::Fast444.decode_rows(plan, roi);
+    let (first_row, row_end) = (rows.start, rows.end);
     let emitter = FastRgbRowsEmitter {
         plan,
         backend,

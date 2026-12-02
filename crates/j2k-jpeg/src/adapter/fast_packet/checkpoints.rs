@@ -8,8 +8,9 @@ use crate::decoder::Decoder;
 use crate::error::JpegError;
 use crate::internal::checkpoint::{
     build_checkpoint_plan_mapped_from_validated_with_live_budget, checkpoint_count_summary,
-    DeviceCheckpoint, ValidatedScanBytes,
+    DeviceCheckpoint, ValidatedScanBytes, WalkedScan,
 };
+#[cfg(test)]
 use alloc::vec::Vec;
 
 const MAX_NONRESTART_ENTROPY_CHECKPOINTS: u32 = 8192;
@@ -51,6 +52,13 @@ impl<'a> DestuffedEntropyCursor<'a> {
                 .scan_bytes
                 .get(self.source_pos + 1)
                 .ok_or(FastPacketError::TruncatedEntropy)?;
+            if marker == 0xff {
+                // A fill byte (T.81 B.1.1.2) holds no data. A reader parks
+                // on the last 0xFF of the run before a marker, and reads
+                // `FF.. 00` as one stuffed 0xFF.
+                self.source_pos += 1;
+                continue;
+            }
             let marker_end = self
                 .source_pos
                 .checked_add(2)
@@ -78,16 +86,22 @@ fn nonrestart_entropy_chunk_mcus(total_mcus: u32) -> u32 {
         .max(1)
 }
 
+/// The packet checkpoints of every MCU walk of the scan, and the warnings
+/// what follows its last MCU leaves.
 pub(super) fn build_fast_entropy_checkpoints(
     decoder: &Decoder<'_>,
     validated_scan: ValidatedScanBytes<'_>,
     layout: FastCheckpointLayout,
     live_bytes: &mut usize,
     allocation_cap: usize,
-) -> Result<Vec<JpegEntropyCheckpointV1>, FastPacketError> {
-    let mut entropy_offsets = DestuffedEntropyCursor::new(validated_scan.payload());
+) -> Result<WalkedScan<JpegEntropyCheckpointV1>, FastPacketError> {
+    // Checkpoint offsets index the bytes the walk reads, which agree with
+    // the source up to the marker that ends the scan. A reader parked on
+    // that marker sits on its last fill byte, past the end of a payload that
+    // stops at the first.
+    let mut entropy_offsets = DestuffedEntropyCursor::new(validated_scan.source());
     let mut previous_mcu = None;
-    let packet_checkpoints = build_checkpoint_plan_mapped_from_validated_with_live_budget(
+    let walked = build_checkpoint_plan_mapped_from_validated_with_live_budget(
         &decoder.plan,
         validated_scan,
         layout.cadence_mcus,
@@ -102,12 +116,12 @@ pub(super) fn build_fast_entropy_checkpoints(
             Ok(packet_checkpoint_from_device(&checkpoint, entropy_pos))
         },
     )?;
-    if packet_checkpoints.len() != layout.checkpoint_count {
+    if walked.checkpoints.len() != layout.checkpoint_count {
         return Err(FastPacketError::Decode(JpegError::InternalInvariant {
             reason: "packet checkpoint count disagrees with fast-packet allocation plan",
         }));
     }
-    Ok(packet_checkpoints)
+    Ok(walked)
 }
 
 pub(super) fn inspect_fast_entropy_checkpoints(

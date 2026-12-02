@@ -2,6 +2,7 @@
 
 //! JPEG entropy checkpoint facade and reusable lazy checkpoint cache.
 
+#[cfg(test)]
 use alloc::vec::Vec;
 
 use crate::entropy::sequential::PreparedDecodePlan;
@@ -15,11 +16,13 @@ mod cache;
 mod eoi;
 mod planning;
 
-pub(crate) use self::build::build_checkpoint_plan_mapped_from_validated_with_live_budget;
 #[cfg(test)]
 use self::build::build_checkpoint_plan_mapped_with_live_budget;
+pub(crate) use self::build::{
+    build_checkpoint_plan_mapped_from_validated_with_live_budget, WalkedScan,
+};
 pub(crate) use self::cache::{checkpoint_before_mcu, CheckpointGrid, CpuCheckpointCache};
-pub(crate) use self::eoi::{validate_scan_bytes, ValidatedScanBytes};
+pub(crate) use self::eoi::{expected_restart_markers, validate_scan_bytes, ValidatedScanBytes};
 pub(crate) use self::planning::{checkpoint_count_summary, total_mcus};
 
 #[cfg(test)]
@@ -106,6 +109,7 @@ fn build_checkpoint_plan_with_live_budget(
         allocation_cap,
         Ok,
     )
+    .map(|walked| walked.checkpoints)
 }
 
 pub(crate) fn build_checkpoint_plan_from_validated_with_live_budget(
@@ -114,7 +118,7 @@ pub(crate) fn build_checkpoint_plan_from_validated_with_live_budget(
     cadence_mcus: u32,
     live_bytes: &mut usize,
     allocation_cap: usize,
-) -> Result<Vec<DeviceCheckpoint>, JpegError> {
+) -> Result<WalkedScan<DeviceCheckpoint>, JpegError> {
     build_checkpoint_plan_mapped_from_validated_with_live_budget(
         plan,
         validated_scan,

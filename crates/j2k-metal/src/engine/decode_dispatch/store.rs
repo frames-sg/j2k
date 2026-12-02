@@ -278,7 +278,7 @@ pub(in crate::engine) fn encode_repeated_gray_store_to_surfaces_in_command_buffe
         let total_samples = u64::from(params.input_width)
             * u64::from(params.input_height)
             * u64::from(params.batch_count);
-        encoder.dispatchThreads_threadsPerThreadgroup(
+        encoder.dispatch_threads(
             j2k_metal_support::mtl_size(total_samples, 1, 1),
             j2k_metal_support::mtl_size(max_threads as u64, 1, 1),
         );

@@ -292,3 +292,47 @@ fn prepared_classic_rgb_matches_cpu_for_native_types_requests_and_layouts() {
         }
     }
 }
+
+/// Six by six pixels in five by five tiles: the edge tiles are one pixel
+/// wide or high, so several of their resolution levels are empty.
+const EMPTY_COARSE_LEVELS: &[u8] = include_bytes!(
+    "../../j2k-test-support/fixtures/empty_coarse_levels/openjpeg_rgb_6x6_tile5x5_97.j2k"
+);
+
+/// Metal API validation, which Xcode enables for debug runs, aborts on a
+/// dispatch of an empty grid, as the inverse transforms of empty levels
+/// issued.
+#[test]
+fn batch_with_empty_coarse_levels_passes_metal_api_validation() {
+    if !should_run_metal_runtime()
+        || !j2k_test_support::run_under_metal_api_validation(
+            module_path!(),
+            "batch_with_empty_coarse_levels_passes_metal_api_validation",
+        )
+    {
+        return;
+    }
+    let mut options = BatchDecodeOptions::default();
+    options.layout = BatchLayout::Nhwc;
+    let encoded = Arc::<[u8]>::from(EMPTY_COARSE_LEVELS);
+    for count in [1, 2] {
+        let inputs = vec![EncodedImage::full(encoded.clone()); count];
+        let expected = CpuBatchDecoder::new(options)
+            .decode(inputs.clone())
+            .expect("CPU batch decode");
+        let CpuBatchSamples::U8(expected) = expected.groups()[0].samples() else {
+            panic!("8-bit RGB fixture");
+        };
+        let result = MetalBatchDecoder::system_default_with_options(options)
+            .expect("Metal batch decoder")
+            .decode_batch(inputs)
+            .expect("Metal batch decode");
+        assert!(result.errors().is_empty() && result.group_errors().is_empty());
+        let actual: Vec<u8> = result.groups()[0]
+            .surfaces()
+            .iter()
+            .flat_map(|surface| surface.as_bytes().expect("Metal samples").into_owned())
+            .collect();
+        assert_eq!(&actual, expected, "{count} images");
+    }
+}

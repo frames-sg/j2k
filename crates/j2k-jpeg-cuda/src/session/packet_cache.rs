@@ -50,18 +50,19 @@ impl OwnedPacketPlanCache {
         }
     }
 
+    /// The packet for `input`, judged by the default, strict options.
     pub(super) fn resolve_packet(&self, input: &[u8]) -> Result<Option<LeasedOwnedPacket>, Error> {
         self.resolve_packet_inner(None, |cache, external_live_bytes| {
             cache.resolve_with_external_live(input, external_live_bytes)
         })
     }
 
+    /// The packet for `decoder`'s input, judged by its options.
     pub(super) fn resolve_packet_from_decoder(
         &self,
         decoder: &CpuDecoder<'_>,
     ) -> Result<Option<LeasedOwnedPacket>, Error> {
-        let decoder_bytes = decoder_retained_allocation_bytes(decoder)?;
-        self.resolve_packet_inner(Some(decoder_bytes), |cache, external_live_bytes| {
+        self.resolve_packet_inner(Some(decoder), |cache, external_live_bytes| {
             cache.resolve_from_decoder_with_external_live(decoder, external_live_bytes)
         })
     }
@@ -72,12 +73,13 @@ impl OwnedPacketPlanCache {
     )]
     fn resolve_packet_inner(
         &self,
-        existing_decoder_bytes: Option<usize>,
+        decoder: Option<&CpuDecoder<'_>>,
         resolve: impl FnOnce(
             &mut JpegPlanCache,
             usize,
         ) -> Result<JpegCachedPlan, JpegCachedPlanBuildError>,
     ) -> Result<Option<LeasedOwnedPacket>, Error> {
+        let existing_decoder_bytes = decoder.map(decoder_retained_allocation_bytes).transpose()?;
         let _allocation = self.ledger.lock_allocations()?;
         let mut cache = self
             .state
@@ -108,7 +110,15 @@ impl OwnedPacketPlanCache {
                 });
             }
         };
-        let Some(packet) = plan.fast_packet().cloned() else {
+        // CUDA decodes only through packets, and only whole images, so it
+        // reports damaged entropy data, and data after the last MCU that the
+        // decoder's policy doesn't let it recover from, as CPU full decode
+        // does.
+        let Some(packet) = plan
+            .packet_for_decoder(decoder)
+            .map_err(Error::FastPacket)?
+            .cloned()
+        else {
             return Ok(None);
         };
         let packet_bytes = packet.retained_cache_bytes()?;

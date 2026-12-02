@@ -8,9 +8,11 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
+mod diagnostics;
 mod identity;
 mod schema;
 
+pub use diagnostics::{auto_routing_cold_variant, load_auto_routing_siblings, AutoRoutingSiblings};
 pub use identity::validate_auto_routing_decode_identity;
 pub use schema::{
     AutoRoutingBackend, AutoRoutingCell, AutoRoutingCodec, AutoRoutingContainer,

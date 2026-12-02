@@ -309,15 +309,21 @@ type ColumnSums = (int32x4_t, int32x4_t, int32x4_t, int32x4_t);
 /// Output column `j` for `j < 4`: `(even + odd) >> 16`, rows 0..7.
 #[inline]
 #[target_feature(enable = "neon")]
-fn add_high((et, ot, eb, ob): ColumnSums) -> int16x8_t {
-    vcombine_s16(vaddhn_s32(et, ot), vaddhn_s32(eb, ob))
+fn add_high((even_top, odd_top, even_bottom, odd_bottom): ColumnSums) -> int16x8_t {
+    vcombine_s16(
+        vaddhn_s32(even_top, odd_top),
+        vaddhn_s32(even_bottom, odd_bottom),
+    )
 }
 
 /// Output column `7 - j`: `(even - odd) >> 16`, rows 0..7.
 #[inline]
 #[target_feature(enable = "neon")]
-fn sub_high((et, ot, eb, ob): ColumnSums) -> int16x8_t {
-    vcombine_s16(vsubhn_s32(et, ot), vsubhn_s32(eb, ob))
+fn sub_high((even_top, odd_top, even_bottom, odd_bottom): ColumnSums) -> int16x8_t {
+    vcombine_s16(
+        vsubhn_s32(even_top, odd_top),
+        vsubhn_s32(even_bottom, odd_bottom),
+    )
 }
 
 #[inline]

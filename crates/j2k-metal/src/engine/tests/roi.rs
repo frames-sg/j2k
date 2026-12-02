@@ -295,7 +295,7 @@ fn cropping_a_classic_plan_drops_tier1_buffers_built_from_pruned_jobs() {
             .expect("rebuilt Tier-1 buffers");
         assert_eq!(
             rebuilt.jobs.length(),
-            size_of_val(sub_band.jobs.as_slice()).max(1)
+            crate::engine::slice_buffer_bytes(sub_band.jobs.as_slice())
         );
     }
     assert!(pruned > 0, "fixture must prune classic code-block jobs");

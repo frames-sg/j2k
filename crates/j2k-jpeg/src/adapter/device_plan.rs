@@ -10,8 +10,8 @@ use crate::decoder::Decoder;
 use crate::error::JpegError;
 use crate::info::{ColorSpace, SofKind};
 use crate::internal::checkpoint::{
-    build_checkpoint_plan_from_validated_with_live_budget, checkpoint_count_summary, total_mcus,
-    validate_scan_bytes, DeviceCheckpoint,
+    build_checkpoint_plan_from_validated_with_live_budget, checkpoint_count_summary,
+    expected_restart_markers, total_mcus, validate_scan_bytes, DeviceCheckpoint, WalkedScan,
 };
 use crate::Warning;
 use alloc::borrow::Cow;
@@ -94,19 +94,20 @@ pub fn build_device_plan<'a>(
     let restart_interval = plan.restart_interval.filter(|&interval| interval > 0);
     let validated_scan = validate_scan_bytes(
         &decoder.bytes[plan.scan_offset..],
-        restart_interval.is_some(),
+        expected_restart_markers(total_mcus(plan), restart_interval),
         plan.scan_offset,
     )?;
     let scan_bytes = Cow::Borrowed(validated_scan.payload());
-    let missing_eoi = validated_scan.is_missing_eoi();
-    let warning_count = decoder
-        .warnings
-        .len()
-        .checked_add(usize::from(missing_eoi))
-        .ok_or(JpegError::MemoryCapExceeded {
-            requested: usize::MAX,
-            cap: j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
-        })?;
+    // Room for the at most two warnings the end of the scan leaves.
+    let warning_count =
+        decoder
+            .warnings
+            .len()
+            .checked_add(2)
+            .ok_or(JpegError::MemoryCapExceeded {
+                requested: usize::MAX,
+                cap: j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
+            })?;
     let expected_checkpoint_count = checkpoint_count_summary(
         total_mcus(plan),
         cadence_mcus.max(1),
@@ -123,11 +124,11 @@ pub fn build_device_plan<'a>(
         warning_count,
         plan.components.len(),
     )?;
-    let terminated_copy_bytes =
-        validated_scan.terminated_copy_len(j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES)?;
+    let walk_copy_bytes =
+        validated_scan.walk_copy_len(j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES)?;
     ensure_allocation_bytes(checked_add_allocation_bytes(
         checked_add_allocation_bytes(retained_decoder_bytes, output_bytes)?,
-        terminated_copy_bytes,
+        walk_copy_bytes,
     )?)?;
 
     let mut live_bytes = retained_decoder_bytes;
@@ -139,9 +140,6 @@ pub fn build_device_plan<'a>(
         j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
     )?;
     warnings.extend_from_slice(&decoder.warnings);
-    if missing_eoi {
-        warnings.push(Warning::MissingEoi);
-    }
 
     let mut components = Vec::new();
     try_reserve_for_len_with_live_budget(
@@ -155,13 +153,20 @@ pub fn build_device_plan<'a>(
         v: component.v,
         output_index: component.output_index,
     }));
-    let checkpoints = build_checkpoint_plan_from_validated_with_live_budget(
+    let WalkedScan {
+        checkpoints,
+        scan_end,
+    } = build_checkpoint_plan_from_validated_with_live_budget(
         plan,
         validated_scan,
         cadence_mcus,
         &mut live_bytes,
         j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
     )?;
+    // What follows the last MCU decides acceptance as it does for CPU
+    // decode: a strict decoder needs no recovery.
+    decoder.validate_completed_warnings(&scan_end)?;
+    warnings.extend_from_slice(&scan_end);
     if checkpoints.len() != expected_checkpoint_count {
         return Err(JpegError::InternalInvariant {
             reason: "device checkpoint count disagrees with its allocation plan",

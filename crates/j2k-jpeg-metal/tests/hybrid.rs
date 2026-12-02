@@ -304,6 +304,77 @@ fn explicit_metal_matches_cpu_for_grayscale_rgb_cmyk_ycck_and_12bit_fixtures() {
     assert_no_failures(&failures);
 }
 
+/// `bytes` with the first frame component's SOF sampling byte set to
+/// `sampling`.
+fn with_first_component_sampling(bytes: &[u8], sampling: u8) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let mut at = 2;
+    loop {
+        let marker = out[at + 1];
+        let length = usize::from(u16::from_be_bytes([out[at + 2], out[at + 3]]));
+        if matches!(marker, 0xc0..=0xc3) {
+            out[at + 11] = sampling;
+            return out;
+        }
+        at += 2 + length;
+    }
+}
+
+/// A grayscale frame decodes as 1x1 whatever sampling factors its lone
+/// component declares, on the CPU and on Metal alike, including the 12-bit
+/// cases the malformed-input harness found.
+#[test]
+fn single_component_frames_with_any_sampling_match_cpu_decode() {
+    use j2k_test_support as fx;
+    use j2k_test_support::malformed::{jpeg_case_by_id, jpeg_fixture_seed_bytes, JpegSeed};
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let seeds: Vec<JpegSeed> = jpeg_fixture_seed_bytes()
+        .into_iter()
+        .map(|(name, bytes)| JpegSeed::new(name, bytes))
+        .collect();
+    let mut cases: Vec<(String, Vec<u8>)> = [
+        "jpeg/extended12-gray-restart-16x8/sof/212",
+        "jpeg/extended12-gray-restart-16x8/sof/6824",
+        "jpeg/extended12-gray-restart-16x8/sof/12885",
+        "jpeg/extended12-gray-restart-16x8/sof/17293",
+    ]
+    .into_iter()
+    .map(|id| {
+        let case = jpeg_case_by_id(&seeds, id).expect("harness case");
+        (case.id, case.bytes)
+    })
+    .collect();
+    for (name, jpeg) in [
+        ("gray_restart", fx::restart_coded_grayscale_jpeg(41, 23)),
+        (
+            "e12_gray_restart",
+            fx::extended_12bit_grayscale_restart_16x8_jpeg(),
+        ),
+    ] {
+        for sampling in [0x12_u8, 0x21, 0x22, 0x13, 0x41, 0x44] {
+            cases.push((
+                format!("{name} {sampling:#x}"),
+                with_first_component_sampling(&jpeg, sampling),
+            ));
+        }
+    }
+    let mut failures = Vec::new();
+    for (name, jpeg) in &cases {
+        let info = j2k_jpeg::Decoder::new(jpeg)
+            .expect("decoder")
+            .info()
+            .clone();
+        let mut compared = 0;
+        for request in requests_for(info.bit_depth, info.dimensions) {
+            compared += usize::from(check_against_cpu(name, jpeg, request, &mut failures));
+        }
+        assert!(compared > 0, "{name}: CPU decode rejected every request");
+    }
+    assert_no_failures(&failures);
+}
+
 #[test]
 fn explicit_metal_rejects_requests_cpu_decode_rejects() {
     if !should_run_metal_runtime() {
@@ -576,6 +647,38 @@ fn malformed_lossless_streams_fail_like_cpu_decode() {
     assert!(errors > 30, "only {errors} malformed streams failed");
 }
 
+/// A lossless scan that names one component twice leaves another uncoded;
+/// CPU decode and Metal both reject it when parsing, before any decode.
+#[test]
+fn lossless_scan_naming_a_component_twice_is_rejected_like_cpu_decode() {
+    let case = j2k_test_support::lossless_matrix_cases()
+        .into_iter()
+        .find(|case| case.name == "ycbcr422_33x17_8bit_p2_pt0")
+        .expect("lossless 4:2:2 case");
+    let mut jpeg = case.jpeg.to_vec();
+    let sos = jpeg
+        .windows(2)
+        .position(|marker| marker == [0xff, 0xda])
+        .expect("SOS");
+    jpeg[sos + 7] = jpeg[sos + 9];
+
+    let cpu = j2k_jpeg::Decoder::new(&jpeg).map(drop);
+    let metal = Decoder::new(&jpeg).map(drop);
+    assert!(
+        matches!(cpu, Err(j2k_jpeg::JpegError::DuplicateScanComponent { .. })),
+        "{cpu:?}"
+    );
+    assert!(
+        matches!(
+            metal,
+            Err(Error::Decode(
+                j2k_jpeg::JpegError::DuplicateScanComponent { .. }
+            ))
+        ),
+        "{metal:?}"
+    );
+}
+
 /// A batch of unrelated JPEGs (fast-packet tiles, grayscale, progressive,
 /// CMYK, 12-bit, lossless) decodes entirely on Metal under explicit Metal
 /// requests: fast tiles through the packet kernels and everything else
@@ -634,6 +737,223 @@ fn heterogeneous_explicit_metal_batch_decodes_every_item_on_metal() {
             "{fmt:?}"
         );
     }
+}
+
+/// The malformed-input harness's JPEG seeds that the cases below come from:
+/// the checked-in fixtures and the generated baseline images.
+fn harness_seeds() -> Vec<j2k_test_support::malformed::JpegSeed> {
+    use j2k_jpeg::JpegSubsampling::{Ybr420, Ybr422, Ybr444};
+    use j2k_test_support::malformed::{jpeg_fixture_seed_bytes, JpegSeed};
+    let mut seeds: Vec<JpegSeed> = jpeg_fixture_seed_bytes()
+        .into_iter()
+        .map(|(name, bytes)| JpegSeed::new(name, bytes))
+        .collect();
+    for (name, subsampling, (width, height), restart_interval) in [
+        ("gen-420-64x48", Ybr420, (64, 48), None),
+        ("gen-422-64x48", Ybr422, (64, 48), None),
+        ("gen-444-48x40", Ybr444, (48, 40), None),
+        ("gen-420-64x48-restart2", Ybr420, (64, 48), Some(2)),
+        ("gen-422-48x32-restart1", Ybr422, (48, 32), Some(1)),
+    ] {
+        let rgb = j2k_test_support::gpu_bench_rgb8(width, height);
+        let jpeg = j2k_jpeg::encode_jpeg_baseline(
+            j2k_jpeg::JpegSamples::Rgb8 {
+                data: &rgb,
+                width,
+                height,
+            },
+            j2k_jpeg::JpegEncodeOptions {
+                quality: 85,
+                subsampling,
+                restart_interval,
+                backend: j2k_jpeg::JpegBackend::Cpu,
+            },
+        )
+        .expect("encode harness seed");
+        seeds.push(JpegSeed::new(name, jpeg.data));
+    }
+    seeds
+}
+
+/// The bytes of each malformed-input harness case in `ids`.
+fn harness_cases(ids: &[&str]) -> Vec<(String, Vec<u8>)> {
+    let seeds = harness_seeds();
+    ids.iter()
+        .map(|id| {
+            let case = j2k_test_support::malformed::jpeg_case_by_id(&seeds, id)
+                .unwrap_or_else(|| panic!("no harness case {id}"));
+            (case.id, case.bytes)
+        })
+        .collect()
+}
+
+/// The middle half of each axis, the region the harness decodes, plus
+/// regions along the top and bottom rows, at full and half scale, in every
+/// 8-bit format.
+fn damaged_region_requests((w, h): (u32, u32)) -> Vec<DecodeRequest> {
+    let regions = [
+        j2k_jpeg::Rect {
+            x: w / 4,
+            y: h / 4,
+            w: (w / 2).max(1),
+            h: (h / 2).max(1),
+        },
+        j2k_jpeg::Rect {
+            x: 0,
+            y: 0,
+            w,
+            h: (h / 3).max(1),
+        },
+        j2k_jpeg::Rect {
+            x: w / 3,
+            y: h - (h / 3).max(1),
+            w: w - w / 3,
+            h: (h / 3).max(1),
+        },
+    ];
+    let mut requests = Vec::new();
+    for fmt in formats_for(8) {
+        for scale in [Downscale::None, Downscale::Half] {
+            for region in regions {
+                requests.push(DecodeRequest {
+                    fmt,
+                    region: Some(region),
+                    scale,
+                });
+            }
+        }
+    }
+    requests
+}
+
+/// Region decodes of restart-coded streams damaged outside the MCU rows CPU
+/// region decode reads (renumbered or missing restart markers, from the
+/// malformed-input harness) decode on Metal exactly as on the CPU, and fail
+/// where CPU decode fails: hybrid decode reads the same rows.
+#[test]
+fn hybrid_regions_read_exactly_the_rows_cpu_region_decode_reads() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let cases = harness_cases(&[
+        "jpeg/gen-422-48x32-restart1/restart/57",
+        "jpeg/gen-422-48x32-restart1/restart/3595",
+        "jpeg/gen-422-48x32-restart1/restart/3914",
+        "jpeg/gen-422-48x32-restart1/restart/4146",
+        "jpeg/gen-422-48x32-restart1/restart/7771",
+        "jpeg/gen-422-48x32-restart1/restart/8873",
+        "jpeg/gen-422-48x32-restart1/restart/16268",
+        "jpeg/gen-422-48x32-restart1/restart/17921",
+        "jpeg/gen-422-48x32-restart1/restart/18240",
+        "jpeg/gen-422-48x32-restart1/restart/19893",
+        "jpeg/baseline-444-restart-67x45/restart/12939",
+        "jpeg/baseline-444-restart-67x45/restart/19870",
+    ]);
+    let mut failures = Vec::new();
+    let mut decoded = 0;
+    for (name, jpeg) in &cases {
+        let dimensions = j2k_jpeg::Decoder::new(jpeg)
+            .expect("decoder")
+            .info()
+            .dimensions;
+        for request in damaged_region_requests(dimensions) {
+            decoded += usize::from(check_against_cpu(name, jpeg, request, &mut failures));
+        }
+    }
+    assert_no_failures(&failures);
+    assert!(decoded > 50, "only {decoded} damaged regions decoded");
+}
+
+/// Fast-packet JPEGs whose entropy data is damaged (61 malformed-input
+/// harness cases, and case 10654 with a bogus marker after the last MCU) have
+/// no packet, so explicit Metal decodes them through hybrid decode: regions
+/// that stop before the damage decode as on the CPU, byte for byte, and
+/// requests that read it fail as CPU decode fails.
+#[test]
+fn explicit_metal_decodes_damaged_fast_packet_jpegs_as_cpu_decode_does() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let cases = harness_cases(&[
+        "jpeg/baseline-444-restart-67x45/dht/10822",
+        "jpeg/baseline-444-restart-67x45/file-bitflip/19812",
+        "jpeg/baseline-444-restart-67x45/file-bitflip/3282",
+        "jpeg/baseline-444-restart-67x45/scan-bitflip/18362",
+        "jpeg/baseline-444-restart-67x45/scan-bitflip/4964",
+        "jpeg/baseline-444-restart-67x45/scan-bitflip/6791",
+        "jpeg/baseline-444-restart-67x45/scan-byteset/1571",
+        "jpeg/baseline-444-restart-67x45/scan-byteset/19899",
+        "jpeg/baseline-444-restart-67x45/scan-byteset/4326",
+        "jpeg/baseline-444-restart-67x45/scan-fill-run/12910",
+        "jpeg/baseline-444-restart-67x45/scan-fill-run/5196",
+        "jpeg/baseline-444-restart-67x45/scan-splice/18507",
+        "jpeg/baseline-444-restart-67x45/scan-splice/3079",
+        "jpeg/baseline-444-restart-67x45/scan-splice/8038",
+        "jpeg/baseline-444-restart-67x45/scan-stuffed-run/14447",
+        "jpeg/baseline-444-restart-67x45/scan-stuffed-run/17753",
+        "jpeg/baseline-444-restart-67x45/sof/13983",
+        "jpeg/baseline-444-restart-67x45/truncate/16825",
+        "jpeg/baseline-444-restart-67x45/truncate/19580",
+        "jpeg/baseline-444-restart-67x45/truncate/6356",
+        "jpeg/gen-420-64x48-restart2/sof/10148",
+        "jpeg/gen-422-48x32-restart1/scan-bitflip/12701",
+        "jpeg/gen-422-48x32-restart1/scan-bitflip/16181",
+        "jpeg/gen-422-48x32-restart1/scan-bitflip/18762",
+        "jpeg/gen-422-48x32-restart1/scan-bitflip/4610",
+        "jpeg/gen-422-48x32-restart1/scan-bitflip/8293",
+        "jpeg/gen-422-48x32-restart1/scan-byteset/13861",
+        "jpeg/gen-422-48x32-restart1/scan-byteset/17573",
+        "jpeg/gen-422-48x32-restart1/scan-byteset/2696",
+        "jpeg/gen-422-48x32-restart1/scan-byteset/4349",
+        "jpeg/gen-422-48x32-restart1/scan-byteset/8206",
+        "jpeg/gen-422-48x32-restart1/scan-fill-run/12933",
+        "jpeg/gen-422-48x32-restart1/scan-fill-run/2464",
+        "jpeg/gen-422-48x32-restart1/scan-fill-run/260",
+        "jpeg/gen-422-48x32-restart1/scan-fill-run/4117",
+        "jpeg/gen-422-48x32-restart1/scan-fill-run/4668",
+        "jpeg/gen-422-48x32-restart1/scan-splice/12469",
+        "jpeg/gen-422-48x32-restart1/scan-splice/16877",
+        "jpeg/gen-422-48x32-restart1/scan-splice/5306",
+        "jpeg/gen-422-48x32-restart1/scan-stuffed-run/13368",
+        "jpeg/gen-422-48x32-restart1/scan-stuffed-run/2348",
+        "jpeg/gen-422-48x32-restart1/scan-stuffed-run/8409",
+        "jpeg/gen-422-48x32-restart1/scan-stuffed-run/9511",
+        "jpeg/gen-422-64x48/scan-bitflip/10523",
+        "jpeg/gen-422-64x48/scan-bitflip/13481",
+        "jpeg/gen-422-64x48/scan-bitflip/837",
+        "jpeg/gen-422-64x48/scan-fill-run/9595",
+        "jpeg/gen-422-64x48/sof/17454",
+        "jpeg/gen-422-64x48/truncate/13568",
+        "jpeg/gen-422-64x48/truncate/3215",
+        "jpeg/gen-444-48x40/scan-bitflip/13163",
+        "jpeg/gen-444-48x40/scan-bitflip/26",
+        "jpeg/gen-444-48x40/scan-bitflip/2810",
+        "jpeg/gen-444-48x40/scan-byteset/19282",
+        "jpeg/gen-444-48x40/scan-fill-run/3680",
+        "jpeg/gen-444-48x40/scan-splice/14091",
+        "jpeg/gen-444-48x40/scan-splice/16063",
+        "jpeg/gen-444-48x40/scan-splice/18035",
+        "jpeg/gen-444-48x40/truncate/10118",
+        "jpeg/gen-444-48x40/truncate/18499",
+        "jpeg/gen-444-48x40/truncate/8146",
+        "jpeg/gen-420-64x48/file-bitflip/10654",
+    ]);
+    let mut failures = Vec::new();
+    let mut decoded = 0;
+    for (name, jpeg) in &cases {
+        let dimensions = j2k_jpeg::Decoder::new(jpeg)
+            .expect("decoder")
+            .info()
+            .dimensions;
+        let mut requests = damaged_region_requests(dimensions);
+        requests.push(DecodeRequest::full(PixelFormat::Rgb8));
+        requests.push(DecodeRequest::scaled(PixelFormat::Rgb8, Downscale::Half));
+        for request in requests {
+            decoded += usize::from(check_against_cpu(name, jpeg, request, &mut failures));
+        }
+    }
+    assert_no_failures(&failures);
+    assert!(decoded > 200, "only {decoded} damaged requests decoded");
 }
 
 /// Region edges on and beside MCU boundaries for every layout and coding:

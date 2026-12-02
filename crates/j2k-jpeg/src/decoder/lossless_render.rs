@@ -14,7 +14,9 @@ use super::{
     RowSink, Vec,
 };
 use crate::allocation::{try_resize_filled, try_vec_with_capacity};
-use crate::lossless::scan::{LosslessComponentSpec, LosslessScan, LosslessScanSpec};
+use crate::lossless::scan::{
+    LosslessComponentSpec, LosslessScan, LosslessScanEnd, LosslessScanSpec,
+};
 
 #[cfg(test)]
 mod tests;
@@ -45,9 +47,8 @@ pub(super) struct LosslessScanView<'p> {
     point_transform: u8,
     restart_interval: Option<u16>,
     entropy_offset: usize,
-    /// Whether EOI must follow: false for a split frame's earlier scans and
-    /// for a final scan the header walk saw cut off at EOF.
-    pub(super) validate_eoi: bool,
+    /// What follows the scan.
+    pub(super) end: LosslessScanEnd,
 }
 
 impl Decoder<'_> {
@@ -93,7 +94,7 @@ impl Decoder<'_> {
                 point_transform: plan.point_transform,
                 restart_interval: self.plan.restart_interval,
                 entropy_offset: plan.scan_offset,
-                validate_eoi: true,
+                end: LosslessScanEnd::Frame,
             });
         }
         let scan = plan.split_scans.get(index).ok_or_else(invalid)?;
@@ -108,7 +109,18 @@ impl Decoder<'_> {
             point_transform: scan.point_transform,
             restart_interval: scan.restart_interval,
             entropy_offset: scan.entropy_offset,
-            validate_eoi: scan.terminal_code == 0xD9,
+            // The header walk ends a scan at the next marker that isn't a
+            // restart marker. After the frame's last scan that is EOI, a
+            // marker the walk reads on its way to EOI, or the end of the
+            // input; the end of the scan is judged in each case. The walk
+            // reads on to EOI, and warns when the input ends first.
+            end: if index + 1 != plan.split_scans.len() {
+                LosslessScanEnd::NextScan
+            } else if self.warnings.contains(&crate::error::Warning::MissingEoi) {
+                LosslessScanEnd::FrameWithoutEoi
+            } else {
+                LosslessScanEnd::Frame
+            },
         })
     }
 
@@ -536,8 +548,8 @@ pub(crate) struct DeviceLosslessScan<'d> {
     /// Frame (`output_index`) position of each scan component, in scan order.
     pub(crate) frame_components: [usize; 3],
     pub(crate) component_count: usize,
-    /// Whether EOI must follow the scan.
-    pub(crate) validate_eoi: bool,
+    /// What follows the scan.
+    pub(crate) end: LosslessScanEnd,
 }
 
 impl Decoder<'_> {
@@ -588,7 +600,7 @@ impl Decoder<'_> {
             scan: self.open_lossless_scan(plan, view)?,
             frame_components,
             component_count: view.components.len(),
-            validate_eoi: view.validate_eoi,
+            end: view.end,
         })
     }
 

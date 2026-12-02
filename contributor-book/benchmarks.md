@@ -327,6 +327,28 @@ platform mismatches. Accepted results go in
 into Rust tables. Full validation runs `cargo xtask promotion-codegen --check`
 to catch stale tables. A workload with no accepted result stays on the CPU.
 
+The Metal routing bench (`j2k-metal`'s `auto_routing`) also times groups
+named `auto-routing-diag_*`, after it writes the results and never into
+them. The routing batch cell repeats one codestream sixteen times through a
+`MetalTileBatch` with a default session, so the batch scheduler decodes it
+once and prepares its plan again on every iteration; the single-image cells
+reuse the bench session's cached plan. The diagnostic groups time:
+
+- `session-batch-decode`: the routing batch on a `MetalTileBatch` with the
+  bench session, so the plan comes from its cache.
+- `cold-full-decode`: single images whose plan isn't cached yet.
+- `distinct-batch-decode` and `cold-distinct-batch-decode`: sixteen distinct
+  codestreams on the bench session, with their plans cached and new. The
+  inputs are the case and the next files with its extension in its
+  directory that match its coding system, container, dimensions,
+  components, bit depth and colour space and decode alone on the CPU and on
+  Metal to the same pixels.
+
+A diagnostic that cannot run, such as a distinct batch for a case with too
+few matching siblings, is skipped with the reason on stderr. Read these
+groups before drawing conclusions about batch throughput from the
+`Repeated` rows.
+
 ## Performance guard
 
 ```bash

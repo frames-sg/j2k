@@ -340,9 +340,20 @@ pub(crate) fn with_runtime_for_session<R>(
     f: impl FnOnce(&MetalRuntime) -> Result<R, Error>,
 ) -> Result<R, Error> {
     let runtime = session.runtime()?;
+    with_runtime_arc(&runtime, f)
+}
+
+/// Run `f` with `runtime` as this thread's runtime, as
+/// [`with_runtime_for_session`] does for a session's runtime. Pool workers
+/// use it to run on the runtime of the thread that handed them the work
+/// instead of initializing a default session of their own.
+pub(crate) fn with_runtime_arc<R>(
+    runtime: &Arc<MetalRuntime>,
+    f: impl FnOnce(&MetalRuntime) -> Result<R, Error>,
+) -> Result<R, Error> {
     let previous = METAL_RUNTIME_OVERRIDE.with(|slot| slot.replace(Some(runtime.clone())));
     let _guard = RuntimeOverrideGuard { previous };
-    f(&runtime)
+    f(runtime)
 }
 
 pub(super) fn with_runtime_for_device<R>(
@@ -358,6 +369,12 @@ pub(super) fn with_runtime_for_device<R>(
 
     let session = crate::MetalBackendSession::new(device.clone());
     with_runtime_for_session(&session, f)
+}
+
+/// Whether this thread has initialized its default session.
+#[cfg(test)]
+pub(crate) fn default_session_initialized_for_test() -> bool {
+    DEFAULT_METAL_SESSION.with(|session| session.borrow().is_some())
 }
 
 #[cfg(test)]

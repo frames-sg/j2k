@@ -152,7 +152,14 @@ fn metal_encode_deinterleave_public_layouts_match_native_reference() {
 #[cfg(target_os = "macos")]
 #[test]
 fn metal_combined_input_mct_matches_separate_native_reference_exactly() {
-    if !should_run_metal_runtime() {
+    // Metal API validation rejects a two-dimensional threadgroup for this
+    // kernel's one-dimensional thread position.
+    if !should_run_metal_runtime()
+        || !j2k_test_support::run_under_metal_api_validation(
+            module_path!(),
+            "metal_combined_input_mct_matches_separate_native_reference_exactly",
+        )
+    {
         return;
     }
     let _route = crate::profile_env::override_fused_input_mct_disabled(false);

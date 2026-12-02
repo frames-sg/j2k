@@ -255,7 +255,7 @@ pub(super) fn dispatch_irreversible97_interleave_horizontal_fused(
         6,
         &irreversible97_horizontal_lift_steps(params.x0 + params.output_x, high_pass),
     );
-    encoder.dispatchThreadgroups_threadsPerThreadgroup(
+    encoder.dispatch_threadgroups(
         j2k_metal_support::mtl_size(
             u64::from(params.width.div_ceil(IDWT97_ROW_TILE)),
             u64::from(params.height.div_ceil(IDWT97_ROWS_PER_GROUP)),
@@ -384,7 +384,7 @@ fn dispatch_irreversible97_fused_2d(
         7,
         &irreversible97_horizontal_lift_steps(params.y0 + params.output_y, high_pass),
     );
-    encoder.dispatchThreadgroups_threadsPerThreadgroup(
+    encoder.dispatch_threadgroups(
         j2k_metal_support::mtl_size(
             u64::from(params.width.div_ceil(IDWT97_2D_TILE_W)),
             u64::from(params.height.div_ceil(IDWT97_2D_TILE_H)),
@@ -457,7 +457,7 @@ pub(super) fn dispatch_irreversible97_stages_after_horizontal_scale(
         ));
         encoder.setComputePipelineState(&kernels.idwt_irreversible97_horizontal_lift_fused);
         encoder.set_bytes::<J2kIdwt97LiftSteps>(2, &horizontal);
-        encoder.dispatchThreadgroups_threadsPerThreadgroup(
+        encoder.dispatch_threadgroups(
             size(
                 u64::from(groups.0),
                 u64::from(groups.1),
@@ -536,7 +536,7 @@ fn dispatch_irreversible97_vertical_after_horizontal(
     encoder.set_buffer(0, Some(decoded), decoded_offset as u64);
     encoder.set_bytes::<J2kIdwtSingleDecompositionParams>(1, &params);
     encoder.set_bytes::<J2kIdwt97LiftSteps>(2, &vertical);
-    encoder.dispatchThreadgroups_threadsPerThreadgroup(
+    encoder.dispatch_threadgroups(
         size(
             u64::from(groups.0),
             u64::from(groups.1),

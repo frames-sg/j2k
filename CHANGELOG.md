@@ -124,6 +124,53 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   Apple M5 Max, 4:2:0 images decode 6% faster on a Super core and 8% faster
   on a Performance core, 4:4:4 images 9% and 13%. Decoded pixels are
   unchanged.
+
+- JPEG: grayscale JPEGs decode the same whatever sampling factors their frame
+  header declares, as libjpeg-turbo decodes them. Such files used to fail or
+  decode to wrong pixels. `Info::sampling` and `Info::mcu_geometry` of a
+  single-component frame now report 1x1 sampling, the geometry it decodes
+  with, instead of the declared factors.
+
+- JPEG: a 12-bit or lossless scan that lists a component twice is rejected,
+  as libjpeg-turbo rejects it.
+
+- Explicit Metal JPEG decodes of damaged 4:2:0, 4:2:2 and 4:4:4 files now
+  succeed or fail exactly as CPU decode does, including regions that stop
+  before the damage.
+
+- **Behavior change:** JPEG: bytes other than `0xFF` fill between a scan's
+  last MCU and EOI, or another marker in place of EOI, are extraneous data.
+  Strict decoding, the default, returns `JpegError::RecoveryRequired`; lenient
+  decoding decodes the image with the new `Warning::ExtraneousData` and marks
+  it recovered when the marker is EOI, a restart marker, APPn, COM or DNL, and
+  any other marker is an error. APPn and COM segments straight after the last
+  MCU are metadata: they are skipped without a warning under both policies,
+  and what follows them is judged the same way. CPU, Metal and CUDA decodes
+  judge it the same way wherever it lies. Before, such bytes were ignored,
+  and a marker other than EOI was an error under both policies when it lay
+  within a few bytes of the last MCU and went unnoticed further on. Files
+  that libjpeg-turbo decodes with a "Corrupt JPEG data: extraneous bytes"
+  warning now need lenient decoding.
+
+- JPEG: CUDA now decodes JPEGs with `0xFF` fill bytes before EOI or a
+  restart marker, or at the end of the input, and Metal decodes them
+  entirely on the GPU. Before, explicit CUDA decode rejected them as
+  unsupported, and Metal decoded their entropy data on the CPU.
+
+- **Behavior change:** JPEG: the extraneous-data rule above now covers
+  lossless files coded in several scans. Bytes other than fill after any of
+  their scans, and a restart marker after a scan's last MCU, need lenient
+  decoding, and a table or restart-interval segment after the last scan is
+  an error. Before, such files decoded under strict decoding without a
+  warning unless EOI came straight after the junk. A lossless file that ends
+  inside the fill bytes of a marker after its last scan now decodes with the
+  `MissingEoi` warning instead of failing as truncated.
+
+- JPEG: a baseline, 12-bit or lossless file that has all its image data but
+  ends without an EOI marker now decodes on the CPU with the `MissingEoi`
+  warning, as it already did on Metal and CUDA. Most such files failed with
+  a Huffman `TableExhausted` error.
+
 - Codestreams that are cut off, such as the bytes a progressive viewer has
   fetched so far, can be decoded with
   `DecodeSettings::with_partial_codestream(true)`.
@@ -156,6 +203,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   chosen.
 
 ### Encoding
+
+- `j2k-native` now rejects encode requests with more than 7 guard bits,
+  which do not fit in the JPEG 2000 quantization marker field. Such requests
+  could produce a classic codestream that failed to decode or fail HTJ2K
+  self-validation. ([#356](https://github.com/frames-sg/j2k/issues/356))
 
 - Reversible 5/3 lossless encodes now dynamically raise a subband's `QCD`
   or `QCC` exponent when multi-level lifting coefficients exceed the
@@ -198,12 +250,53 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### GPU
 
+- Lossy HTJ2K GPU encodes with a per-component quantization profile now use
+  the staged device pipeline, preserving each component's QCD/QCC steps.
+  The whole-tile route used one component's table for every component and
+  could produce a codestream that failed to decode.
+  ([#357](https://github.com/frames-sg/j2k/issues/357))
+
 - **Behavior change:** `CudaLosslessEncoder::encode` with
   `EncodeBackendPreference::Auto` now uses CUDA only for image shapes where
   CUDA was measured to be faster than the CPU, the same way decode routing
   works. No shape qualifies yet, so `Auto` encodes on the CPU: CUDA-assisted
   lossless encode was slower than the CPU in every case we measured. Use
   `EncodeBackendPreference::RequireDevice` to force CUDA.
+
+- `MetalTileBatch::with_session` creates a tile batch that decodes on a
+  `MetalBackendSession`, so tiles reuse that session's queue and cached
+  plans.
+
+- Metal decodes on a `MetalBackendSession` no longer hash the whole
+  codestream to find a cached plan, and a cached HTJ2K plan no longer keeps
+  a second copy of the codestream. On an Apple M5 Max, a full decode of a
+  4096 x 2048 HTJ2K lossless image (12 MB) went from 4.1 ms to 2.1 ms, and
+  512 x 512 decodes are 5 to 15% faster. Batches of distinct full images
+  prepare their plans in parallel.
+
+- Waiting on Metal submissions no longer holds the `MetalSession` lock while
+  the batch decodes, so Rayon tasks that share one `MetalSession` can queue
+  and wait on tiles without deadlocking.
+
+- An explicit Metal decode into a pixel format the image's colour space
+  can't be written in, such as RGB8 for an image of 16 components, now
+  fails before any GPU work with the error the CPU decoder returns. Before,
+  Metal decoded every component first; a 50 KB file with 16,384 components
+  took 12 seconds to fail.
+
+- Explicit Metal decodes into Gray16 or RGB16, including `MetalTileBatch`
+  requests, now fail with the CPU decoder's error for images whose
+  components have different precisions. Before, Metal returned samples the
+  CPU decoder refuses to produce.
+
+- Metal decodes and encodes no longer issue commands that Metal API
+  validation (on in Xcode debug runs) rejects by aborting the process:
+  compute dispatches with an empty grid, buffers bound at their end or
+  shorter than one element, heap requests larger than the heap, and
+  two-dimensional threadgroups for one-dimensional kernels. Images whose
+  tiles have empty resolution levels or sub-bands, such as small edge tiles,
+  classic code blocks with no coding passes, large region decodes, and
+  lossless encodes did this.
 
 ### Python
 

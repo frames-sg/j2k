@@ -25,6 +25,7 @@ use super::validation::{
     validate_split_scan,
 };
 use crate::error::{JpegError, MarkerKind, Warning};
+use crate::info::SofKind;
 use crate::parse::allocation::ParsedMetadataBudget;
 use crate::parse::markers::next_marker_after_entropy;
 use crate::parse::scan::{parse_scan_header, ParsedScan};
@@ -147,9 +148,7 @@ impl<'a> ProgressiveCollector<'a> {
     }
 
     fn collect(mut self) -> Result<Vec<ParsedProgressiveScan>, JpegError> {
-        while let Some((marker_offset, code)) =
-            next_marker_after_entropy(self.bytes, self.position)?
-        {
+        while let Some((marker_offset, code)) = self.next_marker()? {
             self.finish_pending(marker_offset, code)?;
             if self.handle_marker(marker_offset, code)? == MarkerFlow::Finish {
                 return Ok(self.scans);
@@ -161,6 +160,20 @@ impl<'a> ProgressiveCollector<'a> {
         self.allocation_budget
             .try_push(self.warnings, Warning::MissingEoi)?;
         Ok(self.scans)
+    }
+
+    /// The offset and code of the next marker that isn't a restart marker,
+    /// or `None` at the end of the input.
+    ///
+    /// An input that ends inside a marker's fill bytes is truncated, except
+    /// in a lossless frame: the end of its last scan is judged from where
+    /// the scan's data ends, as a single scan's is, and there the fill bytes
+    /// of a marker that never came mean the input has no EOI.
+    fn next_marker(&self) -> Result<Option<(usize, u8)>, JpegError> {
+        match next_marker_after_entropy(self.bytes, self.position) {
+            Err(JpegError::Truncated { .. }) if self.sof.sof_kind == SofKind::Lossless => Ok(None),
+            next => next,
+        }
     }
 
     fn finish_pending(

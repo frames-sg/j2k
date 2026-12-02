@@ -66,7 +66,14 @@ fn classic_large_batch_is_split_before_tier1_allocation_exceeds_cap() {
     reason = "bounded synthetic pixels are nonnegative"
 )]
 fn classic_inflight_one_waits_before_submitting_the_next_chunk() {
-    if !should_run_metal_runtime() {
+    // Classic tiles keep the assembly kernel's packet-block slot bound;
+    // Metal API validation rejects a binding shorter than one block.
+    if !should_run_metal_runtime()
+        || !j2k_test_support::run_under_metal_api_validation(
+            module_path!(),
+            "classic_inflight_one_waits_before_submitting_the_next_chunk",
+        )
+    {
         return;
     }
 

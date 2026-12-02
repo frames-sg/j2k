@@ -43,7 +43,11 @@ pub(super) fn validate_sequential_scan_components(
     scan: &ParsedScan,
     offset: usize,
 ) -> Result<(), JpegError> {
-    if !matches!(sof.sof_kind, SofKind::Baseline8 | SofKind::Extended8) {
+    // Progressive scans have their own rules. Every other frame codes each
+    // component at most once per scan (T.81 B.2.3), as libjpeg-turbo
+    // requires: a 12-bit or lossless scan that names a component twice
+    // leaves another one uncoded.
+    if matches!(sof.sof_kind, SofKind::Progressive8 | SofKind::Progressive12) {
         return Ok(());
     }
 

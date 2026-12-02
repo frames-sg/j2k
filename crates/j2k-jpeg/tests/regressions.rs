@@ -319,6 +319,274 @@ fn decoder_new_rejects_a_component_coded_in_two_split_scans() {
     );
 }
 
+/// A 12-bit or lossless scan that names one component twice leaves another
+/// uncoded. libjpeg-turbo rejects it, as baseline scans already were.
+#[test]
+fn decoder_new_rejects_a_component_named_twice_in_12bit_and_lossless_scans() {
+    let lossless = j2k_test_support::lossless_matrix_cases()
+        .into_iter()
+        .find(|case| {
+            case.layout == "ycbcr422"
+                && case
+                    .jpeg
+                    .windows(2)
+                    .filter(|marker| *marker == [0xff, 0xda])
+                    .count()
+                    == 1
+        })
+        .expect("single-scan lossless 4:2:2 case");
+    for (name, jpeg) in [
+        (
+            "extended12",
+            fixtures::extended_12bit_ycbcr_420_restart_32x32_jpeg(),
+        ),
+        ("lossless", lossless.jpeg.to_vec()),
+    ] {
+        let mut bytes = jpeg;
+        let sos = bytes
+            .windows(2)
+            .position(|marker| marker == [0xff, 0xda])
+            .expect("fixture SOS");
+        assert_eq!(bytes[sos + 4], 3, "{name}: one scan codes three components");
+        let third_id = bytes[sos + 9];
+        // Name the third component in the second slot too.
+        bytes[sos + 7] = third_id;
+
+        let err = Decoder::new(&bytes).expect_err("a component named twice must be rejected");
+        assert!(
+            matches!(err, JpegError::DuplicateScanComponent { component, .. } if component == third_id),
+            "{name}: {err:?}"
+        );
+        assert!(
+            matches!(
+                Decoder::inspect(&bytes),
+                Err(JpegError::DuplicateScanComponent { .. })
+            ),
+            "{name}: inspect must reject it too"
+        );
+    }
+}
+
+/// `bytes` with the first frame component's SOF sampling byte set to
+/// `sampling`, found by walking the marker segments.
+fn with_first_component_sampling(bytes: &[u8], sampling: u8) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let mut at = 2;
+    loop {
+        let marker = out[at + 1];
+        let length = usize::from(u16::from_be_bytes([out[at + 2], out[at + 3]]));
+        if matches!(marker, 0xc0..=0xc3) {
+            out[at + 11] = sampling;
+            return out;
+        }
+        at += 2 + length;
+    }
+}
+
+/// A single-component frame codes one block per MCU, and its component
+/// spans the whole image, whatever sampling factors the SOF declares (T.81
+/// A.1.1 and A.2.2). libjpeg-turbo decodes every such variant to the same
+/// pixels, so CPU decode, its routes, and the device coefficient decode must
+/// too.
+#[test]
+fn single_component_frames_decode_alike_whatever_their_sampling_factors() {
+    use j2k_jpeg::{
+        adapter, encode_jpeg_baseline, encode_jpeg_extended12, DecodeRequest, JpegBackend,
+        JpegEncodeOptions, JpegSamples, JpegSamples12, JpegSubsampling, Rect,
+    };
+    let (width, height) = (41_u32, 23_u32);
+    let gray8: Vec<u8> = (0..width * height)
+        .map(|i| u8::try_from((i * 7 + i / width * 13) % 251).expect("byte"))
+        .collect();
+    let gray12: Vec<u16> = gray8.iter().map(|&v| u16::from(v) * 16 + 3).collect();
+    let encode8 = |restart_interval| {
+        encode_jpeg_baseline(
+            JpegSamples::Gray8 {
+                data: &gray8,
+                width,
+                height,
+            },
+            JpegEncodeOptions {
+                quality: 85,
+                subsampling: JpegSubsampling::Gray,
+                restart_interval,
+                backend: JpegBackend::Cpu,
+            },
+        )
+        .expect("encode 8-bit gray")
+        .data
+    };
+    let extended12 = encode_jpeg_extended12(
+        JpegSamples12::Gray {
+            data: &gray12,
+            width,
+            height,
+        },
+        JpegEncodeOptions {
+            quality: 85,
+            subsampling: JpegSubsampling::Gray,
+            restart_interval: Some(2),
+            backend: JpegBackend::Cpu,
+        },
+    )
+    .expect("encode 12-bit gray")
+    .data;
+    let region = Rect {
+        x: 9,
+        y: 5,
+        w: 20,
+        h: 12,
+    };
+    let cases = [
+        ("gray8", encode8(None), PixelFormat::Gray8),
+        ("gray8_restart", encode8(Some(3)), PixelFormat::Gray8),
+        ("gray12_restart", extended12, PixelFormat::Gray16),
+    ];
+    for (name, jpeg, fmt) in cases {
+        let requests = [
+            DecodeRequest::full(fmt),
+            DecodeRequest::region(fmt, region),
+            DecodeRequest::scaled(fmt, Downscale::Half),
+        ];
+        let reference = Decoder::new(&jpeg).expect("1x1 decoder");
+        let expected: Vec<Vec<u8>> = requests
+            .iter()
+            .map(|&request| reference.decode_request(request).expect("1x1 decode").0)
+            .collect();
+        let expected_layout = adapter::device_dct_layout(&reference).expect("1x1 layout");
+        let mut expected_blocks =
+            vec![[0_i16; 64]; expected_layout.total_blocks().expect("1x1 blocks")];
+        adapter::decode_device_dct_blocks_into(&reference, &mut expected_blocks)
+            .expect("1x1 device coefficients");
+        for sampling in [0x12_u8, 0x21, 0x22, 0x13, 0x41, 0x44] {
+            let bytes = with_first_component_sampling(&jpeg, sampling);
+            let decoder = Decoder::new(&bytes)
+                .unwrap_or_else(|error| panic!("{name} {sampling:#x}: {error}"));
+            assert_eq!(
+                decoder.info().sampling.components(),
+                [(1, 1)],
+                "{name} {sampling:#x}"
+            );
+            for (request, expected) in requests.iter().zip(&expected) {
+                let decoded = decoder
+                    .decode_request(*request)
+                    .unwrap_or_else(|error| panic!("{name} {sampling:#x} {request:?}: {error}"));
+                assert!(&decoded.0 == expected, "{name} {sampling:#x} {request:?}");
+            }
+            let layout = adapter::device_dct_layout(&decoder).expect("layout");
+            assert_eq!(layout, expected_layout, "{name} {sampling:#x}");
+            let mut blocks = vec![[0_i16; 64]; expected_blocks.len()];
+            adapter::decode_device_dct_blocks_into(&decoder, &mut blocks)
+                .unwrap_or_else(|error| panic!("{name} {sampling:#x} device: {error}"));
+            assert!(blocks == expected_blocks, "{name} {sampling:#x} device");
+        }
+    }
+}
+
+/// What follows a scan's last MCU is judged wherever it lies. Before, a
+/// bogus marker beyond the bit reader's prefetch went unseen: full decode
+/// reported a missing EOI and returned the image, while the same marker a
+/// byte later was an error (and libjpeg-turbo rejects it either way). Bytes
+/// before EOI are extraneous data, which strict decoding rejects; a reserved
+/// marker is an error under either policy. Regions that end above the last
+/// MCU row never read the end of the scan and still decode. The full table
+/// of tails is in `tests/scan_end.rs`.
+#[test]
+fn the_marker_after_the_last_mcu_must_be_eoi_however_far_it_lies() {
+    use j2k_jpeg::{DecodeRequest, Rect, Warning};
+    use j2k_test_support::malformed::{jpeg_case_by_id, JpegSeed};
+    let (width, height) = (64_u32, 48_u32);
+    let rgb = j2k_test_support::gpu_bench_rgb8(width, height);
+    let clean = j2k_jpeg::encode_jpeg_baseline(
+        j2k_jpeg::JpegSamples::Rgb8 {
+            data: &rgb,
+            width,
+            height,
+        },
+        j2k_jpeg::JpegEncodeOptions {
+            quality: 85,
+            subsampling: j2k_jpeg::JpegSubsampling::Ybr420,
+            restart_interval: None,
+            backend: j2k_jpeg::JpegBackend::Cpu,
+        },
+    )
+    .expect("encode")
+    .data;
+    assert_eq!(&clean[clean.len() - 2..], [0xff, 0xd9]);
+    let full = DecodeRequest::full(PixelFormat::Rgb8);
+    let top = DecodeRequest::region(
+        PixelFormat::Rgb8,
+        Rect {
+            x: 8,
+            y: 4,
+            w: 40,
+            h: 12,
+        },
+    );
+    let decode = |bytes: &[u8], request| {
+        Decoder::new(bytes)
+            .expect("decoder")
+            .decode_request(request)
+    };
+    let lenient = |bytes: &[u8], request| {
+        let options = j2k_jpeg::DecodeOptions::default().with_strict(false);
+        Decoder::from_view(j2k_jpeg::JpegView::parse_with_options(bytes, options).expect("view"))
+            .expect("lenient decoder")
+            .decode_request(request)
+    };
+    let (expected_full, _) = decode(&clean, full).expect("clean decode");
+    let (expected_top, _) = decode(&clean, top).expect("clean region");
+    let before_eoi = |inserted: &[u8]| {
+        let mut bytes = clean[..clean.len() - 2].to_vec();
+        bytes.extend_from_slice(inserted);
+        bytes.extend_from_slice(&[0xff, 0xd9]);
+        bytes
+    };
+    for gap in [1_usize, 20, 200] {
+        let padding = vec![0_u8; gap];
+        let extraneous = Warning::ExtraneousData {
+            bytes: gap,
+            marker: Some(0xd9),
+        };
+        let error = decode(&before_eoi(&padding), full).expect_err("strict needs a recovery");
+        assert!(
+            matches!(&error, JpegError::RecoveryRequired { warning } if *warning == extraneous),
+            "{gap}: {error:?}"
+        );
+        let (pixels, outcome) = lenient(&before_eoi(&padding), full)
+            .unwrap_or_else(|error| panic!("{gap} bytes before EOI: {error}"));
+        assert!(pixels == expected_full, "{gap} bytes before EOI");
+        assert!(outcome.recovered, "{gap}");
+        assert_eq!(outcome.warnings, [extraneous], "{gap}");
+        for marker in [0x2b_u8, 0x02] {
+            let mut inserted = padding.clone();
+            inserted.extend_from_slice(&[0xff, marker]);
+            let bytes = before_eoi(&inserted);
+            for error in [
+                decode(&bytes, full).expect_err("a reserved marker before EOI"),
+                lenient(&bytes, full).expect_err("a reserved marker before EOI, lenient"),
+            ] {
+                assert!(
+                    matches!(error, JpegError::UnexpectedMarker { found, .. } if found == marker),
+                    "{gap} {marker:#x}: {error:?}"
+                );
+            }
+            let (pixels, _) = decode(&bytes, top).expect("a region above the last row");
+            assert!(pixels == expected_top, "{gap} {marker:#x} region");
+        }
+    }
+
+    // The malformed-input harness case: bit flips leave a bogus FF2B 13
+    // bytes before EOI, after the last MCU.
+    let seeds = [JpegSeed::new("gen-420-64x48", clean)];
+    let case = jpeg_case_by_id(&seeds, "jpeg/gen-420-64x48/file-bitflip/10654").expect("case");
+    let error = decode(&case.bytes, full).expect_err("harness case 10654");
+    assert!(
+        matches!(error, JpegError::UnexpectedMarker { found: 0x2b, .. }),
+        "{error:?}"
+    );
+}
+
 /// A split sequential frame reports every scan, from `inspect` and from the
 /// parsed decoder alike.
 #[test]

@@ -18,7 +18,8 @@ use std::path::Path;
 use j2k_core::{BackendRequest, Downscale, PixelFormat, Rect};
 use j2k_metal::{J2kDecoder, MetalBackendSession, MetalDecodeRequest};
 use j2k_test_support::{
-    load_auto_routing_manifest, AutoRoutingPixelFormat, AutoRoutingWorkloadKind,
+    auto_routing_cold_variant, load_auto_routing_manifest, AutoRoutingPixelFormat,
+    AutoRoutingWorkloadKind,
 };
 
 fn decode(bytes: &[u8], request: MetalDecodeRequest, session: &MetalBackendSession) -> Vec<u8> {
@@ -112,4 +113,58 @@ fn auto_routing_corpus_routes_are_bit_identical() {
         "{} route mismatches",
         mismatches.len()
     );
+}
+
+/// The routing bench's cold-plan diagnostics decode variants of each case
+/// with a comment added; for JP2/JPH cases it goes inside the `jp2c` box.
+#[test]
+fn cold_plan_variants_of_codestreams_and_jph_files_decode_like_the_original() {
+    if !j2k_test_support::metal_runtime_gate(module_path!()) {
+        return;
+    }
+    let pixels = j2k_test_support::gradient_u8(96, 64, 3);
+    let codestream = j2k_native::encode_htj2k(
+        &pixels,
+        96,
+        64,
+        3,
+        8,
+        false,
+        &j2k_native::EncodeOptions {
+            reversible: true,
+            num_decomposition_levels: 2,
+            ..j2k_native::EncodeOptions::default()
+        },
+    )
+    .expect("encode HTJ2K fixture");
+    let jph = j2k::wrap_j2k_codestream(&codestream, j2k::J2kFileWrapOptions::jph())
+        .expect("wrap the codestream as JPH");
+    let session = MetalBackendSession::system_default().expect("Metal session");
+
+    for (label, input) in [("codestream", codestream), ("JPH", jph)] {
+        let variant = auto_routing_cold_variant(&input, 1).expect("cold-plan variant");
+        assert_ne!(variant, input, "{label}");
+        assert_eq!(
+            j2k::J2kDecoder::inspect_support(&variant)
+                .expect("inspect variant")
+                .payload_kind,
+            j2k::J2kDecoder::inspect_support(&input)
+                .expect("inspect input")
+                .payload_kind,
+            "{label}"
+        );
+        let full = |backend| MetalDecodeRequest::full(PixelFormat::Rgb8, backend);
+        assert_eq!(
+            decode(&input, full(BackendRequest::Cpu), &session),
+            pixels,
+            "{label}"
+        );
+        for backend in [BackendRequest::Cpu, BackendRequest::Metal] {
+            assert_eq!(
+                decode(&variant, full(backend), &session),
+                pixels,
+                "{label} {backend:?}"
+            );
+        }
+    }
 }

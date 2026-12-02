@@ -17,6 +17,8 @@ use crate::adapter::fast_packet::header::{
 };
 use crate::adapter::fast_packet::{FastPacketError, JpegFastPacket};
 use crate::decoder::{Decoder, JpegView};
+use crate::Warning;
+use alloc::vec::Vec;
 
 pub(super) fn inspect_fast_header(
     view: &JpegView<'_>,
@@ -42,21 +44,38 @@ pub(super) fn materialize_packet_state(
     summary: &mut DeviceBatchSummary,
 ) -> Result<JpegFastPacketState, JpegCachedPlanBuildError> {
     match build_selected_packet(bytes, decoder, family, header, owner_live_bytes) {
-        Ok(packet) => {
-            set_fast_family(summary, family);
+        Ok((packet, scan_end)) => {
             let packet_external_live = checked_live_bytes(
                 "cached JPEG packet external and decoder owners",
                 owner_live_bytes,
                 retained_decoder_allocation_bytes(decoder)?,
                 j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
             )?;
-            Ok(JpegFastPacketState::Ready(
-                SharedJpegFastPacket::try_new_with_external_live(packet, packet_external_live)?,
-            ))
+            let packet =
+                SharedJpegFastPacket::try_new_with_external_live(packet, packet_external_live)?;
+            // The plan is shared by every decoder of these bytes, strict or
+            // lenient, so it records a scan end that needs a recovery
+            // instead of judging it.
+            if let Some(warning) = scan_end
+                .into_iter()
+                .find(|warning| matches!(warning, Warning::ExtraneousData { .. }))
+            {
+                clear_fast_families(summary);
+                Ok(JpegFastPacketState::NeedsRecovery { packet, warning })
+            } else {
+                set_fast_family(summary, family);
+                Ok(JpegFastPacketState::Ready(packet))
+            }
         }
         Err(error) if error.is_capability_mismatch() => {
             clear_fast_families(summary);
             Ok(JpegFastPacketState::Unsupported)
+        }
+        // Damaged entropy data fails only the requests that read it, so it
+        // leaves the plan without a packet rather than failing the input.
+        Err(error) if error.is_malformed_entropy() => {
+            clear_fast_families(summary);
+            Ok(JpegFastPacketState::MalformedEntropy(error))
         }
         Err(error) => Err(error.into()),
     }
@@ -76,19 +95,19 @@ fn build_selected_packet(
     family: JpegFastPacketFamily,
     header: ColorFastHeader,
     external_live_bytes: usize,
-) -> Result<JpegFastPacket, FastPacketError> {
+) -> Result<(JpegFastPacket, Vec<Warning>), FastPacketError> {
     match family {
         JpegFastPacketFamily::Fast420 => {
             build_fast420_packet_from_decoder(bytes, decoder, header, external_live_bytes)
-                .map(Into::into)
+                .map(|(packet, scan_end)| (packet.into(), scan_end))
         }
         JpegFastPacketFamily::Fast422 => {
             build_fast422_packet_from_decoder(bytes, decoder, header, external_live_bytes)
-                .map(Into::into)
+                .map(|(packet, scan_end)| (packet.into(), scan_end))
         }
         JpegFastPacketFamily::Fast444 => {
             build_fast444_packet_from_decoder(bytes, decoder, header, external_live_bytes)
-                .map(Into::into)
+                .map(|(packet, scan_end)| (packet.into(), scan_end))
         }
     }
 }

@@ -121,7 +121,7 @@ fn dispatch_reversible53_fused_2d_repeated(
     }
     encoder.set_buffer(4, Some(dispatch.decoded), 0);
     encoder.set_bytes::<J2kRepeatedIdwtSingleDecompositionParams>(5, &params);
-    encoder.dispatchThreadgroups_threadsPerThreadgroup(
+    encoder.dispatch_threadgroups(
         j2k_metal_support::mtl_size(
             u64::from(params.width.div_ceil(IDWT53_2D_TILE_W)),
             u64::from(params.height.div_ceil(IDWT53_2D_TILE_H)),
@@ -148,7 +148,7 @@ fn dispatch_reversible53_fused_2d_single(
     }
     encoder.set_buffer(4, Some(dispatch.decoded), dispatch.decoded_offset as u64);
     encoder.set_bytes::<J2kIdwtSingleDecompositionParams>(5, &dispatch.params);
-    encoder.dispatchThreadgroups_threadsPerThreadgroup(
+    encoder.dispatch_threadgroups(
         j2k_metal_support::mtl_size(
             u64::from(dispatch.params.width.div_ceil(IDWT53_2D_TILE_W)),
             u64::from(dispatch.params.height.div_ceil(IDWT53_2D_TILE_H)),
@@ -185,7 +185,7 @@ fn dispatch_reversible53_horizontal_single(
     encoder.set_buffer(0, Some(decoded), decoded_offset as u64);
     encoder.set_bytes::<J2kIdwtSingleDecompositionParams>(1, &params);
     let threads = serial.threadExecutionWidth().max(1);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(u64::from(params.height), 1, 1),
         j2k_metal_support::mtl_size(threads as u64, 1, 1),
     );
@@ -203,7 +203,7 @@ fn dispatch_reversible53_horizontal_repeated(
     encoder.set_buffer(0, Some(decoded), 0);
     encoder.set_bytes::<J2kRepeatedIdwtSingleDecompositionParams>(1, &params);
     let threads = serial.threadExecutionWidth().max(1);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(u64::from(params.height), u64::from(params.batch_count), 1),
         j2k_metal_support::mtl_size(threads as u64, 1, 1),
     );
@@ -222,7 +222,7 @@ fn dispatch_reversible53_vertical_single(
     encoder.set_bytes::<J2kIdwtSingleDecompositionParams>(1, &params);
     if supports_reversible53_vertical_fused(kernels, fused, params.width, params.height) {
         encoder.setComputePipelineState(fused);
-        encoder.dispatchThreadgroups_threadsPerThreadgroup(
+        encoder.dispatch_threadgroups(
             j2k_metal_support::mtl_size(
                 u64::from(params.width.div_ceil(IDWT53_COLS_PER_GROUP)),
                 1,
@@ -238,7 +238,7 @@ fn dispatch_reversible53_vertical_single(
         let serial = &kernels.idwt_reversible53_vertical;
         encoder.setComputePipelineState(serial);
         let threads = serial.threadExecutionWidth().max(1);
-        encoder.dispatchThreads_threadsPerThreadgroup(
+        encoder.dispatch_threads(
             j2k_metal_support::mtl_size(u64::from(params.width), 1, 1),
             j2k_metal_support::mtl_size(threads as u64, 1, 1),
         );
@@ -257,7 +257,7 @@ fn dispatch_reversible53_vertical_repeated(
     encoder.set_bytes::<J2kRepeatedIdwtSingleDecompositionParams>(1, &params);
     if supports_reversible53_vertical_fused(kernels, fused, params.width, params.height) {
         encoder.setComputePipelineState(fused);
-        encoder.dispatchThreadgroups_threadsPerThreadgroup(
+        encoder.dispatch_threadgroups(
             j2k_metal_support::mtl_size(
                 u64::from(params.width.div_ceil(IDWT53_COLS_PER_GROUP)),
                 1,
@@ -273,7 +273,7 @@ fn dispatch_reversible53_vertical_repeated(
         let serial = &kernels.idwt_reversible53_vertical_batched;
         encoder.setComputePipelineState(serial);
         let threads = serial.threadExecutionWidth().max(1);
-        encoder.dispatchThreads_threadsPerThreadgroup(
+        encoder.dispatch_threads(
             j2k_metal_support::mtl_size(u64::from(params.width), u64::from(params.batch_count), 1),
             j2k_metal_support::mtl_size(threads as u64, 1, 1),
         );
@@ -299,7 +299,7 @@ fn dispatch_reversible53_interleave_horizontal_fused_single(
     }
     encoder.set_buffer(4, Some(dispatch.decoded), dispatch.decoded_offset as u64);
     encoder.set_bytes::<J2kIdwtSingleDecompositionParams>(5, &dispatch.params);
-    encoder.dispatchThreadgroups_threadsPerThreadgroup(
+    encoder.dispatch_threadgroups(
         j2k_metal_support::mtl_size(
             u64::from(dispatch.params.width.div_ceil(IDWT53_ROW_TILE)),
             u64::from(dispatch.params.height.div_ceil(IDWT53_ROWS_PER_GROUP)),
@@ -332,7 +332,7 @@ fn dispatch_reversible53_interleave_horizontal_fused_repeated(
     }
     encoder.set_buffer(4, Some(dispatch.decoded), 0);
     encoder.set_bytes::<J2kRepeatedIdwtSingleDecompositionParams>(5, &dispatch.params);
-    encoder.dispatchThreadgroups_threadsPerThreadgroup(
+    encoder.dispatch_threadgroups(
         j2k_metal_support::mtl_size(
             u64::from(dispatch.params.width.div_ceil(IDWT53_ROW_TILE)),
             u64::from(dispatch.params.height.div_ceil(IDWT53_ROWS_PER_GROUP)),
@@ -812,7 +812,7 @@ pub(in crate::engine) fn dispatch_fused_idwt_gray_store(
             )
         }
     };
-    encoder.dispatchThreadgroups_threadsPerThreadgroup(
+    encoder.dispatch_threadgroups(
         j2k_metal_support::mtl_size(
             u64::from(params.width.div_ceil(tile.0)),
             u64::from(params.height.div_ceil(tile.1)),
@@ -916,7 +916,7 @@ pub(in crate::engine) fn dispatch_fused_idwt_mct_rgb8(
             irreversible::IDWT97_2D_TILE_H,
         ),
     };
-    encoder.dispatchThreadgroups_threadsPerThreadgroup(
+    encoder.dispatch_threadgroups(
         j2k_metal_support::mtl_size(
             u64::from(params.width.div_ceil(tile.0)),
             u64::from(params.height.div_ceil(tile.1)),
@@ -1020,7 +1020,7 @@ pub(in crate::engine) fn dispatch_fused_idwt_stacked_gray_store(
             )
         }
     };
-    encoder.dispatchThreadgroups_threadsPerThreadgroup(
+    encoder.dispatch_threadgroups(
         j2k_metal_support::mtl_size(
             u64::from(params.width.div_ceil(tile.0)),
             u64::from(params.height.div_ceil(tile.1)),
