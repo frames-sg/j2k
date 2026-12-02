@@ -1300,6 +1300,7 @@ fn decode_bands<'a>(
         active_levels,
         header,
         transform,
+        None,
     ) {
         Ok(lines) => lines,
         Err(error) => {
@@ -1707,5 +1708,25 @@ impl SubBandRows for BandedRows<'_, '_> {
             bands.slot,
             bands.stored.width(),
         )
+    }
+
+    fn reserve_wide_samples(
+        &mut self,
+        wide: &mut Vec<i64>,
+        count: usize,
+        _captured: &mut DecodeAllocationBudget,
+    ) -> Result<bool> {
+        let mut budget = DecodeAllocationBudget::for_storage(self.storage)?;
+        budget.reserve_new(wide, count)?;
+        let bytes = wide
+            .capacity()
+            .checked_mul(core::mem::size_of::<i64>())
+            .ok_or(ValidationError::ImageTooLarge)?;
+        self.storage.structural_workspace_bytes = self
+            .storage
+            .structural_workspace_bytes
+            .checked_add(bytes)
+            .ok_or(ValidationError::ImageTooLarge)?;
+        Ok(true)
     }
 }

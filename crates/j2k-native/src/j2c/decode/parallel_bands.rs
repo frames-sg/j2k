@@ -278,6 +278,7 @@ fn decode_route(
         active_levels,
         header,
         transform,
+        Some(budget),
     )?;
     let strand = test_strand(tile_ctx);
     let mut coefficients = core::mem::take(&mut storage.coefficients);

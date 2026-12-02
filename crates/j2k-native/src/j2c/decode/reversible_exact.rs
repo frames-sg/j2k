@@ -21,7 +21,7 @@
 //! samples written where they go to planes.
 
 use alloc::vec::Vec;
-use core::ops::Range;
+use core::{mem::size_of, ops::Range};
 
 use super::super::build::{self, SubBandType};
 use super::super::codestream::{ComponentInfo, Header, WaveletTransform};
@@ -32,9 +32,30 @@ use super::super::reversible_range::{
 };
 use super::super::tile::Tile;
 use super::store::{mct_tile_rect, plane_rect_and_stride};
-use super::{DecompositionStorage, TileDecodeContext};
+use super::{DecodeAllocationBudget, DecompositionStorage, TileDecodeContext};
 use crate::error::{DecodingError, Result, ValidationError};
 use crate::{try_reserve_decode_elements, HtCodeBlockDecoder};
+
+/// Reserve one new exact-sample sidecar against every owner already live for
+/// `storage`, then keep its actual capacity in the structural baseline for
+/// the rest of the tile.
+fn reserve_wide_samples(
+    storage: &mut DecompositionStorage<'_>,
+    wide: &mut Vec<i64>,
+    count: usize,
+) -> Result<()> {
+    let mut budget = DecodeAllocationBudget::for_storage(storage)?;
+    budget.reserve_new(wide, count)?;
+    let bytes = wide
+        .capacity()
+        .checked_mul(size_of::<i64>())
+        .ok_or(ValidationError::ImageTooLarge)?;
+    storage.structural_workspace_bytes = storage
+        .structural_workspace_bytes
+        .checked_add(bytes)
+        .ok_or(ValidationError::ImageTooLarge)?;
+    Ok(())
+}
 
 /// Set by tests to keep the samples of every integer component that a
 /// colour transform follows, and to run those tiles' transform in integers,
@@ -188,6 +209,12 @@ pub(crate) struct StreamedSamples {
     /// samples' own largest magnitude.
     estimated: bool,
     wide: Vec<i64>,
+    /// The live budget at the start of this component. Stored and pooled
+    /// readers have allocated everything else already; on-demand readers
+    /// replace this with their current storage budget when the sidecar grows.
+    budget: DecodeAllocationBudget,
+    /// Whether the row reader already put `wide` in storage's live baseline.
+    wide_charged: bool,
     /// Rows of `rect` written so far, and of those, the first ones, written
     /// while the last level ran in `f32`.
     rows: usize,
@@ -195,7 +222,12 @@ pub(crate) struct StreamedSamples {
 }
 
 impl StreamedSamples {
-    pub(crate) fn new(component: usize, colour: bool, rect: IntRect) -> Self {
+    pub(crate) fn new(
+        component: usize,
+        colour: bool,
+        rect: IntRect,
+        budget: DecodeAllocationBudget,
+    ) -> Self {
         Self {
             component,
             colour,
@@ -203,6 +235,8 @@ impl StreamedSamples {
             largest: 0,
             estimated: false,
             wide: Vec::new(),
+            budget,
+            wide_charged: false,
             rows: 0,
             float_rows: 0,
         }
@@ -245,6 +279,7 @@ impl StreamedSamples {
         row: &idwt::StreamedRow<'_>,
         (plane, plane_width): (&[f32], usize),
         region: IntRect,
+        rows: &mut dyn idwt::SubBandRows,
     ) -> Result<()> {
         let width = self.rect.width() as usize;
         let expected_y = u32::try_from(self.rows)
@@ -267,7 +302,7 @@ impl StreamedSamples {
             && self.wide.is_empty()
             && (idwt::past_f32(largest) || (keep_wide_samples() && row.integers.is_some()))
         {
-            self.start_wide((plane, plane_width), region)?;
+            self.start_wide((plane, plane_width), region, rows)?;
         }
         if self.wide.capacity() > 0 {
             match row.integers {
@@ -289,12 +324,18 @@ impl StreamedSamples {
 
     /// Reserve the integers of every row of `rect`, and take the rows
     /// written before this one back from the plane.
-    fn start_wide(&mut self, (plane, plane_width): (&[f32], usize), region: IntRect) -> Result<()> {
+    fn start_wide(
+        &mut self,
+        (plane, plane_width): (&[f32], usize),
+        region: IntRect,
+        rows: &mut dyn idwt::SubBandRows,
+    ) -> Result<()> {
         let width = self.rect.width() as usize;
         let count = width
             .checked_mul(self.rect.height() as usize)
             .ok_or(ValidationError::ImageTooLarge)?;
-        try_reserve_decode_elements(&mut self.wide, count.max(1))?;
+        self.wide_charged =
+            rows.reserve_wide_samples(&mut self.wide, count.max(1), &mut self.budget)?;
         for y in (self.rect.y0..).take(self.rows) {
             let start =
                 (y - region.y0) as usize * plane_width + (self.rect.x0 - region.x0) as usize;
@@ -308,6 +349,27 @@ impl StreamedSamples {
             self.wide
                 .extend(earlier.iter().map(|&sample| sample as i64));
         }
+        Ok(())
+    }
+
+    /// Put a sidecar not already charged by its row reader in the structural
+    /// baseline before it moves into the tile's deferred colour transform.
+    fn charge_wide(&mut self, storage: &mut DecompositionStorage<'_>) -> Result<()> {
+        if self.wide_charged || self.wide.capacity() == 0 {
+            return Ok(());
+        }
+        let bytes = self
+            .wide
+            .capacity()
+            .checked_mul(size_of::<i64>())
+            .ok_or(ValidationError::ImageTooLarge)?;
+        let mut budget = DecodeAllocationBudget::for_storage(storage)?;
+        budget.include_bytes(bytes)?;
+        storage.structural_workspace_bytes = storage
+            .structural_workspace_bytes
+            .checked_add(bytes)
+            .ok_or(ValidationError::ImageTooLarge)?;
+        self.wide_charged = true;
         Ok(())
     }
 }
@@ -370,7 +432,10 @@ impl TileSampleBounds {
         tile: &Tile<'_>,
         header: &Header<'_>,
         tile_ctx: &TileDecodeContext,
+        storage: &mut DecompositionStorage<'_>,
     ) -> Result<()> {
+        let mut samples = samples;
+        samples.charge_wide(storage)?;
         let Some(bound) = self.bounds.get_mut(samples.component) else {
             return Ok(());
         };
@@ -396,6 +461,7 @@ impl TileSampleBounds {
         tile: &Tile<'_>,
         header: &Header<'_>,
         tile_ctx: &mut TileDecodeContext,
+        storage: &mut DecompositionStorage<'_>,
     ) -> Result<()> {
         if !tile_applies_rct(tile) {
             return Ok(());
@@ -410,10 +476,19 @@ impl TileSampleBounds {
             {
                 tile_ctx.debug_counters.integer_rct_tiles += 1;
             }
-            tile_ctx
+            let old_capacity = tile_ctx.exact_rct_tiles.capacity();
+            let mut budget = DecodeAllocationBudget::for_storage(storage)?;
+            budget.reserve_additional(&mut tile_ctx.exact_rct_tiles, 1)?;
+            let added = tile_ctx
                 .exact_rct_tiles
-                .try_reserve(1)
-                .map_err(|_| DecodingError::HostAllocationFailed)?;
+                .capacity()
+                .checked_sub(old_capacity)
+                .and_then(|count| count.checked_mul(size_of::<ExactRctTile>()))
+                .ok_or(ValidationError::ImageTooLarge)?;
+            storage.structural_workspace_bytes = storage
+                .structural_workspace_bytes
+                .checked_add(added)
+                .ok_or(ValidationError::ImageTooLarge)?;
             tile_ctx.exact_rct_tiles.push(ExactRctTile {
                 tile: tile.idx,
                 wide: self.wide,
@@ -644,7 +719,7 @@ fn exact_idwt(
         .extend(samples.iter().map(|&sample| sample as f32));
     let wide =
         if colour_transform_follows && (largest > F32_EXACT_INTEGER_LIMIT || keep_wide_samples()) {
-            wide_samples(tile, header, tile_ctx, &samples)?
+            wide_samples(tile, header, tile_ctx, storage, &samples)?
         } else {
             Vec::new()
         };
@@ -664,6 +739,7 @@ fn wide_samples(
     tile: &Tile<'_>,
     header: &Header<'_>,
     tile_ctx: &TileDecodeContext,
+    storage: &mut DecompositionStorage<'_>,
     samples: &[i64],
 ) -> Result<Vec<i64>> {
     let (plane_rect, _) = plane_rect_and_stride(header, tile_ctx);
@@ -677,7 +753,7 @@ fn wide_samples(
         .checked_mul(rect.height() as usize)
         .ok_or(ValidationError::ImageTooLarge)?;
     let mut wide = Vec::new();
-    try_reserve_decode_elements(&mut wide, count)?;
+    reserve_wide_samples(storage, &mut wide, count)?;
     let source_width = source.width() as usize;
     for y in rect.y0..rect.y1 {
         let start = (y - source.y0) as usize * source_width + (rect.x0 - source.x0) as usize;
@@ -688,4 +764,89 @@ fn wide_samples(
         );
     }
     Ok(wide)
+}
+
+/// Exact-RCT owners kept in the decoder context while the tile store waits
+/// to apply the colour transform. They are IDWT scratch for worker and reuse
+/// accounting purposes.
+pub(crate) fn retained_capacity_bytes(
+    tiles: &Vec<ExactRctTile>,
+    checked: Option<&StreamedSamples>,
+) -> Result<usize> {
+    let mut bytes = tiles
+        .capacity()
+        .checked_mul(size_of::<ExactRctTile>())
+        .ok_or(ValidationError::ImageTooLarge)?;
+    for wide in tiles.iter().flat_map(|tile| &tile.wide) {
+        bytes = bytes
+            .checked_add(
+                wide.capacity()
+                    .checked_mul(size_of::<i64>())
+                    .ok_or(ValidationError::ImageTooLarge)?,
+            )
+            .ok_or(ValidationError::ImageTooLarge)?;
+    }
+    if let Some(samples) = checked {
+        bytes = bytes
+            .checked_add(
+                samples
+                    .wide
+                    .capacity()
+                    .checked_mul(size_of::<i64>())
+                    .ok_or(ValidationError::ImageTooLarge)?,
+            )
+            .ok_or(ValidationError::ImageTooLarge)?;
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod allocation_tests {
+    use super::*;
+    use crate::error::{DecodeError, ValidationError};
+    use crate::DEFAULT_MAX_DECODE_BYTES;
+
+    #[test]
+    fn exact_sample_sidecars_share_the_live_decode_budget() {
+        let mut storage = DecompositionStorage::default();
+        storage.structural_workspace_bytes = DEFAULT_MAX_DECODE_BYTES - 1;
+        let mut wide = Vec::new();
+        let error = reserve_wide_samples(&mut storage, &mut wide, 1)
+            .expect_err("one i64 cannot fit in the last byte");
+        assert!(matches!(
+            error,
+            DecodeError::Validation(ValidationError::ImageTooLarge)
+        ));
+        assert!(wide.is_empty());
+
+        storage.structural_workspace_bytes = 17;
+        reserve_wide_samples(&mut storage, &mut wide, 3).expect("small sidecar");
+        assert_eq!(
+            storage.structural_workspace_bytes,
+            17 + wide.capacity() * size_of::<i64>()
+        );
+    }
+
+    #[test]
+    fn exact_colour_sidecars_count_as_retained_idwt_scratch() {
+        let mut tiles = Vec::new();
+        tiles.push(ExactRctTile {
+            tile: 0,
+            wide: [vec![1, 2, 3], Vec::new(), vec![4]],
+        });
+        let storage = DecompositionStorage::default();
+        let budget = DecodeAllocationBudget::for_storage(&storage).expect("empty live baseline");
+        let mut checked = StreamedSamples::new(0, true, IntRect::from_xywh(0, 0, 2, 1), budget);
+        checked.wide = vec![5, 6];
+        let expected = retained_capacity_bytes(&tiles, Some(&checked)).expect("capacity bytes");
+
+        let mut context = TileDecodeContext {
+            exact_rct_tiles: tiles,
+            checked_line_samples: Some(checked),
+            ..TileDecodeContext::default()
+        };
+        assert_eq!(context.idwt_capacity_bytes().unwrap(), expected);
+        context.release_tile_scratch_allocations();
+        assert_eq!(context.idwt_capacity_bytes().unwrap(), 0);
+    }
 }

@@ -637,7 +637,12 @@ impl TileDecodeContext {
         include_capacity::<f32>(&mut bytes, self.idwt_band_scratch.capacity())?;
         include_capacity::<i64>(&mut bytes, self.idwt_scratch_buffer_i64.capacity())?;
         include_capacity::<f32>(&mut bytes, self.idwt_line_rings.capacity())?;
-        Ok(bytes)
+        bytes
+            .checked_add(super::reversible_exact::retained_capacity_bytes(
+                &self.exact_rct_tiles,
+                self.checked_line_samples.as_ref(),
+            )?)
+            .ok_or(ValidationError::ImageTooLarge.into())
     }
 
     /// Tier-1 scratch, and the decomposition buffers (sub-band coefficients
@@ -662,5 +667,7 @@ impl TileDecodeContext {
         self.idwt_band_scratch = Vec::new();
         self.idwt_scratch_buffer_i64 = Vec::new();
         self.idwt_line_rings = Vec::new();
+        self.exact_rct_tiles = Vec::new();
+        self.checked_line_samples = None;
     }
 }

@@ -13,7 +13,7 @@ use super::super::rect::IntRect;
 use super::super::reversible_range::HeaderLevels;
 use super::horizontal::{filter_horizontal_codestream, filter_horizontal_i64};
 use super::lines::{
-    checked_row_samples, ring_samples, LineReconstruction, StoredRows, StreamedRow, SubBandRows,
+    checked_row_samples, ring_samples, LineReconstruction, StoredRows, SubBandRows,
 };
 use super::model::{CoefficientSource, IdwtPlacement};
 use super::vertical::{filter_vertical_codestream, filter_vertical_i64};
@@ -416,6 +416,7 @@ fn apply_roi_lines(
         decompositions.len(),
         header,
         transform,
+        None,
     )?
     else {
         return Ok(());
@@ -566,6 +567,7 @@ impl ComponentLines {
         active_levels: usize,
         header: &Header<'_>,
         transform: WaveletTransform,
+        live_budget: Option<DecodeAllocationBudget>,
     ) -> Result<Option<Self>> {
         let check = storage.line_check;
         let Some(plan) = LinePlan::new(
@@ -579,10 +581,20 @@ impl ComponentLines {
         else {
             return Ok(None);
         };
-        let samples = check
-            .checked
-            .is_some()
-            .then(|| StreamedSamples::new(component_idx, check.colour, plan.copy));
+        let samples = if check.checked.is_some() {
+            let budget = match live_budget {
+                Some(budget) => budget,
+                None => DecodeAllocationBudget::for_storage(storage)?,
+            };
+            Some(StreamedSamples::new(
+                component_idx,
+                check.colour,
+                plan.copy,
+                budget,
+            ))
+        } else {
+            None
+        };
         let mut ring = core::mem::take(&mut tile_ctx.idwt_line_rings);
         let ring_len = plan.ring_len()?;
         if ring.len() < ring_len {
@@ -617,22 +629,19 @@ impl ComponentLines {
         let plane = &mut self.plane;
         let plane_width = region.width() as usize;
         let samples_check = &mut self.samples;
-        let mut write_row = |row: StreamedRow<'_>| -> Result<()> {
-            self.control.check()?;
-            let start = (row.y - region.y0) as usize * plane_width + (copy.x0 - region.x0) as usize;
-            if let Some(samples) = samples_check.as_mut() {
-                samples.take_row(&row, (&plane[..], plane_width), region)?;
-            }
-            plane
-                .get_mut(start..start + row.samples.len())
-                .ok_or(DecodingError::CodeBlockDecodeFailure)?
-                .copy_from_slice(row.samples);
-            Ok(())
-        };
         let mut lines = plan.reconstruction(&mut self.ring[..self.ring_len])?;
         let result = (|| -> Result<()> {
             while let Some(row) = lines.next_row_final(rows)? {
-                write_row(row)?;
+                self.control.check()?;
+                let start =
+                    (row.y - region.y0) as usize * plane_width + (copy.x0 - region.x0) as usize;
+                if let Some(samples) = samples_check.as_mut() {
+                    samples.take_row(&row, (&plane[..], plane_width), region, rows)?;
+                }
+                plane
+                    .get_mut(start..start + row.samples.len())
+                    .ok_or(DecodingError::CodeBlockDecodeFailure)?
+                    .copy_from_slice(row.samples);
             }
             Ok(())
         })();

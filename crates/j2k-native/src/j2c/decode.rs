@@ -1439,7 +1439,7 @@ fn decode_components<'a>(
             profile_timings.idwt_us += profile::elapsed_us(stage_start);
         }
         if let Some(samples) = tile_ctx.checked_line_samples.take() {
-            sample_bounds.record_streamed(samples, tile, header, tile_ctx)?;
+            sample_bounds.record_streamed(samples, tile, header, tile_ctx, storage)?;
         }
         // Finally, we store the raw samples for the tile area in the correct
         // location. Note that in case we have MCT, we are not applying it yet.
@@ -1477,7 +1477,7 @@ fn decode_components<'a>(
     }
     storage.line_check = reversible_exact::LineCheck::default();
     if data_check || streamed_check {
-        sample_bounds.finish(tile, header, tile_ctx)?;
+        sample_bounds.finish(tile, header, tile_ctx, storage)?;
     }
 
     Ok(())

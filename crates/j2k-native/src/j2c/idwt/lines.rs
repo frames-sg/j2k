@@ -23,7 +23,7 @@
 use alloc::vec::Vec;
 
 use super::super::codestream::WaveletTransform;
-use super::super::decode::DecompositionStorage;
+use super::super::decode::{DecodeAllocationBudget, DecompositionStorage};
 use super::super::rect::IntRect;
 use super::super::reversible_range::HeaderLevels;
 use super::banded::{
@@ -97,6 +97,20 @@ pub(crate) trait SubBandRows {
     /// samples, the rectangle they cover and their row stride. Rows outside
     /// the rectangle read as zero.
     fn samples(&self, sub_band: usize) -> (&[f32], IntRect, u32);
+
+    /// Reserve an exact-sample sidecar while this reader's storage is live.
+    /// Readers whose storage cannot grow after reconstruction starts use the
+    /// budget captured with the line plan. On-demand readers override this
+    /// to charge their current live storage immediately.
+    fn reserve_wide_samples(
+        &mut self,
+        wide: &mut Vec<i64>,
+        count: usize,
+        budget: &mut DecodeAllocationBudget,
+    ) -> Result<bool> {
+        budget.reserve_new(wide, count)?;
+        Ok(false)
+    }
 }
 
 /// Reads rows straight from sub-bands whose stored rectangles are decoded.
