@@ -188,7 +188,7 @@ struct WorkerWait {
 impl WorkerWait {
     fn gave_up(&self) -> bool {
         let gave_up = self.blocked >= worker_flush_wait();
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "macos"))]
         if gave_up {
             test_hooks::WORKER_GAVE_UP.set(test_hooks::WORKER_GAVE_UP.get() + 1);
         }
@@ -240,12 +240,12 @@ impl Drop for YieldingWaitGuard {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(not(all(test, target_os = "macos")))]
 const fn worker_flush_wait() -> Duration {
     WORKER_FLUSH_WAIT
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 fn worker_flush_wait() -> Duration {
     test_hooks::WORKER_FLUSH_WAIT_OVERRIDE
         .get()
@@ -514,7 +514,7 @@ fn decode_taken_request_alone(
     request: QueuedRequest,
 ) -> Result<Surface, Error> {
     let slot = request.output_slot;
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     test_hooks::inject_alone_fault()?;
     let mut requests =
         crate::batch_allocation::BatchMetadataBudget::new("J2K Metal flushed requests")
@@ -626,8 +626,24 @@ impl FlushedOutputs {
     }
 }
 
+const fn session_poisoned() -> Error {
+    Error::MetalStatePoisoned {
+        state: "J2K Metal session",
+    }
+}
+
+fn take_surface(session: &mut SessionState, slot: usize) -> Result<Surface, Error> {
+    session
+        .completed
+        .release(slot)
+        .flatten()
+        .ok_or_else(|| Error::MetalKernel {
+            message: format!("missing queued J2K Metal surface for slot {slot}"),
+        })?
+}
+
 /// Seams the scheduler tests use to observe and steer a worker's wait.
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod test_hooks {
     use std::{cell::Cell, time::Duration};
 
@@ -657,22 +673,6 @@ mod test_hooks {
             Some(AloneFault::Panic) => panic!("injected panic while decoding alone"),
         }
     }
-}
-
-const fn session_poisoned() -> Error {
-    Error::MetalStatePoisoned {
-        state: "J2K Metal session",
-    }
-}
-
-fn take_surface(session: &mut SessionState, slot: usize) -> Result<Surface, Error> {
-    session
-        .completed
-        .release(slot)
-        .flatten()
-        .ok_or_else(|| Error::MetalKernel {
-            message: format!("missing queued J2K Metal surface for slot {slot}"),
-        })?
 }
 
 #[cfg(all(test, target_os = "macos"))]

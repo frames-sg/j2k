@@ -7,7 +7,7 @@ use std::{collections::hash_map::RandomState, hash::BuildHasher, mem::size_of, s
 mod key;
 use key::OwnedPreparedPlanCacheKey;
 pub(crate) use key::PreparedPlanCacheKey;
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) use key::DIGEST_SAMPLED_BYTES;
 
 pub(crate) const PREPARED_PLAN_CACHE_MAX_HOST_BYTES: usize = 64 * 1024 * 1024;
@@ -520,7 +520,7 @@ where
         self.entries.len()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn digest_for_test(&self, key: PreparedPlanCacheKey<'_>) -> u64 {
         self.digest_builder.hash_one(key)
     }
