@@ -373,6 +373,12 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   takes 0.49 s), and at half size in 0.15 s instead of 0.2 s. Decoded pixels
   are unchanged.
 
+- Explicit Metal surface decodes of a tiled image now decode only a tile
+  group rejected by the Metal kernels through the native hooks, instead of
+  falling back the whole image. This lets large images complete when their
+  whole decoded components exceed the host allocation limit; caller-owned
+  Metal destinations remain strict and still return `MetalDirectFallback`.
+
 - **Behavior change:** under `Auto`, a half-size Metal decode of a
   codestream with more than one tile now runs on the CPU, as full RGB8
   decodes of such codestreams already did. The routing measurements cover

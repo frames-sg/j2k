@@ -4,8 +4,8 @@
 
 use super::*;
 use crate::decoder::tiled::{
-    planned_group_bytes_for_test, reset_tile_groups_for_test, set_tile_group_budget_for_test,
-    tile_groups_for_test,
+    hook_tile_groups_for_test, planned_group_bytes_for_test, reset_tile_groups_for_test,
+    set_rejected_tile_group_for_test, set_tile_group_budget_for_test, tile_groups_for_test,
 };
 
 mod bands;
@@ -235,6 +235,23 @@ impl GroupBudget {
 impl Drop for GroupBudget {
     fn drop(&mut self) {
         set_tile_group_budget_for_test(None);
+    }
+}
+
+/// Makes one tile group of each decode fail as a group whose code blocks
+/// the Metal kernels reject does, until the test ends.
+struct RejectedGroup;
+
+impl RejectedGroup {
+    fn set(index: usize) -> Self {
+        set_rejected_tile_group_for_test(Some(index));
+        Self
+    }
+}
+
+impl Drop for RejectedGroup {
+    fn drop(&mut self) {
+        set_rejected_tile_group_for_test(None);
     }
 }
 

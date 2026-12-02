@@ -101,3 +101,47 @@ fn tiled_decode_into_metal_writes_the_destination_rows() {
         }
     }
 }
+
+/// A tile group whose code blocks the Metal kernels reject fails a decode
+/// into a destination with `MetalDirectFallback`, which
+/// `decode_request_to_device` then decodes; the destination never takes the
+/// native decoder's hooks.
+#[test]
+fn tiled_decode_into_metal_of_a_rejected_group_is_a_direct_fallback() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let session = MetalBackendSession::system_default().expect("Metal session");
+    let fmt = PixelFormat::Rgb8;
+    let bytes = tiled_fixture(3, false);
+    let _budget = GroupBudget::set(budgeted_decode(&bytes, fmt).planned_bytes / 3);
+    let _rejected = RejectedGroup::set(1);
+    let (width, height) = DIMENSIONS;
+    let pitch = width as usize * fmt.bytes_per_pixel();
+    let buffer = j2k_metal_support::checked_shared_buffer_for_len::<u8>(
+        session.device(),
+        pitch * height as usize,
+    )
+    .expect("destination buffer");
+    let layout = MetalImageLayout::new(0, DIMENSIONS, pitch, fmt).expect("destination layout");
+    // SAFETY: the buffer is fresh and only this decode writes it until the
+    // decode returns.
+    let destination = unsafe { MetalImageDestination::from_exclusive_buffer(buffer, layout) }
+        .expect("destination");
+    reset_tile_groups_for_test();
+    let error = J2kDecoder::new(&bytes)
+        .expect("Metal decoder")
+        .decode_into_metal_with_session(&destination, &session)
+        .expect_err("a rejected group fails a destination decode");
+    assert!(
+        matches!(
+            error,
+            Error::MetalDirectFallback {
+                reason: MetalDirectFallbackReason::UnsupportedPlan,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(hook_tile_groups_for_test(), 0);
+}
