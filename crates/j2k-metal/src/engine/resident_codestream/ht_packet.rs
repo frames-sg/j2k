@@ -247,7 +247,7 @@ fn submit_ht_packet_stages(
         encoder.set_buffer(2, Some(&tier1_status_buffer), 0);
         encoder.set_buffer(3, Some(&packet_block_buffer), 0);
         encoder.set_bytes::<J2kResidentPacketBlockParams>(4, &resident_block_params);
-        encoder.dispatchThreads_threadsPerThreadgroup(
+        encoder.dispatch_threads(
             j2k_metal_support::mtl_size(resident_blocks.len() as u64, 1, 1),
             j2k_metal_support::mtl_size(
                 runtime
@@ -290,7 +290,7 @@ fn submit_ht_packet_stages(
     encoder.set_buffer(9, Some(&packet_descriptor_buffer), 0);
     encoder.set_buffer(10, Some(&state_block_buffer), 0);
     encoder.set_buffer(11, Some(&packet_payload_copy_job_buffer), 0);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(tile_count, 1, 1),
         j2k_metal_support::mtl_size(
             runtime
@@ -355,7 +355,7 @@ fn submit_ht_packet_stages(
     // Each tile's CAP magnitude bound comes from its packet blocks.
     encoder.set_buffer(5, Some(&packet_block_buffer), 0);
     encoder.set_buffer(6, Some(&packet_job_buffer), 0);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(tile_count, 1, 1),
         j2k_metal_support::mtl_size(
             runtime

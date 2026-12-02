@@ -2,14 +2,21 @@
 
 //! Collision-safe, byte-bounded prepared-plan cache.
 
-use std::{collections::hash_map::RandomState, hash::BuildHasher, mem::size_of};
+use std::{collections::hash_map::RandomState, hash::BuildHasher, mem::size_of, sync::Arc};
 
 mod key;
 use key::OwnedPreparedPlanCacheKey;
 pub(crate) use key::PreparedPlanCacheKey;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use key::DIGEST_SAMPLED_BYTES;
 
 pub(crate) const PREPARED_PLAN_CACHE_MAX_HOST_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const PREPARED_PLAN_CACHE_MAX_DEVICE_BYTES: usize = 256 * 1024 * 1024;
+/// Most entries whose keys share one digest and input length. A lookup
+/// compares the whole input of every such entry, and inputs that differ only
+/// outside the digest's sample always share a digest, so this bounds a
+/// lookup's work for crafted inputs.
+const PREPARED_PLAN_CACHE_MAX_ENTRIES_PER_DIGEST: usize = 4;
 
 #[derive(Debug)]
 pub(crate) enum PreparedPlanCacheError {
@@ -51,6 +58,15 @@ impl PreparedPlanCacheWeight {
 
 pub(crate) trait PreparedPlanCacheValue {
     fn retained_cache_weight(&self) -> Result<PreparedPlanCacheWeight, PreparedPlanCacheError>;
+
+    /// An allocation of `len` bytes that this value owns and counts in
+    /// [`Self::retained_cache_weight`], such as the codestream copy a plan's
+    /// payload ranges point into. A contents key whose bytes equal it shares
+    /// it instead of keeping its own copy.
+    fn owned_contents_candidate(&self, len: usize) -> Option<Arc<[u8]>> {
+        let _ = len;
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -58,6 +74,9 @@ pub(crate) enum PreparedPlanCacheInsert {
     Cached,
     SkippedDisabled,
     SkippedOversized,
+    /// The cache already holds the most entries a lookup compares for this
+    /// key's digest and input length.
+    SkippedCollision,
 }
 
 struct PreparedPlanCacheEntry<V> {
@@ -68,13 +87,34 @@ struct PreparedPlanCacheEntry<V> {
     last_used: u64,
 }
 
+/// The key of an insertion that replaces an existing entry's value.
+struct ReplacementKey<'a> {
+    borrowed: PreparedPlanCacheKey<'a>,
+    /// The owned key sharing the new value's copy of the key's bytes.
+    shared: Option<OwnedPreparedPlanCacheKey>,
+}
+
+/// The owned key for `key` that shares `value`'s own copy of the key's
+/// bytes instead of copying them, when `value` holds one.
+fn key_sharing_value_contents<V: PreparedPlanCacheValue>(
+    key: PreparedPlanCacheKey<'_>,
+    value: &V,
+) -> Option<OwnedPreparedPlanCacheKey> {
+    let contents = key.compared_contents()?;
+    let candidate = value.owned_contents_candidate(contents.len())?;
+    OwnedPreparedPlanCacheKey::sharing_value_contents(key, candidate)
+}
+
 /// Flat LRU prepared-plan cache with randomized digests and full-key validation.
 ///
-/// Digests are only lookup accelerators. Every hit compares the owned input and
-/// all semantic key fields. Host accounting includes copied-key capacities or
-/// retained input `Arc` allocations, entry-vector capacity, and each value's
-/// nested owners; device accounting uses each retained Metal buffer's reported
-/// length.
+/// Digests are only lookup accelerators, computed from a bounded sample of a
+/// contents key's bytes. Every hit compares the owned input and all semantic
+/// key fields, and at most [`PREPARED_PLAN_CACHE_MAX_ENTRIES_PER_DIGEST`]
+/// entries share a digest and input length. Host accounting includes copied-key capacities or retained
+/// input `Arc` allocations, entry-vector capacity, and each value's nested
+/// owners; a contents key that shares its value's own copy of the bytes adds
+/// nothing beyond the value. Device accounting uses each retained Metal
+/// buffer's reported length.
 pub(crate) struct PreparedPlanCache<V, S = RandomState> {
     entries: Vec<PreparedPlanCacheEntry<V>>,
     digest_builder: S,
@@ -153,20 +193,40 @@ where
         }
 
         let digest = self.digest_builder.hash_one(key);
+        let shared_key = key_sharing_value_contents(key, &value);
         if let Some(index) = self.find_index(digest, key) {
-            return self.replace(index, value, value_weight);
+            return self.replace(
+                index,
+                ReplacementKey {
+                    borrowed: key,
+                    shared: shared_key,
+                },
+                value,
+                value_weight,
+            );
         }
 
+        if self.colliding_entries(digest, key) >= PREPARED_PLAN_CACHE_MAX_ENTRIES_PER_DIGEST {
+            return Ok(PreparedPlanCacheInsert::SkippedCollision);
+        }
+
+        let requested_key_bytes = shared_key.as_ref().map_or_else(
+            || key.input_len(),
+            OwnedPreparedPlanCacheKey::input_capacity,
+        );
         let requested_metadata = self.requested_metadata_bytes()?;
         if requested_metadata
-            .checked_add(key.input_len())
+            .checked_add(requested_key_bytes)
             .and_then(|bytes| bytes.checked_add(value_weight.host_bytes))
             .is_none_or(|bytes| bytes > self.host_limit)
         {
             return Ok(PreparedPlanCacheInsert::SkippedOversized);
         }
 
-        let owned_key = OwnedPreparedPlanCacheKey::try_from_borrowed(key)?;
+        let owned_key = match shared_key {
+            Some(shared) => shared,
+            None => OwnedPreparedPlanCacheKey::try_from_borrowed(key)?,
+        };
         if !self.ensure_metadata_capacity()? {
             return Ok(PreparedPlanCacheInsert::SkippedOversized);
         }
@@ -210,17 +270,34 @@ where
     fn replace(
         &mut self,
         mut index: usize,
+        key: ReplacementKey<'_>,
         value: V,
         value_weight: PreparedPlanCacheWeight,
     ) -> Result<PreparedPlanCacheInsert, PreparedPlanCacheError> {
-        let key_bytes = self.entries[index].key.input_capacity();
-        let metadata = self.metadata_host_bytes()?;
-        if metadata
-            .checked_add(key_bytes)
-            .and_then(|bytes| bytes.checked_add(value_weight.host_bytes))
-            .is_none_or(|bytes| bytes > self.host_limit)
-            || value_weight.device_bytes > self.device_limit
-        {
+        let old_key_bytes = self.entries[index].key.input_capacity();
+        // A key that shares the replaced value's copy of its bytes needs a
+        // new owner: the new value's copy when it has one, else its own.
+        let needs_own_copy =
+            key.shared.is_none() && self.entries[index].key.shares_value_contents();
+        let requested_key_bytes = match &key.shared {
+            Some(shared) => shared.input_capacity(),
+            None if needs_own_copy => key.borrowed.input_len(),
+            None => old_key_bytes,
+        };
+        if !self.replacement_fits_alone(requested_key_bytes, value_weight)? {
+            return Ok(PreparedPlanCacheInsert::SkippedOversized);
+        }
+        let new_key = match key.shared {
+            Some(shared) => Some(shared),
+            None if needs_own_copy => {
+                Some(OwnedPreparedPlanCacheKey::try_from_borrowed(key.borrowed)?)
+            }
+            None => None,
+        };
+        let key_bytes = new_key
+            .as_ref()
+            .map_or(old_key_bytes, OwnedPreparedPlanCacheKey::input_capacity);
+        if !self.replacement_fits_alone(key_bytes, value_weight)? {
             return Ok(PreparedPlanCacheInsert::SkippedOversized);
         }
 
@@ -229,7 +306,9 @@ where
             let projected_host = self
                 .retained_host_bytes()?
                 .checked_sub(old_weight.host_bytes)
-                .and_then(|bytes| bytes.checked_add(value_weight.host_bytes));
+                .and_then(|bytes| bytes.checked_sub(old_key_bytes))
+                .and_then(|bytes| bytes.checked_add(value_weight.host_bytes))
+                .and_then(|bytes| bytes.checked_add(key_bytes));
             let projected_device = self
                 .device_bytes
                 .checked_sub(old_weight.device_bytes)
@@ -254,7 +333,9 @@ where
         self.entry_host_bytes = self
             .entry_host_bytes
             .checked_sub(old_weight.host_bytes)
+            .and_then(|bytes| bytes.checked_sub(old_key_bytes))
             .and_then(|bytes| bytes.checked_add(value_weight.host_bytes))
+            .and_then(|bytes| bytes.checked_add(key_bytes))
             .ok_or(PreparedPlanCacheError::Invariant(
                 "prepared-plan replacement host accounting overflow",
             ))?;
@@ -265,10 +346,28 @@ where
             .ok_or(PreparedPlanCacheError::Invariant(
                 "prepared-plan replacement device accounting overflow",
             ))?;
+        if let Some(new_key) = new_key {
+            self.entries[index].key = new_key;
+        }
         self.entries[index].value = value;
         self.entries[index].value_weight = value_weight;
         self.entries[index].last_used = self.next_access_stamp();
         Ok(PreparedPlanCacheInsert::Cached)
+    }
+
+    /// Whether a replacement entry of `key_bytes` and `value_weight` fits the
+    /// limits with no other entry cached.
+    fn replacement_fits_alone(
+        &self,
+        key_bytes: usize,
+        value_weight: PreparedPlanCacheWeight,
+    ) -> Result<bool, PreparedPlanCacheError> {
+        Ok(self
+            .metadata_host_bytes()?
+            .checked_add(key_bytes)
+            .and_then(|bytes| bytes.checked_add(value_weight.host_bytes))
+            .is_some_and(|bytes| bytes <= self.host_limit)
+            && value_weight.device_bytes <= self.device_limit)
     }
 
     fn ensure_metadata_capacity(&mut self) -> Result<bool, PreparedPlanCacheError> {
@@ -363,6 +462,16 @@ where
             .position(|entry| entry.digest == digest && entry.key.matches(key))
     }
 
+    /// Entries a lookup of `key` compares in full: those with its digest and
+    /// input length.
+    fn colliding_entries(&self, digest: u64, key: PreparedPlanCacheKey<'_>) -> usize {
+        let len = key.compared_len();
+        self.entries
+            .iter()
+            .filter(|entry| entry.digest == digest && entry.key.compared_len() == len)
+            .count()
+    }
+
     fn requested_metadata_bytes(&self) -> Result<usize, PreparedPlanCacheError> {
         self.entry_limit
             .checked_mul(size_of::<PreparedPlanCacheEntry<V>>())
@@ -409,6 +518,11 @@ where
 
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn digest_for_test(&self, key: PreparedPlanCacheKey<'_>) -> u64 {
+        self.digest_builder.hash_one(key)
     }
 
     #[cfg(test)]

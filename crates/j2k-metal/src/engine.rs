@@ -66,8 +66,8 @@ pub(crate) use self::direct_buffers::{
 use self::direct_buffers::{
     checked_buffer_copy_into, copied_recyclable_shared_slice_buffer, copied_slice_buffer,
     new_private_buffer, new_shared_buffer, new_shared_buffer_with_slice, read_completed_buffer,
-    take_classic_coefficients_scratch_buffer, take_classic_states_scratch_buffer,
-    zeroed_recyclable_shared_buffer, zeroed_shared_buffer,
+    slice_buffer_bytes, take_classic_coefficients_scratch_buffer,
+    take_classic_states_scratch_buffer, zeroed_recyclable_shared_buffer, zeroed_shared_buffer,
 };
 #[cfg(target_os = "macos")]
 mod reusable_heap;
@@ -246,8 +246,6 @@ pub(crate) use crate::profile_env::{
 
 #[cfg(target_os = "macos")]
 mod runtime;
-#[cfg(all(target_os = "macos", test))]
-pub(crate) use self::runtime::with_isolated_runtime_for_device_for_test;
 #[cfg(target_os = "macos")]
 use self::runtime::{
     commit_and_wait_metal, ensure_completed_metal, wait_for_completion_metal, with_runtime,
@@ -256,7 +254,11 @@ use self::runtime::{
 #[cfg(target_os = "macos")]
 pub(crate) use self::runtime::{
     current_runtime, current_runtime_device_registry_id, default_session,
-    runtime_initialization_error, with_runtime_for_session, MetalRuntime,
+    runtime_initialization_error, with_runtime_arc, with_runtime_for_session, MetalRuntime,
+};
+#[cfg(all(target_os = "macos", test))]
+pub(crate) use self::runtime::{
+    default_session_initialized_for_test, with_isolated_runtime_for_device_for_test,
 };
 #[cfg(all(target_os = "macos", test))]
 pub(crate) use j2k_metal_support::MetalSupportError;

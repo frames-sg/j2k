@@ -164,6 +164,9 @@ fn complete_ht_tile_supported(options: &EncodeOptions, plan: &SingleTilePlan) ->
         && plan.params.num_layers == 1
         // Whole-tile jobs have no precinct partition metadata.
         && options.precinct_exponents.is_empty()
+        // Whole-tile jobs carry one quantization table; the staged route
+        // preserves each component's QCD/QCC steps.
+        && options.irreversible_quantization_profile.is_none()
         // Whole-tile jobs do not carry byte targets or a pass-allocation contract.
         && options.quality_layer_byte_targets.is_empty()
         && !(plan.params.write_plt

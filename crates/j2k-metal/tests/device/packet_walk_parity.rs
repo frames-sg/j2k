@@ -727,7 +727,14 @@ fn half_resolution_skips_damaged_finest_packets_on_metal_as_on_the_cpu() {
 /// the CPU decode of the undamaged codestream.
 #[test]
 fn packets_of_precincts_without_code_blocks_are_left_unread_on_metal_as_on_the_cpu() {
-    if !should_run_metal_runtime() {
+    // The one-sample corner tile's empty sub-bands lie at the end of their
+    // buffers; Metal API validation aborts on a binding at a buffer's length.
+    if !should_run_metal_runtime()
+        || !j2k_test_support::run_under_metal_api_validation(
+            module_path!(),
+            "packets_of_precincts_without_code_blocks_are_left_unread_on_metal_as_on_the_cpu",
+        )
+    {
         return;
     }
 

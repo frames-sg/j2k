@@ -5,7 +5,8 @@ use std::sync::Arc;
 use criterion::Criterion;
 use j2k_core::{BackendKind, BackendRequest, DeviceSurface, Downscale, PixelFormat, Rect};
 use j2k_metal::{
-    J2kDecoder, MetalBackendSession, MetalDecodeRequest, MetalTileBatch, SurfaceResidency,
+    J2kDecoder, MetalBackendSession, MetalDecodeRequest, MetalSession, MetalTileBatch,
+    SurfaceResidency,
 };
 use j2k_test_support::{
     append_auto_routing_output as append_output, auto_routing_operation_label as operation_label,
@@ -16,36 +17,40 @@ use j2k_test_support::{
 
 use crate::assert_output_parity;
 
-const BATCH_SIZE: usize = 16;
+pub(crate) const BATCH_SIZE: usize = 16;
 
 pub(crate) struct DecodeCase<'a> {
-    id: &'a str,
-    bytes: &'a [u8],
-    fmt: PixelFormat,
-    dimensions: (u32, u32),
-    shared: Arc<[u8]>,
+    pub(crate) id: &'a str,
+    pub(crate) bytes: &'a [u8],
+    pub(crate) fmt: PixelFormat,
+    pub(crate) info: j2k_core::Info,
+    pub(crate) shared: Arc<[u8]>,
 }
 
 impl<'a> DecodeCase<'a> {
     pub(crate) fn new(workload: &'a AutoRoutingWorkload) -> Self {
+        Self::try_new(workload).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    pub(crate) fn try_new(workload: &'a AutoRoutingWorkload) -> Result<Self, String> {
         let fmt = pixel_format(workload.pixel_format);
         let info = j2k::J2kDecoder::inspect(&workload.bytes)
-            .unwrap_or_else(|error| panic!("inspect decode workload {}: {error}", workload.id));
+            .map_err(|error| format!("inspect decode workload {}: {error}", workload.id))?;
         let support = j2k::J2kDecoder::inspect_support(&workload.bytes)
-            .unwrap_or_else(|error| panic!("inspect decode support {}: {error}", workload.id));
+            .map_err(|error| format!("inspect decode support {}: {error}", workload.id))?;
         validate_auto_routing_decode_identity(
             workload,
             support.transfer_syntax,
             support.payload_kind,
         )
-        .unwrap_or_else(|error| panic!("validate decode workload {}: {error}", workload.id));
-        Self {
+        .map_err(|error| format!("validate decode workload {}: {error}", workload.id))?;
+        Ok(Self {
             id: &workload.id,
             bytes: &workload.bytes,
             fmt,
-            dimensions: info.dimensions,
+            info,
             shared: Arc::from(workload.bytes.clone()),
-        }
+        })
     }
 }
 
@@ -103,27 +108,52 @@ fn decode_once(
     session: &MetalBackendSession,
 ) -> Result<Vec<u8>, String> {
     if operation == AutoRoutingOperation::BatchDecode {
-        return decode_batch_once(case, backend);
+        return decode_batch_once(&[Arc::clone(&case.shared)], case.fmt, backend, None);
     }
     let request = decode_request(case, operation, backend)?;
-    let mut decoder = J2kDecoder::new(case.bytes).map_err(|error| error.to_string())?;
+    decode_bytes_once(case.bytes, request, session)
+}
+
+pub(crate) fn decode_bytes_once(
+    bytes: &[u8],
+    request: MetalDecodeRequest,
+    session: &MetalBackendSession,
+) -> Result<Vec<u8>, String> {
+    let mut decoder = J2kDecoder::new(bytes).map_err(|error| error.to_string())?;
     let surface = decoder
         .decode_request_to_device_with_session(request, session)
         .map_err(|error| error.to_string())?;
-    assert_surface_route(&surface, backend)?;
+    assert_surface_route(&surface, request.backend)?;
     surface
         .as_bytes()
         .map(std::borrow::Cow::into_owned)
         .map_err(|error| error.to_string())
 }
 
-fn decode_batch_once(case: &DecodeCase<'_>, backend: BackendRequest) -> Result<Vec<u8>, String> {
-    let mut batch = MetalTileBatch::with_capacity(BATCH_SIZE);
-    for _ in 0..BATCH_SIZE {
+/// Decodes a batch of `BATCH_SIZE` full images through one `MetalTileBatch`.
+/// One input repeats that codestream for every slot; `BATCH_SIZE` inputs are
+/// decoded once each.
+///
+/// Without a session, as the routing evidence measures it, the batch uses a
+/// default session, which prepares every codestream again. With one, the
+/// batch reuses that session's cached plans.
+pub(crate) fn decode_batch_once(
+    inputs: &[Arc<[u8]>],
+    fmt: PixelFormat,
+    backend: BackendRequest,
+    session: Option<&MetalBackendSession>,
+) -> Result<Vec<u8>, String> {
+    let mut batch = match session {
+        Some(session) => {
+            MetalTileBatch::with_session(MetalSession::with_backend_session(session.clone()))
+        }
+        None => MetalTileBatch::with_capacity(BATCH_SIZE),
+    };
+    for slot in 0..BATCH_SIZE {
         batch
             .push_shared_tile_request(
-                Arc::clone(&case.shared),
-                MetalDecodeRequest::full(case.fmt, backend),
+                Arc::clone(&inputs[slot % inputs.len()]),
+                MetalDecodeRequest::full(fmt, backend),
             )
             .map_err(|error| error.to_string())?;
     }
@@ -152,7 +182,7 @@ fn decode_request(
         AutoRoutingOperation::FullDecode => Ok(MetalDecodeRequest::full(case.fmt, backend)),
         AutoRoutingOperation::RoiDecode => Ok(MetalDecodeRequest::region(
             case.fmt,
-            benchmark_roi(case.dimensions),
+            benchmark_roi(case.info.dimensions),
             backend,
         )),
         AutoRoutingOperation::ScaledDecode => Ok(MetalDecodeRequest::scaled(
@@ -206,7 +236,7 @@ fn benchmark_roi(dimensions: (u32, u32)) -> Rect {
     }
 }
 
-const fn pixel_format(format: AutoRoutingPixelFormat) -> PixelFormat {
+pub(crate) const fn pixel_format(format: AutoRoutingPixelFormat) -> PixelFormat {
     match format {
         AutoRoutingPixelFormat::Gray8 => PixelFormat::Gray8,
         AutoRoutingPixelFormat::Rgb8 => PixelFormat::Rgb8,

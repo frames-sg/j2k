@@ -113,6 +113,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Encoding
 
+- `j2k-native` now rejects encode requests with more than 7 guard bits,
+  which do not fit in the JPEG 2000 quantization marker field. Such requests
+  could produce a classic codestream that failed to decode or fail HTJ2K
+  self-validation. ([#356](https://github.com/frames-sg/j2k/issues/356))
+
 - Reversible 5/3 lossless encodes now dynamically raise a subband's `QCD`
   or `QCC` exponent when multi-level lifting coefficients exceed the
   nominal bitplane range, fixing failures on high-contrast 8- and 12-bit
@@ -154,12 +159,53 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### GPU
 
+- Lossy HTJ2K GPU encodes with a per-component quantization profile now use
+  the staged device pipeline, preserving each component's QCD/QCC steps.
+  The whole-tile route used one component's table for every component and
+  could produce a codestream that failed to decode.
+  ([#357](https://github.com/frames-sg/j2k/issues/357))
+
 - **Behavior change:** `CudaLosslessEncoder::encode` with
   `EncodeBackendPreference::Auto` now uses CUDA only for image shapes where
   CUDA was measured to be faster than the CPU, the same way decode routing
   works. No shape qualifies yet, so `Auto` encodes on the CPU: CUDA-assisted
   lossless encode was slower than the CPU in every case we measured. Use
   `EncodeBackendPreference::RequireDevice` to force CUDA.
+
+- `MetalTileBatch::with_session` creates a tile batch that decodes on a
+  `MetalBackendSession`, so tiles reuse that session's queue and cached
+  plans.
+
+- Metal decodes on a `MetalBackendSession` no longer hash the whole
+  codestream to find a cached plan, and a cached HTJ2K plan no longer keeps
+  a second copy of the codestream. On an Apple M5 Max, a full decode of a
+  4096 x 2048 HTJ2K lossless image (12 MB) went from 4.1 ms to 2.1 ms, and
+  512 x 512 decodes are 5 to 15% faster. Batches of distinct full images
+  prepare their plans in parallel.
+
+- Waiting on Metal submissions no longer holds the `MetalSession` lock while
+  the batch decodes, so Rayon tasks that share one `MetalSession` can queue
+  and wait on tiles without deadlocking.
+
+- An explicit Metal decode into a pixel format the image's colour space
+  can't be written in, such as RGB8 for an image of 16 components, now
+  fails before any GPU work with the error the CPU decoder returns. Before,
+  Metal decoded every component first; a 50 KB file with 16,384 components
+  took 12 seconds to fail.
+
+- Explicit Metal decodes into Gray16 or RGB16, including `MetalTileBatch`
+  requests, now fail with the CPU decoder's error for images whose
+  components have different precisions. Before, Metal returned samples the
+  CPU decoder refuses to produce.
+
+- Metal decodes and encodes no longer issue commands that Metal API
+  validation (on in Xcode debug runs) rejects by aborting the process:
+  compute dispatches with an empty grid, buffers bound at their end or
+  shorter than one element, heap requests larger than the heap, and
+  two-dimensional threadgroups for one-dimensional kernels. Images whose
+  tiles have empty resolution levels or sub-bands, such as small edge tiles,
+  classic code blocks with no coding passes, large region decodes, and
+  lossless encodes did this.
 
 ### Python
 

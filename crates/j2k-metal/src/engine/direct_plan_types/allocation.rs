@@ -78,6 +78,11 @@ impl PreparedDirectGrayscalePlan {
         collect_referenced_inputs(self, &mut inputs);
         referenced_input_total(&inputs)
     }
+
+    /// An encoded input of `len` bytes that HT payload ranges point into.
+    pub(crate) fn referenced_input_of_len(&self, len: usize) -> Option<std::sync::Arc<[u8]>> {
+        referenced_sources(self).find_map(|input| (input.len() == len).then(|| input.clone()))
+    }
 }
 
 impl PreparedDirectColorPlan {
@@ -102,6 +107,14 @@ impl PreparedDirectColorPlan {
         referenced_input_total(&inputs)
     }
 
+    /// [`PreparedDirectGrayscalePlan::referenced_input_of_len`] over all
+    /// components.
+    pub(crate) fn referenced_input_of_len(&self, len: usize) -> Option<std::sync::Arc<[u8]>> {
+        self.component_plans
+            .iter()
+            .find_map(|component| component.referenced_input_of_len(len))
+    }
+
     pub(crate) fn disable_dynamic_cpu_tier1_retention(&self) -> Result<(), crate::Error> {
         for component in &self.component_plans {
             component.disable_cpu_tier1_retention()?;
@@ -110,23 +123,31 @@ impl PreparedDirectColorPlan {
     }
 }
 
-fn collect_referenced_inputs<'plan>(
-    plan: &'plan PreparedDirectGrayscalePlan,
-    inputs: &mut Vec<&'plan std::sync::Arc<[u8]>>,
-) {
+/// The inputs `plan`'s HT payload ranges point into, repeats included.
+fn referenced_sources(
+    plan: &PreparedDirectGrayscalePlan,
+) -> impl Iterator<Item = &std::sync::Arc<[u8]>> {
     let sub_bands = plan.steps.iter().filter_map(|step| match step {
         PreparedDirectGrayscaleStep::HtSubBand(sub_band) => Some(&sub_band.payload_source),
         _ => None,
     });
     let groups = plan.ht_groups.iter().map(|group| &group.payload_source);
-    for source in sub_bands.chain(groups) {
-        if let PreparedHtPayloadSource::Referenced { input, .. } = source {
-            if !inputs
-                .iter()
-                .any(|seen| std::sync::Arc::ptr_eq(seen, input))
-            {
-                inputs.push(input);
-            }
+    sub_bands.chain(groups).filter_map(|source| match source {
+        PreparedHtPayloadSource::Referenced { input, .. } => Some(input),
+        PreparedHtPayloadSource::Contiguous(_) => None,
+    })
+}
+
+fn collect_referenced_inputs<'plan>(
+    plan: &'plan PreparedDirectGrayscalePlan,
+    inputs: &mut Vec<&'plan std::sync::Arc<[u8]>>,
+) {
+    for input in referenced_sources(plan) {
+        if !inputs
+            .iter()
+            .any(|seen| std::sync::Arc::ptr_eq(seen, input))
+        {
+            inputs.push(input);
         }
     }
 }

@@ -12,7 +12,7 @@ use super::heuristics::{
 use super::{
     decode_cpu_host_batch, decode_distinct_full_color_batch, decode_distinct_full_grayscale_batch,
     decode_distinct_region_scaled_direct_batch, decode_individual, decode_repeated_full_color,
-    decode_repeated_full_grayscale, QueuedRequest, SessionState,
+    decode_repeated_full_grayscale, BatchCompletions, QueuedRequest,
 };
 
 struct PendingBatchProfile {
@@ -42,48 +42,52 @@ impl PendingBatchProfile {
     }
 }
 
-fn complete_cpu_host_fallback(session: &mut SessionState, requests: Vec<QueuedRequest>) {
+fn complete_cpu_host_fallback(completions: &mut BatchCompletions, requests: Vec<QueuedRequest>) {
     if requests.len() > 1 {
         if let Some(Ok(surfaces)) = decode_cpu_host_batch(&requests) {
-            if complete_batch_surfaces(session, &requests, surfaces) {
+            if complete_batch_surfaces(completions, &requests, surfaces) {
                 return;
             }
         }
     }
     for request in requests {
-        session.submissions = session.submissions.saturating_add(1);
-        session.completed[request.output_slot] = Some(decode_individual(&request, None));
+        completions.submissions = completions.submissions.saturating_add(1);
+        completions
+            .completed
+            .set(request.output_slot, decode_individual(&request, None));
     }
 }
 
 fn complete_batch_surfaces(
-    session: &mut SessionState,
+    completions: &mut BatchCompletions,
     requests: &[QueuedRequest],
     surfaces: Vec<Surface>,
 ) -> bool {
     if surfaces.len() != requests.len() {
         return false;
     }
-    session.submissions = session.submissions.saturating_add(1);
+    completions.submissions = completions.submissions.saturating_add(1);
     for (request, surface) in requests.iter().zip(surfaces) {
-        session.completed[request.output_slot] = Some(Ok(surface));
+        completions.completed.set(request.output_slot, Ok(surface));
     }
     true
 }
 
 pub(super) fn complete_device_failure(
-    session: &mut SessionState,
+    completions: &mut BatchCompletions,
     requests: &[QueuedRequest],
     source: &crate::Error,
 ) {
-    session.submissions = session.submissions.saturating_add(1);
+    completions.submissions = completions.submissions.saturating_add(1);
     for request in requests {
-        session.completed[request.output_slot] = Some(Err(source.clone()));
+        completions
+            .completed
+            .set(request.output_slot, Err(source.clone()));
     }
 }
 
 fn complete_device_result(
-    session: &mut SessionState,
+    completions: &mut BatchCompletions,
     requests: &[QueuedRequest],
     decoded: Option<Result<Vec<Surface>, crate::Error>>,
 ) -> bool {
@@ -94,9 +98,9 @@ fn complete_device_result(
             ..
         })) => false,
         Some(Ok(surfaces)) => {
-            if !complete_batch_surfaces(session, requests, surfaces) {
+            if !complete_batch_surfaces(completions, requests, surfaces) {
                 complete_device_failure(
-                    session,
+                    completions,
                     requests,
                     &crate::Error::MetalStateInvariant {
                         state: "J2K Metal batch output",
@@ -107,14 +111,14 @@ fn complete_device_result(
             true
         }
         Some(Err(error)) => {
-            complete_device_failure(session, requests, &error);
+            complete_device_failure(completions, requests, &error);
             true
         }
     }
 }
 
 pub(super) fn process_batch(
-    session: &mut SessionState,
+    completions: &mut BatchCompletions,
     grouped: GroupedRequests,
     backend: Option<&MetalBackendSession>,
 ) {
@@ -128,7 +132,7 @@ pub(super) fn process_batch(
         None
     };
 
-    process_batch_inner(session, route, requests, backend);
+    process_batch_inner(completions, route, requests, backend);
 
     if let Some(pending) = pending_profile {
         profile::emit_metal_batch_profile_row(
@@ -142,86 +146,102 @@ pub(super) fn process_batch(
                 backend: pending.backend,
                 fmt: pending.fmt,
                 request_count,
-                output_count: profile_completed_output_count(session, &pending.output_slots),
+                output_count: profile_completed_output_count(completions, &pending.output_slots),
                 elapsed_us: profile::elapsed_us(started),
-                outcome: profile_completed_outcome(session, &pending.output_slots),
+                outcome: profile_completed_outcome(completions, &pending.output_slots),
             },
         );
     }
 }
 
 fn process_batch_inner(
-    session: &mut SessionState,
+    completions: &mut BatchCompletions,
     route: BatchRoute,
     requests: Vec<QueuedRequest>,
     backend: Option<&MetalBackendSession>,
 ) {
     if route == BatchRoute::AutoRegionScaledDirectCpu {
-        complete_cpu_host_fallback(session, requests);
+        complete_cpu_host_fallback(completions, requests);
         return;
     }
 
-    // The grouped Metal routes below do not check precision; each request's
-    // own route keeps components wider than Metal decodes exactly on the CPU
-    // for Auto and rejects them for explicit Metal.
-    if requests
-        .iter()
-        .any(|request| crate::routing::exceeds_metal_decode_precision(&request.input))
-    {
+    // The grouped Metal routes below do not check precision or whether the
+    // CPU writes the image in the requested format; each request's own route
+    // keeps components wider than Metal decodes exactly on the CPU for Auto
+    // and rejects them for explicit Metal, and returns the CPU's error for an
+    // output the CPU refuses.
+    if requests.iter().any(|request| {
+        crate::routing::exceeds_metal_decode_precision(&request.input)
+            || output_layout_is_rejected(request)
+    }) {
         for request in requests {
-            session.submissions = session.submissions.saturating_add(1);
-            session.completed[request.output_slot] = Some(decode_individual(&request, backend));
+            completions.submissions = completions.submissions.saturating_add(1);
+            completions
+                .completed
+                .set(request.output_slot, decode_individual(&request, backend));
         }
         return;
     }
 
     if can_decode_requests_as_repeated_full_grayscale_batch(&requests) {
         let decoded = decode_repeated_full_grayscale(&requests[0], requests.len(), backend);
-        if complete_device_result(session, &requests, decoded) {
+        if complete_device_result(completions, &requests, decoded) {
             return;
         }
     }
 
     if can_decode_requests_as_repeated_full_color_batch(&requests) {
         let decoded = decode_repeated_full_color(&requests[0], requests.len(), backend);
-        if complete_device_result(session, &requests, decoded) {
+        if complete_device_result(completions, &requests, decoded) {
             return;
         }
     }
 
     if requests.len() > 1 {
         let decoded = decode_distinct_full_grayscale_batch(&requests, backend);
-        if complete_device_result(session, &requests, decoded) {
+        if complete_device_result(completions, &requests, decoded) {
             return;
         }
     }
 
     if requests.len() > 1 {
         let decoded = decode_distinct_full_color_batch(&requests, backend);
-        if complete_device_result(session, &requests, decoded) {
+        if complete_device_result(completions, &requests, decoded) {
             return;
         }
     }
 
     if requests.len() > 1 {
         let decoded = decode_distinct_region_scaled_direct_batch(&requests, backend);
-        if complete_device_result(session, &requests, decoded) {
+        if complete_device_result(completions, &requests, decoded) {
             return;
         }
     }
 
     if requests.len() > 1 {
         if let Some(Ok(surfaces)) = decode_cpu_host_batch(&requests) {
-            if complete_batch_surfaces(session, &requests, surfaces) {
+            if complete_batch_surfaces(completions, &requests, surfaces) {
                 return;
             }
         }
     }
 
     for request in requests {
-        session.submissions = session.submissions.saturating_add(1);
-        session.completed[request.output_slot] = Some(decode_individual(&request, backend));
+        completions.submissions = completions.submissions.saturating_add(1);
+        completions
+            .completed
+            .set(request.output_slot, decode_individual(&request, backend));
     }
+}
+
+#[cfg(target_os = "macos")]
+fn output_layout_is_rejected(request: &QueuedRequest) -> bool {
+    crate::decoder::output_layout_is_rejected(&request.input, request.fmt)
+}
+
+#[cfg(not(target_os = "macos"))]
+const fn output_layout_is_rejected(_request: &QueuedRequest) -> bool {
+    false
 }
 
 fn uniform_profile_value<T: Copy + Eq>(
@@ -238,14 +258,14 @@ fn uniform_profile_value<T: Copy + Eq>(
     }
 }
 
-fn profile_completed_output_count(session: &SessionState, slots: &[usize]) -> usize {
+fn profile_completed_output_count(completions: &BatchCompletions, slots: &[usize]) -> usize {
     slots
         .iter()
-        .filter(|&&slot| session.completed.get(slot).is_some_and(Option::is_some))
+        .filter(|&&slot| completions.completed.get(slot).is_some_and(Option::is_some))
         .count()
 }
 
-fn profile_completed_outcome(session: &SessionState, slots: &[usize]) -> &'static str {
+fn profile_completed_outcome(completions: &BatchCompletions, slots: &[usize]) -> &'static str {
     let mut ok_count = 0usize;
     let mut err_count = 0usize;
     let mut cpu_count = 0usize;
@@ -253,7 +273,7 @@ fn profile_completed_outcome(session: &SessionState, slots: &[usize]) -> &'stati
     let mut pending_count = 0usize;
 
     for &slot in slots {
-        match session.completed.get(slot).and_then(Option::as_ref) {
+        match completions.completed.get(slot).and_then(Option::as_ref) {
             Some(Ok(surface)) => {
                 ok_count = ok_count.saturating_add(1);
                 match surface.backend {
@@ -318,17 +338,15 @@ mod tests {
             })),
         ] {
             let requests = requests(true);
-            let mut session = SessionState::default();
-            for _ in &requests {
-                session
-                    .completed
-                    .try_reserve_slot("test batch outputs")
-                    .unwrap();
-                session.completed.allocate().unwrap();
-            }
-            assert!(!complete_device_result(&mut session, &requests, decoded,));
-            assert_eq!(session.submissions, 0);
-            assert!(session.completed.iter().all(Option::is_none));
+            let mut completions =
+                BatchCompletions::try_for_requests(&requests).expect("flushed outputs");
+            assert!(!complete_device_result(
+                &mut completions,
+                &requests,
+                decoded,
+            ));
+            assert_eq!(completions.submissions, 0);
+            assert!(completions.completed.iter().all(Option::is_none));
         }
     }
 
@@ -388,21 +406,15 @@ mod tests {
                 let expected_flags = flags(expected);
                 let expected_message = expected.to_string();
                 let requests = requests(distinct);
-                let mut session = SessionState::default();
-                for _ in &requests {
-                    session
-                        .completed
-                        .try_reserve_slot("test batch outputs")
-                        .unwrap();
-                    session.completed.allocate().unwrap();
-                }
+                let mut completions =
+                    BatchCompletions::try_for_requests(&requests).expect("flushed outputs");
                 assert!(complete_device_result(
-                    &mut session,
+                    &mut completions,
                     &requests,
                     Some(decoded)
                 ));
-                assert_eq!(session.submissions, 1);
-                for result in session.completed.iter() {
+                assert_eq!(completions.submissions, 1);
+                for result in completions.completed.iter() {
                     let Some(Err(error)) = result else {
                         panic!("a selected failure must complete every request");
                     };

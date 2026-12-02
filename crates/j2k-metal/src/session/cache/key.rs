@@ -48,7 +48,7 @@ impl Hash for PreparedPlanCacheKey<'_> {
         match self.input {
             PreparedPlanInput::Contents(input) => {
                 0_u8.hash(state);
-                input.hash(state);
+                hash_contents_sample(input, state);
             }
             PreparedPlanInput::ArcIdentity(input) => {
                 1_u8.hash(state);
@@ -57,6 +57,50 @@ impl Hash for PreparedPlanCacheKey<'_> {
             }
         }
     }
+}
+
+/// Bytes of an input's start that its digest covers: the main header of
+/// typical codestreams.
+const DIGEST_PREFIX_BYTES: usize = 4096;
+/// Bytes of an input's end that its digest covers.
+const DIGEST_SUFFIX_BYTES: usize = 1024;
+/// Evenly spaced windows of the rest of the input that its digest covers.
+const DIGEST_WINDOWS: usize = 64;
+const DIGEST_WINDOW_BYTES: usize = 64;
+/// Inputs up to this length are hashed whole.
+pub(crate) const DIGEST_SAMPLED_BYTES: usize =
+    DIGEST_PREFIX_BYTES + DIGEST_SUFFIX_BYTES + DIGEST_WINDOWS * DIGEST_WINDOW_BYTES;
+
+/// Hashes the length and a bounded sample of `input`: its start, its end,
+/// and evenly spaced windows in between.
+///
+/// The digest only narrows the candidates a lookup compares; every hit
+/// still compares the whole input. Hashing a fixed sample instead of every
+/// byte keeps a lookup's cost independent of the codestream size; inputs
+/// that differ only outside the sample share a digest and are told apart by
+/// that comparison, which the cache makes for at most
+/// [`PREPARED_PLAN_CACHE_MAX_ENTRIES_PER_DIGEST`](super::PREPARED_PLAN_CACHE_MAX_ENTRIES_PER_DIGEST)
+/// entries per lookup.
+fn hash_contents_sample<H: Hasher>(input: &[u8], state: &mut H) {
+    input.len().hash(state);
+    if input.len() <= DIGEST_SAMPLED_BYTES {
+        state.write(input);
+        return;
+    }
+    let (prefix, rest) = input.split_at(DIGEST_PREFIX_BYTES);
+    let (middle, suffix) = rest.split_at(rest.len() - DIGEST_SUFFIX_BYTES);
+    state.write(prefix);
+    // `middle` is longer than DIGEST_WINDOWS * DIGEST_WINDOW_BYTES, so the
+    // stride is at least one window and every window lies inside it.
+    let stride = middle.len() / DIGEST_WINDOWS;
+    for window in middle
+        .chunks(stride)
+        .take(DIGEST_WINDOWS)
+        .map(|chunk| &chunk[..DIGEST_WINDOW_BYTES])
+    {
+        state.write(window);
+    }
+    state.write(suffix);
 }
 
 impl<'a> PreparedPlanCacheKey<'a> {
@@ -159,10 +203,29 @@ impl<'a> PreparedPlanCacheKey<'a> {
             PreparedPlanInput::ArcIdentity(input) => retained_arc_bytes(input),
         }
     }
+
+    /// Length of the input this key compares or identifies.
+    pub(super) fn compared_len(self) -> usize {
+        match self.input {
+            PreparedPlanInput::Contents(input) => input.len(),
+            PreparedPlanInput::ArcIdentity(input) => input.len(),
+        }
+    }
+
+    /// The bytes a contents key compares, or `None` for an identity key.
+    pub(super) const fn compared_contents(self) -> Option<&'a [u8]> {
+        match self.input {
+            PreparedPlanInput::Contents(input) => Some(input),
+            PreparedPlanInput::ArcIdentity(_) => None,
+        }
+    }
 }
 
 enum OwnedPreparedPlanInput {
     Contents(Vec<u8>),
+    /// Contents held in an allocation the cached value owns and counts in
+    /// its own weight.
+    ValueContents(Arc<[u8]>),
     ArcIdentity(Arc<[u8]>),
 }
 
@@ -190,14 +253,37 @@ impl OwnedPreparedPlanCacheKey {
                 OwnedPreparedPlanInput::ArcIdentity(source.clone())
             }
         };
-        Ok(Self {
+        Ok(Self::with_input(key, input))
+    }
+
+    /// A contents key that shares `input`, an allocation the cached value
+    /// owns and counts in its weight, instead of copying the key's bytes.
+    ///
+    /// Returns `None` unless `key` is a contents key whose bytes equal
+    /// `input`.
+    pub(super) fn sharing_value_contents(
+        key: PreparedPlanCacheKey<'_>,
+        input: Arc<[u8]>,
+    ) -> Option<Self> {
+        (key.compared_contents()? == input.as_ref())
+            .then(|| Self::with_input(key, OwnedPreparedPlanInput::ValueContents(input)))
+    }
+
+    fn with_input(key: PreparedPlanCacheKey<'_>, input: OwnedPreparedPlanInput) -> Self {
+        Self {
             input,
             format: key.format,
             roi: key.roi,
             reduction_levels: key.reduction_levels,
             request: key.request,
             kind: key.kind,
-        })
+        }
+    }
+
+    /// Whether the key's bytes belong to the cached value, so the entry
+    /// needs its own copy before that value is replaced.
+    pub(super) const fn shares_value_contents(&self) -> bool {
+        matches!(self.input, OwnedPreparedPlanInput::ValueContents(_))
     }
 
     pub(super) fn matches(&self, key: PreparedPlanCacheKey<'_>) -> bool {
@@ -205,10 +291,16 @@ impl OwnedPreparedPlanCacheKey {
             (OwnedPreparedPlanInput::Contents(owned), PreparedPlanInput::Contents(input)) => {
                 owned.as_slice() == input
             }
+            (OwnedPreparedPlanInput::ValueContents(owned), PreparedPlanInput::Contents(input)) => {
+                owned.as_ref() == input
+            }
             (OwnedPreparedPlanInput::ArcIdentity(owned), PreparedPlanInput::ArcIdentity(input)) => {
                 Arc::ptr_eq(owned, input)
             }
-            (OwnedPreparedPlanInput::Contents(_), PreparedPlanInput::ArcIdentity(_))
+            (
+                OwnedPreparedPlanInput::Contents(_) | OwnedPreparedPlanInput::ValueContents(_),
+                PreparedPlanInput::ArcIdentity(_),
+            )
             | (OwnedPreparedPlanInput::ArcIdentity(_), PreparedPlanInput::Contents(_)) => false,
         };
         input_matches
@@ -219,9 +311,20 @@ impl OwnedPreparedPlanCacheKey {
             && self.kind == key.kind
     }
 
+    /// Length of the input this key compares or identifies.
+    pub(super) fn compared_len(&self) -> usize {
+        match &self.input {
+            OwnedPreparedPlanInput::Contents(input) => input.len(),
+            OwnedPreparedPlanInput::ValueContents(input)
+            | OwnedPreparedPlanInput::ArcIdentity(input) => input.len(),
+        }
+    }
+
+    /// Host bytes the key retains beyond its cached value's weight.
     pub(super) fn input_capacity(&self) -> usize {
         match &self.input {
             OwnedPreparedPlanInput::Contents(input) => input.capacity(),
+            OwnedPreparedPlanInput::ValueContents(_) => 0,
             OwnedPreparedPlanInput::ArcIdentity(input) => retained_arc_bytes(input),
         }
     }

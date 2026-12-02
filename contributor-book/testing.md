@@ -64,6 +64,15 @@ They set the gates, fail on any skip marker, and check that the required named
 tests actually ran. `--mode full` is the release-grade run. When a pull request
 needs them is in [CI and GPU validation](ci.md).
 
+Metal API validation (`MTL_DEBUG_LAYER=1` with `METAL_DEVICE_WRAPPER_TYPE=1`,
+which Xcode turns on for debug runs) aborts the process at an invalid command,
+such as a dispatch of an empty grid or a buffer shorter than its kernel
+argument. A Metal test that must stay valid under it calls
+`j2k_test_support::run_under_metal_api_validation` after its gate: the test
+reruns itself in a child process with validation on and fails if the child
+does. To check a whole suite, set both variables for the run; an abort names
+the failed command.
+
 ## Framework adapter tests
 
 `j2k-ml` and `j2k-mpsgraph` have portable tests that run anywhere and GPU

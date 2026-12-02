@@ -32,6 +32,8 @@ pub(crate) use direct_paths::{
     decode_full_grayscale_batch_direct_to_device_routed, is_direct_runtime_fallback_error,
 };
 #[cfg(target_os = "macos")]
+pub(crate) use routes::output_layout_is_rejected;
+#[cfg(target_os = "macos")]
 pub(crate) fn prepare_full_grayscale_direct_plan_with_session(
     input: &[u8],
     fmt: PixelFormat,

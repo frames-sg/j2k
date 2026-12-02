@@ -106,9 +106,17 @@ fn explicit_metal_region_scaled_rgb_matches_host_decode() {
     );
 }
 
+/// A later buffer of this decode is larger than the reusable heap an earlier
+/// one came from; Metal API validation aborts on a heap request larger than
+/// the heap.
 #[test]
 fn explicit_metal_region_scaled_rgb_large_cropped_matches_host_decode() {
-    if !should_run_metal_runtime() {
+    if !should_run_metal_runtime()
+        || !j2k_test_support::run_under_metal_api_validation(
+            module_path!(),
+            "explicit_metal_region_scaled_rgb_large_cropped_matches_host_decode",
+        )
+    {
         return;
     }
 

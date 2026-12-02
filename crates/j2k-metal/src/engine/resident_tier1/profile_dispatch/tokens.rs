@@ -93,7 +93,7 @@ pub(in crate::engine) fn dispatch_classic_tier1_split_token_emit_for_cpu_pack(
     encoder.set_bytes::<u32>(7, &raw_token_stride_bytes);
     encoder.set_bytes::<u32>(8, &token_segment_stride);
     encoder.set_bytes::<u32>(9, &job_count);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(u64::from(job_count), 1, 1),
         j2k_metal_support::mtl_size(
             runtime
@@ -331,7 +331,7 @@ pub(in crate::engine) fn dispatch_classic_tier1_token_emit_for_gpu_pack(
     encoder.set_bytes::<u32>(5, &token_stride_bytes);
     encoder.set_bytes::<u32>(6, &token_segment_stride);
     encoder.set_bytes::<u32>(7, &job_count);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(u64::from(job_count), 1, 1),
         j2k_metal_support::mtl_size(
             runtime.profile()?.token_emit.threadExecutionWidth().max(1) as u64,
@@ -408,7 +408,7 @@ fn dispatch_classic_tier1_token_pack_from_buffers(
             (pipeline, token_buffers.job_count)
         }
     };
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(u64::from(job_count), 1, 1),
         j2k_metal_support::mtl_size(pipeline.threadExecutionWidth().max(1) as u64, 1, 1),
     );

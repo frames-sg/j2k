@@ -25,7 +25,7 @@ pub struct EncodeOptions {
     pub code_block_width_exp: u8,
     /// Code-block height exponent minus 2 (default: 4, meaning 2^6=64).
     pub code_block_height_exp: u8,
-    /// Number of guard bits (default: 1 for reversible, 2 for irreversible).
+    /// Number of guard bits, at most 7 (default: 1 for reversible, 2 for irreversible).
     pub guard_bits: u8,
     /// Encode using HT block coding (HTJ2K / Part 15) instead of classic EBCOT.
     pub use_ht_block_coding: bool,
@@ -258,6 +258,11 @@ pub(super) fn validate_common_encode_options(
     options: &EncodeOptions,
 ) -> super::NativeEncodePipelineResult<()> {
     use super::NativeEncodePipelineError;
+    if options.guard_bits > j2k_types::MAX_QUANTIZATION_GUARD_BITS {
+        return Err(NativeEncodePipelineError::invalid_input(
+            "guard bits exceed the JPEG 2000 quantization marker field",
+        ));
+    }
     if options.num_layers == 0 {
         return Err(NativeEncodePipelineError::invalid_input(
             "quality layer count must be non-zero",

@@ -31,13 +31,15 @@ j2k-native = { path = "../j2k-native", version = "=0.14.0" }
 j2k-metal-support = { path = "../j2k-metal-support", version = "=0.14.0" }
 j2k-profile = { path = "../j2k-profile", version = "=0.14.0" }
 j2k-types = { path = "../j2k-types", version = "=0.14.0" }
+# Batch sessions use Rayon on every target to tell whether a waiting thread
+# belongs to a Rayon pool.
+rayon = { workspace = true }
 thiserror = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { workspace = true }
 objc2-foundation = { workspace = true }
 objc2-metal = { workspace = true }
-rayon = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }

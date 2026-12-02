@@ -118,13 +118,13 @@ pub(in crate::engine) fn dispatch_classic_cleanup_batched(
     encoder.set_buffer(4, Some(&status_buffer), 0);
     encoder.set_buffer(5, Some(&coefficients_scratch.buffer), 0);
     if use_plain_fast_path {
-        encoder.dispatchThreadgroups_threadsPerThreadgroup(
+        encoder.dispatch_threadgroups(
             j2k_metal_support::mtl_size(jobs.len() as u64, 1, 1),
             j2k_metal_support::mtl_size(32, 1, 1),
         );
     } else {
         let width = pipeline.threadExecutionWidth().max(1).min(jobs.len());
-        encoder.dispatchThreads_threadsPerThreadgroup(
+        encoder.dispatch_threads(
             j2k_metal_support::mtl_size(jobs.len() as u64, 1, 1),
             j2k_metal_support::mtl_size(width as u64, 1, 1),
         );
@@ -262,7 +262,7 @@ pub(in crate::engine) fn dispatch_classic_cleanup_plain_dense_batched_in_encoder
     encoder.set_buffer(6, Some(flags_scratch), 0);
     encoder.set_bytes::<u32>(7, &job_pitch);
     encoder.set_buffer(8, Some(lane_groups), 0);
-    encoder.dispatchThreadgroups_threadsPerThreadgroup(
+    encoder.dispatch_threadgroups(
         j2k_metal_support::mtl_size(u64::from(lane_group_count), 1, 1),
         j2k_metal_support::mtl_size(32, 1, 1),
     );
@@ -304,13 +304,13 @@ pub(in crate::engine) fn dispatch_classic_cleanup_batched_in_encoder_with_status
     encoder.set_buffer(4, Some(status_buffer), 0);
     encoder.set_buffer(5, Some(coefficients_scratch), 0);
     if use_plain_fast_path {
-        encoder.dispatchThreadgroups_threadsPerThreadgroup(
+        encoder.dispatch_threadgroups(
             j2k_metal_support::mtl_size(job_count as u64, 1, 1),
             j2k_metal_support::mtl_size(32, 1, 1),
         );
     } else {
         let width = pipeline.threadExecutionWidth().max(1).min(job_count);
-        encoder.dispatchThreads_threadsPerThreadgroup(
+        encoder.dispatch_threads(
             j2k_metal_support::mtl_size(job_count as u64, 1, 1),
             j2k_metal_support::mtl_size(width as u64, 1, 1),
         );
@@ -375,13 +375,13 @@ pub(in crate::engine) fn dispatch_classic_cleanup_repeated_batched_in_command_bu
     encoder.set_buffer(5, Some(coefficients_scratch), 0);
     encoder.set_bytes::<J2kClassicRepeatedBatchParams>(6, &repeated);
     if use_plain_fast_path {
-        encoder.dispatchThreadgroups_threadsPerThreadgroup(
+        encoder.dispatch_threadgroups(
             j2k_metal_support::mtl_size(job_count as u64, u64::from(repeated.batch_count), 1),
             j2k_metal_support::mtl_size(32, 1, 1),
         );
     } else {
         let width = pipeline.threadExecutionWidth().max(1).min(job_count);
-        encoder.dispatchThreads_threadsPerThreadgroup(
+        encoder.dispatch_threads(
             j2k_metal_support::mtl_size(job_count as u64, u64::from(repeated.batch_count), 1),
             j2k_metal_support::mtl_size(width as u64, 1, 1),
         );
@@ -431,7 +431,7 @@ pub(in crate::engine) fn dispatch_classic_cleanup_shared_repeated_batched_in_com
     encoder.set_buffer(6, Some(states_scratch), 0);
     encoder.set_bytes::<J2kClassicRepeatedBatchParams>(7, &repeated);
     let width = pipeline.threadExecutionWidth().max(1).min(job_count);
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    encoder.dispatch_threads(
         j2k_metal_support::mtl_size(job_count as u64, 1, 1),
         j2k_metal_support::mtl_size(width as u64, 1, 1),
     );
@@ -472,7 +472,7 @@ pub(in crate::engine) fn dispatch_classic_store_repeated_batched_in_command_buff
     encoder.set_buffer(1, Some(jobs), 0);
     encoder.set_buffer(2, Some(coefficients_scratch), 0);
     encoder.set_bytes::<J2kClassicRepeatedBatchParams>(3, &repeated);
-    encoder.dispatchThreadgroups_threadsPerThreadgroup(
+    encoder.dispatch_threadgroups(
         j2k_metal_support::mtl_size(job_count as u64, u64::from(repeated.batch_count), 1),
         j2k_metal_support::mtl_size(32, 1, 1),
     );

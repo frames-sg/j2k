@@ -775,7 +775,7 @@ fn submit_resident_single_plan<T: ResidentLosslessTier1Metal>(
         encoder.set_buffer(2, Some(tier1.status_buffer()), 0);
         encoder.set_buffer(3, Some(&packet_block_buffer), 0);
         encoder.set_bytes::<J2kResidentPacketBlockParams>(4, &resident_block_params);
-        encoder.dispatchThreads_threadsPerThreadgroup(
+        encoder.dispatch_threads(
             j2k_metal_support::mtl_size(resident_blocks.len() as u64, 1, 1),
             j2k_metal_support::mtl_size(
                 T::packet_block_prepare_pipeline(runtime.encode()?)

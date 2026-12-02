@@ -37,13 +37,28 @@ pub const fn two_d_threads_per_group(simd_width: u64, max_threads: u64) -> MTLSi
     mtl_size(width, max_threads / width, 1)
 }
 
-/// Dispatch a one-dimensional compute workload with one SIMD group per threadgroup.
+/// Dispatch `grid` threads unless it has none. Metal API validation, which
+/// Xcode enables for debug runs, rejects a dispatch of an empty grid.
+fn dispatch_threads(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    grid: MTLSize,
+    threads_per_group: MTLSize,
+) {
+    if grid.width == 0 || grid.height == 0 || grid.depth == 0 {
+        return;
+    }
+    encoder.dispatchThreads_threadsPerThreadgroup(grid, threads_per_group);
+}
+
+/// Dispatch a one-dimensional compute workload with one SIMD group per
+/// threadgroup. An empty workload dispatches nothing.
 pub fn dispatch_1d_pipeline(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     pipeline: &ProtocolObject<dyn MTLComputePipelineState>,
     width: u64,
 ) {
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    dispatch_threads(
+        encoder,
         mtl_size(width, 1, 1),
         one_d_threads_per_group(pipeline.threadExecutionWidth() as u64),
     );
@@ -54,13 +69,15 @@ pub fn dispatch_single_thread(encoder: &ProtocolObject<dyn MTLComputeCommandEnco
     encoder.dispatchThreads_threadsPerThreadgroup(mtl_size(1, 1, 1), mtl_size(1, 1, 1));
 }
 
-/// Dispatch a two-dimensional compute workload using the pipeline's SIMD width.
+/// Dispatch a two-dimensional compute workload using the pipeline's SIMD
+/// width. An empty workload dispatches nothing.
 pub fn dispatch_2d_pipeline(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     pipeline: &ProtocolObject<dyn MTLComputePipelineState>,
     dims: (u32, u32),
 ) {
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    dispatch_threads(
+        encoder,
         mtl_size(u64::from(dims.0), u64::from(dims.1), 1),
         two_d_threads_per_group(
             pipeline.threadExecutionWidth() as u64,
@@ -69,13 +86,15 @@ pub fn dispatch_2d_pipeline(
     );
 }
 
-/// Dispatch a three-dimensional compute workload using a 2D threadgroup shape.
+/// Dispatch a three-dimensional compute workload using a 2D threadgroup
+/// shape. An empty workload dispatches nothing.
 pub fn dispatch_3d_pipeline(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     pipeline: &ProtocolObject<dyn MTLComputePipelineState>,
     dims: (u32, u32, u32),
 ) {
-    encoder.dispatchThreads_threadsPerThreadgroup(
+    dispatch_threads(
+        encoder,
         mtl_size(u64::from(dims.0), u64::from(dims.1), u64::from(dims.2)),
         two_d_threads_per_group(
             pipeline.threadExecutionWidth() as u64,

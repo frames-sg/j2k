@@ -214,6 +214,56 @@ fn cuda_encode_uses_resident_dwt97_tile_body_when_runtime_required() {
 
 #[cfg(feature = "cuda-runtime")]
 #[test]
+fn cuda_component_quantization_profiles_use_staged_device_encoding_when_runtime_required() {
+    if !j2k_test_support::cuda_runtime_gate(module_path!()) {
+        return;
+    }
+
+    let pixels = tile_test_pixels(64, 64, 3);
+    let options = EncodeOptions {
+        reversible: false,
+        use_mct: true,
+        use_ht_block_coding: true,
+        num_decomposition_levels: 2,
+        irreversible_quantization_profile: Some(vec![vec![1.0; 7], vec![2.0; 7], vec![1.0; 7]]),
+        ..EncodeOptions::default()
+    };
+    let scalar =
+        j2k_native::encode(&pixels, 64, 64, 3, 8, false, &options).expect("scalar profiled encode");
+    let mut accelerator = CudaEncodeStageAccelerator::default();
+
+    let cuda = encode_with_cuda_test_accelerator(CudaTestEncodeRequest {
+        pixels: &pixels,
+        width: 64,
+        height: 64,
+        components: 3,
+        bit_depth: 8,
+        signed: false,
+        options: &options,
+        accelerator: &mut accelerator,
+    })
+    .expect("profiled staged CUDA encode");
+    let decoded = Image::new(&cuda, &DecodeSettings::strict())
+        .expect("profiled CUDA codestream parses")
+        .decode_native()
+        .expect("profiled CUDA codestream decodes on the CPU");
+
+    assert_eq!(cuda, scalar);
+    assert_eq!(
+        (decoded.width, decoded.height, decoded.num_components),
+        (64, 64, 3)
+    );
+    assert_eq!(accelerator.htj2k_tile_attempts(), 0);
+    assert!(accelerator.deinterleave_dispatches() > 0);
+    assert!(accelerator.forward_ict_dispatches() > 0);
+    assert!(accelerator.forward_dwt97_dispatches() > 0);
+    assert!(accelerator.quantize_subband_dispatches() > 0);
+    assert!(accelerator.ht_code_block_dispatches() > 0);
+    assert!(accelerator.packetization_dispatches() > 0);
+}
+
+#[cfg(feature = "cuda-runtime")]
+#[test]
 fn cuda_whole_tile_htj2k_encodes_match_cpu_codestreams() {
     if !j2k_test_support::cuda_runtime_gate(module_path!()) {
         return;

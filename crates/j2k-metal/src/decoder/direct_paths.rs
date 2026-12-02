@@ -476,6 +476,229 @@ pub(crate) fn is_direct_runtime_fallback_error(error: &Error) -> bool {
     )
 }
 
+/// One input's prepared plan, or `None` when it cannot take the direct route.
+#[cfg(target_os = "macos")]
+pub(super) type PreparedPlanOutcome<P> = Result<Option<Arc<P>>, Error>;
+
+/// The prepared plans of a batch's inputs.
+#[cfg(target_os = "macos")]
+pub(super) enum BatchPlans<P> {
+    /// Every input's plan, in input order.
+    Ready(Vec<Arc<P>>),
+    /// An input cannot take the direct route.
+    Unsupported,
+}
+
+/// Most inputs whose plans are prepared at once.
+#[cfg(target_os = "macos")]
+const MAX_PARALLEL_PLANS: usize = 16;
+
+/// Most input bytes planned at once, which bounds the planning memory in use
+/// at one time. An input larger than this is planned on its own.
+#[cfg(target_os = "macos")]
+const MAX_PARALLEL_PLAN_INPUT_BYTES: usize = 64 * 1024 * 1024;
+
+/// Most earlier inputs of one length and edge fingerprint that an input is
+/// compared with in full when looking for an identical one.
+#[cfg(target_os = "macos")]
+const MAX_IDENTITY_COMPARISONS: usize = 4;
+
+/// Looks up or builds the prepared plan of every input, stopping where a
+/// serial loop over the inputs would: at the first input, in input order,
+/// that fails or has no plan.
+///
+/// Identical inputs are planned once. The others are planned on the Rayon
+/// pool in input order, at most [`MAX_PARALLEL_PLANS`] inputs and
+/// [`MAX_PARALLEL_PLAN_INPUT_BYTES`] at a time; once an input fails, no
+/// later input starts, so later inputs are planned (and cached) only if they
+/// had already started.
+///
+/// With a session, plans come from and go to its cache. Without one, the
+/// workers run on the calling thread's runtime instead of initializing
+/// default sessions of their own, and when the calling thread has no
+/// runtime the inputs are prepared serially on it so that the error is the
+/// one the serial loop reports.
+#[cfg(target_os = "macos")]
+pub(super) fn prepare_batch_plans<P: Send + Sync>(
+    inputs: &[Arc<[u8]>],
+    session: Option<&MetalBackendSession>,
+    what: &'static str,
+    prepare: impl Fn(&mut J2kDecoder<'_>, Option<&MetalBackendSession>) -> PreparedPlanOutcome<P> + Sync,
+) -> Result<BatchPlans<P>, Error> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use rayon::prelude::*;
+
+    let prepare_input = |input: &[u8], session| -> PreparedPlanOutcome<P> {
+        let mut decoder = J2kDecoder::new(input)?;
+        prepare(&mut decoder, session)
+    };
+    let mut budget = crate::batch_allocation::BatchMetadataBudget::new(what);
+    let mut plans = budget.try_vec::<Arc<P>>(inputs.len(), what)?;
+    let caller_runtime = if session.is_some() {
+        None
+    } else if let Ok(runtime) = crate::engine::current_runtime() {
+        Some(runtime)
+    } else {
+        for input in inputs {
+            let Some(plan) = prepare_input(input, None)? else {
+                return Ok(BatchPlans::Unsupported);
+            };
+            plans.push(plan);
+        }
+        return Ok(BatchPlans::Ready(plans));
+    };
+    let prepare_index = |index: usize| match &caller_runtime {
+        Some(runtime) => {
+            crate::engine::with_runtime_arc(runtime, |_| prepare_input(&inputs[index], None))
+        }
+        None => prepare_input(&inputs[index], session),
+    };
+
+    let first_identical = first_identical_inputs(inputs, &mut budget, what)?;
+    let mut distinct = budget.try_vec::<usize>(inputs.len(), what)?;
+    distinct.extend(
+        first_identical
+            .iter()
+            .enumerate()
+            .filter(|(index, first)| index == *first)
+            .map(|(index, _)| index),
+    );
+    let mut distinct_plans = budget.try_filled::<Option<Arc<P>>>(inputs.len(), None, what)?;
+    let chunk_len = rayon::current_num_threads().clamp(1, MAX_PARALLEL_PLANS);
+    let mut outcomes = budget.try_vec::<Option<PreparedPlanOutcome<P>>>(chunk_len, what)?;
+    let mut start = 0;
+    while start < distinct.len() {
+        let len = parallel_plan_chunk_len(
+            distinct[start..].iter().map(|&index| inputs[index].len()),
+            chunk_len,
+            MAX_PARALLEL_PLAN_INPUT_BYTES,
+        );
+        let chunk = &distinct[start..start + len];
+        start += len;
+        if let [index] = chunk {
+            outcomes.clear();
+            outcomes.push(Some(prepare_index(*index)));
+        } else {
+            let first_stop = AtomicUsize::new(usize::MAX);
+            chunk
+                .par_iter()
+                .map(|&index| {
+                    if index > first_stop.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    let outcome = prepare_index(index);
+                    if !matches!(outcome, Ok(Some(_))) {
+                        first_stop.fetch_min(index, Ordering::Relaxed);
+                    }
+                    Some(outcome)
+                })
+                // `outcomes` holds `chunk_len` slots, so this reuses them.
+                .collect_into_vec(&mut outcomes);
+        }
+        for (&index, outcome) in chunk.iter().zip(outcomes.iter_mut().map(Option::take)) {
+            // An input is skipped only after an earlier one stopped the
+            // loop, which returns before reaching it.
+            let outcome = outcome.ok_or(Error::MetalStateInvariant {
+                state: "J2K Metal batch planning",
+                reason: "an input was skipped before any earlier input failed",
+            })?;
+            let Some(plan) = outcome? else {
+                return Ok(BatchPlans::Unsupported);
+            };
+            distinct_plans[index] = Some(plan);
+        }
+    }
+    for &first in &first_identical {
+        let plan = distinct_plans[first]
+            .clone()
+            .ok_or(Error::MetalStateInvariant {
+                state: "J2K Metal batch planning",
+                reason: "an input's identical first input has no plan",
+            })?;
+        plans.push(plan);
+    }
+    Ok(BatchPlans::Ready(plans))
+}
+
+/// How many of the next inputs, given their lengths, to plan at once: at
+/// most `max_inputs` and `max_bytes` in total, and always at least one.
+#[cfg(target_os = "macos")]
+pub(super) fn parallel_plan_chunk_len(
+    lens: impl Iterator<Item = usize>,
+    max_inputs: usize,
+    max_bytes: usize,
+) -> usize {
+    let mut count = 0;
+    let mut bytes = 0_usize;
+    for len in lens.take(max_inputs.max(1)) {
+        bytes = bytes.saturating_add(len);
+        if count > 0 && bytes > max_bytes {
+            break;
+        }
+        count += 1;
+    }
+    count
+}
+
+/// For each input, the index of the first input with the same bytes, or its
+/// own index. An input is compared in full with at most
+/// [`MAX_IDENTITY_COMPARISONS`] earlier inputs of its length and edge
+/// fingerprint, so crafted inputs cannot make this quadratic in their size;
+/// past that, identical inputs are planned separately.
+#[cfg(target_os = "macos")]
+fn first_identical_inputs(
+    inputs: &[Arc<[u8]>],
+    budget: &mut crate::batch_allocation::BatchMetadataBudget,
+    what: &'static str,
+) -> Result<Vec<usize>, Error> {
+    let mut first = budget.try_vec::<usize>(inputs.len(), what)?;
+    first.extend(0..inputs.len());
+    let mut order = budget.try_vec::<(usize, u64, usize)>(inputs.len(), what)?;
+    order.extend(
+        inputs
+            .iter()
+            .enumerate()
+            .map(|(index, input)| (input.len(), edge_fingerprint(input), index)),
+    );
+    // Sorting by index last keeps each run of equal lengths and fingerprints
+    // in input order, so the first input of a group is its representative.
+    order.sort_unstable();
+    for run in order.chunk_by(|left, right| (left.0, left.1) == (right.0, right.1)) {
+        let mut representatives = [0_usize; MAX_IDENTITY_COMPARISONS];
+        let mut representative_count = 0;
+        for &(_, _, index) in run {
+            let input = &inputs[index];
+            let identical = representatives[..representative_count]
+                .iter()
+                .copied()
+                .find(|&earlier| Arc::ptr_eq(&inputs[earlier], input) || inputs[earlier] == *input);
+            match identical {
+                Some(earlier) => first[index] = earlier,
+                None if representative_count < MAX_IDENTITY_COMPARISONS => {
+                    representatives[representative_count] = index;
+                    representative_count += 1;
+                }
+                None => {}
+            }
+        }
+    }
+    Ok(first)
+}
+
+/// Hash of an input's first and last bytes, which tells most distinct
+/// codestreams of one length apart without reading them whole.
+#[cfg(target_os = "macos")]
+fn edge_fingerprint(input: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+
+    const EDGE_BYTES: usize = 256;
+    let mut hasher = DefaultHasher::new();
+    hasher.write(&input[..input.len().min(EDGE_BYTES)]);
+    hasher.write(&input[input.len().saturating_sub(EDGE_BYTES)..]);
+    hasher.finish()
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn decode_full_grayscale_batch_direct_to_device_routed(
     inputs: &[Arc<[u8]>],
@@ -491,25 +714,25 @@ pub(crate) fn decode_full_grayscale_batch_direct_to_device_routed(
         });
     }
 
-    let mut budget =
-        crate::batch_allocation::BatchMetadataBudget::new("J2K Metal direct grayscale batch plan");
-    let mut plans = budget.try_vec(inputs.len(), "J2K Metal direct grayscale plans")?;
-    for input in inputs {
-        let mut decoder = J2kDecoder::new(input.as_ref())?;
-        let plan = match session {
-            Some(session) => decoder.ensure_prepared_direct_gray_plan_with_session(fmt, session)?,
-            None => decoder.ensure_prepared_direct_gray_plan()?,
-        };
-        let Some(plan) = plan else {
+    let plans = match prepare_batch_plans(
+        inputs,
+        session,
+        "J2K Metal direct grayscale batch plan",
+        |decoder, session| match session {
+            Some(session) => decoder.ensure_prepared_direct_gray_plan_with_session(fmt, session),
+            None => decoder.ensure_prepared_direct_gray_plan(),
+        },
+    )? {
+        BatchPlans::Ready(plans) => plans,
+        BatchPlans::Unsupported => {
             return Err(Error::MetalDirectFallback {
                 message: format!(
                     "explicit J2K MetalDirect batch currently supports full grayscale Gray8/Gray16 only; fmt={fmt:?}"
                 ),
                 reason: MetalDirectFallbackReason::UnsupportedPlan,
             });
-        };
-        plans.push(plan);
-    }
+        }
+    };
     match session {
         Some(session) => crate::engine::with_runtime_for_session(session, |_| {
             crate::engine::execute_prepared_direct_grayscale_plan_batch(&plans, fmt)
@@ -536,22 +759,20 @@ pub(crate) fn decode_full_color_batch_direct_to_device_routed(
         });
     }
 
-    let mut budget =
-        crate::batch_allocation::BatchMetadataBudget::new("J2K Metal direct color batch plan");
-    let mut plans = budget.try_vec(inputs.len(), "J2K Metal direct color plans")?;
-    for input in inputs {
-        let mut decoder = J2kDecoder::new(input.as_ref())?;
-        let plan = match session {
-            Some(session) => {
-                decoder.ensure_prepared_direct_color_plan_with_session(fmt, session)?
-            }
-            None => decoder.ensure_prepared_direct_color_plan()?,
-        };
-        let Some(plan) = plan else {
+    let plans = match prepare_batch_plans(
+        inputs,
+        session,
+        "J2K Metal direct color batch plan",
+        |decoder, session| match session {
+            Some(session) => decoder.ensure_prepared_direct_color_plan_with_session(fmt, session),
+            None => decoder.ensure_prepared_direct_color_plan(),
+        },
+    )? {
+        BatchPlans::Ready(plans) => plans,
+        BatchPlans::Unsupported => {
             return crate::engine::decode_component_grid_color_batch(inputs, fmt, session);
-        };
-        plans.push(plan);
-    }
+        }
+    };
     match session {
         Some(session) => crate::engine::with_runtime_for_session(session, |_| {
             crate::engine::execute_prepared_direct_color_plan_batch(&plans, fmt)

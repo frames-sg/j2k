@@ -255,7 +255,9 @@ pub fn checked_shared_heap(
 
 /// Allocate a shared buffer from `heap`, or `None` when the heap has no room.
 ///
-/// Zero-length requests allocate one byte.
+/// Zero-length requests allocate one byte. A request is checked against the
+/// heap's free space before Metal sees it: Metal API validation, which Xcode
+/// enables for debug runs, aborts on a request larger than the heap.
 ///
 /// # Errors
 ///
@@ -266,9 +268,13 @@ pub fn checked_heap_shared_buffer(
     bytes: usize,
 ) -> Result<Option<Retained<ProtocolObject<dyn MTLBuffer>>>, MetalSupportError> {
     let requested = bytes.max(1);
-    let length = checked_buffer_allocation_length(requested, heap.device().maxBufferLength())?;
-    Ok(heap.newBufferWithLength_options(
-        length,
-        MTLResourceOptions::StorageModeShared | MTLResourceOptions::HazardTrackingModeTracked,
-    ))
+    let device = heap.device();
+    let length = checked_buffer_allocation_length(requested, device.maxBufferLength())?;
+    let options =
+        MTLResourceOptions::StorageModeShared | MTLResourceOptions::HazardTrackingModeTracked;
+    let footprint = device.heapBufferSizeAndAlignWithLength_options(length, options);
+    if footprint.size > heap.maxAvailableSizeWithAlignment(footprint.align.max(1)) {
+        return Ok(None);
+    }
+    Ok(heap.newBufferWithLength_options(length, options))
 }

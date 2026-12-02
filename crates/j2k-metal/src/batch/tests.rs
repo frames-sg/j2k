@@ -14,7 +14,8 @@ use super::heuristics::{
 };
 use super::request::{BatchOp, QueuedRequest};
 use super::session::{
-    queue_tile_request_shared, queue_tile_request_shared_with_retained, SessionState,
+    queue_tile_request_shared, queue_tile_request_shared_with_retained, BatchCompletions,
+    SessionState,
 };
 
 fn auto_rgb_region_scaled_request(input: Arc<[u8]>) -> QueuedRequest {
@@ -216,25 +217,18 @@ fn selected_repeated_device_failure_is_reported_without_cpu_retry() {
             request
         })
         .collect::<Vec<_>>();
-    let mut session = SessionState::default();
-    for _ in &requests {
-        session
-            .completed
-            .try_reserve_slot("test completions")
-            .expect("reserve slot");
-        session.completed.allocate().expect("pending slot");
-    }
+    let mut completions = BatchCompletions::try_for_requests(&requests).expect("flushed outputs");
 
     complete_device_failure(
-        &mut session,
+        &mut completions,
         &requests,
         &Error::MetalKernel {
             message: "synthetic dispatch failure".to_string(),
         },
     );
 
-    assert_eq!(session.submissions, 1);
-    assert!(session.completed.iter().all(|result| {
+    assert_eq!(completions.submissions, 1);
+    assert!(completions.completed.iter().all(|result| {
         matches!(
             result,
             Some(Err(Error::MetalKernel { message }))

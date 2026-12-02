@@ -4,6 +4,9 @@
 #[path = "auto_routing/decode.rs"]
 mod decode;
 #[cfg(target_os = "macos")]
+#[path = "auto_routing/diagnostics.rs"]
+mod diagnostics;
+#[cfg(target_os = "macos")]
 #[path = "auto_routing/encode.rs"]
 mod encode;
 #[cfg(target_os = "macos")]

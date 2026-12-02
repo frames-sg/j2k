@@ -118,14 +118,14 @@ fn reference_reversible53_vertical(
     if let Some(params) = repeated {
         encoder.set_bytes::<J2kRepeatedIdwtSingleDecompositionParams>(1, &params);
         let threads = pipeline.threadExecutionWidth().max(1);
-        encoder.dispatchThreads_threadsPerThreadgroup(
+        encoder.dispatch_threads(
             j2k_metal_support::mtl_size(u64::from(params.width), u64::from(params.batch_count), 1),
             j2k_metal_support::mtl_size(threads as u64, 1, 1),
         );
     } else {
         encoder.set_bytes::<J2kIdwtSingleDecompositionParams>(1, &dispatch.params);
         let threads = pipeline.threadExecutionWidth().max(1);
-        encoder.dispatchThreads_threadsPerThreadgroup(
+        encoder.dispatch_threads(
             j2k_metal_support::mtl_size(u64::from(dispatch.params.width), 1, 1),
             j2k_metal_support::mtl_size(threads as u64, 1, 1),
         );

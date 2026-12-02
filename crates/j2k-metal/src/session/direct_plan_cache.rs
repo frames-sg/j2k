@@ -55,7 +55,8 @@ impl DirectPlanCaches {
 }
 
 // Plans built by `J2kDecoder` hold the only reference to the codestream copy
-// their HT payload ranges point into, so the cache weight counts it.
+// their HT payload ranges point into, so the cache weight counts it and the
+// entry's key shares it instead of copying the codestream again.
 impl cache::PreparedPlanCacheValue for DirectGrayPlanCacheEntry {
     fn retained_cache_weight(
         &self,
@@ -74,6 +75,10 @@ impl cache::PreparedPlanCacheValue for DirectGrayPlanCacheEntry {
             retained.device,
             input,
         )
+    }
+
+    fn owned_contents_candidate(&self, len: usize) -> Option<Arc<[u8]>> {
+        self.prepared.referenced_input_of_len(len)
     }
 }
 
@@ -95,6 +100,10 @@ impl cache::PreparedPlanCacheValue for DirectColorPlanCacheEntry {
             retained.device,
             input,
         )
+    }
+
+    fn owned_contents_candidate(&self, len: usize) -> Option<Arc<[u8]>> {
+        self.prepared.referenced_input_of_len(len)
     }
 }
 

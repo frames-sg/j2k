@@ -111,7 +111,7 @@ fn dispatch_irreversible97_fused_2d_repeated(
         7,
         &irreversible97_horizontal_lift_steps(params.y0 + params.output_y, high_pass),
     );
-    encoder.dispatchThreadgroups_threadsPerThreadgroup(
+    encoder.dispatch_threadgroups(
         j2k_metal_support::mtl_size(
             u64::from(params.width.div_ceil(IDWT97_2D_TILE_W)),
             u64::from(params.height.div_ceil(IDWT97_2D_TILE_H)),
@@ -148,7 +148,7 @@ pub(super) fn dispatch_irreversible97_repeated_interleave_horizontal_fused(
         6,
         &irreversible97_horizontal_lift_steps(params.x0 + params.output_x, high_pass),
     );
-    encoder.dispatchThreadgroups_threadsPerThreadgroup(
+    encoder.dispatch_threadgroups(
         j2k_metal_support::mtl_size(
             u64::from(params.width.div_ceil(IDWT97_ROW_TILE)),
             u64::from(params.height.div_ceil(IDWT97_ROWS_PER_GROUP)),

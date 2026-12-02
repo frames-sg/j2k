@@ -10,7 +10,7 @@ use j2k_test_support::{
     AutoRoutingWorkloadKind,
 };
 
-use crate::{decode, encode};
+use crate::{decode, diagnostics, encode};
 
 const SAMPLE_SIZE: usize = 10;
 const WARM_UP: Duration = Duration::from_secs(1);
@@ -67,8 +67,6 @@ pub(crate) fn run() {
             }
         }
     }
-    criterion.final_summary();
-
     let evidence = AutoRoutingEvidence {
         schema_version: workloads.manifest.schema_version,
         candidate_sha: required_env("J2K_AUTO_ROUTING_CANDIDATE_SHA"),
@@ -85,6 +83,17 @@ pub(crate) fn run() {
     };
     write_auto_routing_evidence(&evidence_path, &evidence)
         .unwrap_or_else(|error| panic!("write Metal Auto-routing evidence: {error}"));
+
+    // Diagnostic groups, kept out of the routing evidence and run after it is
+    // written: the evidence's batch cell repeats one codestream, which the
+    // batch scheduler decodes once, and its single-image cells reuse cached
+    // plans.
+    for workload in &workloads.workloads {
+        if workload.kind == AutoRoutingWorkloadKind::Decode {
+            diagnostics::bench_decode_diagnostics(&mut criterion, workload, &session);
+        }
+    }
+    criterion.final_summary();
 }
 
 fn required_path(name: &str) -> PathBuf {
