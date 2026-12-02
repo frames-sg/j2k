@@ -99,6 +99,16 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   Apple M5 Max, 4:2:0 images decode 6% faster on a Super core and 8% faster
   on a Performance core, 4:4:4 images 9% and 13%. Decoded pixels are
   unchanged.
+
+- JPEG: grayscale JPEGs decode the same whatever sampling factors their frame
+  header declares, as libjpeg-turbo decodes them. Such files used to fail or
+  decode to wrong pixels. `Info::sampling` and `Info::mcu_geometry` of a
+  single-component frame now report 1x1 sampling, the geometry it decodes
+  with, instead of the declared factors.
+
+- JPEG: a 12-bit or lossless scan that lists a component twice is rejected,
+  as libjpeg-turbo rejects it.
+
 - Codestreams that are cut off, such as the bytes a progressive viewer has
   fetched so far, can be decoded with
   `DecodeSettings::with_partial_codestream(true)`.
