@@ -416,12 +416,22 @@ fn cpu_session_decodes_tiles_into_caller_buffers_and_reuses_workspaces_across_ca
         assert_eq!(outputs, expected, "session call {call}");
     }
 
-    // Two retained workers decode two tiles each per call; every decode after
-    // a worker's first reuses that worker's component owners.
+    // Every decode after a retained worker's first reuses that worker's
+    // owners, across both calls. Workers take tiles as they finish earlier
+    // ones, so one of the two may decode none: at most one first use per
+    // worker, never one per call.
     let stats = session.workspace_stats();
     assert_eq!(stats.decode_calls(), 8);
-    assert_eq!(stats.component_owner_reuses(), 6);
-    assert_eq!(stats.idwt_owner_reuses(), 6);
+    for (owners, reuses) in [
+        ("component", stats.component_owner_reuses()),
+        ("IDWT", stats.idwt_owner_reuses()),
+    ] {
+        let first_uses = stats.decode_calls() - reuses;
+        assert!(
+            (1..=2).contains(&first_uses),
+            "{owners} owners: {first_uses} first uses for 2 workers over 2 calls"
+        );
+    }
 }
 
 #[test]
