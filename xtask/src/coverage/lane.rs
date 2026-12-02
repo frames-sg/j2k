@@ -71,8 +71,9 @@ fn run_host_coverage(
     compiler_regions_path: &Path,
     target_dir: &Path,
 ) -> Result<(), String> {
-    let output = path_arg(lcov_path)?;
-    run_llvm_cov(&host_coverage_args(&output), &[], target_dir)?;
+    run_llvm_cov(host_coverage_args(), &[], target_dir)?;
+    run_llvm_cov(host_cuda_ptx_coverage_args(), &[], target_dir)?;
+    report_lcov(lcov_path, &[], target_dir)?;
     report_compiler_regions(compiler_regions_path, &[], target_dir)
 }
 
@@ -117,10 +118,10 @@ fn run_cuda_coverage(
     Ok(build_output_evidence)
 }
 
-fn host_coverage_args(output: &str) -> Vec<&str> {
-    vec![
+const fn host_coverage_args() -> &'static [&'static str] {
+    &[
         "llvm-cov",
-        "--include-build-script",
+        "--no-report",
         "--workspace",
         "--all-features",
         "--lib",
@@ -128,9 +129,24 @@ fn host_coverage_args(output: &str) -> Vec<&str> {
         "--tests",
         "--no-fail-fast",
         "--coverage-host-only",
-        "--lcov",
-        "--output-path",
-        output,
+    ]
+}
+
+/// Exercise the real prebuilt-PTX digest command under the host profile.
+/// It needs no CUDA toolchain or device, and its nested Cargo build uses its
+/// own target directory, so it cannot contend with this coverage build.
+const fn host_cuda_ptx_coverage_args() -> &'static [&'static str] {
+    &[
+        "llvm-cov",
+        "run",
+        "--no-report",
+        "--all-features",
+        "--bin",
+        "xtask",
+        "--coverage-host-only",
+        "--",
+        "cuda-ptx",
+        "--sources-only",
     ]
 }
 
@@ -325,9 +341,9 @@ mod tests {
 
     use super::{
         accelerator_coverage_args, current_build_env, feature_coverage_args, host_coverage_args,
-        metal_hardware_coverage_args, package_coverage_args, parse_coverage_tool_version,
-        report_compiler_regions_args, report_lcov_args, run_lane, CoverageLane, CUDA_COVERAGE_ENV,
-        METAL_COVERAGE_ENV,
+        host_cuda_ptx_coverage_args, metal_hardware_coverage_args, package_coverage_args,
+        parse_coverage_tool_version, report_compiler_regions_args, report_lcov_args, run_lane,
+        CoverageLane, CUDA_COVERAGE_ENV, METAL_COVERAGE_ENV,
     };
 
     #[test]
@@ -426,12 +442,12 @@ mod tests {
     }
 
     #[test]
-    fn host_command_captures_the_complete_workspace_and_writes_lcov() {
+    fn host_commands_capture_the_workspace_and_real_cuda_ptx_digest_check() {
         assert_eq!(
-            host_coverage_args("host.info"),
+            host_coverage_args(),
             [
                 "llvm-cov",
-                "--include-build-script",
+                "--no-report",
                 "--workspace",
                 "--all-features",
                 "--lib",
@@ -439,9 +455,21 @@ mod tests {
                 "--tests",
                 "--no-fail-fast",
                 "--coverage-host-only",
-                "--lcov",
-                "--output-path",
-                "host.info",
+            ]
+        );
+        assert_eq!(
+            host_cuda_ptx_coverage_args(),
+            [
+                "llvm-cov",
+                "run",
+                "--no-report",
+                "--all-features",
+                "--bin",
+                "xtask",
+                "--coverage-host-only",
+                "--",
+                "cuda-ptx",
+                "--sources-only",
             ]
         );
     }
