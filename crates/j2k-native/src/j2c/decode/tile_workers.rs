@@ -24,6 +24,7 @@ use std::sync::Mutex;
 use rayon::prelude::*;
 
 use super::banded_tier1::TileLines;
+use super::reversible_exact;
 use super::store::{store_rect, TileRows};
 use super::{
     decode_tile, tile_requires_exact_integer_decode, CpuDecodeParallelism, DecodeAllocationBudget,
@@ -93,6 +94,7 @@ fn decode_tiles(
     // The job tables are charged first; the workers share what is left.
     let mut budget = DecodeAllocationBudget::from_live_bytes(retained_decode_baseline).ok()?;
     let (mut jobs, largest_tile) = plan_jobs(header, tiles, (width, height), &mut budget)?;
+    let exact_rct_tiles = exact_rct_destination(tiles, &mut budget)?;
     let remaining = DEFAULT_MAX_DECODE_BYTES.checked_sub(budget.live_bytes())?;
     let worker_bytes = EST_BYTES_PER_TILE_SAMPLE
         .saturating_mul(largest_tile)
@@ -169,14 +171,16 @@ fn decode_tiles(
                     return None;
                 }
             }
-            Some(Totals::of(&mut ctx))
+            Totals::of_with_exact(&mut ctx, &exact_rct_tiles)
         })
-        .try_reduce(Totals::default, |a, b| Some(a.plus(b)))?;
+        .try_reduce(Totals::default, |a, b| Some(a.plus(&b)))?;
     // A poisoned queue stops the workers before every tile is claimed.
     if queue.into_inner().ok()?.len() != 0 {
         return None;
     }
+    let exact_rct_tiles = exact_rct_tiles.into_inner().ok()?;
 
+    tile_ctx.exact_rct_tiles = exact_rct_tiles;
     add_counts(&mut tile_ctx.debug_counters, &totals.counters);
     tile_ctx
         .debug_counters
@@ -185,7 +189,7 @@ fn decode_tiles(
     tile_ctx.stored_plane_samples = tile_ctx
         .stored_plane_samples
         .saturating_add(totals.stored_plane_samples);
-    totals.hand_exact_rct_tiles_to(tile_ctx)
+    Some(())
 }
 
 /// Whether a full-image float decode of 1x1 sampled components stores every tile
@@ -210,6 +214,22 @@ fn eligible(
         && tiles.iter().all(|tile| {
             tile.component_infos.len() == components && !tile_requires_exact_integer_decode(tile)
         })
+}
+
+/// One destination for deferred exact colour transforms from every worker,
+/// reserved before the remaining budget is divided among them. Ordinary
+/// header-checked tiles reserve zero records.
+fn exact_rct_destination(
+    tiles: &[Tile<'_>],
+    budget: &mut DecodeAllocationBudget,
+) -> Option<Mutex<Vec<super::reversible_exact::ExactRctTile>>> {
+    let capacity = tiles
+        .iter()
+        .filter(|tile| tile.mct && reversible_exact::tile_needs_data_check(tile))
+        .count();
+    let mut destination = Vec::new();
+    budget.reserve_new(&mut destination, capacity).ok()?;
+    Some(Mutex::new(destination))
 }
 
 /// One job per tile with its row-slice table reserved within `budget`, and
@@ -296,7 +316,6 @@ struct Totals {
     peak: WorkspaceBytes,
     stored_plane_samples: usize,
     streamed_samples: usize,
-    exact_rct_tiles: Vec<super::reversible_exact::ExactRctTile>,
 }
 
 impl Totals {
@@ -307,23 +326,24 @@ impl Totals {
             counters: ctx.debug_counters,
             stored_plane_samples: ctx.stored_plane_samples,
             streamed_samples: ctx.streamed_samples,
-            exact_rct_tiles: core::mem::take(&mut ctx.exact_rct_tiles),
         }
     }
 
-    /// Pass the tiles whose inverse RCT runs in integers to the caller,
-    /// which transforms the planes.
-    fn hand_exact_rct_tiles_to(mut self, tile_ctx: &mut TileDecodeContext) -> Option<()> {
-        tile_ctx
-            .exact_rct_tiles
-            .try_reserve(self.exact_rct_tiles.len())
-            .ok()?;
-        tile_ctx.exact_rct_tiles.append(&mut self.exact_rct_tiles);
-        Some(())
+    /// What a full-image worker adds, after moving its deferred exact colour
+    /// transforms into the one pre-budgeted caller destination.
+    fn of_with_exact(
+        ctx: &mut TileDecodeContext,
+        exact_rct_tiles: &Mutex<Vec<super::reversible_exact::ExactRctTile>>,
+    ) -> Option<Self> {
+        if ctx.exact_rct_tiles.is_empty() {
+            return Some(Self::of(ctx));
+        }
+        let mut worker_tiles = core::mem::take(&mut ctx.exact_rct_tiles);
+        append_reserved(exact_rct_tiles, &mut worker_tiles)?;
+        Some(Self::of(ctx))
     }
 
-    fn plus(mut self, mut other: Self) -> Self {
-        self.exact_rct_tiles.append(&mut other.exact_rct_tiles);
+    fn plus(mut self, other: &Self) -> Self {
         add_counts(&mut self.counters, &other.counters);
         add_region_counts(&mut self.counters, &other.counters);
         self.peak = self.peak.plus(other.peak);
@@ -333,6 +353,17 @@ impl Totals {
         self.streamed_samples = self.streamed_samples.saturating_add(other.streamed_samples);
         self
     }
+}
+
+/// Move `source` into the capacity reserved for all worker results, without
+/// letting `Vec::append` grow it after worker shares have been fixed.
+fn append_reserved<T>(destination: &Mutex<Vec<T>>, source: &mut Vec<T>) -> Option<()> {
+    let mut destination = destination.lock().ok()?;
+    if source.len() > destination.capacity().saturating_sub(destination.len()) {
+        return None;
+    }
+    destination.append(source);
+    Some(())
 }
 
 fn add_counts(into: &mut DecodeDebugCounters, from: &DecodeDebugCounters) {
@@ -524,7 +555,7 @@ fn run_region_workers(
             }
             decoded
         })
-        .try_reduce(Totals::default, |a, b| Some(a.plus(b)))?;
+        .try_reduce(Totals::default, |a, b| Some(a.plus(&b)))?;
     // A stopped or poisoned queue leaves tiles unclaimed.
     if stop.load(Ordering::Relaxed) || queue.into_inner().ok()?.len() != 0 {
         return None;

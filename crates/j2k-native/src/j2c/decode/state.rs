@@ -88,7 +88,7 @@ impl Iterator for SubBandIter {
 #[derive(Default)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "the integer, stale-plane, deferred-zeroing, in-channel last level, row-streamed IDWT and banded Tier-1 switches are independent"
+    reason = "the integer, data-checked integer workspace, stale-plane, deferred-zeroing, in-channel last level, row-streamed IDWT and banded Tier-1 switches are independent"
 )]
 pub(crate) struct DecompositionStorage<'a> {
     pub(crate) segments: Vec<Segment<'a>>,
@@ -103,6 +103,9 @@ pub(crate) struct DecompositionStorage<'a> {
     pub(crate) tile_decompositions: Vec<TileDecompositions>,
     pub(crate) roi_plan: Option<RoiPlan>,
     pub(crate) exact_integer_decode: bool,
+    /// Whether a data-dependent exact decode has widened this tile's planned
+    /// IDWT workspace charge from `f32` to `i64`.
+    pub(crate) data_checked_integer_idwt_charged: bool,
     /// How the built sub-bands' coefficient ranges share `coefficients`.
     pub(crate) coefficient_layout: build::CoefficientLayout,
     /// Whether `coefficients` still holds the previous component's samples.
@@ -184,6 +187,7 @@ impl DecompositionStorage<'_> {
         self.tile_decompositions.clear();
         self.roi_plan = None;
         self.exact_integer_decode = false;
+        self.data_checked_integer_idwt_charged = false;
         self.coefficient_layout = build::CoefficientLayout::Tile;
         self.stale_coefficients = false;
         self.defer_coefficient_zeroing = false;

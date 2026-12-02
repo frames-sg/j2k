@@ -493,6 +493,7 @@ impl TileSampleBounds {
                 tile: tile.idx,
                 wide: self.wide,
             });
+            super::record_workspace(tile_ctx, storage, 0)?;
         }
         Ok(())
     }
@@ -686,6 +687,7 @@ fn exact_idwt(
     }
     // The coefficient layout may hold every component, or only this one;
     // all of them are integers below 2^24 and convert exactly.
+    build::charge_data_checked_integer_idwt(storage)?;
     build::convert_coefficients_to_integers(storage)?;
     storage.exact_integer_decode = true;
     let transformed = idwt::apply(
@@ -817,7 +819,7 @@ mod allocation_tests {
             error,
             DecodeError::Validation(ValidationError::ImageTooLarge)
         ));
-        assert!(wide.is_empty());
+        assert_eq!(wide.capacity(), 0);
 
         storage.structural_workspace_bytes = 17;
         reserve_wide_samples(&mut storage, &mut wide, 3).expect("small sidecar");
@@ -829,15 +831,14 @@ mod allocation_tests {
 
     #[test]
     fn exact_colour_sidecars_count_as_retained_idwt_scratch() {
-        let mut tiles = Vec::new();
-        tiles.push(ExactRctTile {
+        let tiles = Vec::from([ExactRctTile {
             tile: 0,
-            wide: [vec![1, 2, 3], Vec::new(), vec![4]],
-        });
+            wide: [Vec::from([1, 2, 3]), Vec::new(), Vec::from([4])],
+        }]);
         let storage = DecompositionStorage::default();
         let budget = DecodeAllocationBudget::for_storage(&storage).expect("empty live baseline");
         let mut checked = StreamedSamples::new(0, true, IntRect::from_xywh(0, 0, 2, 1), budget);
-        checked.wide = vec![5, 6];
+        checked.wide = Vec::from([5, 6]);
         let expected = retained_capacity_bytes(&tiles, Some(&checked)).expect("capacity bytes");
 
         let mut context = TileDecodeContext {

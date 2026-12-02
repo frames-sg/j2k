@@ -391,7 +391,32 @@ pub(super) fn prepare_decomposition_storage(
     plan.account_live_workspace(storage, idwt_workspace_elements)?;
     storage.deferred_idwt_workspace_elements =
         plan.defer_coefficients.then_some(idwt_workspace_elements);
+    storage.roi_idwt_charge_elements = idwt_workspace_elements;
     Ok(plan)
+}
+
+/// Add the integer IDWT workspace before a tile whose header selected the
+/// float path switches to exact reconstruction after inspecting its
+/// coefficients. The planned `f32` workspace stays live: after the integer
+/// reconstruction, its output is rounded into the float output beside it.
+pub(crate) fn charge_data_checked_integer_idwt(
+    storage: &mut DecompositionStorage<'_>,
+) -> Result<()> {
+    if storage.data_checked_integer_idwt_charged {
+        return Ok(());
+    }
+    let additional = storage
+        .roi_idwt_charge_elements
+        .checked_mul(size_of::<i64>())
+        .ok_or(ValidationError::ImageTooLarge)?;
+    let mut budget = super::super::decode::DecodeAllocationBudget::for_storage(storage)?;
+    budget.include_bytes(additional)?;
+    storage.structural_workspace_bytes = storage
+        .structural_workspace_bytes
+        .checked_add(additional)
+        .ok_or(ValidationError::ImageTooLarge)?;
+    storage.data_checked_integer_idwt_charged = true;
+    Ok(())
 }
 
 /// Allocate coefficient storage that region decode deferred until its ROI
