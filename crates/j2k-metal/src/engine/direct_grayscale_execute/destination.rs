@@ -16,6 +16,26 @@ use self::group_encode::GrayscaleGroupEncoder;
 pub(super) use self::submission::commit_direct_destination;
 pub(crate) use self::submission::{DirectDestinationConsumerOrdering, SubmittedDirectDestination};
 
+/// A submission for destination work that already completed on `runtime`'s
+/// queue, reporting `dispatch_report`: an empty command buffer committed
+/// with `consumer_ordering`, so consumers wait on it as on any other.
+pub(crate) fn submit_completed_direct_destination(
+    runtime: Arc<MetalRuntime>,
+    dispatch_report: crate::MetalDecodeDispatchReport,
+    consumer_ordering: DirectDestinationConsumerOrdering,
+) -> Result<SubmittedDirectDestination, Error> {
+    let mut metadata = allocate_direct_execution_metadata(
+        0,
+        0,
+        crate::batch_allocation::BatchMetadataBudget::new(
+            "J2K Metal completed destination submission",
+        ),
+    )?;
+    metadata.dispatch_report = dispatch_report;
+    let command_buffer = new_command_buffer(&runtime.queue)?;
+    commit_direct_destination(runtime, command_buffer, metadata, consumer_ordering)
+}
+
 pub(crate) fn submit_prepared_direct_grayscale_plan_batch_into_group(
     runtime: Arc<MetalRuntime>,
     plans: &[Arc<PreparedDirectGrayscalePlan>],

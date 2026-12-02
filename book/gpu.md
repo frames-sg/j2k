@@ -12,7 +12,10 @@ transcoding have their own GPU crates, covered in [JPEG](jpeg.md#gpu-jpeg) and
 The CPU still reads the file's structure: headers, packets, and where each
 code block's data is. The GPU does the expensive parts: block decoding,
 dequantization, the inverse wavelet transform, color conversion, and writing
-out pixels. Decoded pixels can stay in GPU memory and go straight into a
+out pixels. For classic (Part 1) JPEG 2000, whose block decoding is serial
+within each code block, Metal can also hand part of the block decoding to
+CPU threads so both work at once; the inverse transform, color conversion,
+and output still run on the GPU, also under an explicit Metal request. Decoded pixels can stay in GPU memory and go straight into a
 GPU-side pipeline without a copy back to the CPU. The result's `residency()`
 says where the pixels are, for example `SurfaceResidency::CudaResidentDecode`
 or `MetalResidentDecode`.
@@ -176,8 +179,25 @@ See [Metal decode](../crates/j2k-c/docs/api.md#metal-decode).
   `MetalDirectFallback`.
 - The full-image and tile-batch decodes also handle RGB with subsampled
   components.
+- Full, region and reduced-resolution decodes of a tiled codestream, and
+  `decode_into_metal`, work on a group of tiles at a time and hold at most
+  512 MiB of device memory besides the output; a tile too large to decode
+  within that returns an error. An output larger than one Metal allocation
+  (512 MiB) is kept in several buffers: read it with `Surface::download_into`,
+  since `resident_metal_image` returns `None` for it.
+- A Metal decode of a classic JPEG 2000 RGB image, or of a tiled grayscale
+  one, shares block decoding between the GPU and the CPU's worker threads,
+  which take the finest sub-bands; the inverse wavelet transform and the
+  output stay on the GPU.
+- Under `Auto`, full RGB8 and half-size decodes of a codestream with more
+  than one tile run on the CPU: the routing measurements cover single-tile
+  images only.
 - `MetalBatchDecoder` decodes prepared batches (`decode_prepared`, or
-  `submit_prepared` to overlap with other work). For groups of at least
+  `submit_prepared` to overlap with other work). A group with a tiled image
+  keeps each GPU submission to the same 512 MiB: when its images don't fit
+  together, they decode a few at a time, and a tiled image larger than that
+  a group of its tiles at a time, before `submit_prepared` returns. A
+  group's output must still fit one Metal allocation. For groups of at least
   eight distinct classic JPEG 2000 images with unsigned 8-bit RGB and
   subsampled components, it moves block decoding to CPU workers on its own.
 - `MetalBatchDecoder::decode_prepared_cooperative(&prepared, workers)` shares

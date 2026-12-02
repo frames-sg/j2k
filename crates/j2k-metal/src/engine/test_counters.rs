@@ -60,6 +60,8 @@ std::thread_local! {
     static HT_IMMUTABLE_PAYLOAD_UPLOADS: Cell<usize> = const { Cell::new(0) };
     static HT_IMMUTABLE_JOB_UPLOADS: Cell<usize> = const { Cell::new(0) };
     static METAL_COMMAND_BUFFERS: Cell<usize> = const { Cell::new(0) };
+    static RETIRED_TIER1_STATUS_CHECKS: Cell<usize> = const { Cell::new(0) };
+    static PEAK_DIRECT_COMMAND_BUFFER_BYTES: Cell<usize> = const { Cell::new(0) };
     static METAL_COMPUTE_ENCODERS: Cell<usize> = const { Cell::new(0) };
     static DIRECT_DESTINATION_EVENT_ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
     static DIRECT_DESTINATION_EVENT_SIGNALS: Cell<usize> = const { Cell::new(0) };
@@ -153,6 +155,47 @@ pub(crate) fn metal_command_buffers_for_test() -> usize {
 
 pub(crate) fn record_metal_command_buffer() {
     METAL_COMMAND_BUFFERS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+/// Resets the count of direct-route Tier-1 status checks retired on this
+/// thread, one per Tier-1 dispatch group a direct decode completed.
+pub(crate) fn reset_retired_tier1_status_checks_for_test() {
+    RETIRED_TIER1_STATUS_CHECKS.with(|count| count.set(0));
+}
+
+pub(crate) fn retired_tier1_status_checks_for_test() -> usize {
+    RETIRED_TIER1_STATUS_CHECKS.with(Cell::get)
+}
+
+pub(crate) fn record_retired_tier1_status_check() {
+    RETIRED_TIER1_STATUS_CHECKS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+/// Resets the largest device byte count a direct decode command buffer on
+/// this thread held when it was committed.
+pub(crate) fn reset_peak_direct_command_buffer_bytes_for_test() {
+    PEAK_DIRECT_COMMAND_BUFFER_BYTES.with(|peak| peak.set(0));
+}
+
+pub(crate) fn peak_direct_command_buffer_bytes_for_test() -> usize {
+    PEAK_DIRECT_COMMAND_BUFFER_BYTES.with(Cell::get)
+}
+
+/// Records the device bytes a direct decode command buffer holds: every
+/// distinct buffer it retains, scratch it returns to the pool, and Tier-1
+/// status, counted once each.
+pub(crate) fn record_direct_command_buffer_bytes<'a>(
+    buffers: impl IntoIterator<Item = &'a crate::metal_types::Buffer>,
+) {
+    use crate::metal_types::prelude::*;
+
+    let mut seen = std::collections::HashSet::new();
+    let bytes = buffers
+        .into_iter()
+        .filter(|buffer| seen.insert(objc2::rc::Retained::as_ptr(buffer)))
+        .map(|buffer| buffer.length())
+        .sum::<usize>();
+    PEAK_DIRECT_COMMAND_BUFFER_BYTES.with(|peak| peak.set(peak.get().max(bytes)));
 }
 
 pub(crate) fn reset_metal_compute_encoders_for_test() {

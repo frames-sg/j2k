@@ -316,6 +316,69 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   components have different precisions. Before, Metal returned samples the
   CPU decoder refuses to produce.
 
+- Explicit Metal decodes of a whole JPEG 2000 or HTJ2K image made of several
+  tiles now decode a group of tiles at a time, with the group's code blocks in
+  one pass per component, instead of one GPU round trip per sub-band of each
+  tile. On an Apple M5 Max, a lossless 2048 x 2048 RGB8 image in 256 x 256
+  tiles went from 11.2 s to 25 ms for Part 1 (the CPU takes 46 ms) and from
+  1.7 s to 9 ms for HTJ2K. A group holds at most 512 MiB of device memory
+  besides the output, so a 16384 x 16384 Gray8 image in 1024 x 1024 tiles,
+  which failed before, now decodes in 0.75 s (45 ms for HTJ2K) with under
+  700 MiB; decoded pixels are unchanged.
+
+- Explicit Metal decodes of a tiled image whose output is over 512 MiB, the
+  most one Metal allocation holds, now succeed instead of failing with
+  `BufferAllocationTooLarge`: the surface keeps its rows in several buffers.
+  Read such a surface with `Surface::download_into`; `resident_metal_image`,
+  `metal_buffer` and `memory_range` return `None` for it, and `as_bytes`
+  returns an error because its bytes don't fit one host allocation. On an
+  Apple M5 Max a lossless 16384 x 16384 RGB8 image in 1024 x 1024 tiles
+  decodes in 1.1 s (0.22 s for HTJ2K); the CPU takes 1.3 s (0.11 s).
+
+- Explicit Metal region and reduced-resolution decodes of a tiled image,
+  RGBA8 decodes of a tiled RGB image, and `J2kDecoder::decode_into_metal`
+  of a tiled image now decode a group of tiles at a time, as full decodes
+  do, instead of one GPU round trip per sub-band of each tile;
+  `decode_into_metal` rejected tiled images with `MetalDirectFallback`. On
+  an Apple M5 Max, a half-size decode of a lossless 2048 x 2048 RGB8 image
+  in 256 x 256 tiles went from 4.3 s to 13 ms (1.2 s to 7 ms for HTJ2K), a
+  region of it from 1.6 s to 9 ms, and an RGBA8 decode from 6.7 s to 30 ms.
+  A half-size decode of a 16384 x 16384 Gray8 image in 1024 x 1024 tiles
+  went from 16 s to 0.2 s, and the same RGB8 image, which failed, now
+  decodes at half size in 0.34 s. Decoded pixels are unchanged.
+
+- `MetalBatchDecoder` now decodes the code blocks of a tiled image's tiles
+  in one pass per component, and those of several such images of one
+  geometry together, instead of one pass per tile. On an Apple M5 Max a
+  lossless 2048 x 2048 RGB8 image in 256 x 256 tiles went from 360 ms to
+  65 ms (16 ms to 4 ms for HTJ2K), and a batch of four from 560 ms to
+  100 ms; in 512 x 512 tiles, from 106 ms to 43 ms. Decoded pixels are
+  unchanged.
+
+- `MetalBatchDecoder` keeps each GPU submission of a group with a tiled
+  image within the 512 MiB of device memory a single tiled decode uses:
+  images that don't fit together decode a few at a time, and a tiled image
+  larger than that a group of its tiles at a time, before `submit_prepared`
+  returns, and a tile that alone needs more fails its group with
+  `BufferAllocationTooLarge`. On an Apple M5 Max a batch of lossless
+  16384 x 16384 Gray8 images in 1024 x 1024 tiles took 3 GiB of device
+  memory per image and now takes 0.7 GiB in all, while a batch of four
+  2048 x 2048 RGB8 images in 256 x 256 tiles takes 0.6 GiB instead of
+  1 GiB and 31 ms instead of 21 ms. Decoded pixels are unchanged.
+
+- Explicit Metal decodes of a tiled classic JPEG 2000 grayscale image now
+  share each tile group's code blocks between the GPU and the CPU pool, as
+  RGB images already did. On an Apple M5 Max a lossless 16384 x 16384 Gray8
+  image in 1024 x 1024 tiles decodes in 0.34 s instead of 0.57 s (the CPU
+  takes 0.49 s), and at half size in 0.15 s instead of 0.2 s. Decoded pixels
+  are unchanged.
+
+- **Behavior change:** under `Auto`, a half-size Metal decode of a
+  codestream with more than one tile now runs on the CPU, as full RGB8
+  decodes of such codestreams already did. The routing measurements cover
+  single-tile images only, and Metal took 6.8 s for a half-size decode of a
+  2048 x 2048 RGB8 image in 256 x 256 tiles that the CPU decodes in 12 ms.
+
 - Metal decodes and encodes no longer issue commands that Metal API
   validation (on in Xcode debug runs) rejects by aborting the process:
   compute dispatches with an empty grid, buffers bound at their end or

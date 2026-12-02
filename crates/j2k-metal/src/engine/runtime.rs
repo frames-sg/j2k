@@ -203,6 +203,10 @@ impl MetalRuntime {
         self.buffer_pools.recycle_private(buffer)
     }
 
+    pub(crate) fn device(&self) -> &Device {
+        &self.device
+    }
+
     /// A shared buffer for a decoded output handed to the caller, from the
     /// runtime's output heap when it has room.
     pub(crate) fn new_output_buffer(&self, bytes: usize) -> Result<Buffer, Error> {

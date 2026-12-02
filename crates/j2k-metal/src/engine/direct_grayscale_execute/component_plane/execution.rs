@@ -366,7 +366,10 @@ impl ComponentPlaneExecution<'_> {
         // Every referenced tile owns an independent coefficient graph. The
         // Store is the tile boundary: subsequent tiles write disjoint ranges
         // of the same final plane and no longer retain this tile's band views.
-        self.bands.clear();
+        // A tile's band ids are at most its store's input band and below every
+        // later tile's, so the bands a merged Tier-1 group already decoded for
+        // later tiles stay.
+        self.bands.retain(|band| band.band_id > store.input_band_id);
         Ok(())
     }
 
@@ -630,6 +633,16 @@ pub(in crate::engine) struct DecodedFirstGroup {
     bands: Vec<DirectBandSlice>,
     band_cells: Vec<(J2kDirectBandId, BandCells)>,
     end_step: usize,
+}
+
+impl DecodedFirstGroup {
+    /// The sub-band slices of a group without sparse sub-bands, and the step
+    /// after it, or `None` when it has sparse sub-bands.
+    pub(in crate::engine) fn into_dense_bands(self) -> Option<(Vec<DirectBandSlice>, usize)> {
+        self.band_cells
+            .is_empty()
+            .then_some((self.bands, self.end_step))
+    }
 }
 
 /// Decodes the first-step HT groups of every `(plan, last level)` into one

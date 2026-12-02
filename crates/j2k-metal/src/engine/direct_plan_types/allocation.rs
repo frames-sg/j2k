@@ -85,6 +85,156 @@ impl PreparedDirectGrayscalePlan {
     }
 }
 
+impl PreparedDirectGrayscalePlan {
+    /// Device bytes one execution of this plan holds until its command
+    /// buffer completes, besides its output surface: the Tier-1 inputs,
+    /// statuses and coefficients of every dispatch, the HT payloads it
+    /// uploads, and every inverse-transform level.
+    pub(crate) fn execution_device_bytes(&self) -> Result<usize, &'static str> {
+        let mut bytes = ExecutionBytes::default();
+        let mut step_idx = 0;
+        while let Some(step) = self.steps.get(step_idx) {
+            if let Some(group) = self.classic_group_starting_at(step_idx) {
+                bytes.classic(
+                    group.total_coefficients,
+                    &group.coded_data,
+                    &group.jobs,
+                    &group.segments,
+                )?;
+                step_idx = group.end_step.max(step_idx + 1);
+                continue;
+            }
+            if let Some(group) = self.ht_group_starting_at(step_idx) {
+                bytes.ht(group.total_coefficients, &group.payload_source, &group.jobs)?;
+                step_idx = group.end_step.max(step_idx + 1);
+                continue;
+            }
+            match step {
+                PreparedDirectGrayscaleStep::ClassicSubBand(sub_band) => bytes.classic(
+                    area(sub_band.width, sub_band.height)?,
+                    &sub_band.coded_data,
+                    &sub_band.jobs,
+                    &sub_band.segments,
+                )?,
+                PreparedDirectGrayscaleStep::HtSubBand(sub_band) => bytes.ht(
+                    area(sub_band.width, sub_band.height)?,
+                    &sub_band.payload_source,
+                    &sub_band.jobs,
+                )?,
+                PreparedDirectGrayscaleStep::Idwt(idwt) => bytes.add_f32s(area(
+                    idwt.output_window.width(),
+                    idwt.output_window.height(),
+                )?)?,
+                PreparedDirectGrayscaleStep::Store(_) => {}
+            }
+            step_idx += 1;
+        }
+        Ok(bytes.0)
+    }
+}
+
+impl PreparedDirectColorPlan {
+    /// [`PreparedDirectGrayscalePlan::execution_device_bytes`] over every
+    /// component, with the full-size float plane each component's stores
+    /// assemble before the colour transform and pack.
+    pub(crate) fn execution_device_bytes(&self) -> Result<usize, &'static str> {
+        let plane = area(self.dimensions.0, self.dimensions.1)?;
+        self.component_plans
+            .iter()
+            .try_fold(0usize, |total, component| {
+                let mut bytes = ExecutionBytes(component.execution_device_bytes()?);
+                bytes.add_f32s(plane)?;
+                total
+                    .checked_add(bytes.0)
+                    .ok_or("prepared-plan execution byte overflow")
+            })
+    }
+}
+
+fn area(width: u32, height: u32) -> Result<usize, &'static str> {
+    (width as usize)
+        .checked_mul(height as usize)
+        .ok_or("prepared-plan execution area overflow")
+}
+
+#[derive(Default)]
+struct ExecutionBytes(usize);
+
+impl ExecutionBytes {
+    fn add(&mut self, bytes: usize) -> Result<(), &'static str> {
+        self.0 = self
+            .0
+            .checked_add(bytes)
+            .ok_or("prepared-plan execution byte overflow")?;
+        Ok(())
+    }
+
+    fn add_f32s(&mut self, count: usize) -> Result<(), &'static str> {
+        self.add(
+            count
+                .checked_mul(size_of::<f32>())
+                .ok_or("prepared-plan execution byte overflow")?,
+        )
+    }
+
+    fn add_slice<T>(&mut self, items: &[T]) -> Result<(), &'static str> {
+        self.add(
+            items
+                .len()
+                .checked_mul(size_of::<T>())
+                .ok_or("prepared-plan execution byte overflow")?,
+        )
+    }
+
+    fn classic(
+        &mut self,
+        coefficients: usize,
+        coded_data: &[u8],
+        jobs: &[J2kClassicCleanupBatchJob],
+        segments: &[J2kClassicSegment],
+    ) -> Result<(), &'static str> {
+        self.add_f32s(coefficients)?;
+        self.add_slice(coded_data)?;
+        self.add_slice(jobs)?;
+        self.add_slice(segments)?;
+        // Each job decodes in a padded 66 x 66 block of 32-bit coefficients
+        // and, on the dense paths, one byte of state per sample.
+        let per_job = size_of::<crate::engine::abi::J2kClassicStatus>()
+            + crate::engine::abi::J2K_CLASSIC_MAX_COEFF_COUNT * (size_of::<u32>() + 1);
+        self.add(
+            jobs.len()
+                .checked_mul(per_job)
+                .ok_or("prepared-plan execution byte overflow")?,
+        )
+    }
+
+    fn ht(
+        &mut self,
+        coefficients: usize,
+        payload_source: &PreparedHtPayloadSource,
+        jobs: &[J2kHtCleanupBatchJob],
+    ) -> Result<(), &'static str> {
+        self.add_f32s(coefficients)?;
+        match payload_source {
+            PreparedHtPayloadSource::Contiguous(data) => self.add_slice(data)?,
+            PreparedHtPayloadSource::Referenced { ranges, .. } => {
+                for range in ranges {
+                    self.add(range.cleanup.length)?;
+                    if let Some(refinement) = range.refinement {
+                        self.add(refinement.length)?;
+                    }
+                }
+            }
+        }
+        self.add_slice(jobs)?;
+        self.add(
+            jobs.len()
+                .checked_mul(size_of::<crate::engine::abi::J2kHtStatus>())
+                .ok_or("prepared-plan execution byte overflow")?,
+        )
+    }
+}
+
 impl PreparedDirectColorPlan {
     pub(crate) fn retained_cache_bytes(&self) -> Result<PreparedPlanRetainedBytes, &'static str> {
         let mut retained = PreparedPlanRetainedBytes::default();

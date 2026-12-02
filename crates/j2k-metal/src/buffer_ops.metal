@@ -116,3 +116,45 @@ kernel void j2k_copy_interleaved_padded(
         dst[dst_idx + byte_idx] = inside_src ? src[src_idx + byte_idx] : uchar(0);
     }
 }
+
+struct J2kCopyRowsParams {
+    uint row_bytes;
+    uint rows;
+    uint src_offset;
+    uint src_stride;
+    uint dst_offset;
+    uint dst_stride;
+};
+
+// Copies `rows` rows of `row_bytes` bytes between buffers of different row
+// strides. The offsets are applied here, so they need no binding alignment.
+kernel void j2k_copy_rows(
+    device const uchar *src [[buffer(0)]],
+    device uchar *dst [[buffer(1)]],
+    constant J2kCopyRowsParams &params [[buffer(2)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= params.row_bytes || gid.y >= params.rows) {
+        return;
+    }
+    dst[params.dst_offset + gid.y * params.dst_stride + gid.x] =
+        src[params.src_offset + gid.y * params.src_stride + gid.x];
+}
+
+// As j2k_copy_rows, from RGB8 rows to RGBA8 rows of `row_bytes` (four per
+// pixel) whose alpha is opaque.
+kernel void j2k_copy_rows_rgb8_to_rgba8(
+    device const uchar *src [[buffer(0)]],
+    device uchar *dst [[buffer(1)]],
+    constant J2kCopyRowsParams &params [[buffer(2)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= params.row_bytes || gid.y >= params.rows) {
+        return;
+    }
+    const uint channel = gid.x & 3u;
+    const uint pixel = gid.x >> 2u;
+    dst[params.dst_offset + gid.y * params.dst_stride + gid.x] = channel == 3u
+        ? uchar(255)
+        : src[params.src_offset + gid.y * params.src_stride + pixel * 3u + channel];
+}

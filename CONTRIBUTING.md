@@ -64,7 +64,8 @@ colon, and explain the migration in the description.
 - Follow the style of the surrounding code.
 - Unsupported input and backend failures return errors. Don't add silent
   fallbacks, and never let an explicitly requested GPU backend quietly run on
-  the CPU.
+  the CPU. The GPU must do reconstruction and output; classic (Part 1)
+  code-block decoding may use CPU threads alongside it.
 - Keep dependencies minimal, and discuss new ones in the issue first.
 - Every `unsafe` block needs a `// SAFETY:` comment explaining why it's sound.
 - Don't remove passing regression tests as cleanup.

@@ -20,6 +20,13 @@ pub use diagnostics::{MetalBufferPoolDiagnostics, MetalBufferPoolsDiagnostics};
 pub(crate) use state::PooledBuffer;
 use state::{PoolLimits, PoolState};
 
+/// Bytes of completed buffers each of a runtime's pools keeps for reuse on
+/// `device`: an eighth of its recommended working set, clamped to
+/// [256 MiB, 1 GiB] and to its largest buffer.
+pub(crate) fn pool_retained_bytes_for_device(device: &Device) -> usize {
+    PoolLimits::private_for_device(device).retained_bytes()
+}
+
 #[cfg(test)]
 std::thread_local! {
     static PRIVATE_BUFFER_POOL_MISSES: Cell<usize> = const { Cell::new(0) };

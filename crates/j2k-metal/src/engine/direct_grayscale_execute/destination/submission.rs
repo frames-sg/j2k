@@ -219,6 +219,12 @@ pub(in crate::engine::direct_grayscale_execute) fn commit_direct_destination(
 ) -> Result<SubmittedDirectDestination, Error> {
     #[cfg(test)]
     crate::engine::test_counters::record_direct_destination_command_buffer(&command_buffer);
+    #[cfg(test)]
+    super::super::record_held_bytes_for_test(
+        &metadata.retained_buffers,
+        &metadata.scratch_buffers,
+        &metadata.status_checks,
+    );
     let mut consumer_waits = Vec::new();
     #[cfg(test)]
     let mut known_consumer_event_ptr = None;

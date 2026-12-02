@@ -27,6 +27,8 @@ mod output_layout;
 mod region_scaled_routing;
 #[cfg(target_os = "macos")]
 mod session_routing;
+#[cfg(target_os = "macos")]
+mod tiled;
 
 #[cfg(target_os = "macos")]
 fn should_run_metal_runtime() -> bool {

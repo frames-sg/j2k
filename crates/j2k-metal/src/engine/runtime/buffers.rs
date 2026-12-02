@@ -8,6 +8,8 @@ pub(in crate::engine) struct BufferKernels {
     pub(in crate::engine) zero_u32_rects: ComputePipelineState,
     pub(in crate::engine) validate_bytes_equal: ComputePipelineState,
     pub(in crate::engine) copy_interleaved_padded: ComputePipelineState,
+    pub(in crate::engine) copy_rows: ComputePipelineState,
+    pub(in crate::engine) copy_rows_rgb8_to_rgba8: ComputePipelineState,
 }
 
 impl BufferKernels {
@@ -19,6 +21,8 @@ impl BufferKernels {
             zero_u32_rects: loader.pipeline("j2k_zero_u32_rects")?,
             validate_bytes_equal: loader.pipeline("j2k_validate_bytes_equal")?,
             copy_interleaved_padded: loader.pipeline("j2k_copy_interleaved_padded")?,
+            copy_rows: loader.pipeline("j2k_copy_rows")?,
+            copy_rows_rgb8_to_rgba8: loader.pipeline("j2k_copy_rows_rgb8_to_rgba8")?,
         })
     }
 }

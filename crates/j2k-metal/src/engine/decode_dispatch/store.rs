@@ -436,33 +436,18 @@ pub(in crate::engine) fn signed_store_max_value(bit_depth: u8) -> f32 {
     f32::from(u16::try_from((1_u32 << (signed_bits - 1)) - 1).unwrap_or(u16::MAX))
 }
 
+/// Allocates the buffer of a new `dims` surface in `fmt`, which grayscale
+/// stores then write with [`encode_gray_store`].
 #[cfg(target_os = "macos")]
-pub(in crate::engine) fn encode_gray_store_to_surface_in_encoder(
+pub(in crate::engine) fn new_gray_surface_buffer(
     runtime: &MetalRuntime,
-    encoder: &ComputeCommandEncoderRef,
-    source: GrayStoreSource<'_>,
-    params: J2kGrayStoreParams,
     dims: (u32, u32),
     fmt: PixelFormat,
-    signing: GraySourceSigning,
-) -> Result<Surface, Error> {
+) -> Result<Buffer, Error> {
     let (_pitch_bytes, surface_bytes) = checked_metal_surface_len(
         dims,
         fmt.bytes_per_pixel(),
         "J2K Metal grayscale fused store size overflow",
     )?;
-    let out_buffer = runtime.new_output_buffer(surface_bytes)?;
-    encode_gray_store(
-        runtime,
-        encoder,
-        source,
-        GrayStoreOutput {
-            buffer: &out_buffer,
-            offset_bytes: 0,
-        },
-        &params,
-        fmt,
-        signing,
-    )?;
-    Surface::from_metal_buffer(out_buffer, dims, fmt)
+    runtime.new_output_buffer(surface_bytes)
 }

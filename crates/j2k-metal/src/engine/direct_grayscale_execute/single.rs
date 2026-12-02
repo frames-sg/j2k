@@ -6,8 +6,8 @@ use crate::metal_types::prelude::*;
 use j2k_metal_support::MetalImageDestination;
 
 use super::{
-    new_compute_command_encoder, Buffer, CommandBufferRef, DirectScratchBuffer, DirectStatusCheck,
-    Error, MetalRuntime, PixelFormat, PreparedDirectGrayscalePlan, Surface,
+    new_compute_command_encoder, Buffer, CommandBufferRef, DecodedFirstGroup, DirectScratchBuffer,
+    DirectStatusCheck, Error, MetalRuntime, PixelFormat, PreparedDirectGrayscalePlan, Surface,
 };
 
 mod execution;
@@ -25,6 +25,8 @@ struct GrayscalePlanExecutionRequest<'a> {
     retained_buffers: &'a mut Vec<Buffer>,
     status_checks: &'a mut Vec<DirectStatusCheck>,
     scratch_buffers: &'a mut Vec<DirectScratchBuffer>,
+    /// The plan's first Tier-1 group, decoded ahead of this command buffer.
+    decoded: Option<DecodedFirstGroup>,
 }
 
 #[cfg(target_os = "macos")]
@@ -50,6 +52,31 @@ pub(in crate::engine) fn encode_prepared_direct_grayscale_plan_in_command_buffer
     status_checks: &mut Vec<DirectStatusCheck>,
     scratch_buffers: &mut Vec<DirectScratchBuffer>,
 ) -> Result<Surface, Error> {
+    encode_prepared_direct_grayscale_plan_after_first_group_in_command_buffer(
+        runtime,
+        command_buffer,
+        plan,
+        fmt,
+        (retained_buffers, status_checks, scratch_buffers),
+        None,
+    )
+}
+
+/// [`encode_prepared_direct_grayscale_plan_in_command_buffer`] for the steps
+/// after the plan's `decoded` first group, when it has one.
+#[cfg(target_os = "macos")]
+pub(in crate::engine) fn encode_prepared_direct_grayscale_plan_after_first_group_in_command_buffer(
+    runtime: &MetalRuntime,
+    command_buffer: &CommandBufferRef,
+    plan: &PreparedDirectGrayscalePlan,
+    fmt: PixelFormat,
+    (retained_buffers, status_checks, scratch_buffers): (
+        &mut Vec<Buffer>,
+        &mut Vec<DirectStatusCheck>,
+        &mut Vec<DirectScratchBuffer>,
+    ),
+    decoded: Option<DecodedFirstGroup>,
+) -> Result<Surface, Error> {
     encode_prepared_direct_grayscale_plan_in_command_buffer_inner(
         GrayscalePlanExecutionRequest {
             runtime,
@@ -61,6 +88,7 @@ pub(in crate::engine) fn encode_prepared_direct_grayscale_plan_in_command_buffer
             retained_buffers,
             status_checks,
             scratch_buffers,
+            decoded,
         },
         None,
     )?
@@ -97,6 +125,7 @@ pub(in crate::engine) fn encode_prepared_direct_grayscale_plan_into_in_encoder(
             retained_buffers,
             status_checks,
             scratch_buffers,
+            decoded: None,
         },
         Some(encoder),
     )?;
@@ -137,6 +166,7 @@ pub(in crate::engine) fn encode_prepared_direct_grayscale_plan_as_surface_into_c
             retained_buffers,
             status_checks,
             scratch_buffers,
+            decoded: None,
         },
         None,
     )?;
@@ -164,11 +194,13 @@ fn encode_prepared_direct_grayscale_plan_in_command_buffer_inner(
         retained_buffers,
         status_checks,
         scratch_buffers,
+        decoded,
     } = request;
     let mut budget = crate::batch_allocation::BatchMetadataBudget::new(
         "J2K MetalDirect grayscale band metadata",
     );
-    let bands = budget.try_vec(plan.steps.len(), "J2K MetalDirect grayscale band metadata")?;
+    let mut bands = budget.try_vec(plan.steps.len(), "J2K MetalDirect grayscale band metadata")?;
+    let first_step = resume_after(&mut bands, decoded)?;
     let owned_encoder = if existing_encoder.is_none() {
         Some(new_compute_command_encoder(command_buffer)?)
     } else {
@@ -194,6 +226,7 @@ fn encode_prepared_direct_grayscale_plan_in_command_buffer_inner(
         scratch_buffers,
         bands,
         final_surface: None,
+        final_gray_output: None,
         destination,
         native_destination,
         destination_item_index,
@@ -201,7 +234,7 @@ fn encode_prepared_direct_grayscale_plan_in_command_buffer_inner(
         round_centered_store: plan.round_centered_store,
     };
     let result = (|| {
-        let mut step_idx = 0;
+        let mut step_idx = first_step;
         while step_idx < plan.steps.len() {
             if let Some(group) = plan.classic_group_starting_at(step_idx) {
                 for _ in 0..step_repeats(&plan.steps[step_idx]) {
@@ -240,6 +273,27 @@ fn encode_prepared_direct_grayscale_plan_in_command_buffer_inner(
         encoder.endEncoding();
     }
     result
+}
+
+/// Adds the bands of a `decoded` first group to `bands`, and returns the
+/// step after it (0 without it).
+#[cfg(target_os = "macos")]
+fn resume_after(
+    bands: &mut Vec<super::DirectBandSlice>,
+    decoded: Option<DecodedFirstGroup>,
+) -> Result<usize, Error> {
+    let Some(decoded) = decoded else {
+        return Ok(0);
+    };
+    let (decoded_bands, end_step) =
+        decoded
+            .into_dense_bands()
+            .ok_or(Error::MetalStateInvariant {
+                state: "J2K Metal direct grayscale execution",
+                reason: "a decoded first group has sparse sub-bands",
+            })?;
+    bands.extend(decoded_bands);
+    Ok(end_step)
 }
 
 /// Whether a last wavelet level may write the final store directly: always,

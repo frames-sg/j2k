@@ -232,11 +232,13 @@ impl MetalBatchDecoder {
         else {
             return Ok(None);
         };
-        let plans = match self.prepared_color_group_plans(group.into(), PixelFormat::Rgb8) {
-            Ok(plans) => plans,
+        let plans = match self.prepared_group_plans(group.into(), PixelFormat::Rgb8, true) {
+            Ok(super::resident::GroupPlans::Color(plans)) => plans,
             Err(source) if source.session_is_unusable() => return Err(source),
-            // Ordinary group validation will report this through the existing GPU path.
-            Err(_) => return Ok(None),
+            // A group too large for one command buffer decodes a run at a
+            // time through the GPU path, and ordinary group validation will
+            // report an error through it.
+            Ok(_) | Err(_) => return Ok(None),
         };
         let Some(costs) = engine::cooperative_color_costs(&plans)? else {
             return Ok(None);

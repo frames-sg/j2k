@@ -119,10 +119,24 @@ impl SubmissionContext<'_, '_, '_> {
         if let Some(started) = encode_started {
             self.stage_timings.metal_store_encode += elapsed_us(started);
         }
-        for bands in &mut self.resources.band_sets {
-            bands.clear();
-        }
+        self.release_stored_tile_bands(step_idx);
         Ok(())
+    }
+
+    /// Drops the bands of the tile whose store is step `step_idx`. The store
+    /// is a tile boundary: later tiles no longer read this tile's bands. A
+    /// tile's band ids are at most its store's input band and below every
+    /// later tile's, so the bands a merged Tier-1 group already decoded for
+    /// later tiles stay.
+    fn release_stored_tile_bands(&mut self, step_idx: usize) {
+        for (bands, plan) in self.resources.band_sets.iter_mut().zip(self.plans) {
+            match plan.steps.get(step_idx) {
+                Some(PreparedDirectGrayscaleStep::Store(step)) => {
+                    bands.retain(|band| band.band_id > step.input_band_id);
+                }
+                _ => bands.clear(),
+            }
+        }
     }
 
     /// Returns the final component plane a store writes: the one an earlier

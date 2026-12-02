@@ -67,7 +67,7 @@ fn preflight_packed_surfaces(
             surface
                 .metal_buffer_trusted()
                 .ok_or_else(|| Error::MetalKernel {
-                    message: "J2K Metal packed surface readback received a host surface"
+                    message: "J2K Metal packed surface readback received a host surface or a surface split across several buffers"
                         .to_string(),
                 })?;
         if !core::ptr::eq(buffer.device().as_ref(), session.device()) {
@@ -221,7 +221,8 @@ fn copy_packed_surfaces(
 /// CPU-visible surfaces are copied directly. Private ranges share one compact
 /// staging buffer submitted on the session's command queue. Surface order is
 /// preserved. Every surface must belong to the supplied session's device; host
-/// surfaces are rejected rather than copied.
+/// surfaces, and surfaces split across several Metal buffers, are rejected
+/// rather than copied.
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub fn download_surfaces_packed(

@@ -3,7 +3,9 @@
 #[cfg(target_os = "macos")]
 use crate::metal_types::prelude::*;
 
-use crate::engine::decode_dispatch::store::GraySourceSigning;
+use crate::engine::decode_dispatch::store::{
+    encode_gray_store, GraySourceSigning, GrayStoreOutput,
+};
 use crate::metal_types::ComputeCommandEncoderRef;
 use j2k_metal_support::MetalImageDestination;
 use j2k_native::J2kDirectStoreStep;
@@ -13,15 +15,15 @@ use super::super::{
     dispatch_reversible53_single_decomposition_buffers_in_encoder_with_offsets,
     dispatch_store_component_buffer_in_encoder_with_offsets, encode_classic_group_on_gpu,
     encode_gray_plane_to_surface_in_encoder, encode_gray_store_to_destination_in_encoder,
-    encode_gray_store_to_surface_in_encoder, encode_prepared_classic_sub_band_to_buffer_in_encoder,
+    encode_prepared_classic_sub_band_to_buffer_in_encoder,
     encode_prepared_ht_sub_band_group_to_buffer_in_encoder,
     encode_prepared_ht_sub_band_to_buffer_in_encoder, extend_preallocated_retained_buffers,
     idwt_input_windows_from_slices, j2k_scalar_pack_params, lookup_direct_band_slice,
-    lookup_direct_band_slice_entry, prepared_idwt_output_len, prepared_idwt_params,
-    push_member_band_slices, take_f32_scratch_buffer, Buffer, DirectBandSlice, DirectScratchBuffer,
-    DirectStatusCheck, Error, GrayStoreDestinationRequest, IdwtSubBandBuffers, J2kGrayStoreParams,
-    J2kStoreParams, J2kWaveletTransform, MetalRuntime, PixelFormat, PreparedDirectGrayscaleStep,
-    SingleIdwtDispatch, Surface,
+    lookup_direct_band_slice_entry, new_gray_surface_buffer, prepared_idwt_output_len,
+    prepared_idwt_params, push_member_band_slices, take_f32_scratch_buffer, Buffer,
+    DirectBandSlice, DirectScratchBuffer, DirectStatusCheck, Error, GrayStoreDestinationRequest,
+    IdwtSubBandBuffers, J2kGrayStoreParams, J2kStoreParams, J2kWaveletTransform, MetalRuntime,
+    PixelFormat, PreparedDirectGrayscaleStep, SingleIdwtDispatch, Surface,
 };
 use crate::engine::abi::J2kIdwtSingleDecompositionParams;
 use crate::engine::decode_dispatch::{
@@ -48,6 +50,9 @@ pub(super) struct SingleGrayscaleExecution<'a> {
     pub(super) scratch_buffers: &'a mut Vec<DirectScratchBuffer>,
     pub(super) bands: Vec<DirectBandSlice>,
     pub(super) final_surface: Option<Surface>,
+    /// The new surface a gray store writes. A multi-tile plan has one store
+    /// per tile, and each writes its own rectangle of this one surface.
+    pub(super) final_gray_output: Option<Buffer>,
     pub(super) destination: Option<&'a MetalImageDestination>,
     /// Whether a destination receives native-precision samples (batch
     /// contracts) instead of the surface store's format conversion.
@@ -335,15 +340,25 @@ impl SingleGrayscaleExecution<'_> {
             })?;
             self.destination_written = true;
         } else {
-            self.final_surface = Some(encode_gray_store_to_surface_in_encoder(
+            let output = if let Some(output) = &self.final_gray_output {
+                output.clone()
+            } else {
+                let output = new_gray_surface_buffer(self.runtime, self.dimensions, self.fmt)?;
+                self.final_gray_output = Some(output.clone());
+                output
+            };
+            encode_gray_store(
                 self.runtime,
                 self.encoder,
                 source,
-                params,
-                self.dimensions,
+                GrayStoreOutput {
+                    buffer: &output,
+                    offset_bytes: 0,
+                },
+                &params,
                 self.fmt,
                 signing,
-            )?);
+            )?;
         }
         Ok(())
     }
@@ -355,6 +370,15 @@ impl SingleGrayscaleExecution<'_> {
         input: &Buffer,
         input_offset: usize,
     ) -> Result<(), Error> {
+        if self.final_surface.is_some() {
+            // Each store here packs a whole new surface, so a second one
+            // would replace the first tile's pixels instead of joining them.
+            return Err(Error::capability_rejected(
+                j2k_core::CapabilityRejection::unsupported_format(
+                    "J2K Metal multi-tile grayscale decode supports Gray8 and Gray16 output",
+                ),
+            ));
+        }
         let output_span = checked_f32_span(
             store.output_width as usize,
             store.output_height as usize,
@@ -419,6 +443,9 @@ impl SingleGrayscaleExecution<'_> {
                         "J2K MetalDirect prepared grayscale plan did not write its destination"
                             .to_string(),
                 });
+        }
+        if let Some(output) = self.final_gray_output {
+            return Surface::from_metal_buffer(output, self.dimensions, self.fmt).map(Some);
         }
         self.final_surface
             .map(Some)

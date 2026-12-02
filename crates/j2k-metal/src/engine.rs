@@ -197,6 +197,12 @@ use self::resident_stage_timing::{
 };
 #[cfg(target_os = "macos")]
 mod shader_source;
+#[cfg(target_os = "macos")]
+mod surface_window;
+#[cfg(target_os = "macos")]
+pub(crate) use self::surface_window::{
+    copy_buffer_rows, copy_surface_rows_into_window, BufferRowsCopy, SurfaceWindow,
+};
 #[cfg(test)]
 mod test_counters;
 #[cfg(test)]
@@ -210,7 +216,7 @@ pub(crate) use self::test_counters::{
     hybrid_stacked_component_batches_for_test, idwt97_stage_sequences_for_test,
     idwt_host_transfer_counters_for_test, lossless_deinterleave_rct_fused_dispatches_for_test,
     metal_command_buffers_for_test, metal_compute_encoders_for_test,
-    reset_classic_gpu_token_pack_dispatches_for_test,
+    peak_direct_command_buffer_bytes_for_test, reset_classic_gpu_token_pack_dispatches_for_test,
     reset_classic_split_mq_byte_gpu_token_pack_dispatches_for_test,
     reset_classic_tier1_runs_for_test, reset_direct_destination_event_bridge_for_test,
     reset_direct_tier1_input_buffer_prepares_for_test,
@@ -221,12 +227,15 @@ pub(crate) use self::test_counters::{
     reset_idwt_host_transfer_counters_for_test,
     reset_lossless_deinterleave_rct_fused_dispatches_for_test,
     reset_metal_command_buffers_for_test, reset_metal_compute_encoders_for_test,
+    reset_peak_direct_command_buffer_bytes_for_test,
     reset_resident_codestream_command_buffer_waits_for_test,
-    reset_resident_gpu_timestamp_queries_for_test, reset_shared_classic_tier1_passes_for_test,
-    reset_stacked_component_batches_for_test, reset_thread_hybrid_cpu_decode_inputs_for_test,
+    reset_resident_gpu_timestamp_queries_for_test, reset_retired_tier1_status_checks_for_test,
+    reset_shared_classic_tier1_passes_for_test, reset_stacked_component_batches_for_test,
+    reset_thread_hybrid_cpu_decode_inputs_for_test,
     resident_codestream_command_buffer_waits_for_test, resident_gpu_timestamp_queries_for_test,
-    set_classic_tier1_buffer_limit_for_test, shared_classic_tier1_passes_for_test,
-    stacked_component_batches_for_test, thread_hybrid_cpu_decode_inputs_for_test,
+    retired_tier1_status_checks_for_test, set_classic_tier1_buffer_limit_for_test,
+    shared_classic_tier1_passes_for_test, stacked_component_batches_for_test,
+    thread_hybrid_cpu_decode_inputs_for_test,
 };
 
 #[cfg(target_os = "macos")]
@@ -294,9 +303,12 @@ pub(crate) use self::direct_grayscale_execute::{
     execute_prepared_direct_color_plan_batch, execute_prepared_direct_color_plan_with_device,
     execute_prepared_direct_grayscale_plan, execute_prepared_direct_grayscale_plan_batch,
     execute_prepared_direct_grayscale_plan_into,
+    execute_prepared_direct_grayscale_plan_sharing_tier1,
+    execute_prepared_direct_grayscale_plan_sharing_tier1_with_device,
     execute_prepared_direct_grayscale_plan_with_device,
     execute_repeated_prepared_direct_grayscale_plan, prepare_component_grid_color_plan,
-    submit_cooperative_cpu_color_group, submit_prepared_direct_color_plan_batch_into_group,
+    submit_completed_direct_destination, submit_cooperative_cpu_color_group,
+    submit_prepared_direct_color_plan_batch_into_group,
     submit_prepared_direct_color_plan_batches_into_groups,
     submit_prepared_direct_grayscale_plan_batch_into_group, ColorGroupSubmission,
     DirectDestinationConsumerOrdering, SubmittedDirectDestination,
@@ -307,10 +319,10 @@ mod direct_prepare;
 use self::direct_prepare::{append_span_rects, band_cells, BandCells};
 #[cfg(target_os = "macos")]
 pub(crate) use self::direct_prepare::{
-    prepare_direct_grayscale_plan, prepare_referenced_classic_color_plan,
-    prepare_referenced_classic_grayscale_plan, prepare_referenced_classic_rgba_plan,
-    prepare_referenced_htj2k_color_plan, prepare_referenced_htj2k_grayscale_plan,
-    prepare_referenced_htj2k_rgba_plan,
+    merge_color_tile_tier1_steps, merge_tile_tier1_steps, prepare_direct_grayscale_plan,
+    prepare_referenced_classic_color_plan, prepare_referenced_classic_grayscale_plan,
+    prepare_referenced_classic_rgba_plan, prepare_referenced_htj2k_color_plan,
+    prepare_referenced_htj2k_grayscale_plan, prepare_referenced_htj2k_rgba_plan,
 };
 #[cfg(target_os = "macos")]
 mod direct_roi;

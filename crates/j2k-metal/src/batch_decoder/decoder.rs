@@ -194,6 +194,12 @@ impl MetalBatchDecoder {
     /// Compatible classic RGB groups decode their Tier-1 code blocks in one
     /// shared dispatch before each group's transforms and store.
     ///
+    /// A group with a tiled image keeps each command buffer to the device
+    /// budget a single tiled image's decode keeps to. When its images don't
+    /// fit it together, the group decodes before this returns: a few images
+    /// at a time, and a tiled image larger than the budget a group of its
+    /// tiles at a time.
+    ///
     /// Indexed preflight failures are retained in the returned guard. A
     /// non-fatal group submission failure is retained alongside other pending
     /// groups; a session-fatal failure aborts submission after safely retiring

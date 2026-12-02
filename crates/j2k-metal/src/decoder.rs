@@ -10,6 +10,8 @@ mod direct_paths;
 mod request;
 mod routes;
 mod surface;
+#[cfg(target_os = "macos")]
+mod tiled;
 
 #[cfg(target_os = "macos")]
 use std::sync::Arc;
@@ -33,6 +35,16 @@ pub(crate) use direct_paths::{
 };
 #[cfg(target_os = "macos")]
 pub(crate) use routes::output_layout_is_rejected;
+#[cfg(target_os = "macos")]
+pub(crate) use tiled::{
+    add_dispatches, decode_tiled_batch_image, tile_group_budget, working_bytes_per_pixel,
+    BatchTiledImage, BatchTiledTarget,
+};
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use tiled::{
+    planned_group_bytes_for_test, reset_tile_groups_for_test, set_tile_group_budget_for_test,
+    tile_groups_for_test,
+};
 #[cfg(target_os = "macos")]
 pub(crate) fn prepare_full_grayscale_direct_plan_with_session(
     input: &[u8],
