@@ -46,6 +46,7 @@ const METAL_REQUIRED_IGNORED_TESTS: &[&str] = &[
     "direct::tests::classic_direct_plan_store_plane_matches_native_decode",
     "direct::tests::classic_direct_plan_sub_band_decode_produces_nonzero_coefficients",
     "direct::tests::ht_direct_plan_sub_band_decode_produces_nonzero_coefficients",
+    "decoder::tests::tiled::bands::tiled_full_decode_of_an_output_over_512_mib_matches_the_cpu",
     "encode::tests::routing::auto_htj2k_padded_private_gray8_single_host_output_stays_cpu",
     "encode::tests::routing::auto_htj2k_padded_private_rgb8_single_host_output_stays_cpu",
     "idwt::tests::metal_irreversible_idwt_perf_guard",
