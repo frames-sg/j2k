@@ -363,6 +363,7 @@ fn append_reserved<T>(destination: &Mutex<Vec<T>>, source: &mut Vec<T>) -> Optio
         return None;
     }
     destination.append(source);
+    drop(destination);
     Some(())
 }
 
