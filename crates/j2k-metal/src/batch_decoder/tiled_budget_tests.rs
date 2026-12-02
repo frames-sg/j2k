@@ -10,7 +10,7 @@ use j2k_core::{PixelFormat, Rect};
 use j2k_metal_support::{MetalImageDestination, MetalImageLayout};
 use objc2::Message as _;
 
-use super::tiled_group_tests::{cpu_images_in, tiled};
+use super::tiled_group_tests::{cpu_images_in, single_tile, tiled};
 use super::{MetalBatchDecodeResult, MetalBatchDecoder};
 use crate::decoder::{
     planned_group_bytes_for_test, reset_tile_groups_for_test, set_tile_group_budget_for_test,
@@ -67,6 +67,21 @@ fn whole_image_bytes(components: u16, ht: bool) -> usize {
         "one group under the default budget"
     );
     planned_group_bytes_for_test()
+}
+
+/// The most device bytes the direct single-tile fixture holds in one
+/// command buffer.
+fn single_image_bytes(components: u16, ht: bool) -> usize {
+    let bytes = single_tile(components, ht, 0);
+    reset_peak_direct_command_buffer_bytes_for_test();
+    J2kDecoder::new(&bytes)
+        .expect("Metal decoder")
+        .decode_request_to_device(MetalDecodeRequest::full(
+            format(components),
+            BackendRequest::Metal,
+        ))
+        .expect("single-tile decode");
+    peak_direct_command_buffer_bytes_for_test()
 }
 
 fn inputs(components: u16, ht: bool, count: u32) -> Vec<EncodedImage> {
@@ -440,4 +455,59 @@ fn a_tiled_batch_image_with_a_tile_over_the_budget_fails_cleanly() {
         ),
         "{error:?}"
     );
+}
+
+/// Exact operations group by their output contract, not the source tile
+/// layout. A single-tile plan that cannot be split must not make the mixed
+/// group's command buffer exceed the budget enabled by its tiled peer.
+#[test]
+fn a_mixed_layout_operation_group_rejects_an_unsplittable_plan_over_budget() {
+    if !j2k_test_support::metal_runtime_gate(module_path!()) {
+        return;
+    }
+    let mut decoder = decoder(BatchLayout::Nchw);
+    let prepared = decoder
+        .prepare(vec![
+            EncodedImage::full(single_tile(1, false, 0)),
+            EncodedImage::full(tiled(1, false, 1)),
+        ])
+        .expect("prepare mixed tile layouts");
+    assert_eq!(
+        prepared.groups().len(),
+        2,
+        "tile layouts prepare separately"
+    );
+    let roi = Rect::full(prepared.groups()[0].info().dimensions);
+    let operations = [
+        PreparedImageOperation::new(&prepared.groups()[0].images()[0], roi, 0),
+        PreparedImageOperation::new(&prepared.groups()[1].images()[0], roi, 0),
+    ];
+    let budget = single_image_bytes(1, false) - 1;
+    let _budget = Budget::set(budget);
+    reset_counters();
+    let (groups, errors, group_errors) = decoder
+        .decode_operations(&operations)
+        .expect("report the group error")
+        .into_parts();
+    assert!(
+        groups.is_empty() && errors.is_empty(),
+        "{groups:?} {errors:?}"
+    );
+    assert_eq!(group_errors.len(), 1, "{group_errors:?}");
+    assert_eq!(group_errors[0].source_indices(), [0, 1]);
+    assert!(
+        matches!(
+            group_errors[0].source(),
+            Error::MetalSupport {
+                message,
+                source: j2k_metal_support::MetalSupportError::BufferAllocationTooLarge {
+                    requested,
+                    cap,
+                },
+            } if message.contains("single-tile image") && *requested > *cap && *cap == budget
+        ),
+        "{:?}",
+        group_errors[0].source()
+    );
+    assert_eq!(counted().0, 0, "no tiled work was submitted");
 }

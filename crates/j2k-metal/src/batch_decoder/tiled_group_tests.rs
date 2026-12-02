@@ -20,7 +20,7 @@ fn options() -> BatchDecodeOptions {
 
 /// A 200 x 136 image in 64 x 64 tiles (4 x 3 of them, the last column and
 /// row narrow), textured by `seed` so images of one geometry differ.
-pub(super) fn tiled(components: u16, ht: bool, seed: u32) -> Arc<[u8]> {
+fn encoded(components: u16, ht: bool, seed: u32, tile_size: Option<(u32, u32)>) -> Arc<[u8]> {
     let (width, height) = (200_u32, 136_u32);
     let pixels: Vec<u8> = (0..width * height * u32::from(components))
         .map(|index| {
@@ -32,13 +32,21 @@ pub(super) fn tiled(components: u16, ht: bool, seed: u32) -> Arc<[u8]> {
         .collect();
     let options = EncodeOptions {
         reversible: true,
-        tile_size: Some((64, 64)),
+        tile_size,
         ..EncodeOptions::default()
     };
     let encoder = if ht { encode_htj2k } else { encode };
     encoder(&pixels, width, height, components, 8, false, &options)
         .expect("encode tiled fixture")
         .into()
+}
+
+pub(super) fn tiled(components: u16, ht: bool, seed: u32) -> Arc<[u8]> {
+    encoded(components, ht, seed, Some((64, 64)))
+}
+
+pub(super) fn single_tile(components: u16, ht: bool, seed: u32) -> Arc<[u8]> {
+    encoded(components, ht, seed, None)
 }
 
 fn cpu_images(inputs: &[EncodedImage]) -> Vec<Vec<u8>> {

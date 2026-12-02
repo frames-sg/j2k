@@ -83,6 +83,13 @@ fn accounting_error(reason: &'static str) -> Error {
     }
 }
 
+fn unsplittable_image_over_budget(requested: usize, cap: usize) -> Error {
+    crate::error::metal_kernel_support_error(
+        "J2K Metal batch: a single-tile image needs more device memory than its tiled group may hold",
+        j2k_metal_support::MetalSupportError::BufferAllocationTooLarge { requested, cap },
+    )
+}
+
 /// The device budget of a group's command buffers when it has a tiled
 /// image, or `None` when it has none and keeps one command buffer.
 pub(super) fn tiled_group_budget(
@@ -110,11 +117,14 @@ pub(super) fn budgeted_image<P: PlanDeviceBytes>(
     }
     let plan = plan()?;
     let bytes = whole_image_bytes(&*plan, image, fmt)?;
-    Ok(if tiled && bytes > budget {
-        BudgetedImage::Tiles
-    } else {
-        BudgetedImage::Whole(plan, bytes)
-    })
+    if bytes > budget {
+        return if tiled {
+            Ok(BudgetedImage::Tiles)
+        } else {
+            Err(unsplittable_image_over_budget(bytes, budget))
+        };
+    }
+    Ok(BudgetedImage::Whole(plan, bytes))
 }
 
 /// A bound of the device bytes `image` holds as one plan in `fmt`: the
