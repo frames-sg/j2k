@@ -579,6 +579,7 @@ pub fn j2k_jpeg::adapter::build_fast444_packet(&[u8]) -> core::result::Result<j2
 pub fn j2k_jpeg::adapter::build_gray_packet(&[u8]) -> core::result::Result<j2k_jpeg::adapter::JpegGrayPacketV1, j2k_jpeg::adapter::FastPacketError>
 pub fn j2k_jpeg::adapter::classify_color_fast_packet_family(&j2k_jpeg::Decoder<'_>) -> core::option::Option<j2k_jpeg::adapter::JpegFastPacketFamily>
 pub fn j2k_jpeg::adapter::decode_device_dct_blocks_into(&j2k_jpeg::Decoder<'_>, &mut [[i16; 64]]) -> core::result::Result<alloc::vec::Vec<j2k_jpeg::Warning>, j2k_jpeg::JpegError>
+pub fn j2k_jpeg::adapter::decode_device_dct_request_into(&j2k_jpeg::Decoder<'_>, j2k_jpeg::JpegCapabilityRequest, core::option::Option<j2k_jpeg::adapter::JpegDeviceMcuWindow>, &mut [[i16; 64]]) -> core::result::Result<(), j2k_jpeg::JpegError>
 pub fn j2k_jpeg::adapter::decode_device_dct_window_into(&j2k_jpeg::Decoder<'_>, j2k_jpeg::adapter::JpegDeviceMcuWindow, &mut [[i16; 64]]) -> core::result::Result<(), j2k_jpeg::JpegError>
 pub fn j2k_jpeg::adapter::decode_device_lossless_differences_into(&j2k_jpeg::Decoder<'_>, j2k_core::pixel::PixelFormat, &mut [u16]) -> core::result::Result<alloc::vec::Vec<j2k_jpeg::Warning>, j2k_jpeg::JpegError>
 pub fn j2k_jpeg::adapter::decoder_bytes<'a>(&'a j2k_jpeg::Decoder<'a>) -> &'a [u8]
@@ -887,6 +888,7 @@ pub j2k_jpeg::adapter::JpegFastPacket::Fast444(j2k_jpeg::adapter::JpegFast444Pac
 pub j2k_jpeg::adapter::JpegFastPacketFamily::Fast420
 pub j2k_jpeg::adapter::JpegFastPacketFamily::Fast422
 pub j2k_jpeg::adapter::JpegFastPacketFamily::Fast444
+pub j2k_jpeg::adapter::JpegFastPacketState::MalformedEntropy(j2k_jpeg::adapter::FastPacketError)
 pub j2k_jpeg::adapter::JpegFastPacketState::Ready(j2k_jpeg::adapter::SharedJpegFastPacket)
 pub j2k_jpeg::adapter::JpegFastPacketState::Unsupported
 pub j2k_jpeg::adapter::JpegGrayPacketV1::dimensions: (u32, u32)
