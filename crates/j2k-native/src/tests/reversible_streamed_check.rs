@@ -302,7 +302,7 @@ fn assert_regions_match_integer_decode(
     let image = Image::new(bytes, &DecodeSettings::default()).expect("parse");
     let (width, height) = (image.width(), image.height());
     let mut switches = Switches::default();
-    for &roi in [(0, 0, width, height)].iter().chain(regions) {
+    for &roi in core::iter::once(&(0, 0, width, height)).chain(regions) {
         let (native, planes, _) = reference(&image, roi, false);
         for route in &ROUTES {
             if route.threads.is_some() && !cfg!(feature = "parallel") {
