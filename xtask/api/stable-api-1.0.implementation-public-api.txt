@@ -519,6 +519,7 @@ pub fn j2k_jpeg::adapter::JpegBaselineGpuEncodeHostAdapter::source_key(&self, &T
 pub fn j2k_jpeg::adapter::JpegCachedPlan::build(j2k_jpeg::adapter::SharedJpegInput) -> core::result::Result<Self, j2k_jpeg::adapter::JpegCachedPlanBuildError>
 pub fn j2k_jpeg::adapter::JpegCachedPlan::build_from_view_with_decoder(j2k_jpeg::JpegView<'_>, usize) -> core::result::Result<(Self, j2k_jpeg::Decoder<'_>), j2k_jpeg::adapter::JpegCachedPlanBuildError>
 pub fn j2k_jpeg::adapter::JpegCachedPlan::build_with_decoder(&[u8], usize) -> core::result::Result<(Self, j2k_jpeg::Decoder<'_>), j2k_jpeg::adapter::JpegCachedPlanBuildError>
+pub fn j2k_jpeg::adapter::JpegCachedPlan::packet_for_decoder(&self, core::option::Option<&j2k_jpeg::Decoder<'_>>) -> core::result::Result<core::option::Option<&j2k_jpeg::adapter::SharedJpegFastPacket>, j2k_jpeg::adapter::FastPacketError>
 pub fn j2k_jpeg::adapter::JpegCachedPlan::try_new(j2k_jpeg::adapter::SharedJpegInput, j2k_jpeg::DeviceBatchSummary, j2k_jpeg::ColorSpace, j2k_jpeg::adapter::JpegFastPacketState) -> core::result::Result<Self, j2k_jpeg::adapter::JpegPlanCacheError>
 pub fn j2k_jpeg::adapter::JpegDeviceDctComponentLayout::block_count(self) -> core::result::Result<usize, j2k_jpeg::JpegError>
 pub fn j2k_jpeg::adapter::JpegDeviceDctLayout::block_bases(&self) -> core::result::Result<[usize; 4], j2k_jpeg::JpegError>
@@ -579,6 +580,7 @@ pub fn j2k_jpeg::adapter::build_fast444_packet(&[u8]) -> core::result::Result<j2
 pub fn j2k_jpeg::adapter::build_gray_packet(&[u8]) -> core::result::Result<j2k_jpeg::adapter::JpegGrayPacketV1, j2k_jpeg::adapter::FastPacketError>
 pub fn j2k_jpeg::adapter::classify_color_fast_packet_family(&j2k_jpeg::Decoder<'_>) -> core::option::Option<j2k_jpeg::adapter::JpegFastPacketFamily>
 pub fn j2k_jpeg::adapter::decode_device_dct_blocks_into(&j2k_jpeg::Decoder<'_>, &mut [[i16; 64]]) -> core::result::Result<alloc::vec::Vec<j2k_jpeg::Warning>, j2k_jpeg::JpegError>
+pub fn j2k_jpeg::adapter::decode_device_dct_request_into(&j2k_jpeg::Decoder<'_>, j2k_jpeg::JpegCapabilityRequest, core::option::Option<j2k_jpeg::adapter::JpegDeviceMcuWindow>, &mut [[i16; 64]]) -> core::result::Result<(), j2k_jpeg::JpegError>
 pub fn j2k_jpeg::adapter::decode_device_dct_window_into(&j2k_jpeg::Decoder<'_>, j2k_jpeg::adapter::JpegDeviceMcuWindow, &mut [[i16; 64]]) -> core::result::Result<(), j2k_jpeg::JpegError>
 pub fn j2k_jpeg::adapter::decode_device_lossless_differences_into(&j2k_jpeg::Decoder<'_>, j2k_core::pixel::PixelFormat, &mut [u16]) -> core::result::Result<alloc::vec::Vec<j2k_jpeg::Warning>, j2k_jpeg::JpegError>
 pub fn j2k_jpeg::adapter::decoder_bytes<'a>(&'a j2k_jpeg::Decoder<'a>) -> &'a [u8]
@@ -887,6 +889,10 @@ pub j2k_jpeg::adapter::JpegFastPacket::Fast444(j2k_jpeg::adapter::JpegFast444Pac
 pub j2k_jpeg::adapter::JpegFastPacketFamily::Fast420
 pub j2k_jpeg::adapter::JpegFastPacketFamily::Fast422
 pub j2k_jpeg::adapter::JpegFastPacketFamily::Fast444
+pub j2k_jpeg::adapter::JpegFastPacketState::MalformedEntropy(j2k_jpeg::adapter::FastPacketError)
+pub j2k_jpeg::adapter::JpegFastPacketState::NeedsRecovery
+pub j2k_jpeg::adapter::JpegFastPacketState::NeedsRecovery::packet: j2k_jpeg::adapter::SharedJpegFastPacket
+pub j2k_jpeg::adapter::JpegFastPacketState::NeedsRecovery::warning: j2k_jpeg::Warning
 pub j2k_jpeg::adapter::JpegFastPacketState::Ready(j2k_jpeg::adapter::SharedJpegFastPacket)
 pub j2k_jpeg::adapter::JpegFastPacketState::Unsupported
 pub j2k_jpeg::adapter::JpegGrayPacketV1::dimensions: (u32, u32)
@@ -2646,6 +2652,7 @@ pub fn j2k_native::Image<'a>::region_rows_blocker(&self) -> core::option::Option
 pub fn j2k_native::Image<'a>::region_rows_plan(&self, (u32, u32, u32, u32), j2k_native::CpuDecodeParallelism) -> j2k_native::Result<bool>
 pub fn j2k_native::Image<'a>::region_rows_plan_with_operation_control(&self, (u32, u32, u32, u32), j2k_native::CpuDecodeParallelism, usize, &j2k_native::DecodeOperationControl) -> j2k_native::Result<bool>
 pub fn j2k_native::Image<'a>::retained_allocation_bytes(&self) -> j2k_native::Result<usize>
+pub fn j2k_native::Image<'a>::reversible_transforms_fit_f32(&self) -> j2k_native::Result<bool>
 pub fn j2k_native::Image<'a>::srgb8_alpha_is_premultiplied(&self) -> j2k_native::Result<bool>
 pub fn j2k_native::Image<'a>::streamed_rows_native_precision(&self) -> core::option::Option<u8>
 pub fn j2k_native::Image<'a>::supports_direct_device_plane_reuse(&self) -> bool

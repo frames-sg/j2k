@@ -12,9 +12,11 @@ impl JpegCachedPlan {
     /// Parse one input once and build its backend-neutral accelerator plan.
     ///
     /// Ordinary fast-path capability mismatches produce an explicit
-    /// [`crate::adapter::JpegFastPacketState::Unsupported`] plan. Malformed input, resource
-    /// failures, and invariant failures remain hard errors and must not be
-    /// inserted as a negative cache entry.
+    /// [`crate::adapter::JpegFastPacketState::Unsupported`] plan, and
+    /// malformed entropy-coded data in a supported family a
+    /// [`crate::adapter::JpegFastPacketState::MalformedEntropy`] plan. Header
+    /// errors, resource failures, and invariant failures remain hard errors
+    /// and must not be inserted as a negative cache entry.
     ///
     /// # Errors
     ///

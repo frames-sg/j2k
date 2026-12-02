@@ -146,4 +146,27 @@ mod tests {
         ensure_warning_capacity_peak(header.capacity(), 0, merged.capacity())
             .expect("merged owner remains under the planned peak");
     }
+
+    /// A header vector without spare capacity merges with both warnings the
+    /// end of a scan can leave.
+    #[test]
+    fn warning_merge_fits_a_full_header_vector_and_every_scan_end_warning() {
+        let extraneous = Warning::ExtraneousData {
+            bytes: 2,
+            marker: None,
+        };
+        for header_len in 1..=8 {
+            let mut header = Vec::with_capacity(header_len);
+            header.resize(header_len, Warning::NonstandardTables);
+            let mut scan = Vec::with_capacity(MAX_DECODE_SCAN_WARNINGS);
+            scan.extend([extraneous.clone(), Warning::MissingEoi]);
+
+            let merged = merged_warnings(&header, scan).expect("merge warnings");
+            assert_eq!(merged.len(), header_len + 2);
+            assert_eq!(
+                merged[header_len..],
+                [extraneous.clone(), Warning::MissingEoi]
+            );
+        }
+    }
 }

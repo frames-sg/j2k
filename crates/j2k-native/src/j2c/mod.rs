@@ -9,6 +9,8 @@ pub(crate) mod codestream_write;
 pub(crate) mod coefficient_view;
 mod completeness;
 mod decode;
+#[cfg(test)]
+pub(crate) use decode::keeping_wide_samples;
 #[cfg(all(test, feature = "parallel"))]
 pub(crate) use decode::MIN_BAND_WORK;
 pub(crate) mod encode;
@@ -27,6 +29,7 @@ mod progression;
 pub(crate) mod quantize;
 pub(crate) mod recode;
 mod rect;
+mod reversible_range;
 mod roi;
 mod segment;
 mod tag_tree;
@@ -68,6 +71,7 @@ pub(crate) use decode::{
 };
 pub use decode::{CpuDecodeParallelism, DecoderContext, DecoderWorkspace, DecoderWorkspaceStats};
 pub use recode::Reversible53CoefficientImage;
+pub(crate) use reversible_range::reversible_transforms_fit_f32;
 pub(crate) use roi::output_grid_offset;
 #[cfg(feature = "std")]
 pub(crate) use segment::directory::PacketDirectory;

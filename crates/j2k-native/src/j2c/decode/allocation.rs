@@ -8,7 +8,7 @@ use crate::{try_reserve_decode_elements, try_resize_decode_elements, DEFAULT_MAX
 use alloc::vec::Vec;
 use core::mem::size_of;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct DecodeAllocationBudget {
     live_bytes: usize,
     #[cfg(test)]

@@ -304,14 +304,7 @@ impl Decoder<'_> {
             decoded,
             "progressive_rgb",
             |scan_bytes, pool, writer, output_rect| {
-                // A partial 4:2:0 decode streams the whole image through the
-                // cropping writer; other fast shapes require a whole image.
-                let fast_family = self.plan.fast_shape_family().filter(|&family| {
-                    downscale == DownscaleFactor::Full
-                        && (family == JpegFastPacketFamily::Fast420
-                            || decoded == Rect::full(self.info.dimensions))
-                });
-                if let Some(family) = fast_family {
+                if let Some(family) = self.whole_scan_fast_rgb_family(downscale, decoded) {
                     let request = FastRgbRequest {
                         roi: Rect::full(self.plan.dimensions),
                         checkpoint: None,

@@ -30,11 +30,11 @@ pub(super) fn plan_checkpoint_build_from_validated<'a, T>(
         .map(u32::from);
     let expected_checkpoint_count =
         checkpoint_count_summary(total_mcus, cadence_mcus, restart_interval);
-    let terminated_copy_bytes = validated_scan.terminated_copy_len(allocation_cap)?;
+    let walk_copy_bytes = validated_scan.walk_copy_len(allocation_cap)?;
     checked_checkpoint_phase_bytes::<T>(
         initial_live_bytes,
         expected_checkpoint_count,
-        terminated_copy_bytes,
+        walk_copy_bytes,
         allocation_cap,
     )?;
     Ok(CheckpointBuildPlan {

@@ -251,8 +251,8 @@ pub fn jpeg_fixture_seed_bytes() -> Vec<(String, Vec<u8>)> {
             crate::progressive_12bit_ycbcr_420_32x32_jpeg(),
         ),
         (
-            "lossless-ycbcr16-422-3x3",
-            crate::lossless_ycbcr_16bit_422_3x3_jpeg(),
+            "lossless-ycbcr16-422-4x2",
+            crate::lossless_ycbcr_16bit_422_4x2_jpeg(1),
         ),
         ("cmyk-16x16-420", crate::cmyk_16x16_420_jpeg()),
         ("ycck-16x8-422", crate::ycck_16x8_422_jpeg()),

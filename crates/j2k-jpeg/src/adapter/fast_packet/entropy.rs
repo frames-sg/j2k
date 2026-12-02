@@ -74,14 +74,22 @@ impl<'a> EntropyEventCursor<'a> {
             return Ok(Some(EntropyEvent::Byte(byte)));
         }
 
-        let Some(&marker) = self.bytes.get(self.pos + 1) else {
+        // Any number of 0xFF fill bytes may precede a marker (T.81
+        // B.1.1.2), so the code is the first byte after the run, as CPU
+        // decode reads it, and `FF.. 00` is one stuffed 0xFF. Fill is not
+        // entropy data.
+        let mut code_pos = self.pos + 1;
+        while self.bytes.get(code_pos) == Some(&0xff) {
+            code_pos += 1;
+        }
+        let Some(&marker) = self.bytes.get(code_pos) else {
             if self.allow_missing_eoi {
                 self.finished = true;
                 return Ok(Some(EntropyEvent::Eoi));
             }
             return Err(FastPacketError::TruncatedEntropy);
         };
-        self.pos += 2;
+        self.pos = code_pos + 1;
         match marker {
             0x00 => Ok(Some(EntropyEvent::Byte(0xff))),
             0xd9 => {

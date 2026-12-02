@@ -150,11 +150,13 @@ impl ComponentInfo {
     }
 
     /// Whether this component decodes with integers: reversible coding of
-    /// samples too deep for the `f32` transforms to be exact.
+    /// samples too deep for the `f32` transforms to be exact, or of
+    /// sub-bands whose coefficients may not be integers `f32` holds.
     pub(crate) fn requires_exact_integer_decode(&self) -> bool {
-        crate::j2c::reversible_coding_needs_integers(self.size_info.precision)
-            && self.wavelet_transform() == WaveletTransform::Reversible53
-            && self.quantization_info.quantization_style == QuantizationStyle::NoQuantization
+        super::super::reversible_range::is_reversible(self)
+            && (crate::j2c::reversible_coding_needs_integers(self.size_info.precision)
+                || !super::super::reversible_range::coefficients_fit_f32(self)
+                || forced_exact_integer_decode())
     }
 
     pub(crate) fn num_resolution_levels(&self) -> u8 {
@@ -168,6 +170,24 @@ impl ComponentInfo {
     pub(crate) fn code_block_style(&self) -> CodeBlockStyle {
         self.coding_style.parameters.code_block_style
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Set by tests that decode reversible components with integers, as a
+    /// reference for the `f32` route.
+    pub(crate) static FORCE_EXACT_INTEGER_DECODE: core::cell::Cell<bool> =
+        const { core::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn forced_exact_integer_decode() -> bool {
+    FORCE_EXACT_INTEGER_DECODE.with(core::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+const fn forced_exact_integer_decode() -> bool {
+    false
 }
 
 /// Progression order (Table A.16).

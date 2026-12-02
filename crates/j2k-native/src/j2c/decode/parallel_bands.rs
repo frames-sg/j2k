@@ -278,6 +278,7 @@ fn decode_route(
         active_levels,
         header,
         transform,
+        Some(budget),
     )?;
     let strand = test_strand(tile_ctx);
     let mut coefficients = core::mem::take(&mut storage.coefficients);
@@ -544,6 +545,8 @@ pub(super) fn decode_tile_rows<'a>(
     let failed_band = || false;
     let mut tier1_us = 0;
     let mut output_samples = 0usize;
+    #[cfg(test)]
+    let mut switches = (0, 0);
     let mut coefficients = core::mem::take(&mut storage.coefficients);
     let slots = split_slots(&rings, &bands, storage, &mut coefficients);
     let source = PayloadSource::new(storage);
@@ -557,6 +560,13 @@ pub(super) fn decode_tile_rows<'a>(
                 readers => output.write_batches(&mut lines, readers, scratch, batch),
             };
             output_samples = lines.iter().map(LineReconstruction::output_samples).sum();
+            #[cfg(test)]
+            {
+                switches = lines.iter().fold((0, 0), |(levels, mid), line| {
+                    let (line_levels, line_mid) = line.integer_switches();
+                    (levels + line_levels, mid + line_mid)
+                });
+            }
             written
         };
         match coding {
@@ -611,6 +621,8 @@ pub(super) fn decode_tile_rows<'a>(
         counters.thread_block_samples = counters
             .thread_block_samples
             .max(BlockScratch::block_samples(&scratches));
+        counters.add_integer_line_switches(switches);
+        counters.integer_rct_rows += output.integer_rct_rows;
     }
     let streamed = output.streamed;
     tile_ctx.streamed_samples = tile_ctx.streamed_samples.saturating_add(streamed);

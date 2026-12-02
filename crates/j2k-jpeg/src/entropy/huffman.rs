@@ -3146,12 +3146,24 @@ mod tests {
     fn reports_huffman_failure_on_truncated_bit_stream() {
         let table = HuffmanTable::from_raw(&luma_dc_raw(), HuffmanTableRole::Dc).unwrap();
         let bytes = [];
-        let mut br = BitReader::new(&bytes);
+        // Without padding, lookahead past the end of the input is the error.
+        let mut br = BitReader::new_with_eof_padding(&bytes, false);
         let err = table.decode(&mut br).unwrap_err();
         assert!(matches!(
             err,
             JpegError::HuffmanDecode {
                 reason: HuffmanFailure::TableExhausted,
+                ..
+            }
+        ));
+        // The end of the input pads lookahead with ones as a marker does, and
+        // the all-ones prefix is no code of the table.
+        let mut br = BitReader::new(&bytes);
+        let err = table.decode(&mut br).unwrap_err();
+        assert!(matches!(
+            err,
+            JpegError::HuffmanDecode {
+                reason: HuffmanFailure::CodeOverflow,
                 ..
             }
         ));

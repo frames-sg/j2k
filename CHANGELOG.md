@@ -63,6 +63,13 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- CPU whole-image and streamed region decodes of lossless (reversible) JPEG
+  2000 now return exact samples for streams whose quantization exponents let
+  the wavelet or colour transform values grow past 2^24, such as corrupt or
+  crafted files. Before, those values lost low bits and the result depended
+  on the CPU's vector unit and decode route. Ordinary streams, including the
+  16-bit T.803 `file7` files, keep the existing floating-point path.
+
 - Large three-component full-resolution classic images below 4 coded bits
   per pixel stream on pools of 12 threads or more only from 0.8 bits per
   pixel. Before, a 3996 x 2160 image at 0.72 bits per pixel streamed on 12
@@ -126,6 +133,43 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 - JPEG: a 12-bit or lossless scan that lists a component twice is rejected,
   as libjpeg-turbo rejects it.
+
+- Explicit Metal JPEG decodes of damaged 4:2:0, 4:2:2 and 4:4:4 files now
+  succeed or fail exactly as CPU decode does, including regions that stop
+  before the damage.
+
+- **Behavior change:** JPEG: bytes other than `0xFF` fill between a scan's
+  last MCU and EOI, or another marker in place of EOI, are extraneous data.
+  Strict decoding, the default, returns `JpegError::RecoveryRequired`; lenient
+  decoding decodes the image with the new `Warning::ExtraneousData` and marks
+  it recovered when the marker is EOI, a restart marker, APPn, COM or DNL, and
+  any other marker is an error. APPn and COM segments straight after the last
+  MCU are metadata: they are skipped without a warning under both policies,
+  and what follows them is judged the same way. CPU, Metal and CUDA decodes
+  judge it the same way wherever it lies. Before, such bytes were ignored,
+  and a marker other than EOI was an error under both policies when it lay
+  within a few bytes of the last MCU and went unnoticed further on. Files
+  that libjpeg-turbo decodes with a "Corrupt JPEG data: extraneous bytes"
+  warning now need lenient decoding.
+
+- JPEG: CUDA now decodes JPEGs with `0xFF` fill bytes before EOI or a
+  restart marker, or at the end of the input, and Metal decodes them
+  entirely on the GPU. Before, explicit CUDA decode rejected them as
+  unsupported, and Metal decoded their entropy data on the CPU.
+
+- **Behavior change:** JPEG: the extraneous-data rule above now covers
+  lossless files coded in several scans. Bytes other than fill after any of
+  their scans, and a restart marker after a scan's last MCU, need lenient
+  decoding, and a table or restart-interval segment after the last scan is
+  an error. Before, such files decoded under strict decoding without a
+  warning unless EOI came straight after the junk. A lossless file that ends
+  inside the fill bytes of a marker after its last scan now decodes with the
+  `MissingEoi` warning instead of failing as truncated.
+
+- JPEG: a baseline, 12-bit or lossless file that has all its image data but
+  ends without an EOI marker now decodes on the CPU with the `MissingEoi`
+  warning, as it already did on Metal and CUDA. Most such files failed with
+  a Huffman `TableExhausted` error.
 
 - Codestreams that are cut off, such as the bytes a progressive viewer has
   fetched so far, can be decoded with

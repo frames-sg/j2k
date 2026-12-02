@@ -7,7 +7,7 @@ use j2k::{
     NativeSampleType, PreparationDepth, Rect,
 };
 
-use super::fixtures::htj2k_native_fixture;
+use super::fixtures::{htj2k_native_fixture, with_raised_qcd_exponents};
 use super::oracles::{decoded_samples_for_source, native_request_oracle};
 
 #[test]
@@ -158,5 +158,55 @@ fn prepared_htj2k_gray_and_rgb_support_native_types_and_requests_exactly() {
                 assert_eq!(stats.output_compaction_copied_samples(), 0);
             }
         }
+    }
+}
+
+/// A stream whose header doesn't bound its reversible transforms within
+/// what `f32` holds decodes without an offset plan, whose transforms
+/// assume that bound, and matches the image decoder, which checks the
+/// decoded coefficients instead.
+#[test]
+fn reversible_streams_their_header_does_not_bound_decode_without_an_offset_plan() {
+    for high_throughput in [false, true] {
+        let pixels: Vec<u8> = (0..64_u32 * 48 * 3)
+            .flat_map(|index| {
+                u16::try_from((index * 977 + 31) % 65_536)
+                    .unwrap()
+                    .to_le_bytes()
+            })
+            .collect();
+        let options = j2k_native::EncodeOptions {
+            num_decomposition_levels: 5,
+            reversible: true,
+            use_mct: true,
+            ..j2k_native::EncodeOptions::default()
+        };
+        let source = if high_throughput {
+            j2k_native::encode_htj2k(&pixels, 64, 48, 3, 16, false, &options)
+        } else {
+            j2k_native::encode(&pixels, 64, 48, 3, 16, false, &options)
+        }
+        .expect("encode 16-bit RGB fixture");
+        let encoded = Arc::<[u8]>::from(with_raised_qcd_exponents(&source, 2));
+        let prepared = j2k::prepare_batch(
+            vec![EncodedImage::full(Arc::clone(&encoded))],
+            BatchDecodeOptions::default(),
+        )
+        .expect("prepare");
+        assert!(prepared.errors().is_empty(), "{:?}", prepared.errors());
+        let image = &prepared.groups()[0].images()[0];
+        assert_eq!(
+            image.preparation_depth(),
+            PreparationDepth::MetadataOnly,
+            "high_throughput={high_throughput}"
+        );
+        let mut decoder = CpuBatchDecoder::new(BatchDecodeOptions::default());
+        let result = decoder.decode_prepared(&prepared).expect("decode");
+        assert!(result.errors().is_empty(), "{:?}", result.errors());
+        assert_eq!(
+            decoded_samples_for_source(&result, 0),
+            native_request_oracle(image, BatchLayout::Nchw),
+            "high_throughput={high_throughput}"
+        );
     }
 }

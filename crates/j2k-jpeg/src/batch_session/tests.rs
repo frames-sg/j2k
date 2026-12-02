@@ -181,13 +181,20 @@ fn exact_header_template_applies_each_calls_reserved_adobe_policy() {
     }
 }
 
-#[test]
-fn exact_header_template_keeps_truncated_tail_errors_input_specific() {
+/// The outputs and outcomes of [`decode_clean_then_cut_tile`]'s two tiles.
+struct CleanAndCut {
+    clean: Vec<u8>,
+    cut: Vec<u8>,
+    outcomes: Vec<DecodeOutcome>,
+}
+
+/// `JPEG_BASELINE_420_16X16` twice, the second copy cut `cut` bytes short.
+fn decode_clean_then_cut_tile(cut: usize) -> Result<CleanAndCut, JpegError> {
     assert_eq!(
         &JPEG_BASELINE_420_16X16[JPEG_BASELINE_420_16X16.len() - 2..],
         [0xff, 0xd9]
     );
-    let missing_eoi = &JPEG_BASELINE_420_16X16[..JPEG_BASELINE_420_16X16.len() - 2];
+    let cut_input = &JPEG_BASELINE_420_16X16[..JPEG_BASELINE_420_16X16.len() - cut];
     let mut first_output = vec![0u8; 16 * 16 * 3];
     let mut second_output = vec![0u8; 16 * 16 * 3];
     let mut jobs = [
@@ -197,7 +204,7 @@ fn exact_header_template_keeps_truncated_tail_errors_input_specific() {
             stride: 16 * 3,
         },
         TileDecodeJob {
-            input: missing_eoi,
+            input: cut_input,
             out: &mut second_output,
             stride: 16 * 3,
         },
@@ -205,16 +212,38 @@ fn exact_header_template_keeps_truncated_tail_errors_input_specific() {
     let mut session = JpegBatchSession::new(TileBatchOptions {
         workers: NonZeroUsize::new(1),
     });
-    let error = session
+    let outcomes = session
         .decode_tiles_into(&mut jobs, PixelFormat::Rgb8)
-        .expect_err("truncated entropy remains an input-specific decode error");
-    let tile = error.tile_error().expect("indexed codec error");
+        .map_err(|error| {
+            let tile = error.tile_error().expect("indexed codec error");
+            assert_eq!(tile.index, 1);
+            tile.source.clone()
+        })?;
+    Ok(CleanAndCut {
+        clean: first_output,
+        cut: second_output,
+        outcomes,
+    })
+}
 
-    assert_eq!(tile.index, 1);
-    assert!(matches!(
-        &tile.source,
-        crate::JpegError::HuffmanDecode { .. }
-    ));
+#[test]
+fn exact_header_template_keeps_truncated_tail_errors_input_specific() {
+    // EOI and the last four bytes of entropy-coded data are missing.
+    let Err(error) = decode_clean_then_cut_tile(6) else {
+        panic!("truncated entropy remains an input-specific decode error");
+    };
+    assert!(matches!(error, JpegError::HuffmanDecode { .. }));
+}
+
+#[test]
+fn exact_header_template_decodes_a_tile_that_lacks_only_eoi_with_a_warning() {
+    let Ok(decoded) = decode_clean_then_cut_tile(2) else {
+        panic!("all the entropy-coded data is there");
+    };
+    assert_eq!(decoded.cut, decoded.clean);
+    assert_eq!(decoded.outcomes[0].warnings, []);
+    assert_eq!(decoded.outcomes[1].warnings, [crate::Warning::MissingEoi]);
+    assert!(!decoded.outcomes[1].recovered);
 }
 
 #[test]

@@ -12,7 +12,8 @@ use core::{iter, ops::Range};
 mod allocation;
 mod selection;
 pub(crate) use allocation::{
-    allocate_deferred_coefficients, lay_out_whole_region_coefficients,
+    allocate_deferred_coefficients, charge_data_checked_integer_idwt,
+    convert_coefficients_to_integers, lay_out_whole_region_coefficients,
     release_unused_roi_workspace, BuildWorkspace, CoefficientLayout,
 };
 use allocation::{

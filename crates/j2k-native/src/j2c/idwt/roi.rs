@@ -10,11 +10,15 @@ use super::super::decode::{
     WorkspaceBytes,
 };
 use super::super::rect::IntRect;
+use super::super::reversible_range::HeaderLevels;
 use super::horizontal::{filter_horizontal_codestream, filter_horizontal_i64};
-use super::lines::{reconstruct_rows, ring_samples, LineReconstruction, StoredRows, SubBandRows};
+use super::lines::{
+    checked_row_samples, ring_samples, LineReconstruction, StoredRows, SubBandRows,
+};
 use super::model::{CoefficientSource, IdwtPlacement};
 use super::vertical::{filter_vertical_codestream, filter_vertical_i64};
 use crate::error::{DecodingError, ValidationError};
+use crate::j2c::decode::StreamedSamples;
 use crate::j2c::roi::output_region_rect;
 use crate::j2c::Header;
 use crate::math::{SimdBuffer, SIMD_WIDTH};
@@ -412,6 +416,7 @@ fn apply_roi_lines(
         decompositions.len(),
         header,
         transform,
+        None,
     )?
     else {
         return Ok(());
@@ -432,6 +437,11 @@ pub(crate) struct ComponentLines {
     ring_len: usize,
     plane: SimdBuffer<SIMD_WIDTH>,
     output_samples: usize,
+    /// With the data check (see `decode::reversible_exact`), what the
+    /// written rows hold.
+    samples: Option<StreamedSamples>,
+    #[cfg(test)]
+    integer_switches: (usize, usize),
 }
 
 /// The geometry of one component's streamed reconstruction.
@@ -440,6 +450,9 @@ pub(crate) struct LinePlan {
     sub_bands: Vec<[usize; 3]>,
     ll_sub_band: usize,
     transform: WaveletTransform,
+    /// With the data check (see `decode::reversible_exact`), the levels the
+    /// header proves exact, and the decomposition of the first window.
+    checked: Option<(HeaderLevels, usize)>,
     last_window: IntRect,
     /// The last level's rows the output receives.
     pub(crate) copy: IntRect,
@@ -448,16 +461,18 @@ pub(crate) struct LinePlan {
 }
 
 impl LinePlan {
-    /// Plan the first `active_levels` levels of the component. Returns
-    /// `None` when a level has no window, so there is nothing to
-    /// reconstruct, as in the whole-window path.
+    /// Plan the first `active_levels` levels of the component, with the
+    /// levels its header proves exact when its streamed transforms run the
+    /// data check (see `decode::reversible_exact`). Returns `None` when a
+    /// level has no window, so there is nothing to reconstruct, as in the
+    /// whole-window path.
     pub(crate) fn new(
         storage: &DecompositionStorage<'_>,
         tile_ctx: &TileDecodeContext,
         component_idx: usize,
         active_levels: usize,
         header: &Header<'_>,
-        transform: WaveletTransform,
+        (transform, checked): (WaveletTransform, Option<&HeaderLevels>),
     ) -> Result<Option<Self>> {
         let roi_plan = storage
             .roi_plan
@@ -472,6 +487,9 @@ impl LinePlan {
         sub_bands
             .try_reserve_exact(active_levels)
             .map_err(|_| DecodingError::HostAllocationFailed)?;
+        // Coarse levels without samples come first; the first window is
+        // that of the first level after them.
+        let mut first_level = 0;
         for decomposition_idx in tile_decompositions
             .decompositions
             .clone()
@@ -482,6 +500,7 @@ impl LinePlan {
             let Some(window) = roi_plan.idwt_window(decomposition_idx) else {
                 if windows.is_empty() && storage.decompositions[decomposition_idx].rect.is_empty() {
                     // A coarse level with no samples: the next level's LL input is empty.
+                    first_level += 1;
                     continue;
                 }
                 return Ok(None);
@@ -501,34 +520,46 @@ impl LinePlan {
             sub_bands,
             ll_sub_band: tile_decompositions.first_ll_sub_band,
             transform,
+            checked: checked.map(|levels| (*levels, first_level)),
             last_window,
             copy: last_window.intersect(final_window),
             region: output_region_rect(&header.size_data, output_region),
         }))
     }
 
-    /// Samples the levels' rings hold together.
+    /// Samples the levels' rings hold together, with a checked
+    /// reconstruction's row for its integer rows.
     pub(crate) fn ring_len(&self) -> Result<usize> {
-        ring_samples(self.windows.iter().copied(), self.transform)
+        let rings = ring_samples(self.windows.iter().copied(), self.transform)?;
+        if self.checked.is_none() {
+            return Ok(rings);
+        }
+        rings
+            .checked_add(checked_row_samples(&self.windows))
+            .ok_or(ValidationError::ImageTooLarge.into())
     }
 
     /// Start the reconstruction, with `ring` holding at least
     /// [`Self::ring_len`] samples.
     pub(crate) fn reconstruction<'r>(&self, ring: &'r mut [f32]) -> Result<LineReconstruction<'r>> {
-        LineReconstruction::new(
+        LineReconstruction::build(
             &self.sub_bands,
             &self.windows,
             self.ll_sub_band,
             self.transform,
             ring,
             self.copy,
+            self.checked
+                .as_ref()
+                .map(|(levels, first)| (levels, *first)),
         )
     }
 }
 
 impl ComponentLines {
     /// Prepare the first `active_levels` levels of the component, as
-    /// [`LinePlan::new`] plans them, with the plane that receives them.
+    /// [`LinePlan::new`] plans them, with the plane that receives them,
+    /// checked as `storage.line_check` says.
     pub(crate) fn prepare(
         storage: &DecompositionStorage<'_>,
         tile_ctx: &mut TileDecodeContext,
@@ -536,17 +567,33 @@ impl ComponentLines {
         active_levels: usize,
         header: &Header<'_>,
         transform: WaveletTransform,
+        live_budget: Option<DecodeAllocationBudget>,
     ) -> Result<Option<Self>> {
+        let check = storage.line_check;
         let Some(plan) = LinePlan::new(
             storage,
             tile_ctx,
             component_idx,
             active_levels,
             header,
-            transform,
+            (transform, check.checked.as_ref()),
         )?
         else {
             return Ok(None);
+        };
+        let samples = if check.checked.is_some() {
+            let budget = match live_budget {
+                Some(budget) => budget,
+                None => DecodeAllocationBudget::for_storage(storage)?,
+            };
+            Some(StreamedSamples::new(
+                component_idx,
+                check.colour,
+                plan.copy,
+                budget,
+            ))
+        } else {
+            None
         };
         let mut ring = core::mem::take(&mut tile_ctx.idwt_line_rings);
         let ring_len = plan.ring_len()?;
@@ -568,6 +615,9 @@ impl ComponentLines {
             ring_len,
             plane,
             output_samples: 0,
+            samples,
+            #[cfg(test)]
+            integer_switches: (0, 0),
         }))
     }
 
@@ -578,26 +628,33 @@ impl ComponentLines {
         let (copy, region) = (plan.copy, plan.region);
         let plane = &mut self.plane;
         let plane_width = region.width() as usize;
-        let mut write_row = |y: u32, samples: &[f32]| -> Result<()> {
-            self.control.check()?;
-            let start = (y - region.y0) as usize * plane_width + (copy.x0 - region.x0) as usize;
-            plane
-                .get_mut(start..start + samples.len())
-                .ok_or(DecodingError::CodeBlockDecodeFailure)?
-                .copy_from_slice(samples);
+        let samples_check = &mut self.samples;
+        let mut lines = plan.reconstruction(&mut self.ring[..self.ring_len])?;
+        let result = (|| -> Result<()> {
+            while let Some(row) = lines.next_row_final(rows)? {
+                self.control.check()?;
+                let start =
+                    (row.y - region.y0) as usize * plane_width + (copy.x0 - region.x0) as usize;
+                if let Some(samples) = samples_check.as_mut() {
+                    samples.take_row(&row, (&plane[..], plane_width), region, rows)?;
+                }
+                plane
+                    .get_mut(start..start + row.samples.len())
+                    .ok_or(DecodingError::CodeBlockDecodeFailure)?
+                    .copy_from_slice(row.samples);
+            }
             Ok(())
-        };
-        reconstruct_rows(
-            rows,
-            &plan.sub_bands,
-            &plan.windows,
-            plan.ll_sub_band,
-            plan.transform,
-            &mut self.ring[..self.ring_len],
-            copy,
-            &mut write_row,
-            &mut self.output_samples,
-        )
+        })();
+        self.output_samples = self.output_samples.saturating_add(lines.output_samples());
+        #[cfg(test)]
+        {
+            self.integer_switches = lines.integer_switches();
+        }
+        result?;
+        if let Some(samples) = self.samples.as_mut() {
+            samples.close(lines.output_bound(), (&self.plane[..], plane_width), region)?;
+        }
+        Ok(())
     }
 
     /// Return the rings and plane to the context and, when `result` is a
@@ -609,6 +666,11 @@ impl ComponentLines {
             .debug_counters
             .idwt_output_samples
             .saturating_add(self.output_samples);
+        #[cfg(test)]
+        tile_ctx
+            .debug_counters
+            .add_integer_line_switches(self.integer_switches);
+        tile_ctx.checked_line_samples = self.samples;
         result?;
         tile_ctx.idwt_output.rect = self.plan.last_window;
         tile_ctx.idwt_output.placement = IdwtPlacement::ChannelPlane;

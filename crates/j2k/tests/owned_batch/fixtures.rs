@@ -299,3 +299,24 @@ pub(super) fn htj2k_native_fixture_with_levels(
     )
     .expect("encode native HTJ2K request fixture")
 }
+
+/// `codestream` with every no-quantization exponent of its main QCD raised
+/// by `raise`, as the 16-bit T.803 `file7` streams code theirs: the header
+/// then no longer bounds the reversible transforms within what `f32` holds.
+pub(super) fn with_raised_qcd_exponents(codestream: &[u8], raise: u8) -> Vec<u8> {
+    let mut bytes = codestream.to_vec();
+    let mut at = 2;
+    loop {
+        let marker = u16::from_be_bytes([bytes[at], bytes[at + 1]]);
+        assert_ne!(marker, 0xFF90, "a QCD in the main header");
+        let length = usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
+        if marker == 0xFF5C {
+            assert_eq!(bytes[at + 4] & 0x1F, 0, "no quantization");
+            for exponent in &mut bytes[at + 5..at + 2 + length] {
+                *exponent += raise << 3;
+            }
+            return bytes;
+        }
+        at += 2 + length;
+    }
+}

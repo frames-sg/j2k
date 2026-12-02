@@ -11,6 +11,7 @@ mod horizontal;
 mod interleave;
 mod interleave_i64;
 mod lines;
+mod lines_exact;
 mod model;
 mod orchestrate;
 mod roi;
@@ -25,7 +26,8 @@ pub(crate) use direct::apply_codestream_single_decomposition_idwt_job;
 pub(crate) use direct::apply_single_decomposition_idwt_job;
 #[cfg(test)]
 pub(crate) use horizontal::test_irreversible_filter_97i;
-pub(crate) use lines::{LineReconstruction, SubBandRows};
+pub(crate) use lines::{LineReconstruction, StreamedRow, SubBandRows};
+pub(crate) use lines_exact::{largest_integer_magnitude, largest_magnitude, past_f32};
 #[cfg(all(test, feature = "parallel"))]
 pub(crate) use model::idwt_buffer_size;
 pub(crate) use model::{IDWTOutput, IdwtPlacement};

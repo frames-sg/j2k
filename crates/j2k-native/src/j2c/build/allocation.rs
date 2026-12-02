@@ -391,7 +391,32 @@ pub(super) fn prepare_decomposition_storage(
     plan.account_live_workspace(storage, idwt_workspace_elements)?;
     storage.deferred_idwt_workspace_elements =
         plan.defer_coefficients.then_some(idwt_workspace_elements);
+    storage.roi_idwt_charge_elements = idwt_workspace_elements;
     Ok(plan)
+}
+
+/// Add the integer IDWT workspace before a tile whose header selected the
+/// float path switches to exact reconstruction after inspecting its
+/// coefficients. The planned `f32` workspace stays live: after the integer
+/// reconstruction, its output is rounded into the float output beside it.
+pub(crate) fn charge_data_checked_integer_idwt(
+    storage: &mut DecompositionStorage<'_>,
+) -> Result<()> {
+    if storage.data_checked_integer_idwt_charged {
+        return Ok(());
+    }
+    let additional = storage
+        .roi_idwt_charge_elements
+        .checked_mul(size_of::<i64>())
+        .ok_or(ValidationError::ImageTooLarge)?;
+    let mut budget = super::super::decode::DecodeAllocationBudget::for_storage(storage)?;
+    budget.include_bytes(additional)?;
+    storage.structural_workspace_bytes = storage
+        .structural_workspace_bytes
+        .checked_add(additional)
+        .ok_or(ValidationError::ImageTooLarge)?;
+    storage.data_checked_integer_idwt_charged = true;
+    Ok(())
 }
 
 /// Allocate coefficient storage that region decode deferred until its ROI
@@ -614,6 +639,29 @@ pub(crate) fn lay_out_whole_region_coefficients(
     budget.reserve_zeroed(&mut storage.coefficients, coefficient_count)?;
     crate::try_zero_fill_decode_elements(&mut storage.coefficients, coefficient_count)?;
     storage.structural_workspace_bytes = budget.live_bytes();
+    Ok(())
+}
+
+/// Hold the tile's coefficients as integers beside the floats, within the
+/// cap, for a component whose decoded coefficients need the exact
+/// reversible transforms (see `decode::reversible_exact`). The integer
+/// storage stays for the rest of the tile; the next tile's build releases it.
+pub(crate) fn convert_coefficients_to_integers(
+    storage: &mut DecompositionStorage<'_>,
+) -> Result<()> {
+    let length = storage.coefficients.len();
+    let mut budget =
+        reuse::ReallocationBudget::from_live_bytes(storage.structural_workspace_bytes)?;
+    budget.reserve_zeroed(&mut storage.coefficients_i64, length)?;
+    storage.structural_workspace_bytes = budget.live_bytes();
+    storage.coefficients_i64.clear();
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "reversible coefficients are integers below 2^24, which convert exactly"
+    )]
+    storage
+        .coefficients_i64
+        .extend(storage.coefficients.iter().map(|&value| value as i64));
     Ok(())
 }
 

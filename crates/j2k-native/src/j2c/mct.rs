@@ -115,6 +115,87 @@ pub(crate) fn apply_inverse_rows(
     DeferredMct::for_rows(component_infos, round_irreversible_output).transform_chunk(rows);
 }
 
+/// [`apply_inverse_rows`] for reversible rows whose `f32` inverse RCT the
+/// samples' bounds don't show exact: the transform in integers. Each
+/// component's samples come from `wide` when given, which holds those `f32`
+/// can't, else from its row, whose samples are integers `f32` holds. The
+/// outputs, level shift added, round to `f32` once.
+pub(crate) fn apply_inverse_rct_rows_exact<T: Copy + Into<i64>>(
+    component_infos: &[ComponentInfo],
+    (red, green, blue): (&mut [f32], &mut [f32], &mut [f32]),
+    wide: [Option<&[T]>; 3],
+) {
+    let shifts = [
+        component_infos[0].unsigned_level_shift_i64(),
+        component_infos[1].unsigned_level_shift_i64(),
+        component_infos[2].unsigned_level_shift_i64(),
+    ];
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the row samples are integers f32 holds"
+    )]
+    let sample = |row: &[f32], wide: Option<&[T]>, index: usize| {
+        wide.and_then(|wide| wide.get(index).copied())
+            .map_or(row[index] as i64, Into::into)
+    };
+    for index in 0..red.len().min(green.len()).min(blue.len()) {
+        let luma = sample(red, wide[0], index);
+        let blue_difference = sample(green, wide[1], index);
+        let red_difference = sample(blue, wide[2], index);
+        let g = luma - floor_div_i64(red_difference + blue_difference, 4);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "outputs past 2^24 round; every integer output clamps them"
+        )]
+        {
+            red[index] = (red_difference + g + shifts[0]) as f32;
+            green[index] = (g + shifts[1]) as f32;
+            blue[index] = (blue_difference + g + shifts[2]) as f32;
+        }
+    }
+}
+
+/// [`apply_inverse_rct_rows_exact`] for rows that each hold `f32` samples
+/// or, where `held` says, their integers as bits, and receive the outputs in
+/// place.
+pub(crate) fn apply_inverse_rct_rows_exact_held(
+    component_infos: &[ComponentInfo],
+    (red, green, blue): (&mut [f32], &mut [f32], &mut [f32]),
+    held: [bool; 3],
+) {
+    let shifts = [
+        component_infos[0].unsigned_level_shift_i64(),
+        component_infos[1].unsigned_level_shift_i64(),
+        component_infos[2].unsigned_level_shift_i64(),
+    ];
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "samples not held as integers are integers f32 holds"
+    )]
+    let sample = |value: f32, held: bool| {
+        if held {
+            i64::from(value.to_bits().cast_signed())
+        } else {
+            value as i64
+        }
+    };
+    for index in 0..red.len().min(green.len()).min(blue.len()) {
+        let luma = sample(red[index], held[0]);
+        let blue_difference = sample(green[index], held[1]);
+        let red_difference = sample(blue[index], held[2]);
+        let g = luma - floor_div_i64(red_difference + blue_difference, 4);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "outputs past 2^24 round; every integer output clamps them"
+        )]
+        {
+            red[index] = (red_difference + g + shifts[0]) as f32;
+            green[index] = (g + shifts[1]) as f32;
+            blue[index] = (blue_difference + g + shifts[2]) as f32;
+        }
+    }
+}
+
 /// Samples per plane in one chunk: three planes' worth stays in cache
 /// between the transform and the rounding.
 const MCT_CHUNK: usize = 1 << 14;

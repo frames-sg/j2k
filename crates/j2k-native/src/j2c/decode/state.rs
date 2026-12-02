@@ -88,7 +88,7 @@ impl Iterator for SubBandIter {
 #[derive(Default)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "the integer, stale-plane, deferred-zeroing, in-channel last level, row-streamed IDWT and banded Tier-1 switches are independent"
+    reason = "the integer, data-checked integer workspace, stale-plane, deferred-zeroing, in-channel last level, row-streamed IDWT and banded Tier-1 switches are independent"
 )]
 pub(crate) struct DecompositionStorage<'a> {
     pub(crate) segments: Vec<Segment<'a>>,
@@ -103,6 +103,9 @@ pub(crate) struct DecompositionStorage<'a> {
     pub(crate) tile_decompositions: Vec<TileDecompositions>,
     pub(crate) roi_plan: Option<RoiPlan>,
     pub(crate) exact_integer_decode: bool,
+    /// Whether a data-dependent exact decode has widened this tile's planned
+    /// IDWT workspace charge from `f32` to `i64`.
+    pub(crate) data_checked_integer_idwt_charged: bool,
     /// How the built sub-bands' coefficient ranges share `coefficients`.
     pub(crate) coefficient_layout: build::CoefficientLayout,
     /// Whether `coefficients` still holds the previous component's samples.
@@ -149,6 +152,9 @@ pub(crate) struct DecompositionStorage<'a> {
     /// Whether every component's IDWT rings are live at once, because the
     /// tile streams its rows to a sink, finishing them in the rings.
     pub(crate) lockstep_lines: bool,
+    /// How the component the streamed IDWT reconstructs next, one component
+    /// at a time, checks its transform values (see `reversible_exact`).
+    pub(crate) line_check: super::reversible_exact::LineCheck,
     /// IDWT workspace elements charged for this tile, in its active sample type.
     pub(crate) roi_idwt_charge_elements: usize,
     /// While a band is decoded, the first row of its code-blocks: Tier-1
@@ -181,6 +187,7 @@ impl DecompositionStorage<'_> {
         self.tile_decompositions.clear();
         self.roi_plan = None;
         self.exact_integer_decode = false;
+        self.data_checked_integer_idwt_charged = false;
         self.coefficient_layout = build::CoefficientLayout::Tile;
         self.stale_coefficients = false;
         self.defer_coefficient_zeroing = false;
@@ -194,6 +201,7 @@ impl DecompositionStorage<'_> {
         self.shared_pool_band_rings = false;
         self.one_synthesis_reader = false;
         self.lockstep_lines = false;
+        self.line_check = super::reversible_exact::LineCheck::default();
         self.roi_idwt_charge_elements = 0;
         self.tier1_band = None;
         self.structural_workspace_bytes = 0;
@@ -463,6 +471,12 @@ pub(crate) struct TileDecodeContext {
     /// The final IDWT level and shift a single-component grayscale decode left
     /// to the caller's native sample pack.
     pub(crate) deferred_gray_last_level: Option<(idwt::LastLevel, mct::SampleShift)>,
+    /// Tiles whose inverse RCT runs in integers: their samples' bounds
+    /// don't show the `f32` transform exact (see `reversible_exact`).
+    pub(crate) exact_rct_tiles: Vec<super::reversible_exact::ExactRctTile>,
+    /// What the last checked component's streamed IDWT wrote into its
+    /// plane, for the tile's colour transform (see `reversible_exact`).
+    pub(crate) checked_line_samples: Option<super::reversible_exact::StreamedSamples>,
     /// The last IDWT level this decode leaves to the RGB8 pack with the
     /// deferred MCT: the IDWT stops one level short, at the level's LL band,
     /// and each plane receives the level's other sub-bands instead of samples.
@@ -627,7 +641,12 @@ impl TileDecodeContext {
         include_capacity::<f32>(&mut bytes, self.idwt_band_scratch.capacity())?;
         include_capacity::<i64>(&mut bytes, self.idwt_scratch_buffer_i64.capacity())?;
         include_capacity::<f32>(&mut bytes, self.idwt_line_rings.capacity())?;
-        Ok(bytes)
+        bytes
+            .checked_add(super::reversible_exact::retained_capacity_bytes(
+                &self.exact_rct_tiles,
+                self.checked_line_samples.as_ref(),
+            )?)
+            .ok_or(ValidationError::ImageTooLarge.into())
     }
 
     /// Tier-1 scratch, and the decomposition buffers (sub-band coefficients
@@ -652,5 +671,7 @@ impl TileDecodeContext {
         self.idwt_band_scratch = Vec::new();
         self.idwt_scratch_buffer_i64 = Vec::new();
         self.idwt_line_rings = Vec::new();
+        self.exact_rct_tiles = Vec::new();
+        self.checked_line_samples = None;
     }
 }

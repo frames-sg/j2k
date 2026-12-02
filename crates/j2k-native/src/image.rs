@@ -1532,6 +1532,7 @@ impl<'a> Image<'a> {
         // This counter describes only the new operation, including failures
         // before the core decoder has initialized its own state.
         context.tile_decode_context.streamed_samples = 0;
+        context.tile_decode_context.exact_rct_tiles.clear();
         context.set_output_region(output_region);
         context.set_round_irreversible_output(round_irreversible_output);
         context.permit_line_region_idwt(self.permits_line_region_idwt());

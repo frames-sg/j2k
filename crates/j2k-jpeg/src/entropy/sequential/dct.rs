@@ -15,9 +15,11 @@ use crate::internal::bit_reader::BitReader;
 use crate::internal::checkpoint::DeviceCheckpoint;
 
 mod allocation;
+mod rows;
 
 use self::allocation::allocate_dct_decode_storage;
 pub(crate) use self::allocation::{DecodedDctBlocks, SequentialDctLifecycleMetadata};
+pub(crate) use self::rows::{decode_scan_dct_rows_into, DctRowsTraversal};
 
 pub(crate) fn decode_scan_dct_blocks(
     plan: &PreparedDecodePlan,
@@ -255,6 +257,19 @@ impl DeviceBlockGrid {
         Ok(Self { cols, bases })
     }
 
+    /// Zero every block of grid MCU row `mcu_y`.
+    fn zero_mcu_row(&self, plan: &PreparedDecodePlan, blocks: &mut [[i16; 64]], mcu_y: u32) {
+        for component in &plan.components {
+            let plane_idx = component.output_index;
+            let cols = self.cols[plane_idx] as usize;
+            for vy in 0..u32::from(component.v) {
+                let block_y = (mcu_y * u32::from(component.v) + vy) as usize;
+                let start = self.bases[plane_idx] + block_y * cols;
+                blocks[start..start + cols].fill([0; 64]);
+            }
+        }
+    }
+
     /// Decode one interleaved MCU into grid MCU `(mcu_x, mcu_y)`.
     fn decode_mcu<const N: usize>(
         &self,
@@ -345,14 +360,19 @@ pub(crate) fn decode_scan_dct_window_into(
     checkpoint: Option<&DeviceCheckpoint>,
     blocks: &mut [[i16; 64]],
 ) -> Result<(), JpegError> {
-    match plan.huffman_primary_width {
-        HuffmanPrimaryWidth::Narrow8 => decode_scan_dct_window_into_with_entries::<
-            NARROW_PRIMARY_ENTRIES,
-        >(plan, scan_bytes, window, checkpoint, blocks),
-        HuffmanPrimaryWidth::Full12 => decode_scan_dct_window_into_with_entries::<
-            FULL_PRIMARY_ENTRIES,
-        >(plan, scan_bytes, window, checkpoint, blocks),
-    }
+    let rows = window.row..window.row.saturating_add(window.rows);
+    decode_scan_dct_rows_into(
+        plan,
+        scan_bytes,
+        DctRowsTraversal {
+            window,
+            rows,
+            checkpoint,
+            validate_eoi: false,
+        },
+        blocks,
+    )
+    .map(drop)
 }
 
 /// Decode several quantized MCU windows in one entropy traversal.
@@ -461,61 +481,6 @@ fn decode_scan_quantized_dct_windows_with_entries<const N: usize>(
                         }
                     }
                 }
-            } else {
-                skip_mcu::<N>(plan, &mut cursor.br, &mut cursor.prev_dc, wide_huffman)?;
-            }
-            cursor.restart.end_mcu();
-        }
-    }
-    Ok(())
-}
-
-fn decode_scan_dct_window_into_with_entries<const N: usize>(
-    plan: &PreparedDecodePlan,
-    scan_bytes: &[u8],
-    window: McuWindow,
-    checkpoint: Option<&DeviceCheckpoint>,
-    blocks: &mut [[i16; 64]],
-) -> Result<(), JpegError> {
-    let (mcus_per_row, mcu_rows) = sequential_mcu_grid(plan);
-    if !window.lies_within((mcus_per_row, mcu_rows)) {
-        return Err(JpegError::InternalInvariant {
-            reason: "sequential device DCT window lies outside the scan",
-        });
-    }
-    let grid = DeviceBlockGrid::new(
-        plan,
-        (window.cols, window.rows),
-        blocks.len(),
-        "sequential device DCT storage disagrees with the window block grid",
-    )?;
-
-    let columns = McuColumns::new((mcus_per_row, mcu_rows), window.col, window.cols);
-    let wide_huffman = plan.prefers_wide_huffman(scan_bytes.len());
-    let mut cursor = enter_scan_at_mcu::<N>(
-        plan,
-        scan_bytes,
-        checkpoint,
-        columns.mcu_position(0, window.row),
-        wide_huffman,
-    )?;
-
-    for row in 0..window.rows {
-        for mcu_x in 0..mcus_per_row {
-            if cursor.restart.begin_mcu(
-                &mut cursor.br,
-                columns.mcu_position(mcu_x, window.row + row),
-            )? {
-                cursor.prev_dc = [0; 4];
-            }
-            if columns.contains(mcu_x) {
-                grid.decode_mcu::<N>(
-                    plan,
-                    &mut cursor.br,
-                    &mut cursor.prev_dc,
-                    blocks,
-                    (columns.local(mcu_x), row),
-                )?;
             } else {
                 skip_mcu::<N>(plan, &mut cursor.br, &mut cursor.prev_dc, wide_huffman)?;
             }

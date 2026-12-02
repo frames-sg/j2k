@@ -270,6 +270,15 @@ pub(super) fn batch_execution_shape(
     }
 }
 
+/// Whether a prepared plan's `f32` reversible transforms are exact for
+/// `image` whatever its code blocks hold. The image decoder checks the
+/// others' decoded coefficients and switches to integers where they need
+/// it; plans don't, so those images decode without one. An error is left
+/// to the plan builder to report.
+fn plan_transforms_are_exact(image: &j2k_native::Image<'_>) -> bool {
+    image.reversible_transforms_fit_f32().unwrap_or(true)
+}
+
 fn exceeds_tile_resolution_ladder(error: &j2k_native::DecodeError) -> bool {
     // This describes an invalid request, not a limitation of the optimized plan.
     matches!(
@@ -293,6 +302,7 @@ pub(in crate::owned_batch) fn prepare_classic_offset_plan(
             info.color,
             BatchColor::Gray | BatchColor::Rgb | BatchColor::Rgba
         )
+        || !plan_transforms_are_exact(image)
     {
         return Ok(None);
     }
@@ -334,6 +344,7 @@ pub(in crate::owned_batch) fn prepare_htj2k_offset_plan(
             info.color,
             BatchColor::Gray | BatchColor::Rgb | BatchColor::Rgba
         )
+        || !plan_transforms_are_exact(image)
     {
         return Ok(None);
     }

@@ -315,7 +315,8 @@ mod tests {
 
     #[test]
     fn runtime_metadata_and_context_reserve_reduce_progressive_scratch_cap() {
-        let warning_peak = 2 * size_of::<Warning>();
+        // The scan's warnings and their merged copy, without header warnings.
+        let warning_peak = 2 * crate::decoder::MAX_DECODE_SCAN_WARNINGS * size_of::<Warning>();
         let expected =
             DEFAULT_MAX_DECODE_BYTES - MAX_DECODER_CONTEXT_ALLOCATION_BYTES - warning_peak;
         assert_eq!(

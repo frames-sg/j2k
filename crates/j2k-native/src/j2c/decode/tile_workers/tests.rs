@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use alloc::vec::Vec;
+use std::sync::Mutex;
 
+use super::append_reserved;
 use crate::j2c::decode::WorkspaceBytes;
 use crate::{
     encode, CpuDecodeParallelism, DecodeError, DecodeSettings, DecoderContext, EncodeOptions, Image,
@@ -9,6 +11,29 @@ use crate::{
 
 const AUTO: CpuDecodeParallelism = CpuDecodeParallelism::Auto;
 const SERIAL: CpuDecodeParallelism = CpuDecodeParallelism::Serial;
+
+#[test]
+fn worker_results_only_append_into_preallocated_capacity() {
+    let mut reserved = Vec::new();
+    reserved.try_reserve_exact(2).expect("reserve destination");
+    let reserved_capacity = reserved.capacity();
+    let destination = Mutex::new(reserved);
+    let mut worker = Vec::new();
+    worker
+        .try_reserve_exact(reserved_capacity)
+        .expect("reserve worker results");
+    worker.extend(0..reserved_capacity);
+    append_reserved(&destination, &mut worker).expect("worker results");
+    assert_eq!(worker, [] as [usize; 0]);
+    let destination = destination.into_inner().expect("destination");
+    assert_eq!(destination.len(), reserved_capacity);
+    assert_eq!(destination.capacity(), reserved_capacity);
+
+    let full = Mutex::new(destination);
+    let mut extra = Vec::from([usize::MAX]);
+    assert!(append_reserved(&full, &mut extra).is_none());
+    assert_eq!(extra, [usize::MAX]);
+}
 
 /// A noisy 8-bit image of `components` planes in tiles of `tile`, with the
 /// MCT when there are at least three.

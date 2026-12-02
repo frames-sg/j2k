@@ -163,6 +163,8 @@ fn adapter_device_plan_treats_trailing_ff_as_missing_eoi() {
     assert_eq!(plan.scan_bytes.last(), Some(&0xff));
 }
 
+/// A marker inside the scan fails device planning with the error CPU decode
+/// returns: here an APP0 where a restart marker belongs.
 #[test]
 fn adapter_device_plan_rejects_non_eoi_marker_after_entropy() {
     let mut bytes = restart_coded_grayscale_jpeg(24, 24);
@@ -175,32 +177,49 @@ fn adapter_device_plan_rejects_non_eoi_marker_after_entropy() {
     let decoder = Decoder::new(&bytes).expect("restart-coded decoder");
     let err = j2k_jpeg::adapter::build_device_plan(&decoder, 2)
         .expect_err("unexpected marker should fail");
+    let cpu = decoder
+        .decode_request(j2k_jpeg::DecodeRequest::full(PixelFormat::Gray8))
+        .expect_err("CPU decode rejects it");
 
-    assert!(matches!(
-        err,
-        j2k_jpeg::JpegError::UnexpectedMarker {
-            expected: j2k_jpeg::MarkerKind::Eoi,
-            found: 0xe0,
-            ..
-        }
-    ));
+    assert!(
+        matches!(
+            err,
+            j2k_jpeg::JpegError::RestartMismatch { found: 0xe0, .. }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(err, cpu);
 }
 
+/// A restart marker after the last MCU of a scan without DRI is a marker in
+/// place of EOI: device planning needs the recovery CPU decode needs, which
+/// only a lenient decoder accepts.
 #[test]
 fn adapter_device_plan_rejects_restart_marker_without_dri() {
     let bytes = insert_entropy_marker(BASELINE_420.to_vec(), 0xd0);
     let decoder = Decoder::new(&bytes).expect("decoder");
     let err = j2k_jpeg::adapter::build_device_plan(&decoder, 2)
         .expect_err("restart marker without DRI must fail");
+    let extraneous = Warning::ExtraneousData {
+        bytes: 0,
+        marker: Some(0xd0),
+    };
 
-    assert!(matches!(
-        err,
-        j2k_jpeg::JpegError::UnexpectedMarker {
-            expected: j2k_jpeg::MarkerKind::Eoi,
-            found: 0xd0,
-            ..
-        }
-    ));
+    assert!(
+        matches!(&err, j2k_jpeg::JpegError::RecoveryRequired { warning } if *warning == extraneous),
+        "{err:?}"
+    );
+
+    let lenient = Decoder::from_view(
+        j2k_jpeg::JpegView::parse_with_options(
+            &bytes,
+            j2k_jpeg::DecodeOptions::default().with_strict(false),
+        )
+        .expect("view"),
+    )
+    .expect("lenient decoder");
+    let plan = j2k_jpeg::adapter::build_device_plan(&lenient, 2).expect("lenient plan");
+    assert!(plan.warnings.contains(&extraneous));
 }
 
 /// Any number of 0xFF fill bytes may precede a marker (T.81 B.1.1.2), and

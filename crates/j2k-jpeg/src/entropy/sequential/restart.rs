@@ -10,6 +10,8 @@ use crate::internal::checkpoint::DeviceCheckpoint;
 use crate::parse::markers::{next_entropy_marker, EntropyMarker};
 use alloc::vec::Vec;
 
+/// After a scan's last MCU, when `validate_eoi`: what follows it, as
+/// [`scan_end_warnings`] judges it from where `br`'s data ends.
 pub(crate) fn finish_scan(
     br: &mut BitReader<'_>,
     validate_eoi: bool,
@@ -17,20 +19,126 @@ pub(crate) fn finish_scan(
     if !validate_eoi {
         return Ok(Vec::new());
     }
+    scan_end_warnings(br.input(), br.data_end())
+}
 
-    match br.take_marker() {
-        Some(0xD9) => Ok(Vec::new()),
-        Some(found) => Err(JpegError::UnexpectedMarker {
-            offset: br.position().saturating_sub(2),
-            expected: crate::error::MarkerKind::Eoi,
-            found,
-        }),
-        None => {
-            let mut warnings = try_vec_with_capacity(1)?;
-            warnings.push(Warning::MissingEoi);
-            Ok(warnings)
+/// Whether `code` may follow a scan's last MCU in a stream lenient decoding
+/// accepts: EOI, or the markers libjpeg-turbo reads there (restart markers,
+/// APP and COM segments, and DNL).
+const fn may_follow_last_mcu(code: u8) -> bool {
+    matches!(code, 0xd0..=0xd7 | 0xd9 | 0xdc | 0xe0..=0xef | 0xfe)
+}
+
+/// Where the `APPn` and COM segments that lie straight after `from` in `bytes`
+/// end: `from` when no such segment starts there, after any `0xFF` fill
+/// bytes. A segment that runs past the end of the input isn't skipped.
+fn skip_metadata_segments(bytes: &[u8], from: usize) -> usize {
+    let mut end = from;
+    while let Some(EntropyMarker::Marker {
+        fill_start,
+        code_pos,
+        code: 0xe0..=0xef | 0xfe,
+    }) = next_entropy_marker(bytes, end)
+    {
+        let Some(&[high, low]) = bytes
+            .get(code_pos + 1..)
+            .and_then(|rest| rest.first_chunk::<2>())
+        else {
+            break;
+        };
+        let length = usize::from(u16::from_be_bytes([high, low]));
+        let next = code_pos + 1 + length;
+        if fill_start != end || length < 2 || next > bytes.len() {
+            break;
         }
+        end = next;
     }
+    end
+}
+
+/// The warnings left by what follows a scan's last MCU, whose entropy-coded
+/// data ends at `data_end` in `bytes`, or the error it is.
+///
+/// T.81 B.2.1 puts EOI there, after any `0xFF` fill bytes (B.1.1.2): that
+/// leaves no warning, and an input that ends first leaves
+/// [`Warning::MissingEoi`]. `APPn` and COM segments straight after the data
+/// are metadata that doesn't affect samples, as libjpeg-turbo reads them:
+/// they are skipped, and what follows them is judged in their place. Other
+/// bytes before the marker, or a marker other than EOI, are
+/// [`Warning::ExtraneousData`], a recovery, when the marker is one
+/// [`may_follow_last_mcu`] accepts; any other marker is an
+/// [`JpegError::UnexpectedMarker`] error. Every route judges the bytes from
+/// the same `data_end`, wherever its reader's prefetch stopped, so all of
+/// them accept and reject the same streams.
+pub(crate) fn scan_end_warnings(bytes: &[u8], data_end: usize) -> Result<Vec<Warning>, JpegError> {
+    let data_end = skip_metadata_segments(bytes, data_end);
+    let (extraneous_end, marker) = match next_entropy_marker(bytes, data_end) {
+        Some(EntropyMarker::Marker {
+            fill_start,
+            code_pos,
+            code,
+        }) => (fill_start, Some((code_pos, code))),
+        Some(EntropyMarker::Unterminated { fill_start }) => (fill_start, None),
+        None => (bytes.len(), None),
+    };
+    let extraneous = extraneous_end.saturating_sub(data_end);
+    let warnings: &[Warning] = match marker {
+        Some((_, 0xd9)) if extraneous == 0 => &[],
+        Some((code_pos, found)) if !may_follow_last_mcu(found) => {
+            return Err(JpegError::UnexpectedMarker {
+                offset: code_pos - 1,
+                expected: crate::error::MarkerKind::Eoi,
+                found,
+            });
+        }
+        Some((_, code)) => &[Warning::ExtraneousData {
+            bytes: extraneous,
+            marker: Some(code),
+        }],
+        None if extraneous == 0 => &[Warning::MissingEoi],
+        None => &[
+            Warning::ExtraneousData {
+                bytes: extraneous,
+                marker: None,
+            },
+            Warning::MissingEoi,
+        ],
+    };
+    let mut owned = try_vec_with_capacity(warnings.len())?;
+    owned.extend_from_slice(warnings);
+    Ok(owned)
+}
+
+/// The warnings left by what lies between the last MCU of a scan that
+/// another scan follows, whose entropy-coded data ends at `data_end` in
+/// `bytes`, and the marker the header walk read next.
+///
+/// The walk judged that marker and the ones after it, up to the next SOS.
+/// It skips what this judges: bytes other than `0xFF` fill before the
+/// marker, and restart markers past the scan's last MCU. Either is
+/// [`Warning::ExtraneousData`], a recovery, as after a frame's last scan.
+pub(crate) fn scan_end_before_next_scan_warnings(
+    bytes: &[u8],
+    data_end: usize,
+) -> Result<Vec<Warning>, JpegError> {
+    let Some(EntropyMarker::Marker {
+        fill_start, code, ..
+    }) = next_entropy_marker(bytes, data_end)
+    else {
+        return Err(JpegError::InternalInvariant {
+            reason: "a scan that another scan follows ends without a marker",
+        });
+    };
+    let extraneous = fill_start.saturating_sub(data_end);
+    if extraneous == 0 && !matches!(code, 0xd0..=0xd7) {
+        return Ok(Vec::new());
+    }
+    let mut warnings = try_vec_with_capacity(1)?;
+    warnings.push(Warning::ExtraneousData {
+        bytes: extraneous,
+        marker: Some(code),
+    });
+    Ok(warnings)
 }
 
 fn reader_from_checkpoint<'a>(

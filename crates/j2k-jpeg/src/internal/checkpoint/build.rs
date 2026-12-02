@@ -5,16 +5,18 @@
 use alloc::vec::Vec;
 
 use super::allocation::try_checkpoint_vec_with_live_budget;
-#[cfg(test)]
-use super::eoi::validate_scan_bytes;
 use super::eoi::ValidatedScanBytes;
+#[cfg(test)]
+use super::eoi::{expected_restart_markers, validate_scan_bytes};
 use super::planning::plan_checkpoint_build_from_validated;
 use super::DeviceCheckpoint;
 #[cfg(any(test, feature = "bench-internals"))]
 use crate::entropy::block::{decode_block_with_activity, CoefficientBlock};
 use crate::entropy::huffman::{FULL_PRIMARY_ENTRIES, NARROW_PRIMARY_ENTRIES};
-use crate::entropy::sequential::{skip_mcu, HuffmanPrimaryWidth, PreparedDecodePlan};
-use crate::error::{JpegError, MarkerKind};
+use crate::entropy::sequential::{
+    scan_end_warnings, skip_mcu, HuffmanPrimaryWidth, PreparedDecodePlan,
+};
+use crate::error::{JpegError, Warning};
 use crate::internal::bit_reader::BitReader;
 
 #[cfg(test)]
@@ -25,11 +27,11 @@ pub(crate) fn build_checkpoint_plan_mapped_with_live_budget<T, E>(
     live_bytes: &mut usize,
     allocation_cap: usize,
     map_checkpoint: impl FnMut(DeviceCheckpoint) -> Result<T, E>,
-) -> Result<Vec<T>, E>
+) -> Result<WalkedScan<T>, E>
 where
     E: From<JpegError>,
 {
-    let restart_markers = plan.restart_interval.is_some_and(|interval| interval > 0);
+    let restart_markers = expected_restart_markers(super::total_mcus(plan), plan.restart_interval);
     let validated_scan = validate_scan_bytes(scan_bytes, restart_markers, 0).map_err(E::from)?;
     build_checkpoint_plan_mapped_from_validated_with_live_budget(
         plan,
@@ -48,7 +50,7 @@ pub(crate) fn build_checkpoint_plan_mapped_from_validated_with_live_budget<T, E>
     live_bytes: &mut usize,
     allocation_cap: usize,
     map_checkpoint: impl FnMut(DeviceCheckpoint) -> Result<T, E>,
-) -> Result<Vec<T>, E>
+) -> Result<WalkedScan<T>, E>
 where
     E: From<JpegError>,
 {
@@ -83,7 +85,7 @@ fn build_checkpoint_plan_mapped_with_entries<const N: usize, T, E>(
     live_bytes: &mut usize,
     allocation_cap: usize,
     mut map_checkpoint: impl FnMut(DeviceCheckpoint) -> Result<T, E>,
-) -> Result<Vec<T>, E>
+) -> Result<WalkedScan<T>, E>
 where
     E: From<JpegError>,
 {
@@ -103,7 +105,7 @@ where
     .map_err(E::from)?;
     let reader_bytes = build
         .validated_scan
-        .terminated_with_live_budget(*live_bytes, allocation_cap)
+        .walk_bytes_with_live_budget(*live_bytes, allocation_cap)
         .map_err(E::from)?;
     let mut br = BitReader::new(reader_bytes.as_ref());
     let mut prev_dc = [0i32; 4];
@@ -148,23 +150,31 @@ where
         mcus_since_restart += 1;
     }
 
-    match br.take_marker() {
-        Some(0xd9) | None => {}
-        Some(found) => {
-            return Err(E::from(JpegError::UnexpectedMarker {
-                offset: br.position().saturating_sub(2),
-                expected: MarkerKind::Eoi,
-                found,
-            }));
-        }
-    }
+    // The same end-of-scan judgement as CPU decode (`finish_scan`), made in
+    // the bytes CPU decode reads: a reader's copy ends in EOI where the
+    // input ends first, but it agrees with them up to the end of the data.
+    let scan_end =
+        scan_end_warnings(build.validated_scan.source(), br.data_end()).map_err(E::from)?;
 
     if checkpoints.len() != build.expected_checkpoint_count {
         return Err(E::from(JpegError::InternalInvariant {
             reason: "checkpoint materialization disagrees with its allocation plan",
         }));
     }
-    Ok(checkpoints)
+    Ok(WalkedScan {
+        checkpoints,
+        scan_end,
+    })
+}
+
+/// The checkpoints of a walk over every MCU of a scan, and the warnings
+/// what follows its last MCU leaves (see `scan_end_warnings`).
+#[derive(Debug)]
+pub(crate) struct WalkedScan<T> {
+    pub(crate) checkpoints: Vec<T>,
+    /// [`Warning::MissingEoi`] or [`Warning::ExtraneousData`], or nothing
+    /// when EOI follows the data.
+    pub(crate) scan_end: Vec<Warning>,
 }
 
 fn push_planned_checkpoint<T>(

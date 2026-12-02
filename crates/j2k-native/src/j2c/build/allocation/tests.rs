@@ -3,8 +3,8 @@
 use super::plan::{tag_tree_node_count, IdwtWorkspaceTracker};
 use super::reuse::{discard_stale_capacity, ReallocationBudget};
 use super::{
-    release_unused_roi_workspace, roi_workspace_bytes, BuildWorkspace, DecompositionAllocationPlan,
-    RecordCounts, Segment, DEFAULT_MAX_DECODE_BYTES,
+    charge_data_checked_integer_idwt, release_unused_roi_workspace, roi_workspace_bytes,
+    BuildWorkspace, DecompositionAllocationPlan, RecordCounts, Segment, DEFAULT_MAX_DECODE_BYTES,
 };
 use crate::error::{DecodeError, ValidationError};
 use crate::j2c::build::{Decomposition, SubBand, SubBandType};
@@ -22,6 +22,29 @@ fn coefficient_plan(baseline: usize, coefficients: usize) -> DecompositionAlloca
     plan.add_component_coefficients(coefficients)
         .expect("target count");
     plan
+}
+
+#[test]
+fn data_checked_integer_idwt_upgrades_the_planned_sample_width_once() {
+    let mut storage = DecompositionStorage {
+        structural_workspace_bytes: 17,
+        roi_idwt_charge_elements: 3,
+        ..DecompositionStorage::default()
+    };
+    charge_data_checked_integer_idwt(&mut storage).expect("add integer IDWT charge");
+    assert_eq!(storage.structural_workspace_bytes, 17 + 3 * 8);
+    charge_data_checked_integer_idwt(&mut storage).expect("already charged");
+    assert_eq!(storage.structural_workspace_bytes, 17 + 3 * 8);
+
+    storage.data_checked_integer_idwt_charged = false;
+    storage.structural_workspace_bytes = DEFAULT_MAX_DECODE_BYTES - 7;
+    storage.roi_idwt_charge_elements = 1;
+    let error = charge_data_checked_integer_idwt(&mut storage)
+        .expect_err("one integer workspace sample needs eight bytes");
+    assert!(matches!(
+        error,
+        DecodeError::Validation(ValidationError::ImageTooLarge)
+    ));
 }
 
 #[test]
