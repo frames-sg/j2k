@@ -139,7 +139,6 @@ const fn host_cuda_ptx_coverage_args() -> &'static [&'static str] {
     &[
         "llvm-cov",
         "run",
-        "--no-clean",
         "--no-report",
         "--all-features",
         "--bin",
@@ -463,7 +462,6 @@ mod tests {
             [
                 "llvm-cov",
                 "run",
-                "--no-clean",
                 "--no-report",
                 "--all-features",
                 "--bin",
