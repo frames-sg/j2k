@@ -206,6 +206,18 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### GPU
 
+- `Auto` on a machine with CUDA now decodes JPEG 2000 images whose components
+  differ in sampling on the CPU. An RGB8 image large enough for a measured
+  CUDA route, whose chroma is subsampled, was sent to CUDA, which can't
+  decode it, and the decode failed instead of running on the CPU.
+
+- The CUDA crates now ship their kernels as prebuilt PTX, so `j2k-cuda`,
+  `j2k-jpeg-cuda`, and `j2k-transcode-cuda` build working kernels without
+  cuda-oxide, libclang, or a CUDA toolkit. Before, a build without cuda-oxide
+  embedded placeholder kernels that returned an error when called. Set
+  `J2K_CUDA_OXIDE_REBUILD=1`, or a `J2K_CUDA_OXIDE_ARCH` other than `sm_80`, to
+  build the kernels from source.
+
 - Lossy HTJ2K GPU encodes with a per-component quantization profile now use
   the staged device pipeline, preserving each component's QCD/QCC steps.
   The whole-tile route used one component's table for every component and
@@ -218,6 +230,21 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   works. No shape qualifies yet, so `Auto` encodes on the CPU: CUDA-assisted
   lossless encode was slower than the CPU in every case we measured. Use
   `EncodeBackendPreference::RequireDevice` to force CUDA.
+
+- **Behavior change:** CUDA `Auto` decode routing was re-measured with the
+  current decoder. A single classic JPEG 2000 image now goes to CUDA only
+  from 2592 x 1944 (RGB8 lossless from 640 x 480), and a region or half-size
+  decode only from a 1296 x 972 output. The earlier tables sent images as
+  small as 256 x 149 to CUDA, which is now slower than the CPU for them.
+  Batches of 16 of one repeated image and the HTJ2K and JPH routes still go
+  to CUDA.
+
+- **Behavior change:** Metal `Auto` routing was re-measured on an Apple M4
+  with the current decoder. A single image now goes to Metal from 1024 x 1024
+  for lossless RGB8 (HTJ2K or Part 1) and from 2048 x 2048 for lossy RGB8 and
+  grayscale HTJ2K, instead of from 640 x 480, and half-size RGB8 decodes go
+  to Metal from a 1024 x 1024 output. Lossy encodes and 1024 x 1024 RGB8
+  lossless encodes now stay on the CPU.
 
 - `MetalTileBatch::with_session` creates a tile batch that decodes on a
   `MetalBackendSession`, so tiles reuse that session's queue and cached
@@ -318,6 +345,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 - Python wheels and command-line builds use libz-sys 1.1.33, whose bundled
   zlib fixes RUSTSEC-2026-0544. j2k calls only zlib's `inflate` and
   `deflate`, not the affected `gzprintf` and `gzwrite`.
+- Every published crate now ships `LICENSE-MIT` and `LICENSE-APACHE`;
+  `j2k-native` keeps Hayro's license texts as `LICENSE-MIT.Hayro` and
+  `LICENSE-APACHE.Hayro`. `NOTICES.md` credits cuda-oxide, whose
+  `cuda-device` crate is compiled into the PTX of `j2k-cuda-runtime` and
+  the CUDA engine crates.
 
 - The Metal and MPSGraph crates no longer require one exact version of
   `objc2`, `objc2-foundation`, `objc2-metal`, the Metal Performance Shaders

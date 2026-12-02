@@ -312,8 +312,14 @@ fn cuda_release_executes_the_complete_hermetic_command_plan() {
 
     let log = cargo.log();
     let commands_per_run =
-        CUDA_CLIPPY_SUITES.len() * 2 + CUDA_RUNTIME_SUITES.len() + EXACT_CUDA_SUITES.len() * 2;
-    assert_eq!(commands_per_run, 26);
+        1 + CUDA_CLIPPY_SUITES.len() * 2 + CUDA_RUNTIME_SUITES.len() + EXACT_CUDA_SUITES.len() * 2;
+    assert_eq!(commands_per_run, 27);
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.starts_with("xtask cuda-ptx|"))
+            .count(),
+        expected_runs
+    );
     assert_eq!(log.lines().count(), expected_runs * commands_per_run);
     assert!(log.lines().all(|line| line.contains("RUST_TEST_THREADS=1")));
     assert_eq!(device.log().lines().count(), expected_runs);
@@ -330,7 +336,11 @@ fn cuda_quick_executes_one_shared_runtime_graph() {
     run_release_cuda("linux", "x86_64", ValidationMode::Quick).expect("quick CUDA command plan");
 
     let log = cargo.log();
-    assert_eq!(log.lines().count(), 1);
+    assert_eq!(log.lines().count(), 2);
+    assert!(log
+        .lines()
+        .next()
+        .is_some_and(|line| line.starts_with("xtask cuda-ptx|")));
     assert!(!log.contains("clippy --profile gpu-quick"));
     assert_eq!(log.matches("test --profile gpu-quick").count(), 1);
     assert!(!log.contains("--list"));

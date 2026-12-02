@@ -25,12 +25,16 @@ dependencies.
 
 - **Metal** crates build only on macOS. Tests that need a GPU skip unless you
   set `J2K_REQUIRE_METAL_RUNTIME=1` on an Apple Silicon Mac.
-- **CUDA** crates build everywhere, but the kernels are only compiled on Linux
-  hosts that have CUDA-Oxide's `cargo oxide` subcommand and libclang (for
-  bindgen). Each kernel project pins its own toolchain in a
+- **CUDA** crates build everywhere. The kernel crates ship prebuilt PTX in
+  their `ptx/` directories, and a build uses it as long as the kernel's
+  sources haven't changed. A changed kernel is compiled from source, which
+  needs a Linux host with CUDA-Oxide's `cargo oxide` subcommand and libclang
+  (for bindgen); each kernel project pins its own toolchain in a
   `rust-toolchain.toml` next to its source. Without these, the build prints a
   warning and embeds placeholder PTX; set `J2K_REQUIRE_CUDA_OXIDE_BUILD=1` to
-  make that an error. Runtime tests skip unless `J2K_REQUIRE_CUDA_RUNTIME=1`.
+  make that an error. After changing a kernel, run
+  `cargo xtask cuda-ptx --write` on such a host and commit the updated `ptx/`
+  files. Runtime tests skip unless `J2K_REQUIRE_CUDA_RUNTIME=1`.
 
 The `J2K_REQUIRE_*` variables are listed in
 [Environment variables](environment-variables.md#test-and-ci-gates).
@@ -48,7 +52,7 @@ task. The ones you'll use most:
 | `cargo xtask clippy-strict` | Pedantic and nursery Clippy on the packages that pass it. |
 | `cargo xtask test` | Workspace tests with all features, the JPEG `scalar-only` build, doctests, examples, and the allocation probe. On macOS, `j2k-metal` runs single-threaded. |
 | `cargo xtask doc` | Rustdoc with warnings denied, and `missing_docs` denied on published libraries. |
-| `cargo xtask ci` | `fmt`, `codec-math-codegen`, `clippy`, `panic-surface`, `test`, `doc`, and `unsafe-audit`. |
+| `cargo xtask ci` | `fmt`, `codec-math-codegen`, `cuda-ptx --sources-only`, `clippy`, `panic-surface`, `test`, `doc`, and `unsafe-audit`. |
 
 Run `cargo xtask ci` before you open a pull request that touches Rust. For a
 quick loop, `cargo test -p <crate>` is fine.
@@ -60,6 +64,8 @@ Other tasks you may run into:
 
 - `cargo xtask codec-math-codegen` checks that the generated Rust and Metal
   fragments match `j2k-codec-math`. Add `--write` to regenerate them.
+- `cargo xtask cuda-ptx` checks the prebuilt CUDA PTX against the kernel
+  sources (see [Architecture](architecture.md#cuda)).
 - `cargo xtask panic-surface` keeps `unwrap`, `expect`, and panic macros in
   library code from growing.
 - `cargo xtask unsafe-audit` checks the JPEG SIMD unsafe boundary (see

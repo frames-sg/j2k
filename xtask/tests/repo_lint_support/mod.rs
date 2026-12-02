@@ -13,6 +13,7 @@ pub(crate) mod constant_ownership_policy;
 pub(crate) mod corpus_policy;
 pub(crate) mod dependency_policy;
 pub(crate) mod docs_and_workflows_policy;
+pub(crate) mod license_policy;
 pub(crate) mod phase_order_policy;
 pub(crate) mod public_docs_policy;
 pub(crate) mod rust_function_policy;

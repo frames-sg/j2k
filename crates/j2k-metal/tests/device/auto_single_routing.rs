@@ -25,14 +25,13 @@ fn cpu_bytes(codestream: &[u8], request: MetalDecodeRequest) -> Vec<u8> {
 }
 
 #[test]
-fn auto_promotes_ht_full_decodes_and_keeps_half_scale_on_cpu() {
+fn auto_routes_ht_full_and_half_scale_decodes_from_the_measured_sizes() {
     if !should_run_metal_runtime() {
         return;
     }
 
-    let (width, height) = (640, 480);
-    let pixels = j2k_test_support::gradient_u8(width, height, 3);
-    let encode = |reversible| {
+    let encode = |(width, height), reversible| {
+        let pixels = j2k_test_support::gradient_u8(width, height, 3);
         encode_htj2k(
             &pixels,
             width,
@@ -51,19 +50,28 @@ fn auto_promotes_ht_full_decodes_and_keeps_half_scale_on_cpu() {
     let full = MetalDecodeRequest::full(PixelFormat::Rgb8, BackendRequest::Auto);
     let half = MetalDecodeRequest::scaled(PixelFormat::Rgb8, Downscale::Half, BackendRequest::Auto);
 
-    // Lossless full decodes at the measured 640x480 threshold run on Metal
-    // and match the CPU byte for byte.
-    let lossless = encode(true);
-    let (backend, actual) = auto_selected_backend(&lossless, full);
-    assert_eq!(backend, BackendKind::Metal);
-    assert_eq!(actual, cpu_bytes(&lossless, full));
-
-    // Lossy (9/7) full decodes qualify at the same measured threshold and are
-    // byte-identical; no half-scale cell qualified, so that stays on the CPU.
-    let lossy = encode(false);
-    for (request, expected) in [(full, BackendKind::Metal), (half, BackendKind::Cpu)] {
-        let (backend, actual) = auto_selected_backend(&lossy, request);
-        assert_eq!(backend, expected, "{request:?}");
-        assert_eq!(actual, cpu_bytes(&lossy, request), "{request:?}");
+    // Lossless full decodes qualify from 1024x1024 and half-scale decodes
+    // from a 1024x1024 output, so a 1024x1024 image decodes fully on Metal
+    // and at half scale on the CPU. Lossy (9/7) images qualify for both at
+    // 2048x2048 and stay on the CPU at 1024x1024. Every route matches the
+    // CPU byte for byte.
+    for (dimensions, reversible, full_backend, half_backend) in [
+        ((1024, 1024), true, BackendKind::Metal, BackendKind::Cpu),
+        ((1024, 1024), false, BackendKind::Cpu, BackendKind::Cpu),
+        ((2048, 2048), false, BackendKind::Metal, BackendKind::Metal),
+    ] {
+        let codestream = encode(dimensions, reversible);
+        for (request, expected) in [(full, full_backend), (half, half_backend)] {
+            let (backend, actual) = auto_selected_backend(&codestream, request);
+            assert_eq!(
+                backend, expected,
+                "{dimensions:?} reversible={reversible} {request:?}"
+            );
+            assert_eq!(
+                actual,
+                cpu_bytes(&codestream, request),
+                "{dimensions:?} reversible={reversible} {request:?}"
+            );
+        }
     }
 }

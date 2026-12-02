@@ -10,13 +10,20 @@ use std::{
     process::Command,
 };
 
+mod prebuilt;
 mod staging;
 
+use prebuilt::{find_prebuilt, source_digest, Prebuilt, PREBUILT_ARCH};
+use staging::{
+    clear_staged_project, copy_project, stage_cuda_oxide_shared_prelude, stage_shared_crates,
+    DEVICE_LOCKFILE, SIMT_PRELUDE,
+};
 #[cfg(test)]
-use staging::copy_file_as;
-use staging::{copy_project, stage_cuda_oxide_dependency_config, stage_cuda_oxide_shared_prelude};
+use staging::{copy_file_as, shared_crate_manifest, SHARED_CRATE_EDITION, STAGED_J2K_TYPES_PATH};
 
 const REQUIRE_CUDA_OXIDE_BUILD_ENV: &str = "J2K_REQUIRE_CUDA_OXIDE_BUILD";
+const REBUILD_ENV: &str = "J2K_CUDA_OXIDE_REBUILD";
+const ARCH_ENV: &str = "J2K_CUDA_OXIDE_ARCH";
 const CODEC_MATH_MANIFEST_DIR_ENV: &str = "DEP_J2K_CODEC_MATH_MANIFEST_DIR";
 const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// One feature-gated CUDA-Oxide project packaged by a codec engine.
@@ -40,6 +47,11 @@ pub struct CudaOxideProject {
 
 /// Stage and compile the enabled CUDA-Oxide projects for one crate.
 ///
+/// A project uses the PTX shipped in the crate's `ptx/` directory when that
+/// PTX was built from exactly the staged sources for the requested
+/// architecture, unless `J2K_CUDA_OXIDE_REBUILD` is set. Otherwise it is
+/// built with `cargo oxide build`.
+///
 /// `aggregate_cfg`, when present, is emitted whenever any listed project
 /// feature is enabled, including hosts that use placeholder PTX.
 ///
@@ -60,11 +72,11 @@ pub fn build_cuda_oxide_projects(
         env::var_os("CARGO_MANIFEST_DIR")
             .ok_or_else(|| io::Error::other("Cargo did not provide CARGO_MANIFEST_DIR"))?,
     );
-    let codec_math_crate_path = codec_math_crate_path(&manifest_dir)?;
-    emit_metadata(projects, aggregate_cfg, &codec_math_crate_path);
+    let shared_crates = SharedCrates::locate(&manifest_dir)?;
+    emit_metadata(projects, aggregate_cfg, &shared_crates);
     stage_cuda_oxide_shared_prelude(&out_dir)?;
 
-    let require_cuda_oxide = env::var_os(REQUIRE_CUDA_OXIDE_BUILD_ENV).is_some();
+    let settings = BuildSettings::from_env();
     for project in projects
         .iter()
         .filter(|project| env::var_os(project.feature_env).is_some())
@@ -73,14 +85,54 @@ pub fn build_cuda_oxide_projects(
             &manifest_dir,
             &out_dir,
             &host,
-            &codec_math_crate_path,
+            &shared_crates,
             *project,
-            require_cuda_oxide,
+            &settings,
         )? {
             println!("cargo:rustc-cfg={}", project.built_cfg);
         }
     }
     Ok(())
+}
+
+/// Build settings read from the environment.
+#[derive(Debug)]
+struct BuildSettings {
+    /// `cargo oxide build --arch` value.
+    arch: String,
+    /// Build from source even when fresh prebuilt PTX exists.
+    rebuild: bool,
+    /// Make a failed build an error instead of writing placeholder PTX.
+    require_cuda_oxide: bool,
+}
+
+impl BuildSettings {
+    fn from_env() -> Self {
+        Self {
+            arch: env::var(ARCH_ENV).unwrap_or_else(|_| PREBUILT_ARCH.to_string()),
+            rebuild: env::var_os(REBUILD_ENV).is_some(),
+            require_cuda_oxide: env::var_os(REQUIRE_CUDA_OXIDE_BUILD_ENV).is_some(),
+        }
+    }
+}
+
+/// The `j2k-codec-math` and `j2k-types` source directories that the device
+/// crates depend on.
+#[derive(Debug)]
+struct SharedCrates {
+    codec_math: PathBuf,
+    j2k_types: PathBuf,
+}
+
+impl SharedCrates {
+    fn locate(manifest_dir: &Path) -> io::Result<Self> {
+        let codec_math = codec_math_crate_path(manifest_dir)?;
+        let j2k_types = j2k_types_crate_path(&codec_math, PACKAGE_VERSION)?;
+        Ok(Self {
+            codec_math,
+            j2k_types,
+        })
+    }
 }
 
 fn codec_math_crate_path(manifest_dir: &Path) -> Result<PathBuf, io::Error> {
@@ -148,21 +200,16 @@ fn sibling_crate_path(manifest_dir: &Path, crate_name: &str, version: &str) -> i
 fn emit_metadata(
     projects: &[CudaOxideProject],
     aggregate_cfg: Option<&str>,
-    codec_math_crate_path: &Path,
+    shared_crates: &SharedCrates,
 ) {
-    for relative in [
-        "src/lib.rs",
-        "src/classic.rs",
-        "src/dwt.rs",
-        "src/jpeg.rs",
-        "src/jpeg/idct.rs",
-        "src/jpeg/lossless.rs",
-        "src/mct.rs",
+    // Cargo scans a listed directory recursively. These are the directories
+    // `stage_shared_crates` copies.
+    for directory in [
+        shared_crates.codec_math.join("src"),
+        shared_crates.codec_math.join("generated"),
+        shared_crates.j2k_types.join("src"),
     ] {
-        println!(
-            "cargo:rerun-if-changed={}",
-            codec_math_crate_path.join(relative).display()
-        );
+        println!("cargo:rerun-if-changed={}", directory.display());
     }
     for project in projects {
         for relative in [
@@ -170,6 +217,7 @@ fn emit_metadata(
             "rust-toolchain.toml",
             "src/main.rs",
             "simt/Cargo.toml.in",
+            "simt/Cargo.lock.in",
             "simt/src/main.rs",
         ]
         .into_iter()
@@ -179,7 +227,8 @@ fn emit_metadata(
         }
         println!("cargo:rustc-check-cfg=cfg({})", project.built_cfg);
     }
-    println!("cargo:rerun-if-env-changed=J2K_CUDA_OXIDE_ARCH");
+    println!("cargo:rerun-if-env-changed={ARCH_ENV}");
+    println!("cargo:rerun-if-env-changed={REBUILD_ENV}");
     println!("cargo:rerun-if-env-changed={REQUIRE_CUDA_OXIDE_BUILD_ENV}");
     if let Some(cfg) = aggregate_cfg {
         println!("cargo:rustc-check-cfg=cfg({cfg})");
@@ -192,19 +241,51 @@ fn emit_metadata(
     }
 }
 
+/// Produces one project's PTX in `out_dir`. Returns whether it is real PTX
+/// rather than a placeholder.
 fn compile_project(
     manifest_dir: &Path,
     out_dir: &Path,
     host: &str,
-    codec_math_crate_path: &Path,
+    shared_crates: &SharedCrates,
     project: CudaOxideProject,
-    require_cuda_oxide: bool,
+    settings: &BuildSettings,
 ) -> io::Result<bool> {
     let output = out_dir.join(project.output_name);
+    let stem = project.output_name.trim_end_matches(".ptx");
+    let project_dir = out_dir.join(stem);
+    stage_project(
+        &manifest_dir.join(project.source_dir),
+        &project_dir,
+        shared_crates,
+        project.extra_sources,
+    )?;
+    let digest = source_digest(&project_dir, SIMT_PRELUDE, &settings.arch)?;
+    // `cargo xtask cuda-ptx` reads this to check and regenerate prebuilt PTX.
+    write_out_file(
+        &out_dir.join(format!("{stem}.sources")),
+        digest.as_bytes(),
+        project.display_name,
+    )?;
+
+    if !settings.rebuild && settings.arch == PREBUILT_ARCH {
+        match find_prebuilt(manifest_dir, stem, &digest)? {
+            Prebuilt::Fresh(bytes) => {
+                write_ptx(&output, bytes, project.display_name)?;
+                return Ok(true);
+            }
+            Prebuilt::Stale => println!(
+                "cargo:warning=prebuilt {} PTX was built from different sources; building it from source",
+                project.display_name
+            ),
+            Prebuilt::Missing => {}
+        }
+    }
+
     if !host.contains("linux") {
         return skip_project(
             &output,
-            require_cuda_oxide,
+            settings.require_cuda_oxide,
             project.display_name,
             &format!(
                 "{} requires a Linux host; current HOST={host}",
@@ -212,28 +293,36 @@ fn compile_project(
             ),
         );
     }
+    build_with_cargo_oxide(&project_dir, &output, project, settings)
+}
 
-    let source_dir = manifest_dir.join(project.source_dir);
-    let project_dir = out_dir.join(project.output_name.trim_end_matches(".ptx"));
-    stage_project(
-        &source_dir,
-        &project_dir,
-        codec_math_crate_path,
-        project.extra_sources,
-    )?;
-
-    let arch = env::var("J2K_CUDA_OXIDE_ARCH").unwrap_or_else(|_| "sm_80".to_string());
+fn build_with_cargo_oxide(
+    project_dir: &Path,
+    output: &Path,
+    project: CudaOxideProject,
+    settings: &BuildSettings,
+) -> io::Result<bool> {
+    let arch = &settings.arch;
     println!(
         "cargo:warning=building {} with `cargo oxide build --arch {arch}`",
         project.display_name
     );
-    let status = cargo_oxide_build_status(&project_dir, &arch);
-    let status = match status {
+    let lockfile = project_dir.join(DEVICE_LOCKFILE);
+    let pinned_lockfile = fs::read(&lockfile).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "failed to read staged lockfile {}: {error}",
+                lockfile.display()
+            ),
+        )
+    })?;
+    let status = match cargo_oxide_build_status(project_dir, arch) {
         Ok(status) => status,
         Err(error) => {
             return skip_project(
-                &output,
-                require_cuda_oxide,
+                output,
+                settings.require_cuda_oxide,
                 project.display_name,
                 &format!("failed to invoke cargo oxide build: {error}"),
             );
@@ -241,15 +330,23 @@ fn compile_project(
     };
     if !status.success() {
         return skip_project(
-            &output,
-            require_cuda_oxide,
+            output,
+            settings.require_cuda_oxide,
             project.display_name,
             &format!("{} build failed with status {status}", project.display_name),
         );
     }
+    if let Err(message) = check_pinned_lockfile(&lockfile, &pinned_lockfile, project) {
+        return skip_project(
+            output,
+            settings.require_cuda_oxide,
+            project.display_name,
+            &message,
+        );
+    }
 
     let generated = project_dir.join("ptx").join(project.artifact_name);
-    let mut bytes = fs::read(&generated).map_err(|error| {
+    let bytes = fs::read(&generated).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!(
@@ -259,36 +356,66 @@ fn compile_project(
             ),
         )
     })?;
-    if bytes.last().copied() != Some(0) {
-        bytes.push(0);
-    }
-    fs::write(&output, bytes).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!(
-                "failed to write {} PTX to {}: {error}",
-                project.display_name,
-                output.display()
-            ),
-        )
-    })?;
+    write_ptx(output, bytes, project.display_name)?;
     Ok(true)
 }
 
+/// Fails when the device build resolved different dependencies than the
+/// committed `simt/Cargo.lock.in` pins, which Cargo does by rewriting the
+/// staged lockfile.
+fn check_pinned_lockfile(
+    lockfile: &Path,
+    pinned: &[u8],
+    project: CudaOxideProject,
+) -> Result<(), String> {
+    let resolved = fs::read(lockfile)
+        .map_err(|error| format!("failed to read {}: {error}", lockfile.display()))?;
+    if resolved == pinned {
+        return Ok(());
+    }
+    Err(format!(
+        "{} build changed its pinned dependencies; review {} and copy it to {}/simt/Cargo.lock.in",
+        project.display_name,
+        lockfile.display(),
+        project.source_dir
+    ))
+}
+
+/// Writes PTX for `cuModuleLoadData`, which needs a NUL terminator.
+fn write_ptx(output: &Path, mut bytes: Vec<u8>, display_name: &str) -> io::Result<()> {
+    if bytes.last().copied() != Some(0) {
+        bytes.push(0);
+    }
+    write_out_file(output, &bytes, display_name)
+}
+
+fn write_out_file(path: &Path, bytes: &[u8], display_name: &str) -> io::Result<()> {
+    fs::write(path, bytes).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "failed to write {display_name} output {}: {error}",
+                path.display()
+            ),
+        )
+    })
+}
+
+/// Stages one CUDA-Oxide project so that nothing in it names an absolute
+/// path, which keeps its PTX the same wherever the sources live.
 fn stage_project(
     source_dir: &Path,
     project_dir: &Path,
-    codec_math_crate_path: &Path,
+    shared_crates: &SharedCrates,
     extra_sources: &[&str],
 ) -> io::Result<()> {
-    let j2k_types_crate_path = j2k_types_crate_path(codec_math_crate_path, PACKAGE_VERSION)?;
-    copy_project(
-        source_dir,
+    clear_staged_project(project_dir)?;
+    copy_project(source_dir, project_dir, extra_sources)?;
+    stage_shared_crates(
         project_dir,
-        codec_math_crate_path,
-        extra_sources,
-    )?;
-    stage_cuda_oxide_dependency_config(project_dir, &j2k_types_crate_path)
+        &shared_crates.codec_math,
+        &shared_crates.j2k_types,
+    )
 }
 
 fn cargo_oxide_build_status(

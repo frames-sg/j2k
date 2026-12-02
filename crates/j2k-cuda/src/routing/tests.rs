@@ -13,35 +13,33 @@ fn single_image_thresholds_match_verified_external_cells() {
     use CompressedTransferSyntax::{Jpeg2000Lossless as Lossless, Jpeg2000Lossy as Lossy};
     const RAW: CompressedPayloadKind = CompressedPayloadKind::Jpeg2000Codestream;
 
+    use PixelFormat::{Gray8, Rgb8};
+
+    // Region and half-scale sizes are output sizes: a 2592 x 1944 source gives 1296 x 972.
     let cases = [
-        ((256, 149), 3, PixelFormat::Rgb8, Lossless, Full, true),
-        ((128, 74), 3, PixelFormat::Rgb8, Lossless, Region, true),
-        ((128, 75), 3, PixelFormat::Rgb8, Lossless, ScaledHalf, false),
-        ((256, 149), 3, PixelFormat::Rgb8, Lossy, Full, false),
-        ((640, 480), 3, PixelFormat::Rgb8, Lossy, Full, true),
-        ((320, 240), 3, PixelFormat::Rgb8, Lossy, Region, true),
-        ((320, 240), 3, PixelFormat::Rgb8, Lossy, ScaledHalf, true),
-        ((640, 480), 1, PixelFormat::Gray8, Lossless, Full, true),
-        ((320, 240), 1, PixelFormat::Gray8, Lossless, Region, false),
-        (
-            (320, 240),
-            1,
-            PixelFormat::Gray8,
-            Lossless,
-            ScaledHalf,
-            false,
-        ),
-        ((3323, 891), 1, PixelFormat::Gray8, Lossy, Full, true),
-        ((1661, 445), 1, PixelFormat::Gray8, Lossy, Region, true),
-        ((1662, 446), 1, PixelFormat::Gray8, Lossy, ScaledHalf, true),
-        (
-            (1296, 972),
-            3,
-            PixelFormat::Rgb8,
-            Lossless,
-            ScaledHalf,
-            true,
-        ),
+        ((256, 149), 3, Rgb8, Lossless, Full, false),
+        ((640, 480), 3, Rgb8, Lossless, Full, true),
+        ((320, 240), 3, Rgb8, Lossless, Region, false),
+        ((1296, 972), 3, Rgb8, Lossless, Region, true),
+        ((320, 240), 3, Rgb8, Lossless, ScaledHalf, false),
+        ((1296, 972), 3, Rgb8, Lossless, ScaledHalf, true),
+        ((640, 480), 3, Rgb8, Lossy, Full, false),
+        ((2592, 1944), 3, Rgb8, Lossy, Full, true),
+        ((320, 240), 3, Rgb8, Lossy, Region, false),
+        ((1296, 972), 3, Rgb8, Lossy, Region, true),
+        ((320, 240), 3, Rgb8, Lossy, ScaledHalf, false),
+        ((1296, 972), 3, Rgb8, Lossy, ScaledHalf, true),
+        ((640, 480), 1, Gray8, Lossless, Full, false),
+        ((2592, 1944), 1, Gray8, Lossless, Full, true),
+        ((320, 240), 1, Gray8, Lossless, Region, false),
+        ((1296, 972), 1, Gray8, Lossless, Region, true),
+        ((320, 240), 1, Gray8, Lossless, ScaledHalf, false),
+        ((1296, 972), 1, Gray8, Lossless, ScaledHalf, true),
+        ((640, 480), 1, Gray8, Lossy, Full, false),
+        ((2592, 1944), 1, Gray8, Lossy, Full, true),
+        // Gray8 irreversible region and half-scale measured slower than the CPU.
+        ((1296, 972), 1, Gray8, Lossy, Region, false),
+        ((1296, 972), 1, Gray8, Lossy, ScaledHalf, false),
     ];
     for (dimensions, components, fmt, transfer_syntax, operation, expected) in cases {
         assert_eq!(
@@ -157,7 +155,7 @@ fn auto_decode_requires_the_measured_source_component_count() {
         AutoDecodeOperation::Full,
     ));
     assert!(!auto_decode_uses_cuda(
-        (3323, 891),
+        (2592, 1944),
         3,
         PixelFormat::Gray8,
         CompressedTransferSyntax::Jpeg2000Lossy,
@@ -169,7 +167,7 @@ fn auto_decode_requires_the_measured_source_component_count() {
 #[test]
 fn auto_decode_keeps_wrapped_and_below_threshold_work_on_cpu() {
     assert!(!auto_decode_uses_cuda(
-        (640, 480),
+        (2592, 1944),
         3,
         PixelFormat::Rgb8,
         CompressedTransferSyntax::Jpeg2000Lossy,
@@ -177,7 +175,7 @@ fn auto_decode_keeps_wrapped_and_below_threshold_work_on_cpu() {
         AutoDecodeOperation::Full,
     ));
     assert!(!auto_decode_uses_cuda(
-        (319, 240),
+        (1295, 972),
         3,
         PixelFormat::Rgb8,
         CompressedTransferSyntax::Jpeg2000Lossy,
@@ -192,9 +190,13 @@ fn repeated_batch_thresholds_match_verified_external_cells() {
     const RAW: CompressedPayloadKind = CompressedPayloadKind::Jpeg2000Codestream;
 
     let cases = [
-        ((256, 149), 3, PixelFormat::Rgb8, Lossy, 16, true),
+        ((256, 149), 3, PixelFormat::Rgb8, Lossless, 16, true),
+        ((256, 149), 3, PixelFormat::Rgb8, Lossy, 16, false),
+        ((640, 480), 3, PixelFormat::Rgb8, Lossy, 16, true),
         ((640, 480), 1, PixelFormat::Gray8, Lossless, 16, true),
         ((256, 149), 1, PixelFormat::Gray8, Lossless, 16, false),
+        ((640, 480), 1, PixelFormat::Gray8, Lossy, 16, true),
+        ((639, 480), 1, PixelFormat::Gray8, Lossy, 16, false),
         ((2592, 1944), 3, PixelFormat::Rgb8, Lossless, 15, false),
     ];
     for (dimensions, components, fmt, transfer_syntax, count, expected) in cases {

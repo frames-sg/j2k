@@ -28,7 +28,10 @@ struct Manifest {
     cuda_host_output: Vec<HostOutputCell>,
     metal_decode: Vec<DecodeCell>,
     metal_host_output: Vec<HostOutputCell>,
-    metal_lossy_rgb8: PixelThreshold,
+    /// `null` when no lossy RGB8 encode size was measured faster on Metal.
+    /// The key itself is required, like every other field.
+    #[serde(deserialize_with = "Option::deserialize")]
+    metal_lossy_rgb8: Option<PixelThreshold>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -163,9 +166,11 @@ fn validate(manifest: &Manifest) -> Result<(), String> {
     validate_decode_cells("metal", &manifest.metal_decode, &sources)?;
     validate_host_output_cells("cuda", &manifest.cuda_host_output, &sources)?;
     validate_host_output_cells("metal", &manifest.metal_host_output, &sources)?;
-    require_source(&sources, &manifest.metal_lossy_rgb8.source, "metal")?;
-    if manifest.metal_lossy_rgb8.minimum_pixels == 0 {
-        return Err("Metal lossy RGB8 threshold must be nonzero".to_string());
+    if let Some(threshold) = &manifest.metal_lossy_rgb8 {
+        require_source(&sources, &threshold.source, "metal")?;
+        if threshold.minimum_pixels == 0 {
+            return Err("Metal lossy RGB8 threshold must be nonzero".to_string());
+        }
     }
     Ok(())
 }
@@ -264,7 +269,7 @@ fn generated_header() -> &'static str {
 fn render_cuda(manifest: &Manifest) -> Result<String, String> {
     let mut out = String::from(generated_header());
     out.push_str("use j2k_core::{CompressedPayloadKind as Payload, CompressedTransferSyntax as Syntax, PixelFormat};\n\nuse crate::routing::promotion::{PromotionCell, PromotionOperation as Operation};\n\n");
-    render_sources(&mut out, manifest, "cuda");
+    render_sources(&mut out, manifest, "cuda", None);
     out.push_str("\nconst fn cell(\n    surface: (u16, PixelFormat),\n    transfer_syntax: Syntax,\n    payload_kind: Payload,\n    operation: Operation,\n    minimum: (u32, u32),\n    minimum_count: usize,\n    source_evidence: &'static str,\n) -> PromotionCell {\n    PromotionCell {\n        source_components: surface.0,\n        format: surface.1,\n        transfer_syntax,\n        payload_kind,\n        operation,\n        minimum_width: minimum.0,\n        minimum_height: minimum.1,\n        minimum_count,\n        source_evidence,\n    }\n}\n\npub(crate) const PROMOTION_CELLS: &[PromotionCell] = &[\n");
     for cell in &manifest.cuda_decode {
         render_cuda_cell(&mut out, cell)?;
@@ -277,51 +282,84 @@ fn render_cuda(manifest: &Manifest) -> Result<String, String> {
 
 /// Render `HOST_OUTPUT_CELLS` as rustfmt formats it, empty or not.
 fn render_host_output_cells(out: &mut String, cells: &[HostOutputCell]) {
-    if cells.is_empty() {
-        out.push_str("const HOST_OUTPUT_CELLS: &[(u16, u32, u32, &str)] = &[];\n");
+    const DECLARATION: &str = "const HOST_OUTPUT_CELLS: &[(u16, u32, u32, &str)] =";
+    let items = cells
+        .iter()
+        .map(|cell| {
+            format!(
+                "({}, {}, {}, {})",
+                cell.source_components,
+                cell.width,
+                cell.height,
+                rust_source_name(&cell.source)
+            )
+        })
+        .collect::<Vec<_>>();
+    let horizontal = items.join(", ");
+    if horizontal.len() > ARRAY_WIDTH {
+        writeln!(out, "{DECLARATION} &[").expect("writing to a String cannot fail");
+        for item in &items {
+            writeln!(out, "    {item},").expect("writing to a String cannot fail");
+        }
+        out.push_str("];\n");
         return;
     }
-    out.push_str("const HOST_OUTPUT_CELLS: &[(u16, u32, u32, &str)] = &[\n");
-    for cell in cells {
-        writeln!(
-            out,
-            "    ({}, {}, {}, {}),",
-            cell.source_components,
-            cell.width,
-            cell.height,
-            rust_source_name(&cell.source)
-        )
-        .expect("writing to a String cannot fail");
+    let line = format!("{DECLARATION} &[{horizontal}];");
+    if line.len() <= MAX_LINE_WIDTH {
+        writeln!(out, "{line}")
+    } else {
+        writeln!(out, "{DECLARATION}\n    &[{horizontal}];")
     }
-    out.push_str("];\n");
+    .expect("writing to a String cannot fail");
 }
 
 fn render_metal(manifest: &Manifest) -> Result<String, String> {
     let mut out = String::from(generated_header());
     out.push_str("#[cfg(any(test, target_os = \"macos\"))]\nuse j2k_core::{CompressedPayloadKind as Payload, CompressedTransferSyntax as Syntax, PixelFormat};\n\n#[cfg(any(test, target_os = \"macos\"))]\nuse crate::routing::promotion::{PromotionCell, PromotionOperation as Operation};\n\n");
-    render_sources(&mut out, manifest, "metal");
+    // Off macOS, only a measured lossy RGB8 threshold reads the evidence; the
+    // decode and host-output tables that otherwise cite it are macOS-only.
+    let sources_cfg = manifest
+        .metal_lossy_rgb8
+        .is_none()
+        .then_some(MACOS_OR_TEST_CFG);
+    render_sources(&mut out, manifest, "metal", sources_cfg);
     out.push_str("\n#[cfg(any(test, target_os = \"macos\"))]\nconst fn decode_cell(\n    format: PixelFormat,\n    transfer_syntax: Syntax,\n    payload_kind: Payload,\n    operation: Operation,\n    boundary: (u32, u32, u64, usize),\n    source_evidence: &'static str,\n) -> PromotionCell {\n    PromotionCell {\n        format,\n        transfer_syntax,\n        payload_kind,\n        operation,\n        minimum_width: boundary.0,\n        minimum_height: boundary.1,\n        minimum_pixels: boundary.2,\n        minimum_count: boundary.3,\n        source_evidence,\n    }\n}\n\n#[cfg(any(test, target_os = \"macos\"))]\npub(crate) const PROMOTION_CELLS: &[PromotionCell] = &[\n");
     for cell in &manifest.metal_decode {
         render_metal_cell(&mut out, cell)?;
     }
     out.push_str("];\n\n#[cfg(target_os = \"macos\")]\n");
     render_host_output_cells(&mut out, &manifest.metal_host_output);
-    out.push_str("\n#[cfg(target_os = \"macos\")]\npub(crate) fn auto_host_output_encode_qualifies(components: u16, width: u32, height: u32) -> bool {\n    HOST_OUTPUT_CELLS.iter().any(|cell| {\n        cell.0 == components\n            && cell.1 == width\n            && cell.2 == height\n            && SOURCE_EVIDENCE.contains(&cell.3)\n    })\n}\n\npub(crate) fn auto_lossy_rgb8_encode_qualifies(pixels: usize) -> bool {\n");
-    write!(
-        out,
-        "    pixels >= {} && SOURCE_EVIDENCE.contains(&{})\n}}\n",
-        rust_number(&manifest.metal_lossy_rgb8.minimum_pixels),
-        rust_source_name(&manifest.metal_lossy_rgb8.source)
-    )
-    .expect("writing to a String cannot fail");
+    out.push_str("\n#[cfg(target_os = \"macos\")]\npub(crate) fn auto_host_output_encode_qualifies(components: u16, width: u32, height: u32) -> bool {\n    HOST_OUTPUT_CELLS.iter().any(|cell| {\n        cell.0 == components\n            && cell.1 == width\n            && cell.2 == height\n            && SOURCE_EVIDENCE.contains(&cell.3)\n    })\n}\n\n");
+    match &manifest.metal_lossy_rgb8 {
+        Some(threshold) => write!(
+            out,
+            "pub(crate) fn auto_lossy_rgb8_encode_qualifies(pixels: usize) -> bool {{\n    pixels >= {} && SOURCE_EVIDENCE.contains(&{})\n}}\n",
+            rust_number(&threshold.minimum_pixels),
+            rust_source_name(&threshold.source)
+        )
+        .expect("writing to a String cannot fail"),
+        None => out.push_str(
+            "/// No lossy RGB8 encode size was measured faster on Metal.\npub(crate) fn auto_lossy_rgb8_encode_qualifies(_pixels: usize) -> bool {\n    false\n}\n",
+        ),
+    }
     Ok(out)
 }
+
+/// The `cfg` of generated Metal items that only macOS builds and tests use.
+const MACOS_OR_TEST_CFG: &str = "#[cfg(any(test, target_os = \"macos\"))]";
 
 /// rustfmt's `max_width`; generated lines that would exceed it are wrapped
 /// the way rustfmt wraps them, so the output is already formatted.
 const MAX_LINE_WIDTH: usize = 100;
 
-fn render_sources(out: &mut String, manifest: &Manifest, backend: &str) {
+/// rustfmt's default `array_width`: an array literal whose items fit in this
+/// many columns stays on one line.
+const ARRAY_WIDTH: usize = 60;
+
+/// Writes the evidence hashes for `backend` and the `SOURCE_EVIDENCE` list,
+/// each item under `cfg` when one is given.
+fn render_sources(out: &mut String, manifest: &Manifest, backend: &str, cfg: Option<&str>) {
+    let attribute = cfg.map_or_else(String::new, |cfg| format!("{cfg}\n"));
     let names = manifest
         .sources
         .iter()
@@ -331,9 +369,9 @@ fn render_sources(out: &mut String, manifest: &Manifest, backend: &str) {
     for (name, sha256) in &names {
         let line = format!("const {name}: &str = \"{sha256}\";");
         if line.len() <= MAX_LINE_WIDTH {
-            writeln!(out, "{line}")
+            writeln!(out, "{attribute}{line}")
         } else {
-            writeln!(out, "const {name}: &str =\n    \"{sha256}\";")
+            writeln!(out, "{attribute}const {name}: &str =\n    \"{sha256}\";")
         }
         .expect("writing to a String cannot fail");
     }
@@ -346,7 +384,7 @@ fn render_sources(out: &mut String, manifest: &Manifest, backend: &str) {
         list.join(", ")
     );
     if line.len() <= MAX_LINE_WIDTH {
-        writeln!(out, "\n{line}")
+        writeln!(out, "\n{attribute}{line}")
     } else {
         let mut items = String::new();
         for name in &list {
@@ -354,7 +392,7 @@ fn render_sources(out: &mut String, manifest: &Manifest, backend: &str) {
         }
         writeln!(
             out,
-            "\npub(crate) const SOURCE_EVIDENCE: &[&str] = &[\n{items}];"
+            "\n{attribute}pub(crate) const SOURCE_EVIDENCE: &[&str] = &[\n{items}];"
         )
     }
     .expect("writing to a String cannot fail");
@@ -507,21 +545,154 @@ mod tests {
 
         let output = cuda_output(&manifest);
 
-        assert!(output.contains("    (3, 2048, 2048, CUDA_PART15),\n"));
+        assert!(output.contains(
+            "const HOST_OUTPUT_CELLS: &[(u16, u32, u32, &str)] = &[(3, 2048, 2048, CUDA_PART15)];\n"
+        ));
         assert!(output.contains("pub(crate) fn auto_host_output_encode_qualifies("));
+    }
+
+    fn metal_output(manifest: &Manifest) -> String {
+        render(manifest)
+            .expect("render routing tables")
+            .into_iter()
+            .find(|(path, _)| path.contains("j2k-metal"))
+            .expect("Metal routing table")
+            .1
+    }
+
+    fn metal_source_name(manifest: &Manifest) -> String {
+        manifest
+            .sources
+            .iter()
+            .find(|source| source.backend == "metal")
+            .expect("a Metal evidence source")
+            .name
+            .clone()
+    }
+
+    #[test]
+    fn metal_lossy_rgb8_without_a_measured_size_never_qualifies() {
+        let mut manifest = manifest();
+        manifest.metal_lossy_rgb8 = None;
+        validate(&manifest).expect("no lossy RGB8 threshold is valid");
+
+        assert!(metal_output(&manifest).contains(
+            "pub(crate) fn auto_lossy_rgb8_encode_qualifies(_pixels: usize) -> bool {\n    false\n}\n"
+        ));
+    }
+
+    #[test]
+    fn a_measured_metal_lossy_rgb8_threshold_is_rendered() {
+        let mut manifest = manifest();
+        let source = metal_source_name(&manifest);
+        manifest.metal_lossy_rgb8 = Some(PixelThreshold {
+            source: source.clone(),
+            minimum_pixels: 4_194_304,
+        });
+        validate(&manifest).expect("a nonzero threshold citing Metal evidence is valid");
+
+        assert!(metal_output(&manifest).contains(&format!(
+            "    pixels >= 4_194_304 && SOURCE_EVIDENCE.contains(&{})\n",
+            rust_source_name(&source)
+        )));
+
+        manifest.metal_lossy_rgb8 = Some(PixelThreshold {
+            source,
+            minimum_pixels: 0,
+        });
+        assert!(validate(&manifest).unwrap_err().contains("must be nonzero"));
+    }
+
+    #[test]
+    fn metal_evidence_without_a_lossy_threshold_builds_only_for_macos_and_tests() {
+        let mut manifest = manifest();
+        manifest.metal_lossy_rgb8 = None;
+        let source = rust_source_name(&metal_source_name(&manifest));
+
+        let output = metal_output(&manifest);
+
+        assert!(output.contains(&format!("{MACOS_OR_TEST_CFG}\nconst {source}: &str =")));
+        assert!(output.contains(&format!(
+            "{MACOS_OR_TEST_CFG}\npub(crate) const SOURCE_EVIDENCE: &[&str] ="
+        )));
+    }
+
+    #[test]
+    fn metal_evidence_for_a_lossy_threshold_builds_on_every_target() {
+        let mut manifest = manifest();
+        let source = metal_source_name(&manifest);
+        manifest.metal_lossy_rgb8 = Some(PixelThreshold {
+            source: source.clone(),
+            minimum_pixels: 4_194_304,
+        });
+
+        let output = metal_output(&manifest);
+
+        let source = rust_source_name(&source);
+        assert!(output.contains(&format!("\nconst {source}: &str =")));
+        assert!(!output.contains(&format!("{MACOS_OR_TEST_CFG}\nconst {source}: &str =")));
+        assert!(output.contains("\n\npub(crate) const SOURCE_EVIDENCE: &[&str] ="));
+    }
+
+    #[test]
+    fn cuda_evidence_builds_on_every_target() {
+        assert!(!cuda_output(&manifest()).contains("#[cfg("));
+    }
+
+    #[test]
+    fn the_metal_lossy_rgb8_key_is_required() {
+        let mut json: serde_json::Value =
+            serde_json::from_str(include_str!("../routing-promotion-evidence.json"))
+                .expect("checked-in promotion manifest JSON");
+        json.as_object_mut()
+            .expect("manifest object")
+            .remove("metal_lossy_rgb8");
+
+        assert!(serde_json::from_value::<Manifest>(json).is_err());
+    }
+
+    #[test]
+    fn host_output_cells_follow_rustfmt_array_layout() {
+        let cell = |source_components, width| HostOutputCell {
+            source: "metal_m4".to_string(),
+            source_components,
+            width,
+            height: 2048,
+        };
+        let rendered = |cells: &[HostOutputCell]| {
+            let mut out = String::new();
+            render_host_output_cells(&mut out, cells);
+            out
+        };
+
+        assert_eq!(
+            rendered(&[cell(3, 2048)]),
+            "const HOST_OUTPUT_CELLS: &[(u16, u32, u32, &str)] = &[(3, 2048, 2048, METAL_M4)];\n"
+        );
+        assert_eq!(
+            rendered(&[cell(3, 2048), cell(1, 2048)]),
+            "const HOST_OUTPUT_CELLS: &[(u16, u32, u32, &str)] =\n    &[(3, 2048, 2048, METAL_M4), (1, 2048, 2048, METAL_M4)];\n"
+        );
+        assert_eq!(
+            rendered(&[cell(3, 1024), cell(1, 2048), cell(3, 2048)]),
+            "const HOST_OUTPUT_CELLS: &[(u16, u32, u32, &str)] = &[\n    (3, 1024, 2048, METAL_M4),\n    (1, 2048, 2048, METAL_M4),\n    (3, 2048, 2048, METAL_M4),\n];\n"
+        );
     }
 
     #[test]
     fn a_cuda_encode_cell_must_cite_cuda_evidence() {
         let mut manifest = manifest();
+        let metal_source = metal_source_name(&manifest);
         manifest.cuda_host_output.push(HostOutputCell {
-            source: "metal_host_output".to_string(),
+            source: metal_source,
             source_components: 3,
             width: 2048,
             height: 2048,
         });
 
-        assert!(validate(&manifest).is_err());
+        assert!(validate(&manifest)
+            .unwrap_err()
+            .contains("does not belong to cuda"));
     }
 
     #[test]

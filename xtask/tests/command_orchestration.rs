@@ -75,6 +75,13 @@ fn release_critical_orchestrators_run_from_the_workspace_without_real_cargo() {
     let harness = Harness::new();
 
     assert_success(&harness.run(&["ci"]), "ci");
+    assert!(
+        harness
+            .log()
+            .lines()
+            .any(|line| line.starts_with("xtask cuda-ptx --sources-only|")),
+        "ci must check the prebuilt CUDA PTX digests"
+    );
     assert_success(&harness.run(&["bench-build"]), "bench-build");
     assert_success(&harness.run(&["j2k-bench-signoff"]), "j2k-bench-signoff");
     assert_success(&harness.run(&["release-cpu"]), "release-cpu");

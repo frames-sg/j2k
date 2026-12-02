@@ -311,6 +311,24 @@ checked launch geometry, memory, and completion. `j2k-jpeg-cuda` calls
 are written in Rust as CUDA-Oxide projects, and Rust host code launches them
 through the Driver API.
 
+Each engine crate's build script calls `j2k-cuda-build-support`, which stages
+every enabled kernel project in `OUT_DIR`. It copies `j2k-codec-math` and
+`j2k-types` into the project's device workspace, so the staged project names
+no absolute path and the PTX is the same for every checkout and for a
+crates.io build. Each project's `simt/Cargo.lock.in` pins the device build's
+dependencies; a build that has to change it fails and asks you to update it.
+The build script records a digest of the staged project, including that
+lockfile, and the target architecture in `OUT_DIR/<module>.sources`. If the crate's `ptx/`
+directory has `<module>.ptx` with a matching `<module>.sources`, the build uses
+that PTX; otherwise it runs `cargo oxide build`, as it does whenever
+`J2K_CUDA_OXIDE_REBUILD` is set.
+
+`cargo xtask cuda-ptx --write` rebuilds every module from source on a Linux
+host with cargo-oxide and replaces the `ptx/` files. `cargo xtask cuda-ptx`
+rebuilds and fails if any committed file differs; `cargo xtask release-cuda`
+runs it first. `cargo xtask cuda-ptx --sources-only` checks only the digests,
+on any host; `cargo xtask ci` runs it.
+
 ### Metal
 
 The adapters use `j2k-metal-support` for the device, queue, shader library,

@@ -26,16 +26,16 @@ fn benchmark_route_uses_resident_ht_tier1_with_cpu_packetization() {
 }
 
 #[test]
-fn auto_routes_the_verified_rgb8_1024_cell_through_resident_ht_tier1() {
+fn auto_routes_the_verified_rgb8_2048_cell_through_resident_ht_tier1() {
     if !should_run_metal_runtime() {
         return;
     }
 
     assert_resident_ht_host_output_matches_cpu(
-        1024,
-        1024,
+        2048,
+        2048,
         3,
-        &j2k_test_support::patterned_rgb8(1024, 1024),
+        &j2k_test_support::patterned_rgb8(2048, 2048),
         MetalEncodeStageAccelerator::for_auto_host_output(),
     );
 }
@@ -47,7 +47,9 @@ fn repeated_host_output_encodes_match_cpu_with_pooled_buffers() {
     }
 
     // Same-shape encodes on one thread reuse the previous encode's pooled
-    // buffers, so stale contents must never reach the codestream.
+    // buffers, so stale contents must never reach the codestream. The
+    // benchmark accelerator runs the Auto host-output route without its size
+    // gate, so a 1024x1024 image exercises it.
     let patterned = j2k_test_support::patterned_rgb8(1024, 1024);
     let inverted: Vec<u8> = patterned.iter().map(|sample| !sample).collect();
     let flat = vec![128u8; patterned.len()];
@@ -57,7 +59,7 @@ fn repeated_host_output_encodes_match_cpu_with_pooled_buffers() {
             1024,
             3,
             pixels,
-            MetalEncodeStageAccelerator::for_auto_host_output(),
+            MetalEncodeStageAccelerator::for_host_output_benchmark(),
         );
     }
 }

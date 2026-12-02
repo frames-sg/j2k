@@ -22,6 +22,11 @@ const CUDA_RELEASE_ENV: &[(&str, &str)] = &[
 
 const CUDA_RUNTIME_TEST_TARGETS: &[&str] = &["--lib", "--bins", "--tests", "--examples"];
 
+/// Rebuilds every CUDA-Oxide module from source and fails if the PTX the
+/// crates ship differs, so the suites below test the PTX users get.
+const PREBUILT_PTX_CHECK_ARGS: &[&str] = &["xtask", "cuda-ptx"];
+const PREBUILT_PTX_CHECK_LABEL: &str = "prebuilt CUDA PTX check";
+
 const GPU_TEST_SKIP_MARKER: &str = "J2K_GPU_TEST_SKIPPED";
 
 const CUDA_SKIP_MARKERS: &[&str] = &[
@@ -205,6 +210,11 @@ pub(crate) fn release_cuda(args: impl Iterator<Item = String>) -> Result<(), Str
 fn run_release_cuda(os: &str, arch: &str, mode: ValidationMode) -> Result<(), String> {
     require_cuda_host(os, arch)?;
     require_cuda_device()?;
+    run_cargo_captured(
+        PREBUILT_PTX_CHECK_ARGS,
+        CUDA_RELEASE_ENV,
+        PREBUILT_PTX_CHECK_LABEL,
+    )?;
 
     match mode {
         ValidationMode::Full => {

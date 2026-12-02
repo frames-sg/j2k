@@ -20,31 +20,36 @@ fn auto_repeated_decode_thresholds_match_verified_cells() {
     use PixelFormat::{Gray16, Gray8, Rgb8, Rgba8};
 
     for (dimensions, format, batch, transfer_syntax, payload_kind, expected) in [
+        // RGB8 batches qualify from the smallest measured size, 256x256.
         ((255, 256), Rgb8, 16, HtLossless, Raw, false),
         ((256, 256), Rgb8, 16, HtLossless, Raw, true),
-        ((639, 480), Rgb8, 16, HtLossless, Jph, false),
-        ((640, 480), Rgb8, 16, HtLossless, Jph, true),
-        ((640, 479), Gray8, 16, HtLossless, Raw, false),
-        ((640, 480), Gray8, 16, HtLossless, Raw, true),
-        ((639, 480), Rgb8, 16, ClassicLossless, Raw, false),
-        ((640, 480), Rgb8, 16, ClassicLossless, Raw, true),
-        ((2047, 2048), Gray8, 16, ClassicLossless, Raw, false),
-        ((2048, 2048), Gray8, 16, ClassicLossless, Raw, true),
-        ((640, 480), Rgb8, 15, ClassicLossless, Raw, false),
-        ((640, 480), Rgba8, 16, ClassicLossless, Raw, false),
-        ((2048, 2048), Gray16, 16, ClassicLossless, Raw, false),
+        ((256, 255), Rgb8, 16, HtLossless, Jph, false),
+        ((256, 256), Rgb8, 16, HtLossless, Jph, true),
         ((255, 256), Rgb8, 16, HtLossy, Raw, false),
         ((256, 256), Rgb8, 16, HtLossy, Raw, true),
-        // Part 1 lossy RGB8 measured slower at 640x480 and faster from 1024x1024.
-        ((640, 480), Rgb8, 16, ClassicLossy, Raw, false),
-        ((1023, 1024), Rgb8, 16, ClassicLossy, Raw, false),
-        ((1024, 1024), Rgb8, 16, ClassicLossy, Raw, true),
-        // Lossy Gray8 qualifies only from the measured 2048x2048 cells.
-        ((640, 480), Gray8, 16, HtLossy, Raw, false),
-        ((2047, 2048), Gray8, 16, HtLossy, Raw, false),
+        ((255, 256), Rgb8, 16, ClassicLossless, Raw, false),
+        ((256, 256), Rgb8, 16, ClassicLossless, Raw, true),
+        ((255, 256), Rgb8, 16, ClassicLossy, Raw, false),
+        ((256, 256), Rgb8, 16, ClassicLossy, Raw, true),
+        ((256, 256), Rgb8, 15, ClassicLossless, Raw, false),
+        ((640, 480), Rgba8, 16, ClassicLossless, Raw, false),
+        // Gray8 HTJ2K batches measured slower up to 1024x1024 and faster at
+        // 2048x2048.
+        ((1024, 1024), Gray8, 16, HtLossless, Raw, false),
+        ((2047, 2048), Gray8, 16, HtLossless, Raw, false),
+        ((2048, 2048), Gray8, 16, HtLossless, Raw, true),
+        ((2048, 2047), Gray8, 16, HtLossless, Jph, false),
+        ((2048, 2048), Gray8, 16, HtLossless, Jph, true),
+        ((1024, 1024), Gray8, 16, HtLossy, Raw, false),
         ((2048, 2048), Gray8, 16, HtLossy, Raw, true),
-        ((3323, 891), Gray8, 16, ClassicLossy, Raw, false),
-        ((2048, 2048), Gray8, 16, ClassicLossy, Raw, true),
+        // Part 1 lossless Gray8 qualifies from 1024x1024.
+        ((640, 480), Gray8, 16, ClassicLossless, Raw, false),
+        ((1023, 1024), Gray8, 16, ClassicLossless, Raw, false),
+        ((1024, 1024), Gray8, 16, ClassicLossless, Raw, true),
+        ((2048, 2048), Gray16, 16, ClassicLossless, Raw, false),
+        // Part 1 lossy Gray8 was under 10% faster even at 2048x2048.
+        ((2048, 2048), Gray8, 16, ClassicLossy, Raw, false),
+        ((4096, 4096), Gray8, 16, ClassicLossy, Raw, false),
     ] {
         assert_eq!(
                 auto_repeated_decode_uses_metal(
@@ -71,9 +76,8 @@ fn auto_repeated_decode_requires_the_measured_payload_kind() {
         ((640, 480), ClassicLossless, Raw, true),
         ((640, 480), ClassicLossless, Jp2, false),
         ((256, 256), HtLossless, Raw, true),
-        ((256, 256), HtLossless, Jph, false),
-        ((640, 480), HtLossless, Jph, true),
-        ((640, 480), HtLossless, Jp2, false),
+        ((256, 256), HtLossless, Jph, true),
+        ((256, 256), HtLossless, Jp2, false),
     ] {
         assert_eq!(
             auto_repeated_decode_uses_metal(
@@ -90,7 +94,7 @@ fn auto_repeated_decode_requires_the_measured_payload_kind() {
 }
 
 #[test]
-fn auto_full_decode_thresholds_match_verified_ht_cells() {
+fn auto_full_decode_thresholds_match_verified_cells() {
     use CompressedPayloadKind::{Jp2File as Jp2, Jpeg2000Codestream as Raw, JphFile as Jph};
     use CompressedTransferSyntax::{
         HtJpeg2000Lossless as HtLossless, HtJpeg2000Lossy as HtLossy,
@@ -99,22 +103,31 @@ fn auto_full_decode_thresholds_match_verified_ht_cells() {
     use PixelFormat::{Gray8, Rgb8};
 
     for (dimensions, components, format, transfer_syntax, payload_kind, expected) in [
-        ((639, 480), 3, Rgb8, HtLossless, Raw, false),
-        ((640, 480), 3, Rgb8, HtLossless, Raw, true),
-        ((640, 480), 3, Rgb8, HtLossless, Jph, true),
-        ((640, 480), 3, Rgb8, HtLossless, Jp2, false),
-        ((640, 480), 1, Gray8, HtLossless, Raw, true),
-        ((640, 479), 1, Gray8, HtLossless, Raw, false),
+        // Lossless RGB8 qualifies from 1024x1024, HTJ2K and Part 1 alike.
+        ((640, 480), 3, Rgb8, HtLossless, Raw, false),
+        ((1023, 1024), 3, Rgb8, HtLossless, Raw, false),
+        ((1024, 1024), 3, Rgb8, HtLossless, Raw, true),
+        ((1024, 1024), 3, Rgb8, HtLossless, Jph, true),
+        ((1024, 1024), 3, Rgb8, HtLossless, Jp2, false),
+        ((1024, 1023), 3, Rgb8, ClassicLossless, Raw, false),
+        ((1024, 1024), 3, Rgb8, ClassicLossless, Raw, true),
+        // Lossy RGB8 and every Gray8 HTJ2K kind qualify only at 2048x2048.
+        ((1024, 1024), 3, Rgb8, HtLossy, Raw, false),
+        ((2048, 2048), 3, Rgb8, HtLossy, Raw, true),
+        ((1024, 1024), 3, Rgb8, ClassicLossy, Raw, false),
+        ((2048, 2048), 3, Rgb8, ClassicLossy, Raw, true),
+        ((1024, 1024), 1, Gray8, HtLossless, Raw, false),
+        ((2047, 2048), 1, Gray8, HtLossless, Raw, false),
+        ((2048, 2048), 1, Gray8, HtLossless, Raw, true),
+        ((2048, 2048), 1, Gray8, HtLossless, Jph, true),
+        ((2048, 2047), 1, Gray8, HtLossy, Raw, false),
+        ((2048, 2048), 1, Gray8, HtLossy, Raw, true),
         // Only the measured source/output pairings qualify.
-        ((640, 480), 3, Gray8, HtLossless, Raw, false),
-        ((640, 480), 1, Rgb8, HtLossless, Raw, false),
-        ((639, 480), 3, Rgb8, HtLossy, Raw, false),
-        ((640, 480), 3, Rgb8, HtLossy, Raw, true),
-        ((640, 479), 1, Gray8, HtLossy, Raw, false),
-        ((640, 480), 1, Gray8, HtLossy, Raw, true),
-        // Part 1 full decodes measured slower on Metal, lossless and lossy.
-        ((2048, 2048), 3, Rgb8, ClassicLossless, Raw, false),
-        ((2048, 2048), 3, Rgb8, ClassicLossy, Raw, false),
+        ((2048, 2048), 3, Gray8, HtLossless, Raw, false),
+        ((2048, 2048), 1, Rgb8, HtLossless, Raw, false),
+        // Part 1 Gray8 full decodes measured slower on Metal.
+        ((2048, 2048), 1, Gray8, ClassicLossless, Raw, false),
+        ((2048, 2048), 1, Gray8, ClassicLossy, Raw, false),
     ] {
         assert_eq!(
             auto_full_decode_uses_metal(
@@ -131,23 +144,40 @@ fn auto_full_decode_thresholds_match_verified_ht_cells() {
 }
 
 #[test]
-fn auto_scaled_decode_stays_on_cpu_without_a_verified_cell() {
-    use CompressedPayloadKind::Jpeg2000Codestream as Raw;
-    use CompressedTransferSyntax::{HtJpeg2000Lossless as Lossless, HtJpeg2000Lossy as Lossy};
+fn auto_scaled_decode_thresholds_match_verified_cells() {
+    use CompressedPayloadKind::{Jpeg2000Codestream as Raw, JphFile as Jph};
+    use CompressedTransferSyntax::{
+        HtJpeg2000Lossless as HtLossless, HtJpeg2000Lossy as HtLossy,
+        Jpeg2000Lossless as ClassicLossless, Jpeg2000Lossy as ClassicLossy,
+    };
 
-    for (dimensions, transfer_syntax) in [
-        ((320, 240), Lossy),
-        ((1024, 1024), Lossy),
-        ((1024, 1024), Lossless),
+    // Sizes are half-scale output sizes: a 2048x2048 source gives 1024x1024.
+    for (dimensions, components, transfer_syntax, payload_kind, scale, expected) in [
+        ((512, 512), 3, HtLossless, Raw, Downscale::Half, false),
+        ((1023, 1024), 3, HtLossless, Raw, Downscale::Half, false),
+        ((1024, 1024), 3, HtLossless, Raw, Downscale::Half, true),
+        ((1024, 1024), 3, HtLossless, Jph, Downscale::Half, true),
+        ((1024, 1023), 3, HtLossy, Raw, Downscale::Half, false),
+        ((1024, 1024), 3, HtLossy, Raw, Downscale::Half, true),
+        ((1024, 1024), 3, ClassicLossless, Raw, Downscale::Half, true),
+        // Part 1 lossy half-scale measured slower on Metal.
+        ((1024, 1024), 3, ClassicLossy, Raw, Downscale::Half, false),
+        // Only RGB sources and half scale have cells.
+        ((1024, 1024), 1, HtLossless, Raw, Downscale::Half, false),
+        ((1024, 1024), 3, HtLossless, Raw, Downscale::Quarter, false),
     ] {
-        assert!(!auto_scaled_decode_uses_metal(
-            dimensions,
-            3,
-            PixelFormat::Rgb8,
-            transfer_syntax,
-            Raw,
-            Downscale::Half,
-        ));
+        assert_eq!(
+            auto_scaled_decode_uses_metal(
+                dimensions,
+                components,
+                PixelFormat::Rgb8,
+                transfer_syntax,
+                payload_kind,
+                scale,
+            ),
+            expected,
+            "{dimensions:?}/{components}/{transfer_syntax:?}/{payload_kind:?}/{scale:?}"
+        );
     }
 }
 

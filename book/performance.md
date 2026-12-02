@@ -38,7 +38,7 @@ Ratios are **competitor time ÷ J2K time**: above 1 means J2K is faster, below
 
 | Name | CPU | GPU | OS |
 | --- | --- | --- | --- |
-| mini | Apple M4, 10 cores (4 performance, 6 efficiency) | | macOS |
+| mini | Apple M4, 10 cores (4 performance, 6 efficiency) | 10-core GPU | macOS |
 | studio | Apple M5 Max, 18 cores | | macOS |
 | cuda | AMD Ryzen 7 5800X3D, 8 cores, 16 threads (Zen 3, AVX2, no AVX-512) | NVIDIA GeForce RTX 4070 SUPER, 12 GiB | Ubuntu 24.04 under WSL2 |
 | pro | Apple M4 Pro, 12 cores (8 performance, 4 efficiency), 48 GB | 16-core GPU | macOS |
@@ -293,34 +293,51 @@ didn't overlap. Everything else stays on the CPU. The exact cells and size
 thresholds are in
 [`xtask/routing-promotion-evidence.json`](https://github.com/frames-sg/j2k/blob/main/xtask/routing-promotion-evidence.json).
 
-- Metal decode (2026-09-24 on pro; slide tiles stitched into images from
-  256 x 256 to 2048 x 2048 and re-encoded by OpenJPEG, OpenJPH, and Grok): 49
-  of 124 cells go to Metal. Single HTJ2K images go to Metal from 640 x 480,
-  and batches of 16 from 256 x 256 to 2048 x 2048 depending on coding and
-  format. The lossy decodes that qualified were 18% to 78% faster. Classic
-  single images took 1.7 to 25 times as long on Metal, and no
-  half-resolution decode qualified.
-- Metal encode (same run, and generated images on 2026-08-08): lossy RGB8
-  goes to Metal from 2048 x 2048 (36% faster for classic, 57% for HTJ2K).
-  Lossless HTJ2K goes to Metal for RGB8 from 1024 x 1024 and Gray8 from
-  2048 x 2048: 25.7 ms on the CPU against 16.2 ms on Metal for one RGB8
-  1024 x 1024 image, and 120.8 ms against 20.6 ms at 2048 x 2048. The other
-  three shapes took 1.7 to 4.3 times as long on Metal.
-- CUDA decode (2026-08-05 and 2026-08-07 on cuda; 12 images from
-  OpenJPEG's test data, and the T.803 HTJ2K and JPH files): classic 8-bit
-  gray and RGB decodes go to CUDA above a size that depends on the request,
-  from 128 x 74 for RGB8 lossless regions to 3323 x 891 for full Gray8 lossy
-  images. These cover raw codestreams without JP2 color handling, and batches
-  of one repeated image only. HTJ2K and JPH decodes of the T.803 inputs
-  measured 70% to 91% faster on CUDA.
-- CUDA encode was slower than the CPU in every case measured, 4 to 6 times
-  on the T.803 inputs, so `Auto` encodes on the CPU.
+- Metal decode (2026-11-21 on mini, at commit `57779fc2`; RGB and gray crops
+  of two photographs from OpenJPEG's test data, 256 x 256 to 2048 x 2048,
+  encoded by OpenJPEG, OpenJPH, and Grok): 40 of 140 cells go to Metal.
+  - Single images go to Metal only when large: lossless RGB8 from
+    1024 x 1024, and lossy RGB8 and Gray8 HTJ2K at 2048 x 2048, where they
+    were 13% to 50% faster. At 640 x 480 and below every kind took longer on
+    Metal, and Part 1 Gray8 images took 1.9 to 9 times as long at every size.
+  - Half-size decodes of RGB8 HTJ2K and Part 1 lossless images go to Metal
+    from a 1024 x 1024 output (15% to 20% faster). Gray8 half-size decodes
+    were never 10% faster, and region decodes stay on the CPU.
+  - Batches of 16 copies of one RGB8 image go to Metal from 256 x 256, 19% to
+    93% faster. Metal decodes the image once and hands out 16 surfaces that
+    share it, while the CPU decodes it 16 times, so these rows mostly measure
+    the repeats Metal skips. A Gray8 batch runs all 16 copies on the GPU from
+    one plan: Part 1 lossless goes to Metal from 1024 x 1024 and HTJ2K at
+    2048 x 2048 (11% to 71% faster), and Part 1 lossy never qualified.
+- Metal encode (same run): lossless HTJ2K goes to Metal only for Gray8 and
+  RGB8 images of exactly 2048 x 2048: 4.5 ms on the CPU against 3.7 ms on
+  Metal for Gray8, and 10.4 ms against 7.3 ms for RGB8. RGB8 at 1024 x 1024
+  took the same time on both, and smaller images took 1.7 to 4.4 times as
+  long on Metal. Lossy encodes took 2.5 to 21 times as long on Metal in all
+  14 cases, so `Auto` encodes them on the CPU.
+- CUDA decode (2026-11-21 on cuda, at commit `57779fc2`; classic images from
+  OpenJPEG's test data at 256 x 149, 640 x 480, and 2592 x 1944, and the
+  T.803 HTJ2K and JPH files): 28 of 44 cells go to CUDA.
+  - Single classic images go to CUDA only when large. At 2592 x 1944 a full
+    decode was 44% to 78% faster. At 640 x 480 only RGB8 lossless qualified
+    (11% faster); the other three took 17% to 134% longer on CUDA. Regions
+    and half-size decodes go to CUDA from a 1296 x 972 output, except Gray8
+    lossy, where both were slower.
+  - Batches of 16 copies of one classic image were 77% to 87% faster on CUDA
+    at every size measured: from 256 x 149 for RGB8 lossless and from
+    640 x 480 for the rest. CUDA plans, uploads, and decodes all 16 copies in
+    one batch, while the CPU decodes them one after another.
+  - HTJ2K and JPH decodes of the T.803 inputs (640 x 480 and 768 x 512) were
+    39% to 87% faster on CUDA.
 
-These runs predate later CPU speedups, so some cells routed to a GPU may now
-be slower than the CPU. On 2026-10-09, `Auto` sent a 640 x 480 RGB8 image to
-Metal at 1.8 to 2.0 ms while the CPU took 1.4 to 1.5 ms. If GPU speed matters
-to you, measure your workload with `BackendRequest::Cpu` and with an explicit
-GPU backend.
+  The classic cells cover raw codestreams without JP2 color handling.
+- CUDA encode took 5 to 16 times as long as the CPU in all 14 cases measured
+  in the same runs, so `Auto` encodes on the CPU.
+
+Each backend's tables come from one machine, mini for Metal and cuda for
+CUDA, and the break-even sizes differ on other hardware. If GPU speed
+matters to you, measure your workload with `BackendRequest::Cpu` and with an
+explicit GPU backend.
 
 ## Where J2K is behind
 

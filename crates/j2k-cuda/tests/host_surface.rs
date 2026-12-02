@@ -188,9 +188,10 @@ fn auto_routes_only_benchmark_qualified_rgb_lossy_cells_when_runtime_required() 
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
         return;
     }
-    let bytes = fixture_classic(640, 480, 3, false);
+    // Single RGB8 irreversible images qualify from 2592 x 1944, the measured size.
+    let bytes = fixture_classic(2592, 1944, 3, false);
     let support = j2k::J2kDecoder::inspect_support(&bytes).expect("inspect promoted workload");
-    assert_eq!(support.info.dimensions, (640, 480));
+    assert_eq!(support.info.dimensions, (2592, 1944));
     assert_eq!(
         support.transfer_syntax,
         CompressedTransferSyntax::Jpeg2000Lossy
@@ -204,10 +205,10 @@ fn auto_routes_only_benchmark_qualified_rgb_lossy_cells_when_runtime_required() 
     assert_eq!(surface.residency(), SurfaceResidency::CudaResidentDecode);
 
     let roi = Rect {
-        x: 160,
-        y: 120,
-        w: 320,
-        h: 240,
+        x: 648,
+        y: 486,
+        w: 1296,
+        h: 972,
     };
     let mut decoder = J2kDecoder::new(&bytes).expect("ROI decoder");
     let surface = decoder
@@ -272,10 +273,11 @@ fn auto_routes_only_benchmark_qualified_rgb_lossy_cells_when_runtime_required() 
             && surface.residency() == SurfaceResidency::CudaResidentDecode
     }));
 
-    let retained = fixture_classic(256, 149, 3, false);
+    // A 640 x 480 single image measured slower on CUDA and stays on the CPU.
+    let retained = fixture_classic(640, 480, 3, false);
     let retained_support =
         j2k::J2kDecoder::inspect_support(&retained).expect("inspect retained workload");
-    assert_eq!(retained_support.info.dimensions, (256, 149));
+    assert_eq!(retained_support.info.dimensions, (640, 480));
     assert_eq!(
         retained_support.transfer_syntax,
         CompressedTransferSyntax::Jpeg2000Lossy
@@ -2022,4 +2024,88 @@ fn decode_tiles_to_device_explicit_cuda_returns_cuda_surfaces_or_clear_unavailab
             "{error}"
         ),
     }
+}
+
+/// The CPU decode of `roi` of `bytes` at `scale` as tightly packed RGB8
+/// rows, and their dimensions.
+fn cpu_rgb8_region_rows(bytes: &[u8], roi: Rect, scale: Downscale) -> (Vec<u8>, (u32, u32)) {
+    let mut cpu = j2k::J2kDecoder::new(bytes).expect("CPU decoder");
+    let levels = u8::try_from(scale.denominator().trailing_zeros()).expect("levels");
+    let covered = cpu
+        .reference_grid()
+        .reduced_region(roi, levels)
+        .expect("valid region");
+    let stride = covered.w as usize * 3;
+    let mut out = vec![0_u8; stride * covered.h as usize];
+    let written = cpu
+        .decode_region_scaled_into(
+            &mut j2k::J2kScratchPool::new(),
+            &mut out,
+            stride,
+            PixelFormat::Rgb8,
+            roi,
+            scale,
+        )
+        .expect("CPU region decode")
+        .decoded;
+    assert_eq!(written, covered, "CPU region {roi:?} at {scale:?}");
+    (out, (written.w, written.h))
+}
+
+/// `Auto` keeps images whose components differ in sampling on the CPU,
+/// whatever their size: no routing measurement covers them, and CUDA
+/// declines them. An explicit CUDA request is an error, not a CPU decode.
+#[test]
+fn auto_keeps_mixed_sampling_images_on_the_cpu() {
+    // Large enough for a measured RGB8 lossless routing cell.
+    let size = (704_u32, 512_u32);
+    let luma = (0..size.0 * size.1)
+        .map(|index| u8::try_from(index * 7 % 251).expect("sample"))
+        .collect::<Vec<_>>();
+    let chroma = (0..size.0 / 2 * size.1 / 2)
+        .map(|index| u8::try_from(index * 13 % 241).expect("sample"))
+        .collect::<Vec<_>>();
+    let planes = [(&luma, 1_u8), (&chroma, 2), (&chroma, 2)].map(|(data, sampling)| {
+        j2k_native::EncodeTypedComponentPlane {
+            data,
+            x_rsiz: sampling,
+            y_rsiz: sampling,
+            bit_depth: 8,
+            signed: false,
+        }
+    });
+    let mixed = j2k_native::encode_typed_component_planes_53(
+        &planes,
+        size.0,
+        size.1,
+        &EncodeOptions {
+            num_decomposition_levels: 3,
+            use_mct: false,
+            ..EncodeOptions::default()
+        },
+    )
+    .expect("encode mixed-sampling RGB");
+    let full = j2k::J2kDecoder::new(&mixed)
+        .expect("CPU decoder")
+        .info()
+        .dimensions;
+    let (expected, dimensions) = cpu_rgb8_region_rows(&mixed, Rect::full(full), Downscale::None);
+    let surface = J2kDecoder::new(&mixed)
+        .expect("decoder")
+        .decode_to_device(PixelFormat::Rgb8, BackendRequest::Auto)
+        .expect("Auto CPU decode");
+    assert_eq!(surface.dimensions(), dimensions);
+    assert_eq!(
+        surface.as_host_bytes(),
+        Some(expected.as_slice()),
+        "Auto decodes on the CPU"
+    );
+    if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
+        return;
+    }
+    let error = J2kDecoder::new(&mixed)
+        .expect("decoder")
+        .decode_to_device(PixelFormat::Rgb8, BackendRequest::Cuda)
+        .expect_err("explicit CUDA declines components that differ in sampling");
+    assert!(error.is_unsupported(), "{error}");
 }

@@ -7,3 +7,7 @@
 *.jp2 binary
 *.jph binary
 corpus/j2k-conformance/*.toml text eol=lf
+# Prebuilt CUDA PTX and its source digests, written by
+# `cargo xtask cuda-ptx --write`. Their bytes must not change on checkout.
+crates/*/ptx/*.ptx text eol=lf linguist-generated=true
+crates/*/ptx/*.sources text eol=lf linguist-generated=true

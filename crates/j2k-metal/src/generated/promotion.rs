@@ -7,18 +7,11 @@ use j2k_core::{CompressedPayloadKind as Payload, CompressedTransferSyntax as Syn
 #[cfg(any(test, target_os = "macos"))]
 use crate::routing::promotion::{PromotionCell, PromotionOperation as Operation};
 
-const METAL_PART1: &str = "162a47f7a96b2be88abebc100aab672513af04895532863fa1a293660546f879";
-const METAL_PART15: &str = "cfa66686d053bb3e2d4c8756abaf84aab65d8505a635795cefd38de53573c1f5";
-const METAL_HOST_OUTPUT: &str = "c98f11c0b2a2a96853953ceee7ea672e0e5044bdb8abbd397c8c36eb82fe53b8";
-const METAL_LOCAL_COMBINED: &str =
-    "66f9d83f932efb7df6cab2de0048849f09343da00915e22794b0056b29f2aa5f";
+#[cfg(any(test, target_os = "macos"))]
+const METAL_M4: &str = "6f2b9815d7ca84c84ff4799ebf6f0e568bf909725b41b3dece4bdf9c45aa9aba";
 
-pub(crate) const SOURCE_EVIDENCE: &[&str] = &[
-    METAL_PART1,
-    METAL_PART15,
-    METAL_HOST_OUTPUT,
-    METAL_LOCAL_COMBINED,
-];
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) const SOURCE_EVIDENCE: &[&str] = &[METAL_M4];
 
 #[cfg(any(test, target_os = "macos"))]
 const fn decode_cell(
@@ -48,65 +41,113 @@ pub(crate) const PROMOTION_CELLS: &[PromotionCell] = &[
         PixelFormat::Rgb8,
         Syntax::HtJpeg2000Lossless,
         Payload::Jpeg2000Codestream,
+        Operation::Full,
+        (1024, 1024, 1_048_576, 1),
+        METAL_M4,
+    ),
+    decode_cell(
+        PixelFormat::Rgb8,
+        Syntax::HtJpeg2000Lossless,
+        Payload::JphFile,
+        Operation::Full,
+        (1024, 1024, 1_048_576, 1),
+        METAL_M4,
+    ),
+    decode_cell(
+        PixelFormat::Rgb8,
+        Syntax::HtJpeg2000Lossy,
+        Payload::Jpeg2000Codestream,
+        Operation::Full,
+        (2048, 2048, 4_194_304, 1),
+        METAL_M4,
+    ),
+    decode_cell(
+        PixelFormat::Rgb8,
+        Syntax::Jpeg2000Lossless,
+        Payload::Jpeg2000Codestream,
+        Operation::Full,
+        (1024, 1024, 1_048_576, 1),
+        METAL_M4,
+    ),
+    decode_cell(
+        PixelFormat::Rgb8,
+        Syntax::Jpeg2000Lossy,
+        Payload::Jpeg2000Codestream,
+        Operation::Full,
+        (2048, 2048, 4_194_304, 1),
+        METAL_M4,
+    ),
+    decode_cell(
+        PixelFormat::Gray8,
+        Syntax::HtJpeg2000Lossless,
+        Payload::Jpeg2000Codestream,
+        Operation::Full,
+        (2048, 2048, 4_194_304, 1),
+        METAL_M4,
+    ),
+    decode_cell(
+        PixelFormat::Gray8,
+        Syntax::HtJpeg2000Lossless,
+        Payload::JphFile,
+        Operation::Full,
+        (2048, 2048, 4_194_304, 1),
+        METAL_M4,
+    ),
+    decode_cell(
+        PixelFormat::Gray8,
+        Syntax::HtJpeg2000Lossy,
+        Payload::Jpeg2000Codestream,
+        Operation::Full,
+        (2048, 2048, 4_194_304, 1),
+        METAL_M4,
+    ),
+    decode_cell(
+        PixelFormat::Rgb8,
+        Syntax::HtJpeg2000Lossless,
+        Payload::Jpeg2000Codestream,
+        Operation::ScaledHalf,
+        (1024, 1024, 1_048_576, 1),
+        METAL_M4,
+    ),
+    decode_cell(
+        PixelFormat::Rgb8,
+        Syntax::HtJpeg2000Lossless,
+        Payload::JphFile,
+        Operation::ScaledHalf,
+        (1024, 1024, 1_048_576, 1),
+        METAL_M4,
+    ),
+    decode_cell(
+        PixelFormat::Rgb8,
+        Syntax::HtJpeg2000Lossy,
+        Payload::Jpeg2000Codestream,
+        Operation::ScaledHalf,
+        (1024, 1024, 1_048_576, 1),
+        METAL_M4,
+    ),
+    decode_cell(
+        PixelFormat::Rgb8,
+        Syntax::Jpeg2000Lossless,
+        Payload::Jpeg2000Codestream,
+        Operation::ScaledHalf,
+        (1024, 1024, 1_048_576, 1),
+        METAL_M4,
+    ),
+    decode_cell(
+        PixelFormat::Rgb8,
+        Syntax::HtJpeg2000Lossless,
+        Payload::Jpeg2000Codestream,
         Operation::Repeated,
         (256, 256, 65_536, 16),
-        METAL_LOCAL_COMBINED,
+        METAL_M4,
     ),
     decode_cell(
         PixelFormat::Rgb8,
         Syntax::HtJpeg2000Lossless,
         Payload::JphFile,
         Operation::Repeated,
-        (640, 480, 307_200, 16),
-        METAL_LOCAL_COMBINED,
-    ),
-    decode_cell(
-        PixelFormat::Gray8,
-        Syntax::HtJpeg2000Lossless,
-        Payload::Jpeg2000Codestream,
-        Operation::Repeated,
-        (640, 480, 307_200, 16),
-        METAL_LOCAL_COMBINED,
-    ),
-    decode_cell(
-        PixelFormat::Rgb8,
-        Syntax::Jpeg2000Lossless,
-        Payload::Jpeg2000Codestream,
-        Operation::Repeated,
-        (640, 480, 307_200, 16),
-        METAL_LOCAL_COMBINED,
-    ),
-    decode_cell(
-        PixelFormat::Gray8,
-        Syntax::Jpeg2000Lossless,
-        Payload::Jpeg2000Codestream,
-        Operation::Repeated,
-        (2048, 2048, 4_194_304, 16),
-        METAL_LOCAL_COMBINED,
-    ),
-    decode_cell(
-        PixelFormat::Rgb8,
-        Syntax::HtJpeg2000Lossless,
-        Payload::Jpeg2000Codestream,
-        Operation::Full,
-        (640, 480, 307_200, 1),
-        METAL_LOCAL_COMBINED,
-    ),
-    decode_cell(
-        PixelFormat::Rgb8,
-        Syntax::HtJpeg2000Lossless,
-        Payload::JphFile,
-        Operation::Full,
-        (640, 480, 307_200, 1),
-        METAL_LOCAL_COMBINED,
-    ),
-    decode_cell(
-        PixelFormat::Gray8,
-        Syntax::HtJpeg2000Lossless,
-        Payload::Jpeg2000Codestream,
-        Operation::Full,
-        (640, 480, 307_200, 1),
-        METAL_LOCAL_COMBINED,
+        (256, 256, 65_536, 16),
+        METAL_M4,
     ),
     decode_cell(
         PixelFormat::Rgb8,
@@ -114,56 +155,61 @@ pub(crate) const PROMOTION_CELLS: &[PromotionCell] = &[
         Payload::Jpeg2000Codestream,
         Operation::Repeated,
         (256, 256, 65_536, 16),
-        METAL_LOCAL_COMBINED,
+        METAL_M4,
+    ),
+    decode_cell(
+        PixelFormat::Rgb8,
+        Syntax::Jpeg2000Lossless,
+        Payload::Jpeg2000Codestream,
+        Operation::Repeated,
+        (256, 256, 65_536, 16),
+        METAL_M4,
     ),
     decode_cell(
         PixelFormat::Rgb8,
         Syntax::Jpeg2000Lossy,
+        Payload::Jpeg2000Codestream,
+        Operation::Repeated,
+        (256, 256, 65_536, 16),
+        METAL_M4,
+    ),
+    decode_cell(
+        PixelFormat::Gray8,
+        Syntax::HtJpeg2000Lossless,
+        Payload::Jpeg2000Codestream,
+        Operation::Repeated,
+        (2048, 2048, 4_194_304, 16),
+        METAL_M4,
+    ),
+    decode_cell(
+        PixelFormat::Gray8,
+        Syntax::HtJpeg2000Lossless,
+        Payload::JphFile,
+        Operation::Repeated,
+        (2048, 2048, 4_194_304, 16),
+        METAL_M4,
+    ),
+    decode_cell(
+        PixelFormat::Gray8,
+        Syntax::HtJpeg2000Lossy,
+        Payload::Jpeg2000Codestream,
+        Operation::Repeated,
+        (2048, 2048, 4_194_304, 16),
+        METAL_M4,
+    ),
+    decode_cell(
+        PixelFormat::Gray8,
+        Syntax::Jpeg2000Lossless,
         Payload::Jpeg2000Codestream,
         Operation::Repeated,
         (1024, 1024, 1_048_576, 16),
-        METAL_LOCAL_COMBINED,
-    ),
-    decode_cell(
-        PixelFormat::Gray8,
-        Syntax::HtJpeg2000Lossy,
-        Payload::Jpeg2000Codestream,
-        Operation::Repeated,
-        (2048, 2048, 4_194_304, 16),
-        METAL_LOCAL_COMBINED,
-    ),
-    decode_cell(
-        PixelFormat::Gray8,
-        Syntax::Jpeg2000Lossy,
-        Payload::Jpeg2000Codestream,
-        Operation::Repeated,
-        (2048, 2048, 4_194_304, 16),
-        METAL_LOCAL_COMBINED,
-    ),
-    decode_cell(
-        PixelFormat::Rgb8,
-        Syntax::HtJpeg2000Lossy,
-        Payload::Jpeg2000Codestream,
-        Operation::Full,
-        (640, 480, 307_200, 1),
-        METAL_LOCAL_COMBINED,
-    ),
-    decode_cell(
-        PixelFormat::Gray8,
-        Syntax::HtJpeg2000Lossy,
-        Payload::Jpeg2000Codestream,
-        Operation::Full,
-        (640, 480, 307_200, 1),
-        METAL_LOCAL_COMBINED,
+        METAL_M4,
     ),
 ];
 
 #[cfg(target_os = "macos")]
-const HOST_OUTPUT_CELLS: &[(u16, u32, u32, &str)] = &[
-    (3, 1024, 1024, METAL_HOST_OUTPUT),
-    (1, 2048, 2048, METAL_HOST_OUTPUT),
-    (3, 2048, 2048, METAL_HOST_OUTPUT),
-];
+const HOST_OUTPUT_CELLS: &[(u16, u32, u32, &str)] =
+    &[(3, 2048, 2048, METAL_M4), (1, 2048, 2048, METAL_M4)];
 
 #[cfg(target_os = "macos")]
 pub(crate) fn auto_host_output_encode_qualifies(components: u16, width: u32, height: u32) -> bool {
@@ -175,6 +221,7 @@ pub(crate) fn auto_host_output_encode_qualifies(components: u16, width: u32, hei
     })
 }
 
-pub(crate) fn auto_lossy_rgb8_encode_qualifies(pixels: usize) -> bool {
-    pixels >= 4_194_304 && SOURCE_EVIDENCE.contains(&METAL_LOCAL_COMBINED)
+/// No lossy RGB8 encode size was measured faster on Metal.
+pub(crate) fn auto_lossy_rgb8_encode_qualifies(_pixels: usize) -> bool {
+    false
 }

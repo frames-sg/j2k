@@ -307,9 +307,46 @@ small and large, gray and RGB, lossless and lossy, full, region, scaled, and
 batch. The loader rejects absolute or escaping paths, symlinks, duplicates,
 and hash mismatches.
 
+The tables come from three corpora that can be rebuilt from public sources:
+Part 15 and Part 1 for CUDA, and a third for Metal. Keep the manifest with
+the corpus; the verified report records only its hash.
+
+- **Part 15** (schema 2): from the T.803 package that `cargo xtask t803 fetch`
+  downloads, the decode cases `ds0_ht_04_b12.j2k` and `file1_b12.jph` and the
+  encode case `reference_jph/jph_10_0.pgm`.
+- **Part 1** (schema 1): from `uclouvain/openjpeg-data` at commit
+  `39524bd3a601d90ed8e0177559400d23945f96a9`.
+  - Decode: `input/conformance/a2_colr.j2c` and `p0_04.j2k` as shipped, and
+    OpenJPEG 2.5.4 `opj_compress` encodings of
+    `input/nonregression/Bretagne1.ppm` and `Bretagne2.ppm` and of their
+    BT.601 luma as PGM. RGB: `Bretagne1` and `Bretagne2` lossless (default
+    options) and `Bretagne2` lossy (`-I -r 10`). Gray: both images, lossless
+    and lossy.
+  - Encode: the `Bretagne1`, `Bretagne2`, and `Cevennes2` PPM files and their
+    luma PGM files.
+
+  CUDA color decode accepts only single-tile codestreams, so the shipped
+  25-tile `Bretagne2.j2k` can't be a case.
+- **Metal** (schema 2): from the same `Bretagne1.ppm` and `Bretagne2.ppm`.
+  - Images: RGB at 256 x 256 (centre crop of `Bretagne1`), 640 x 480,
+    1024 x 1024 (centre crop of `Bretagne2`), and 2048 x 2048 (centre crop of
+    `Bretagne2` with its bottom 104 rows mirrored), and the BT.601 luma of the
+    640 x 480, 1024 x 1024, and 2048 x 2048 images.
+  - Decode: each image as Part 1 lossless and lossy (`opj_compress`, lossy
+    `-I -r 10`), as HTJ2K lossless and lossy codestreams (OpenJPH 0.27.0
+    `ojph_compress -reversible true`, and `-reversible false -qstep 0.01`),
+    and as an HTJ2K lossless JPH file (Grok 20.3.2 `grk_compress -M 64`).
+  - Encode: each image once with Part 1 and once with HTJ2K block coding.
+
+  Measure Metal on a base Apple M4 or a chip like it. A Max or Ultra GPU is
+  much stronger relative to its CPU, so tables measured there can send work
+  to Metal that is slower than the CPU on smaller Macs.
+
 Dispatch `GPU benchmarks` with `suite=routing`; the runner needs the
 `J2K_AUTO_ROUTING_MANIFEST` and `J2K_AUTO_ROUTING_ROOT` repository variables.
-Then verify the results and regenerate the tables:
+Without a registered runner, run the workflow's `Measure and verify` step by
+hand on the benchmark host. Then verify the results and regenerate the
+tables:
 
 ```bash
 cargo xtask auto-routing verify \
@@ -330,9 +367,13 @@ to catch stale tables. A workload with no accepted result stays on the CPU.
 The Metal routing bench (`j2k-metal`'s `auto_routing`) also times groups
 named `auto-routing-diag_*`, after it writes the results and never into
 them. The routing batch cell repeats one codestream sixteen times through a
-`MetalTileBatch` with a default session, so the batch scheduler decodes it
-once and prepares its plan again on every iteration; the single-image cells
-reuse the bench session's cached plan. The diagnostic groups time:
+`MetalTileBatch` with a default session, so the batch scheduler prepares one
+plan, again on every iteration. An RGB batch is then decoded once and its
+surface handed out sixteen times; a grayscale batch runs sixteen copies of
+the plan on the GPU in one submission. The CPU side decodes the codestream
+sixteen times, and so does CUDA's batch cell, which plans and uploads every
+copy. The single-image cells reuse the bench session's cached plan. The
+diagnostic groups time:
 
 - `session-batch-decode`: the routing batch on a `MetalTileBatch` with the
   bench session, so the plan comes from its cache.

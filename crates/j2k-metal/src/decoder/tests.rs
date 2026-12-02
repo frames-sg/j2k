@@ -591,65 +591,68 @@ fn auto_full_decode_keeps_tiled_ht_rgb8_on_cpu() {
         return;
     }
 
-    for (width, height, format, tile_size, auto_resident) in [
-        (639, 480, Rgb8, None, false),
-        (640, 480, Rgb8, None, true),
-        (640, 480, Rgb8, Some((640, 480)), true),
-        (640, 480, Rgb8, Some((320, 480)), false),
-        (640, 480, Rgb8, Some((640, 240)), false),
-        (641, 481, Rgb8, Some((321, 241)), false),
-        (640, 480, Gray8, None, true),
-        (640, 480, Gray8, Some((320, 480)), true),
+    // Single-tile RGB8 qualifies from 1024x1024 lossless and 2048x2048 lossy;
+    // Gray8 qualifies at 2048x2048 whatever its tiling.
+    for (width, height, format, tile_size, reversible, auto_resident) in [
+        (1023, 1024, Rgb8, None, true, false),
+        (1024, 1024, Rgb8, None, true, true),
+        (1024, 1024, Rgb8, Some((1024, 1024)), true, true),
+        (1024, 1024, Rgb8, Some((512, 1024)), true, false),
+        (1024, 1024, Rgb8, Some((1024, 512)), true, false),
+        (1025, 1025, Rgb8, Some((513, 513)), true, false),
+        (1024, 1024, Rgb8, None, false, false),
+        (2048, 2048, Rgb8, None, false, true),
+        (2048, 2048, Rgb8, Some((1024, 2048)), false, false),
+        (2048, 2048, Gray8, None, true, true),
+        (2048, 2048, Gray8, Some((1024, 2048)), true, true),
     ] {
         let components: u16 = if format == Gray8 { 1 } else { 3 };
         let pixels = j2k_test_support::gradient_u8(width, height, usize::from(components));
-        for reversible in [true, false] {
-            let bytes = j2k_native::encode_htj2k(
-                &pixels,
-                width,
-                height,
-                components,
-                8,
-                false,
-                &j2k_native::EncodeOptions {
-                    reversible,
-                    tile_size,
-                    num_decomposition_levels: 2,
-                    ..j2k_native::EncodeOptions::default()
+        let bytes = j2k_native::encode_htj2k(
+            &pixels,
+            width,
+            height,
+            components,
+            8,
+            false,
+            &j2k_native::EncodeOptions {
+                reversible,
+                tile_size,
+                num_decomposition_levels: 2,
+                ..j2k_native::EncodeOptions::default()
+            },
+        )
+        .expect("encode routing fixture");
+        let mut decoder = J2kDecoder::new(&bytes).expect("decoder");
+        let reference = decoder
+            .decode_request_to_device(MetalDecodeRequest::full(format, BackendRequest::Cpu))
+            .expect("CPU reference");
+        for backend in [BackendRequest::Auto, BackendRequest::Metal] {
+            let surface = decoder
+                .decode_request_to_device(MetalDecodeRequest::full(format, backend))
+                .expect("decode");
+            let resident = backend == BackendRequest::Metal || auto_resident;
+            assert_eq!(
+                surface.residency(),
+                if resident {
+                    SurfaceResidency::MetalResidentDecode
+                } else {
+                    SurfaceResidency::Host
                 },
-            )
-            .expect("encode routing fixture");
-            let mut decoder = J2kDecoder::new(&bytes).expect("decoder");
-            let reference = decoder
-                .decode_request_to_device(MetalDecodeRequest::full(format, BackendRequest::Cpu))
-                .expect("CPU reference");
-            for backend in [BackendRequest::Auto, BackendRequest::Metal] {
-                let surface = decoder
-                    .decode_request_to_device(MetalDecodeRequest::full(format, backend))
-                    .expect("decode");
-                let resident = backend == BackendRequest::Metal || auto_resident;
-                assert_eq!(
-                    surface.residency(),
-                    if resident {
-                        SurfaceResidency::MetalResidentDecode
-                    } else {
-                        SurfaceResidency::Host
-                    },
-                    "{width}x{height} {format:?} tile={tile_size:?} reversible={reversible} backend={backend:?}"
-                );
-                assert_eq!(
-                    surface.backend_kind(),
-                    if resident {
-                        BackendKind::Metal
-                    } else {
-                        BackendKind::Cpu
-                    }
-                );
-                assert!(
-                    surface.as_bytes().expect("output") == reference.as_bytes().expect("reference"),
-                    "{width}x{height} {format:?} tile={tile_size:?} reversible={reversible} backend={backend:?}"
-                );
-            }
+                "{width}x{height} {format:?} tile={tile_size:?} reversible={reversible} backend={backend:?}"
+            );
+            assert_eq!(
+                surface.backend_kind(),
+                if resident {
+                    BackendKind::Metal
+                } else {
+                    BackendKind::Cpu
+                }
+            );
+            assert!(
+                surface.as_bytes().expect("output") == reference.as_bytes().expect("reference"),
+                "{width}x{height} {format:?} tile={tile_size:?} reversible={reversible} backend={backend:?}"
+            );
         }
     }
 }

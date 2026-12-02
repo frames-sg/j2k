@@ -193,6 +193,13 @@ the GitHub release (see [C packages](#c-packages)), and `j2k-python`
 as the `j2k` wheel built by `python-bindings.yml`. Published crates need a
 package README and docs.rs metadata.
 
+Every published crate also ships the workspace license texts: its directory
+holds copies of the root `LICENSE-MIT` and `LICENSE-APACHE`, and a crate with
+an `include` list names both files. Use copies, not symlinks: Git for Windows
+checks a symlink out as a file holding the link path by default, and Cargo
+would package that path as the license. `cargo xtask repo-lint` checks that
+the copies match the root files and that `cargo package --list` shows them.
+
 ## Package checks
 
 Run from a clean worktree:

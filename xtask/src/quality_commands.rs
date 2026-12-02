@@ -22,6 +22,9 @@ const NO_STD_CORE_PORTABLE_TARGET: &str = "wasm32-unknown-unknown";
 pub(super) fn ci() -> Result<(), String> {
     fmt()?;
     codec_math_codegen(std::iter::empty::<String>())?;
+    // The CUDA kernels' prebuilt PTX must match their sources. Only the
+    // digests are checked here; the release-cuda lane rebuilds the PTX.
+    run_cargo(&["xtask", "cuda-ptx", "--sources-only"])?;
     clippy()?;
     panic_surface()?;
     test()?;

@@ -23,6 +23,7 @@ mod codegen_commands;
 mod command_support;
 mod coverage;
 mod cuda;
+mod cuda_ptx;
 mod gpu_validation;
 #[cfg(feature = "adoption")]
 mod markdown;
@@ -109,6 +110,7 @@ fn run() -> Result<(), String> {
         "j2k-perf-guard" => perf_guard::j2k_perf_guard(env::args().skip(2)),
         "auto-routing" => auto_routing::auto_routing(env::args().skip(2)),
         "codec-math-codegen" => codec_math_codegen(env::args().skip(2)),
+        "cuda-ptx" => cuda_ptx::cuda_ptx(env::args().skip(2)),
         "fuzz-build" => fuzz_build(),
         "fuzz-run" => fuzz_run(),
         "stable-api" => stable_api(env::args().skip(2)),
@@ -150,7 +152,7 @@ fn print_help() {
     println!(
         "usage: cargo xtask <task>\n\n\
          tasks:\n\
-          ci            fmt, codec-math-codegen, clippy, panic-surface, test, docs, and unsafe-audit\n\
+          ci            fmt, codec-math-codegen, cuda-ptx --sources-only, clippy, panic-surface, test, docs, and unsafe-audit\n\
            fmt           check rustfmt\n\
            clippy        run clippy with warnings denied\n\
            clippy-strict run stricter J2K clippy gates\n\
@@ -169,6 +171,7 @@ fn print_help() {
           j2k-perf-guard compare one strict host/CUDA/Metal Criterion lane against a baseline git ref\n\
           auto-routing  verify Criterion-backed hybrid Auto-routing promotion evidence\n\
           codec-math-codegen check generated codec-math Rust and Metal fragments\n\
+           cuda-ptx      check or regenerate the prebuilt CUDA-Oxide PTX [--write | --sources-only]\n\
            fuzz-build    compile fuzz harnesses\n\
           fuzz-run      run scheduled fuzz targets with J2K_FUZZ_RUNS\n\
            stable-api    check the generated 1.0 public API inventory snapshot\n\
@@ -186,7 +189,7 @@ fn print_help() {
            release-integrity validate offline release metadata; --publish also requires changelog entries and patch sign-off\n\
            release-status verify one frozen SHA's scoped T.803 evidence [--sha SHA] [--repository owner/name] [--scope cpu|cuda|metal|all]\n\
            release-cpu   run release-mode CPU codec tests\n\
-           release-cuda  run fail-closed CUDA validation on Linux x86_64 [--mode quick|full]\n\
+           release-cuda  run fail-closed CUDA validation, including cuda-ptx, on Linux x86_64 [--mode quick|full]\n\
            metal-compile compile all Metal targets and run default/pure tests on hosted macOS\n\
            release-metal run fail-closed Metal hardware validation on macOS [--mode quick|full]\n\
            coverage      enforce >=80% host-wide or accelerator critical-path coverage [host|metal|cuda] [--base REV]\n\
