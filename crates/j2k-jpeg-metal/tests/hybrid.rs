@@ -304,6 +304,77 @@ fn explicit_metal_matches_cpu_for_grayscale_rgb_cmyk_ycck_and_12bit_fixtures() {
     assert_no_failures(&failures);
 }
 
+/// `bytes` with the first frame component's SOF sampling byte set to
+/// `sampling`.
+fn with_first_component_sampling(bytes: &[u8], sampling: u8) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let mut at = 2;
+    loop {
+        let marker = out[at + 1];
+        let length = usize::from(u16::from_be_bytes([out[at + 2], out[at + 3]]));
+        if matches!(marker, 0xc0..=0xc3) {
+            out[at + 11] = sampling;
+            return out;
+        }
+        at += 2 + length;
+    }
+}
+
+/// A grayscale frame decodes as 1x1 whatever sampling factors its lone
+/// component declares, on the CPU and on Metal alike, including the 12-bit
+/// cases the malformed-input harness found.
+#[test]
+fn single_component_frames_with_any_sampling_match_cpu_decode() {
+    use j2k_test_support as fx;
+    use j2k_test_support::malformed::{jpeg_case_by_id, jpeg_fixture_seed_bytes, JpegSeed};
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let seeds: Vec<JpegSeed> = jpeg_fixture_seed_bytes()
+        .into_iter()
+        .map(|(name, bytes)| JpegSeed::new(name, bytes))
+        .collect();
+    let mut cases: Vec<(String, Vec<u8>)> = [
+        "jpeg/extended12-gray-restart-16x8/sof/212",
+        "jpeg/extended12-gray-restart-16x8/sof/6824",
+        "jpeg/extended12-gray-restart-16x8/sof/12885",
+        "jpeg/extended12-gray-restart-16x8/sof/17293",
+    ]
+    .into_iter()
+    .map(|id| {
+        let case = jpeg_case_by_id(&seeds, id).expect("harness case");
+        (case.id, case.bytes)
+    })
+    .collect();
+    for (name, jpeg) in [
+        ("gray_restart", fx::restart_coded_grayscale_jpeg(41, 23)),
+        (
+            "e12_gray_restart",
+            fx::extended_12bit_grayscale_restart_16x8_jpeg(),
+        ),
+    ] {
+        for sampling in [0x12_u8, 0x21, 0x22, 0x13, 0x41, 0x44] {
+            cases.push((
+                format!("{name} {sampling:#x}"),
+                with_first_component_sampling(&jpeg, sampling),
+            ));
+        }
+    }
+    let mut failures = Vec::new();
+    for (name, jpeg) in &cases {
+        let info = j2k_jpeg::Decoder::new(jpeg)
+            .expect("decoder")
+            .info()
+            .clone();
+        let mut compared = 0;
+        for request in requests_for(info.bit_depth, info.dimensions) {
+            compared += usize::from(check_against_cpu(name, jpeg, request, &mut failures));
+        }
+        assert!(compared > 0, "{name}: CPU decode rejected every request");
+    }
+    assert_no_failures(&failures);
+}
+
 #[test]
 fn explicit_metal_rejects_requests_cpu_decode_rejects() {
     if !should_run_metal_runtime() {
@@ -574,6 +645,38 @@ fn malformed_lossless_streams_fail_like_cpu_decode() {
     }
     // Every truncated stream fails; corruption fails most of the rest.
     assert!(errors > 30, "only {errors} malformed streams failed");
+}
+
+/// A lossless scan that names one component twice leaves another uncoded;
+/// CPU decode and Metal both reject it when parsing, before any decode.
+#[test]
+fn lossless_scan_naming_a_component_twice_is_rejected_like_cpu_decode() {
+    let case = j2k_test_support::lossless_matrix_cases()
+        .into_iter()
+        .find(|case| case.name == "ycbcr422_33x17_8bit_p2_pt0")
+        .expect("lossless 4:2:2 case");
+    let mut jpeg = case.jpeg.to_vec();
+    let sos = jpeg
+        .windows(2)
+        .position(|marker| marker == [0xff, 0xda])
+        .expect("SOS");
+    jpeg[sos + 7] = jpeg[sos + 9];
+
+    let cpu = j2k_jpeg::Decoder::new(&jpeg).map(drop);
+    let metal = Decoder::new(&jpeg).map(drop);
+    assert!(
+        matches!(cpu, Err(j2k_jpeg::JpegError::DuplicateScanComponent { .. })),
+        "{cpu:?}"
+    );
+    assert!(
+        matches!(
+            metal,
+            Err(Error::Decode(
+                j2k_jpeg::JpegError::DuplicateScanComponent { .. }
+            ))
+        ),
+        "{metal:?}"
+    );
 }
 
 /// A batch of unrelated JPEGs (fast-packet tiles, grayscale, progressive,
