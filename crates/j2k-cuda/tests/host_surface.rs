@@ -2026,47 +2026,6 @@ fn decode_tiles_to_device_explicit_cuda_returns_cuda_surfaces_or_clear_unavailab
     }
 }
 
-/// A lossless `size` image of three 8-bit components that all share
-/// `sampling`, with or without the reversible colour transform.
-fn shared_subsampling_rgb(sampling: (u8, u8), size: (u32, u32), ht: bool, mct: bool) -> Vec<u8> {
-    let grid = (
-        size.0.div_ceil(u32::from(sampling.0)),
-        size.1.div_ceil(u32::from(sampling.1)),
-    );
-    let samples = (0..3_u32)
-        .map(|component| {
-            (0..grid.0 * grid.1)
-                .map(|index| {
-                    u8::try_from((index * 37 + component * 91 + index / grid.0 * 11) % 256)
-                        .expect("sample fits u8")
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    let planes = samples
-        .iter()
-        .map(|data| j2k_native::EncodeTypedComponentPlane {
-            data,
-            x_rsiz: sampling.0,
-            y_rsiz: sampling.1,
-            bit_depth: 8,
-            signed: false,
-        })
-        .collect::<Vec<_>>();
-    j2k_native::encode_typed_component_planes_53(
-        &planes,
-        size.0,
-        size.1,
-        &EncodeOptions {
-            num_decomposition_levels: 2,
-            use_mct: mct,
-            use_ht_block_coding: ht,
-            ..EncodeOptions::default()
-        },
-    )
-    .expect("encode shared-subsampling RGB")
-}
-
 /// The CPU decode of `roi` of `bytes` at `scale` as tightly packed RGB8
 /// rows, and their dimensions.
 fn cpu_rgb8_region_rows(bytes: &[u8], roi: Rect, scale: Downscale) -> (Vec<u8>, (u32, u32)) {
@@ -2093,12 +2052,11 @@ fn cpu_rgb8_region_rows(bytes: &[u8], roi: Rect, scale: Downscale) -> (Vec<u8>, 
     (out, (written.w, written.h))
 }
 
-/// `Auto` keeps images with subsampled components on the CPU, whatever
-/// their size: no routing measurement covers them, and CUDA declines
-/// components that differ in sampling. An explicit CUDA request for such an
-/// image is an error, not a CPU decode.
+/// `Auto` keeps images whose components differ in sampling on the CPU,
+/// whatever their size: no routing measurement covers them, and CUDA
+/// declines them. An explicit CUDA request is an error, not a CPU decode.
 #[test]
-fn auto_keeps_subsampled_images_on_the_cpu() {
+fn auto_keeps_mixed_sampling_images_on_the_cpu() {
     // Large enough for a measured RGB8 lossless routing cell.
     let size = (704_u32, 512_u32);
     let luma = (0..size.0 * size.1)
@@ -2127,26 +2085,21 @@ fn auto_keeps_subsampled_images_on_the_cpu() {
         },
     )
     .expect("encode mixed-sampling RGB");
-    let shared = shared_subsampling_rgb((2, 2), (1408, 1024), false, false);
-    for (name, bytes) in [("mixed", &mixed), ("shared", &shared)] {
-        let (expected, dimensions) = {
-            let full = j2k::J2kDecoder::new(bytes)
-                .expect("CPU decoder")
-                .info()
-                .dimensions;
-            cpu_rgb8_region_rows(bytes, Rect::full(full), Downscale::None)
-        };
-        let surface = J2kDecoder::new(bytes)
-            .expect("decoder")
-            .decode_to_device(PixelFormat::Rgb8, BackendRequest::Auto)
-            .unwrap_or_else(|error| panic!("{name}: Auto: {error}"));
-        assert_eq!(surface.dimensions(), dimensions, "{name}");
-        assert_eq!(
-            surface.as_host_bytes(),
-            Some(expected.as_slice()),
-            "{name}: Auto decodes on the CPU"
-        );
-    }
+    let full = j2k::J2kDecoder::new(&mixed)
+        .expect("CPU decoder")
+        .info()
+        .dimensions;
+    let (expected, dimensions) = cpu_rgb8_region_rows(&mixed, Rect::full(full), Downscale::None);
+    let surface = J2kDecoder::new(&mixed)
+        .expect("decoder")
+        .decode_to_device(PixelFormat::Rgb8, BackendRequest::Auto)
+        .expect("Auto CPU decode");
+    assert_eq!(surface.dimensions(), dimensions);
+    assert_eq!(
+        surface.as_host_bytes(),
+        Some(expected.as_slice()),
+        "Auto decodes on the CPU"
+    );
     if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
         return;
     }

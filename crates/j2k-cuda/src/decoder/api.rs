@@ -29,15 +29,15 @@ impl<'a> J2kDecoder<'a> {
         let (transfer_syntax, payload_kind) = view.support_info().map_or((None, None), |support| {
             (Some(support.transfer_syntax), Some(support.payload_kind))
         });
-        let subsampled = view
+        let differing_sampling = view
             .support_info()
-            .is_some_and(j2k::J2kSupportInfo::has_component_subsampling);
+            .is_some_and(super::components_differ_in_sampling);
         Ok(Self {
             bytes: input,
             inner: CpuDecoder::from_view(view)?,
             transfer_syntax,
             payload_kind,
-            subsampled,
+            differing_sampling,
             pool: CpuJ2kScratchPool::new(),
         })
     }
@@ -125,7 +125,7 @@ impl<'a> J2kDecoder<'a> {
         // differ in sampling. An explicit CUDA request is unchanged.
         let use_cuda = backend == BackendRequest::Cuda
             || (backend == BackendRequest::Auto
-                && !self.subsampled
+                && !self.differing_sampling
                 && self.inner.info().bit_depth <= super::MAX_CUDA_DECODE_PRECISION
                 && auto_operation
                     .is_some_and(|operation| self.auto_decode_uses_cuda(dims, fmt, operation))
@@ -434,15 +434,15 @@ impl<'a> CpuBackedImageDecode<'a> for J2kDecoder<'a> {
         let (transfer_syntax, payload_kind) = view.support_info().map_or((None, None), |support| {
             (Some(support.transfer_syntax), Some(support.payload_kind))
         });
-        let subsampled = view
+        let differing_sampling = view
             .support_info()
-            .is_some_and(j2k::J2kSupportInfo::has_component_subsampling);
+            .is_some_and(super::components_differ_in_sampling);
         Ok(Self {
             bytes,
             inner: CpuDecoder::from_view(view)?,
             transfer_syntax,
             payload_kind,
-            subsampled,
+            differing_sampling,
             pool: CpuJ2kScratchPool::new(),
         })
     }

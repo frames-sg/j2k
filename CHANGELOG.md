@@ -159,10 +159,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### GPU
 
-- `Auto` on a machine with CUDA now decodes JPEG 2000 images with
-  subsampled components on the CPU. An RGB8 image large enough for a
-  measured CUDA route, whose chroma is subsampled, was sent to CUDA, which
-  can't decode it, and the decode failed instead of running on the CPU.
+- `Auto` on a machine with CUDA now decodes JPEG 2000 images whose components
+  differ in sampling on the CPU. An RGB8 image large enough for a measured
+  CUDA route, whose chroma is subsampled, was sent to CUDA, which can't
+  decode it, and the decode failed instead of running on the CPU.
 
 - The CUDA crates now ship their kernels as prebuilt PTX, so `j2k-cuda`,
   `j2k-jpeg-cuda`, and `j2k-transcode-cuda` build working kernels without
