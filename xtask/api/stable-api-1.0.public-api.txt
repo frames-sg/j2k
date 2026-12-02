@@ -2338,6 +2338,9 @@ pub j2k_jpeg::UnsupportedReason::DifferentialBaseline
 pub j2k_jpeg::UnsupportedReason::Hierarchical
 pub j2k_jpeg::Warning::AdobeApp14Ambiguous
 pub j2k_jpeg::Warning::AdobeApp14Ambiguous::raw_transform: u8
+pub j2k_jpeg::Warning::ExtraneousData
+pub j2k_jpeg::Warning::ExtraneousData::bytes: usize
+pub j2k_jpeg::Warning::ExtraneousData::marker: core::option::Option<u8>
 pub j2k_jpeg::Warning::IccProfileIgnored
 pub j2k_jpeg::Warning::IccProfileIgnored::size: usize
 pub j2k_jpeg::Warning::MissingEoi

@@ -519,6 +519,7 @@ pub fn j2k_jpeg::adapter::JpegBaselineGpuEncodeHostAdapter::source_key(&self, &T
 pub fn j2k_jpeg::adapter::JpegCachedPlan::build(j2k_jpeg::adapter::SharedJpegInput) -> core::result::Result<Self, j2k_jpeg::adapter::JpegCachedPlanBuildError>
 pub fn j2k_jpeg::adapter::JpegCachedPlan::build_from_view_with_decoder(j2k_jpeg::JpegView<'_>, usize) -> core::result::Result<(Self, j2k_jpeg::Decoder<'_>), j2k_jpeg::adapter::JpegCachedPlanBuildError>
 pub fn j2k_jpeg::adapter::JpegCachedPlan::build_with_decoder(&[u8], usize) -> core::result::Result<(Self, j2k_jpeg::Decoder<'_>), j2k_jpeg::adapter::JpegCachedPlanBuildError>
+pub fn j2k_jpeg::adapter::JpegCachedPlan::packet_for_decoder(&self, core::option::Option<&j2k_jpeg::Decoder<'_>>) -> core::result::Result<core::option::Option<&j2k_jpeg::adapter::SharedJpegFastPacket>, j2k_jpeg::adapter::FastPacketError>
 pub fn j2k_jpeg::adapter::JpegCachedPlan::try_new(j2k_jpeg::adapter::SharedJpegInput, j2k_jpeg::DeviceBatchSummary, j2k_jpeg::ColorSpace, j2k_jpeg::adapter::JpegFastPacketState) -> core::result::Result<Self, j2k_jpeg::adapter::JpegPlanCacheError>
 pub fn j2k_jpeg::adapter::JpegDeviceDctComponentLayout::block_count(self) -> core::result::Result<usize, j2k_jpeg::JpegError>
 pub fn j2k_jpeg::adapter::JpegDeviceDctLayout::block_bases(&self) -> core::result::Result<[usize; 4], j2k_jpeg::JpegError>
@@ -889,6 +890,9 @@ pub j2k_jpeg::adapter::JpegFastPacketFamily::Fast420
 pub j2k_jpeg::adapter::JpegFastPacketFamily::Fast422
 pub j2k_jpeg::adapter::JpegFastPacketFamily::Fast444
 pub j2k_jpeg::adapter::JpegFastPacketState::MalformedEntropy(j2k_jpeg::adapter::FastPacketError)
+pub j2k_jpeg::adapter::JpegFastPacketState::NeedsRecovery
+pub j2k_jpeg::adapter::JpegFastPacketState::NeedsRecovery::packet: j2k_jpeg::adapter::SharedJpegFastPacket
+pub j2k_jpeg::adapter::JpegFastPacketState::NeedsRecovery::warning: j2k_jpeg::Warning
 pub j2k_jpeg::adapter::JpegFastPacketState::Ready(j2k_jpeg::adapter::SharedJpegFastPacket)
 pub j2k_jpeg::adapter::JpegFastPacketState::Unsupported
 pub j2k_jpeg::adapter::JpegGrayPacketV1::dimensions: (u32, u32)
