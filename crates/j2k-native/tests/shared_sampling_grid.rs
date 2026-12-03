@@ -15,8 +15,7 @@ fn fixture(samplings: &[(u8, u8)], size: (u32, u32)) -> Vec<u8> {
             let height = size.1.div_ceil(u32::from(y_rsiz));
             let data = (0..width * height)
                 .map(|index| {
-                    u8::try_from((index + component * 37) % 256)
-                        .expect("sample reduced to u8")
+                    u8::try_from((index + component * 37) % 256).expect("sample reduced to u8")
                 })
                 .collect::<Vec<_>>();
             (data, x_rsiz, y_rsiz)
