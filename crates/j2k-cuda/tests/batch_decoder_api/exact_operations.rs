@@ -541,3 +541,70 @@ fn subsampled_operations_fail_their_group_instead_of_decoding_wrong_samples_when
         "{group_error}"
     );
 }
+
+/// Images whose components all share one sampling prepare for any decoder,
+/// on their component grid. CUDA's prepared routes need unit-sampled
+/// components, so every such group and operation is an error from the CUDA
+/// decoder, which never decodes it on the CPU instead.
+#[test]
+fn shared_sampling_groups_are_cuda_errors_not_cpu_decodes_when_runtime_required() {
+    if !j2k_test_support::cuda_runtime_gate(module_path!()) {
+        return;
+    }
+    let context = CudaContext::system_default().expect("CUDA context");
+    let unsupported = |error: &j2k_cuda::Error| {
+        matches!(
+            error,
+            j2k_cuda::Error::UnsupportedCudaRequest { .. } | j2k_cuda::Error::NativeDecode { .. }
+        )
+    };
+    for (name, components, sampling, dimensions) in [
+        ("gray", 1, (2_u8, 2_u8), (17_u32, 16_u32)),
+        ("rgb", 3, (2, 1), (17, 31)),
+    ] {
+        let bytes = Arc::<[u8]>::from(
+            j2k_test_support::shared_sampling_j2k_fixture(components, sampling, (33, 31), false).0,
+        );
+        let mut decoder = decoder(&context, BatchLayout::Nhwc);
+        let prepared = prepare(bytes, BatchLayout::Nhwc);
+        let image = &prepared.groups()[0].images()[0];
+        assert_eq!(
+            image.preparation_depth(),
+            j2k::PreparationDepth::MetadataOnly,
+            "{name}"
+        );
+        assert_eq!(prepared.groups()[0].info().dimensions, dimensions, "{name}");
+
+        let whole = decoder
+            .decode_prepared(&prepared)
+            .expect("CUDA prepared batch");
+        assert!(whole.groups().is_empty(), "{name}");
+        assert!(whole.errors().is_empty(), "{name}: {:?}", whole.errors());
+        let [group_error] = whole.group_errors() else {
+            panic!("{name}: one failed group, got {:?}", whole.group_errors());
+        };
+        assert_eq!(group_error.source_indices(), [0], "{name}");
+        assert!(unsupported(group_error.source()), "{name}: {group_error}");
+
+        let region = Rect {
+            x: 2,
+            y: 3,
+            w: 16,
+            h: 9,
+        };
+        let operations =
+            [Rect::full((33, 31)), region].map(|roi| PreparedImageOperation::new(image, roi, 0));
+        let result = decoder
+            .decode_operations(&operations)
+            .expect("CUDA operations");
+        assert!(result.groups().is_empty(), "{name}");
+        assert!(result.errors().is_empty(), "{name}: {:?}", result.errors());
+        let mut failed = Vec::new();
+        for group_error in result.group_errors() {
+            assert!(unsupported(group_error.source()), "{name}: {group_error}");
+            failed.extend_from_slice(group_error.source_indices());
+        }
+        failed.sort_unstable();
+        assert_eq!(failed, [0, 1], "{name}");
+    }
+}

@@ -457,3 +457,56 @@ fn sampled_region_requests_remain_a_metal_capability_rejection() {
         "callers fall back on capability rejections: {error}"
     );
 }
+
+/// Images whose components all share one sampling prepare for any decoder,
+/// on their component grid. The prepared Metal routes don't decode that
+/// grid, so every such group is an error from the Metal decoder, which never
+/// decodes it on the CPU instead.
+#[test]
+fn shared_sampling_groups_are_metal_errors_not_cpu_decodes() {
+    if !j2k_test_support::metal_runtime_gate(module_path!()) {
+        return;
+    }
+    let gray = Arc::<[u8]>::from(
+        j2k_test_support::shared_sampling_j2k_fixture(1, (2, 2), (33, 31), false).0,
+    );
+    let rgb = sampled_rgb_with_factors((33, 31), [(2, 1); 3], 8, false, 7);
+    let roi = Rect {
+        x: 2,
+        y: 3,
+        w: 16,
+        h: 9,
+    };
+    for (name, encoded, dimensions) in [("gray", gray, (17, 16)), ("rgb", rgb, (17, 31))] {
+        for request in [DecodeRequest::Full, DecodeRequest::Region { roi }] {
+            let mut decoder =
+                MetalBatchDecoder::system_default_with_options(options(BatchLayout::Nhwc))
+                    .expect("persistent Metal decoder");
+            let prepared = decoder
+                .prepare(vec![EncodedImage::new(Arc::clone(&encoded), request)])
+                .expect("prepare shared-sampling image");
+            assert!(prepared.errors().is_empty(), "{:?}", prepared.errors());
+            let image = &prepared.groups()[0].images()[0];
+            assert_eq!(image.preparation_depth(), PreparationDepth::MetadataOnly);
+            if request == DecodeRequest::Full {
+                assert_eq!(prepared.groups()[0].info().dimensions, dimensions, "{name}");
+            }
+            let (groups, errors, group_errors) = decoder
+                .decode_prepared(&prepared)
+                .expect("decode shared-sampling image")
+                .into_parts();
+            assert!(groups.is_empty(), "{name} {request:?}");
+            assert!(errors.is_empty(), "{name} {request:?}: {errors:?}");
+            assert_eq!(group_errors.len(), 1, "{name} {request:?}");
+            let (indices, error) = group_errors.into_iter().next().unwrap().into_parts();
+            assert_eq!(indices, [0]);
+            assert!(
+                matches!(
+                    error,
+                    Error::UnsupportedMetalRequest { .. } | Error::MetalDirectFallback { .. }
+                ),
+                "{name} {request:?}: {error}"
+            );
+        }
+    }
+}
