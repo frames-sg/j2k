@@ -452,6 +452,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   subsampling (mixed sampling stays supported). The output samples and stride
   contract match `j2k_decoder_decode_into`. C++ adds
   `decoder::output_info_native` and `decoder::decode_full_into`.
+- C and C++ whole-image batch, region, and row decodes now support JPEG 2000
+  images whose components all share a subsampling factor. Output layouts
+  report the component grid's dimensions and row size. Regions still use
+  full-resolution image coordinates.
+
 - Each GitHub release now has prebuilt C/C++ packages for Linux x86-64 and
   arm64 (glibc 2.28 or newer), macOS 11 or newer on Apple silicon, and
   Windows x86-64 (MSVC), each with a SHA-256 checksum, so C and C++ programs

@@ -213,6 +213,101 @@ fn rows_equal_decode_into_for_every_native_row_layout_and_thread_count() {
     }
 }
 
+/// An image whose components all share one sampling decodes on the grid
+/// those components lie on: the full decode and the row decode report that
+/// grid and write its samples, and a region and a reduced decode cover the
+/// samples they hold. The native decodes once refused such images.
+#[test]
+fn shared_sampling_images_decode_and_stream_their_component_grid() {
+    for (components, sampling, ht) in [(1, (2, 1), false), (3, (2, 2), true), (3, (1, 2), false)] {
+        let size = (23, 17);
+        let (encoded, pixels) =
+            j2k_test_support::shared_sampling_j2k_fixture(components, sampling, size, ht);
+        let grid = (
+            size.0.div_ceil(u32::from(sampling.0)),
+            size.1.div_ceil(u32::from(sampling.1)),
+        );
+        let case = format!("{components} components sampled {sampling:?} ht={ht}");
+        let exact_limit = J2kCOpenOptions {
+            max_output_bytes: u64::try_from(pixels.len()).unwrap(),
+            ..options(1, 0)
+        };
+        let handle = Handle::open(&encoded, &exact_limit);
+        let full = handle.output_info(&J2kCDecodeOptions::default()).unwrap();
+        assert_eq!(
+            (full.x, full.y, full.width, full.height, full.channels),
+            (0, 0, grid.0, grid.1, u32::from(components)),
+            "{case}"
+        );
+        assert_eq!(full.row_bytes, u64::from(grid.0) * u64::from(components));
+        assert_eq!(handle.decode_full(), pixels, "{case}");
+        let rows = handle.row_info().unwrap();
+        assert_eq!(rows, full, "{case}");
+        let run = handle.decode_rows(3, None);
+        assert_eq!(run.status, J2K_OK, "{case}: {}", run.message);
+        assert_eq!(run.out, rows, "{case}");
+        assert_eq!(run.state.ys, (0..grid.1).collect::<Vec<_>>(), "{case}");
+        assert_eq!(run.state.bytes, pixels, "{case}");
+
+        let limited = Handle::open(
+            &encoded,
+            &J2kCOpenOptions {
+                max_output_bytes: exact_limit.max_output_bytes - 1,
+                ..options(1, 0)
+            },
+        );
+        assert_eq!(
+            limited.output_info(&J2kCDecodeOptions::default()),
+            Err(J2K_RESOURCE_LIMIT),
+            "{case}: the packed image exceeds the limit by one byte"
+        );
+        assert_eq!(limited.row_info().unwrap(), rows, "{case}: rows fit");
+
+        // Columns 3..14 and rows 2..11 hold the samples from
+        // ceil(start / step) up to ceil(end / step).
+        let region = J2kCDecodeOptions {
+            x: 3,
+            y: 2,
+            width: 11,
+            height: 9,
+            ..J2kCDecodeOptions::default()
+        };
+        let held = |start: u32, end: u32, step: u8| {
+            let step = u32::from(step);
+            (start.div_ceil(step), end.div_ceil(step))
+        };
+        let (x0, x1) = held(3, 14, sampling.0);
+        let (y0, y1) = held(2, 11, sampling.1);
+        let info = handle.output_info(&region).unwrap();
+        assert_eq!(
+            (info.x, info.y, info.width, info.height),
+            (x0, y0, x1 - x0, y1 - y0),
+            "{case}"
+        );
+        let reduced = J2kCDecodeOptions {
+            reduction: 1,
+            ..J2kCDecodeOptions::default()
+        };
+        let info = handle.output_info(&reduced).unwrap();
+        assert_eq!(
+            (info.width, info.height),
+            (grid.0.div_ceil(2), grid.1.div_ceil(2)),
+            "{case}"
+        );
+        // A region between two samples holds none.
+        if sampling.0 > 1 {
+            let between = J2kCDecodeOptions {
+                x: 1,
+                y: 0,
+                width: 1,
+                height: 1,
+                ..J2kCDecodeOptions::default()
+            };
+            assert_eq!(handle.output_info(&between), Err(J2K_UNSUPPORTED), "{case}");
+        }
+    }
+}
+
 #[test]
 fn rows_carry_rgba_samples_and_alpha_of_a_jp2_file() {
     use j2k::{
