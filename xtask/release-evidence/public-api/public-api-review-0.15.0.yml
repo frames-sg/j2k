@@ -1,0 +1,199 @@
+version: 3
+baseline_tag: v0.14.0
+baseline_version: 0.14.0
+candidate_version: "0.15.0"
+break_ledger:
+  - id: native-decode-settings-partial-field
+    kind: behavior
+    packages: [j2k-native]
+    removed_items: []
+    summary: "j2k_native::DecodeSettings gains the public field partial_codestream. Code that builds the struct with a literal no longer compiles until it sets the field; no item is removed and existing field meanings are unchanged."
+    migration: "Set partial_codestream: false in DecodeSettings literals, or start from DecodeSettings::strict() or DecodeSettings::lenient(), which set it."
+  - id: native-encode-options-host-cap-field
+    kind: behavior
+    packages: [j2k-native]
+    removed_items: []
+    summary: "j2k_native::EncodeOptions gains the public field max_host_allocation_bytes. Code that builds the struct with a literal no longer compiles until it sets the field; None keeps the previous 512 MiB phase cap and no item is removed."
+    migration: "Set max_host_allocation_bytes: None in EncodeOptions literals, or finish them with ..EncodeOptions::default(). Set Some(bytes) only to choose a different per-phase host allocation cap."
+  - id: jpeg-fast-packet-state-variants
+    kind: behavior
+    packages: [j2k-jpeg]
+    removed_items: []
+    summary: "The rustdoc-hidden public JpegFastPacketState enum gains MalformedEntropy and NeedsRecovery variants. The enum was exhaustive in v0.14.0, so downstream adapter code that matches only Unsupported and Ready no longer compiles until it handles the new states."
+    migration: "Add MalformedEntropy(_) and NeedsRecovery { .. } match arms, or a wildcard arm, wherever adapter code exhaustively matches JpegFastPacketState. Treat both as unavailable to strict packet-only execution unless packet_for_decoder accepts the decoder policy."
+reviews:
+  j2k-core:
+    removed_fingerprint: "none"
+    added_fingerprint: "none"
+    hidden_count: 226
+    hidden_fingerprint: "fnv1a64:487523cc4e7f504e"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0; no signatures were added, removed, or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-profile:
+    removed_fingerprint: "none"
+    added_fingerprint: "none"
+    hidden_count: 117
+    hidden_fingerprint: "fnv1a64:a1546f56ae38f2e3"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0; no signatures were added, removed, or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-types:
+    removed_fingerprint: "none"
+    added_fingerprint: "none"
+    hidden_count: 118
+    hidden_fingerprint: "fnv1a64:12aa36c19bea11cb"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0; no signatures were added, removed, or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-codec-math:
+    removed_fingerprint: "none"
+    added_fingerprint: "none"
+    hidden_count: 0
+    hidden_fingerprint: "none"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0; no signatures were added, removed, or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-cuda-build-support:
+    removed_fingerprint: "none"
+    added_fingerprint: "none"
+    hidden_count: 0
+    hidden_fingerprint: "none"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0; no signatures were added, removed, or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-cuda-runtime:
+    removed_fingerprint: "none"
+    added_fingerprint: "none"
+    hidden_count: 255
+    hidden_fingerprint: "fnv1a64:57c61a4568990ce6"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0; no signatures were added, removed, or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-cuda-j2k-engine:
+    removed_fingerprint: "none"
+    added_fingerprint: "none"
+    hidden_count: 693
+    hidden_fingerprint: "fnv1a64:997e0e7725741d7f"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0; no signatures were added, removed, or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-cuda-jpeg-engine:
+    removed_fingerprint: "none"
+    added_fingerprint: "none"
+    hidden_count: 205
+    hidden_fingerprint: "fnv1a64:ad37da6966da1cfd"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0; no signatures were added, removed, or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-cuda-transcode-engine:
+    removed_fingerprint: "none"
+    added_fingerprint: "none"
+    hidden_count: 84
+    hidden_fingerprint: "fnv1a64:b2fcaa9b0171aba7"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0; no signatures were added, removed, or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-metal-support:
+    removed_fingerprint: "none"
+    added_fingerprint: "none"
+    hidden_count: 33
+    hidden_fingerprint: "fnv1a64:528f9fee2e19d3db"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0; no signatures were added, removed, or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-mpsgraph-support:
+    removed_fingerprint: "none"
+    added_fingerprint: "none"
+    hidden_count: 0
+    hidden_fingerprint: "none"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0; no signatures were added, removed, or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-native:
+    removed_fingerprint: "none"
+    added_fingerprint: "fnv1a64:7b8e61d65f23599d"
+    hidden_count: 649
+    hidden_fingerprint: "fnv1a64:f881db76cbd86010"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0. Adds partial-codestream decoding: DecodeSettings::partial_codestream (recorded in the break ledger for struct literals), DecodeSettings::with_partial_codestream, Image::codestream_completeness with CodestreamCompleteness, and IncompleteCodestream on the existing non-exhaustive DecodingError and DecodeErrorClass enums. With the setting off, decoding is unchanged. Adds EncodeOptions::max_host_allocation_bytes (also recorded for struct literals); None keeps the previous 512 MiB per-phase cap. Adds output_sampling to the non-exhaustive J2kCodestreamReferenceGrid so callers can distinguish a shared component grid from the image area. No existing item is removed or changed."
+    hidden_rationale: "Adds Image::reversible_transforms_fit_f32, which lets sibling GPU adapters reject streams whose header does not bound reversible transforms in f32. Adds Image::image_area_size and Image::output_sampling so the facade can preserve the full reference-grid area while sizing shared-sampling output on the component grid. No hidden item is removed or changed."
+  j2k-jpeg:
+    removed_fingerprint: "none"
+    added_fingerprint: "fnv1a64:6366475daaaf3f93"
+    hidden_count: 741
+    hidden_fingerprint: "fnv1a64:9c4f483f023bb400"
+    rationale: "Adds Warning::ExtraneousData { bytes, marker } to the existing non-exhaustive Warning enum for data other than fill bytes, or a marker other than EOI, after a scan's last MCU. Strict decoding returns RecoveryRequired with it and lenient decoding reports it. No existing item is removed or changed."
+    hidden_rationale: "Adds JpegFastPacketState::MalformedEntropy, which retains the typed packet error when malformed entropy prevents packet construction; JpegFastPacketState::NeedsRecovery { packet, warning }, which retains a packet whose scan end needs lenient recovery; JpegCachedPlan::packet_for_decoder, which returns that packet only when the decoder policy accepts the warning; and decode_device_dct_request_into, which decodes the exact MCU rows a device request reads. JpegFastPacketState was exhaustive in v0.14.0, so its two new variants are recorded in the break ledger for downstream exhaustive matches. No hidden item is removed or changed."
+  j2k-jpegls:
+    removed_fingerprint: "none"
+    added_fingerprint: "fnv1a64:83129ef62c1e7b4c"
+    hidden_count: 0
+    hidden_fingerprint: "none"
+    rationale: "Reviewed the 174-item first-release API of the experimental JPEG-LS crate: Decoder (new, with_options, inspect, info, decode_into, decode), Info and ScanInfo header metadata, DecodeOptions with its output-size limit, DecodedImage and DecodedSamples, encode_jpegls with JpegLsSamples, JpegLsEncodeOptions, JpegLsEncodeValidation and EncodedJpegLs, InterleaveMode, PresetCodingParameters, and the non-exhaustive JpegLsError, JpegLsEncodeError and UnsupportedFeature error types. The crate has no workspace dependencies and no rustdoc-hidden items."
+    hidden_rationale: "The crate has no rustdoc-hidden public items."
+  j2k-tilecodec:
+    removed_fingerprint: "none"
+    added_fingerprint: "fnv1a64:71b040c3b06676a5"
+    hidden_count: 37
+    hidden_fingerprint: "fnv1a64:2da7004e281b4a1c"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0. Adds PackBitsCodec (TIFF PackBits, implementing TileDecompress like the existing codecs) and DICOM RLE Lossless frame decode and encode through DicomRleCodec, DicomRleLayout, DicomRlePlanarConfiguration and DicomRleDecodeReport, plus LengthMismatch at the end of the existing non-exhaustive TileCodecError. No existing signature or codec behavior changes."
+    hidden_rationale: "The hidden inventory grows by PackBitsCodec's TileDecompress implementation items, which are doc(hidden) as for the existing codecs. No hidden signatures are removed or changed."
+  j2k:
+    removed_fingerprint: "none"
+    added_fingerprint: "fnv1a64:9e22d4161cba5ccf"
+    hidden_count: 133
+    hidden_fingerprint: "fnv1a64:2ef592c8e7d08282"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0. Adds partial-codestream decoding: DecodeSettings::with_partial_codestream and DecodeSettings::is_partial_codestream (the struct's fields stay private), J2kDecoder::codestream_completeness with J2kCodestreamCompleteness, and IncompleteCodestream on the existing non-exhaustive J2kError. Default settings are unchanged. Adds max_host_allocation_bytes and its builder to the existing non-exhaustive J2kLosslessEncodeOptions; None keeps the previous 512 MiB per-phase CPU cap. Adds output_sampling to the non-exhaustive J2kReferenceGrid so full, region, reduced, row and batch callers can size the component grid when every component shares one sampling. No existing item is removed or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-transcode:
+    removed_fingerprint: "none"
+    added_fingerprint: "none"
+    hidden_count: 466
+    hidden_fingerprint: "fnv1a64:0b451278be70016c"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0; no signatures were added, removed, or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-transcode-cuda:
+    removed_fingerprint: "none"
+    added_fingerprint: "none"
+    hidden_count: 21
+    hidden_fingerprint: "fnv1a64:624cc11106e94cb1"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0; no signatures were added, removed, or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-jpeg-metal:
+    removed_fingerprint: "none"
+    added_fingerprint: "none"
+    hidden_count: 83
+    hidden_fingerprint: "fnv1a64:79397ffc221464c3"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0; no signatures were added, removed, or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-metal:
+    removed_fingerprint: "none"
+    added_fingerprint: "fnv1a64:7df2c95878d4636d"
+    hidden_count: 322
+    hidden_fingerprint: "fnv1a64:a0be30b2974afdc0"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0. Adds MetalTileBatch::with_session, which creates a tile batch that submits through a supplied MetalSession, so tile decodes can run on a MetalBackendSession's queue and prepared-plan caches; MetalTileBatch::new and with_capacity keep their default session. No existing item is removed or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-transcode-metal:
+    removed_fingerprint: "none"
+    added_fingerprint: "none"
+    hidden_count: 50
+    hidden_fingerprint: "fnv1a64:ff1e401595144030"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0; no signatures were added, removed, or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-jpeg-cuda:
+    removed_fingerprint: "none"
+    added_fingerprint: "none"
+    hidden_count: 133
+    hidden_fingerprint: "fnv1a64:9aa724bde7af1618"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0; no signatures were added, removed, or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-cuda:
+    removed_fingerprint: "none"
+    added_fingerprint: "none"
+    hidden_count: 195
+    hidden_fingerprint: "fnv1a64:272a19a476492580"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0; no signatures were added, removed, or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-ml:
+    removed_fingerprint: "none"
+    added_fingerprint: "none"
+    hidden_count: 0
+    hidden_fingerprint: "none"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0; no signatures were added, removed, or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."
+  j2k-mpsgraph:
+    removed_fingerprint: "none"
+    added_fingerprint: "none"
+    hidden_count: 0
+    hidden_fingerprint: "none"
+    rationale: "Compared the complete ordinary API inventory against v0.14.0; no signatures were added, removed, or changed."
+    hidden_rationale: "Compared the complete hidden API inventory against v0.14.0; it is unchanged."

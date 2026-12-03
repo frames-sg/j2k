@@ -7,7 +7,8 @@ allocation, or memory-safety bug on malformed input as a security issue.
 
 | Version | Supported |
 | --- | --- |
-| `0.14.0` | Yes, latest release |
+| `0.15.0` | Yes |
+| `0.14.0` | Yes |
 | `0.7.0` to `0.13.1` | Yes, except the `j2k-ml` `cuda` and `metal` features of `0.7.5`, which don't build from crates.io |
 | `0.6.x` | Security fixes only, until 1.0 |
 | Earlier than `0.6` | No |

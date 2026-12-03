@@ -76,7 +76,7 @@ fn committed_candidate_semver_inputs_match_the_pinned_workspace_contract() {
     assert!(hidden.starts_with("# J2K 1.0 Rustdoc-Hidden Public API Snapshot"));
 
     let versions = workspace_package_versions().expect("workspace package versions");
-    assert_eq!(versions.get("j2k").map(String::as_str), Some("0.14.0"));
+    assert_eq!(versions.get("j2k").map(String::as_str), Some("0.15.0"));
     assert!(versions.keys().collect::<BTreeSet<_>>().len() > 10);
 }
 
@@ -91,25 +91,30 @@ fn baseline_revision_validation_accepts_only_the_pinned_commit() {
 #[test]
 fn committed_review_config_covers_the_exact_release_scope() {
     let config = load_review_config().expect("load committed API review config");
-    assert_eq!(config.candidate_version, "0.14.0");
-    // A minor release may consume reviewed source breaks; 0.14.0 carries only
-    // the Box<Self> respelling of eight CUDA error fields.
-    let [entry] = config.break_ledger.as_slice() else {
+    assert_eq!(config.candidate_version, "0.15.0");
+    // A minor release may consume reviewed breaks. 0.15.0 carries three that
+    // remove no item: new public fields on j2k_native::DecodeSettings and
+    // j2k_native::EncodeOptions break struct literals, and two variants added
+    // to the exhaustive hidden JpegFastPacketState break downstream matches.
+    let [decode, encode, packet] = config.break_ledger.as_slice() else {
         panic!(
-            "0.14.0 records exactly one reviewed break: {:?}",
+            "0.15.0 records exactly three reviewed breaks: {:?}",
             config.break_ledger
         );
     };
-    assert_eq!(entry.id, "cuda-box-self-spelling");
-    assert_eq!(entry.kind, super::super::review::BreakKind::Source);
-    assert_eq!(
-        entry.packages,
-        ["j2k-cuda", "j2k-cuda-runtime", "j2k-jpeg-cuda"]
-            .map(str::to_string)
-            .into_iter()
-            .collect::<BTreeSet<_>>()
-    );
-    assert_eq!(entry.removed_items.len(), 8);
+    for (entry, id, package) in [
+        (decode, "native-decode-settings-partial-field", "j2k-native"),
+        (encode, "native-encode-options-host-cap-field", "j2k-native"),
+        (packet, "jpeg-fast-packet-state-variants", "j2k-jpeg"),
+    ] {
+        assert_eq!(entry.id, id);
+        assert_eq!(entry.kind, super::super::review::BreakKind::Behavior);
+        assert_eq!(
+            entry.packages,
+            std::iter::once(package.to_string()).collect::<BTreeSet<_>>()
+        );
+        assert!(entry.removed_items.is_empty());
+    }
     let expected_packages = SEMVER_BASELINE_PACKAGES
         .iter()
         .chain(SEMVER_NEW_PACKAGES)
@@ -169,7 +174,7 @@ fn semver_check_command_uses_the_computed_candidate_release_type() {
             "--package",
             "j2k-core",
             "--baseline-version",
-            "0.13.1",
+            "0.14.0",
             "--release-type",
             "major",
             "--color",

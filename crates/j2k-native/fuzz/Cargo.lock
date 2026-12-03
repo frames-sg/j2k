@@ -88,14 +88,14 @@ dependencies = [
 
 [[package]]
 name = "j2k-codec-math"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "j2k-types",
 ]
 
 [[package]]
 name = "j2k-native"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "bytemuck",
  "fearless_simd",
@@ -116,11 +116,11 @@ dependencies = [
 
 [[package]]
 name = "j2k-profile"
-version = "0.14.0"
+version = "0.15.0"
 
 [[package]]
 name = "j2k-types"
-version = "0.14.0"
+version = "0.15.0"
 
 [[package]]
 name = "jobserver"
