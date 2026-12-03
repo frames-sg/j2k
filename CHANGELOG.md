@@ -7,6 +7,82 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ## Unreleased
 
+### Upgrading
+
+- **Breaking:** Rust callers that construct `j2k_native::EncodeOptions` with
+  a struct literal must set the new `max_host_allocation_bytes` field. Use
+  `None` for the default 512 MiB cap, or use `..Default::default()`.
+- **Breaking:** Rust callers that construct `j2k_native::DecodeSettings`
+  with a struct literal must set `partial_codestream`. Use `false` for
+  complete inputs, or start from `DecodeSettings::strict()` or
+  `DecodeSettings::lenient()`.
+- **Breaking:** Rust code that exhaustively matches the rustdoc-hidden
+  `j2k_jpeg::adapter::JpegFastPacketState` must handle the new
+  `MalformedEntropy` and `NeedsRecovery` variants.
+
+- **Output change:** lossless (reversible 5/3) decodes on the CPU, CUDA and
+  Metal return whole numbers where a resolution is one sample wide or tall at
+  an odd position, which can happen in images with a nonzero origin. That
+  sample was halved to a fraction such as 169.5, which each decode route
+  rounded its own way, so pixels could be one code value off.
+  ([#332](https://github.com/frames-sg/j2k/pull/332),
+  [#333](https://github.com/frames-sg/j2k/issues/333))
+
+- The minimum supported Rust version is 1.97, down from 1.99. `j2k-types` and
+  `j2k-codec-math` still build with Rust 1.96.
+- Python wheels and command-line builds use libz-sys 1.1.33, whose bundled
+  zlib fixes RUSTSEC-2026-0544. j2k calls only zlib's `inflate` and
+  `deflate`, not the affected `gzprintf` and `gzwrite`.
+
+### C and C++
+
+- Decode full images on the Apple GPU with the optional `metal` feature.
+  `j2k_decoder_metal_init` creates one persistent Metal session per decoder
+  and `j2k_decoder_metal_decode_into` reuses it, strictly without CPU
+  fallback. Both symbols are exported in every build and return
+  `J2K_UNSUPPORTED` when the feature is off; every failure leaves the output
+  untouched. C++ adds `decoder::metal_init` and
+  `decoder::metal_decode_into`.
+- Build `libj2k_c.a` beside the shared library for consumers that link the C
+  ABI statically. Binary packages ship the static archive as `lib/libj2k.a`
+  alongside the versioned shared library, and the CMake package exports
+  `J2K::j2k_static` with `J2K_STATIC` and the archive's private link
+  libraries.
+- Keep a decoder across codestreams with `j2k_decoder_feed`, which keeps its
+  threads, settings, and limits and replaces the input only after the new
+  headers pass inspection. Report the compressed transfer syntax with
+  `j2k_decoder_transfer_syntax` (`J2K_SYNTAX_*`: `J2K_SYNTAX_UNKNOWN` = 0,
+  `J2K_SYNTAX_JPEG2000_LOSSLESS` = 1, `J2K_SYNTAX_JPEG2000_LOSSY` = 2,
+  `J2K_SYNTAX_HT_JPEG2000_LOSSLESS` = 3, `J2K_SYNTAX_HT_JPEG2000_LOSSY` = 4,
+  or `J2K_SYNTAX_OTHER` = 5); callers must check the status before interpreting
+  a `J2K_SYNTAX_*` output. C++ adds `decoder::feed` and
+  `decoder::transfer_syntax`.
+- Decode a full image through the core whole-image decoder with
+  `j2k_decoder_output_info_native` and `j2k_decoder_decode_full_into`, which
+  skip the batch engine's per-image planning for raw one- or
+  three-component unsigned 8- to 16-bit images without uniform component
+  subsampling (mixed sampling stays supported). The output samples and stride
+  contract match `j2k_decoder_decode_into`. C++ adds
+  `decoder::output_info_native` and `decoder::decode_full_into`.
+- C and C++ whole-image batch, region, and row decodes now support JPEG 2000
+  images whose components all share a subsampling factor. Output layouts
+  report the component grid's dimensions and row size. Regions still use
+  full-resolution image coordinates.
+
+- Each GitHub release now has prebuilt C/C++ packages for Linux x86-64 and
+  arm64 (glibc 2.28 or newer), macOS 11 or newer on Apple silicon, and
+  Windows x86-64 (MSVC), each with a SHA-256 checksum, so C and C++ programs
+  no longer need a Rust toolchain to build J2K. The Windows package holds
+  `bin/j2k.dll` and its import library `lib/j2k.dll.lib`, and the
+  quickstart covers downloading, checking and linking each one.
+- `J2K_OPEN_PARTIAL` opens a codestream that may be cut off, and
+  `j2k_decoder_completeness` reports which reductions decode exactly. A decode
+  that needs missing data returns the new status `J2K_INCOMPLETE`.
+- `j2k_jpegls_inspect`, `j2k_jpegls_decode` and `j2k_jpegls_encode` read and
+  write JPEG-LS codestreams, and `j2k_rle_decode` and `j2k_rle_encode` DICOM
+  RLE frames, with C++ wrappers in `j2k.hpp`. `J2K_RLE_LENIENT` accepts the
+  non-conformant RLE frames some encoders write and reports what it accepted.
+
 ### Batch decoding
 
 - CPU batch decodes (`decode_tiles_into` and the region and scaled
@@ -101,29 +177,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   in component-layout coefficient buffers instead of falling back to staged
   plane storage. ([#346](https://github.com/frames-sg/j2k/issues/346))
 
-- Lossless encodes can hold more than 512 MiB of host memory in one phase
-  when the caller asks for it, for images such as 4096 x 4096 RGBA and
-  larger. `J2kLosslessEncodeOptions::max_host_allocation_bytes` (and
-  `with_max_host_allocation_bytes`) sets the per-phase cap on the CPU encode
-  route; `None`, the default, keeps 512 MiB, so existing encodes are
-  unchanged. A lower value makes the encoder refuse sooner. The
-  `CpuRoundTrip` validation decode still uses the decoder's 512 MiB cap, so
-  an image whose decode needs more must use `J2kEncodeValidation::External`.
-  ([#335](https://github.com/frames-sg/j2k/issues/335))
-- **Breaking:** `j2k_native::EncodeOptions` has a new public field,
-  `max_host_allocation_bytes`, the same cap for native encode. Code that
-  builds the struct with a literal must set it, or start from
-  `EncodeOptions::default()`.
 - A final tile part with `Psot = 0` now ends at the EOC marker, as T.800
   specifies. Before, the decoder read EOC and any bytes after it, such as the
   padding at the end of a DICOM frame, as packet data.
-- **Output change:** lossless (reversible 5/3) decodes on the CPU, CUDA and
-  Metal return whole numbers where a resolution is one sample wide or tall at
-  an odd position, which can happen in images with a nonzero origin. That
-  sample was halved to a fraction such as 169.5, which each decode route
-  rounded its own way, so pixels could be one code value off.
-  ([#332](https://github.com/frames-sg/j2k/pull/332),
-  [#333](https://github.com/frames-sg/j2k/issues/333))
 - Region decodes into a tightly packed RGB8 buffer now decode the tiles the
   region covers in parallel under `CpuDecodeParallelism::Auto`. On a
   16384 x 16384 image in 1024 x 1024 tiles with 18 threads, a 1024 x 1024
@@ -194,9 +250,6 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   same samples as the complete file. A decode that needs missing data fails
   with the new `J2kError::IncompleteCodestream`. Raw codestreams and JP2/JPH
   files cut inside their codestream box are accepted; decoding runs on the CPU.
-- **Breaking:** `j2k_native::DecodeSettings` has a new public field,
-  `partial_codestream`. Code that builds the struct with a literal must set
-  it, or start from `DecodeSettings::strict()` or `DecodeSettings::lenient()`.
 
 - Whole-image decodes at reduced resolution, such as `decode_scaled_into` at
   1/4 and 1/8 and `decode_native_components_at_reduction`, no longer allocate
@@ -218,6 +271,16 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   chosen.
 
 ### Encoding
+
+- Lossless encodes can hold more than 512 MiB of host memory in one phase
+  when the caller asks for it, for images such as 4096 x 4096 RGBA and
+  larger. `J2kLosslessEncodeOptions::max_host_allocation_bytes` (and
+  `with_max_host_allocation_bytes`) sets the per-phase cap on the CPU encode
+  route; `None`, the default, keeps 512 MiB, so existing encodes are
+  unchanged. A lower value makes the encoder refuse sooner. The
+  `CpuRoundTrip` validation decode still uses the decoder's 512 MiB cap, so
+  an image whose decode needs more must use `J2kEncodeValidation::External`.
+  ([#335](https://github.com/frames-sg/j2k/issues/335))
 
 - `j2k-native` now rejects encode requests with more than 7 guard bits,
   which do not fit in the JPEG 2000 quantization marker field. Such requests
@@ -422,62 +485,8 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   non-conformant frames some encoders write and emits a
   `RecoveredImageWarning`.
 
-### C and C++
-
-- Decode full images on the Apple GPU with the optional `metal` feature.
-  `j2k_decoder_metal_init` creates one persistent Metal session per decoder
-  and `j2k_decoder_metal_decode_into` reuses it, strictly without CPU
-  fallback. Both symbols are exported in every build and return
-  `J2K_UNSUPPORTED` when the feature is off; every failure leaves the output
-  untouched. C++ adds `decoder::metal_init` and
-  `decoder::metal_decode_into`.
-- Build `libj2k_c.a` beside the shared library for consumers that link the C
-  ABI statically. Binary packages ship the static archive as `lib/libj2k.a`
-  alongside the versioned shared library, and the CMake package exports
-  `J2K::j2k_static` with `J2K_STATIC` and the archive's private link
-  libraries.
-- Keep a decoder across codestreams with `j2k_decoder_feed`, which keeps its
-  threads, settings, and limits and replaces the input only after the new
-  headers pass inspection. Report the compressed transfer syntax with
-  `j2k_decoder_transfer_syntax` (`J2K_SYNTAX_*`: `J2K_SYNTAX_UNKNOWN` = 0,
-  `J2K_SYNTAX_JPEG2000_LOSSLESS` = 1, `J2K_SYNTAX_JPEG2000_LOSSY` = 2,
-  `J2K_SYNTAX_HT_JPEG2000_LOSSLESS` = 3, `J2K_SYNTAX_HT_JPEG2000_LOSSY` = 4,
-  or `J2K_SYNTAX_OTHER` = 5); callers must check the status before interpreting
-  a `J2K_SYNTAX_*` output. C++ adds `decoder::feed` and
-  `decoder::transfer_syntax`.
-- Decode a full image through the core whole-image decoder with
-  `j2k_decoder_output_info_native` and `j2k_decoder_decode_full_into`, which
-  skip the batch engine's per-image planning for raw one- or
-  three-component unsigned 8- to 16-bit images without uniform component
-  subsampling (mixed sampling stays supported). The output samples and stride
-  contract match `j2k_decoder_decode_into`. C++ adds
-  `decoder::output_info_native` and `decoder::decode_full_into`.
-- C and C++ whole-image batch, region, and row decodes now support JPEG 2000
-  images whose components all share a subsampling factor. Output layouts
-  report the component grid's dimensions and row size. Regions still use
-  full-resolution image coordinates.
-
-- Each GitHub release now has prebuilt C/C++ packages for Linux x86-64 and
-  arm64 (glibc 2.28 or newer), macOS 11 or newer on Apple silicon, and
-  Windows x86-64 (MSVC), each with a SHA-256 checksum, so C and C++ programs
-  no longer need a Rust toolchain to build J2K. The Windows package holds
-  `bin/j2k.dll` and its import library `lib/j2k.dll.lib`, and the
-  quickstart covers downloading, checking and linking each one.
-- `J2K_OPEN_PARTIAL` opens a codestream that may be cut off, and
-  `j2k_decoder_completeness` reports which reductions decode exactly. A decode
-  that needs missing data returns the new status `J2K_INCOMPLETE`.
-- `j2k_jpegls_inspect`, `j2k_jpegls_decode` and `j2k_jpegls_encode` read and
-  write JPEG-LS codestreams, and `j2k_rle_decode` and `j2k_rle_encode` DICOM
-  RLE frames, with C++ wrappers in `j2k.hpp`. `J2K_RLE_LENIENT` accepts the
-  non-conformant RLE frames some encoders write and reports what it accepted.
-
 ### Build and licensing
 
-- The minimum supported Rust version is 1.97, down from 1.99. `j2k-types` and
-  `j2k-codec-math` still build with Rust 1.96.
-- Python wheels and command-line builds use libz-sys 1.1.33, whose bundled
-  zlib fixes RUSTSEC-2026-0544. j2k calls only zlib's `inflate` and
-  `deflate`, not the affected `gzprintf` and `gzwrite`.
 - Every published crate now ships `LICENSE-MIT` and `LICENSE-APACHE`;
   `j2k-native` keeps Hayro's license texts as `LICENSE-MIT.Hayro` and
   `LICENSE-APACHE.Hayro`. `NOTICES.md` credits cuda-oxide, whose
