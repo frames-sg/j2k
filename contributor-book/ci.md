@@ -17,7 +17,7 @@ decides which of the other jobs are needed.
 | GitHub Actions verifier tests | always | Unit tests for the Python scripts in `scripts/`. |
 | Diff check | always | `git diff --check` on the pull request. |
 | Secret scan | always | gitleaks over the repository. |
-| Minimum supported Rust | always | `cargo check` of the workspace with the MSRV, and of the CUDA device crates with the CUDA-Oxide compiler. |
+| Minimum supported Rust | always | Checks the workspace and a `j2k-native` build with default features disabled on the MSRV. Checks the CUDA device crates with the CUDA-Oxide compiler. |
 | Rust quality | Rust changes | `cargo xtask fmt`, `clippy`, `clippy-strict`, `test`, `release-integrity`, `repo-lint`, and `x86-codegen-audit`. |
 | Documentation | documentation changes | `cargo xtask doc`, `release-integrity`, `public-support`, and `repo-lint`. |
 | Metal compile and pure tests | changes that can affect Metal | `cargo xtask metal-compile` on hosted macOS. |
