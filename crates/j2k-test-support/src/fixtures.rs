@@ -184,8 +184,8 @@ mod openjph;
 pub use generated_htj2k::{
     classic_j2k_gray8_fixture, generated_htj2k_rgba_fixture, htj2k_gray8_97_fixture,
     htj2k_gray8_fixture, htj2k_gray8_large_fixture, htj2k_rgb8_97_fixture, htj2k_rgb8_fixture,
-    htj2k_rgb8_fixture_with_pixels, htj2k_rgb8_pattern_fixture, Htj2kRgbaAlpha, Htj2kRgbaFixture,
-    Htj2kRgbaSampleProfile, Htj2kRgbaSamples,
+    htj2k_rgb8_fixture_with_pixels, htj2k_rgb8_pattern_fixture, shared_sampling_j2k_fixture,
+    Htj2kRgbaAlpha, Htj2kRgbaFixture, Htj2kRgbaSampleProfile, Htj2kRgbaSamples,
 };
 pub use jp2::{
     minimal_j2k_codestream, minimal_jp2, rewrite_j2k_component_sampling, wrap_jp2_codestream,

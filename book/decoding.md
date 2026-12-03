@@ -33,6 +33,21 @@ A decode that fails part-way can leave the first rows of your buffer written.
 `J2kDecoder::inspect(&bytes)` reads the image's size, components, bit depth,
 color space, and tiling without decoding.
 
+When every component shares one sampling factor other than 1 (`XRsiz` or
+`YRsiz` above 1 in every component), decodes produce that smaller component
+grid rather than the image size `info()` reports. Regions are still given in
+image coordinates, and a region decode writes the component samples inside
+the region: across, those from `ceil(x / XRsiz)` up to `ceil((x + w) /
+XRsiz)`, and likewise down, counted on the reference grid so that an image
+origin shifts them (ITU-T T.800 B.2). That is the area `opj_decompress -d`
+decodes. A reduced region then covers the reduced samples that overlap
+those. The returned outcome's `decoded` rectangle gives what the decode
+wrote, in component-grid coordinates, and
+`reference_grid().reduced_region(region, levels)` gives it before decoding;
+a buffer of the requested region's size is large enough. A region that holds
+no component sample, such as one column between two sampled columns,
+returns an unsupported error.
+
 ## Output sample conversion
 
 `PixelFormat` has gray, RGB, and RGBA layouts with `*8`, `*16`, and signed
@@ -173,11 +188,14 @@ and reduced. Output is gray, RGB, or RGBA as `U8`, `U16`, or `I16` samples,
 in NCHW or NHWC, without padding.
 
 Components with different sampling factors are replicated onto the image
-grid. Images whose components all share one subsampling, other component
-counts, mixed precision or signedness, and precision above 16 bits can't be
-batched; use the component-plane calls for those. `prepare` parses a batch
-once, and `decode_prepared` decodes it as often as you like, for example once
-per training epoch.
+grid. Images whose components all share one sampling factor other than 1
+decode on their component grid, as single-image decodes do: the group's
+dimensions and each `decoded_rects()` entry are on that grid, and
+`PreparedImage::reference_grid().output_sampling` gives the sampling. Other
+component counts, mixed precision or signedness, and precision above 16 bits
+can't be batched; use the component-plane calls for those. `prepare` parses
+a batch once, and `decode_prepared` decodes it as often as you like, for
+example once per training epoch.
 
 To decode several regions of one image without parsing it again, prepare it
 with `EncodedImage::operation_source` and pass `PreparedImageOperation`s,
@@ -191,6 +209,7 @@ take the same operations:
 | Output limit and cancellation | Yes | Yes | Yes |
 | Working-memory limit | Yes | No (`Unsupported`) | No (`Unsupported`) |
 | Components with different sampling | Yes | Full-image RGB only | No |
+| Components that all share one sampling other than 1 | Yes | No | No |
 
 Geometry, sample values, and grouping are the same on all three. On a GPU,
 cancellation is checked during preparation and before each group is

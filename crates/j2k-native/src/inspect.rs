@@ -219,6 +219,10 @@ pub struct J2kCodestreamReferenceGrid {
     pub tile_origin: (u32, u32),
     /// Nominal width and height of a tile (`XTsiz`, `YTsiz`).
     pub tile_size: (u32, u32),
+    /// The sampling (`XRsiz`, `YRsiz`) of the grid decodes write: the one
+    /// every component shares, or `(1, 1)` when the components' samplings
+    /// differ and decodes upsample them onto the image area.
+    pub output_sampling: (u8, u8),
 }
 
 /// Inspect the coding-style defaults of a codestream's main-header COD
@@ -363,6 +367,11 @@ fn inspect_main_header(input: &[u8]) -> Result<InspectedMainHeader, J2kCodestrea
         image_size: siz.dimensions,
         tile_origin: siz.tile_origin,
         tile_size: siz.tile_size,
+        output_sampling: crate::image::shared_sampling(
+            siz.component_info
+                .iter()
+                .map(|component| (component.x_rsiz, component.y_rsiz)),
+        ),
     };
     Ok(InspectedMainHeader {
         cod,

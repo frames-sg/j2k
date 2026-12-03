@@ -10,7 +10,7 @@ use crate::{
     },
     scratch::J2kScratchPool,
     view::component_handoff_image_bytes,
-    J2kError,
+    J2kError, J2kReferenceGrid,
 };
 use j2k_core::{PixelFormat, Rect, Unsupported};
 
@@ -27,33 +27,18 @@ pub(super) fn reduction_denominator(levels: u8) -> Result<u32, J2kError> {
         .ok_or_else(|| unsupported(UNREPRESENTABLE_REDUCTION))
 }
 
+/// Check that `image` is the reduction by `denominator` of the image
+/// `grid` places: the native decoder honoured the reduction exactly.
 pub(super) fn validate_reduced_image_dimensions(
     image: &Image<'_>,
-    source_dimensions: (u32, u32),
+    grid: J2kReferenceGrid,
     denominator: u32,
 ) -> Result<(), J2kError> {
-    let expected = image_covering(
-        image,
-        source_dimensions,
-        Rect::full(source_dimensions),
-        denominator,
-    );
+    let expected = reference_grid_covering(grid, Rect::full(grid.image_size), denominator);
     if (image.width(), image.height()) != (expected.w, expected.h) {
         return Err(unsupported(INEXACT_REDUCTION));
     }
     Ok(())
-}
-
-/// The samples of `image`'s reduction by `denominator` whose reference-grid
-/// footprints overlap region `rect` of the full-resolution image of `size`,
-/// in reduced image coordinates (see [`reference_grid_covering`]).
-pub(super) fn image_covering(
-    image: &Image<'_>,
-    size: (u32, u32),
-    rect: Rect,
-    denominator: u32,
-) -> Rect {
-    reference_grid_covering(image.image_origin(), size, rect, denominator)
 }
 
 impl J2kDecoder<'_> {
@@ -82,7 +67,7 @@ impl J2kDecoder<'_> {
             self.ensure_image_at_reduction(reduction_levels)?;
             self.native_context.release_reusable_allocations();
             let image = self.cached_image()?;
-            validate_reduced_image_dimensions(image, self.info.dimensions, denominator)?;
+            validate_reduced_image_dimensions(image, self.reference_grid, denominator)?;
             let planes_budget = match self.full_decode_planes_budget() {
                 PlanesBudget::Default => j2k_native::DEFAULT_MAX_DECODE_BYTES,
                 PlanesBudget::Fixed(bytes) => bytes,

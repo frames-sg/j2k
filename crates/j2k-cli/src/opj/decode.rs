@@ -75,7 +75,9 @@ pub(crate) fn decode(
 /// at all: samples deeper than 16 bits, which its PNM, PNG and TIFF writers
 /// refuse, and components that differ in sampling, precision or signedness,
 /// which its PNM writer splits into one file per component and its PNG and
-/// TIFF writers refuse.
+/// TIFF writers refuse. Components that all share a sampling other than
+/// `(1, 1)` are refused too: this command doesn't write their component
+/// grid at its own precision.
 fn check_components(components: &[J2kComponentInfo]) -> Result<(), String> {
     let Some(first) = components.first() else {
         return Err("the image has no components".into());
@@ -103,6 +105,13 @@ fn check_components(components: &[J2kComponentInfo]) -> Result<(), String> {
              only images whose components share them"
                 .into(),
         );
+    }
+    if (first.x_rsiz, first.y_rsiz) != (1, 1) {
+        return Err(format!(
+            "every component is subsampled {}x{}; this command doesn't decode uniformly \
+             subsampled images",
+            first.x_rsiz, first.y_rsiz
+        ));
     }
     Ok(())
 }
@@ -455,6 +464,9 @@ mod tests {
             assert!(error.contains("components differ"), "{error}");
         }
         assert!(check_components(&[]).is_err());
+        let subsampled = [component(8, false, (2, 1)); 3];
+        let error = check_components(&subsampled).expect_err("uniformly subsampled");
+        assert!(error.contains("subsampled 2x1"), "{error}");
     }
 
     #[test]

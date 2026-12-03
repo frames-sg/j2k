@@ -285,11 +285,11 @@ fn pack_direct_8_bit_at<S: Simd>(
     let num_components = components.len();
     let mut output_iter = buf.iter_mut();
     match num_components {
-        // Gray-scale.
+        // Gray-scale. The plane's SIMD padding past its samples is not
+        // output: a caller's longer buffer keeps its bytes there.
         1 => {
             for (output, input) in output_iter.zip(
-                components[0]
-                    .container
+                components[0].container[..sample_count]
                     .iter()
                     .map(|sample| policy.quantize(&components[0], *sample)),
             ) {

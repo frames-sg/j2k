@@ -708,6 +708,27 @@ fn decode_into_rejects_short_output_buffer() {
     );
 }
 
+/// A gray plane is padded to whole SIMD blocks past its samples. Packing it
+/// into a buffer longer than the image must write the image's samples only:
+/// it once also wrote the padding's zeros past them.
+#[test]
+fn decode_into_writes_only_the_samples_of_a_gray_image() {
+    let pixels: Vec<u8> = (0..25).map(|value| value * 9 + 3).collect();
+    let options = EncodeOptions {
+        reversible: true,
+        num_decomposition_levels: 1,
+        ..EncodeOptions::default()
+    };
+    let bytes = encode(&pixels, 5, 5, 1, 8, false, &options).expect("encode");
+    let image = Image::new(&bytes, &DecodeSettings::default()).expect("image");
+    let mut output = vec![0xa5; 40];
+    image
+        .decode_into(&mut output, &mut DecoderContext::default())
+        .expect("decode");
+    assert_eq!(output[..25], pixels[..]);
+    assert_eq!(output[25..], [0xa5; 15]);
+}
+
 fn fixture_multi_block() -> Vec<u8> {
     let pixels: Vec<u8> = (0..64).collect();
     let options = EncodeOptions {

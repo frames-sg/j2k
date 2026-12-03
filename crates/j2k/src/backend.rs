@@ -71,10 +71,13 @@ pub(crate) fn inspect_info(bytes: &[u8]) -> Result<Info, J2kError> {
     Ok(inspect_info_from_image(&image))
 }
 
+/// The summary of `image`, a native image at full resolution, as the header
+/// parser reports it: `dimensions` is the image area, not the smaller grid
+/// decodes write when every component shares one sampling.
 pub(crate) fn inspect_info_from_image(image: &Image<'_>) -> Info {
     let components = image.color_space().num_channels() + u16::from(image.has_alpha());
     Info {
-        dimensions: (image.width(), image.height()),
+        dimensions: image.image_area_size(),
         components,
         colorspace: map_colorspace(image.color_space()),
         bit_depth: image.original_bit_depth(),

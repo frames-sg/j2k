@@ -260,3 +260,60 @@ pub fn classic_j2k_gray8_fixture(width: u32, height: u32) -> Vec<u8> {
     j2k_native::encode(&pixels, width, height, 1, 8, false, &options)
         .expect("encode classic J2K grayscale fixture")
 }
+
+/// A lossless `size` image of `components` 8-bit components that all share
+/// `sampling`, coded with two decomposition levels on the grid those
+/// components lie on, and its samples on that grid, interleaved.
+///
+/// # Panics
+///
+/// Panics if the native encoder rejects the image.
+#[cfg(feature = "j2k-native-fixtures")]
+#[must_use]
+pub fn shared_sampling_j2k_fixture(
+    components: u16,
+    sampling: (u8, u8),
+    size: (u32, u32),
+    use_ht_block_coding: bool,
+) -> (Vec<u8>, Vec<u8>) {
+    let grid = (
+        size.0.div_ceil(u32::from(sampling.0)),
+        size.1.div_ceil(u32::from(sampling.1)),
+    );
+    let samples = (0..u32::from(components))
+        .map(|component| {
+            (0..grid.0 * grid.1)
+                .map(|index| {
+                    u8::try_from((index * 37 + component * 91 + index / grid.0 * 11) % 256)
+                        .expect("sample fits u8")
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let planes = samples
+        .iter()
+        .map(|data| j2k_native::EncodeTypedComponentPlane {
+            data,
+            x_rsiz: sampling.0,
+            y_rsiz: sampling.1,
+            bit_depth: 8,
+            signed: false,
+        })
+        .collect::<Vec<_>>();
+    let codestream = j2k_native::encode_typed_component_planes_53(
+        &planes,
+        size.0,
+        size.1,
+        &j2k_native::EncodeOptions {
+            num_decomposition_levels: 2,
+            use_mct: false,
+            use_ht_block_coding,
+            ..j2k_native::EncodeOptions::default()
+        },
+    )
+    .expect("encode shared-sampling fixture");
+    let pixels = (0..(grid.0 * grid.1) as usize)
+        .flat_map(|index| samples.iter().map(move |plane| plane[index]))
+        .collect();
+    (codestream, pixels)
+}

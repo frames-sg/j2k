@@ -25,11 +25,12 @@ versioned with, through the batch route and the core whole-image route.
 | Platforms | Prebuilt packages for Linux x86-64 and arm64 with glibc 2.28 or newer, macOS 11 or newer on Apple silicon, and Windows x86-64 for MSVC. Each package runs only on its own platform. Linux and macOS packages also hold a static archive. A package you build yourself works on the host it was built on, and on Linux needs that host's glibc or newer |
 | Consumers | C11 and C++17, through CMake (`J2K::j2k`, or `J2K::j2k_static` on Linux and macOS) or, on Linux and macOS, pkg-config (`j2k`). Packages need no Rust toolchain |
 
-Native pixel decoding rejects ICC-tagged and palette-mapped images, mixed
-precision or signedness, precision above 16 bits, unsupported colors or
-component counts, and images whose components are all subsampled alike so
-that none covers the image grid. Components with different supported
-sampling factors are replicated onto the output grid. sRGB operations accept
+The general native decode, native region operations, and row streaming reject ICC-tagged and palette-mapped images, mixed
+precision or signedness, precision above 16 bits, and unsupported colors or
+component counts. Components with different sampling factors are replicated
+onto the image grid. When every component shares one sampling factor other
+than 1, these routes write the smaller component grid. The direct whole-image
+and Metal entry points return `J2K_UNSUPPORTED` for this layout. sRGB operations accept
 more color representations through the general Rust decoder. They
 un-premultiply premultiplied samples at the source precision before sYCC
 conversion, and reject premultiplied CIE Lab and premultiplied subsampled or

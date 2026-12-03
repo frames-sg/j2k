@@ -157,6 +157,18 @@ where `x0` is the image origin. `j2k_image_info` reports the origin
 (`image_x0`, `image_y0`) and the tile grid (`tile_x0`, `tile_y0`,
 `tile_width`, `tile_height`), so you can align regions with tiles.
 
+When every component shares one sampling factor other than 1
+(`j2k_decoder_component_info` reports `sampling_x` and `sampling_y`),
+decodes write the grid those components lie on, which is smaller than the
+image size `j2k_image_info` reports. A region covers the component samples
+it holds: across, those from `ceil((x0 + x) / sampling_x)` up to
+`ceil((x0 + x + width) / sampling_x)`, and likewise down. The output
+rectangle is relative to the first component sample in the image: subtract
+`ceil(x0 / sampling_x)` from horizontal sample indices and
+`ceil(y0 / sampling_y)` from vertical indices. A region between two samples
+returns `J2K_UNSUPPORTED`. `j2k_decoder_row_info` and `j2k_decoder_decode_rows`
+deliver that grid's rows.
+
 ## Exact region operations
 
 `j2k_decoder_plan_region` takes a `j2k_operation_options`

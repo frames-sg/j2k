@@ -118,9 +118,12 @@ pub struct J2kRegionDecodePlan {
     pub reference_grid: J2kReferenceGrid,
     /// Requested rectangle relative to the full-resolution image's origin.
     pub source_region: Rect,
-    /// Covered rectangle relative to the reduced image's origin.
+    /// Covered rectangle relative to the reduced image's origin, on the grid
+    /// decodes write (see [`J2kReferenceGrid::reduced_region`]).
     pub output_region: Rect,
-    /// Complete image dimensions at the requested reduction.
+    /// Complete image dimensions at the requested reduction: of the
+    /// component grid when every component shares one sampling other than
+    /// `(1, 1)`.
     pub reduced_image_dimensions: (u32, u32),
     /// Exact number of discarded JPEG 2000 resolution levels.
     pub reduction_levels: u8,
@@ -331,7 +334,7 @@ impl J2kDecoder<'_> {
         check_icc_working_control(image, control)?;
         super::deep_scale::validate_reduced_image_dimensions(
             image,
-            self.info.dimensions,
+            grid,
             super::deep_scale::reduction_denominator(reduction_levels)?,
         )?;
         plan_packed_region(

@@ -31,6 +31,7 @@ pub(crate) fn parse_reference_grid(input: &[u8]) -> Result<crate::J2kReferenceGr
         image_size: grid.image_size,
         tile_origin: grid.tile_origin,
         tile_size: grid.tile_size,
+        output_sampling: grid.output_sampling,
     })
 }
 

@@ -126,12 +126,13 @@ image is `[C, H, W]` (NCHW) or `[H, W, C]` (NHWC); batches add a leading `N`.
   image's decomposition levels.
 - Decoding handles gray, RGB and RGBA up to 16 bits, unsigned or signed.
   Components with different sampling factors are replicated onto the image
-  grid. No orientation, normalization, resizing, padding or alpha compositing
-  is applied.
-- Pixel decoding rejects ICC-tagged and palette images, images whose
-  components are all subsampled alike, mixed precision or signedness, and
-  samples deeper than 16 bits. `decode_srgb8` handles ICC and palette images,
-  and `inspect` still describes the rest.
+  grid. When every component shares one sampling factor other than 1, the
+  output is that smaller component grid, and a region covers the component
+  samples it holds. No orientation, normalization, resizing, padding or
+  alpha compositing is applied.
+- Pixel decoding rejects ICC-tagged and palette images, mixed precision or
+  signedness, and samples deeper than 16 bits. `decode_srgb8` handles ICC
+  and palette images; `inspect` still describes the rest.
 
 Every decode, inspection and planning call takes `bytes` or any
 one-dimensional, C-contiguous buffer of unsigned bytes (`bytearray`,

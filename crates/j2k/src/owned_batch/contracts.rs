@@ -99,21 +99,23 @@ impl EncodedImage {
 
     /// Construct an input prepared only as a source for exact operations
     /// ([`crate::PreparedImageOperation`]), which choose their own region and
-    /// reduction. Its own request is the smallest region, so preparation builds
-    /// no image-sized plan for it.
+    /// reduction. Its own request is the smallest region that holds a sample,
+    /// so preparation builds no image-sized plan for it: the image's first
+    /// pixel, or, when every component shares one sampling, its first pixels
+    /// up to one sampling step, which hold one component sample wherever the
+    /// image lies on the reference grid.
     #[must_use]
     pub fn operation_source(bytes: Arc<[u8]>) -> Self {
-        Self::new(
-            bytes,
-            DecodeRequest::Region {
-                roi: Rect {
-                    x: 0,
-                    y: 0,
-                    w: 1,
-                    h: 1,
-                },
-            },
-        )
+        // An input whose header doesn't parse fails in preparation, with
+        // that error.
+        let (w, h) = crate::J2kDecoder::inspect_reference_grid(&bytes).map_or((1, 1), |grid| {
+            (
+                u32::from(grid.output_sampling.0).clamp(1, grid.image_size.0.max(1)),
+                u32::from(grid.output_sampling.1).clamp(1, grid.image_size.1.max(1)),
+            )
+        });
+        let roi = Rect { x: 0, y: 0, w, h };
+        Self::new(bytes, DecodeRequest::Region { roi })
     }
 }
 

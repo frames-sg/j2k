@@ -81,8 +81,8 @@ pub use fixtures::{
 pub use fixtures::{
     classic_j2k_gray8_fixture, generated_htj2k_rgba_fixture, htj2k_gray8_97_fixture,
     htj2k_gray8_fixture, htj2k_gray8_large_fixture, htj2k_rgb8_97_fixture, htj2k_rgb8_fixture,
-    htj2k_rgb8_fixture_with_pixels, htj2k_rgb8_pattern_fixture, Htj2kRgbaAlpha, Htj2kRgbaFixture,
-    Htj2kRgbaSampleProfile, Htj2kRgbaSamples,
+    htj2k_rgb8_fixture_with_pixels, htj2k_rgb8_pattern_fixture, shared_sampling_j2k_fixture,
+    Htj2kRgbaAlpha, Htj2kRgbaFixture, Htj2kRgbaSampleProfile, Htj2kRgbaSamples,
 };
 pub use gpu_gate::{
     gpu_device_unavailable_is_skip, gpu_test_gate, GPU_TEST_SKIP_LOG_ENV, GPU_TEST_SKIP_MARKER,

@@ -427,3 +427,175 @@ fn normalized_exact_decode_returns_actual_lenient_warnings() {
         assert_eq!(j2k_decoder_close(&raw mut decoder, &raw mut error), J2K_OK);
     }
 }
+
+/// Regions of an image whose components all share a sampling other than
+/// `(1, 1)` cover the component samples they hold. The sRGB operation plans
+/// and decodes that rectangle of the component grid, as the Rust decoder
+/// does, at full and reduced resolution, and so does the native operation,
+/// in the samples' own type. Both were once unsupported for such images.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one FFI lifecycle checks the sRGB and native operations of one decoder at two reductions"
+)]
+fn shared_sampling_regions_cover_their_component_samples() {
+    // A 23x17 image sampled every second column: a 12x17 component grid.
+    let (bytes, pixels) = j2k_test_support::shared_sampling_j2k_fixture(1, (2, 1), (23, 17), false);
+    let roi = j2k::Rect {
+        x: 3,
+        y: 2,
+        w: 11,
+        h: 9,
+    };
+    let mut decoder = ptr::null_mut();
+    let mut error = J2kCError::default();
+    // SAFETY: Valid disjoint initialized arguments; the live decoder is used serially.
+    unsafe {
+        assert_eq!(
+            j2k_decoder_open(
+                bytes.as_ptr(),
+                bytes.len(),
+                ptr::null(),
+                &raw mut decoder,
+                &raw mut error
+            ),
+            J2K_OK
+        );
+        for reduction in [0_u8, 1] {
+            let mut rust = j2k::J2kDecoder::new(&bytes).unwrap();
+            let covered = rust
+                .reference_grid()
+                .reduced_region(roi, reduction)
+                .unwrap();
+            let expected = rust
+                .decode_region_srgb8_at_reduction(roi, reduction)
+                .unwrap();
+            if reduction == 0 {
+                // Columns ceil(3 / 2) = 2 up to ceil(14 / 2) = 7.
+                assert_eq!(
+                    covered,
+                    j2k::Rect {
+                        x: 2,
+                        y: 2,
+                        w: 5,
+                        h: 9
+                    }
+                );
+                let grid_rows = (2..11).flat_map(|y| &pixels[y * 12 + 2..y * 12 + 7]);
+                assert!(expected.data().iter().eq(grid_rows));
+            }
+            let options = J2kCOperationOptions {
+                x: roi.x,
+                y: roi.y,
+                width: roi.w,
+                height: roi.h,
+                reduction: u32::from(reduction),
+                interpretation: J2K_INTERPRETATION_SRGB8,
+                ..Default::default()
+            };
+            let mut plan = J2kCRegionPlan::default();
+            assert_eq!(
+                j2k_decoder_plan_region(decoder, &raw const options, &raw mut plan, &raw mut error),
+                J2K_OK,
+                "reduction {reduction}"
+            );
+            assert_eq!(
+                (
+                    plan.output.x,
+                    plan.output.y,
+                    plan.output.width,
+                    plan.output.height
+                ),
+                (covered.x, covered.y, covered.w, covered.h),
+                "reduction {reduction}"
+            );
+            let mut output = vec![0; usize::try_from(plan.output.buffer_bytes).unwrap()];
+            assert_eq!(
+                j2k_decoder_decode_region_into(
+                    decoder,
+                    &raw const options,
+                    output.as_mut_ptr(),
+                    output.len(),
+                    usize::try_from(plan.output.row_bytes).unwrap(),
+                    &raw mut plan.output,
+                    &raw mut error
+                ),
+                J2K_OK,
+                "reduction {reduction}"
+            );
+            assert_eq!(output, expected.data(), "reduction {reduction}");
+
+            // The image is 8-bit gray, so its native samples are the sRGB
+            // operation's bytes.
+            let native = J2kCOperationOptions {
+                interpretation: J2K_INTERPRETATION_NATIVE,
+                ..options
+            };
+            let mut native_plan = J2kCRegionPlan::default();
+            assert_eq!(
+                j2k_decoder_plan_region(
+                    decoder,
+                    &raw const native,
+                    &raw mut native_plan,
+                    &raw mut error
+                ),
+                J2K_OK,
+                "native at reduction {reduction}"
+            );
+            assert_eq!(
+                (
+                    native_plan.output.x,
+                    native_plan.output.y,
+                    native_plan.output.width,
+                    native_plan.output.height,
+                    native_plan.output.row_bytes,
+                    native_plan.output.buffer_bytes
+                ),
+                (
+                    covered.x,
+                    covered.y,
+                    covered.w,
+                    covered.h,
+                    u64::from(covered.w),
+                    u64::from(covered.w) * u64::from(covered.h)
+                ),
+                "native at reduction {reduction}"
+            );
+            let mut native_output = vec![0; output.len()];
+            assert_eq!(
+                j2k_decoder_decode_region_into(
+                    decoder,
+                    &raw const native,
+                    native_output.as_mut_ptr(),
+                    native_output.len(),
+                    usize::try_from(native_plan.output.row_bytes).unwrap(),
+                    &raw mut native_plan.output,
+                    &raw mut error
+                ),
+                J2K_OK,
+                "native at reduction {reduction}"
+            );
+            assert_eq!(native_output, output, "native at reduction {reduction}");
+        }
+        // A region between two sampled columns holds no sample.
+        let sample_less = J2kCOperationOptions {
+            x: 1,
+            y: 0,
+            width: 1,
+            height: 1,
+            interpretation: J2K_INTERPRETATION_NATIVE,
+            ..Default::default()
+        };
+        let mut plan = J2kCRegionPlan::default();
+        assert_eq!(
+            j2k_decoder_plan_region(
+                decoder,
+                &raw const sample_less,
+                &raw mut plan,
+                &raw mut error
+            ),
+            J2K_UNSUPPORTED
+        );
+        assert_eq!(j2k_decoder_close(&raw mut decoder, &raw mut error), J2K_OK);
+    }
+}

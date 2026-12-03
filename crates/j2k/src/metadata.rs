@@ -17,13 +17,19 @@ pub struct J2kComponentInfo {
 }
 
 /// Where an image and its tiles lie on the JPEG 2000 reference grid (the SIZ
-/// marker's origins and sizes), in full-resolution reference-grid units.
+/// marker's origins, sizes and component sampling), in full-resolution
+/// reference-grid units.
 ///
 /// Image coordinates elsewhere in this crate count from the image area's own
 /// corner, `image_origin`. A reduction by `s` spans
 /// `[ceil(origin / s), ceil((origin + size) / s))` on each axis (ITU-T T.800
 /// B.5), so an origin that is not a multiple of `s` moves the reduced grid
 /// against the image's own; see [`crate::DeviceDecodePlan::for_reference_grid`].
+///
+/// When every component shares one sampling `r` other than `(1, 1)`
+/// ([`Self::output_sampling`]), decodes write the grid those components lie
+/// on instead (B.2): `[ceil(origin / r), ceil((origin + size) / r))` at full
+/// resolution, reduced in turn by `s`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct J2kReferenceGrid {
@@ -35,6 +41,10 @@ pub struct J2kReferenceGrid {
     pub tile_origin: (u32, u32),
     /// Nominal width and height of a tile (`XTsiz`, `YTsiz`).
     pub tile_size: (u32, u32),
+    /// The sampling (`XRsiz`, `YRsiz`) of the grid decodes write: the one
+    /// every component shares, or `(1, 1)` when the components' samplings
+    /// differ and decodes upsample them onto the image area.
+    pub output_sampling: (u8, u8),
 }
 
 impl J2kReferenceGrid {
@@ -47,10 +57,12 @@ impl J2kReferenceGrid {
             image_size,
             tile_origin,
             tile_size,
+            output_sampling: image.output_sampling(),
         }
     }
 
-    /// The grid of an image of `image_size` at the grid's origin, in one tile.
+    /// The grid of an image of `image_size` at the grid's origin, in one
+    /// tile, whose decodes write the image area.
     #[must_use]
     pub const fn at_origin(image_size: (u32, u32)) -> Self {
         Self {
@@ -58,6 +70,7 @@ impl J2kReferenceGrid {
             image_size,
             tile_origin: (0, 0),
             tile_size: image_size,
+            output_sampling: (1, 1),
         }
     }
 
@@ -70,47 +83,69 @@ impl J2kReferenceGrid {
         )
     }
 
-    /// The samples of the image reduced by `levels` resolution levels whose
-    /// reference-grid footprints overlap `region` of the full-resolution
-    /// image, in reduced image coordinates: what a reduced decode of
-    /// `region` covers. `None` when `region` is empty or leaves the image, or
+    /// The samples of the image reduced by `levels` resolution levels that a
+    /// decode of `region` of the full-resolution image covers, in reduced
+    /// image coordinates: those whose reference-grid footprints overlap
+    /// `region`. `None` when `region` is empty or leaves the image, or
     /// `levels` is 32 or more.
+    ///
+    /// When every component shares one sampling `r` other than `(1, 1)`,
+    /// decodes write those components' grid, and the result covers the
+    /// component samples `region` holds: on each axis those at
+    /// `[ceil((origin + x) / r), ceil((origin + x + w) / r))` (ITU-T T.800
+    /// B.2), counted from `ceil(origin / r)`, then the reduced samples whose
+    /// footprints overlap them. It is empty when `region` holds no component
+    /// sample.
     #[must_use]
     pub fn reduced_region(&self, region: j2k_core::Rect, levels: u8) -> Option<j2k_core::Rect> {
         let denominator = 1_u32.checked_shl(u32::from(levels))?;
         (region.w > 0 && region.h > 0 && region.is_within(self.image_size)).then(|| {
-            crate::adapter::device_plan::reference_grid_covering(
-                self.image_origin,
-                self.image_size,
-                region,
-                denominator,
-            )
+            crate::adapter::device_plan::reference_grid_covering(*self, region, denominator)
         })
     }
 
     /// The samples of the image reduced by `levels` resolution levels that
     /// lie inside `region` of the full-resolution image, in reduced image
-    /// coordinates. Each axis spans `[ceil((origin + x) / s), ceil((origin +
-    /// x + w) / s))` of the reduced reference grid (ITU-T T.800 B.5), the
-    /// area `opj_decompress -d` decodes. The result lies within
-    /// [`Self::reduced_region`], which also counts samples whose footprints
-    /// only partly overlap `region`, and it can be empty. `None` when
-    /// `region` is empty or leaves the image, or `levels` is 32 or more.
+    /// coordinates. Each axis spans `[ceil((origin + x) / d), ceil((origin +
+    /// x + w) / d))` of the reduced reference grid (ITU-T T.800 B.2 and
+    /// B.5), where `d` is `2^levels` times the axis's
+    /// [`Self::output_sampling`]: the area `opj_decompress -d` decodes. The
+    /// result lies within [`Self::reduced_region`], which also counts samples
+    /// whose footprints only partly overlap `region`, and it can be empty.
+    /// `None` when `region` is empty or leaves the image, or `levels` is 32
+    /// or more.
     #[must_use]
     pub fn reduced_area(&self, region: j2k_core::Rect, levels: u8) -> Option<j2k_core::Rect> {
         let denominator = 1_u32.checked_shl(u32::from(levels))?;
         (region.w > 0 && region.h > 0 && region.is_within(self.image_size)).then(|| {
-            let (x, w) = area_axis(region.x, region.w, self.image_origin.0, denominator);
-            let (y, h) = area_axis(region.y, region.h, self.image_origin.1, denominator);
+            let axis = |start, length, origin, sampling: u8| {
+                area_axis(
+                    start,
+                    length,
+                    origin,
+                    u64::from(denominator) * u64::from(sampling.max(1)),
+                )
+            };
+            let (x, w) = axis(
+                region.x,
+                region.w,
+                self.image_origin.0,
+                self.output_sampling.0,
+            );
+            let (y, h) = axis(
+                region.y,
+                region.h,
+                self.image_origin.1,
+                self.output_sampling.1,
+            );
             j2k_core::Rect { x, y, w, h }
         })
     }
 }
 
 /// [`J2kReferenceGrid::reduced_area`] on one axis: the first reduced sample,
-/// relative to the reduced image's `ceil(origin / s)`, and the count.
-fn area_axis(start: u32, length: u32, origin: u32, denominator: u32) -> (u32, u32) {
-    let denominator = u64::from(denominator);
+/// relative to the reduced image's `ceil(origin / d)`, and the count.
+fn area_axis(start: u32, length: u32, origin: u32, denominator: u64) -> (u32, u32) {
     let origin = u64::from(origin);
     let start = origin + u64::from(start);
     let low = start.div_ceil(denominator);

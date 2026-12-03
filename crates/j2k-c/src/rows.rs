@@ -44,14 +44,17 @@ impl Decoder {
             ));
         }
         // The codec classifies support and sample layout the same for any
-        // region, so a one-pixel request yields the layout without planning
-        // or limiting a whole-image output.
+        // region, so the smallest request that holds a sample yields the
+        // layout without planning or limiting a whole-image output: one
+        // pixel, or one step of the sampling every component shares.
+        let (width, height) = self.image_size();
+        let grid = self.reference_grid();
         let probe = self.prepare_layout(DecodeRequest::Region {
             roi: Rect {
                 x: 0,
                 y: 0,
-                w: 1,
-                h: 1,
+                w: u32::from(grid.output_sampling.0).clamp(1, width.max(1)),
+                h: u32::from(grid.output_sampling.1).clamp(1, height.max(1)),
             },
         })?;
         let sample_bytes = match (probe.sample_type, probe.precision) {
@@ -64,7 +67,12 @@ impl Decoder {
                 ))
             }
         };
-        let (width, height) = self.image_size();
+        // Rows cover the grid the decode writes: the image area, or the
+        // component grid when every component shares one sampling.
+        let rows = grid
+            .reduced_region(Rect::full((width, height)), 0)
+            .ok_or_else(|| Error::internal("the image area has no decode geometry"))?;
+        let (width, height) = (rows.w, rows.h);
         let row_bytes = u64::from(width) * u64::from(probe.channels) * sample_bytes;
         Ok(J2kCOutputInfo {
             x: 0,

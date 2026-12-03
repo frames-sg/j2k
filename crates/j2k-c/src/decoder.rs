@@ -429,7 +429,7 @@ impl Decoder {
     pub(crate) fn prepare(&mut self, options: J2kCDecodeOptions) -> Result<J2kCOutputInfo> {
         let request = decode_request(options)?;
         // Codec planning cost follows the declared geometry, so reject forged image or
-        // tile dimensions before planning when even one byte per pixel exceeds the limit.
+        // tile dimensions before planning when even one byte per output sample exceeds the limit.
         self.check_output_limit(self.minimum_output_bytes(options))?;
         let info = self.prepare_layout(request)?;
         // Row layout probes also populate the cache, without packed-output admission.
@@ -548,8 +548,9 @@ impl Decoder {
             .map_err(|_| Error::limit("output does not fit the host address space"))
     }
 
-    /// One byte per pixel of the requested area, clipped to the source, at the requested
-    /// resolution. Never exceeds the prepared `buffer_bytes` of a valid request.
+    /// One byte per sample position of the requested area, clipped to the source, at the
+    /// requested resolution, on the grid the decode writes. Never exceeds the prepared
+    /// `buffer_bytes` of a valid request.
     fn minimum_output_bytes(&self, options: J2kCDecodeOptions) -> u64 {
         let (width, height) = self.support.info.dimensions;
         let span = |start: u32, length: u32, end: u32| {
@@ -563,7 +564,11 @@ impl Decoder {
                 span(options.y, options.height, height),
             )
         };
-        (columns >> options.reduction) * (rows >> options.reduction)
+        // A span of pixels holds at least its length divided by the sampling
+        // every component shares, rounded down, of that grid's samples.
+        let (step_x, step_y) = self.grid.output_sampling;
+        ((columns / u64::from(step_x.max(1))) >> options.reduction)
+            * ((rows / u64::from(step_y.max(1))) >> options.reduction)
     }
 
     pub(crate) fn check_output_limit(&self, bytes: u64) -> Result<()> {
