@@ -48,6 +48,22 @@ struct DecodeOutputBytes {
     without_packet_cache: usize,
 }
 
+/// The sampling every one of `components` shares, or `(1, 1)` when they
+/// differ or there are none: the sampling of the grid decodes write. Decodes
+/// of components that share one sampling write the grid those components
+/// lie on (ITU-T T.800 B.2); other components are upsampled onto the image
+/// area.
+pub(crate) fn shared_sampling(mut components: impl Iterator<Item = (u8, u8)>) -> (u8, u8) {
+    let Some(first) = components.next() else {
+        return (1, 1);
+    };
+    if components.all(|sampling| sampling == first) {
+        first
+    } else {
+        (1, 1)
+    }
+}
+
 /// The error for input that starts with neither signature. A partial
 /// codestream shorter than a signature it begins is cut off, not foreign.
 pub(crate) fn unrecognized_signature(data: &[u8], settings: &DecodeSettings) -> crate::DecodeError {
@@ -701,6 +717,20 @@ impl<'a> Image<'a> {
         self.header.size_data.image_height()
     }
 
+    /// The image area's size on the full-resolution reference grid
+    /// (`Xsiz - XOsiz`, `Ysiz - YOsiz`), whatever sampling the components
+    /// share and whatever resolution this image decodes at. [`Self::width`]
+    /// and [`Self::height`] are the grid decodes write, which is smaller
+    /// when every component shares one sampling other than `(1, 1)`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn image_area_size(&self) -> (u32, u32) {
+        (
+            self.header.size_data.reference_image_width(),
+            self.header.size_data.reference_image_height(),
+        )
+    }
+
     /// The image area's offset on the full-resolution reference grid
     /// (`XOsiz`, `YOsiz`). A reduction by `s` spans
     /// `[ceil(origin / s), ceil(extent / s))` on each axis, so an origin that
@@ -713,6 +743,23 @@ impl<'a> Image<'a> {
             self.header.size_data.image_area_x_offset,
             self.header.size_data.image_area_y_offset,
         )
+    }
+
+    /// The sampling (`XRsiz`, `YRsiz`) of the grid decodes write: the one
+    /// every component shares, or `(1, 1)` when the components' samplings
+    /// differ and decodes upsample them onto the image area. On the
+    /// reference grid, a reduction by `s` of this image spans
+    /// `[ceil(origin / (r * s)), ceil(extent / (r * s)))` on an axis of
+    /// sampling `r` (ITU-T T.800 B.2 and B.5).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn output_sampling(&self) -> (u8, u8) {
+        shared_sampling(self.header.component_infos.iter().map(|component| {
+            (
+                component.size_info.horizontal_resolution,
+                component.size_info.vertical_resolution,
+            )
+        }))
     }
 
     /// The tile grid's offset on the full-resolution reference grid
