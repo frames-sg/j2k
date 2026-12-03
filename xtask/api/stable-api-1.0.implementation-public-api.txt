@@ -2636,6 +2636,7 @@ pub fn j2k_native::Image<'a>::decode_reversible_53_coefficients(&self) -> j2k_na
 pub fn j2k_native::Image<'a>::decode_reversible_53_coefficients_with_context(&self, &mut j2k_native::DecoderContext<'a>) -> j2k_native::Result<j2k_native::Reversible53CoefficientImage>
 pub fn j2k_native::Image<'a>::full_decode_planes_floor(&self, usize) -> j2k_native::Result<core::option::Option<usize>>
 pub fn j2k_native::Image<'a>::full_decode_planes_floor_with_operation_control(&self, usize, usize, &j2k_native::DecodeOperationControl) -> j2k_native::Result<core::option::Option<usize>>
+pub fn j2k_native::Image<'a>::image_area_size(&self) -> (u32, u32)
 pub fn j2k_native::Image<'a>::image_origin(&self) -> (u32, u32)
 pub fn j2k_native::Image<'a>::keep_ignored_components(&mut self)
 pub fn j2k_native::Image<'a>::max_reduction_levels(&self) -> j2k_native::Result<u8>
@@ -2644,6 +2645,7 @@ pub fn j2k_native::Image<'a>::new_with_operation_control(&'a [u8], &j2k_native::
 pub fn j2k_native::Image<'a>::new_with_reduction(&'a [u8], &j2k_native::DecodeSettings, u8) -> j2k_native::Result<Self>
 pub fn j2k_native::Image<'a>::new_with_reduction_and_retained_baseline(&'a [u8], &j2k_native::DecodeSettings, u8, usize) -> j2k_native::Result<Self>
 pub fn j2k_native::Image<'a>::new_with_retained_baseline(&'a [u8], &j2k_native::DecodeSettings, usize) -> j2k_native::Result<Self>
+pub fn j2k_native::Image<'a>::output_sampling(&self) -> (u8, u8)
 pub fn j2k_native::Image<'a>::output_tile_rects(&self) -> j2k_native::Result<alloc::vec::Vec<(u32, u32, u32, u32)>>
 pub fn j2k_native::Image<'a>::prepare_region_decoder_with_context<'image, 'context>(&'image self, &'context mut j2k_native::DecoderContext<'a>) -> j2k_native::Result<j2k_native::PreparedRegionDecoder<'image, 'context, 'a>>
 pub fn j2k_native::Image<'a>::primary_icc_profile(&self) -> core::option::Option<&[u8]>
