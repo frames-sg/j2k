@@ -43,6 +43,8 @@ pub(super) fn prepare_image(
             stage: BatchErrorStage::Prepare,
             source: Arc::new(source),
         })?;
+    // Classified now, before the native image is parsed; the dimensions are
+    // set below, on the grid the decode writes.
     let mut info = batch_group_info(&support, plan.output_dims(), options)?;
     let codestream =
         extract_j2k_codestream_payload(&input.bytes).map_err(|source| BatchItemError::Codec {
@@ -53,11 +55,6 @@ pub(super) fn prepare_image(
         offset: codestream.codestream_offset(),
         length: codestream.codestream().len(),
     };
-    if let Some(control) = control {
-        control
-            .check_output(info.output_bytes(1).unwrap_or(usize::MAX))
-            .map_err(prepare_error)?;
-    }
     // Check the main-header ladder here; plan construction below also checks
     // tile overrides. Neither failure can be repaired by a fallback decode.
     let native_image = native_image_at_scale(&input, options, plan.scale(), control, live_bytes)
@@ -73,6 +70,7 @@ pub(super) fn prepare_image(
         source: Arc::new(source),
     })?;
     info.dimensions = plan.output_dims();
+    check_planned_output(&info, control)?;
     let used_lenient_metadata_recovery = native_image.used_lenient_metadata_recovery();
     // The planned alpha must be the alpha the native decode writes.
     if (info.alpha != BatchAlpha::None) != native_image.has_alpha() {
@@ -126,6 +124,28 @@ pub(super) fn prepare_image(
         cpu_execution,
     };
     Ok((image, info, execution_shape))
+}
+
+/// Reject a planned output that holds no samples, or more than a control's
+/// output limit. When every component shares one sampling, a region between
+/// two of its samples holds none.
+fn check_planned_output(
+    info: &BatchGroupInfo,
+    control: Option<&J2kDecodeControl>,
+) -> Result<(), BatchItemError> {
+    if info.dimensions.0 == 0 || info.dimensions.1 == 0 {
+        return Err(prepare_error(J2kError::Unsupported(
+            j2k_core::Unsupported {
+                what: "region has no samples at the requested reduction",
+            },
+        )));
+    }
+    if let Some(control) = control {
+        control
+            .check_output(info.output_bytes(1).unwrap_or(usize::MAX))
+            .map_err(prepare_error)?;
+    }
+    Ok(())
 }
 
 /// Reapply session admission without reparsing or changing the retained codec plan.
@@ -478,15 +498,10 @@ pub(in crate::owned_batch) fn batch_group_info(
     }
     // When components use different sampling, decode replicates the
     // subsampled ones onto the reference grid, as single-image decode does.
-    // Offset plans reject them, so they retain metadata only and never share
-    // an execution group with unit-sampled images. When every component
-    // shares one non-unit sampling, native decode instead produces the smaller
-    // component grid, which the reference-grid geometry here cannot describe.
-    if has_uniform_component_subsampling(support) {
-        return Err(nonrepresentable(
-            NonRepresentableReason::ComponentSubsampling,
-        ));
-    }
+    // When they all share one sampling other than (1, 1), decode writes the
+    // grid they lie on, and `dimensions` and the planned rectangles are on
+    // that grid. Offset plans reject both, so such images retain metadata
+    // only and never share an execution group with unit-sampled images.
     if first.bit_depth > 16 {
         return Err(nonrepresentable(
             NonRepresentableReason::PrecisionAboveSixteen,
@@ -645,18 +660,6 @@ fn identity_rgba_alpha(definitions: &[crate::J2kChannelDefinition]) -> Option<Ba
         && alpha.channel_index == 3
         && alpha.association == crate::J2kChannelAssociation::WholeImage)
         .then_some(alpha_interpretation)
-}
-
-fn has_uniform_component_subsampling(support: &J2kSupportInfo) -> bool {
-    let Some(first) = support.components.first() else {
-        return false;
-    };
-    let sampling = (first.x_rsiz, first.y_rsiz);
-    sampling != (1, 1)
-        && support
-            .components
-            .iter()
-            .all(|component| (component.x_rsiz, component.y_rsiz) == sampling)
 }
 
 fn nonrepresentable(reason: NonRepresentableReason) -> BatchItemError {

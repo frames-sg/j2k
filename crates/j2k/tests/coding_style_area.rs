@@ -165,3 +165,86 @@ fn reduced_area_rejects_empty_outside_and_overdeep_requests() {
         None
     );
 }
+
+/// A main header the strict header parser rejects but the native parser
+/// reads, here a COD segment whose length counts one byte too many, has the
+/// grid a decoder of the same input reports; the GPU region and scaled
+/// planners inspect it before decoding.
+#[test]
+fn inspected_grid_matches_the_decoder_when_the_native_parser_reads_the_header() {
+    let mut bytes = encode_gray(48, 40, &EncodeOptions::default());
+    let cod = bytes
+        .windows(2)
+        .position(|marker| marker == [0xff, 0x52])
+        .expect("COD");
+    bytes[cod + 3] += 1;
+    let decoder = J2kDecoder::new(&bytes).expect("the decoder reads the header");
+    let grid = J2kDecoder::inspect_reference_grid(&bytes).expect("inspected grid");
+    assert_eq!(grid, decoder.reference_grid());
+}
+
+/// The same holds when every component shares one sampling: the recovered
+/// header reports the image area, not the smaller grid decodes write, so
+/// regions map onto the component grid once, as for a header the strict
+/// parser reads. The native parser's dimensions, already divided by the
+/// sampling, were reported as the image area, which halved every region
+/// again.
+#[test]
+fn a_recovered_header_of_a_shared_sampling_image_reports_the_image_area() {
+    let (clean, pixels) = j2k_test_support::shared_sampling_j2k_fixture(1, (2, 2), (22, 18), false);
+    let mut bytes = clean.clone();
+    let cod = bytes
+        .windows(2)
+        .position(|marker| marker == [0xff, 0x52])
+        .expect("COD");
+    bytes[cod + 3] += 1;
+
+    let expected = J2kDecoder::new(&clean).expect("clean decoder");
+    let mut decoder = J2kDecoder::new(&bytes).expect("the decoder reads the header");
+    assert_eq!(decoder.info().dimensions, (22, 18));
+    assert_eq!(decoder.info().dimensions, expected.info().dimensions);
+    assert_eq!(decoder.reference_grid(), expected.reference_grid());
+    assert_eq!(
+        J2kDecoder::inspect_reference_grid(&bytes).expect("inspected grid"),
+        expected.reference_grid()
+    );
+    assert_eq!(
+        J2kDecoder::inspect(&bytes).expect("inspect").dimensions,
+        (22, 18)
+    );
+    let grid = decoder.reference_grid();
+    assert_eq!(
+        grid.reduced_region(Rect::full(grid.image_size), 0),
+        Some(Rect::full((11, 9)))
+    );
+
+    // Columns 3..13 and rows 2..10 hold samples 2..7 and 1..5 of the grid.
+    let roi = Rect {
+        x: 3,
+        y: 2,
+        w: 10,
+        h: 8,
+    };
+    let mut out = [0_u8; 5 * 4];
+    let outcome = decoder
+        .decode_region_scaled_pow2_into(
+            &mut j2k::J2kScratchPool::new(),
+            &mut out,
+            5,
+            j2k::PixelFormat::Gray8,
+            roi,
+            0,
+        )
+        .expect("region decode");
+    assert_eq!(
+        outcome.decoded,
+        Rect {
+            x: 2,
+            y: 1,
+            w: 5,
+            h: 4
+        }
+    );
+    let held = (1..5).flat_map(|y| &pixels[y * 11 + 2..y * 11 + 7]);
+    assert!(out.iter().eq(held));
+}

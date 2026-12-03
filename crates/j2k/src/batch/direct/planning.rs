@@ -39,11 +39,10 @@ pub(super) fn build_direct_color_region_plan(
     if !image.reversible_transforms_fit_f32().unwrap_or(true) {
         return Ok(None);
     }
-    // The reduced samples `roi` covers on the reference grid, as the
+    // The reduced samples `roi` covers on the grid decodes write, as the
     // single-image decoder decodes them.
     let output_region = crate::adapter::device_plan::reference_grid_covering(
-        image.image_origin(),
-        parsed.info.dimensions,
+        crate::J2kReferenceGrid::of_native(&image, parsed.info.dimensions),
         roi,
         scale.denominator(),
     );

@@ -61,7 +61,22 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   `cross_image_entropy_windows` and compressed-arena counters of
   `CpuBatchWorkspaceStats` now read 0.
 
+- `CpuBatchDecoder` and `J2kDecoder::native_region_decode_plan` now accept
+  images whose components all share one subsampling and decode them on that
+  component grid. Group dimensions, decoded rectangles, and operation plans
+  use the grid the decode writes; a region that holds no component sample
+  returns an unsupported error.
+
 ### Decoding
+
+- Images whose components all share one subsampling now decode to that
+  component grid. Full and region outcomes report what was written, region
+  coordinates map to the component samples they hold, and
+  `J2kReferenceGrid::output_sampling` reports the sampling of that grid.
+
+- A header that only the native parser reads now reports the image area as
+  its size when every component shares one subsampling. It previously
+  reported the smaller component grid and mapped regions onto it twice.
 
 - CPU whole-image and streamed region decodes of lossless (reversible) JPEG
   2000 now return exact samples for streams whose quantization exponents let

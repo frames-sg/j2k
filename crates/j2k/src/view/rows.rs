@@ -107,14 +107,14 @@ impl J2kDecoder<'_> {
         options: J2kRowDecodeOptions,
     ) -> Result<J2kDecodeOutcome, DecodeRowsError<J2kError, R::Error>> {
         let result = (|| {
-            self.ensure_image().map_err(DecodeRowsError::Decode)?;
+            let (width, height) = self
+                .full_image_dimensions()
+                .map_err(DecodeRowsError::Decode)?;
             let fmt = self
                 .cached_image()
                 .and_then(row_format_u8)
                 .map_err(DecodeRowsError::Decode)?;
-            let row_bytes = row_bytes_for(self.info(), fmt).map_err(DecodeRowsError::Decode)?;
-            let width = self.info.dimensions.0;
-            let height = self.info.dimensions.1;
+            let row_bytes = row_bytes_for((width, height), fmt).map_err(DecodeRowsError::Decode)?;
             let options = options.with_max_stripe_bytes(
                 options
                     .max_stripe_bytes()
@@ -226,16 +226,16 @@ impl J2kDecoder<'_> {
         options: J2kRowDecodeOptions,
     ) -> Result<J2kDecodeOutcome, DecodeRowsError<J2kError, R::Error>> {
         let result = (|| {
-            self.ensure_image().map_err(DecodeRowsError::Decode)?;
+            let (width, height) = self
+                .full_image_dimensions()
+                .map_err(DecodeRowsError::Decode)?;
             let fmt = self
                 .cached_image()
                 .and_then(row_format_u16)
                 .map_err(DecodeRowsError::Decode)?;
-            let row_bytes = row_bytes_for(self.info(), fmt).map_err(DecodeRowsError::Decode)?;
+            let row_bytes = row_bytes_for((width, height), fmt).map_err(DecodeRowsError::Decode)?;
             let samples_per_row =
-                row_samples_for(self.info(), fmt).map_err(DecodeRowsError::Decode)?;
-            let width = self.info.dimensions.0;
-            let height = self.info.dimensions.1;
+                row_samples_for((width, height), fmt).map_err(DecodeRowsError::Decode)?;
             let row_scratch_bytes = samples_per_row
                 .checked_mul(core::mem::size_of::<u16>())
                 .ok_or(DecodeRowsError::Decode(J2kError::Buffer(
@@ -362,7 +362,10 @@ impl J2kDecoder<'_> {
             stripe_rows,
             max_stripe_len,
         } = stripes;
-        let height = self.info.dimensions.1;
+        let height = self
+            .full_image_dimensions()
+            .map_err(DecodeRowsError::Decode)?
+            .1;
         let (Some(image), native_context) = (self.image.as_ref(), &mut self.native_context) else {
             return Err(DecodeRowsError::Decode(J2kError::internal_backend(
                 "internal image cache missing",
@@ -407,11 +410,16 @@ impl J2kDecoder<'_> {
     /// The outcome of a rows decode that handed over every row: the whole
     /// image, with the warnings of the image it decoded.
     fn full_rows_outcome(&self) -> J2kDecodeOutcome {
-        let warnings = self
-            .image
-            .as_ref()
-            .map_or_else(Vec::new, decode_warnings_for_image);
-        j2k_core::DecodeOutcome::new(Rect::full(self.info.dimensions), warnings)
+        let (dimensions, warnings) = self.image.as_ref().map_or_else(
+            || (self.info.dimensions, Vec::new()),
+            |image| {
+                (
+                    (image.width(), image.height()),
+                    decode_warnings_for_image(image),
+                )
+            },
+        );
+        j2k_core::DecodeOutcome::new(Rect::full(dimensions), warnings)
     }
 }
 
@@ -532,22 +540,16 @@ fn bounded_row_stripe_layout(
     Ok((stripe_rows, max_stripe_len))
 }
 
-fn row_bytes_for(info: &j2k_core::Info, fmt: PixelFormat) -> Result<usize, J2kError> {
-    (info.dimensions.0 as usize)
+fn row_bytes_for((width, height): (u32, u32), fmt: PixelFormat) -> Result<usize, J2kError> {
+    (width as usize)
         .checked_mul(fmt.bytes_per_pixel())
-        .ok_or(J2kError::DimensionOverflow {
-            width: info.dimensions.0,
-            height: info.dimensions.1,
-        })
+        .ok_or(J2kError::DimensionOverflow { width, height })
 }
 
-fn row_samples_for(info: &j2k_core::Info, fmt: PixelFormat) -> Result<usize, J2kError> {
-    (info.dimensions.0 as usize)
+fn row_samples_for((width, height): (u32, u32), fmt: PixelFormat) -> Result<usize, J2kError> {
+    (width as usize)
         .checked_mul(fmt.channels())
-        .ok_or(J2kError::DimensionOverflow {
-            width: info.dimensions.0,
-            height: info.dimensions.1,
-        })
+        .ok_or(J2kError::DimensionOverflow { width, height })
 }
 
 #[cfg(test)]

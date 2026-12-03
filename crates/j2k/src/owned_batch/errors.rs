@@ -34,11 +34,10 @@ pub enum NonRepresentableReason {
     MixedPrecision,
     /// Components mix signed and unsigned sample domains.
     MixedSignedness,
-    /// Every component shares one sampling other than `(1, 1)`, so decode
-    /// produces the smaller component grid instead of the image grid.
-    ///
-    /// Components with different sampling are representable: decode
-    /// replicates the subsampled ones onto the image grid.
+    /// No longer returned. Images whose components all share one sampling
+    /// other than `(1, 1)` decode on the grid those components lie on
+    /// ([`crate::J2kReferenceGrid::output_sampling`]), and components with
+    /// different sampling are replicated onto the image grid.
     ComponentSubsampling,
     /// At least one component uses more than sixteen significant bits.
     PrecisionAboveSixteen,

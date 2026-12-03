@@ -1057,8 +1057,12 @@ fn region_plans_reject_mixed_precision_when_native_plane_fallback_cannot_pack_it
     );
 }
 
+/// An 8x8 image sampled every second column and row decodes to its 4x4
+/// component grid. A region plan and decode of the whole image cover that
+/// grid at every reduction, as the whole-image decode does. They once
+/// rejected it as contradictory geometry.
 #[test]
-fn region_plans_reject_uniform_component_sampling_geometry_at_full_resolution() {
+fn region_plans_of_uniform_component_sampling_cover_the_component_grid() {
     let samples = (0..16_u8).map(|value| value * 13).collect::<Vec<_>>();
     let planes = [j2k_native::EncodeTypedComponentPlane {
         data: &samples,
@@ -1086,8 +1090,9 @@ fn region_plans_reject_uniform_component_sampling_geometry_at_full_resolution() 
 
     let mut decoder = J2kDecoder::new(&bytes).unwrap();
     assert_eq!(decoder.info().dimensions, (8, 8));
+    assert_eq!(decoder.reference_grid().output_sampling, (2, 2));
     let mut output = [0xa5; 64];
-    decoder
+    let outcome = decoder
         .decode_region_scaled_pow2_into(
             &mut J2kScratchPool::new(),
             &mut output,
@@ -1096,15 +1101,401 @@ fn region_plans_reject_uniform_component_sampling_geometry_at_full_resolution() 
             Rect::full((8, 8)),
             0,
         )
-        .expect_err("native component grid cannot fill the reference-grid region");
-    assert_eq!(output, [0xa5; 64]);
-    for levels in [0, 1] {
-        let plan = decoder.region_decode_plan(PixelFormat::Gray8, Rect::full((8, 8)), levels);
-        assert!(
-            matches!(plan, Err(J2kError::Unsupported(_))),
-            "level {levels}: contradictory component/reference geometry was admitted: {plan:?}"
+        .expect("region of the whole component grid");
+    assert_eq!(outcome.decoded, Rect::full((4, 4)));
+    for (y, row) in output.chunks(8).enumerate() {
+        if y < 4 {
+            assert_eq!(&row[..4], &samples[y * 4..][..4], "row {y}");
+            assert_eq!(&row[4..], [0xa5; 4], "row {y}");
+        } else {
+            assert_eq!(row, [0xa5; 8], "row {y}");
+        }
+    }
+    for (levels, size) in [(0, 4), (1, 2)] {
+        let plan = decoder
+            .region_decode_plan(PixelFormat::Gray8, Rect::full((8, 8)), levels)
+            .unwrap_or_else(|error| panic!("level {levels}: {error}"));
+        assert_eq!(
+            plan.output_region,
+            Rect::full((size, size)),
+            "level {levels}"
+        );
+        assert_eq!(
+            plan.reduced_image_dimensions,
+            (size, size),
+            "level {levels}"
+        );
+        let native = decoder
+            .native_region_decode_plan(Rect::full((8, 8)), levels)
+            .unwrap_or_else(|error| panic!("native plan at level {levels}: {error}"));
+        assert_eq!(native.region, plan, "level {levels}");
+        assert_eq!(native.samples.dimensions, (size, size), "level {levels}");
+        assert_eq!(
+            (native.samples.precision, native.samples.sample_type),
+            (8, j2k::NativeSampleType::U8),
+            "level {levels}"
         );
     }
+}
+
+/// A 6x5 image whose `components` components all share `sampling`, coded
+/// losslessly on the component grid they lie on, with its samples.
+fn shared_sampling_fixture(components: u16, sampling: (u8, u8)) -> (Vec<u8>, (u32, u32), Vec<u8>) {
+    let grid = (
+        6_u32.div_ceil(sampling.0.into()),
+        5_u32.div_ceil(sampling.1.into()),
+    );
+    let samples = (0..components)
+        .map(|component| {
+            (0..grid.0 * grid.1)
+                .map(|index| {
+                    u8::try_from((index * 13 + u32::from(component) * 71 + 1) % 256).unwrap()
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let planes = samples
+        .iter()
+        .map(|data| j2k_native::EncodeTypedComponentPlane {
+            data,
+            x_rsiz: sampling.0,
+            y_rsiz: sampling.1,
+            bit_depth: 8,
+            signed: false,
+        })
+        .collect::<Vec<_>>();
+    let bytes = j2k_native::encode_typed_component_planes_53(
+        &planes,
+        6,
+        5,
+        &EncodeOptions {
+            num_decomposition_levels: 1,
+            use_mct: false,
+            ..EncodeOptions::default()
+        },
+    )
+    .unwrap();
+    let pixels = (0..(grid.0 * grid.1) as usize)
+        .flat_map(|index| samples.iter().map(move |plane| plane[index]))
+        .collect();
+    (bytes, grid, pixels)
+}
+
+/// Collects the rows a decode hands over, requiring them in order.
+struct CollectedRows(Vec<Vec<u8>>);
+
+impl j2k_core::RowSink<u8> for CollectedRows {
+    type Error = core::convert::Infallible;
+    fn write_row(&mut self, y: u32, row: &[u8]) -> Result<(), Self::Error> {
+        assert_eq!(y as usize, self.0.len());
+        self.0.push(row.to_vec());
+        Ok(())
+    }
+}
+
+/// When every component shares one sampling other than `(1, 1)`, a decode
+/// of the whole image produces the component grid, smaller than the image
+/// area `info()` reports. Each full decode must report that grid and write
+/// exactly its rows: it once reported the image area, wrote the grid at the
+/// caller's stride, zeroed a row below it and left the rest stale.
+#[test]
+fn whole_image_decodes_of_shared_sampling_report_the_component_grid() {
+    for (components, sampling) in [(1_u16, (1, 2)), (1, (2, 1)), (1, (2, 2)), (3, (2, 2))] {
+        let (codestream, grid, pixels) = shared_sampling_fixture(components, sampling);
+        // 16-bit output widens the 8-bit samples across its range.
+        let wide = pixels
+            .iter()
+            .flat_map(|&sample| (u16::from(sample) * 257).to_ne_bytes())
+            .collect::<Vec<_>>();
+        let outputs = if components == 1 {
+            [(PixelFormat::Gray8, &pixels), (PixelFormat::Gray16, &wide)]
+        } else {
+            [(PixelFormat::Rgb8, &pixels), (PixelFormat::Rgb16, &wide)]
+        };
+        // Enumerated greyscale (17) or sRGB (16).
+        let colorspace = if components == 1 { 17 } else { 16 };
+        let wrapped = wrap_jp2_codestream(&codestream, 6, 5, components, 8, colorspace);
+        for (container, bytes) in [("raw", &codestream), ("JP2", &wrapped)] {
+            let mut decoder = J2kDecoder::new(bytes).unwrap();
+            assert_eq!(decoder.info().dimensions, (6, 5), "{container}");
+            for (fmt, expected) in outputs {
+                let label = format!("{container} {components}x{sampling:?} {fmt:?}");
+                let bpp = fmt.bytes_per_pixel();
+                let stride = 6 * bpp;
+                let row = grid.0 as usize * bpp;
+                for scaled in [false, true] {
+                    let mut output = vec![0xa5_u8; stride * 5];
+                    let outcome = if scaled {
+                        decoder.decode_scaled_into(
+                            &mut J2kScratchPool::new(),
+                            &mut output,
+                            stride,
+                            fmt,
+                            Downscale::None,
+                        )
+                    } else {
+                        decoder.decode_into(&mut output, stride, fmt)
+                    }
+                    .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+                    assert_eq!(outcome.decoded, Rect::full(grid), "{label} scaled={scaled}");
+                    for (y, output_row) in output.chunks(stride).enumerate() {
+                        let (written, rest) = output_row.split_at(row);
+                        if y < grid.1 as usize {
+                            assert_eq!(written, &expected[y * row..][..row], "{label} row {y}");
+                        } else {
+                            assert!(written.iter().all(|&byte| byte == 0xa5), "{label} row {y}");
+                        }
+                        assert!(rest.iter().all(|&byte| byte == 0xa5), "{label} row {y}");
+                    }
+                }
+            }
+
+            let label = format!("{container} {components}x{sampling:?}");
+            let mut rows = CollectedRows(Vec::new());
+            let outcome = decoder
+                .decode_rows_u8_bounded(&mut rows, j2k::J2kRowDecodeOptions::new(2))
+                .unwrap_or_else(|error| panic!("{label} rows: {error:?}"));
+            assert_eq!(outcome.decoded, Rect::full(grid), "{label} rows");
+            assert_eq!(rows.0.concat(), pixels, "{label} rows");
+
+            let srgb = decoder
+                .decode_srgb8()
+                .unwrap_or_else(|error| panic!("{label} sRGB: {error:?}"));
+            assert_eq!(srgb.dimensions(), grid, "{label} sRGB");
+        }
+    }
+}
+
+/// `pixels` of a `grid` decode, `channels` bytes each, inside `rect`.
+fn crop_grid(pixels: &[u8], grid: (u32, u32), rect: Rect, channels: usize) -> Vec<u8> {
+    let row = grid.0 as usize * channels;
+    (rect.y..rect.y + rect.h)
+        .flat_map(|y| {
+            let start = y as usize * row + rect.x as usize * channels;
+            pixels[start..start + rect.w as usize * channels].to_vec()
+        })
+        .collect()
+}
+
+/// Regions are in image coordinates. When every component shares one
+/// sampling other than `(1, 1)`, a region decode writes the component
+/// samples the region holds, `ceil(x / XRsiz)` up to `ceil((x + w) / XRsiz)`
+/// on each axis (ITU-T T.800 B.2), reports that rectangle of the component
+/// grid, and leaves the rest of the output as it was. Packed, component,
+/// native-component, sRGB and tile batch region decodes all write it, at
+/// full and half resolution. They once returned an unsupported error, and
+/// before that decoded the region's coordinates on the component grid.
+#[test]
+fn region_decodes_of_shared_sampling_write_the_component_samples_they_hold() {
+    let at = |x, y, w, h| Rect { x, y, w, h };
+    for (components, sampling) in [(1_u16, (1, 2)), (1, (2, 1)), (1, (2, 2)), (3, (2, 2))] {
+        let (bytes, grid, pixels) = shared_sampling_fixture(components, sampling);
+        let mut decoder = J2kDecoder::new(&bytes).unwrap();
+        let reference = decoder.reference_grid();
+        assert_eq!(reference.output_sampling, sampling);
+        assert_eq!(
+            J2kDecoder::inspect_reference_grid(&bytes).unwrap(),
+            reference
+        );
+        let (sx, sy) = (u32::from(sampling.0), u32::from(sampling.1));
+        for (roi, mapped) in [
+            (Rect::full((6, 5)), Rect::full(grid)),
+            (
+                at(1, 1, 3, 2),
+                at(
+                    1_u32.div_ceil(sx),
+                    1_u32.div_ceil(sy),
+                    4_u32.div_ceil(sx) - 1_u32.div_ceil(sx),
+                    3_u32.div_ceil(sy) - 1_u32.div_ceil(sy),
+                ),
+            ),
+            (
+                at(2, 2, 4, 3),
+                at(2 / sx, 2 / sy, grid.0 - 2 / sx, grid.1 - 2 / sy),
+            ),
+        ] {
+            let case = SharedRegion {
+                bytes: &bytes,
+                fmt: if components == 1 {
+                    PixelFormat::Gray8
+                } else {
+                    PixelFormat::Rgb8
+                },
+                roi,
+                label: format!("{components}x{sampling:?} {roi:?}"),
+            };
+            assert_eq!(
+                reference.reduced_region(roi, 0),
+                Some(mapped),
+                "{}",
+                case.label
+            );
+            let channels = case.fmt.bytes_per_pixel();
+            let expected = crop_grid(&pixels, grid, mapped, channels);
+            check_full_resolution_region(&mut decoder, &case, mapped, &expected);
+            check_half_resolution_region(&mut decoder, &case);
+        }
+    }
+}
+
+/// One region request of a shared-sampling fixture.
+struct SharedRegion<'a> {
+    bytes: &'a [u8],
+    fmt: PixelFormat,
+    roi: Rect,
+    label: String,
+}
+
+/// Every full-resolution region API writes `expected`, the `mapped`
+/// rectangle of the component grid, for `case`.
+fn check_full_resolution_region(
+    decoder: &mut J2kDecoder<'_>,
+    case: &SharedRegion<'_>,
+    mapped: Rect,
+    expected: &[u8],
+) {
+    let SharedRegion {
+        bytes,
+        fmt,
+        roi,
+        ref label,
+    } = *case;
+    let channels = fmt.bytes_per_pixel();
+    let stride = roi.w as usize * channels;
+    let mut output = vec![0xa5_u8; stride * roi.h as usize];
+    let outcome = decoder
+        .decode_region_into(&mut J2kScratchPool::new(), &mut output, stride, fmt, roi)
+        .unwrap_or_else(|error| panic!("{label}: {error}"));
+    assert_eq!(outcome.decoded, mapped, "{label}");
+    let row = mapped.w as usize * channels;
+    for (y, output_row) in output.chunks(stride).enumerate() {
+        let (samples, rest) = output_row.split_at(row);
+        if y < mapped.h as usize {
+            assert_eq!(samples, &expected[y * row..][..row], "{label} row {y}");
+        } else {
+            assert!(samples.iter().all(|&byte| byte == 0xa5), "{label} row {y}");
+        }
+        assert!(rest.iter().all(|&byte| byte == 0xa5), "{label} row {y}");
+    }
+
+    let components = decoder.decode_region_components(roi).expect(label);
+    assert_eq!(components.dimensions(), (mapped.w, mapped.h), "{label}");
+    let native = decoder.decode_native_region_components(roi).expect(label);
+    assert_eq!(native.dimensions(), (mapped.w, mapped.h), "{label}");
+    let interleaved = (0..(mapped.w * mapped.h) as usize)
+        .flat_map(|index| native.planes().iter().map(move |plane| plane.data()[index]))
+        .collect::<Vec<_>>();
+    assert_eq!(interleaved, expected, "{label} native components");
+    let srgb = decoder.decode_region_srgb8(roi).expect(label);
+    assert_eq!(srgb.dimensions(), (mapped.w, mapped.h), "{label}");
+    assert_eq!(srgb.data(), expected, "{label} sRGB");
+
+    let mut tile = vec![0_u8; expected.len()];
+    let mut jobs = [j2k_core::TileRegionDecodeJob {
+        input: bytes,
+        out: &mut tile,
+        stride: row,
+        roi,
+    }];
+    let outcomes =
+        j2k::decode_tiles_region_into(&mut jobs, fmt, j2k_core::TileBatchOptions::default())
+            .expect(label);
+    assert_eq!(outcomes[0].decoded, mapped, "{label} batch");
+    assert_eq!(tile, expected, "{label} batch");
+}
+
+/// At one level of reduction, the region of `case` covers the reduced
+/// component samples whose footprints overlap the ones it holds, as the
+/// whole-image half-size decode writes them, alone and in a tile batch.
+fn check_half_resolution_region(decoder: &mut J2kDecoder<'_>, case: &SharedRegion<'_>) {
+    let SharedRegion {
+        bytes,
+        fmt,
+        roi,
+        ref label,
+    } = *case;
+    let channels = fmt.bytes_per_pixel();
+    let reference = decoder.reference_grid();
+    let reduced = reference.reduced_region(roi, 1).expect(label);
+    let whole = reference
+        .reduced_region(Rect::full((6, 5)), 1)
+        .expect(label);
+    let mut full = vec![0_u8; (whole.w * whole.h) as usize * channels];
+    decoder
+        .decode_scaled_into(
+            &mut J2kScratchPool::new(),
+            &mut full,
+            whole.w as usize * channels,
+            fmt,
+            Downscale::Half,
+        )
+        .expect(label);
+    let expected = crop_grid(&full, (whole.w, whole.h), reduced, channels);
+    let mut scaled = vec![0_u8; expected.len()];
+    let row = reduced.w as usize * channels;
+    let outcome = decoder
+        .decode_region_scaled_into(
+            &mut J2kScratchPool::new(),
+            &mut scaled,
+            row,
+            fmt,
+            roi,
+            Downscale::Half,
+        )
+        .expect(label);
+    assert_eq!(outcome.decoded, reduced, "{label} at half");
+    assert_eq!(scaled, expected, "{label} at half");
+    let mut tile = vec![0_u8; expected.len()];
+    let mut jobs = [j2k_core::TileRegionScaledDecodeJob {
+        input: bytes,
+        out: &mut tile,
+        stride: row,
+        roi,
+        scale: Downscale::Half,
+    }];
+    let outcomes =
+        j2k::decode_tiles_region_scaled_into(&mut jobs, fmt, j2k_core::TileBatchOptions::default())
+            .expect(label);
+    assert_eq!(outcomes[0].decoded, reduced, "{label} batch at half");
+    assert_eq!(tile, expected, "{label} batch at half");
+}
+
+/// A column between two sampled columns holds no component sample: its
+/// region decodes and plans are unsupported and leave the output as it was.
+#[test]
+fn regions_without_component_samples_are_unsupported() {
+    let (bytes, _, _) = shared_sampling_fixture(1, (2, 1));
+    let mut decoder = J2kDecoder::new(&bytes).unwrap();
+    let roi = Rect {
+        x: 1,
+        y: 0,
+        w: 1,
+        h: 5,
+    };
+    let mut output = vec![0xa5_u8; 5];
+    let error = decoder
+        .decode_region_into(
+            &mut J2kScratchPool::new(),
+            &mut output,
+            1,
+            PixelFormat::Gray8,
+            roi,
+        )
+        .expect_err("a region without component samples");
+    assert!(matches!(error, J2kError::Unsupported(_)), "{error:?}");
+    assert!(output.iter().all(|&byte| byte == 0xa5));
+    for levels in [0, 1] {
+        let plan = decoder.region_decode_plan(PixelFormat::Gray8, roi, levels);
+        assert!(
+            matches!(plan, Err(J2kError::Unsupported(_))),
+            "{levels}: {plan:?}"
+        );
+    }
+    let error = decoder
+        .decode_region_components(roi)
+        .map(|_| ())
+        .expect_err("a region without component samples");
+    assert!(matches!(error, J2kError::Unsupported(_)), "{error:?}");
 }
 
 #[test]

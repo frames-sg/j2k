@@ -254,7 +254,17 @@ impl<'a> J2kDecoder<'a> {
     /// Returns [`J2kError`] when the input is not a raw codestream or JP2/JPH
     /// file, or its main header is malformed.
     pub fn inspect_reference_grid(input: &'a [u8]) -> Result<J2kReferenceGrid, J2kError> {
-        crate::parse::parse_reference_grid(input)
+        match crate::parse::parse_reference_grid(input) {
+            Ok(grid) => Ok(grid),
+            // The decoder reads such headers with the native parser; so does
+            // this, for the same grid.
+            Err(error) if should_retry_with_backend(&error) => {
+                let image = backend_image(input, DecodeSettings::default(), None)?;
+                let info = inspect_info_from_image(&image);
+                Ok(J2kReferenceGrid::of_native(&image, info.dimensions))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Inspect the progression order, quality layers, decomposition levels
@@ -327,6 +337,11 @@ impl<'a> J2kDecoder<'a> {
     }
 
     /// Header-derived image metadata.
+    ///
+    /// Its dimensions are the image area on the reference grid. When every
+    /// component shares one sampling other than `(1, 1)`, decodes of the
+    /// whole image produce the smaller grid those components lie on instead
+    /// (see [`Self::decode_into`]).
     pub fn info(&self) -> &Info {
         &self.info
     }
@@ -372,20 +387,26 @@ impl<'a> J2kDecoder<'a> {
 
     /// Decode a source-coordinate region into borrowed component planes.
     ///
+    /// The planes cover the rectangle [`Self::decode_region_into`] writes for
+    /// `roi`.
+    ///
     /// # Errors
-    /// Returns [`J2kError`] when the region is invalid or the codestream cannot
-    /// be decoded.
+    /// Returns [`J2kError`] when the region is invalid or holds no sample of
+    /// a shared component grid, or the codestream cannot be decoded.
     pub fn decode_region_components(
         &mut self,
         roi: Rect,
     ) -> Result<J2kDecodedComponents<'_>, J2kError> {
-        validate_region(roi, self.info.dimensions)?;
+        let region = self.decoded_region(roi)?;
         self.ensure_image()?;
         let (Some(image), native_context) = (self.image.as_ref(), &mut self.native_context) else {
             return Err(J2kError::internal_backend("internal image cache missing"));
         };
         let decoded = image
-            .decode_region_components_with_context((roi.x, roi.y, roi.w, roi.h), native_context)
+            .decode_region_components_with_context(
+                (region.x, region.y, region.w, region.h),
+                native_context,
+            )
             .map_err(J2kError::from_native_decode_error);
         trim_image_cache(
             &mut self.image,
@@ -459,23 +480,28 @@ impl<'a> J2kDecoder<'a> {
     /// without palette, channel definition, sYCC, `CIELab` or image and tile
     /// offsets whose components share one precision, and for other such
     /// images of up to four components when the planes would pass the
-    /// native decode budget.
+    /// native decode budget. The planes cover the rectangle
+    /// [`Self::decode_region_into`] writes for `roi`.
     ///
     /// # Errors
-    /// Returns [`J2kError`] when the region is invalid or the codestream cannot
-    /// be decoded.
+    /// Returns [`J2kError`] when the region is invalid or holds no sample of
+    /// a shared component grid, or the codestream cannot be decoded.
     pub fn decode_native_region_components(
         &mut self,
         roi: Rect,
     ) -> Result<J2kDecodedNativeComponents, J2kError> {
-        validate_region(roi, self.info.dimensions)?;
+        let region = self.decoded_region(roi)?;
         self.ensure_image()?;
         let (Some(image), native_context) = (self.image.as_ref(), &mut self.native_context) else {
             return Err(J2kError::internal_backend("internal image cache missing"));
         };
-        let route = native_region_components_route(image, roi);
-        let decoded =
-            decode_native_components_with_native_context(image, native_context, Some(roi), route);
+        let route = native_region_components_route(image, region);
+        let decoded = decode_native_components_with_native_context(
+            image,
+            native_context,
+            Some(region),
+            route,
+        );
         if route == NativeRoute::Rows {
             self.native_context = self.fresh_native_context();
         }
@@ -496,6 +522,14 @@ impl<'a> J2kDecoder<'a> {
     }
 
     /// Decode the full image into `out` using `stride` bytes per output row.
+    ///
+    /// The decode writes the image area, `info().dimensions`, except when
+    /// every component shares one sampling other than `(1, 1)`: it then
+    /// writes the grid those components lie on (ITU-T T.800 B.2), of
+    /// `ceil(Xsiz / XRsiz) - ceil(XOsiz / XRsiz)` columns and
+    /// `ceil(Ysiz / YRsiz) - ceil(YOsiz / YRsiz)` rows, and leaves the rest of
+    /// `out` as it was. The returned outcome's `decoded` rectangle reports
+    /// what it wrote.
     ///
     /// A decode whose component planes would pass the native decode budget
     /// runs as a region decode of the whole image, which writes rows as they
@@ -618,8 +652,8 @@ impl<'a> J2kDecoder<'a> {
         control: &J2kDecodeControl,
     ) -> Result<J2kDecodeOutcome, J2kError> {
         control.check_cancelled()?;
-        validate_buffer(self.info.dimensions, out.len(), stride, fmt)?;
-        self.ensure_image()?;
+        let dimensions = self.full_image_dimensions()?;
+        validate_buffer(dimensions, out.len(), stride, fmt)?;
         let budget = self.full_decode_planes_budget();
         let (Some(image), native_context) = (self.image.as_ref(), &mut self.native_context) else {
             return Err(J2kError::internal_backend("internal image cache missing"));
@@ -658,16 +692,26 @@ impl<'a> J2kDecoder<'a> {
         self.trim_preparation_cache();
         decoded?;
         Ok(j2k_core::DecodeOutcome::new(
-            Rect::full(self.info.dimensions),
+            Rect::full(dimensions),
             warnings,
         ))
     }
 
     /// Decode a source-coordinate region into `out`.
     ///
-    /// `roi` is expressed in full-resolution source pixels. The output buffer
-    /// must hold `roi.w * roi.h * fmt.bytes_per_pixel()` bytes with the
-    /// provided row stride.
+    /// `roi` is expressed in full-resolution source pixels. The decode writes
+    /// `roi`, except when every component shares one sampling other than
+    /// `(1, 1)`: it then writes the component samples `roi` holds on the grid
+    /// those components lie on (ITU-T T.800 B.2), as [`Self::decode_into`]
+    /// writes that grid for the whole image. Across, they are the samples
+    /// from `ceil((XOsiz + x) / XRsiz)` up to `ceil((XOsiz + x + w) / XRsiz)`,
+    /// counted from `ceil(XOsiz / XRsiz)`, and likewise down with `YOsiz` and
+    /// `YRsiz`: the area `opj_decompress -d` decodes. The returned outcome's
+    /// `decoded` rectangle reports what it wrote, in the coordinates of that
+    /// grid, and the output buffer must hold that many rows of
+    /// `decoded.w * fmt.bytes_per_pixel()` bytes with the provided row stride
+    /// ([`J2kReferenceGrid::reduced_region`] at zero levels gives it before
+    /// decoding).
     ///
     /// Reduced-resolution and region decoding validate the packets and
     /// structural dependencies needed for the requested output and may leave
@@ -676,8 +720,9 @@ impl<'a> J2kDecoder<'a> {
     /// acceptance is independent of execution route or thread count.
     ///
     /// # Errors
-    /// Returns [`J2kError`] when the region is out of bounds, the output buffer
-    /// is too small, the format is unsupported, or decode fails.
+    /// Returns [`J2kError`] when the region is out of bounds, holds no sample
+    /// of a shared component grid, the output buffer is too small, the
+    /// format is unsupported, or decode fails.
     ///
     /// A decode that fails partway may already have written some rows of
     /// `out`.
@@ -699,8 +744,8 @@ impl<'a> J2kDecoder<'a> {
         fmt: PixelFormat,
         roi: Rect,
     ) -> Result<J2kDecodeOutcome, J2kError> {
-        validate_region(roi, self.info.dimensions)?;
-        validate_buffer((roi.w, roi.h), out.len(), stride, fmt)?;
+        let region = self.decoded_region(roi)?;
+        validate_buffer((region.w, region.h), out.len(), stride, fmt)?;
         self.ensure_image()?;
         let (Some(image), native_context) = (self.image.as_ref(), &mut self.native_context) else {
             return Err(J2kError::internal_backend("internal image cache missing"));
@@ -711,7 +756,7 @@ impl<'a> J2kDecoder<'a> {
             out,
             stride,
             fmt,
-            roi,
+            region,
         );
         let warnings = decode_warnings_for_image(image);
         // Region planes are zeroed before every region decode, so keeping
@@ -720,7 +765,7 @@ impl<'a> J2kDecoder<'a> {
         self.native_context = self.fresh_native_context();
         self.trim_preparation_cache();
         decoded?;
-        Ok(j2k_core::DecodeOutcome::new(roi, warnings))
+        Ok(j2k_core::DecodeOutcome::new(region, warnings))
     }
 
     /// Decode the full image at a reduced resolution.
@@ -790,7 +835,11 @@ impl<'a> J2kDecoder<'a> {
     /// reference-grid origin is a multiple of the scale's denominator. Another
     /// origin shifts the reduced grid against the image's own, as the
     /// standard defines it, and the returned outcome reports the covered
-    /// rectangle in reduced-resolution coordinates.
+    /// rectangle in reduced-resolution coordinates. When every component
+    /// shares one sampling other than `(1, 1)`, the output covers the
+    /// reduced samples of those components' grid whose footprints overlap
+    /// the component samples `roi` holds (see [`Self::decode_region_into`]
+    /// and [`J2kReferenceGrid::reduced_region`]).
     ///
     /// Reduced-resolution and region decoding validate the packets and
     /// structural dependencies needed for the requested output and may leave
@@ -822,6 +871,34 @@ impl<'a> J2kDecoder<'a> {
 
     fn ensure_image(&mut self) -> Result<(), J2kError> {
         self.ensure_image_at_reduction(0)
+    }
+
+    /// The samples a full-resolution decode of the whole image writes: the
+    /// image area, or the smaller grid of components that all share one
+    /// sampling other than `(1, 1)`, which the native decoder produces.
+    pub(super) fn full_image_dimensions(&mut self) -> Result<(u32, u32), J2kError> {
+        self.ensure_image()?;
+        let image = self.cached_image()?;
+        Ok((image.width(), image.height()))
+    }
+
+    /// The rectangle a full-resolution decode of image region `roi` writes:
+    /// `roi` itself, or, when every component shares one sampling other than
+    /// `(1, 1)`, the component samples `roi` holds on their smaller grid
+    /// (see [`J2kReferenceGrid::reduced_region`]).
+    ///
+    /// # Errors
+    /// Rejects a region that is empty or leaves the image area, and, as
+    /// unsupported, one that holds no sample of the component grid.
+    pub(super) fn decoded_region(&self, roi: Rect) -> Result<Rect, J2kError> {
+        validate_region(roi, self.info.dimensions)?;
+        match self.reference_grid.reduced_region(roi, 0) {
+            Some(region) if region.w > 0 && region.h > 0 => Ok(region),
+            _ => Err(j2k_core::Unsupported {
+                what: "region has no samples at the requested reduction",
+            }
+            .into()),
+        }
     }
 
     /// Select one cached native image at an exact level. Misses release prior
