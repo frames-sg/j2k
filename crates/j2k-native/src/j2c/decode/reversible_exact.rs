@@ -161,12 +161,14 @@ pub(crate) fn bounds_fit_rct(bounds: &[Option<u64>]) -> bool {
 
 /// Whether a streamed row whose last level runs in integers keeps those
 /// integers for the inverse RCT: `f32` can't hold some of its samples.
+#[cfg(feature = "parallel")]
 pub(crate) fn row_keeps_integers(integers: &[i32]) -> bool {
     keep_wide_samples() || idwt::past_f32(idwt::largest_integer_magnitude(integers))
 }
 
 /// Keep `integers` in `out` as their bits, which [`integer_bits`] reads
 /// back.
+#[cfg(feature = "parallel")]
 pub(crate) fn store_integer_bits(integers: &[i32], out: &mut [f32]) {
     for (out, &value) in out.iter_mut().zip(integers) {
         *out = f32::from_bits(value.cast_unsigned());
@@ -174,6 +176,7 @@ pub(crate) fn store_integer_bits(integers: &[i32], out: &mut [f32]) {
 }
 
 /// The integers [`store_integer_bits`] kept in `row`.
+#[cfg(feature = "parallel")]
 pub(crate) fn integer_bits(row: &[f32]) -> &[i32] {
     bytemuck::cast_slice(row)
 }
@@ -181,6 +184,7 @@ pub(crate) fn integer_bits(row: &[f32]) -> &[i32] {
 /// Round the integers [`store_integer_bits`] kept in `row` to `f32` in
 /// place: exact up to 2^24, where an integer output clamps what lies past
 /// it.
+#[cfg(feature = "parallel")]
 pub(crate) fn round_integer_bits(row: &mut [f32]) {
     for sample in row {
         #[expect(
