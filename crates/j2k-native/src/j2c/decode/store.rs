@@ -278,6 +278,7 @@ pub(super) fn transform_streamed_rows_exact(
 /// (see `reversible_exact::store_integer_bits`). With `exact`, the inverse
 /// RCT runs in integers from them; otherwise, and for components after the
 /// first three, they are rounded to `f32` first.
+#[cfg(feature = "parallel")]
 pub(super) fn transform_streamed_rows_held(
     tile: &Tile<'_>,
     round_irreversible_output: bool,

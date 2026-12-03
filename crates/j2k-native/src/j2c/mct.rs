@@ -158,6 +158,7 @@ pub(crate) fn apply_inverse_rct_rows_exact<T: Copy + Into<i64>>(
 /// [`apply_inverse_rct_rows_exact`] for rows that each hold `f32` samples
 /// or, where `held` says, their integers as bits, and receive the outputs in
 /// place.
+#[cfg(feature = "parallel")]
 pub(crate) fn apply_inverse_rct_rows_exact_held(
     component_infos: &[ComponentInfo],
     (red, green, blue): (&mut [f32], &mut [f32], &mut [f32]),
