@@ -5,6 +5,7 @@
 [![Rust 1.97 or later](https://img.shields.io/badge/Rust-1.97%2B-ff4d00?style=flat-square&logo=rust&logoColor=white)](https://crates.io/crates/j2k)
 [![License](https://img.shields.io/badge/License-MIT%2FApache--2.0-ff4d00?style=flat-square)](#license)
 [![Current Crates.io Version](https://img.shields.io/crates/v/j2k.svg?style=flat-square&color=ff4d00)](https://crates.io/crates/j2k)
+[![j2k-core downloads](https://img.shields.io/crates/d/j2k-core.svg?style=flat-square&color=ff4d00&label=downloads)](https://crates.io/crates/j2k-core)
 [![Full validation](https://img.shields.io/github/actions/workflow/status/frames-sg/j2k/full-validation.yml?branch=main&label=CI&style=flat-square)](https://github.com/frames-sg/j2k/actions/workflows/full-validation.yml)
 [![Documentation](https://img.shields.io/badge/docs-latest-ff4d00?style=flat-square)](https://docs.rs/j2k)
 
