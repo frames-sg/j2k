@@ -23,6 +23,7 @@ use super::planes::{dequantize_progressive12_block, ensure_progressive12_coeffic
 use super::writers::{Extended12Output, Extended12RgbProjection};
 use crate::allocation::{try_reserve_for_len_with_live_budget, try_vec_filled_with_live_budget};
 use crate::color::scaled_sampling::{ScaledComponent, ScaledSampling, Upsample};
+use crate::color::upsample::upsample_replicate_row;
 use crate::idct::downscale::{idct_islow_12bit_1x1, idct_islow_12bit_2x2, idct_islow_12bit_4x4};
 
 /// How 12-bit component samples become output pixels.
@@ -380,10 +381,7 @@ fn upsample_row(plane: &ScaledPlane, y: usize, out: &mut [u16]) {
         }
         Upsample::Replicate => {
             let row = plane.row(y / v_ratio as usize);
-            let h_ratio = h_ratio as usize;
-            for (x, dst) in out.iter_mut().enumerate() {
-                *dst = row[(x / h_ratio).min(row.len() - 1)];
-            }
+            upsample_replicate_row(row, h_ratio as usize, out);
         }
     }
 }

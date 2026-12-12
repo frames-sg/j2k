@@ -25,6 +25,40 @@ fn turbo_available() -> bool {
 }
 
 #[test]
+fn gray_from_ycbcr_matches_turbo_for_full_and_cropped_decodes() {
+    if !turbo_available() {
+        return;
+    }
+    let bytes = JPEG_BASELINE_420_16X16;
+    let decoder = Decoder::new(bytes).expect("4:2:0 fixture");
+    let mut turbo = libjpeg_turbo::TurboJpegDecoder::new().expect("turbojpeg decoder");
+    let crop = Rect {
+        x: 3,
+        y: 5,
+        w: 9,
+        h: 7,
+    };
+    for scale in [
+        Downscale::None,
+        Downscale::Half,
+        Downscale::Quarter,
+        Downscale::Eighth,
+    ] {
+        for roi in [None, Some(crop)] {
+            let request = match roi {
+                Some(rect) => DecodeRequest::region_scaled(PixelFormat::Gray8, rect, scale),
+                None => DecodeRequest::scaled(PixelFormat::Gray8, scale),
+            };
+            let (actual, _) = decoder.decode_request(request).expect("J2K gray");
+            let expected = turbo
+                .decode_region_scaled_gray(bytes, roi, scale)
+                .expect("turbo gray");
+            assert_eq!(actual, expected, "{roi:?} at {scale:?}");
+        }
+    }
+}
+
+#[test]
 fn turbojpeg_rgb_and_region_match_j2k_fixtures() {
     if !turbo_available() {
         return;

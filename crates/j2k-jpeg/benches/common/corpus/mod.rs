@@ -25,5 +25,5 @@ pub(crate) use self::shared_drivers::{
     jpeg_decoder_decode_batch_scaled, jpeg_decoder_decode_region,
     jpeg_decoder_decode_region_scaled, jpeg_decoder_decode_scaled, jpeg_decoder_inspect,
     scaled_rect, zune_decode, zune_decode_batch_region_scaled, zune_decode_batch_scaled,
-    zune_decode_region, zune_decode_region_scaled, zune_decode_scaled, zune_inspect,
+    zune_decode_region, zune_decode_region_scaled, zune_decode_scaled, zune_inspect, ONE_WORKER,
 };

@@ -1,8 +1,9 @@
 # JPEG
 
 `j2k-jpeg` reads and writes regular JPEG. It is written in Rust, has no C
-dependencies, and its decoder matches libjpeg-turbo's output byte for byte.
-It is a separate crate from `j2k`:
+dependencies, and its decoder matches libjpeg-turbo's output byte for byte,
+with [one exception for gray output](#decode). It is a separate crate from
+`j2k`:
 
 ```bash
 cargo add j2k-jpeg
@@ -29,6 +30,11 @@ formats depend on the source: `Gray8`, `Rgb8`, or `Rgba8` for 8-bit JPEG;
 native-range (0-4095) `Gray16`, `Rgb16`, or `Rgba16` for 12-bit JPEG; and for
 lossless JPEG, the 8-bit formats up to 8-bit precision and the 16-bit formats
 above.
+
+`Gray8` from a JPEG stored as RGB is the one output that does not match
+libjpeg-turbo byte for byte: the two round the conversion to gray
+differently, so a pixel can differ by one level. `Gray8` from a grayscale or
+YCbCr JPEG is the stored luma and matches exactly.
 
 Other ways to decode:
 

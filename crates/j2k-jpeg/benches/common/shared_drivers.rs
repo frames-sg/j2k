@@ -6,11 +6,18 @@ use j2k_jpeg::{
     decode_tiles_region_scaled_into, decode_tiles_scaled_into, DecodeRequest, Decoder, Downscale,
     PixelFormat, Rect, TileBatchOptions, TileRegionScaledDecodeJob, TileScaledDecodeJob,
 };
+use std::num::NonZeroUsize;
 use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace as ZuneColorSpace;
 use zune_core::options::DecoderOptions;
 
 const ZUNE_DIMENSION_LIMIT: usize = 1 << 20;
+
+/// One batch worker. The other libraries in a tile-batch comparison decode
+/// their batch in a loop on one thread, so the J2K entry beside them gets one
+/// worker too. The matched batch groups compare libraries at higher worker
+/// counts.
+pub(crate) const ONE_WORKER: TileBatchOptions = TileBatchOptions::new(Some(NonZeroUsize::MIN));
 
 pub(crate) fn j2k_inspect(bytes: &[u8]) {
     let info = Decoder::inspect(bytes).expect("j2k inspect");
@@ -50,7 +57,12 @@ pub(crate) fn j2k_decode_rows(bytes: &[u8]) {
     dec.decode_rows(&mut sink).expect("j2k decode_rows");
 }
 
-pub(crate) fn j2k_decode_tile_batch_scaled(bytes: &[u8], batch_size: usize, factor: Downscale) {
+pub(crate) fn j2k_decode_tile_batch_scaled(
+    bytes: &[u8],
+    batch_size: usize,
+    factor: Downscale,
+    options: TileBatchOptions,
+) {
     let info = Decoder::inspect(bytes).expect("j2k inspect");
     let out_width = info.dimensions.0.div_ceil(factor.denominator());
     let out_height = info.dimensions.1.div_ceil(factor.denominator());
@@ -67,7 +79,7 @@ pub(crate) fn j2k_decode_tile_batch_scaled(bytes: &[u8], batch_size: usize, fact
                 scale: factor,
             })
             .collect::<Vec<_>>();
-        decode_tiles_scaled_into(&mut jobs, PixelFormat::Rgb8, TileBatchOptions::default())
+        decode_tiles_scaled_into(&mut jobs, PixelFormat::Rgb8, options)
             .expect("j2k production scaled tile batch")
     };
     std::hint::black_box(outcomes);
@@ -79,6 +91,7 @@ pub(crate) fn j2k_decode_tile_batch_region_scaled(
     batch_size: usize,
     side: u32,
     factor: Downscale,
+    options: TileBatchOptions,
 ) {
     let info = Decoder::inspect(bytes).expect("j2k inspect");
     let roi = centered_roi(info.dimensions, side);
@@ -97,7 +110,7 @@ pub(crate) fn j2k_decode_tile_batch_region_scaled(
                 scale: factor,
             })
             .collect::<Vec<_>>();
-        decode_tiles_region_scaled_into(&mut jobs, PixelFormat::Rgb8, TileBatchOptions::default())
+        decode_tiles_region_scaled_into(&mut jobs, PixelFormat::Rgb8, options)
             .expect("j2k production region-scaled tile batch")
     };
     std::hint::black_box(outcomes);

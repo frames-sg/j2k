@@ -22,7 +22,17 @@ impl TurboJpegDecoder {
     }
 
     pub(crate) fn decode_gray(&mut self, bytes: &[u8]) -> Result<Vec<u8>, String> {
-        self.decode(bytes, 6, None, Downscale::None)
+        self.decode_region_scaled_gray(bytes, None, Downscale::None)
+    }
+
+    pub(crate) fn decode_region_scaled_gray(
+        &mut self,
+        bytes: &[u8],
+        roi: Option<Rect>,
+        factor: Downscale,
+    ) -> Result<Vec<u8>, String> {
+        // 6 is `TJPF_GRAY`.
+        self.decode(bytes, 6, roi, factor)
     }
 
     pub(crate) fn prepare_rgb(&mut self, bytes: &[u8]) -> Result<InspectInfo, String> {
@@ -88,6 +98,16 @@ impl TurboJpegDecoder {
     }
 
     pub(crate) fn decode_gray(&mut self, _bytes: &[u8]) -> Result<Vec<u8>, String> {
+        let _ = self;
+        super::libjpeg_turbo::unavailable()
+    }
+
+    pub(crate) fn decode_region_scaled_gray(
+        &mut self,
+        _bytes: &[u8],
+        _roi: Option<Rect>,
+        _factor: Downscale,
+    ) -> Result<Vec<u8>, String> {
         let _ = self;
         super::libjpeg_turbo::unavailable()
     }

@@ -86,6 +86,24 @@ mod tests {
     }
 
     #[test]
+    fn rgb_row_keeps_its_eight_bit_luma_weights() {
+        // 77, 150 and 29 over 256, rounded to nearest. libjpeg-turbo weighs
+        // with sixteen bits and gives 76 for pure red, so gray from an
+        // RGB-stored JPEG can differ from it by one level. These values are
+        // what callers already get; a change here changes their pixels.
+        let mut buf = vec![0u8; 6];
+        let mut w = Gray8Writer::new(&mut buf, 6, 6);
+        w.write_rgb_row(
+            0,
+            &[255, 0, 0, 255, 0, 200],
+            &[0, 255, 0, 255, 0, 100],
+            &[0, 0, 255, 255, 0, 50],
+        )
+        .unwrap();
+        assert_eq!(buf, vec![77, 149, 29, 255, 0, 124]);
+    }
+
+    #[test]
     fn respects_stride_across_rows() {
         let mut buf = vec![0u8; 16];
         let mut w = Gray8Writer::new(&mut buf, 8, 2);
