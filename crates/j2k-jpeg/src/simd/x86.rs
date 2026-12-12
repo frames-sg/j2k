@@ -26,9 +26,11 @@ impl ExactAvx2 {
 /// rules out the instruction's single wrapping case, so each lane's two
 /// products and their sum are exact.
 pub(crate) const fn madd_pair(first: i32, second: i32) -> i32 {
-    assert!(-32_767 <= first && first <= 32_767);
-    assert!(-32_767 <= second && second <= 32_767);
-    (first & 0xffff) | (second << 16)
+    const fn lane_bits(gain: i32) -> i32 {
+        assert!(-32_767 <= gain && gain <= 32_767);
+        gain & 0xffff
+    }
+    lane_bits(first) | (lane_bits(second) << 16)
 }
 
 /// Define a safe AVX2 entry point whose first argument is an unforgeable
