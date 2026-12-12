@@ -7,7 +7,8 @@
 [![license](https://shields.io/badge/license-MIT%2FApache--2.0-blue)](https://github.com/frames-sg/j2k#license)
 
 Inspect, decode, and encode JPEG. The decoder's output matches
-libjpeg-turbo's byte for byte. It handles baseline, extended, and progressive
+libjpeg-turbo's byte for byte, except that `Gray8` from an RGB-stored JPEG can
+differ by one level. It handles baseline, extended, and progressive
 JPEG at 8 and 12 bits and lossless (SOF3) JPEG at 2 to 16 bits, in grayscale,
 YCbCr, RGB, CMYK, and YCCK. It decodes whole images, regions, and 1/2, 1/4,
 or 1/8 scale, and `JpegBatchDecoder` decodes batches of 8-bit JPEGs into dense

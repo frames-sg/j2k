@@ -11,7 +11,7 @@ mod matched_batch;
 use std::num::NonZeroUsize;
 
 use common::{
-    centered_roi, classification::CorpusInputClass, j2k_decode, j2k_decode_region,
+    centered_roi, classification::CorpusInputClass, j2k_decode, j2k_decode_gray, j2k_decode_region,
     j2k_decode_region_scaled, j2k_decode_reused, j2k_decode_rows, j2k_decode_scaled,
     j2k_decode_tile_batch_region_scaled, j2k_decode_tile_batch_scaled, j2k_decode_with_scratch,
     j2k_inspect, jpeg_decoder_decode, jpeg_decoder_decode_batch_region_scaled,
@@ -25,13 +25,31 @@ use common::{
     zune_decode_batch_scaled, zune_decode_region, zune_decode_region_scaled, zune_decode_scaled,
     zune_inspect, DecodeMode, J2KTileBatchRegionScaledRgbSession, J2KTileBatchRgbOutputBuffers,
     J2KTileBatchRgbScratch, J2KTileBatchRgbSession, J2KTileBatchScaledRgbSession,
-    TurboJpegBatchRgbOutputBuffers, TurboJpegDecoder,
+    TurboJpegBatchRgbOutputBuffers, TurboJpegDecoder, ONE_WORKER,
 };
 use criterion::{criterion_group, criterion_main, Criterion};
 use j2k_jpeg::{
-    DecodeRequest, Decoder, DecoderContext, Downscale, JpegView, PixelFormat, ScratchPool,
-    TileBatchOptions,
+    ColorSpace, DecodeRequest, Decoder, DecoderContext, Downscale, JpegView, PixelFormat,
+    ScratchPool, TileBatchOptions,
 };
+
+fn verify_pixels(name: &str, group: &str, actual: &[u8], expected: &[u8], tolerance: u8) {
+    assert_eq!(
+        actual.len(),
+        expected.len(),
+        "{name} {group}: output length"
+    );
+    if let Some(index) = actual
+        .iter()
+        .zip(expected)
+        .position(|(&a, &b)| a.abs_diff(b) > tolerance)
+    {
+        panic!(
+            "{name} {group}: sample {index} differs from libjpeg-turbo ({} vs {}, tolerance {tolerance})",
+            actual[index], expected[index]
+        );
+    }
+}
 
 #[expect(
     clippy::too_many_lines,
@@ -39,7 +57,8 @@ use j2k_jpeg::{
 )]
 fn bench_compare(c: &mut Criterion) {
     let inputs = load_bench_inputs();
-    if std::env::var_os("J2K_BENCH_VERIFY_OUTPUTS").is_some() {
+    let verify = std::env::var_os("J2K_BENCH_VERIFY_OUTPUTS").is_some();
+    if verify {
         let mut turbo = TurboJpegDecoder::new().expect("libjpeg-turbo decoder");
         for input in inputs
             .iter()
@@ -55,23 +74,7 @@ fn bench_compare(c: &mut Criterion) {
                 .decode_request(DecodeRequest::full(format))
                 .expect("j2k decode")
                 .0;
-            assert_eq!(
-                actual.len(),
-                expected.len(),
-                "{}: output length",
-                input.name
-            );
-            let max_delta = actual
-                .iter()
-                .zip(&expected)
-                .map(|(&actual, &expected)| actual.abs_diff(expected))
-                .max()
-                .unwrap_or(0);
-            assert_eq!(
-                max_delta, 0,
-                "{}: output differs from libjpeg-turbo",
-                input.name
-            );
+            verify_pixels(&input.name, "full frame", &actual, &expected, 0);
         }
     }
 
@@ -164,6 +167,50 @@ fn bench_compare(c: &mut Criterion) {
         }
     }
     decode_gray.finish();
+
+    // Gray output of color inputs: the whole image, a centered region, and
+    // both at reduced sizes.
+    for (group_name, region_side, scale) in [
+        ("decode_gray_from_color", None, Downscale::None),
+        ("wsi_region_gray", Some(256), Downscale::None),
+        ("wsi_scaled_gray_q2", None, Downscale::Half),
+        ("wsi_scaled_gray_q4", None, Downscale::Quarter),
+        ("wsi_scaled_gray_q8", None, Downscale::Eighth),
+        ("wsi_region_scaled_gray_q4", Some(256), Downscale::Quarter),
+    ] {
+        let mut group = c.benchmark_group(group_name);
+        for input in inputs.iter().filter(|input| {
+            input.mode == DecodeMode::Rgb && input.input_class == CorpusInputClass::BoundedFullFrame
+        }) {
+            let roi = region_side.map(|side| centered_roi(input.dimensions, side));
+            let decode = || j2k_decode_gray(&input.bytes, roi, scale);
+            if verify {
+                let source = Decoder::new(&input.bytes)
+                    .expect("JPEG header")
+                    .info()
+                    .color_space;
+                // RGB-stored JPEGs use different luma weights. Stored Y must match exactly.
+                let tolerance = u8::from(source == ColorSpace::Rgb);
+                let expected = TurboJpegDecoder::new()
+                    .expect("libjpeg-turbo decoder")
+                    .decode_region_scaled_gray(&input.bytes, roi, scale)
+                    .expect("libjpeg-turbo gray reference");
+                verify_pixels(&input.name, group_name, &decode(), &expected, tolerance);
+            }
+            group.bench_function(format!("j2k/{}", input.name), |b| b.iter(decode));
+            if libjpeg_turbo_available() {
+                let mut turbo = TurboJpegDecoder::new().expect("libjpeg-turbo decoder");
+                group.bench_function(format!("libjpeg-turbo/{}", input.name), move |b| {
+                    b.iter(|| {
+                        turbo
+                            .decode_region_scaled_gray(&input.bytes, roi, scale)
+                            .expect("libjpeg-turbo gray decode")
+                    });
+                });
+            }
+        }
+        group.finish();
+    }
 
     // Compare complete first-image setup separately from the default warm
     // context/handle groups. Both sides allocate and destroy a fresh context
@@ -306,11 +353,16 @@ fn bench_compare(c: &mut Criterion) {
     }
     decode_rows_rgb.finish();
 
+    // The `wsi_tile_batch_*` comparison groups decode a batch on one thread
+    // in every library: the others have no batch API and run a loop, so J2K
+    // gets one worker. `wsi_tile_batch_session_rgb` times J2K's batch API with
+    // all workers, and the matched batch groups compare libraries at equal
+    // worker counts.
     let batch_size = wsi_tile_batch_size();
     let mut wsi_tile_batch_rgb = c.benchmark_group("wsi_tile_batch_rgb");
     for input in inputs.iter().filter(|input| input.mode == DecodeMode::Rgb) {
         let bytes = &input.bytes;
-        let mut j2k_batch = J2KTileBatchRgbScratch::new(bytes, batch_size);
+        let mut j2k_batch = J2KTileBatchRgbScratch::new_with_options(bytes, batch_size, ONE_WORKER);
         wsi_tile_batch_rgb.bench_function(format!("j2k/{}", input.name), move |b| {
             b.iter(|| j2k_batch.run(bytes));
         });
@@ -368,7 +420,10 @@ fn bench_compare(c: &mut Criterion) {
                 let mut turbo_output_session =
                     TurboJpegBatchRgbOutputBuffers::new(bytes, batch_size);
                 wsi_tile_batch_session_rgb.bench_function(
-                    format!("libjpeg-turbo_prealloc/{}/{}", batch_size, input.name),
+                    format!(
+                        "libjpeg-turbo_prealloc_workers_1/{}/{}",
+                        batch_size, input.name
+                    ),
                     move |b| b.iter(|| turbo_output_session.run(bytes)),
                 );
             }
@@ -378,7 +433,12 @@ fn bench_compare(c: &mut Criterion) {
                 format!("current_scaled_q4/{}/{}", batch_size, input.name),
                 move |b| {
                     b.iter(|| {
-                        j2k_decode_tile_batch_scaled(bytes, batch_size, Downscale::Quarter);
+                        j2k_decode_tile_batch_scaled(
+                            bytes,
+                            batch_size,
+                            Downscale::Quarter,
+                            TileBatchOptions::default(),
+                        );
                     });
                 },
             );
@@ -401,6 +461,7 @@ fn bench_compare(c: &mut Criterion) {
                             batch_size,
                             256,
                             Downscale::Quarter,
+                            TileBatchOptions::default(),
                         );
                     });
                 },
@@ -444,6 +505,7 @@ fn bench_compare(c: &mut Criterion) {
     wsi_region_rgb.finish();
 
     for (group_name, scale) in [
+        ("wsi_scaled_rgb_q2", Downscale::Half),
         ("wsi_scaled_rgb_q4", Downscale::Quarter),
         ("wsi_scaled_rgb_q8", Downscale::Eighth),
     ] {
@@ -473,6 +535,7 @@ fn bench_compare(c: &mut Criterion) {
     }
 
     for (group_name, scale) in [
+        ("wsi_region_scaled_rgb_q2", Downscale::Half),
         ("wsi_region_scaled_rgb_q4", Downscale::Quarter),
         ("wsi_region_scaled_rgb_q8", Downscale::Eighth),
     ] {
@@ -508,7 +571,7 @@ fn bench_compare(c: &mut Criterion) {
     for input in inputs.iter().filter(|input| input.mode == DecodeMode::Rgb) {
         wsi_tile_batch_scaled_rgb_q4.bench_function(format!("j2k/{}", input.name), |b| {
             b.iter(|| {
-                j2k_decode_tile_batch_scaled(&input.bytes, 64, Downscale::Quarter);
+                j2k_decode_tile_batch_scaled(&input.bytes, 64, Downscale::Quarter, ONE_WORKER);
             });
         });
         wsi_tile_batch_scaled_rgb_q4.bench_function(format!("jpeg-decoder/{}", input.name), |b| {
@@ -542,7 +605,13 @@ fn bench_compare(c: &mut Criterion) {
         let roi = centered_roi(input.dimensions, 256);
         wsi_tile_batch_region_scaled_rgb_q4.bench_function(format!("j2k/{}", input.name), |b| {
             b.iter(|| {
-                j2k_decode_tile_batch_region_scaled(&input.bytes, 64, 256, Downscale::Quarter);
+                j2k_decode_tile_batch_region_scaled(
+                    &input.bytes,
+                    64,
+                    256,
+                    Downscale::Quarter,
+                    ONE_WORKER,
+                );
             });
         });
         wsi_tile_batch_region_scaled_rgb_q4.bench_function(

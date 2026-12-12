@@ -3,9 +3,22 @@
 use super::classification::DecodeMode;
 use super::shared_drivers::{centered_roi, scaled_rect};
 use j2k_jpeg::{
-    decode_tiles_into, Decoder, Downscale, JpegBatchSession, JpegOutputBuffer, PixelFormat, Rect,
-    ScratchPool, TileBatchOptions, TileDecodeJob, TileRegionScaledDecodeJob, TileScaledDecodeJob,
+    decode_tiles_into, DecodeRequest, Decoder, Downscale, JpegBatchSession, JpegOutputBuffer,
+    PixelFormat, Rect, ScratchPool, TileBatchOptions, TileDecodeJob, TileRegionScaledDecodeJob,
+    TileScaledDecodeJob,
 };
+
+pub(crate) fn j2k_decode_gray(bytes: &[u8], roi: Option<Rect>, factor: Downscale) -> Vec<u8> {
+    let request = match roi {
+        Some(rect) => DecodeRequest::region_scaled(PixelFormat::Gray8, rect, factor),
+        None => DecodeRequest::scaled(PixelFormat::Gray8, factor),
+    };
+    Decoder::new(bytes)
+        .expect("j2k decoder")
+        .decode_request(request)
+        .expect("j2k gray decode")
+        .0
+}
 
 pub(crate) fn output_geometry(dec: &Decoder<'_>, mode: DecodeMode) -> (PixelFormat, usize, usize) {
     let (width, height) = dec.info().dimensions;

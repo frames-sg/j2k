@@ -14,6 +14,7 @@ use common::{
     jpeg_decoder_inspect, load_bench_inputs, scaled_rect, should_compare_full_frame, zune_decode,
     zune_decode_batch_region_scaled, zune_decode_batch_scaled, zune_decode_region,
     zune_decode_region_scaled, zune_decode_scaled, zune_inspect, BenchInput, DecodeMode,
+    ONE_WORKER,
 };
 use j2k_jpeg::{Downscale, Rect};
 use report::{
@@ -533,7 +534,7 @@ fn run_operation(library: Library, operation: Operation, input: &BenchInput) {
             zune_decode_region_scaled(&input.bytes, ROI_SIDE, Downscale::Eighth);
         }
         (Library::J2K, Operation::WsiTileBatchScaledRgbQ4) => {
-            j2k_decode_tile_batch_scaled(&input.bytes, TILE_BATCH, Downscale::Quarter);
+            j2k_decode_tile_batch_scaled(&input.bytes, TILE_BATCH, Downscale::Quarter, ONE_WORKER);
         }
         (Library::JpegDecoder, Operation::WsiTileBatchScaledRgbQ4) => {
             jpeg_decoder_decode_batch_scaled(&input.bytes, TILE_BATCH, Downscale::Quarter);
@@ -547,6 +548,7 @@ fn run_operation(library: Library, operation: Operation, input: &BenchInput) {
                 TILE_BATCH,
                 ROI_SIDE,
                 Downscale::Quarter,
+                ONE_WORKER,
             );
         }
         (Library::JpegDecoder, Operation::WsiTileBatchRegionScaledRgbQ4) => {

@@ -17,7 +17,7 @@ mod turbo_compare;
 
 pub(crate) use self::classification::DecodeMode;
 pub(crate) use self::compare_only::{
-    j2k_decode_reused, j2k_decode_with_scratch, output_geometry,
+    j2k_decode_gray, j2k_decode_reused, j2k_decode_with_scratch, output_geometry,
     J2KTileBatchRegionScaledRgbSession, J2KTileBatchRgbOutputBuffers, J2KTileBatchRgbScratch,
     J2KTileBatchRgbSession, J2KTileBatchScaledRgbSession,
 };
@@ -32,7 +32,7 @@ pub(crate) use self::shared_drivers::{
     jpeg_decoder_decode_batch_scaled, jpeg_decoder_decode_region,
     jpeg_decoder_decode_region_scaled, jpeg_decoder_decode_scaled, jpeg_decoder_inspect,
     zune_decode, zune_decode_batch_region_scaled, zune_decode_batch_scaled, zune_decode_region,
-    zune_decode_region_scaled, zune_decode_scaled, zune_inspect,
+    zune_decode_region_scaled, zune_decode_scaled, zune_inspect, ONE_WORKER,
 };
 pub(crate) use self::turbo_basic::{libjpeg_turbo_available, libjpeg_turbo_decode_batch};
 pub(crate) use self::turbo_compare::{
