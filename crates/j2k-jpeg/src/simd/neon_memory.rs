@@ -3,9 +3,9 @@
 //! Fixed-size `AArch64` NEON memory operations.
 
 use core::arch::aarch64::{
-    int16x8_t, uint16x8_t, uint8x16_t, uint8x16x3_t, uint8x8_t, uint8x8x3_t, vaddq_u8, vdupq_n_u8,
-    vld1_u8, vld1q_s16, vld1q_u8, vminq_u8, vqtbl1q_u8, vst1_u8, vst1q_u16, vst1q_u8, vst3_u8,
-    vst3q_u8,
+    int16x8_t, uint16x8_t, uint8x16_t, uint8x16x3_t, uint8x16x4_t, uint8x8_t, uint8x8x3_t,
+    vaddq_u8, vdupq_n_u8, vld1_u8, vld1q_s16, vld1q_u8, vld3q_u8, vminq_u8, vqtbl1q_u8, vst1_u8,
+    vst1q_u16, vst1q_u8, vst3_u8, vst3q_u8, vst4q_u8,
 };
 
 const WINDOW_LANE_OFFSETS: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
@@ -126,6 +126,38 @@ pub(crate) fn store_rgb8x16(
     // - Aliasing: the exclusive reference prevents overlapping live access.
     // - Initialization: the store initializes all forty-eight output bytes.
     unsafe { vst3q_u8(dst.as_mut_ptr(), uint8x16x3_t(red, green, blue)) };
+}
+
+/// Load sixteen interleaved RGB pixels as their red, green and blue bytes.
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn load_rgb8x16(src: &[u8; 48]) -> (uint8x16_t, uint8x16_t, uint8x16_t) {
+    // SAFETY:
+    // - Feature availability: callers run inside a `Neon` token kernel.
+    // - Bounds: the array reference proves sixteen readable three-byte pixels.
+    // - Alignment: AArch64 `vld3q_u8` supports unaligned byte addresses.
+    // - Aliasing: the shared reference permits reads and no writes occur.
+    // - Initialization: all bytes behind a Rust reference are initialized.
+    let uint8x16x3_t(red, green, blue) = unsafe { vld3q_u8(src.as_ptr()) };
+    (red, green, blue)
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+pub(crate) fn store_rgba8x16(
+    dst: &mut [u8; 64],
+    red: uint8x16_t,
+    green: uint8x16_t,
+    blue: uint8x16_t,
+    alpha: uint8x16_t,
+) {
+    // SAFETY:
+    // - Feature availability: callers run inside a `Neon` token kernel.
+    // - Bounds: the array reference proves space for sixteen four-byte pixels.
+    // - Alignment: AArch64 `vst4q_u8` supports unaligned byte addresses.
+    // - Aliasing: the exclusive reference prevents overlapping live access.
+    // - Initialization: the store initializes all sixty-four output bytes.
+    unsafe { vst4q_u8(dst.as_mut_ptr(), uint8x16x4_t(red, green, blue, alpha)) };
 }
 
 #[target_feature(enable = "neon")]

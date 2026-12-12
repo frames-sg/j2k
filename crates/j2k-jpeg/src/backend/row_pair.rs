@@ -2,7 +2,42 @@
 
 //! Shared safe slice normalization before architecture-specific 4:2:0 kernels.
 
-use super::{Rgb420ChromaRows, Rgb420RowPair};
+use super::{Rgb420ChromaRows, Rgb420Crop, Rgb420CroppedRowPair, Rgb420RowPair};
+
+pub(super) struct NormalizedCropped420<'a> {
+    pub(super) rows: Rgb420RowPair<'a>,
+    pub(super) crop: Rgb420Crop,
+    pub(super) width: usize,
+    pub(super) chroma_width: usize,
+    pub(super) crop_end: usize,
+}
+
+pub(super) fn normalize_cropped_row_pair(
+    request: Rgb420CroppedRowPair<'_>,
+) -> Option<NormalizedCropped420<'_>> {
+    let Rgb420CroppedRowPair { rows, crop } = request;
+    let chroma_width = rows.chroma.min_width();
+    let available_chroma = chroma_width.saturating_mul(2).saturating_sub(crop.start);
+    let available_top = rows.y_top.len().saturating_sub(crop.start);
+    let bottom_available = match (rows.y_bottom.as_ref(), rows.dst_bottom.as_ref()) {
+        (Some(row), Some(dst)) => row.len().saturating_sub(crop.start).min(dst.len() / 3),
+        _ => usize::MAX,
+    };
+    let width = crop
+        .width
+        .min(available_top)
+        .min(rows.dst_top.len() / 3)
+        .min(bottom_available)
+        .min(available_chroma);
+    let crop_end = crop.start.checked_add(width)?;
+    (width != 0 && rows.y_top.get(crop.start..crop_end).is_some()).then_some(NormalizedCropped420 {
+        rows,
+        crop,
+        width,
+        chroma_width,
+        crop_end,
+    })
+}
 
 pub(super) fn normalize_ycbcr_row<'a>(
     y_row: &'a [u8],

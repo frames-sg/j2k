@@ -18,6 +18,8 @@ mod neon;
 #[cfg(target_arch = "aarch64")]
 mod neon_upsample;
 
+mod rgba;
+
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod row_pair;
 
@@ -238,14 +240,26 @@ impl Backend {
         }
     }
 
-    pub(crate) fn fill_rgba_row_from_gray(self, gray_row: &[u8], dst: &mut [u8], alpha: u8) {
+    /// Expand the `width` RGB pixels at the start of `row` to RGBA in place,
+    /// with `alpha` in every pixel. `row` holds at least `4 * width` bytes.
+    pub(crate) fn expand_rgb_row_to_rgba(self, row: &mut [u8], width: usize, alpha: u8) {
         match self {
-            Self::Scalar => scalar::fill_rgba_row_from_gray(gray_row, dst, alpha),
+            Self::Scalar => rgba::expand_rgb_row_in_place(row, width, alpha),
             #[cfg(target_arch = "x86_64")]
-            Self::Avx2(_) => scalar::fill_rgba_row_from_gray(gray_row, dst, alpha),
+            Self::Avx2(avx2) => rgba::avx2::expand_rgb_row_in_place(avx2, row, width, alpha),
             #[cfg(target_arch = "aarch64")]
-            Self::Neon(_) => scalar::fill_rgba_row_from_gray(gray_row, dst, alpha),
+            Self::Neon(neon) => rgba::neon::expand_rgb_row_in_place(neon, row, width, alpha),
         }
+    }
+
+    pub(crate) fn fill_rgba_row_from_gray(self, gray_row: &[u8], dst: &mut [u8], alpha: u8) {
+        if matches!(self, Self::Scalar) {
+            return scalar::fill_rgba_row_from_gray(gray_row, dst, alpha);
+        }
+        // The vector backends fill RGB and widen it in place.
+        let width = gray_row.len().min(dst.len() / 4);
+        self.fill_rgb_row_from_gray(&gray_row[..width], &mut dst[..width * 3]);
+        self.expand_rgb_row_to_rgba(dst, width, alpha);
     }
 
     pub(crate) fn fill_rgba_row_from_rgb(
@@ -256,13 +270,21 @@ impl Backend {
         dst: &mut [u8],
         alpha: u8,
     ) {
-        match self {
-            Self::Scalar => scalar::fill_rgba_row_from_rgb(r_row, g_row, b_row, dst, alpha),
-            #[cfg(target_arch = "x86_64")]
-            Self::Avx2(_) => scalar::fill_rgba_row_from_rgb(r_row, g_row, b_row, dst, alpha),
-            #[cfg(target_arch = "aarch64")]
-            Self::Neon(_) => scalar::fill_rgba_row_from_rgb(r_row, g_row, b_row, dst, alpha),
+        if matches!(self, Self::Scalar) {
+            return scalar::fill_rgba_row_from_rgb(r_row, g_row, b_row, dst, alpha);
         }
+        let width = r_row
+            .len()
+            .min(g_row.len())
+            .min(b_row.len())
+            .min(dst.len() / 4);
+        self.fill_rgb_row_from_rgb(
+            &r_row[..width],
+            &g_row[..width],
+            &b_row[..width],
+            &mut dst[..width * 3],
+        );
+        self.expand_rgb_row_to_rgba(dst, width, alpha);
     }
 
     pub(crate) fn fill_rgba_row_from_ycbcr(
@@ -273,19 +295,21 @@ impl Backend {
         dst: &mut [u8],
         alpha: u8,
     ) {
-        match self {
-            Self::Scalar => {
-                scalar::fill_rgba_row_from_ycbcr(y_row, cb_row, cr_row, dst, alpha);
-            }
-            #[cfg(target_arch = "x86_64")]
-            Self::Avx2(_) => {
-                scalar::fill_rgba_row_from_ycbcr(y_row, cb_row, cr_row, dst, alpha);
-            }
-            #[cfg(target_arch = "aarch64")]
-            Self::Neon(_) => {
-                scalar::fill_rgba_row_from_ycbcr(y_row, cb_row, cr_row, dst, alpha);
-            }
+        if matches!(self, Self::Scalar) {
+            return scalar::fill_rgba_row_from_ycbcr(y_row, cb_row, cr_row, dst, alpha);
         }
+        let width = y_row
+            .len()
+            .min(cb_row.len())
+            .min(cr_row.len())
+            .min(dst.len() / 4);
+        self.fill_rgb_row_from_ycbcr(
+            &y_row[..width],
+            &cb_row[..width],
+            &cr_row[..width],
+            &mut dst[..width * 3],
+        );
+        self.expand_rgb_row_to_rgba(dst, width, alpha);
     }
 
     #[inline]
@@ -380,6 +404,30 @@ impl Backend {
             #[cfg(target_arch = "aarch64")]
             Self::Neon(neon) if idct::neon::idct_islow_12bit(neon, input, output) => {}
             _ => idct::scalar::idct_islow_12bit(input, output),
+        }
+    }
+
+    /// Reduced 4x4 inverse DCT (`jpeg_idct_4x4`) of a dequantized
+    /// coefficient block, level-shifted and clamped; bit-exact with
+    /// [`idct::downscale::idct_islow_4x4`] on every input.
+    #[inline]
+    pub(crate) fn idct_4x4(self, input: &[i16; 64], output: &mut [u8; 16]) {
+        match self {
+            #[cfg(target_arch = "x86_64")]
+            Self::Avx2(avx2) => idct::avx2_reduced::idct_islow_4x4(avx2, input, output),
+            _ => idct::downscale::idct_islow_4x4(input, output),
+        }
+    }
+
+    /// Reduced 2x2 inverse DCT (`jpeg_idct_2x2`) of a dequantized
+    /// coefficient block, level-shifted and clamped; bit-exact with
+    /// [`idct::downscale::idct_islow_2x2`] on every input.
+    #[inline]
+    pub(crate) fn idct_2x2(self, input: &[i16; 64], output: &mut [u8; 4]) {
+        match self {
+            #[cfg(target_arch = "x86_64")]
+            Self::Avx2(avx2) => idct::avx2_reduced::idct_islow_2x2(avx2, input, output),
+            _ => idct::downscale::idct_islow_2x2(input, output),
         }
     }
 

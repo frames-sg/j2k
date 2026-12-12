@@ -59,11 +59,11 @@ pub(super) fn render_component_images(
                         &pixels
                     }
                     4 => {
-                        downscale::idct_islow_4x4(&dequant, &mut pixels_4x4);
+                        backend.idct_4x4(&dequant, &mut pixels_4x4);
                         &pixels_4x4
                     }
                     2 => {
-                        downscale::idct_islow_2x2(&dequant, &mut pixels_2x2);
+                        backend.idct_2x2(&dequant, &mut pixels_2x2);
                         &pixels_2x2
                     }
                     _ => {

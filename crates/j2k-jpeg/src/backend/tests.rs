@@ -1374,6 +1374,214 @@ fn fancy_h2v2_interior_matches_the_reference_for_every_column_sum_pair() {
     }
 }
 
+/// Random bytes from a fixed seed, so failures reproduce.
+fn seeded_rows(seed: u64) -> impl FnMut(usize) -> Vec<u8> {
+    let mut state = seed;
+    move |len| {
+        (0..len)
+            .map(|_| {
+                let [byte, ..] =
+                    crate::internal::bit_reader::tests::next_random(&mut state).to_le_bytes();
+                byte
+            })
+            .collect()
+    }
+}
+
+/// The SIMD backends other than scalar this host can run.
+fn vector_backends() -> impl Iterator<Item = super::Backend> {
+    available_backends().filter(|backend| backend.kind() != super::BackendKind::Scalar)
+}
+
+/// `backend`'s cropped 4:2:0 rows equal the scalar rows of the crop's
+/// columns the luma and chroma rows cover, and nothing past those columns is
+/// written.
+fn assert_rgb420_crop_matches_scalar(
+    backend: super::Backend,
+    fixture: Rgb420Fixture<'_>,
+    crop_start: usize,
+    crop_width: usize,
+    label: core::fmt::Arguments<'_>,
+) {
+    let covered = (2 * fixture.chroma.min_width())
+        .min(fixture.y_top.len())
+        .saturating_sub(crop_start)
+        .min(crop_width);
+    let mut expected_top = vec![0xAA; crop_width * 3];
+    let mut expected_bottom = fixture.y_bottom.map(|_| vec![0xAA; crop_width * 3]);
+    if covered > 0 {
+        let end = crop_start + covered;
+        scalar::fill_rgb_row_pair_from_420_cropped(super::Rgb420CroppedRowPair::new(
+            super::Rgb420RowPair::new(
+                &fixture.y_top[..end],
+                fixture.y_bottom.map(|row| &row[..end]),
+                fixture.chroma,
+                &mut expected_top[..covered * 3],
+                expected_bottom
+                    .as_deref_mut()
+                    .map(|row| &mut row[..covered * 3]),
+            ),
+            super::Rgb420Crop::new(crop_start, covered),
+        ));
+    }
+
+    let mut actual_top = vec![0xAA; crop_width * 3];
+    let mut actual_bottom = fixture.y_bottom.map(|_| vec![0xAA; crop_width * 3]);
+    backend.fill_rgb_row_pair_from_420_cropped(fixture.cropped_request(
+        crop_start,
+        crop_width,
+        &mut actual_top,
+        actual_bottom.as_deref_mut(),
+    ));
+    let kind = backend.kind();
+    assert_eq!(actual_top, expected_top, "{kind:?} {label}: top row");
+    assert_eq!(
+        actual_bottom, expected_bottom,
+        "{kind:?} {label}: bottom row"
+    );
+}
+
+/// Every crop of rows up to a little over two 32-pixel chunks wide, of odd
+/// and even width, paired and alone: odd and even first columns, crops of
+/// one or two pixels, and crops touching either end of the row, where edge
+/// chroma is replicated.
+#[test]
+fn every_backend_420_crop_matches_scalar_for_every_small_geometry() {
+    let mut row = seeded_rows(0x2468_ace0_1357_9bdf);
+    for chroma_width in 1..=36_usize {
+        let cb = [row(chroma_width), row(chroma_width), row(chroma_width)];
+        let cr = [row(chroma_width), row(chroma_width), row(chroma_width)];
+        for row_width in [2 * chroma_width - 1, 2 * chroma_width] {
+            let (y_top, y_bottom) = (row(row_width), row(row_width));
+            for bottom in [Some(&y_bottom[..]), None] {
+                let fixture = Rgb420Fixture::new(
+                    &y_top,
+                    bottom,
+                    cb.each_ref().map(Vec::as_slice),
+                    cr.each_ref().map(Vec::as_slice),
+                );
+                for crop_start in 0..row_width {
+                    for crop_width in 1..=row_width - crop_start {
+                        for backend in vector_backends() {
+                            assert_rgb420_crop_matches_scalar(
+                                backend,
+                                fixture,
+                                crop_start,
+                                crop_width,
+                                format_args!(
+                                    "width {row_width}, crop {crop_start}+{crop_width}, \
+                                     bottom {}",
+                                    bottom.is_some()
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Random crops of random rows several chunks wide. With `overreach == 0`
+/// the chroma rows cover the luma rows and the crops stay inside them;
+/// otherwise the luma rows may run up to `overreach` columns past what the
+/// chroma rows cover and the crops up to `overreach` past the row's end,
+/// and only the covered columns may be written.
+fn assert_random_420_crops_match_scalar(
+    backend: super::Backend,
+    seed: u64,
+    overreach: usize,
+    cases: usize,
+) {
+    let mut row = seeded_rows(seed);
+    let mut state = seed.rotate_left(17) | 1;
+    let mut below = |bound: usize| -> usize {
+        let value = crate::internal::bit_reader::tests::next_random(&mut state);
+        usize::try_from(value % u64::try_from(bound).expect("bound fits u64"))
+            .expect("value below a usize bound")
+    };
+    for case in 0..cases {
+        let chroma_width = 2 + below(300);
+        let row_width = 2 * chroma_width - 1 + below(2 + overreach);
+        let cb = [row(chroma_width), row(chroma_width), row(chroma_width)];
+        let cr = [row(chroma_width), row(chroma_width), row(chroma_width)];
+        let (y_top, y_bottom) = (row(row_width), row(row_width));
+        let crop_start = below(row_width);
+        let crop_width = 1 + below(row_width - crop_start + overreach);
+        let bottom = (case % 2 == 0).then_some(&y_bottom[..]);
+        assert_rgb420_crop_matches_scalar(
+            backend,
+            Rgb420Fixture::new(
+                &y_top,
+                bottom,
+                cb.each_ref().map(Vec::as_slice),
+                cr.each_ref().map(Vec::as_slice),
+            ),
+            crop_start,
+            crop_width,
+            format_args!(
+                "case {case}: width {row_width}, chroma {chroma_width}, \
+                 crop {crop_start}+{crop_width}, bottom {}",
+                bottom.is_some()
+            ),
+        );
+    }
+}
+
+#[test]
+fn every_backend_420_crop_matches_scalar_for_random_rows() {
+    for backend in vector_backends() {
+        assert_random_420_crops_match_scalar(backend, 0x0f1e_2d3c_4b5a_6978, 0, 2_000);
+    }
+}
+
+/// The AVX2 kernel cuts a crop to the columns both the luma and the chroma
+/// rows cover.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn avx2_420_crop_stops_where_the_rows_end() {
+    let Some(backend) = super::Backend::for_test_kind(super::BackendKind::Avx2) else {
+        return;
+    };
+    assert_random_420_crops_match_scalar(backend, 0x7766_5544_3322_1100, 4, 1_000);
+}
+
+/// Random rows of every width up to five 32-pixel chunks, with chroma rows
+/// as long as the width needs and one sample longer, which the right edge
+/// rule must not read.
+#[test]
+fn every_backend_fused_422_matches_scalar_for_random_rows() {
+    let mut row = seeded_rows(0x5a5a_1234_c3c3_9876);
+    for width in 1..=160_usize {
+        for extra_chroma in [0, 1] {
+            let chroma_width = width.div_ceil(2) + extra_chroma;
+            let (y, cb, cr) = (row(width), row(chroma_width), row(chroma_width));
+            let mut expected = vec![0xAA; width * 3 + 3];
+            scalar::fill_rgb_row_from_422(super::Rgb422Row::new(
+                &y,
+                &cb,
+                &cr,
+                &mut expected[..width * 3],
+            ));
+            for backend in vector_backends() {
+                let mut actual = vec![0xAA; width * 3 + 3];
+                backend.fill_rgb_row_from_422(super::Rgb422Row::new(
+                    &y,
+                    &cb,
+                    &cr,
+                    &mut actual[..width * 3],
+                ));
+                assert_eq!(
+                    actual,
+                    expected,
+                    "{:?} width {width}, chroma {chroma_width}",
+                    backend.kind()
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn every_backend_fused_422_matches_separate_fancy_upsample_and_color_conversion() {
     let widths = [
