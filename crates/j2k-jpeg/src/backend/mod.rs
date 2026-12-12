@@ -407,6 +407,30 @@ impl Backend {
         }
     }
 
+    /// Reduced 4x4 inverse DCT (`jpeg_idct_4x4`) of a dequantized
+    /// coefficient block, level-shifted and clamped; bit-exact with
+    /// [`idct::downscale::idct_islow_4x4`] on every input.
+    #[inline]
+    pub(crate) fn idct_4x4(self, input: &[i16; 64], output: &mut [u8; 16]) {
+        match self {
+            #[cfg(target_arch = "x86_64")]
+            Self::Avx2(avx2) => idct::avx2_reduced::idct_islow_4x4(avx2, input, output),
+            _ => idct::downscale::idct_islow_4x4(input, output),
+        }
+    }
+
+    /// Reduced 2x2 inverse DCT (`jpeg_idct_2x2`) of a dequantized
+    /// coefficient block, level-shifted and clamped; bit-exact with
+    /// [`idct::downscale::idct_islow_2x2`] on every input.
+    #[inline]
+    pub(crate) fn idct_2x2(self, input: &[i16; 64], output: &mut [u8; 4]) {
+        match self {
+            #[cfg(target_arch = "x86_64")]
+            Self::Avx2(avx2) => idct::avx2_reduced::idct_islow_2x2(avx2, input, output),
+            _ => idct::downscale::idct_islow_2x2(input, output),
+        }
+    }
+
     pub(crate) fn idct_bottom_half_zero(self, input: &[i16; 64], output: &mut [u8; 64]) {
         match self {
             Self::Scalar => idct::scalar::idct_islow_bottom_half_zero(input, output),

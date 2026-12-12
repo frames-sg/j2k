@@ -145,6 +145,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- On x86-64 with AVX2, half-size and quarter-size JPEG decodes use
+  vectorized inverse transforms for 8-bit images. The output matches
+  the scalar decoder.
+
 - JPEG decoding uses SIMD for RGBA output on x86-64 and Apple Silicon.
   On x86-64, cropped 4:2:0 images now convert directly to RGB without
   allocating temporary chroma rows.

@@ -245,7 +245,9 @@ fn decode_mcu_row_local<const N: usize, const FULL_SIZE: bool>(
                             deposit_block_4x4(plane, stride, block_x, block_y, &pixels_4x4);
                         }
                         (4, _) => {
-                            downscale::idct_islow_4x4(state.coeff.coefficients(), &mut pixels_4x4);
+                            context
+                                .backend
+                                .idct_4x4(state.coeff.coefficients(), &mut pixels_4x4);
                             deposit_block_4x4(plane, stride, block_x, block_y, &pixels_4x4);
                         }
                         (2, BlockActivity::DcOnly) => {
@@ -256,7 +258,9 @@ fn decode_mcu_row_local<const N: usize, const FULL_SIZE: bool>(
                             deposit_block_2x2(plane, stride, block_x, block_y, pixels_2x2);
                         }
                         (2, _) => {
-                            downscale::idct_islow_2x2(state.coeff.coefficients(), &mut pixels_2x2);
+                            context
+                                .backend
+                                .idct_2x2(state.coeff.coefficients(), &mut pixels_2x2);
                             deposit_block_2x2(plane, stride, block_x, block_y, pixels_2x2);
                         }
                         _ => {
