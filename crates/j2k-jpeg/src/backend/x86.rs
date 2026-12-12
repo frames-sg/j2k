@@ -1,48 +1,25 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use alloc::vec::Vec;
 use core::arch::x86_64::{
     __m256i, _mm256_add_epi16, _mm256_add_epi32, _mm256_castsi128_si256, _mm256_cvtepu8_epi16,
-    _mm256_inserti128_si256, _mm256_madd_epi16, _mm256_mulhi_epi16, _mm256_or_si256,
-    _mm256_packs_epi32, _mm256_packus_epi16, _mm256_permute2x128_si256, _mm256_set1_epi16,
-    _mm256_set1_epi32, _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_slli_epi16,
-    _mm256_srai_epi16, _mm256_srai_epi32, _mm256_srli_epi16, _mm256_sub_epi16,
+    _mm256_inserti128_si256, _mm256_madd_epi16, _mm256_mulhi_epi16, _mm256_mulhrs_epi16,
+    _mm256_or_si256, _mm256_packs_epi32, _mm256_packus_epi16, _mm256_permute2x128_si256,
+    _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setzero_si256, _mm256_shuffle_epi8,
+    _mm256_slli_epi16, _mm256_srai_epi16, _mm256_srai_epi32, _mm256_srli_epi16, _mm256_sub_epi16,
     _mm256_unpackhi_epi16, _mm256_unpackhi_epi8, _mm256_unpacklo_epi16, _mm256_unpacklo_epi8,
 };
-use core::cell::RefCell;
 
-use crate::color::upsample::{h2v2_fancy_pair_blocks, h2v2_fancy_sample};
+use crate::color::upsample::h2v2_fancy_pair_blocks;
 use crate::color::ycbcr::{FIX_0_34414, FIX_0_71414, FIX_1_40200, FIX_1_77200, ROUND};
 use crate::simd::x86::{exact_avx2_kernel, madd_pair, ExactAvx2};
 use crate::simd::x86_memory;
 
-use super::row_pair::{normalize_simd_row_pair, normalize_ycbcr_row};
-use super::{scalar, Rgb420CroppedRowPair, Rgb420RowPair};
+use super::row_pair::{normalize_cropped_row_pair, normalize_simd_row_pair, normalize_ycbcr_row};
+use super::{scalar, Rgb420ChromaRows, Rgb420Crop, Rgb420CroppedRowPair, Rgb420RowPair};
 
 /// Pixels per colour-conversion step: one 256-bit register of bytes.
 const LANES: usize = 32;
 const RGB_UNROLL: usize = 8;
-
-#[derive(Default)]
-struct RowPairScratch {
-    cb_top: Vec<u8>,
-    cb_bottom: Vec<u8>,
-    cr_top: Vec<u8>,
-    cr_bottom: Vec<u8>,
-}
-
-impl RowPairScratch {
-    fn ensure_width(&mut self, width: usize) {
-        self.cb_top.resize(width, 0);
-        self.cb_bottom.resize(width, 0);
-        self.cr_top.resize(width, 0);
-        self.cr_bottom.resize(width, 0);
-    }
-}
-
-std::thread_local! {
-    static ROW_PAIR_SCRATCH: RefCell<RowPairScratch> = RefCell::new(RowPairScratch::default());
-}
 
 #[inline]
 pub(crate) fn fill_rgb_row_from_gray(gray_row: &[u8], dst: &mut [u8]) {
@@ -168,7 +145,7 @@ pub(crate) fn fill_rgb_row_pair_from_420(avx2: ExactAvx2, request: Rgb420RowPair
         scalar::fill_rgb_row_pair_from_420(request);
         return;
     }
-    fill_rgb_row_pair_from_420_kernel(avx2, request);
+    fill_rgb_row_pair_from_420_kernel(avx2, request, 0);
 }
 
 exact_avx2_kernel! {
@@ -176,7 +153,15 @@ exact_avx2_kernel! {
     /// of 32 pixels upsamples its chroma in registers and converts it
     /// straight away, for both rows of the pair. Needs chroma rows of at
     /// least two samples.
-    fn fill_rgb_row_pair_from_420_kernel(avx2: ExactAvx2, request: Rgb420RowPair<'_>) {
+    ///
+    /// The luma rows and outputs start at luma column `origin`, which must
+    /// be even; the chroma rows are whole, so pixel `x` of the luma rows
+    /// reads chroma around sample `(origin + x) / 2`.
+    fn fill_rgb_row_pair_from_420_kernel(
+        avx2: ExactAvx2,
+        request: Rgb420RowPair<'_>,
+        origin: usize,
+    ) {
         let Rgb420RowPair {
             y_top,
             y_bottom,
@@ -184,12 +169,14 @@ exact_avx2_kernel! {
             dst_top,
             dst_bottom,
         } = request;
+        debug_assert!(origin.is_multiple_of(2));
         let mut bottom = y_bottom.zip(dst_bottom);
         let chroma_width = chroma.min_width();
         let width = y_top.len();
+        let first_sample = origin / 2;
         let mut x = 0;
         while x < width {
-            let start = x / 2;
+            let start = first_sample + x / 2;
             let (cb, cr) = if start >= 1 && start + CHROMA_WINDOW - 1 <= chroma_width {
                 (
                     upsample_420_chunk(ChromaWindows::direct(
@@ -268,12 +255,20 @@ impl ChromaWindows {
     /// and the last of a full-width row `(4 * cs(n - 1) + 7) >> 4`. Samples
     /// further out only reach pixels past the row, which are discarded.
     fn padded(rows: [&[u8]; 3], chroma_width: usize, start: usize) -> Self {
+        // Copies before sample 0 (only at `start == 0`) repeat it, the
+        // samples in the row follow, and copies past its end repeat the last.
+        let lead = usize::from(start == 0);
+        let first = (start + lead - 1).min(chroma_width);
+        let end = (start + CHROMA_WINDOW - 1).min(chroma_width);
         let mut copies = [[0; CHROMA_WINDOW]; 3];
         for (copy, row) in copies.iter_mut().zip(rows) {
-            for (offset, sample) in copy.iter_mut().enumerate() {
-                let index = (start + offset).saturating_sub(1).min(chroma_width - 1);
-                *sample = row[index];
-            }
+            let row = &row[..chroma_width];
+            let inside = &row[first..end];
+            let (head, rest) = copy.split_at_mut(lead);
+            let (middle, tail) = rest.split_at_mut(inside.len());
+            head.fill(row[0]);
+            middle.copy_from_slice(inside);
+            tail.fill(row[chroma_width - 1]);
         }
         Self { rows: copies }
     }
@@ -285,7 +280,8 @@ impl ChromaWindows {
 }
 
 /// One component's upsampled chroma for a 32-pixel chunk of both rows, as
-/// `[even, odd]` pixels in u16 lanes: lane `i` of `even` is pixel `2i`.
+/// `[even, odd]` pixels in i16 lanes, centred (minus 128): lane `i` of
+/// `even` is pixel `2i`.
 struct Upsampled420 {
     top: [__m256i; 2],
     bottom: [__m256i; 2],
@@ -296,7 +292,8 @@ struct Upsampled420 {
 /// `cs(j) = 3 * curr[j] + near[j]`, pixel `2j` is
 /// `(3 * cs(j) + cs(j - 1) + 8) >> 4` and pixel `2j + 1` is
 /// `(3 * cs(j) + cs(j + 1) + 7) >> 4`. The top row's near row is the
-/// previous chroma row and the bottom row's the next.
+/// previous chroma row and the bottom row's the next. Subtracting
+/// `128 << 4` before the arithmetic shift centres each result exactly.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn upsample_420_chunk(windows: ChromaWindowRefs<'_>) -> Upsampled420 {
@@ -305,16 +302,17 @@ fn upsample_420_chunk(windows: ChromaWindowRefs<'_>) -> Upsampled420 {
     let curr3 = curr.map(|window| triple(widen(window)));
     let upsample_row = |near: [&[u8; 16]; 3]| {
         let [left, centre, right] = [0, 1, 2].map(|k| _mm256_add_epi16(curr3[k], widen(near[k])));
-        // At most 3 * 1020 + 1020 + 8 = 4088, so the u16 lanes cannot wrap.
+        // The sums lie in 0..=4080 and the biased ones in -2041..=2040, so
+        // the i16 lanes cannot wrap.
         let centre3 = triple(centre);
         [
-            _mm256_srli_epi16::<4>(_mm256_add_epi16(
+            _mm256_srai_epi16::<4>(_mm256_add_epi16(
                 _mm256_add_epi16(centre3, left),
-                _mm256_set1_epi16(8),
+                _mm256_set1_epi16(8 - (128 << 4)),
             )),
-            _mm256_srli_epi16::<4>(_mm256_add_epi16(
+            _mm256_srai_epi16::<4>(_mm256_add_epi16(
                 _mm256_add_epi16(centre3, right),
-                _mm256_set1_epi16(7),
+                _mm256_set1_epi16(7 - (128 << 4)),
             )),
         ]
     };
@@ -325,7 +323,8 @@ fn upsample_420_chunk(windows: ChromaWindowRefs<'_>) -> Upsampled420 {
 }
 
 /// Convert pixels `x .. x + 32` of one row (fewer at the row's end) from
-/// luma and upsampled chroma, and store them as RGB.
+/// luma and centred upsampled chroma (`[even, odd]` pixels), and store them
+/// as RGB.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn store_420_row_chunk(
@@ -340,7 +339,7 @@ fn store_420_row_chunk(
     // `unpacklo/hi_epi8` give of a luma vector.
     let convert = |y: __m256i| {
         let zero = _mm256_setzero_si256();
-        rgb_from_halves(
+        rgb_from_centred_halves(
             [_mm256_unpacklo_epi8(y, zero), _mm256_unpackhi_epi8(y, zero)],
             [
                 _mm256_unpacklo_epi16(cb_even, cb_odd),
@@ -380,88 +379,83 @@ fn load_u8x32(bytes: &[u8; LANES]) -> __m256i {
     )
 }
 
+/// Columns `crop.start .. crop.start + crop.width` of a 4:2:0 row pair,
+/// through the fused kernel of [`fill_rgb_row_pair_from_420`]. The chroma
+/// rows stay whole, so pixels next to the crop's ends read their real
+/// neighbours and only the row's own ends replicate edge samples.
 pub(crate) fn fill_rgb_row_pair_from_420_cropped(
     avx2: ExactAvx2,
     request: Rgb420CroppedRowPair<'_>,
 ) {
-    let Rgb420CroppedRowPair { rows, crop } = request;
+    let Some(normalized) = normalize_cropped_row_pair(request) else {
+        return;
+    };
+    let start = normalized.crop.start;
+    let width = normalized.width;
+    let crop_end = normalized.crop_end;
+    let chroma_width = normalized.chroma_width;
     let Rgb420RowPair {
         y_top,
         y_bottom,
         chroma,
         dst_top,
         dst_bottom,
-    } = rows;
-    let crop_start = crop.start;
-    let crop_width = crop.width;
-    let chroma_width = chroma.min_width();
-    let available_chroma = chroma_width.saturating_mul(2).saturating_sub(crop_start);
-    let available_top = y_top.len().saturating_sub(crop_start);
-    let bottom_available = match (y_bottom.as_ref(), dst_bottom.as_ref()) {
-        (Some(row), Some(dst)) => row.len().saturating_sub(crop_start).min(dst.len() / 3),
-        _ => usize::MAX,
-    };
-    let width = crop_width
-        .min(available_top)
-        .min(dst_top.len() / 3)
-        .min(bottom_available)
-        .min(available_chroma);
-    if width == 0 {
-        return;
-    }
-    let Some(crop_end) = crop_start.checked_add(width) else {
-        return;
-    };
-    let Some(y_top_crop) = y_top.get(crop_start..crop_end) else {
-        return;
-    };
-    let y_bottom = y_bottom.and_then(|row| row.get(crop_start..crop_end));
-    let prev_cb = &chroma.prev_cb[..chroma_width];
-    let curr_cb = &chroma.curr_cb[..chroma_width];
-    let next_cb = &chroma.next_cb[..chroma_width];
-    let prev_cr = &chroma.prev_cr[..chroma_width];
-    let curr_cr = &chroma.curr_cr[..chroma_width];
-    let next_cr = &chroma.next_cr[..chroma_width];
+    } = normalized.rows;
+    let chroma = Rgb420ChromaRows::new(
+        &chroma.prev_cb[..chroma_width],
+        &chroma.curr_cb[..chroma_width],
+        &chroma.next_cb[..chroma_width],
+        &chroma.prev_cr[..chroma_width],
+        &chroma.curr_cr[..chroma_width],
+        &chroma.next_cr[..chroma_width],
+    );
+    let y_top = &y_top[..crop_end];
     let dst_top = &mut dst_top[..width * 3];
-    let dst_bottom = dst_bottom.and_then(|row| row.get_mut(..width * 3));
-    debug_assert_eq!(dst_top.len(), width * 3);
-    debug_assert!(y_bottom.is_none_or(|row| row.len() == width));
-    debug_assert!(dst_bottom
-        .as_deref()
-        .is_none_or(|row| row.len() == width * 3));
-    debug_assert_eq!(prev_cb.len(), curr_cb.len());
-    debug_assert_eq!(prev_cb.len(), next_cb.len());
-    debug_assert_eq!(prev_cr.len(), curr_cr.len());
-    debug_assert_eq!(prev_cr.len(), next_cr.len());
+    // Normalization fits the width to both bottom rows when both are given;
+    // a bottom row without its partner is not converted.
+    let bottom = y_bottom
+        .and_then(|row| row.get(..crop_end))
+        .zip(dst_bottom.and_then(|row| row.get_mut(..width * 3)));
 
-    ROW_PAIR_SCRATCH.with(|scratch| {
-        let mut scratch = scratch.borrow_mut();
-        scratch.ensure_width(width);
-        let RowPairScratch {
-            cb_top,
-            cb_bottom,
-            cr_top,
-            cr_bottom,
-        } = &mut *scratch;
-        let cb_top = &mut cb_top[..width];
-        let cr_top = &mut cr_top[..width];
-        fill_cropped_h2v2_row(prev_cb, curr_cb, crop_start, cb_top);
-        fill_cropped_h2v2_row(prev_cr, curr_cr, crop_start, cr_top);
-        fill_rgb_row_from_ycbcr_kernel(avx2, y_top_crop, cb_top, cr_top, dst_top);
-
-        if let (Some(y_bottom), Some(dst_bottom)) = (y_bottom, dst_bottom) {
-            let cb_bottom = &mut cb_bottom[..width];
-            let cr_bottom = &mut cr_bottom[..width];
-            fill_cropped_h2v2_row(next_cb, curr_cb, crop_start, cb_bottom);
-            fill_cropped_h2v2_row(next_cr, curr_cr, crop_start, cr_bottom);
-            fill_rgb_row_from_ycbcr_kernel(avx2, y_bottom, cb_bottom, cr_bottom, dst_bottom);
+    // Leading pixels for the scalar path: every pixel when the chroma rows
+    // hold one sample (their own edge rule; at most two pixels), else an odd
+    // first column, so that the kernel's chunks start on a chroma sample.
+    let lead = if chroma_width < 2 { width } else { start % 2 };
+    let (dst_top_lead, dst_top) = dst_top.split_at_mut(lead * 3);
+    let (bottom_lead, bottom) = match bottom {
+        Some((y_bottom, dst_bottom)) => {
+            let (dst_lead, dst_rest) = dst_bottom.split_at_mut(lead * 3);
+            (Some((y_bottom, dst_lead)), Some((y_bottom, dst_rest)))
         }
-    });
-}
-
-fn fill_cropped_h2v2_row(near: &[u8], curr: &[u8], crop_start: usize, out: &mut [u8]) {
-    for (local_x, slot) in out.iter_mut().enumerate() {
-        *slot = h2v2_fancy_sample(near, curr, crop_start + local_x);
+        None => (None, None),
+    };
+    if lead > 0 {
+        let (y_bottom, dst_bottom) = bottom_lead.unzip();
+        scalar::fill_rgb_row_pair_from_420_cropped(Rgb420CroppedRowPair::new(
+            Rgb420RowPair::new(
+                &y_top[..start + lead],
+                y_bottom.map(|row| &row[..start + lead]),
+                chroma,
+                dst_top_lead,
+                dst_bottom,
+            ),
+            Rgb420Crop::new(start, lead),
+        ));
+    }
+    if lead < width {
+        let origin = start + lead;
+        let (y_bottom, dst_bottom) = bottom.unzip();
+        fill_rgb_row_pair_from_420_kernel(
+            avx2,
+            Rgb420RowPair::new(
+                &y_top[origin..],
+                y_bottom.map(|row| &row[origin..]),
+                chroma,
+                dst_top,
+                dst_bottom,
+            ),
+            origin,
+        );
     }
 }
 
@@ -556,7 +550,16 @@ fn ycbcr_chunk_to_rgb(y: __m256i, cb: __m256i, cr: __m256i) -> [__m256i; 3] {
 /// component as its `[0..8 | 16..24]` and `[8..16 | 24..32]` pixel halves.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn rgb_from_halves(
+fn rgb_from_halves(y: [__m256i; 2], cb: [__m256i; 2], cr: [__m256i; 2]) -> [__m256i; 3] {
+    let center = _mm256_set1_epi16(128);
+    let centred = |halves: [__m256i; 2]| halves.map(|half| _mm256_sub_epi16(half, center));
+    rgb_from_centred_halves(y, centred(cb), centred(cr))
+}
+
+/// [`rgb_from_halves`] with `Cb` and `Cr` already centred (minus 128).
+#[inline]
+#[target_feature(enable = "avx2")]
+fn rgb_from_centred_halves(
     [y_lo, y_hi]: [__m256i; 2],
     [cb_lo, cb_hi]: [__m256i; 2],
     [cr_lo, cr_hi]: [__m256i; 2],
@@ -575,14 +578,21 @@ fn rgb_from_halves(
 const R_CR_FRACTION: i32 = FIX_1_40200 - (1 << 16);
 /// Fractional `Cb` gain of blue: `FIX_1_77200 = 2 * 2^16 - 14,942`.
 const B_CB_FRACTION: i32 = FIX_1_77200 - (2 << 16);
+/// Half the blue fraction, the `vpmulhrsw` multiplier.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the fractional gain is asserted below to fit in i16"
+)]
+const B_CB_HALF_FRACTION: i16 = (B_CB_FRACTION / 2) as i16;
 /// `vpmaddwd` gains for `(Cb, Cr)`: `FIX_0_34414` and `FIX_0_71414 - 2^16`.
 const G_GAIN_PAIR: i32 = madd_pair(FIX_0_34414, FIX_0_71414 - (1 << 16));
 
 const _: () = {
-    // The halving trick below rounds by exactly 2^15.
+    // The halving trick and `vpmulhrsw` below round by exactly 2^15.
     assert!(ROUND == 1 << 15);
     assert!(-32_768 < R_CR_FRACTION && R_CR_FRACTION < 32_768);
-    assert!(-32_768 < B_CB_FRACTION && B_CB_FRACTION < 32_768);
+    // The blue fraction also halves exactly.
+    assert!(-32_768 < B_CB_FRACTION && B_CB_FRACTION < 32_768 && B_CB_FRACTION % 2 == 0);
 };
 
 /// `(2 * x * fraction) >> 16`, plus one, halved: `vpmulhw` floors the
@@ -602,19 +612,17 @@ fn rounded_fraction(doubled: __m256i, fraction: i32) -> __m256i {
     ))
 }
 
-/// 16 pixels of `ycbcr_to_rgb` in i16 lanes, before the clamp. Each
-/// coefficient splits into a whole multiple of 2^16 (added exactly) and a
-/// fraction, so every result equals the scalar 32-bit formula:
-/// `R = Y + Cr + ((26,345 Cr + 2^15) >> 16)`,
+/// 16 pixels of `ycbcr_to_rgb` in i16 lanes, before the clamp, from centred
+/// `Cb` and `Cr`. Each coefficient splits into a whole multiple of 2^16
+/// (added exactly) and a fraction, so every result equals the scalar 32-bit
+/// formula: `R = Y + Cr + ((26,345 Cr + 2^15) >> 16)`,
 /// `B = Y + 2 Cb + ((-14,942 Cb + 2^15) >> 16)` and
-/// `G = Y - Cr - ((22,554 Cb - 18,734 Cr + 2^15) >> 16)`, with
-/// `Cb`, `Cr` centred. All intermediates stay within [-600, 600].
+/// `G = Y - Cr - ((22,554 Cb - 18,734 Cr + 2^15) >> 16)`. The blue fraction
+/// is `vpmulhrsw`'s `(Cb * (-7,471) + 2^14) >> 15`, the same value. All
+/// intermediates stay within [-600, 600].
 #[inline]
 #[target_feature(enable = "avx2")]
 fn ycbcr16_to_rgb(y: __m256i, cb: __m256i, cr: __m256i) -> [__m256i; 3] {
-    let center = _mm256_set1_epi16(128);
-    let cb = _mm256_sub_epi16(cb, center);
-    let cr = _mm256_sub_epi16(cr, center);
     let cb2 = _mm256_add_epi16(cb, cb);
     let cr2 = _mm256_add_epi16(cr, cr);
     let r = _mm256_add_epi16(
@@ -623,7 +631,7 @@ fn ycbcr16_to_rgb(y: __m256i, cb: __m256i, cr: __m256i) -> [__m256i; 3] {
     );
     let b = _mm256_add_epi16(
         _mm256_add_epi16(y, cb2),
-        rounded_fraction(cb2, B_CB_FRACTION),
+        _mm256_mulhrs_epi16(cb, _mm256_set1_epi16(B_CB_HALF_FRACTION)),
     );
     let gains = _mm256_set1_epi32(G_GAIN_PAIR);
     let round = _mm256_set1_epi32(ROUND);

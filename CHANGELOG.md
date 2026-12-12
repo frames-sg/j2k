@@ -145,6 +145,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- JPEG decoding uses SIMD for RGBA output on x86-64 and Apple Silicon.
+  On x86-64, cropped 4:2:0 images now convert directly to RGB without
+  allocating temporary chroma rows.
+
 - JPEG images with 4:1:1 chroma subsampling decode faster on x86-64 and
   Apple Silicon. Decoded pixels are unchanged.
 

@@ -38,13 +38,10 @@ impl InterleavedRgbWriter for Rgba8Writer<'_> {
             &mut top[..width * 3],
             bottom.as_deref_mut().map(|row| &mut row[..width * 3]),
         )?;
-        // The fused RGB kernels write into the caller's RGBA storage. Expanding
-        // backwards preserves unread RGB pixels and needs no intermediate rows.
+        // The fused RGB kernels write into the caller's RGBA storage, which is
+        // then widened in place: no intermediate rows.
         for row in core::iter::once(top).chain(bottom) {
-            for x in (0..width).rev() {
-                let rgb = [row[x * 3], row[x * 3 + 1], row[x * 3 + 2]];
-                row[x * 4..x * 4 + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], self.alpha]);
-            }
+            self.backend.expand_rgb_row_to_rgba(row, width, self.alpha);
         }
         Ok(result)
     }

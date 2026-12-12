@@ -9,7 +9,7 @@ use core::arch::aarch64::{
     vzipq_u8,
 };
 
-use super::row_pair::{normalize_simd_row_pair, normalize_ycbcr_row};
+use super::row_pair::{normalize_cropped_row_pair, normalize_simd_row_pair, normalize_ycbcr_row};
 use super::{scalar, Rgb420ChromaRows, Rgb420Crop, Rgb420CroppedRowPair, Rgb420RowPair, Rgb422Row};
 use crate::color::upsample::{h2v2_fancy_sample, h2v2_fancy_sample_for_width};
 use crate::color::ycbcr::ycbcr_to_rgb;
@@ -292,37 +292,21 @@ pub(crate) fn fill_rgb_row_pair_from_420_cropped(
     neon: fearless_simd::Neon,
     request: Rgb420CroppedRowPair<'_>,
 ) {
-    let Rgb420CroppedRowPair { rows, crop } = request;
+    let Some(normalized) = normalize_cropped_row_pair(request) else {
+        return;
+    };
     let Rgb420RowPair {
         y_top,
         y_bottom,
         chroma,
         dst_top,
         dst_bottom,
-    } = rows;
-    let crop_start = crop.start;
-    let crop_width = crop.width;
-    let chroma_width = chroma.min_width();
-    let available_chroma = chroma_width.saturating_mul(2).saturating_sub(crop_start);
-    let available_top = y_top.len().saturating_sub(crop_start);
-    let bottom_available = match (y_bottom.as_ref(), dst_bottom.as_ref()) {
-        (Some(row), Some(dst)) => row.len().saturating_sub(crop_start).min(dst.len() / 3),
-        _ => usize::MAX,
-    };
-    let width = crop_width
-        .min(available_top)
-        .min(dst_top.len() / 3)
-        .min(bottom_available)
-        .min(available_chroma);
-    if width == 0 {
-        return;
-    }
-    let Some(crop_end) = crop_start.checked_add(width) else {
-        return;
-    };
-    if y_top.get(crop_start..crop_end).is_none() {
-        return;
-    }
+    } = normalized.rows;
+    let crop_start = normalized.crop.start;
+    let crop_width = normalized.crop.width;
+    let chroma_width = normalized.chroma_width;
+    let width = normalized.width;
+    let crop_end = normalized.crop_end;
     let y_bottom = y_bottom.and_then(|row| row.get(..));
     let prev_cb = &chroma.prev_cb[..chroma_width];
     let curr_cb = &chroma.curr_cb[..chroma_width];
