@@ -5,7 +5,7 @@ use crate::backend::Rgb420ChromaRows;
 use crate::color::scaled_sampling::{ScaledComponent, Upsample};
 use crate::color::upsample::{
     upsample_1x1, upsample_h1v2_fancy_row, upsample_h2v1_fancy_row, upsample_h2v2_fancy_row,
-    upsample_h2v2_fancy_rows,
+    upsample_h2v2_fancy_rows, upsample_replicate_row,
 };
 
 #[derive(Clone, Copy)]
@@ -200,10 +200,8 @@ pub(super) fn upsample_component_row_stripe(request: StripeComponentUpsample<'_,
             );
         }
         Upsample::Replicate => {
-            for (x, slot) in out.iter_mut().enumerate().take(width) {
-                let cx = ((x as u32) / h_ratio).min(curr_row.len() as u32 - 1);
-                *slot = curr_row[cx as usize];
-            }
+            let visible = out.len().min(width);
+            upsample_replicate_row(curr_row, h_ratio as usize, &mut out[..visible]);
         }
     }
 }

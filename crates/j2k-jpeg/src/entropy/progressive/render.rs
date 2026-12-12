@@ -8,7 +8,9 @@ use crate::allocation::{checked_allocation_len, try_reserve_for_len_with_live_bu
 use crate::backend::Backend;
 use crate::color::cmyk::four_component_row_to_rgb;
 use crate::color::scaled_sampling::{ScaledComponent, ScaledSampling, Upsample};
-use crate::color::upsample::{upsample_h1v2_fancy_row, upsample_h2v1_fancy_row};
+use crate::color::upsample::{
+    upsample_h1v2_fancy_row, upsample_h2v1_fancy_row, upsample_replicate_row,
+};
 use crate::entropy::block::clamp_i16;
 use crate::entropy::ZIGZAG;
 use crate::error::JpegError;
@@ -255,10 +257,7 @@ fn upsample_component_row(
         }
         Upsample::Replicate => {
             let samples = row(y / component.v_ratio as usize);
-            let h_ratio = component.h_ratio as usize;
-            for (x, dst) in out.iter_mut().enumerate() {
-                *dst = samples[(x / h_ratio).min(samples.len() - 1)];
-            }
+            upsample_replicate_row(samples, component.h_ratio as usize, out);
         }
     }
 }

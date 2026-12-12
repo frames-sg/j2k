@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Chroma upsamplers for three sampling layouts:
+//! Chroma upsamplers:
 //!
 //! - **`upsample_1x1`** (4:4:4): identity copy; no resampling.
+//! - **`upsample_replicate_row`** (4:1:1 and the other layouts libjpeg-turbo
+//!   has no filter for): each sample repeated across its output columns.
 //! - **`upsample_h2v1_fancy`** (4:2:2): 2× horizontal triangle filter.
 //! - **`upsample_h2v2_fancy`** (4:2:0): 2× horizontal + 2× vertical triangle
 //!   filter (the libjpeg-turbo default for 4:2:0).
@@ -18,6 +20,39 @@
 pub(crate) fn upsample_1x1(input: &[u8], output: &mut [u8]) {
     let n = input.len().min(output.len());
     output[..n].copy_from_slice(&input[..n]);
+}
+
+/// Replicating upsample: `output[x]` is `input[x / h_ratio]`, and the columns
+/// past the last input sample repeat it. This is what libjpeg-turbo's
+/// `int_upsample` writes along a row. An empty `input` writes nothing.
+pub(crate) fn upsample_replicate_row<T: Copy>(input: &[T], h_ratio: usize, output: &mut [T]) {
+    // The common ratios get a loop whose run length the compiler knows.
+    match h_ratio {
+        0 | 1 => replicate_runs(input, 1, output),
+        2 => replicate_runs(input, 2, output),
+        4 => replicate_runs(input, 4, output),
+        8 => replicate_runs(input, 8, output),
+        ratio => replicate_runs(input, ratio, output),
+    }
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "each caller's constant ratio must reach the run loop"
+)]
+#[inline(always)]
+fn replicate_runs<T: Copy>(input: &[T], ratio: usize, output: &mut [T]) {
+    let Some(&last) = input.last() else {
+        return;
+    };
+    // Whole runs that have a source sample, then what is left: part of the
+    // next sample's run, or columns past the last sample.
+    let whole_runs = (output.len() / ratio).min(input.len());
+    let (runs, rest) = output.split_at_mut(whole_runs * ratio);
+    for (run, &sample) in runs.chunks_exact_mut(ratio).zip(input) {
+        run.fill(sample);
+    }
+    rest.fill(input.get(whole_runs).copied().unwrap_or(last));
 }
 
 /// Horizontal fancy upsample (4:2:2). `input_row` has length `input_cols`;
@@ -342,6 +377,46 @@ mod tests {
         let mut output = vec![0u8; 4];
         upsample_1x1(&input, &mut output);
         assert_eq!(output, input);
+    }
+
+    #[test]
+    fn replicate_row_repeats_each_sample_and_then_the_last() {
+        // Every ratio, with outputs that stop inside a run, end on one, and
+        // run past the last sample.
+        for h_ratio in 1..=9usize {
+            for input_len in 1..=9u8 {
+                let input: alloc::vec::Vec<u8> = (0..input_len).map(|i| 10 + i * 7).collect();
+                for output_len in 0..=usize::from(input_len) * h_ratio + h_ratio + 3 {
+                    let expected: alloc::vec::Vec<u8> = (0..output_len)
+                        .map(|x| input[(x / h_ratio).min(input.len() - 1)])
+                        .collect();
+                    let mut output = vec![0xAAu8; output_len];
+                    upsample_replicate_row(&input, h_ratio, &mut output);
+                    assert_eq!(
+                        output, expected,
+                        "ratio {h_ratio} input {input_len} output {output_len}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn replicate_row_widens_sixteen_bit_samples() {
+        let input = [4095u16, 0, 2048];
+        let mut output = [1u16; 14];
+        upsample_replicate_row(&input, 4, &mut output);
+        assert_eq!(
+            output,
+            [4095, 4095, 4095, 4095, 0, 0, 0, 0, 2048, 2048, 2048, 2048, 2048, 2048]
+        );
+    }
+
+    #[test]
+    fn replicate_row_leaves_output_alone_without_samples() {
+        let mut output = [7u8; 5];
+        upsample_replicate_row(&[], 4, &mut output);
+        assert_eq!(output, [7; 5]);
     }
 
     #[test]

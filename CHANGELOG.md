@@ -145,6 +145,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- JPEG images with 4:1:1 chroma subsampling decode faster on x86-64 and
+  Apple Silicon. Decoded pixels are unchanged.
+
 - Images whose components all share one subsampling now decode to that
   component grid. Full and region outcomes report what was written, region
   coordinates map to the component samples they hold, and
