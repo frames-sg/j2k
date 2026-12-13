@@ -17,10 +17,11 @@ Ratios are **competitor time ÷ J2K time**: above 1 means J2K is faster, below
   1.4 times, and OpenJPEG 3.7 to 5.5 times. On classic JPEG 2000, the others
   take 1.2 to 1.8 times as long. JPEG decodes 14 to 21% faster than
   libjpeg-turbo on one thread and ties it on many.
-- **x86:** most of that lead is gone. On 8-bit HTJ2K, OpenJPH and Grok are
-  faster with all 16 threads, and on 16-bit HTJ2K, OpenJPH, Grok, and
-  OpenHTJ2K are faster at every thread count. libjpeg-turbo is up to 20%
-  faster on JPEG. J2K still leads on classic JPEG 2000.
+- On **x86**, J2K leads on classic JPEG 2000. OpenJPH and Grok are faster
+  on 8-bit HTJ2K with all 16 threads. On 16-bit HTJ2K, OpenJPH, Grok and
+  OpenHTJ2K are faster at every thread count. Across the JPEG batch groups,
+  J2K's RGB throughput was 28 to 44% higher than libjpeg-turbo's on one
+  thread and 16 to 33% higher on 16 threads.
 - **Regions of a large image:** J2K is 1.7 to 3.2 times as fast as Grok on
   HTJ2K and 1.05 to 1.4 times on classic JPEG 2000. OpenJPEG returns wrong
   pixels for partial HTJ2K regions, OpenHTJ2K for windows of tiled images, and
@@ -45,7 +46,8 @@ Ratios are **competitor time ÷ J2K time**: above 1 means J2K is faster, below
 
 ## CPU decoding compared with other libraries
 
-Measured 2026-11-02 on mini, studio, and cuda.
+Measured 2026-11-02 on mini, studio, and cuda, except for the updated
+[JPEG results on cuda](#batches-of-images).
 
 | Library | Version | Build |
 | --- | --- | --- |
@@ -57,6 +59,7 @@ Measured 2026-11-02 on mini, studio, and cuda.
 | libjpeg-turbo | 3.2.1 | Upstream `Release` with SIMD. Accurate integer IDCT, fancy upsampling, RGB output. |
 | Kakadu | 8.4.1 | Vendor binary (native arm64), command line only, studio only |
 
+The following timing procedure applies to the November runs.
 Every library except Kakadu is linked into the benchmark process. Each
 decoder gets the same codestream bytes, loaded before timing, and writes its
 output once into a buffer allocated the same way inside the timed region.
@@ -127,10 +130,42 @@ and on the 4096 x 2048 mosaic alone (neither library threads a single image):
 |---|---:|---:|---:|---:|---:|
 | mini (10T) | 1.15× | 1.06× | 1.14× | 1.05× | 1.09× |
 | studio (18T) | 1.17× | 0.97× | 1.21× | 1.05× | 1.13× |
-| cuda (16T) | 0.92× | 0.83× | 1.00× | 0.91× | 0.90× |
+| cuda (16T) | 1.30× | 1.16× | 1.44× | 1.33× | 1.28× |
 
 On the scanner JPEG tiles alone, the 1-thread ratios range from 1.00 to 1.30
-on the Macs and from 0.78 to 1.13 on cuda.
+on the Macs and from 1.28 to 1.57 on cuda.
+
+On 2026-12-12 we repeated the JPEG comparison on cuda's Ryzen 7 5800X3D
+with the `compare` benchmark and libjpeg-turbo 3.2.1. Each image had its
+own input buffer. Both decoders reused output buffers and worker pools.
+We checked the RGB bytes for equality before timing each batch with one
+or 16 workers. The single mosaic used one worker.
+
+We ran each set in three fresh processes. For each worker count and
+decoder, Criterion warmed up for 250 ms and collected 15 samples. We took
+the median of the three sample medians for each decoder, then divided
+libjpeg-turbo's time by J2K's. The table gives the geometric mean across
+the sets in each column.
+
+### Reduced-size and grayscale JPEG output
+
+On the same CPU we timed one 768 × 512 Kodak image (`kodim05`) on a single
+thread. We used two quality-90 JPEGs with different chroma sampling.
+Each scale applies to both dimensions. At 1/8 size, for example, the output
+is 96 × 64 pixels. A ratio above 1 means J2K was faster.
+
+| Sampling | Output | Full | 1/2 | 1/4 | 1/8 |
+|---|---|---:|---:|---:|---:|
+| 4:2:0 | RGB | 1.24× | 1.26× | 1.25× | 1.38× |
+| 4:2:0 | Gray | 1.26× | 1.28× | 1.29× | 1.41× |
+| 4:4:4 | RGB | 1.30× | 1.20× | 1.24× | 1.38× |
+| 4:4:4 | Gray | 1.25× | 1.25× | 1.27× | 1.34× |
+
+These single-image timings include output allocation. J2K creates a
+decoder for each call and libjpeg-turbo reuses a handle. The ratios use
+the same three-process method as the batches. All RGB and gray samples
+matched for these YCbCr inputs. For [JPEGs stored as RGB](jpeg.md#decode),
+grayscale output can differ by one level.
 
 ### One large image
 
@@ -191,7 +226,7 @@ Times in ms.
 
 | Decoder | Result |
 |---|---|
-| All, full image | Lossless 8- and 16-bit output matches J2K exactly. 9/7 output is within 2 (Grok) or 1 (others). JPEG output matches libjpeg-turbo exactly. |
+| All, full image | Lossless 8- and 16-bit output matches J2K exactly. 9/7 output is within 2 (Grok) or 1 (others). JPEG RGB output matches libjpeg-turbo exactly. |
 | OpenJPEG 2.5.4 | Wrong pixels on every partial HTJ2K region (off by 127 to 128), in all layouts; reproduced with `opj_decompress -d`. Classic regions and full HTJ2K images are correct. |
 | OpenHTJ2K 0.23.3 and 0.23.4 | Wrong pixels on windows of tiled images (off by 255); reproduced with its own `region_decode_bench -verify`. Untiled and precinct layouts are correct. |
 | OpenJPH 0.33.0 | No region API |
@@ -360,11 +395,9 @@ explicit GPU backend.
   layout take as long with all threads as with one, and HTJ2K 1/4-resolution
   windows get slower with more threads on studio and cuda (lossless on cuda:
   23 ms rising to 38 ms).
-- **JPEG at high thread counts and on x86.** libjpeg-turbo ties J2K at 8 to
-  18 threads on the Macs. On cuda the ratios are 0.83 to 1.00, and 0.73 for
-  one set; 4:2:0 is the weaker case. Later x86 work (16-bit AVX2 kernels and
-  streaming row decode) took Kodak 4:2:0 on cuda at one thread from 0.87 to
-  about 1.09 times libjpeg-turbo's speed.
+- **JPEG at high thread counts.** libjpeg-turbo ties J2K at 8 to 18 threads
+  on the Macs. On cuda J2K led in all 18 batch comparisons. Its smallest
+  lead was 7% on the 4:2:0 H&E tiles with 16 workers.
 
 The CPU comparison has limits of its own. x86 is one Zen 3 CPU under WSL2; no
 Intel, native Linux, or AVX-512 host was tested. Only one coding setup was
@@ -373,9 +406,34 @@ are Kodak. Kakadu was compared only as a command line.
 
 ## Reproducing these results
 
-Build the comparison harness against the pinned OpenJPH and OpenHTJ2K builds
-and your own release build of Grok, then run it with the same thread budget
-for every decoder:
+To repeat the x86 JPEG comparison, put one set of JPEGs in a directory and
+set the batch size to its image count. This example uses the 24 Kodak
+images. Run it three times with libjpeg-turbo 3.2.1 available to `pkg-config`.
+
+```bash
+J2K_BENCH_INPUTS=/path/to/kodak-jpegs J2K_BENCH_SKIP_REPO_INPUTS=1 \
+J2K_BENCH_MATCHED_BATCH_ONLY=1 J2K_BENCH_BATCH_MIXED=1 \
+J2K_BENCH_BATCH_DISTINCT_STORAGE=1 J2K_BENCH_VERIFY_OUTPUTS=1 \
+J2K_BENCH_BATCH_SIZES=24 J2K_BENCH_BATCH_WORKERS=1,16 \
+cargo bench -p j2k-jpeg --features bench-libjpeg-turbo,bench-internals \
+  --bench compare -- '^decode_batch_rgb/' --sample-size 15 \
+  --warm-up-time 0.25 --measurement-time 0.8 --noplot
+```
+
+For the single-image comparison, run the following three times for each
+sampling ratio, pointing `J2K_BENCH_INPUTS` at the corresponding JPEG file.
+
+```bash
+J2K_BENCH_INPUTS=/path/to/kodim05.jpg J2K_BENCH_SKIP_REPO_INPUTS=1 \
+J2K_BENCH_VERIFY_OUTPUTS=1 cargo bench -p j2k-jpeg \
+  --features bench-libjpeg-turbo,bench-internals --bench compare -- \
+  '^(decode_rgb|decode_gray_from_color|wsi_scaled_(rgb|gray)_q[248])/(j2k|libjpeg-turbo)/' \
+  --sample-size 15 --warm-up-time 0.25 --measurement-time 0.8 --noplot
+```
+
+For JPEG 2000, build the comparison harness against the pinned OpenJPH
+and OpenHTJ2K builds and your own release build of Grok. Give every
+decoder the same thread budget.
 
 ```bash
 scripts/prepare-openjph-reference.sh
