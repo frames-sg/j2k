@@ -52,10 +52,39 @@ pub(super) struct ProgressiveScanCollection<'a> {
     pub(super) first_entropy_offset: usize,
     pub(super) huffman_tables: &'a mut HuffmanTables,
     pub(super) quant_tables: &'a mut QuantTables,
-    pub(super) restart_interval: &'a mut Option<u16>,
+    /// The restart interval in force for the first scan. A DRI between
+    /// scans sets the interval of the scans after it only.
+    pub(super) restart_interval: Option<u16>,
     pub(super) sof: &'a ParsedSof,
     pub(super) warnings: &'a mut Vec<Warning>,
     pub(super) allocation_budget: &'a mut ParsedMetadataBudget,
+}
+
+/// Validate the first progressive or split scan without retaining it.
+pub(super) fn check_first_scan(
+    mode: ScanCollectionMode,
+    sof: &ParsedSof,
+    scan: &ParsedScan,
+    marker_offset: usize,
+) -> Result<(), JpegError> {
+    record_first_scan(mode, sof, scan, marker_offset).map(|_| ())
+}
+
+fn record_first_scan<'a>(
+    mode: ScanCollectionMode,
+    sof: &'a ParsedSof,
+    scan: &ParsedScan,
+    marker_offset: usize,
+) -> Result<(ProgressiveScriptState<'a>, [bool; MAX_SPLIT_COMPONENTS]), JpegError> {
+    let mut script = ProgressiveScriptState::new(sof);
+    let mut covered = [false; MAX_SPLIT_COMPONENTS];
+    match mode {
+        ScanCollectionMode::Progressive => script.record_scan(marker_offset, scan)?,
+        ScanCollectionMode::Split => {
+            record_split_coverage(sof, scan, marker_offset + 4, &mut covered)?;
+        }
+    }
+    Ok((script, covered))
 }
 
 pub(super) fn collect_progressive_scans(
@@ -69,7 +98,7 @@ struct ProgressiveCollector<'a> {
     bytes: &'a [u8],
     huffman_tables: &'a mut HuffmanTables,
     quant_tables: &'a mut QuantTables,
-    restart_interval: &'a mut Option<u16>,
+    restart_interval: Option<u16>,
     sof: &'a ParsedSof,
     warnings: &'a mut Vec<Warning>,
     allocation_budget: &'a mut ParsedMetadataBudget,
@@ -87,24 +116,17 @@ const MAX_SPLIT_COMPONENTS: usize = 4;
 
 impl<'a> ProgressiveCollector<'a> {
     fn new(request: ProgressiveScanCollection<'a>) -> Result<Self, JpegError> {
-        let mut script = ProgressiveScriptState::new(request.sof);
-        let mut covered = [false; MAX_SPLIT_COMPONENTS];
-        match request.mode {
-            ScanCollectionMode::Progressive => {
-                script.record_scan(request.first_marker_offset, &request.first_scan)?;
-            }
-            ScanCollectionMode::Split => record_split_coverage(
-                request.sof,
-                &request.first_scan,
-                request.first_marker_offset + 4,
-                &mut covered,
-            )?,
-        }
+        let (script, covered) = record_first_scan(
+            request.mode,
+            request.sof,
+            &request.first_scan,
+            request.first_marker_offset,
+        )?;
         let pending = PendingProgressiveScan::new(
             request.first_scan,
             request.first_entropy_offset,
             ProgressiveTableState::capture(request.huffman_tables, request.quant_tables),
-            *request.restart_interval,
+            request.restart_interval,
         );
         Ok(Self {
             mode: request.mode,
@@ -247,7 +269,7 @@ impl<'a> ProgressiveCollector<'a> {
                 length: segment_length(payload),
             });
         }
-        *self.restart_interval =
+        self.restart_interval =
             normalize_restart_interval(u16::from_be_bytes([payload[0], payload[1]]));
         self.position = next;
         Ok(MarkerFlow::Continue)
@@ -271,7 +293,7 @@ impl<'a> ProgressiveCollector<'a> {
             scan,
             entropy_offset,
             ProgressiveTableState::capture(self.huffman_tables, self.quant_tables),
-            *self.restart_interval,
+            self.restart_interval,
         ));
         self.position = entropy_offset;
         Ok(MarkerFlow::Continue)

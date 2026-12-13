@@ -450,9 +450,8 @@ impl DecodeOptions {
 
 /// Header-derived image metadata.
 ///
-/// Populated by `Decoder::inspect` and by `Decoder::new`. `scan_count` is the
-/// number of SOS markers observed in the input — for sequential this is
-/// always 1; for progressive it is the count of refinement passes.
+/// Both [`crate::Decoder::inspect`] and [`crate::Decoder::new`] read the
+/// frame metadata through the first scan header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Info {
     /// Image dimensions as `(width, height)` in pixels.
@@ -465,11 +464,13 @@ pub struct Info {
     pub sof_kind: SofKind,
     /// Sample precision in bits.
     pub bit_depth: u8,
-    /// Restart interval in MCUs, if a DRI marker was present.
+    /// Restart interval in MCUs for the first scan. A missing or zero
+    /// interval gives `None`. Later DRI markers affect only later scans.
     pub restart_interval: Option<u16>,
     /// Derived MCU geometry for the image.
     pub mcu_geometry: McuGeometry,
-    /// Number of SOS markers observed in the stream.
+    /// Scan count. For progressive or split frames, inspection counts SOS
+    /// markers in the available input, including the first scan.
     pub scan_count: u16,
 }
 

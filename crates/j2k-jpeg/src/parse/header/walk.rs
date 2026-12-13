@@ -1,23 +1,25 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Header marker walkers for lightweight inspection and decode preparation.
+//! The header marker walk, for decode preparation and for inspection.
 
 use alloc::vec::Vec;
 
 use crate::error::{JpegError, MarkerKind, Warning};
-use crate::info::SofKind;
+use crate::info::{Info, SofKind};
 use crate::parse::adobe_app14::{is_jfif_app0, parse_adobe_app14, AdobeTransform};
 use crate::parse::allocation::ParsedMetadataBudget;
 use crate::parse::markers::{Marker, MarkerWalker};
 use crate::parse::scan::{parse_scan_header, ParsedScan};
 use crate::parse::sof::{parse_sof, ParsedSof};
-use crate::parse::tables::{parse_dht, parse_dqt, HuffmanTables, QuantTables};
+use crate::parse::tables::{
+    for_each_table_definition, parse_dht, parse_dqt, HuffmanTables, QuantTables,
+};
 
 use super::markers::count_scan_markers;
 use super::progressive::{
-    collect_progressive_scans, ProgressiveScanCollection, ScanCollectionMode,
+    check_first_scan, collect_progressive_scans, ProgressiveScanCollection, ScanCollectionMode,
 };
-use super::types::{ParsedHeader, ParsedProgressiveScan};
+use super::types::{HeaderWalk, ParsedHeader, ParsedProgressiveScan};
 use super::validation::{
     is_split_frame_scan, normalize_restart_interval, validate_progressive_scan_components,
     validate_scan_parameters, validate_sequential_scan_components, validate_split_scan,
@@ -31,11 +33,19 @@ pub(crate) fn parse_header_with_external_live(
     bytes: &[u8],
     external_live_bytes: usize,
 ) -> Result<ParsedHeader, JpegError> {
-    HeaderParser::new(bytes, external_live_bytes)?.parse()
+    HeaderParser::new(bytes, external_live_bytes, HeaderWalk::Decode)?.parse()
+}
+
+/// Validate the first scan header without retaining tables, warnings or scans.
+pub(crate) fn parse_info(bytes: &[u8]) -> Result<Info, JpegError> {
+    Ok(HeaderParser::new(bytes, 0, HeaderWalk::Inspect)?
+        .parse()?
+        .info())
 }
 
 struct HeaderParser<'a> {
     bytes: &'a [u8],
+    walk: HeaderWalk,
     walker: MarkerWalker<'a>,
     sof: Option<ParsedSof>,
     quant_tables: QuantTables,
@@ -52,9 +62,14 @@ struct HeaderParser<'a> {
 }
 
 impl<'a> HeaderParser<'a> {
-    fn new(bytes: &'a [u8], external_live_bytes: usize) -> Result<Self, JpegError> {
+    fn new(
+        bytes: &'a [u8],
+        external_live_bytes: usize,
+        walk: HeaderWalk,
+    ) -> Result<Self, JpegError> {
         Ok(Self {
             bytes,
+            walk,
             walker: MarkerWalker::new(bytes),
             sof: None,
             quant_tables: QuantTables::default(),
@@ -85,6 +100,12 @@ impl<'a> HeaderParser<'a> {
         match marker.code {
             0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
                 self.handle_sof(marker)?;
+                Ok(false)
+            }
+            0xdb | 0xc4 if self.walk == HeaderWalk::Inspect => {
+                for_each_table_definition(marker.code, marker.payload, marker.offset + 4, |_| {
+                    Ok(())
+                })?;
                 Ok(false)
             }
             0xdb => {
@@ -182,6 +203,20 @@ impl<'a> HeaderParser<'a> {
             }
         }
         let entropy_offset = self.walker.position();
+        if self.walk == HeaderWalk::Inspect {
+            // A sequential frame whose first scan codes every component has
+            // no other scan, so nothing after this header is read. For other
+            // frames, the first scan is checked as decoding checks it, and
+            // later scans are only counted.
+            self.scan_count = match (mode, self.sof.as_ref()) {
+                (Some(mode), Some(sof)) => {
+                    check_first_scan(mode, sof, &scan, marker.offset)?;
+                    count_scan_markers(self.bytes, entropy_offset)
+                }
+                _ => 1,
+            };
+            return Ok(());
+        }
         self.sos_offset = Some(entropy_offset);
         self.scan = Some(scan.clone());
         if let Some(mode) = mode {
@@ -196,7 +231,7 @@ impl<'a> HeaderParser<'a> {
                 first_entropy_offset: entropy_offset,
                 huffman_tables: &mut self.huffman_tables,
                 quant_tables: &mut self.quant_tables,
-                restart_interval: &mut self.restart_interval,
+                restart_interval: self.restart_interval,
                 sof,
                 warnings: &mut self.warnings,
                 allocation_budget: &mut self.allocation_budget,
@@ -226,6 +261,9 @@ impl<'a> HeaderParser<'a> {
     }
 
     fn push_warning(&mut self, warning: Warning) -> Result<(), JpegError> {
+        if self.walk == HeaderWalk::Inspect {
+            return Ok(());
+        }
         self.allocation_budget.try_push(&mut self.warnings, warning)
     }
 

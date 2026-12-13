@@ -368,13 +368,18 @@ enum LosslessColorSampling {
 }
 
 impl<'a> Decoder<'a> {
-    /// Parse the headers without decoding pixels. The parser walks headers up
-    /// to the first SOS and then performs a lightweight marker scan so
-    /// `Info::scan_count` reflects all scans in the file.
+    /// Read the headers through the first scan header without allocating or
+    /// decoding pixels. This works on a prefix ending at that header.
+    ///
+    /// For progressive images and images with separate scans per component,
+    /// inspection also counts subsequent scan markers in the available bytes.
+    /// A sequential image whose first scan covers all components reports one
+    /// scan without reading the entropy data.
     ///
     /// # Errors
-    /// Returns any structural, unsupported-SOF, or sanity-check error
-    /// encountered before the Start-of-Scan marker. See [`JpegError`].
+    /// Returns a [`JpegError`] for invalid headers through the first scan
+    /// header. [`Self::new`] can still reject later scans, missing tables,
+    /// unsupported layouts or inputs that exceed the memory limit.
     pub fn inspect(input: &'a [u8]) -> Result<Info, JpegError> {
         let info = parse_info(input)?;
         Ok(info)

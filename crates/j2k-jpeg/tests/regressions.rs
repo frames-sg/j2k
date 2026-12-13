@@ -587,6 +587,65 @@ fn the_marker_after_the_last_mcu_must_be_eoi_however_far_it_lies() {
     );
 }
 
+/// Offset of the first `marker` segment before the first scan, found by
+/// walking the header segments.
+fn header_segment_offset(bytes: &[u8], marker: u8) -> usize {
+    let mut at = 2;
+    loop {
+        assert_eq!(bytes[at], 0xff, "segment at {at}");
+        if bytes[at + 1] == marker {
+            return at;
+        }
+        assert_ne!(
+            bytes[at + 1],
+            0xda,
+            "no {marker:#04x} before the first scan"
+        );
+        at += 2 + usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
+    }
+}
+
+/// T.81 B.2.3: a sequential DCT scan codes the whole spectrum with no
+/// successive approximation (Ss=0, Se=63, Ah=Al=0), at 8 and 12 bits alike.
+/// A one-scan 12-bit SOF1 frame used to skip the check and decode Se=0 as a
+/// full-spectrum scan, while the same scan at 8 bits was rejected.
+#[test]
+fn sequential_scans_code_the_full_spectrum_at_every_precision() {
+    let cases = [
+        ("baseline gray", fixtures::grayscale_8x8_jpeg()),
+        (
+            "extended12 gray",
+            fixtures::extended_12bit_grayscale_8x8_jpeg(),
+        ),
+        (
+            "extended12 ycbcr",
+            fixtures::extended_12bit_ycbcr_8x8_jpeg(),
+        ),
+    ];
+    for (name, jpeg) in cases {
+        Decoder::new(&jpeg).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let sos = header_segment_offset(&jpeg, 0xda);
+        let ss = sos + 5 + 2 * usize::from(jpeg[sos + 4]);
+        for (field, value) in [(0, 1_u8), (1, 0), (1, 62), (2, 0x10), (2, 0x01)] {
+            let mut bytes = jpeg.clone();
+            bytes[ss + field] = value;
+            let case = format!("{name}: byte {field} of Ss/Se/AhAl set to {value:#04x}");
+            for (route, result) in [
+                (
+                    "new",
+                    Decoder::new(&bytes).map(|decoder| decoder.info().clone()),
+                ),
+                ("inspect", Decoder::inspect(&bytes)),
+            ] {
+                assert!(
+                    matches!(result, Err(JpegError::InvalidScanParameters { .. })),
+                    "{case} via {route}: {result:?}"
+                );
+            }
+        }
+    }
+}
+
 /// A split sequential frame reports every scan, from `inspect` and from the
 /// parsed decoder alike.
 #[test]

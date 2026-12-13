@@ -12,8 +12,10 @@ pub(super) fn validate_scan_parameters(
     scan: &ParsedScan,
     offset: usize,
 ) -> Result<(), JpegError> {
-    if matches!(sof_kind, SofKind::Baseline8 | SofKind::Extended8)
-        && (scan.ss != 0 || scan.se != 63 || scan.ah != 0 || scan.al != 0)
+    if matches!(
+        sof_kind,
+        SofKind::Baseline8 | SofKind::Extended8 | SofKind::Extended12
+    ) && (scan.ss != 0 || scan.se != 63 || scan.ah != 0 || scan.al != 0)
     {
         return Err(JpegError::InvalidScanParameters {
             offset,
