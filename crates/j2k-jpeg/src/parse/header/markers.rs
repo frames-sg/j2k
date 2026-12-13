@@ -51,26 +51,20 @@ pub(super) fn marker_payload(
 
 pub(crate) fn count_scan_markers(bytes: &[u8], mut position: usize) -> u16 {
     let mut count = 1u16;
-    while let Some(EntropyMarker::Marker {
-        fill_start: marker_offset,
-        code_pos: code_offset,
-        code,
-    }) = next_entropy_marker(bytes, position)
+    while let Some(EntropyMarker::Marker { code_pos, code, .. }) =
+        next_entropy_marker(bytes, position)
     {
-        position = code_offset + 1;
+        position = code_pos + 1;
         match code {
-            0xd0..=0xd7 => {}
             0xd9 => break,
-            0xda => {
-                count = count.saturating_add(1);
-                let Some(next) = skip_marker_segment(bytes, marker_offset) else {
-                    break;
-                };
-                position = next;
-            }
-            0x01 | 0xd8 => position = marker_offset + 2,
+            0x01 | 0xd0..=0xd8 => {}
             _ => {
-                let Some(next) = skip_marker_segment(bytes, marker_offset) else {
+                if code == 0xda {
+                    count = count.saturating_add(1);
+                }
+                // The segment length follows the marker code, after any
+                // fill bytes, as the full header walk reads it.
+                let Ok((_, next)) = marker_payload(bytes, code_pos - 1, code) else {
                     break;
                 };
                 position = next;
@@ -78,22 +72,6 @@ pub(crate) fn count_scan_markers(bytes: &[u8], mut position: usize) -> u16 {
         }
     }
     count
-}
-
-fn skip_marker_segment(bytes: &[u8], marker_offset: usize) -> Option<usize> {
-    let length_offset = marker_offset + 2;
-    if length_offset + 1 >= bytes.len() {
-        return None;
-    }
-    let length = usize::from(u16::from_be_bytes([
-        bytes[length_offset],
-        bytes[length_offset + 1],
-    ]));
-    if length < 2 {
-        return None;
-    }
-    let next = length_offset.checked_add(length)?;
-    (next <= bytes.len()).then_some(next)
 }
 
 #[expect(

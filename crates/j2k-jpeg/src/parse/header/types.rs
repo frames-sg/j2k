@@ -13,6 +13,17 @@ use crate::parse::scan::ParsedScan;
 use crate::parse::sof::FrameComponentValues;
 use crate::parse::tables::{HuffmanTables, ProgressiveTableState, QuantTables};
 
+/// Both modes validate the header through the first scan.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum HeaderWalk {
+    /// Keep the tables, warnings, and scans decoding needs, and walk every
+    /// scan of a progressive or split frame.
+    Decode,
+    /// Validate tables without storing them, discard warnings, and count
+    /// later scans by their SOS markers without allocating.
+    Inspect,
+}
+
 #[derive(Debug)]
 pub(crate) struct ParsedProgressiveScan {
     pub(crate) scan: ParsedScan,

@@ -5,7 +5,7 @@
 use j2k_jpeg::{
     find_scan_ranges, is_sof_marker, iter_segments, parse_dri, parse_sof_info,
     prepare_tiff_jpeg_tile, rewrite_sof_dimensions, ColorSpace, ColorTransform, DecodeOptions,
-    Decoder, DuplicateTablePolicy, JpegError, JpegTilePrepareOptions, JpegView, McuGeometry,
+    Decoder, DuplicateTablePolicy, Info, JpegError, JpegTilePrepareOptions, JpegView, McuGeometry,
     PreparedJpeg, RestartSegment, SofKind, UnsupportedReason,
 };
 use j2k_jpeg::{
@@ -639,6 +639,304 @@ fn inspect_and_decoder_info_agree_for_progressive_fixtures() {
             .unwrap_or_else(|err| panic!("{label} decoder construction should succeed: {err}"));
 
         assert_eq!(decoder.info(), &inspected, "{label}");
+    }
+}
+
+/// Offsets of every SOS marker, found by walking the header segments and
+/// skipping each scan's entropy-coded data.
+fn sos_offsets(bytes: &[u8]) -> Vec<usize> {
+    scan_bounds(bytes).into_iter().map(|(sos, _)| sos).collect()
+}
+
+/// For every scan, the offset of its SOS marker and where its entropy-coded
+/// data ends.
+fn scan_bounds(bytes: &[u8]) -> Vec<(usize, usize)> {
+    let mut offsets = Vec::new();
+    let mut at = 2;
+    while at + 1 < bytes.len() && bytes[at + 1] != 0xd9 {
+        if bytes[at + 1] == 0xff {
+            at += 1;
+            continue;
+        }
+        let end = at + 2 + usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
+        if bytes[at + 1] != 0xda {
+            at = end;
+            continue;
+        }
+        let sos = at;
+        at = end;
+        while at + 1 < bytes.len()
+            && (bytes[at] != 0xff || matches!(bytes[at + 1], 0x00 | 0xd0..=0xd7 | 0xff))
+        {
+            at += 1;
+        }
+        offsets.push((sos, at));
+    }
+    offsets
+}
+
+#[test]
+fn inspect_counts_every_scan_with_fill_bytes_before_post_scan_markers() {
+    let mut bytes = progressive_8x8_jpeg();
+    for offset in sos_offsets(&bytes).into_iter().skip(1).rev() {
+        bytes.insert(offset, 0xff);
+    }
+    let inspected = Decoder::inspect(&bytes).expect("inspect");
+    assert_eq!(inspected.scan_count, 10);
+    assert_eq!(&inspected, Decoder::new(&bytes).expect("decoder").info());
+}
+
+/// `bytes` with `segment` inserted before the `scan`th SOS marker.
+fn before_scan(bytes: &[u8], scan: usize, segment: &[u8]) -> Vec<u8> {
+    let at = sos_offsets(bytes)[scan];
+    let mut out = bytes.to_vec();
+    out.splice(at..at, segment.iter().copied());
+    out
+}
+
+fn dri(interval: u16) -> Vec<u8> {
+    let mut segment = vec![0xff, 0xdd, 0x00, 0x04];
+    segment.extend_from_slice(&interval.to_be_bytes());
+    segment
+}
+
+/// One DQT or DHT marker segment holding `payload`.
+fn table_segment(marker: u8, payload: &[u8]) -> Vec<u8> {
+    let mut segment = vec![0xff, marker];
+    let length = u16::try_from(payload.len() + 2).expect("segment length");
+    segment.extend_from_slice(&length.to_be_bytes());
+    segment.extend_from_slice(payload);
+    segment
+}
+
+fn inspect_and_parse(name: &str, bytes: &[u8]) -> Result<j2k_jpeg::Info, JpegError> {
+    let inspected = Decoder::inspect(bytes);
+    let parsed = JpegView::parse(bytes).map(|view| view.info().clone());
+    match (&inspected, &parsed) {
+        (Ok(inspected), Ok(parsed)) => assert_eq!(inspected, parsed, "{name}"),
+        (Ok(_), Err(_)) => {}
+        (Err(_), _) => assert_eq!(&inspected, &parsed, "{name}"),
+    }
+    parsed
+}
+
+/// The error the full header parse finds after the first scan header,
+/// where inspection, which stops there, succeeds.
+fn error_after_the_first_scan_header(name: &str, bytes: &[u8]) -> JpegError {
+    Decoder::inspect(bytes).unwrap_or_else(|error| panic!("{name}: inspect: {error}"));
+    inspect_and_parse(name, bytes).expect_err(name)
+}
+
+/// The error both `Decoder::inspect` and the full header parse find up to
+/// and including the first scan header: the same error from both.
+fn error_up_to_the_first_scan_header(name: &str, bytes: &[u8]) -> JpegError {
+    let inspected = Decoder::inspect(bytes).expect_err(name);
+    let parsed = JpegView::parse(bytes).expect_err(name);
+    assert_eq!(inspected, parsed, "{name}");
+    inspected
+}
+
+/// The end of the first scan header: what `Decoder::inspect` needs.
+fn first_scan_header_end(bytes: &[u8]) -> usize {
+    let sos = sos_offsets(bytes)[0];
+    sos + 2 + usize::from(u16::from_be_bytes([bytes[sos + 2], bytes[sos + 3]]))
+}
+
+/// Fixtures of every frame kind, intact.
+fn frame_kind_cases() -> Vec<(&'static str, Vec<u8>)> {
+    let mut cases = vec![
+        ("minimal baseline", minimal_baseline_jpeg()),
+        ("progressive", progressive_8x8_jpeg()),
+        ("12-bit progressive", progressive_12bit_grayscale_8x8_jpeg()),
+        ("12-bit progressive rgb", progressive_12bit_rgb_8x8_jpeg()),
+        ("restart", restart_coded_grayscale_jpeg(24, 8)),
+        (
+            "lossless",
+            fixtures::lossless_restart_predictor_rgb_3x3_jpeg(1),
+        ),
+    ];
+    cases.extend(
+        fixtures::scaled_matrix_cases()
+            .into_iter()
+            .map(|case| (case.name, case.jpeg.to_vec())),
+    );
+    cases.extend(
+        fixtures::lossless_matrix_cases()
+            .into_iter()
+            .map(|case| (case.name, case.jpeg.to_vec())),
+    );
+    cases
+}
+
+#[test]
+fn inspect_and_decode_report_the_first_restart_interval() {
+    let progressive = progressive_8x8_jpeg();
+    // The restart interval in force for the first scan, whatever later
+    // scans use; each scan keeps its own for decoding.
+    let changed = before_scan(&before_scan(&progressive, 1, &dri(0)), 0, &dri(4));
+    let info = inspect_and_parse("DRI 4 then 0", &changed).expect("DRI 4 then 0");
+    assert_eq!(info.restart_interval, Some(4));
+    assert_eq!(Decoder::new(&changed).expect("decoder").info(), &info);
+    let changed = before_scan(&before_scan(&progressive, 1, &dri(8)), 0, &dri(0));
+    let info = inspect_and_parse("DRI 0 then 8", &changed).expect("DRI 0 then 8");
+    assert_eq!(info.restart_interval, None);
+    assert_eq!(Decoder::new(&changed).expect("decoder").info(), &info);
+}
+
+#[test]
+fn inspect_stops_validating_after_the_first_scan_header() {
+    let progressive = progressive_8x8_jpeg();
+    // A sequential frame whose first scan codes every component has one
+    // scan, so inspect reads no further. The full parse counts a second
+    // full scan, and the decoder rejects the file.
+    let mut two_scans = minimal_baseline_jpeg();
+    let eoi = two_scans.len() - 2;
+    let sos = sos_offsets(&two_scans)[0];
+    let second = two_scans[sos..eoi].to_vec();
+    two_scans.splice(eoi..eoi, second);
+    let inspected = Decoder::inspect(&two_scans).expect("inspect two scans");
+    assert_eq!(inspected.scan_count, 1);
+    let parsed = JpegView::parse(&two_scans).expect("parse two scans");
+    assert_eq!(parsed.info().scan_count, 2);
+    assert_eq!(
+        Info {
+            scan_count: 2,
+            ..inspected
+        },
+        *parsed.info()
+    );
+    assert!(matches!(
+        Decoder::new(&two_scans),
+        Err(JpegError::InvalidSequentialScanCount { count: 2, .. })
+    ));
+
+    // A later scan or a segment between scans the decoder rejects, which
+    // inspect doesn't read.
+    let mut bad_later_scan = progressive.clone();
+    let third = sos_offsets(&progressive)[2];
+    bad_later_scan[third + 5] = 9;
+    error_after_the_first_scan_header("unknown component in scan 3", &bad_later_scan);
+    let reserved = before_scan(&progressive, 3, &[0xff, 0xc8, 0x00, 0x02]);
+    assert!(matches!(
+        error_after_the_first_scan_header("JPG marker between scans", &reserved),
+        JpegError::InvalidMarker { marker: 0xc8, .. }
+    ));
+}
+
+#[test]
+fn inspect_rejects_invalid_first_progressive_scans() {
+    let progressive = progressive_8x8_jpeg();
+    let first_scan = sos_offsets(&progressive)[0];
+    assert_eq!(progressive[first_scan + 4], 3, "interleaved DC scan");
+    let mut full_spectrum_dc = progressive.clone();
+    full_spectrum_dc[first_scan + 12] = 63;
+    assert!(matches!(
+        error_up_to_the_first_scan_header("DC scan with Se=63", &full_spectrum_dc),
+        JpegError::InvalidScanParameters { se: 63, .. }
+    ));
+    let mut named_twice = progressive.clone();
+    named_twice[first_scan + 7] = named_twice[first_scan + 5];
+    assert!(matches!(
+        error_up_to_the_first_scan_header("DC scan naming a component twice", &named_twice),
+        JpegError::DuplicateScanComponent { .. }
+    ));
+    let mut refinement_first = progressive.clone();
+    assert_eq!(refinement_first[first_scan + 13], 0x01, "Ah=0, Al=1");
+    refinement_first[first_scan + 13] = 0x21;
+    assert!(matches!(
+        error_up_to_the_first_scan_header("DC refinement first", &refinement_first),
+        JpegError::InvalidProgressiveScanState {
+            marker: 0xda,
+            state: j2k_jpeg::ProgressiveScanStateError::RefinementBeforeInitial { ah: 2, al: 1 },
+            ..
+        }
+    ));
+    assert_eq!(
+        Decoder::new(&refinement_first).err(),
+        Decoder::inspect(&refinement_first).err(),
+        "DC refinement first"
+    );
+}
+
+#[test]
+fn inspect_rejects_invalid_tables_before_the_first_scan() {
+    let progressive = progressive_8x8_jpeg();
+    let bad_table = before_scan(&progressive, 0, &[0xff, 0xc4, 0x00, 0x05, 0x24, 0, 0]);
+    assert!(matches!(
+        error_up_to_the_first_scan_header("short DHT", &bad_table),
+        JpegError::Truncated { expected: 14, .. }
+    ));
+    let bad_class = before_scan(&progressive, 0, &table_segment(0xc4, &[0x24; 17]));
+    assert!(matches!(
+        error_up_to_the_first_scan_header("DHT of class 2", &bad_class),
+        JpegError::InvalidSegmentLength { marker: 0xc4, .. }
+    ));
+    let zero_quantizer = before_scan(&progressive, 0, &table_segment(0xdb, &[0; 65]));
+    assert!(matches!(
+        error_up_to_the_first_scan_header("zero quantizer", &zero_quantizer),
+        JpegError::InvalidQuantizationValue { .. }
+    ));
+}
+
+#[test]
+fn inspect_reads_any_prefix_holding_the_first_scan_header() {
+    for (name, bytes) in frame_kind_cases() {
+        let whole = Decoder::inspect(&bytes).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let parsed = JpegView::parse(&bytes).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(&whole, parsed.info(), "{name}: intact");
+        let header_end = first_scan_header_end(&bytes);
+        let sos = sos_offsets(&bytes);
+        let first_sos = sos[0];
+        let counted = matches!(
+            whole.sof_kind,
+            SofKind::Progressive8 | SofKind::Progressive12
+        ) || usize::from(bytes[first_sos + 4]) < whole.sampling.components().len();
+        // Every cut of a small file; a sample of a larger one, with every
+        // cut around its scan headers.
+        let stride = bytes.len() / 1024 + 1;
+        let near_a_scan_header = |cut: usize| {
+            sos.iter()
+                .any(|&sos| (sos.saturating_sub(1)..=sos + 4).contains(&cut))
+                || cut.abs_diff(header_end) <= 1
+        };
+        let mut counts_seen = Vec::new();
+        for cut in (2..bytes.len()).filter(|&cut| cut % stride == 0 || near_a_scan_header(cut)) {
+            let prefix = &bytes[..cut];
+            let name = format!("{name} cut at {cut}");
+            let inspected = Decoder::inspect(prefix);
+            // The full parse reads every scan: compare it at some cuts.
+            if cut % (bytes.len() / 97 + 1) == 0 {
+                inspect_and_parse(&name, prefix).ok();
+            }
+            if cut < header_end {
+                assert!(inspected.is_err(), "{name}: {inspected:?}");
+                continue;
+            }
+            let scan_count = if counted {
+                u16::try_from(sos.iter().filter(|&&sos| sos + 2 <= cut).count())
+                    .expect("scan count")
+            } else {
+                1
+            };
+            assert_eq!(
+                inspected,
+                Ok(Info {
+                    scan_count,
+                    ..whole.clone()
+                }),
+                "{name}"
+            );
+            if counts_seen.last() != Some(&scan_count) {
+                counts_seen.push(scan_count);
+            }
+        }
+        if counted {
+            assert_eq!(
+                counts_seen,
+                (1..=whole.scan_count).collect::<Vec<_>>(),
+                "{name}: every later scan is counted as the prefix reaches it"
+            );
+        }
     }
 }
 

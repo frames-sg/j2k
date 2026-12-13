@@ -145,6 +145,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- JPEG header inspection now rejects malformed tables and invalid first
+  progressive scans. It counts scans correctly when markers have fill
+  bytes. Both inspection and decoding report the first scan's restart
+  interval even when it changes later.
+
 - The JPEG decoder now rejects single-scan 12-bit sequential images that
   omit part of the spectrum or use successive approximation. It returns
   `InvalidScanParameters`, as it already does for 8-bit images.
