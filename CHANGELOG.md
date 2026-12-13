@@ -145,6 +145,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- The JPEG decoder now rejects single-scan 12-bit sequential images that
+  omit part of the spectrum or use successive approximation. It returns
+  `InvalidScanParameters`, as it already does for 8-bit images.
+
 - When decoding a sequential YCbCr JPEG to grayscale, the decoder can
   skip reconstructing both color channels. It still checks their encoded
   data for errors.
