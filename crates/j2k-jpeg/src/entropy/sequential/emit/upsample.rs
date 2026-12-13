@@ -206,6 +206,29 @@ pub(super) fn upsample_component_row_stripe(request: StripeComponentUpsample<'_,
     }
 }
 
+macro_rules! upsample_component_rows {
+    ($neighbors:expr, $scaled:expr, $local_y:expr, $stripe_rows:expr, $width:expr;
+     $($plane:expr => $out:expr),+ $(,)?) => {{
+        $(
+            $crate::entropy::sequential::emit::upsample::upsample_component_row_stripe(
+                $crate::entropy::sequential::emit::upsample::StripeComponentUpsample {
+                neighbors: $neighbors,
+                spec: $crate::entropy::sequential::emit::upsample::StripeComponentUpsampleSpec {
+                    plane_idx: $plane,
+                    component: $scaled.component($plane),
+                    local_y_out: $local_y as u32,
+                    stripe_rows: $stripe_rows,
+                    width: $width,
+                },
+                out: $out,
+                },
+            );
+        )+
+    }};
+}
+
+pub(super) use upsample_component_rows;
+
 #[expect(
     clippy::cast_possible_truncation,
     reason = "4:2:0 row indices are bounded by validated u32 stripe geometry"

@@ -10,6 +10,9 @@ use super::super::layout::{component_block_intersects_rect, ComponentBlockPositi
 use super::super::restart::RestartState;
 use super::super::rgb444::{decode_mcu_row_fast_rgb, FastRgbMcuRowContext};
 use super::super::{PreparedDecodePlan, StripeBuffer};
+use super::by_mcu::{decode_mcu_row_by_mcu, dense_scan_tables, may_decode_by_mcu};
+use super::luma::{decode_mcu_row_luma, LumaRowKernel};
+use super::scaled::{decode_mcu_row_scaled, luma_sampling_with_1x1_chroma, ScaledRowKernel};
 use crate::backend::Backend;
 use crate::color::scaled_sampling::ScaledSampling;
 use crate::entropy::block::{
@@ -31,6 +34,10 @@ pub(super) struct McuRowContext<'a> {
     pub(super) full_output_rect: bool,
     pub(super) columns: McuColumns,
     pub(super) wide_huffman: bool,
+    /// The dedicated kernel of a reduced-size decode, when the scan has one.
+    pub(super) scaled_kernel: Option<ScaledRowKernel>,
+    /// The kernel of a luma-only decode, when the scan has one.
+    pub(super) luma_kernel: Option<LumaRowKernel>,
 }
 
 pub(super) struct McuRowState<'a, 'b> {
@@ -47,6 +54,17 @@ pub(super) fn decode_mcu_row<const N: usize>(
     mcu_y: u32,
     stripe: &mut StripeBuffer,
 ) -> Result<(), JpegError> {
+    if let Some(kernel) = context.luma_kernel {
+        return decode_mcu_row_luma::<N>(kernel, context, state, mcu_y, stripe);
+    }
+    if let Some(kernel) = context.scaled_kernel {
+        return decode_mcu_row_scaled::<N>(kernel, context, state, mcu_y, stripe);
+    }
+    if may_decode_by_mcu(context, state) {
+        if let Some(result) = decode_mcu_row_full_size_dense::<N>(context, state, mcu_y, stripe) {
+            return result;
+        }
+    }
     if context.downscale == DownscaleFactor::Full
         && context.full_output_rect
         && context.columns.is_whole_row()
@@ -58,6 +76,45 @@ pub(super) fn decode_mcu_row<const N: usize>(
     } else {
         decode_mcu_row_specialized::<N, false>(context, state, mcu_y, stripe)
     }
+}
+
+/// A full-size row decoded an MCU at a time, when the scan has a shape
+/// [`decode_mcu_row_by_mcu`] decodes and is dense enough for it; `None` when
+/// the kernels below should decode it.
+#[inline(never)]
+fn decode_mcu_row_full_size_dense<const N: usize>(
+    context: &McuRowContext<'_>,
+    state: &mut McuRowState<'_, '_>,
+    mcu_y: u32,
+    stripe: &mut StripeBuffer,
+) -> Option<Result<(), JpegError>> {
+    #[cfg(test)]
+    if super::driver::generic_rows_only() {
+        return None;
+    }
+    if context.downscale != DownscaleFactor::Full {
+        return None;
+    }
+    let whole_image = context.full_output_rect && context.columns.is_whole_row();
+    if whole_image && context.plan.matches_fast_422_shape() {
+        return None;
+    }
+    let (luma_h, luma_v) = luma_sampling_with_1x1_chroma(context.plan)?;
+    let luma = (u32::from(luma_h), u32::from(luma_v));
+    macro_rules! row {
+        ($blocks:literal, $luma:literal) => {{
+            let tables = dense_scan_tables::<N>(context, state, $blocks)?;
+            decode_mcu_row_by_mcu::<N, $blocks, $luma, 8, 8>(
+                &tables, luma, context, state, mcu_y, stripe,
+            )
+        }};
+    }
+    Some(match luma {
+        (2, 2) => row!(6, 4),
+        (2, 1) | (1, 2) => row!(4, 2),
+        (1, 1) => row!(3, 1),
+        _ => return None,
+    })
 }
 
 fn decode_mcu_row_rgb422<const N: usize>(

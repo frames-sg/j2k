@@ -10,7 +10,7 @@ mod upsample;
 #[cfg(test)]
 pub(super) use self::upsample::component_row_triplet;
 pub(super) use self::{
-    output::emit_stripe,
+    output::{emit_stripe, emit_stripe_luma},
     rgb::emit_stripe_rgb,
     rgb444::FastRgbRowsEmitter,
     types::StripeEmit,

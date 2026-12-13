@@ -12,8 +12,9 @@ use crate::entropy::progressive::{
     ProgressiveRows, COMPONENT_IMAGE_METADATA_BYTES,
 };
 use crate::entropy::sequential::{
-    decode_scan_baseline, decode_scan_baseline_rgb, finish_scan, stripe_region_layout,
-    FastRgbRequest, PreparedComponentPlan, PreparedDecodePlan, ResolvedPreparedComponentPlan,
+    decode_scan_baseline, decode_scan_baseline_luma, decode_scan_baseline_rgb, finish_scan,
+    stripe_region_layout, FastRgbRequest, PreparedComponentPlan, PreparedDecodePlan,
+    ResolvedPreparedComponentPlan,
 };
 use crate::entropy::ZIGZAG;
 use crate::error::{JpegError, MarkerKind, Warning};

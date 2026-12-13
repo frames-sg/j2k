@@ -145,6 +145,14 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- When decoding a sequential YCbCr JPEG to grayscale, the decoder can
+  skip reconstructing both color channels. It still checks their encoded
+  data for errors.
+
+- Sequential JPEG decoding uses specialized paths for half, quarter and
+  eighth size. On x86-64 it can also process dense scans in groups of
+  blocks when decoding full-size regions.
+
 - On x86-64, the JPEG decoder can process dense 8-bit 4:2:0 scans six
   blocks at a time when the image uses standard Huffman tables. Region
   decodes can also skip blocks in groups.

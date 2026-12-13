@@ -25,7 +25,7 @@ pub(crate) use self::dct::{
 #[cfg(feature = "bench-internals")]
 pub(crate) use self::fast420::decode_scan_fast_tile_rgb_profiled;
 pub(crate) use self::generic::{
-    baseline_decode_rows, decode_scan_baseline, decode_scan_baseline_rgb,
+    baseline_decode_rows, decode_scan_baseline, decode_scan_baseline_luma, decode_scan_baseline_rgb,
 };
 pub(crate) use self::layout::stripe_region_layout;
 use self::layout::{scaled_dimensions, uses_fancy_420_emit, CropWindow, McuColumns};

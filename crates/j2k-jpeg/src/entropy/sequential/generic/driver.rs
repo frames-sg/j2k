@@ -12,7 +12,9 @@ use super::super::layout::{
 };
 use super::super::restart::{enter_scan_at_mcu, finish_scan};
 use super::super::{PreparedDecodePlan, StripeBuffer};
+use super::luma::LumaRowKernel;
 use super::row::{decode_mcu_row, McuRowContext, McuRowState};
+use super::scaled::ScaledRowKernel;
 use crate::backend::Backend;
 use crate::color::scaled_sampling::ScaledSampling;
 use crate::entropy::block::CoefficientBlock;
@@ -21,9 +23,39 @@ use crate::info::{DownscaleFactor, Rect};
 use crate::internal::scratch::ScratchPool;
 use alloc::vec::Vec;
 
+#[cfg(test)]
+std::thread_local! {
+    /// Set while [`with_generic_rows_only`] runs on this thread.
+    static GENERIC_ROWS_ONLY: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Run `decode` with every scan on this thread decoded by the generic row
+/// kernel, the reference the dedicated row kernels are tested against.
+#[cfg(test)]
+pub(super) fn with_generic_rows_only<R>(decode: impl FnOnce() -> R) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            GENERIC_ROWS_ONLY.set(false);
+        }
+    }
+    GENERIC_ROWS_ONLY.set(true);
+    let _reset = Reset;
+    decode()
+}
+
+/// Whether [`with_generic_rows_only`] is running on this thread.
+#[cfg(test)]
+pub(super) fn generic_rows_only() -> bool {
+    GENERIC_ROWS_ONLY.get()
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum ScanOutputMode {
     ComponentRows,
+    /// The geometry of `ComponentRows`, for an emitter that reads only the
+    /// first component's plane.
+    LumaRows,
     InterleavedRgb,
 }
 
@@ -41,6 +73,12 @@ pub(super) struct ScanSetup {
     first_decode_mcu_row: u32,
     decode_mcu_row_end: u32,
     last_output_mcu_row: u32,
+    /// The dedicated row kernel of a reduced-size decode, when the scan has
+    /// one; other scans decode with the generic kernel.
+    scaled_kernel: Option<ScaledRowKernel>,
+    /// The row kernel that decodes luma and skips chroma, for
+    /// [`ScanOutputMode::LumaRows`] when the scan has one.
+    luma_kernel: Option<LumaRowKernel>,
 }
 
 impl ScanSetup {
@@ -56,6 +94,16 @@ impl ScanSetup {
         let mcu_height_px = block_size * u32::from(plan.sampling.max_v);
         let grid = sequential_mcu_grid(plan);
         let (_, mcu_rows) = grid;
+        let scaled_kernel = ScaledRowKernel::for_scan(plan, downscale, &scaled);
+        let luma_kernel = matches!(mode, ScanOutputMode::LumaRows)
+            .then(|| LumaRowKernel::for_scan(plan, &scaled))
+            .flatten();
+        #[cfg(test)]
+        let (scaled_kernel, luma_kernel) = if GENERIC_ROWS_ONLY.get() {
+            (None, None)
+        } else {
+            (scaled_kernel, luma_kernel)
+        };
         let region = stripe_region_layout(plan, downscale, output_rect);
         let expanded_rect = expanded_output_rect(output_rect, width, height);
         let full_output_rect = expanded_rect == Rect::full((width, height));
@@ -90,7 +138,14 @@ impl ScanSetup {
             first_decode_mcu_row,
             decode_mcu_row_end,
             last_output_mcu_row: last_mcu_row_for_rect(emit_rect, mcu_height_px, mcu_rows),
+            scaled_kernel,
+            luma_kernel,
         }
+    }
+
+    /// Whether the decode fills only the first component's stripe plane.
+    pub(super) const fn decodes_luma_only(self) -> bool {
+        self.luma_kernel.is_some()
     }
 
     pub(super) fn prepare_pool(
@@ -159,6 +214,8 @@ pub(super) fn decode_scan_rows<const N: usize, E: StripeEmitter>(
         full_output_rect: setup.full_output_rect,
         columns,
         wide_huffman,
+        scaled_kernel: setup.scaled_kernel,
+        luma_kernel: setup.luma_kernel,
     };
     let mut prev_stripe = stripe_a;
     let mut curr_stripe = stripe_b;
