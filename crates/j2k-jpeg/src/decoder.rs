@@ -9,7 +9,7 @@ use crate::entropy::huffman::{PreparedHuffmanTableId, PreparedHuffmanTables};
 use crate::entropy::progressive::{
     decode_progressive, decode_progressive_dct_blocks, PreparedProgressiveComponentPlan,
     PreparedProgressivePlan, PreparedProgressiveScan, PreparedProgressiveScanComponent,
-    COMPONENT_IMAGE_METADATA_BYTES,
+    ProgressiveRows, COMPONENT_IMAGE_METADATA_BYTES,
 };
 use crate::entropy::sequential::{
     decode_scan_baseline, decode_scan_baseline_rgb, finish_scan, stripe_region_layout,

@@ -336,10 +336,9 @@ impl<'a> BitReader<'a> {
         reason = "the shifted accumulator is masked to the requested at-most-32-bit field"
     )]
     pub(crate) fn peek_bits(&self, n: u8) -> u32 {
-        debug_assert!(n <= 32, "peek_bits({n}) exceeds u32");
         debug_assert!(
-            n <= self.bits,
-            "peek_bits({n}) with only {} buffered",
+            n <= 32 && self.has_bits(n),
+            "peek_bits({n}) requires a u32 result and at most {} buffered bits",
             self.bits
         );
         if n == 0 {
@@ -579,6 +578,211 @@ impl<'a> BitReader<'a> {
     }
 }
 
+/// The refill state of a [`BitReader`], copied into locals by a block decoder
+/// so its coefficient loop keeps the accumulator in registers.
+///
+/// A window changes only as the reader itself would: [`Self::refill`] is the
+/// reader's own refill for input without `0xFF`, and [`Self::consume`] is
+/// [`BitReader::consume_bits`]. Everything else (`0xFF` bytes, markers, the
+/// input tail, errors) goes through the reader: the caller writes the window
+/// back with [`BitReader::set_window`], calls the reader, and takes a new
+/// window.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BitWindow {
+    acc: u64,
+    bits: u32,
+    pos: usize,
+}
+
+impl BitWindow {
+    /// Whether `n` bits are buffered, as [`BitReader::has_bits`].
+    #[expect(
+        clippy::inline_always,
+        reason = "measured bit-buffer hot path requires cross-helper inlining"
+    )]
+    #[inline(always)]
+    pub(crate) fn has_bits(&self, n: u32) -> bool {
+        self.bits >= n
+    }
+
+    /// The next `n` bits, `1..=32`, as [`BitReader::peek_bits`].
+    #[expect(
+        clippy::inline_always,
+        reason = "measured bit-buffer hot path requires cross-helper inlining"
+    )]
+    #[inline(always)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "at most 32 bits remain after the shift"
+    )]
+    pub(crate) fn peek(&self, n: u32) -> usize {
+        (self.acc >> (u32::from(ACC_BITS) - n)) as usize
+    }
+
+    /// Advance past `n` buffered bits, as [`BitReader::consume_bits`].
+    #[expect(
+        clippy::inline_always,
+        reason = "measured bit-buffer hot path requires cross-helper inlining"
+    )]
+    #[inline(always)]
+    pub(crate) fn consume(&mut self, n: u32) {
+        self.acc <<= n;
+        self.bits -= n;
+    }
+
+    /// The `len - skip` bits that follow the next `skip` bits, or zero when
+    /// `len <= skip`: at most 15 of them, with `skip <= 16` and `len` no more
+    /// than the buffered bits. A value entry that ends past its lookup window
+    /// reads its missing magnitude bits this way before it is consumed.
+    #[expect(
+        clippy::inline_always,
+        reason = "measured bit-buffer hot path requires cross-helper inlining"
+    )]
+    #[inline(always)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        reason = "at most 15 magnitude bits follow a lookup window"
+    )]
+    pub(crate) fn bits_after(&self, skip: u32, len: u32) -> i32 {
+        debug_assert!(
+            skip <= 16 && (1..=self.bits).contains(&len) && len <= skip + MOST_BITS_AFTER
+        );
+        // The 15 bits after `skip`, cut down to the ones `len` covers: none
+        // when the count reaches 15.
+        let following = ((self.acc << skip) >> (u32::from(ACC_BITS) - MOST_BITS_AFTER)) as u32;
+        (following >> (skip + MOST_BITS_AFTER - len)) as i32
+    }
+
+    /// The refill [`BitReader::ensure_bits`] and
+    /// [`BitReader::ensure_bits_padded`] perform when the next eight bytes of
+    /// `bytes` hold no `0xFF`. Returns `false`, leaving the window unchanged,
+    /// for every other input; the caller then refills through the reader.
+    /// A window with 56 or more bits has no room for another whole byte.
+    #[expect(
+        clippy::inline_always,
+        reason = "measured bit-buffer hot path requires cross-helper inlining"
+    )]
+    #[inline(always)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a refill adds at most seven bytes"
+    )]
+    pub(crate) fn refill(&mut self, bytes: &[u8]) -> bool {
+        if self.bits >= u32::from(REFILL_THRESHOLD) {
+            return false;
+        }
+        let (acc, pos) = refill_window(self.acc, self.bits, self.pos, bytes);
+        // Below 56 buffered bits a refill adds at least one whole byte, so an
+        // unchanged cursor means it did not happen.
+        let whole_bytes = pos - self.pos;
+        self.acc = acc;
+        self.pos = pos;
+        self.bits += (whole_bytes as u32) << 3;
+        whole_bytes != 0
+    }
+}
+
+/// Most bits [`BitWindow::bits_after`] returns.
+const MOST_BITS_AFTER: u32 = 15;
+
+/// [`BitWindow::refill`] on the window's fields: the refilled accumulator and
+/// cursor, or both unchanged. A function of its own that takes and returns
+/// registers: inlined, its constants and the input slice would compete with
+/// the coefficient loop's state for registers.
+#[inline(never)]
+fn refill_window(acc: u64, bits: u32, pos: usize, bytes: &[u8]) -> (u64, usize) {
+    let Some(window) = bytes.get(pos..).and_then(|tail| tail.first_chunk::<8>()) else {
+        return (acc, pos);
+    };
+    let word = u64::from_be_bytes(*window);
+    if word_has_ff(word) {
+        return (acc, pos);
+    }
+    let whole_bytes = (u32::from(ACC_BITS) - 1 - bits) >> 3;
+    (acc | (word >> bits), pos + whole_bytes as usize)
+}
+
+/// Whether any byte of `word` is `0xFF`.
+#[expect(
+    clippy::inline_always,
+    reason = "measured bit-buffer hot path requires cross-helper inlining"
+)]
+#[inline(always)]
+fn word_has_ff(word: u64) -> bool {
+    // Increment only the low seven bits of each byte: the carry reaches a
+    // byte's high bit exactly for 0x7F, so the intersection with the original
+    // high bits is nonzero exactly when a byte is 0xFF.
+    let low_sevens = word & 0x7f7f_7f7f_7f7f_7f7f;
+    low_sevens.wrapping_add(0x0101_0101_0101_0101) & word & 0x8080_8080_8080_8080 != 0
+}
+
+impl BitReader<'_> {
+    /// The reader's refill state, for a block decoder's locals.
+    #[expect(
+        clippy::inline_always,
+        reason = "measured bit-buffer hot path requires cross-helper inlining"
+    )]
+    #[inline(always)]
+    pub(crate) fn window(&self) -> BitWindow {
+        BitWindow {
+            acc: self.acc,
+            bits: u32::from(self.bits),
+            pos: self.pos,
+        }
+    }
+
+    /// Refill `window` to at least `n` bits as [`Self::ensure_bits_padded`]
+    /// does, for the inputs [`BitWindow::refill`] leaves to the reader. On
+    /// error the reader holds `window` unchanged.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn refill_window_padded(
+        &mut self,
+        window: BitWindow,
+        n: u8,
+    ) -> Result<BitWindow, JpegError> {
+        self.set_window(window);
+        self.ensure_bits_padded(n)?;
+        Ok(self.window())
+    }
+
+    /// Everything that decides what the reader does next, with the
+    /// accumulator cut to its buffered bits: the bits below them may or may
+    /// not be preloaded.
+    #[cfg(test)]
+    pub(crate) fn state(&self) -> (usize, u64, u8, u8, Option<u8>, usize) {
+        let acc = match self.bits {
+            0 => 0,
+            bits => self.acc & (u64::MAX << (ACC_BITS - bits.min(ACC_BITS))),
+        };
+        (
+            self.pos,
+            acc,
+            self.bits,
+            self.synthetic_pushed,
+            self.marker,
+            self.marker_end,
+        )
+    }
+
+    /// Write back a window taken from this reader with [`Self::window`].
+    #[expect(
+        clippy::inline_always,
+        reason = "measured bit-buffer hot path requires cross-helper inlining"
+    )]
+    #[inline(always)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a window buffers at most 63 bits"
+    )]
+    pub(crate) fn set_window(&mut self, window: BitWindow) {
+        self.acc = window.acc;
+        self.bits = window.bits as u8;
+        self.pos = window.pos;
+    }
+}
+
 // Readers at an arbitrary data position, for entropy checkpoints that must
 // not depend on refill read-ahead (cache, persisted and speculative index
 // builds). Kept apart from the refill paths.
@@ -720,6 +924,111 @@ mod position_tests {
         assert!(BitReader::from_data_position(&data, 4, 0).is_none());
         assert!(BitReader::from_data_position(&data, 0, 8).is_none());
         assert!(BitReader::from_data_position(&data, 3, 0).is_some());
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::tests::next_random;
+    use super::*;
+
+    /// Scan bytes with `0xFF` data, stuffing and a terminal marker roughly
+    /// every `ff_every` bytes (never when zero).
+    fn window_test_bytes(state: &mut u64, len: usize, ff_every: u64) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        while bytes.len() < len {
+            let byte = next_random(state).to_le_bytes()[0];
+            if byte == 0xFF || (ff_every != 0 && next_random(state).is_multiple_of(ff_every)) {
+                if ff_every != 0 {
+                    bytes.extend_from_slice(&[0xFF, 0x00]);
+                }
+            } else {
+                bytes.push(byte);
+            }
+        }
+        if ff_every != 0 {
+            bytes.extend_from_slice(&[0xFF, 0xD9]);
+        }
+        bytes
+    }
+
+    /// A window that refills where the reader does, and hands every refill
+    /// it cannot make to the reader, stays in the reader's state bit for bit.
+    #[test]
+    fn window_refills_and_consumes_exactly_as_the_reader() {
+        let mut state = 0x243f_6a88_85a3_08d3u64;
+        for ff_every in [0, 3, 9, 40] {
+            let bytes = window_test_bytes(&mut state, 600, ff_every);
+            let mut reader = BitReader::new(&bytes);
+            let mut through_window = BitReader::new(&bytes);
+            let mut window_refills = 0;
+            loop {
+                let need = 1 + u8::try_from(next_random(&mut state) % 16).unwrap();
+                let expected = reader.ensure_bits_padded(need);
+
+                let mut window = through_window.window();
+                let refilled = if window.has_bits(u32::from(need)) {
+                    Ok(())
+                } else if window.refill(&bytes) {
+                    window_refills += 1;
+                    Ok(())
+                } else {
+                    // The window is unchanged, so the reader refills from
+                    // the same state.
+                    assert_eq!(window.acc, through_window.acc);
+                    through_window
+                        .refill_window_padded(window, need)
+                        .map(|refilled| window = refilled)
+                };
+                assert_eq!(refilled, expected);
+                if expected.is_err() {
+                    break;
+                }
+                through_window.set_window(window);
+                assert_eq!(through_window.state(), reader.state());
+                if reader.unread_real_bits() == 0 {
+                    break;
+                }
+
+                let take = 1 + u8::try_from(next_random(&mut state) % u64::from(need)).unwrap();
+                assert_eq!(
+                    window.peek(u32::from(take)),
+                    usize::try_from(reader.peek_bits(take)).unwrap()
+                );
+                reader.consume_bits(take);
+                window.consume(u32::from(take));
+                through_window.set_window(window);
+                assert_eq!(through_window.state(), reader.state());
+            }
+            assert!(window_refills > 0 || ff_every == 3, "ff_every {ff_every}");
+        }
+    }
+
+    #[test]
+    fn bits_after_reads_the_bits_between_skip_and_len() {
+        let mut state = 0x1319_8a2e_0370_7344u64;
+        for _ in 0..2000 {
+            let acc = next_random(&mut state);
+            let window = BitWindow {
+                acc,
+                bits: 63,
+                pos: 0,
+            };
+            for skip in [8u32, 12] {
+                for len in 1..=skip + 15 {
+                    let expected = if len <= skip {
+                        0
+                    } else {
+                        (acc << skip) >> (64 - (len - skip))
+                    };
+                    assert_eq!(
+                        window.bits_after(skip, len),
+                        i32::try_from(expected).unwrap(),
+                        "acc {acc:#x} skip {skip} len {len}"
+                    );
+                }
+            }
+        }
     }
 }
 

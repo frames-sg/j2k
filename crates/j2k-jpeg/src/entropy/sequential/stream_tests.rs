@@ -248,7 +248,16 @@ fn streamed_regions_at_odd_offsets_match_the_generic_full_decode() {
             let ys = [0, 1, 14, 15, 16, 17, height / 2 + 1, height - 2, height - 1];
             for &x in &xs {
                 for &y in &ys {
-                    for (w, h) in [(1, 1), (2, 3), (13, 9), (width - x, height - y)] {
+                    // Whole-MCU regions at MCU-aligned offsets decode MCUs
+                    // around them for chroma alone.
+                    for (w, h) in [
+                        (1, 1),
+                        (2, 3),
+                        (13, 9),
+                        (16, 16),
+                        (32, 16),
+                        (width - x, height - y),
+                    ] {
                         let roi = Rect {
                             x,
                             y,

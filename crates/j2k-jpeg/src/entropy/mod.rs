@@ -7,6 +7,18 @@ pub(crate) mod huffman;
 pub(crate) mod progressive;
 pub(crate) mod sequential;
 
+#[expect(
+    clippy::inline_always,
+    reason = "measured entropy hot paths require cross-helper inlining"
+)]
+#[inline(always)]
+pub(crate) fn invalid_huffman_symbol() -> crate::error::JpegError {
+    crate::error::JpegError::HuffmanDecode {
+        mcu: 0,
+        reason: crate::error::HuffmanFailure::InvalidSymbol,
+    }
+}
+
 /// T.81 §A.3.6 zigzag order: the 8×8 coefficient scan order from DC to
 /// highest-frequency AC. Coefficient `k` in the stream lands at linear
 /// position `ZIGZAG[k]` in the 8×8 block (row-major).

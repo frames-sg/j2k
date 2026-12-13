@@ -15,7 +15,7 @@ use super::{
     emit_decode_scan_profile, jpeg_profile_stages_enabled, merged_warnings,
     restart_index_allocation_bytes, scaled_dimensions, scaled_rect_covering, stripe_region_layout,
     DecodeOutcome, Decoder, DeviceCheckpoint, DownscaleFactor, FastRgbRequest, Instant,
-    InterleavedRgbWriter, JpegError, OutputWriter, Rect, ScratchPool,
+    InterleavedRgbWriter, JpegError, OutputWriter, ProgressiveRows, Rect, ScratchPool,
     CPU_ROI_CHECKPOINT_MIN_TARGET_MCUS,
 };
 
@@ -201,7 +201,7 @@ impl Decoder<'_> {
         writer: &mut W,
         downscale: DownscaleFactor,
         decoded: Rect,
-        progressive_profile: &'static str,
+        (progressive_profile, progressive_rows): (&'static str, ProgressiveRows),
         baseline_scan: impl FnOnce(
             &[u8],
             &mut ScratchPool,
@@ -222,7 +222,7 @@ impl Decoder<'_> {
                 self.bytes,
                 writer,
                 external_live_bytes,
-                downscale,
+                (downscale, decoded, progressive_rows),
             )?;
             (progressive_profile, scan_start, warnings)
         } else {
@@ -268,13 +268,14 @@ impl Decoder<'_> {
         writer: &mut W,
         downscale: DownscaleFactor,
         decoded: Rect,
+        progressive_rows: ProgressiveRows,
     ) -> Result<DecodeOutcome, JpegError> {
         self.decode_scan_with_writer(
             pool,
             writer,
             downscale,
             decoded,
-            "progressive",
+            ("progressive", progressive_rows),
             |scan_bytes, pool, writer, output_rect| {
                 decode_scan_baseline(
                     &self.plan,
@@ -302,7 +303,7 @@ impl Decoder<'_> {
             writer,
             downscale,
             decoded,
-            "progressive_rgb",
+            ("progressive_rgb", ProgressiveRows::Components),
             |scan_bytes, pool, writer, output_rect| {
                 if let Some(family) = self.whole_scan_fast_rgb_family(downscale, decoded) {
                     let request = FastRgbRequest {

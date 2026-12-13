@@ -2,20 +2,16 @@
 
 //! Progressive scan entropy traversal and coefficient refinement.
 
-use alloc::vec::Vec;
-
 use crate::entropy::huffman::RawHuffmanDecoder;
+use crate::entropy::invalid_huffman_symbol as invalid_symbol;
 use crate::entropy::ZIGZAG;
-use crate::error::{HuffmanFailure, JpegError};
+use crate::error::JpegError;
 use crate::internal::bit_reader::BitReader;
 
-use super::allocation::{
-    allocate_coefficients, allocate_nonzero_masks, checked_phase_capacity,
-    coefficient_capacity_bytes,
-};
+use super::allocation::{allocate_coefficients, allocate_nonzero_masks, checked_phase_capacity};
 use super::model::{
     PreparedProgressiveComponentPlan, PreparedProgressivePlan, PreparedProgressiveScan,
-    PreparedProgressiveScanComponent, ProgressiveDctBlocks,
+    PreparedProgressiveScanComponent, ProgressiveDctBlocks, MAX_PROGRESSIVE_COMPONENTS,
 };
 use super::terminal::finish_progressive_scan;
 
@@ -75,33 +71,51 @@ pub(crate) fn decode_progressive_dct_blocks(
     let mut coeffs = allocate_coefficients(plan, external_live_bytes)?;
     let coefficient_live_bytes = checked_phase_capacity(
         external_live_bytes,
-        coefficient_capacity_bytes(coeffs.capacity(), &coeffs)?,
+        coeffs.capacity_bytes()?,
         plan.scratch_bytes,
     )?;
     let (mut nonzero, _) = allocate_nonzero_masks(plan, &coeffs, coefficient_live_bytes)?;
+    let component_count = coeffs.component_count();
+    let mut components: [ComponentCoefficients<'_>; MAX_PROGRESSIVE_COMPONENTS] =
+        Default::default();
+    for ((component, blocks), masks) in components
+        .iter_mut()
+        .zip(coeffs.components_mut())
+        .zip(nonzero.iter_mut())
+    {
+        *component = ComponentCoefficients {
+            blocks,
+            nonzero: masks,
+        };
+    }
     for scan in &plan.scans {
         let mut state = CoefficientState {
-            blocks: &mut coeffs,
-            nonzero: &mut nonzero,
+            components: &mut components[..component_count],
         };
         decode_progressive_scan(plan, scan, bytes, &mut state)?;
     }
-    Ok(ProgressiveDctBlocks { quantized: coeffs })
+    Ok(coeffs)
 }
 
-/// Coefficient blocks, plus a mask per block whose bit `k` is set when the
-/// coefficient at zigzag position `k` (1..=63) is nonzero. The masks let AC
-/// refinement visit only nonzero coefficients.
-struct CoefficientState<'a> {
-    blocks: &'a mut [Vec<[i32; 64]>],
-    nonzero: &'a mut [Vec<u64>],
+/// One component's coefficient blocks, plus a mask per block whose bit `k`
+/// is set when the coefficient at zigzag position `k` (1..=63) is nonzero.
+/// The masks let AC refinement visit only nonzero coefficients.
+#[derive(Default)]
+struct ComponentCoefficients<'b> {
+    blocks: &'b mut [[i32; 64]],
+    nonzero: &'b mut [u64],
+}
+
+/// Every component's coefficients during the scans.
+struct CoefficientState<'a, 'b> {
+    components: &'a mut [ComponentCoefficients<'b>],
 }
 
 fn decode_progressive_scan(
     plan: &PreparedProgressivePlan,
     scan: &PreparedProgressiveScan,
     bytes: &[u8],
-    coeffs: &mut CoefficientState<'_>,
+    coeffs: &mut CoefficientState<'_, '_>,
 ) -> Result<(), JpegError> {
     let scan_bytes = bytes
         .get(scan.entropy_offset..)
@@ -164,7 +178,7 @@ const SEQ_FULL: u8 = 4;
 fn decode_scan_mcus<const KIND: u8>(
     context: &ScanContext<'_>,
     br: &mut BitReader<'_>,
-    coeffs: &mut CoefficientState<'_>,
+    coeffs: &mut CoefficientState<'_, '_>,
     (dc_predictors, eob_run): (&mut [i32], &mut u32),
     (restart, total_mcus): (u32, u32),
 ) -> Result<(), JpegError> {
@@ -190,7 +204,7 @@ fn decode_scan_mcus<const KIND: u8>(
 fn decode_scan_mcus_local<const KIND: u8>(
     context: &ScanContext<'_>,
     br: &mut BitReader<'_>,
-    coeffs: &mut CoefficientState<'_>,
+    coeffs: &mut CoefficientState<'_, '_>,
     (dc_predictors, eob_run): (&mut [i32], &mut u32),
     (restart, total_mcus): (u32, u32),
 ) -> Result<(), JpegError> {
@@ -264,7 +278,7 @@ fn decode_single_component_scan<const KIND: u8>(
     context: &ScanContext<'_>,
     scan_component: &PreparedProgressiveScanComponent,
     br: &mut BitReader<'_>,
-    coeffs: &mut CoefficientState<'_>,
+    coeffs: &mut CoefficientState<'_, '_>,
     (dc_predictors, eob_run): (&mut [i32], &mut u32),
     restart: u32,
 ) -> Result<(), JpegError> {
@@ -282,12 +296,16 @@ fn decode_single_component_scan<const KIND: u8>(
     let total_mcus = coded_cols.saturating_mul(rows);
     let cols = coded_cols as usize;
     let block_cols = component.block_cols as usize;
-    let (Some(component_coeffs), Some(component_masks)) = (
-        coeffs.blocks.get_mut(scan_component.component_index),
-        coeffs.nonzero.get_mut(scan_component.component_index),
-    ) else {
+    let Some(ComponentCoefficients {
+        blocks: component_coeffs,
+        nonzero: component_masks,
+    }) = coeffs.components.get_mut(scan_component.component_index)
+    else {
         return Err(invalid_symbol());
     };
+    // Plain slices in locals, so the loop keeps their bounds in registers.
+    let component_coeffs: &mut [[i32; 64]] = component_coeffs;
+    let component_masks: &mut [u64] = component_masks;
     let tables = context.tables[0];
     let mut mcus_since_restart = 0u32;
     let mut expected_rst = 0u8;
@@ -344,7 +362,7 @@ fn decode_single_component_scan<const KIND: u8>(
 fn decode_progressive_mcu<const KIND: u8>(
     context: &ScanContext<'_>,
     br: &mut BitReader<'_>,
-    coeffs: &mut CoefficientState<'_>,
+    coeffs: &mut CoefficientState<'_, '_>,
     dc_predictors: &mut [i32],
     eob_run: &mut u32,
     mcu_index: u32,
@@ -422,28 +440,21 @@ fn decode_progressive_block_at<const KIND: u8>(
     scan: &PreparedProgressiveScan,
     target: &ProgressiveBlockTarget<'_, '_>,
     br: &mut BitReader<'_>,
-    coeffs: &mut CoefficientState<'_>,
+    coeffs: &mut CoefficientState<'_, '_>,
     dc_predictors: &mut [i32],
     eob_run: &mut u32,
 ) -> Result<(), JpegError> {
     let block_index = (target.block_y as usize)
         .checked_mul(target.component.block_cols as usize)
         .and_then(|base| base.checked_add(target.block_x as usize))
-        .ok_or(JpegError::HuffmanDecode {
-            mcu: 0,
-            reason: HuffmanFailure::InvalidSymbol,
-        })?;
+        .ok_or_else(invalid_symbol)?;
     let component = target.scan_component.component_index;
-    let (Some(block), Some(nonzero)) = (
-        coeffs
-            .blocks
-            .get_mut(component)
-            .and_then(|blocks| blocks.get_mut(block_index)),
-        coeffs
-            .nonzero
-            .get_mut(component)
-            .and_then(|masks| masks.get_mut(block_index)),
-    ) else {
+    let Some((block, nonzero)) = coeffs.components.get_mut(component).and_then(|component| {
+        Some((
+            component.blocks.get_mut(block_index)?,
+            component.nonzero.get_mut(block_index)?,
+        ))
+    }) else {
         return Err(invalid_symbol());
     };
 
@@ -755,11 +766,4 @@ pub(super) fn refine_band(
 )]
 fn band_offset(offset: usize) -> u8 {
     offset as u8
-}
-
-fn invalid_symbol() -> JpegError {
-    JpegError::HuffmanDecode {
-        mcu: 0,
-        reason: HuffmanFailure::InvalidSymbol,
-    }
 }

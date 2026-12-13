@@ -158,6 +158,23 @@ pub(crate) fn store_u8x8(dst: &mut [u8; 8], values: __m128i) {
     unsafe { _mm_storel_epi64(dst.as_mut_ptr().cast(), values) };
 }
 
+/// The bytes of `word` in memory order, low byte first on x86. A read
+/// through the result loads only the bytes it names.
+#[expect(
+    clippy::inline_always,
+    reason = "a reference cast that must not become a call in a lookup loop"
+)]
+#[inline(always)]
+pub(crate) const fn u64_bytes(word: &u64) -> &[u8; 8] {
+    // SAFETY:
+    // - Feature availability: a plain reference cast; no CPU feature is used.
+    // - Bounds: `[u8; 8]` has exactly the size of the `u64` behind `word`.
+    // - Alignment: a byte array has alignment 1.
+    // - Aliasing: the result is a shared borrow of `word` for its lifetime.
+    // - Initialization: every byte of a `u64` is initialized.
+    unsafe { &*core::ptr::from_ref(word).cast::<[u8; 8]>() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::U8x32TripleCursor;
@@ -202,5 +219,11 @@ mod tests {
         let mut out = [0u8; 32];
         super::store_u8x32(&mut out, values);
         out
+    }
+
+    #[test]
+    fn u64_bytes_are_the_words_bytes_in_memory_order() {
+        let word = 0x0807_0605_0403_0201_u64;
+        assert_eq!(*super::u64_bytes(&word), word.to_ne_bytes());
     }
 }

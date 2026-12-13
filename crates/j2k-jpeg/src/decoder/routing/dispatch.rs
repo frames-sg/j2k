@@ -5,7 +5,7 @@
 use super::super::{
     output_format_from_parts, scaled_rect_covering, CroppedWriter, DecodeOutcome, Decoder,
     Downscale, DownscaleFactor, FastRgbRequest, Gray8Writer, JpegError, OutputFormat, PixelFormat,
-    Rect, Rgb8Writer, Rgba8Writer, ScratchPool, SofKind,
+    ProgressiveRows, Rect, Rgb8Writer, Rgba8Writer, ScratchPool, SofKind,
 };
 use crate::adapter::JpegFastPacketFamily;
 use crate::allocation::checked_add_allocation_bytes;
@@ -51,7 +51,13 @@ impl Decoder<'_> {
             }
             OutputFormat::Gray8 | OutputFormat::Gray8Scaled { .. } => {
                 let mut writer = Gray8Writer::new(out, stride, output_rect.w);
-                self.decode_with_writer(pool, &mut writer, downscale, source_roi)
+                self.decode_with_writer(
+                    pool,
+                    &mut writer,
+                    downscale,
+                    source_roi,
+                    ProgressiveRows::Luma,
+                )
             }
             OutputFormat::Gray16 | OutputFormat::Gray16Scaled { .. }
                 if self.progressive_plan.is_some() =>
@@ -121,7 +127,13 @@ impl Decoder<'_> {
                 let (source_x0, source_width) =
                     self.source_window_for_output_rect(downscale, output_rect);
                 let mut writer = CroppedWriter::new(base, output_rect, source_x0, source_width)?;
-                self.decode_with_writer(pool, &mut writer, downscale, source_roi)
+                self.decode_with_writer(
+                    pool,
+                    &mut writer,
+                    downscale,
+                    source_roi,
+                    ProgressiveRows::Components,
+                )
             }
             OutputFormat::Gray8 | OutputFormat::Gray8Scaled { .. } => {
                 let OutputRoute {
@@ -137,7 +149,13 @@ impl Decoder<'_> {
                 let (source_x0, source_width) =
                     self.source_window_for_output_rect(downscale, output_rect);
                 let mut writer = CroppedWriter::new(base, output_rect, source_x0, source_width)?;
-                self.decode_with_writer(pool, &mut writer, downscale, source_roi)
+                self.decode_with_writer(
+                    pool,
+                    &mut writer,
+                    downscale,
+                    source_roi,
+                    ProgressiveRows::Luma,
+                )
             }
             OutputFormat::Gray16 | OutputFormat::Gray16Scaled { .. } => {
                 self.decode_region_gray16(request)

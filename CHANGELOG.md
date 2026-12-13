@@ -145,6 +145,15 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- On x86-64, the JPEG decoder can process dense 8-bit 4:2:0 scans six
+  blocks at a time when the image uses standard Huffman tables. Region
+  decodes can also skip blocks in groups.
+
+- The 8-bit progressive JPEG decoder keeps at most four rendered block
+  rows per component. It still reads every scan, but renders only the
+  rows needed for a region. Grayscale output from YCbCr skips chroma
+  reconstruction.
+
 - On x86-64 with AVX2, half-size and quarter-size JPEG decodes use
   vectorized inverse transforms for 8-bit images. The output matches
   the scalar decoder.

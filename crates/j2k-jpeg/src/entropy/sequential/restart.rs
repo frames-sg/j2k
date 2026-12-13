@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use super::deposit::FastTile420Components;
+use super::layout::scan_codes_at_least;
 use super::{PreparedDecodePlan, ResolvedPreparedComponentPlan};
 use crate::allocation::try_vec_with_capacity;
-use crate::entropy::block::skip_block;
+use crate::entropy::block::{
+    decode_mcu, skip_block, BlockActivity, BlockTables, CoefficientBlock, MCU_DECODE,
+};
 use crate::error::{JpegError, Warning};
 use crate::info::RestartIndex;
 use crate::internal::bit_reader::{BitReader, BitReaderSnapshot};
@@ -341,6 +345,18 @@ impl<'a, const N: usize> McuSkipper<'a, N> {
         })
     }
 
+    /// The tables [`decode_mcu`] skips this scan's MCUs with and their luma
+    /// block count, when it serves them: three components in output order
+    /// with one block of each of the last two.
+    fn mcu_tables(&self) -> Option<McuSkipTables<'a, N>> {
+        let [(y, 0, luma_blocks), (cb, 1, 1), (cr, 2, 1)] = self.components[..self.component_count]
+        else {
+            return None;
+        };
+        let tables = FastTile420Components { y, cb, cr }.mcu_tables()?;
+        Some((tables, luma_blocks))
+    }
+
     #[inline]
     pub(crate) fn skip(
         &self,
@@ -355,6 +371,14 @@ impl<'a, const N: usize> McuSkipper<'a, N> {
         Ok(())
     }
 }
+
+/// A scan's tables in the form [`decode_mcu`] takes and the luma blocks of
+/// its MCUs, which hold one block of each of the other two components.
+pub(super) type McuSkipTables<'a, const N: usize> = ([BlockTables<'a, N>; 3], u32);
+
+/// Scan bytes per coded block from which the MCUs before a decode's first
+/// are skipped an MCU at a time.
+const MCU_SKIP_MIN_BYTES_PER_BLOCK: u64 = 3;
 
 /// An MCU's index in scan order and the scan's MCU count.
 #[derive(Clone, Copy)]
@@ -453,6 +477,74 @@ impl EntropyCursor<'_> {
         }
         Ok(())
     }
+
+    /// [`Self::skip_mcus`], an MCU at a time with the tables of `by_mcu`
+    /// where [`decode_mcu`] is built and takes the scan, and with
+    /// `skip_one_mcu` otherwise.
+    fn skip_mcus_either<'t, const N: usize>(
+        &mut self,
+        mcus: core::ops::Range<u32>,
+        total_mcus: u32,
+        by_mcu: impl FnOnce() -> Option<McuSkipTables<'t, N>>,
+        skip_one_mcu: impl FnMut(&mut BitReader<'_>, &mut [i32; 4]) -> Result<(), JpegError>,
+    ) -> Result<(), JpegError> {
+        if MCU_DECODE && !mcus.is_empty() {
+            if let Some((tables, luma_blocks)) = by_mcu() {
+                if let Some(skipped) =
+                    self.skip_mcus_by_mcu(mcus.clone(), total_mcus, &tables, luma_blocks)
+                {
+                    return skipped;
+                }
+            }
+        }
+        self.skip_mcus(mcus, total_mcus, skip_one_mcu)
+    }
+
+    /// [`Self::skip_mcus`] with one [`decode_mcu`] call per MCU of
+    /// `luma_blocks` blocks of the first component and one of each of the
+    /// other two, when it has that shape and the scan is dense enough for it
+    /// (see [`scan_codes_at_least`]); `None` when the MCUs are still to skip.
+    #[inline(never)]
+    fn skip_mcus_by_mcu<const N: usize>(
+        &mut self,
+        mcus: core::ops::Range<u32>,
+        total_mcus: u32,
+        tables: &[BlockTables<'_, N>; 3],
+        luma_blocks: u32,
+    ) -> Option<Result<(), JpegError>> {
+        let bytes_per_mcu = (u64::from(luma_blocks) + 2) * MCU_SKIP_MIN_BYTES_PER_BLOCK;
+        if !scan_codes_at_least(self.br.input().len(), u64::from(total_mcus), bytes_per_mcu) {
+            return None;
+        }
+        macro_rules! skip {
+            ($blocks:literal, $luma:literal) => {{
+                let mut blocks: [CoefficientBlock; $blocks] =
+                    core::array::from_fn(|_| CoefficientBlock::default());
+                let mut activities = [BlockActivity::DcOnly; $blocks];
+                self.skip_mcus(mcus, total_mcus, |br, prev_dc| {
+                    let dc = prev_dc
+                        .first_chunk_mut()
+                        .ok_or(JpegError::InternalInvariant {
+                            reason: "MCU skip requires three DC predictors",
+                        })?;
+                    decode_mcu::<N, $blocks, $luma, false, false>(
+                        br,
+                        tables,
+                        dc,
+                        &mut blocks,
+                        &mut activities,
+                    )
+                    .map_err(|failure| failure.error)
+                })
+            }};
+        }
+        Some(match luma_blocks {
+            4 => skip!(6, 4),
+            2 => skip!(4, 2),
+            1 => skip!(3, 1),
+            _ => return None,
+        })
+    }
 }
 
 /// Enter a scan of any component layout at MCU `target.current` of
@@ -474,20 +566,25 @@ pub(super) fn enter_scan_at_mcu<'a, const N: usize>(
     );
     if first_mcu < target.current {
         let skipper = McuSkipper::<N>::new(plan, wide_huffman)?;
-        cursor.skip_mcus(first_mcu..target.current, target.total, |br, prev_dc| {
-            skipper.skip(br, prev_dc)
-        })?;
+        cursor.skip_mcus_either(
+            first_mcu..target.current,
+            target.total,
+            || skipper.mcu_tables(),
+            |br, prev_dc| skipper.skip(br, prev_dc),
+        )?;
     }
     Ok(cursor)
 }
 
 /// [`enter_scan_at_mcu`] with a route's own single-MCU skip, for decoders
-/// whose component layout is fixed and whose skip is specialized for it.
-pub(super) fn enter_scan_at_mcu_with<'a>(
+/// whose component layout is fixed and whose skip is specialized for it, and
+/// the route's tables for skipping an MCU at a time, when it has them.
+pub(super) fn enter_scan_at_mcu_with<'a, 't, const N: usize>(
     plan: &PreparedDecodePlan,
     scan_bytes: &'a [u8],
     checkpoint: Option<&DeviceCheckpoint>,
     target: McuPosition,
+    by_mcu: impl FnOnce() -> Option<McuSkipTables<'t, N>>,
     skip_one_mcu: impl FnMut(&mut BitReader<'_>, &mut [i32; 4]) -> Result<(), JpegError>,
 ) -> Result<EntropyCursor<'a>, JpegError> {
     let (mut cursor, first_mcu) = scan_position_before_mcu(
@@ -496,7 +593,12 @@ pub(super) fn enter_scan_at_mcu_with<'a>(
         checkpoint,
         target.current,
     );
-    cursor.skip_mcus(first_mcu..target.current, target.total, skip_one_mcu)?;
+    cursor.skip_mcus_either(
+        first_mcu..target.current,
+        target.total,
+        by_mcu,
+        skip_one_mcu,
+    )?;
     Ok(cursor)
 }
 

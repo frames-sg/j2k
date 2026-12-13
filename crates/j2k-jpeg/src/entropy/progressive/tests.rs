@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::allocation::{checked_phase_capacity, validate_coefficient_workspace};
+use super::allocation::{
+    checked_phase_capacity, coefficient_capacity_bytes, validate_coefficient_workspace,
+};
 use super::model::PreparedProgressiveComponentPlan;
 use super::scan::{decode_eob_run, refine_band, refine_non_zeroes};
+use super::{decode_progressive, ProgressiveRows};
 use crate::allocation::checked_allocation_bytes;
 use crate::entropy::ZIGZAG;
 use crate::error::JpegError;
+use crate::info::{ColorSpace, DownscaleFactor, Rect};
 use crate::internal::bit_reader::BitReader;
+use crate::output::OutputWriter;
+use crate::Decoder;
+use alloc::vec::Vec;
 
 #[test]
 fn external_rows_reduce_the_remaining_progressive_phase_capacity() {
@@ -48,6 +55,42 @@ fn coefficient_workspace_rejects_aggregate_component_planes() {
         Err(JpegError::MemoryCapExceeded { requested, cap: limit })
             if requested > limit && limit == cap
     ));
+}
+
+/// The memory limits were set for one allocation per component; the shared
+/// allocation must be charged exactly as those were, so the same inputs keep
+/// hitting the same limits.
+#[test]
+fn shared_coefficient_allocation_is_charged_like_one_per_component() {
+    let component = |block_cols, block_rows| PreparedProgressiveComponentPlan {
+        h: 1,
+        v: 1,
+        output_index: 0,
+        quant: [1; 64],
+        block_cols,
+        block_rows,
+        sample_width: block_cols * 8,
+        sample_height: block_rows * 8,
+    };
+    for components in [
+        vec![component(5, 3)],
+        vec![component(4, 4), component(2, 2), component(2, 2)],
+        vec![
+            component(7, 1),
+            component(7, 1),
+            component(7, 1),
+            component(7, 1),
+        ],
+    ] {
+        let blocks = components
+            .iter()
+            .map(|component| (component.block_cols * component.block_rows) as usize)
+            .sum();
+        assert_eq!(
+            coefficient_capacity_bytes(components.len(), blocks).expect("shared charge"),
+            validate_coefficient_workspace(&components).expect("planned charge"),
+        );
+    }
 }
 
 #[test]
@@ -158,4 +201,86 @@ fn mask_driven_refinement_matches_the_coefficient_walk() {
             "{context}: bits consumed"
         );
     }
+}
+
+/// Records the rows a luma reader keeps: gray rows, and the first row of
+/// each color triple.
+#[derive(Default)]
+struct LumaRows {
+    rows: Vec<(u32, Vec<u8>)>,
+    gray_rows: usize,
+}
+
+impl OutputWriter for LumaRows {
+    fn write_rgb_row(
+        &mut self,
+        y: u32,
+        r_row: &[u8],
+        _g_row: &[u8],
+        _b_row: &[u8],
+    ) -> Result<(), JpegError> {
+        self.rows.push((y, r_row.to_vec()));
+        Ok(())
+    }
+
+    fn write_ycbcr_row(
+        &mut self,
+        y: u32,
+        y_row: &[u8],
+        _cb_row: &[u8],
+        _cr_row: &[u8],
+    ) -> Result<(), JpegError> {
+        self.rows.push((y, y_row.to_vec()));
+        Ok(())
+    }
+
+    fn write_gray_row(&mut self, y: u32, gray_row: &[u8]) -> Result<(), JpegError> {
+        self.rows.push((y, gray_row.to_vec()));
+        self.gray_rows += 1;
+        Ok(())
+    }
+}
+
+#[test]
+fn luma_rows_of_a_progressive_decode_are_the_y_rows_of_its_component_decode() {
+    let mut ycbcr_cases = 0;
+    for case in j2k_test_support::scaled_matrix_cases() {
+        if !matches!(case.coding, "progressive" | "multiscan") {
+            continue;
+        }
+        let decoder = Decoder::new(case.jpeg).expect("valid matrix JPEG");
+        let plan = decoder.progressive_plan.as_ref().expect("multi-scan plan");
+        for downscale in [
+            DownscaleFactor::Full,
+            DownscaleFactor::Half,
+            DownscaleFactor::Quarter,
+            DownscaleFactor::Eighth,
+        ] {
+            let rows_of = |rows: ProgressiveRows| {
+                let mut writer = LumaRows::default();
+                decode_progressive(
+                    plan,
+                    decoder.backend,
+                    decoder.bytes,
+                    &mut writer,
+                    0,
+                    (downscale, Rect::full(plan.dimensions), rows),
+                )
+                .unwrap_or_else(|err| panic!("{} {rows:?} at {downscale:?}: {err:?}", case.name));
+                let (_, height) = case.scaled_dimensions(downscale.denominator());
+                assert_eq!(writer.rows.len(), height as usize, "{}", case.name);
+                writer
+            };
+            let components = rows_of(ProgressiveRows::Components);
+            let luma = rows_of(ProgressiveRows::Luma);
+            assert_eq!(luma.rows, components.rows, "{} at {downscale:?}", case.name);
+            if plan.color_space == ColorSpace::YCbCr && plan.components.len() == 3 {
+                ycbcr_cases += 1;
+                assert_eq!(luma.gray_rows, luma.rows.len(), "{}", case.name);
+                assert_eq!(components.gray_rows, 0, "{}", case.name);
+            }
+        }
+    }
+    // The matrix holds progressive YCbCr images in several layouts.
+    assert!(ycbcr_cases >= 8, "only {ycbcr_cases} YCbCr decodes");
 }

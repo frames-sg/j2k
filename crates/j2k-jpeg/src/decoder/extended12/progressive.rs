@@ -156,7 +156,11 @@ impl Decoder<'_> {
         let dct_blocks = decode_progressive_dct_blocks(plan, self.bytes, 0)?;
         ensure_progressive12_coefficient_capacities(&dct_blocks, plan.scratch_bytes)?;
         let component = &plan.components[0];
-        let component_coeffs = &dct_blocks.quantized[0];
+        let component_coeffs = dct_blocks
+            .component(0)
+            .ok_or(JpegError::InternalInvariant {
+                reason: "progressive coefficient blocks lack a planned component",
+            })?;
         let (width, height) = self.info.dimensions;
         let mut dequant = [0i16; 64];
         let mut pixels = [0u16; 64];

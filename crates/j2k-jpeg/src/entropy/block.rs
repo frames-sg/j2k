@@ -19,12 +19,14 @@
 use crate::entropy::huffman::HuffmanTable;
 use crate::entropy::huffman::{
     ac_decoded_run, ac_decoded_value, ac_pair_distance, ac_pair_ends_block, ac_pair_guard,
-    ac_pair_len, ac_pair_value, AcHuffmanTable, DcHuffmanTable, AC_FAST_EOB, AC_FAST_KIND_MASK,
-    AC_FAST_VALUE, AC_FAST_ZRL,
+    ac_pair_len, ac_pair_value, AcEntry, AcHuffmanTable, DcHuffmanTable, AC_FAST_EOB,
+    AC_FAST_KIND_MASK, AC_FAST_VALUE, AC_FAST_ZRL, AC_STEP_EOB_DISTANCE, FULL_PRIMARY_BITS,
+    FULL_PRIMARY_ENTRIES,
 };
+use crate::entropy::invalid_huffman_symbol;
 use crate::entropy::ZIGZAG;
-use crate::error::{HuffmanFailure, JpegError};
-use crate::internal::bit_reader::BitReader;
+use crate::error::JpegError;
+use crate::internal::bit_reader::{BitReader, BitWindow};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BlockActivity {
@@ -137,7 +139,7 @@ impl CoefficientBlock {
     reason = "measured entropy-block hot path requires cross-helper inlining"
 )]
 #[inline(always)]
-fn activity_from_ac_indices(ac_index_or: usize) -> BlockActivity {
+const fn activity_from_ac_indices(ac_index_or: usize) -> BlockActivity {
     if ac_index_or == 0 {
         BlockActivity::DcOnly
     } else {
@@ -354,6 +356,469 @@ pub(crate) fn skip_block<const N: usize>(
     Ok(())
 }
 
+/// Whether [`decode_mcu`] is built for this architecture. It decodes every
+/// input as [`decode_block_with_activity`] does block by block.
+pub(crate) const MCU_DECODE: bool = cfg!(target_arch = "x86_64");
+
+/// [`activity_from_ac_indices`] for every OR of natural indices, so
+/// [`decode_mcu`] classifies a block with a load instead of branches.
+const ACTIVITY_BY_AC_INDEX_OR: [BlockActivity; 64] = {
+    let mut activities = [BlockActivity::DcOnly; 64];
+    let mut ac_index_or = 0;
+    while ac_index_or < 64 {
+        activities[ac_index_or] = activity_from_ac_indices(ac_index_or);
+        ac_index_or += 1;
+    }
+    activities
+};
+
+/// What [`decode_mcu`] decodes one component's blocks with.
+#[derive(Clone, Copy)]
+pub(crate) struct BlockTables<'a, const N: usize> {
+    dc_table: DcHuffmanTable<'a, N>,
+    ac_table: AcHuffmanTable<'a, N>,
+    steps: &'a [AcEntry; FULL_PRIMARY_ENTRIES],
+    /// The quantizer at every index [`AcSink::store`] takes.
+    quant: [u16; STEP_INDICES],
+}
+
+impl<'a, const N: usize> BlockTables<'a, N> {
+    /// The tables of a component, when [`decode_mcu`] serves them: it is
+    /// built for this architecture and the AC table has step entries.
+    /// Otherwise callers decode block by block with
+    /// [`decode_block_with_activity`].
+    pub(crate) fn for_component(
+        dc_table: DcHuffmanTable<'a, N>,
+        ac_table: AcHuffmanTable<'a, N>,
+        quant: &[u16; 64],
+    ) -> Option<Self> {
+        if !MCU_DECODE {
+            return None;
+        }
+        Some(Self::new(
+            dc_table,
+            ac_table,
+            ac_table.step_entries()?,
+            quant,
+        ))
+    }
+
+    const fn new(
+        dc_table: DcHuffmanTable<'a, N>,
+        ac_table: AcHuffmanTable<'a, N>,
+        steps: &'a [AcEntry; FULL_PRIMARY_ENTRIES],
+        quant: &[u16; 64],
+    ) -> Self {
+        Self {
+            dc_table,
+            ac_table,
+            steps,
+            quant: step_table(quant, 0),
+        }
+    }
+}
+
+/// The error of a [`decode_mcu`] that stopped early, and how many of the
+/// MCU's blocks it had decoded by then.
+#[derive(Debug, PartialEq)]
+pub(crate) struct McuFailure {
+    pub(crate) decoded_blocks: usize,
+    pub(crate) error: JpegError,
+}
+
+/// Decode the `B` blocks of one MCU, `LUMA` blocks of the first component and
+/// one of each of the other two, as [`decode_block_with_activity`] would one
+/// after the other: block `index` into `blocks[index]` with its activity in
+/// `activities[index]`.
+///
+/// Without `LUMA_AC` the first component's AC coefficients are skipped as
+/// [`skip_block`] skips them, and without `CHROMA_AC` those of the other two:
+/// such a block holds its DC coefficient alone and is
+/// [`BlockActivity::DcOnly`].
+///
+/// One out-of-line call per MCU keeps the reader's window in registers from
+/// block to block and the coefficient loop's state apart from the caller's.
+#[inline(never)]
+pub(crate) fn decode_mcu<
+    const N: usize,
+    const B: usize,
+    const LUMA: usize,
+    const LUMA_AC: bool,
+    const CHROMA_AC: bool,
+>(
+    br: &mut BitReader<'_>,
+    tables: &[BlockTables<'_, N>; 3],
+    prev_dc: &mut [i32; 3],
+    blocks: &mut [CoefficientBlock; B],
+    activities: &mut [BlockActivity; B],
+) -> Result<(), McuFailure> {
+    if LUMA == 0 || B.checked_sub(2) != Some(LUMA) {
+        return Err(McuFailure {
+            decoded_blocks: 0,
+            error: JpegError::InternalInvariant {
+                reason: "an MCU needs luma blocks followed by two chroma blocks",
+            },
+        });
+    }
+    let bytes = br.input();
+    let mut window = br.window();
+    let [luma, cb, cr] = tables;
+    let [luma_dc, cb_dc, cr_dc] = prev_dc;
+    let failed_at = |decoded_blocks| {
+        move |error| McuFailure {
+            decoded_blocks,
+            error,
+        }
+    };
+    // One copy of the block decoder per component, each with its tables
+    // resolved before its blocks.
+    for (index, (block, activity)) in blocks[..LUMA]
+        .iter_mut()
+        .zip(&mut activities[..LUMA])
+        .enumerate()
+    {
+        *activity =
+            decode_block_in_window::<N, LUMA_AC>(br, bytes, &mut window, luma, luma_dc, block)
+                .map_err(failed_at(index))?;
+    }
+    let (cb_block, cr_block) = (LUMA, LUMA + 1);
+    activities[cb_block] = decode_block_in_window::<N, CHROMA_AC>(
+        br,
+        bytes,
+        &mut window,
+        cb,
+        cb_dc,
+        &mut blocks[cb_block],
+    )
+    .map_err(failed_at(cb_block))?;
+    activities[cr_block] = decode_block_in_window::<N, CHROMA_AC>(
+        br,
+        bytes,
+        &mut window,
+        cr,
+        cr_dc,
+        &mut blocks[cr_block],
+    )
+    .map_err(failed_at(cr_block))?;
+    br.set_window(window);
+    Ok(())
+}
+
+/// One block of [`decode_mcu`] on a window the caller carries from block to
+/// block over the reader's input `bytes`; without `AC` its AC coefficients
+/// are skipped. On error the reader holds the window.
+#[expect(
+    clippy::inline_always,
+    reason = "the MCU function around this is the out-of-line unit"
+)]
+#[inline(always)]
+fn decode_block_in_window<const N: usize, const AC: bool>(
+    br: &mut BitReader<'_>,
+    bytes: &[u8],
+    window: &mut BitWindow,
+    tables: &BlockTables<'_, N>,
+    prev_dc: &mut i32,
+    block: &mut CoefficientBlock,
+) -> Result<BlockActivity, JpegError> {
+    block.clear_touched();
+
+    let diff = decode_dc_window(br, bytes, &tables.dc_table, window)?;
+    *prev_dc = prev_dc.wrapping_add(diff);
+    let dc_dequant = (*prev_dc).wrapping_mul(i32::from(tables.quant[0]));
+    block.store_dc(clamp_i16(dc_dequant));
+
+    if !AC {
+        drive_ac_window(br, bytes, tables, window, &mut SkippedAc)?;
+        return Ok(BlockActivity::DcOnly);
+    }
+    let mut sink = DequantizingSink {
+        block,
+        quant: &tables.quant,
+        ac_index_or: 0,
+    };
+    let decoded = drive_ac_window(br, bytes, tables, window, &mut sink);
+    let ac_index_or = sink.ac_index_or;
+    block.mark_ac_written(ac_index_or != 0);
+    decoded?;
+    Ok(ACTIVITY_BY_AC_INDEX_OR[ac_index_or & 63])
+}
+
+/// Where [`drive_ac_window`] puts the AC coefficients it decodes.
+trait AcSink {
+    /// Coefficient `value` at zigzag index `k % AC_STEP_EOB_DISTANCE`, which
+    /// is below 64. A later store to the same index replaces an earlier one.
+    fn store(&mut self, k: usize, value: i32);
+}
+
+/// AC coefficients that are decoded for their length alone.
+struct SkippedAc;
+
+impl AcSink for SkippedAc {
+    #[inline]
+    fn store(&mut self, _k: usize, _value: i32) {}
+}
+
+/// AC coefficients dequantized into a block, collecting the natural indices
+/// stored.
+struct DequantizingSink<'a> {
+    block: &'a mut CoefficientBlock,
+    quant: &'a [u16; STEP_INDICES],
+    ac_index_or: usize,
+}
+
+impl AcSink for DequantizingSink<'_> {
+    #[expect(
+        clippy::inline_always,
+        reason = "measured entropy-block hot path requires cross-helper inlining"
+    )]
+    #[inline(always)]
+    fn store(&mut self, k: usize, value: i32) {
+        let natural_idx = usize::from(STEP_ZIGZAG[k]);
+        // Quant table entries are stored in zigzag order per T.81 §B.2.4.1,
+        // so `quant[k]` is the matching coefficient (not `quant[natural_idx]`).
+        let dequant = value.wrapping_mul(i32::from(self.quant[k]));
+        self.block.store_unmarked(natural_idx, clamp_i16(dequant));
+        self.ac_index_or |= natural_idx;
+    }
+}
+
+/// [`DcHuffmanTable::decode_fast_dc`] on a window over the reader's input
+/// `bytes`: the fused lookup runs on the window, every other difference on
+/// the reader.
+#[expect(
+    clippy::inline_always,
+    reason = "the MCU function around this lookup is the out-of-line unit"
+)]
+#[inline(always)]
+fn decode_dc_window<const N: usize>(
+    br: &mut BitReader<'_>,
+    bytes: &[u8],
+    dc_table: &DcHuffmanTable<'_, N>,
+    window: &mut BitWindow,
+) -> Result<i32, JpegError> {
+    if !window.has_bits(WINDOW_BITS) && !window.refill(bytes) {
+        *window = br.refill_window_padded(*window, FULL_PRIMARY_BITS)?;
+    }
+    if let Some((len, diff)) = dc_table.primary_entry(window.peek(WINDOW_BITS)) {
+        window.consume(u32::from(len));
+        return Ok(diff);
+    }
+    br.set_window(*window);
+    let diff = decode_dc_outlined(br, dc_table)?;
+    *window = br.window();
+    Ok(diff)
+}
+
+#[cold]
+#[inline(never)]
+fn decode_dc_outlined<const N: usize>(
+    br: &mut BitReader<'_>,
+    dc_table: &DcHuffmanTable<'_, N>,
+) -> Result<i32, JpegError> {
+    dc_table.decode_fast_dc(br)
+}
+
+/// Bits every lookup that is not wide makes sure are buffered.
+const WINDOW_BITS: u32 = FULL_PRIMARY_BITS as u32;
+
+/// Largest zigzag index from which a step cannot leave the block: a run and a
+/// step distance are at most 15 each, so its last coefficient is at most 62
+/// and an EOB may follow it.
+const LAST_UNCHECKED_K: usize = 32;
+
+/// Whether a step whose last value is at `last`, a zigzag index plus
+/// [`AC_STEP_EOB_DISTANCE`] when an EOB follows, stays inside the block: the
+/// value at an index below 64, and below 63 before an EOB.
+#[expect(
+    clippy::inline_always,
+    reason = "measured entropy-block hot path requires cross-helper inlining"
+)]
+#[inline(always)]
+const fn step_stays_in_block(last: usize) -> bool {
+    // The value's index, plus one for an EOB after it.
+    (last % AC_STEP_EOB_DISTANCE) + (last / AC_STEP_EOB_DISTANCE) < 64
+}
+
+/// Indices [`AcSink::store`] takes without a bounds test: any
+/// `k < 64` plus a byte. The ones it is called with are zigzag indices, and
+/// the same again from [`AC_STEP_EOB_DISTANCE`] for a step's last value
+/// before an EOB.
+const STEP_INDICES: usize = 64 + 256;
+
+/// `table` at the zigzag indices among [`STEP_INDICES`], zero elsewhere.
+const fn step_table<T: Copy>(table: &[T; 64], zero: T) -> [T; STEP_INDICES] {
+    let mut step = [zero; STEP_INDICES];
+    let mut k = 0;
+    while k < 64 {
+        step[k] = table[k];
+        step[AC_STEP_EOB_DISTANCE + k] = table[k];
+        k += 1;
+    }
+    step
+}
+
+/// Natural index of every index [`AcSink::store`] takes.
+const STEP_ZIGZAG: [u8; STEP_INDICES] = step_table(&ZIGZAG, 0);
+
+/// The AC coefficient loop of [`drive_ac_fast_with_width`] for lookups that
+/// are not wide, run on a [`BitWindow`] over the reader's input `bytes`,
+/// held in locals. It takes only what the window can do exactly as the
+/// reader would: a refill from input without `0xFF`, a step whose bits are
+/// buffered, a fused value and an EOB entry. Everything else writes the
+/// window back and runs one lookup of that loop on the reader, so refill
+/// points, coefficients and errors match it. On error the reader holds the
+/// window; otherwise the caller writes it back.
+///
+/// A step may also be a value whose low magnitude bits follow the window,
+/// which the reader decodes as a code and a `receive_extend`: with all its
+/// bits buffered that reads the same bits without refilling.
+#[expect(
+    clippy::inline_always,
+    reason = "the MCU function around this loop is the out-of-line unit"
+)]
+#[inline(always)]
+fn drive_ac_window<const N: usize, S: AcSink>(
+    br: &mut BitReader<'_>,
+    bytes: &[u8],
+    tables: &BlockTables<'_, N>,
+    window: &mut BitWindow,
+    sink: &mut S,
+) -> Result<(), JpegError> {
+    let first_checked = ac_window_steps::<N, false, S>(br, bytes, tables, window, sink, 1)?;
+    if let Some(k) = first_checked {
+        ac_window_steps::<N, true, S>(br, bytes, tables, window, sink, k)?;
+    }
+    Ok(())
+}
+
+/// [`drive_ac_window`] from zigzag index `k` to the end of the block, or
+/// while `k <= LAST_UNCHECKED_K` unless `CHECKED`: up to there a step stays
+/// inside the block without a test. Returns the index it stopped at, or
+/// `None` at the end of the block. On error the reader holds the window.
+#[expect(
+    clippy::inline_always,
+    reason = "the MCU function around this loop is the out-of-line unit"
+)]
+#[inline(always)]
+fn ac_window_steps<const N: usize, const CHECKED: bool, S: AcSink>(
+    br: &mut BitReader<'_>,
+    bytes: &[u8],
+    tables: &BlockTables<'_, N>,
+    window: &mut BitWindow,
+    sink: &mut S,
+    mut k: usize,
+) -> Result<Option<usize>, JpegError> {
+    let steps = tables.steps;
+    while k <= if CHECKED { 63 } else { LAST_UNCHECKED_K } {
+        if !window.has_bits(WINDOW_BITS) && !window.refill(bytes) {
+            *window = br.refill_window_padded(*window, FULL_PRIMARY_BITS)?;
+        }
+        let entry = steps[window.peek(WINDOW_BITS) % FULL_PRIMARY_ENTRIES].fields();
+        let first = k + entry.first_run();
+        // With an EOB after the step, `last` is past every block index, which
+        // ends the loop.
+        let last = k + entry.last_distance();
+        if window.has_bits(u32::from(entry.step_need())) && (!CHECKED || step_stays_in_block(last))
+        {
+            let len = u32::from(entry.step_len());
+            // A step with one value stores a placeholder at that value's
+            // index first, which the value then replaces.
+            let value = entry.first_value() + window.bits_after(WINDOW_BITS, len);
+            sink.store(last, entry.last_value());
+            sink.store(first, value);
+            window.consume(len);
+            k = last + 1;
+            continue;
+        }
+        if entry.is_fused_value(FULL_PRIMARY_BITS) && (!CHECKED || first < 64) {
+            // The step's second symbol needs a refill first, or would leave
+            // the block: the first value alone, as the reader's loop takes it.
+            window.consume(u32::from(entry.value_len()));
+            sink.store(first, entry.first_value());
+            k = first + 1;
+            continue;
+        }
+        if let Some(len) = entry.eob_len() {
+            window.consume(u32::from(len));
+            return Ok(None);
+        }
+        br.set_window(*window);
+        let outlined = ac_lookup_outlined(br, &tables.ac_table, k)?;
+        *window = br.window();
+        for &(index, value) in &outlined.values[..usize::from(outlined.count)] {
+            sink.store(index, value);
+        }
+        k = outlined.k;
+        if !outlined.more {
+            return Ok(None);
+        }
+    }
+    Ok((k < 64).then_some(k))
+}
+
+/// What one lookup of [`drive_ac_fast_with_width`] decoded: the coefficients
+/// for the caller to store in order, the next zigzag index and whether the
+/// block continues.
+struct OutlinedAcLookup {
+    k: usize,
+    more: bool,
+    count: u8,
+    values: [(usize, i32); 2],
+}
+
+/// One lookup of [`drive_ac_fast_with_width`] at zigzag index `k`, on the
+/// reader, for what [`drive_ac_window`] leaves to it. The coefficients come
+/// back by value so the caller's loop state stays in registers.
+#[cold]
+#[inline(never)]
+fn ac_lookup_outlined<const N: usize>(
+    br: &mut BitReader<'_>,
+    ac_table: &AcHuffmanTable<'_, N>,
+    mut k: usize,
+) -> Result<OutlinedAcLookup, JpegError> {
+    let lookup = ac_table.lookup_ac::<false>(br)?;
+    if lookup.packed & AC_FAST_KIND_MASK == AC_FAST_VALUE {
+        let first = k + ac_decoded_run(lookup.packed);
+        let second = first + ac_pair_distance(lookup.pair);
+        let ends_block = ac_pair_ends_block(lookup.pair);
+        if second + usize::from(ends_block) < 64 && br.has_bits(ac_pair_guard(lookup.pair)) {
+            br.consume_bits(ac_pair_len(lookup.pair));
+            return Ok(OutlinedAcLookup {
+                k: second + 1,
+                more: !ends_block,
+                count: 2,
+                values: [
+                    (first, ac_decoded_value(lookup.packed)),
+                    (second, ac_pair_value(lookup.pair)),
+                ],
+            });
+        }
+    }
+    let ac = ac_table.finish_ac::<false, false>(br, lookup)?;
+    let mut decoded = OutlinedAcLookup {
+        k,
+        more: true,
+        count: 0,
+        values: [(0, 0); 2],
+    };
+    match ac & AC_FAST_KIND_MASK {
+        AC_FAST_EOB => decoded.more = false,
+        AC_FAST_ZRL => k += 16,
+        AC_FAST_VALUE => {
+            k += ac_decoded_run(ac);
+            if k >= 64 {
+                return Err(invalid_huffman_symbol());
+            }
+            decoded.values[0] = (k, ac_decoded_value(ac));
+            decoded.count = 1;
+            k += 1;
+        }
+        _ => return Err(invalid_huffman_symbol()),
+    }
+    decoded.k = k;
+    Ok(decoded)
+}
+
 #[expect(
     clippy::inline_always,
     reason = "measured entropy-block hot path requires cross-helper inlining"
@@ -430,18 +895,6 @@ where
         }
     }
     Ok(())
-}
-
-#[expect(
-    clippy::inline_always,
-    reason = "measured entropy-block hot path requires cross-helper inlining"
-)]
-#[inline(always)]
-fn invalid_huffman_symbol() -> JpegError {
-    JpegError::HuffmanDecode {
-        mcu: 0,
-        reason: HuffmanFailure::InvalidSymbol,
-    }
 }
 
 #[expect(
@@ -838,8 +1291,11 @@ mod tests {
             coeffs[0] = i32::try_from(random_below(state, 1024)).unwrap() - 512;
             let style = random_below(state, 4);
             let mut k = 1 + usize::try_from(random_below(state, 2)).unwrap();
+            // Magnitudes that run past the lookup window: rare in most
+            // blocks, every other value in some.
+            let large_one_in = if style == 3 { 2 } else { 12 };
             while k < 64 {
-                let size = if random_below(state, 12) == 0 {
+                let size = if random_below(state, large_one_in) == 0 {
                     1 + random_below(state, 10)
                 } else {
                     1 + random_below(state, 3)
@@ -966,6 +1422,104 @@ mod tests {
         }
     }
 
+    /// Component of block `index` in an MCU of `LUMA` blocks of the first
+    /// component followed by one block of each of the other two.
+    const fn mcu_block_component<const LUMA: usize>(index: usize) -> usize {
+        (index + 1).saturating_sub(LUMA)
+    }
+
+    /// [`decode_mcu`] against one-symbol blocks decoded or skipped one after
+    /// the other, for MCUs of `B` blocks of which `LUMA` are luma. The
+    /// components share the tables and differ in their quantizers and DC
+    /// predictors.
+    fn assert_mcu_decode_matches_one_symbol_blocks<
+        const B: usize,
+        const LUMA: usize,
+        const LUMA_AC: bool,
+        const CHROMA_AC: bool,
+    >(
+        bytes: &[u8],
+        dc: &HuffmanTable,
+        ac: &HuffmanTable,
+        quant: &[u16; 64],
+        mcus: usize,
+    ) {
+        const N: usize = FULL_PRIMARY_ENTRIES;
+        let mut chroma_quant = *quant;
+        chroma_quant.reverse();
+        let quants = [quant, &chroma_quant, quant];
+        let ac_table = ac.ac_with_entries::<N>().unwrap();
+        let steps = ac_table.derived_step_entries();
+        let tables = quants.map(|quant| {
+            BlockTables::new(dc.dc_with_entries::<N>().unwrap(), ac_table, &steps, quant)
+        });
+        let mut decoded = BitReader::new(bytes);
+        let mut expected_decode = BitReader::new(bytes);
+        let mut prev_dc = [[0i32; 3]; 2];
+        let mut blocks: [CoefficientBlock; B] =
+            core::array::from_fn(|_| CoefficientBlock::default());
+        let mut activities = [BlockActivity::DcOnly; B];
+        for mcu in 0..mcus {
+            let context = format!("N={N} B={B} LUMA={LUMA} AC={LUMA_AC}/{CHROMA_AC} mcu {mcu}");
+            let mut expected_blocks = Vec::new();
+            let mut expected = Ok(());
+            for index in 0..B {
+                let component = mcu_block_component::<LUMA>(index);
+                let tables = &tables[component];
+                let ac = if component == 0 { LUMA_AC } else { CHROMA_AC };
+                if expected.is_ok() {
+                    match one_symbol_block(
+                        &mut expected_decode,
+                        tables.dc_table,
+                        tables.ac_table,
+                        &mut prev_dc[0][component],
+                        quants[component],
+                        !ac,
+                    ) {
+                        Ok(block) if ac => expected_blocks.push(block),
+                        Ok((coefficients, _)) => {
+                            let mut dc_alone = [0i16; 64];
+                            dc_alone[0] = coefficients[0];
+                            expected_blocks.push((dc_alone, BlockActivity::DcOnly));
+                        }
+                        Err(error) => {
+                            expected = Err(McuFailure {
+                                decoded_blocks: index,
+                                error,
+                            });
+                        }
+                    }
+                }
+            }
+
+            if mcu % 2 == 1 {
+                // As after an MCU decoded with other flags into these blocks.
+                blocks[0].store(5, 7);
+            }
+            let actual = decode_mcu::<N, B, LUMA, LUMA_AC, CHROMA_AC>(
+                &mut decoded,
+                &tables,
+                &mut prev_dc[1],
+                &mut blocks,
+                &mut activities,
+            );
+            assert_eq!(actual, expected, "{context}");
+            for (index, expected_block) in expected_blocks.iter().enumerate() {
+                assert_eq!(
+                    (*blocks[index].coefficients(), activities[index]),
+                    *expected_block,
+                    "{context} block {index}"
+                );
+            }
+            assert_eq!(decoded.state(), expected_decode.state(), "{context}");
+            assert_eq!(prev_dc[1], prev_dc[0], "{context}");
+
+            if expected.is_err() {
+                break;
+            }
+        }
+    }
+
     struct PairTestTables {
         dc_raw: RawHuffmanTable,
         dc_codes: JpegBaselineHuffmanTable,
@@ -1049,6 +1603,32 @@ mod tests {
                     for bytes in scan_variants(&mut state, &scan) {
                         let budget = blocks + 2;
                         if requirement == HuffmanLookupRequirement::FusedFull {
+                            macro_rules! mcus {
+                                ($luma_ac:literal, $chroma_ac:literal) => {
+                                    assert_mcu_decode_matches_one_symbol_blocks::<
+                                        6,
+                                        4,
+                                        $luma_ac,
+                                        $chroma_ac,
+                                    >(&bytes, &dc, &ac, &quant, budget);
+                                    assert_mcu_decode_matches_one_symbol_blocks::<
+                                        4,
+                                        2,
+                                        $luma_ac,
+                                        $chroma_ac,
+                                    >(&bytes, &dc, &ac, &quant, budget);
+                                    assert_mcu_decode_matches_one_symbol_blocks::<
+                                        3,
+                                        1,
+                                        $luma_ac,
+                                        $chroma_ac,
+                                    >(&bytes, &dc, &ac, &quant, budget);
+                                };
+                            }
+                            mcus!(true, true);
+                            mcus!(true, false);
+                            mcus!(false, true);
+                            mcus!(false, false);
                             for wide in [false, true] {
                                 assert_pair_loop_matches_one_symbol_loop::<FULL_PRIMARY_ENTRIES>(
                                     &bytes, &dc, &ac, wide, &quant, budget,

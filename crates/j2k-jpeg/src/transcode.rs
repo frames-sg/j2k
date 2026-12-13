@@ -1306,7 +1306,7 @@ fn ensure_dct_output_phase(
 
 fn build_progressive_components(
     decoder: &Decoder<'_>,
-    mut decoded_blocks: ProgressiveDctBlocks,
+    decoded_blocks: ProgressiveDctBlocks,
     retain_quantized_blocks: bool,
     retain_dequantized_blocks: bool,
     workspace_cap: usize,
@@ -1325,14 +1325,16 @@ fn build_progressive_components(
         &mut live_bytes,
         workspace_cap,
     )?;
+    // Every component's coefficients share one allocation, live until the
+    // last component is converted; the extraction workspace check budgets
+    // all of them alongside every converted component.
     for component in &plan.components {
-        let quantized_i32 = decoded_blocks
-            .quantized
-            .get_mut(component.output_index)
-            .map(core::mem::take)
-            .ok_or(JpegError::MissingMarker {
-                marker: MarkerKind::Sos,
-            })?;
+        let quantized_i32 =
+            decoded_blocks
+                .component(component.output_index)
+                .ok_or(JpegError::MissingMarker {
+                    marker: MarkerKind::Sos,
+                })?;
         let mut quantized_blocks = Vec::new();
         if retain_quantized_blocks {
             try_reserve_for_len_with_live_budget(
@@ -1351,7 +1353,7 @@ fn build_progressive_components(
                 workspace_cap,
             )?;
         }
-        for block in &quantized_i32 {
+        for block in quantized_i32 {
             if retain_quantized_blocks {
                 quantized_blocks.push(quantized_i16_block(block));
             }
@@ -1359,15 +1361,6 @@ fn build_progressive_components(
                 dequantized_blocks.push(dequantize_progressive_block(block, &component.quant));
             }
         }
-        let released_bytes = checked_allocation_bytes::<[i32; 64]>(quantized_i32.capacity())?;
-        drop(quantized_i32);
-        live_bytes =
-            live_bytes
-                .checked_sub(released_bytes)
-                .ok_or(JpegError::InternalInvariant {
-                    reason: "progressive DCT live-byte accounting underflow",
-                })?;
-
         components.push(JpegDctComponent {
             component_index: component.output_index,
             width: component.sample_width,
@@ -1381,6 +1374,7 @@ fn build_progressive_components(
             dequantized_blocks,
         });
     }
+    drop(decoded_blocks);
 
     Ok(components)
 }

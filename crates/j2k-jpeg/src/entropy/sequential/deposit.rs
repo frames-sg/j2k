@@ -4,7 +4,7 @@ use super::layout::McuColumns;
 use super::restart::{enter_scan_at_mcu_with, EntropyCursor, McuPosition, RestartState};
 use super::{PreparedDecodePlan, ResolvedPreparedComponentPlan, StripeBuffer};
 use crate::backend::Backend;
-use crate::entropy::block::{skip_block, BlockActivity, CoefficientBlock};
+use crate::entropy::block::{skip_block, BlockActivity, BlockTables, CoefficientBlock};
 use crate::error::JpegError;
 use crate::internal::bit_reader::BitReader;
 use crate::internal::checkpoint::DeviceCheckpoint;
@@ -176,6 +176,16 @@ impl<'a, const N: usize> FastTile420Components<'a, N> {
         })
     }
 
+    /// The components' tables in the form
+    /// [`decode_mcu`](crate::entropy::block::decode_mcu) takes, when it
+    /// serves them.
+    pub(super) fn mcu_tables(self) -> Option<[BlockTables<'a, N>; 3]> {
+        let tables = |component: ResolvedPreparedComponentPlan<'a, N>| {
+            BlockTables::for_component(component.dc_table, component.ac_table, component.quant)
+        };
+        Some([tables(self.y)?, tables(self.cb)?, tables(self.cr)?])
+    }
+
     /// Resolve the tables of a fast route's `scan_bytes` and enter the scan
     /// at `target` (from `checkpoint` when it applies), skipping the MCUs
     /// before it, each `LUMA_BLOCKS` luma blocks and one block per chroma
@@ -194,6 +204,7 @@ impl<'a, const N: usize> FastTile420Components<'a, N> {
             scan_bytes,
             checkpoint,
             target,
+            || components.mcu_tables().map(|tables| (tables, LUMA_BLOCKS)),
             |br, [y_dc, cb_dc, cr_dc, _]| {
                 components.skip_mcu::<LUMA_BLOCKS>(br, y_dc, cb_dc, cr_dc)
             },

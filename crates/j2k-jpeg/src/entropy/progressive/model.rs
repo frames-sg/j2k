@@ -114,13 +114,74 @@ impl PreparedProgressivePlan {
     }
 }
 
+/// Largest component count of a progressive frame (T.81 B.2.2).
+pub(super) const MAX_PROGRESSIVE_COMPONENTS: usize = 4;
+
+/// Every component's quantized coefficient blocks in natural order, in one
+/// allocation. Component `c` owns `block_cols * block_rows` blocks in raster
+/// order, starting at `starts[c]`.
+///
+/// One allocation rather than one per component keeps the workspace's
+/// largest chunk as large as the workspace itself, so an allocator that
+/// returns freed memory to the system above a multiple of its largest chunk
+/// (glibc) keeps it for the next decode instead of faulting it in again.
 #[derive(Debug)]
 pub(crate) struct ProgressiveDctBlocks {
-    pub(crate) quantized: Vec<Vec<[i32; 64]>>,
+    blocks: Vec<[i32; 64]>,
+    starts: [usize; MAX_PROGRESSIVE_COMPONENTS + 1],
+    component_count: usize,
 }
 
 impl ProgressiveDctBlocks {
+    pub(super) fn new(
+        blocks: Vec<[i32; 64]>,
+        starts: [usize; MAX_PROGRESSIVE_COMPONENTS + 1],
+        component_count: usize,
+    ) -> Self {
+        Self {
+            blocks,
+            starts,
+            component_count,
+        }
+    }
+
+    pub(crate) fn component_count(&self) -> usize {
+        self.component_count
+    }
+
+    /// Component `index`'s blocks.
+    pub(crate) fn component(&self, index: usize) -> Option<&[[i32; 64]]> {
+        let range = self.range(index)?;
+        self.blocks.get(range)
+    }
+
+    /// Every component's blocks, mutable, in component order; slots past
+    /// the component count are empty.
+    pub(super) fn components_mut(&mut self) -> [&mut [[i32; 64]]; MAX_PROGRESSIVE_COMPONENTS] {
+        let mut components: [&mut [[i32; 64]]; MAX_PROGRESSIVE_COMPONENTS] = Default::default();
+        let mut rest = self.blocks.as_mut_slice();
+        for (index, component) in components.iter_mut().enumerate().take(self.component_count) {
+            let len = (self.starts[index + 1] - self.starts[index]).min(rest.len());
+            let (blocks, tail) = core::mem::take(&mut rest).split_at_mut(len);
+            *component = blocks;
+            rest = tail;
+        }
+        components
+    }
+
+    /// Every component's blocks, in component order.
+    pub(crate) fn components(&self) -> impl Iterator<Item = &[[i32; 64]]> {
+        (0..self.component_count).filter_map(|index| self.component(index))
+    }
+
     pub(crate) fn capacity_bytes(&self) -> Result<usize, JpegError> {
-        super::allocation::coefficient_capacity_bytes(self.quantized.capacity(), &self.quantized)
+        super::allocation::coefficient_capacity_bytes(self.component_count, self.blocks.capacity())
+    }
+
+    fn range(&self, index: usize) -> Option<core::ops::Range<usize>> {
+        if index >= self.component_count {
+            return None;
+        }
+        Some(*self.starts.get(index)?..*self.starts.get(index + 1)?)
     }
 }
