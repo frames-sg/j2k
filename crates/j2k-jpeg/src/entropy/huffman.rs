@@ -43,7 +43,7 @@ const NARROW_RAW_ENTRIES: usize = 1 << NARROW_RAW_BITS;
 const MIN_DYNAMIC_RAW_BITS: u8 = 1;
 const NARROW_PRIMARY_BITS: u8 = 8;
 pub(crate) const NARROW_PRIMARY_ENTRIES: usize = 1 << NARROW_PRIMARY_BITS;
-const FULL_PRIMARY_BITS: u8 = 12;
+pub(crate) const FULL_PRIMARY_BITS: u8 = 12;
 pub(crate) const FULL_PRIMARY_ENTRIES: usize = 1 << FULL_PRIMARY_BITS;
 static EMPTY_PACKED_LOOKUP: [u32; FAST_ENTRIES] = [0; FAST_ENTRIES];
 
@@ -674,6 +674,12 @@ static LUMA_DC_LOOKUPS: StaticDcLookups =
     standard_dc_lookups(&STD_LUMA_DC_BITS, &STD_LUMA_DC_VALUES);
 static CHROMA_DC_LOOKUPS: StaticDcLookups =
     standard_dc_lookups(&STD_CHROMA_DC_BITS, &STD_CHROMA_DC_VALUES);
+/// Whether the standard AC tables have step entries: only where
+/// `entropy::block::decode_mcu` is built.
+const MCU_STEP_ENTRIES: bool = cfg!(target_arch = "x86_64");
+static LUMA_AC_STEPS: [AcEntry; FULL_PRIMARY_ENTRIES] = ac_step_entries(&LUMA_AC_LOOKUPS.primary);
+static CHROMA_AC_STEPS: [AcEntry; FULL_PRIMARY_ENTRIES] =
+    ac_step_entries(&CHROMA_AC_LOOKUPS.primary);
 static LUMA_AC_LOOKUPS: StaticAcLookups =
     standard_ac_lookups(&STD_LUMA_AC_BITS, &STD_LUMA_AC_VALUES);
 static CHROMA_AC_LOOKUPS: StaticAcLookups =
@@ -1368,6 +1374,19 @@ fn primary_index<const N: usize>(peek12: usize) -> usize {
 }
 
 impl<const N: usize> DcHuffmanTable<'_, N> {
+    /// The fused entry for the next `FULL_PRIMARY_BITS` bits `peek`, as
+    /// [`Self::decode_fast_dc`] reads it: its length and difference, or
+    /// `None` when the difference does not end inside the window.
+    #[expect(
+        clippy::inline_always,
+        reason = "measured Huffman lookup hot path requires cross-helper inlining"
+    )]
+    #[inline(always)]
+    pub(crate) fn primary_entry(self, peek: usize) -> Option<(u8, i32)> {
+        let packed = self.primary[primary_index::<N>(peek)];
+        (packed != 0).then(|| (dc_decoded_len(packed), dc_decoded_value(packed)))
+    }
+
     #[expect(
         clippy::inline_always,
         reason = "measured Huffman lookup hot path requires cross-helper inlining"
@@ -1457,6 +1476,32 @@ impl<const N: usize> AcHuffmanTable<'_, N> {
     pub(crate) fn with_wide_lookup(mut self, wide: bool) -> Self {
         self.wide = wide && self.wide_available;
         self
+    }
+
+    /// Step entries derived from the primary lookup, as the standard tables
+    /// have them.
+    #[cfg(test)]
+    pub(crate) fn derived_step_entries(self) -> alloc::boxed::Box<[AcEntry; N]> {
+        alloc::boxed::Box::new(ac_step_entries(self.primary))
+    }
+
+    /// The step entries of the primary lookup, which
+    /// `entropy::block::decode_mcu` decodes from: those of a standard table
+    /// whose lookups are not wide, where that decoder is built. The standard
+    /// tables are statics, so a table is one of them exactly when its
+    /// primary lookup is theirs.
+    pub(crate) fn step_entries(self) -> Option<&'static [AcEntry; FULL_PRIMARY_ENTRIES]> {
+        if !MCU_STEP_ENTRIES || self.wide || N != FULL_PRIMARY_ENTRIES {
+            return None;
+        }
+        let primary = self.primary.as_ptr();
+        if core::ptr::eq(primary, LUMA_AC_LOOKUPS.primary.as_ptr()) {
+            Some(&LUMA_AC_STEPS)
+        } else if core::ptr::eq(primary, CHROMA_AC_LOOKUPS.primary.as_ptr()) {
+            Some(&CHROMA_AC_STEPS)
+        } else {
+            None
+        }
     }
 
     #[inline]
@@ -1939,6 +1984,294 @@ const fn huff_extend(v: i32, ssss: u8) -> i32 {
     } else {
         v
     }
+}
+
+/// Buffered bits no reader holds: the need of an entry without a step.
+const AC_STEP_NEVER: u8 = 0xFF;
+/// Added to [`AcStep::last`] when an EOB follows the step's value.
+const AC_STEP_EOB: u8 = 0x80;
+// What an entry without a step holds, in `AcStep::last`.
+const AC_ENTRY_OTHER: u8 = 0;
+const AC_ENTRY_EOB: u8 = 1;
+
+/// What one lookup of `entropy::block::decode_mcu` may take from an AC
+/// primary entry, derived from that entry by [`AcEntry::from_primary`].
+///
+/// A step is one of
+/// - a value alone, which needs only its own bits;
+/// - a value and the value or EOB after it, both inside the window: it needs
+///   the pair's guard, the buffered bits with which the one-symbol loop
+///   decodes the second symbol without refilling;
+/// - a value whose low magnitude bits follow the window: `value` holds it
+///   with those bits zero, and the step needs all its bits, so they are read
+///   without the refill `receive_extend` could make.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AcStep {
+    /// Bits the step consumes; zero when the entry has no step.
+    len: u8,
+    /// Buffered bits the step needs, or `AC_STEP_NEVER`.
+    need: u8,
+    /// Zeros before the step's first value.
+    first: u8,
+    /// Zigzag distance from the lookup's index to the step's last value:
+    /// `first` plus the distance to a second value, plus `AC_STEP_EOB` when
+    /// an EOB follows instead. Without a step, whether the entry is an EOB.
+    last: u8,
+    /// The step's first value.
+    value: i16,
+    /// What the step stores at its last value's index before the first
+    /// value: the second value, or a placeholder the first value replaces.
+    /// Without a step, the code length of an EOB.
+    second: i16,
+}
+
+/// One step entry: an [`AcStep`] as one word, its fields in order from the
+/// low byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AcEntry(u64);
+
+impl AcEntry {
+    const fn pack(step: AcStep) -> Self {
+        let value = step.value.to_le_bytes();
+        let second = step.second.to_le_bytes();
+        Self(u64::from_le_bytes([
+            step.len, step.need, step.first, step.last, value[0], value[1], second[0], second[1],
+        ]))
+    }
+
+    /// The step entry for `entry` at `index` of an AC primary lookup
+    /// `lookup_bits` wide.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        reason = "lengths, runs and distances are a few bits; values are 16-bit fields"
+    )]
+    const fn from_primary(entry: u64, index: usize, lookup_bits: u8) -> Self {
+        let (packed, pair) = split_ac_entry(entry);
+        let no_step = AcStep {
+            len: 0,
+            need: AC_STEP_NEVER,
+            first: 0,
+            last: AC_ENTRY_OTHER,
+            value: 0,
+            second: 0,
+        };
+        Self::pack(match packed & AC_FAST_KIND_MASK {
+            AC_FAST_VALUE => {
+                let first = ac_decoded_run(packed) as u8;
+                let ends = if pair & AC_PAIR_EOB != 0 {
+                    AC_STEP_EOB
+                } else {
+                    0
+                };
+                AcStep {
+                    len: (pair & AC_PAIR_LEN_MASK) as u8,
+                    need: ((pair >> AC_PAIR_GUARD_SHIFT) & AC_PAIR_GUARD_MASK) as u8,
+                    first,
+                    last: first
+                        + ((pair >> AC_PAIR_DISTANCE_SHIFT) & AC_PAIR_DISTANCE_MASK) as u8
+                        + ends,
+                    value: (packed >> AC_FAST_VALUE_SHIFT) as u16 as i16,
+                    second: (pair >> AC_PAIR_VALUE_SHIFT) as u16 as i16,
+                }
+            }
+            AC_FAST_EOB => AcStep {
+                last: AC_ENTRY_EOB,
+                second: (packed & AC_FAST_LEN_MASK) as i16,
+                ..no_step
+            },
+            AC_FAST_ZRL => no_step,
+            _ => {
+                // A code inside the window whose magnitude runs past it:
+                // the value with its missing low bits zero.
+                let [code_len, symbol, _, _] = packed.to_le_bytes();
+                let size = symbol & 0x0f;
+                if code_len == 0 || code_len >= lookup_bits || size <= lookup_bits - code_len {
+                    no_step
+                } else {
+                    let known = lookup_bits - code_len;
+                    let high = (index & ((1usize << known) - 1)) as i32;
+                    let run = symbol >> 4;
+                    AcStep {
+                        len: code_len + size,
+                        need: code_len + size,
+                        first: run,
+                        last: run,
+                        value: huff_extend(high << (size - known), size) as i16,
+                        second: 0,
+                    }
+                }
+            }
+        })
+    }
+
+    /// The fields, each loaded from the entry on its own: the MCU decoder's
+    /// loop has registers to spare for them.
+    #[cfg(target_arch = "x86_64")]
+    #[expect(
+        clippy::inline_always,
+        reason = "measured Huffman lookup hot path requires cross-helper inlining"
+    )]
+    #[inline(always)]
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "reading through the reference is what loads each field on its own"
+    )]
+    pub(crate) const fn fields(&self) -> AcStep {
+        let bytes = crate::simd::x86_memory::u64_bytes(&self.0);
+        AcStep {
+            len: bytes[0],
+            need: bytes[1],
+            first: bytes[2],
+            last: bytes[3],
+            value: i16::from_le_bytes([bytes[4], bytes[5]]),
+            second: i16::from_le_bytes([bytes[6], bytes[7]]),
+        }
+    }
+
+    /// The fields, cut out of the entry loaded as one word.
+    #[cfg(not(target_arch = "x86_64"))]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        reason = "each field is cut out of the word at its width"
+    )]
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "the signature of the x86 implementation"
+    )]
+    pub(crate) const fn fields(&self) -> AcStep {
+        AcStep {
+            len: self.0 as u8,
+            need: (self.0 >> 8) as u8,
+            first: (self.0 >> 16) as u8,
+            last: (self.0 >> 24) as u8,
+            value: (self.0 >> 32) as u16 as i16,
+            second: (self.0 >> 48) as u16 as i16,
+        }
+    }
+}
+
+/// The step entries of an AC primary lookup.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "supported primary tables contain 256 or 4096 entries"
+)]
+pub(crate) const fn ac_step_entries<const N: usize>(primary: &[u64; N]) -> [AcEntry; N] {
+    let lookup_bits = N.trailing_zeros() as u8;
+    let mut steps = [AcEntry(0); N];
+    let mut index = 0;
+    while index < N {
+        steps[index] = AcEntry::from_primary(primary[index], index, lookup_bits);
+        index += 1;
+    }
+    steps
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "measured Huffman lookup hot path requires cross-helper inlining"
+)]
+impl AcStep {
+    /// Whether the step's first value ends inside a lookup window of
+    /// `lookup_bits`: alone or with the symbol after it.
+    #[inline(always)]
+    pub(crate) const fn is_fused_value(self, lookup_bits: u8) -> bool {
+        // An entry without a step has length zero, a value that runs past
+        // the window a longer one.
+        self.len.wrapping_sub(1) < lookup_bits
+    }
+
+    /// Bits a fused value consumes without the symbol after it.
+    #[inline(always)]
+    pub(crate) const fn value_len(self) -> u8 {
+        if self.last == self.first {
+            self.len
+        } else {
+            self.need - FULL_PRIMARY_BITS
+        }
+    }
+
+    /// Whether the entry is an EOB code that ends inside the window, and its
+    /// length.
+    #[inline(always)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "an EOB entry holds its code length in `second`"
+    )]
+    pub(crate) const fn eob_len(self) -> Option<u8> {
+        if self.need == AC_STEP_NEVER && self.last == AC_ENTRY_EOB {
+            Some(self.second as u8)
+        } else {
+            None
+        }
+    }
+
+    /// Bits the step consumes.
+    #[inline(always)]
+    pub(crate) const fn step_len(self) -> u8 {
+        self.len
+    }
+
+    /// Buffered bits the step needs; more than a reader ever buffers when
+    /// the entry has no step.
+    #[inline(always)]
+    pub(crate) const fn step_need(self) -> u8 {
+        self.need
+    }
+
+    /// Zeros before the step's first value.
+    #[inline(always)]
+    pub(crate) const fn first_run(self) -> usize {
+        self.first as usize
+    }
+
+    /// Zigzag distance from the lookup's index to the step's last value,
+    /// plus [`AC_STEP_EOB_DISTANCE`] when an EOB follows it.
+    #[inline(always)]
+    pub(crate) const fn last_distance(self) -> usize {
+        self.last as usize
+    }
+
+    /// The step's first value: for a value that runs past the window, with
+    /// its missing low bits zero.
+    #[inline(always)]
+    pub(crate) const fn first_value(self) -> i32 {
+        self.value as i32
+    }
+
+    /// What the step stores at its last value's index before the first
+    /// value.
+    #[inline(always)]
+    pub(crate) const fn last_value(self) -> i32 {
+        self.second as i32
+    }
+}
+
+/// What [`AcStep::last_distance`] adds when an EOB follows the step's value.
+pub(crate) const AC_STEP_EOB_DISTANCE: usize = AC_STEP_EOB as usize;
+
+#[expect(
+    clippy::inline_always,
+    reason = "measured Huffman lookup hot path requires cross-helper inlining"
+)]
+#[inline(always)]
+const fn dc_decoded_len(packed: u32) -> u8 {
+    (packed & DC_FAST_LEN_MASK) as u8
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "measured Huffman lookup hot path requires cross-helper inlining"
+)]
+#[inline(always)]
+#[expect(
+    clippy::cast_possible_wrap,
+    reason = "packed DC values intentionally reinterpret a validated 16-bit two's-complement field"
+)]
+const fn dc_decoded_value(packed: u32) -> i32 {
+    ((packed >> DC_FAST_VALUE_SHIFT) & 0xFFFF) as u16 as i16 as i32
 }
 
 #[cfg(test)]
@@ -2942,6 +3275,34 @@ mod tests {
 
     fn nonstandard_dc_shape_raw() -> RawHuffmanTable {
         raw_table(STD_LUMA_DC_BITS, &[11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0])
+    }
+
+    #[test]
+    fn step_entries_belong_to_standard_ac_tables_with_narrow_lookups() {
+        for raw in [
+            raw_table(STD_LUMA_AC_BITS, &STD_LUMA_AC_VALUES),
+            raw_table(STD_CHROMA_AC_BITS, &STD_CHROMA_AC_VALUES),
+        ] {
+            let table = HuffmanTable::from_raw(&raw, HuffmanTableRole::Ac).unwrap();
+            let ac = table.ac_with_entries::<FULL_PRIMARY_ENTRIES>().unwrap();
+            let steps = ac.step_entries();
+            assert_eq!(steps.is_some(), MCU_STEP_ENTRIES);
+            if let Some(steps) = steps {
+                assert_eq!(steps[..], ac.derived_step_entries()[..]);
+            }
+            let wide = ac.with_wide_lookup(true);
+            assert_eq!(
+                wide.step_entries().is_some(),
+                MCU_STEP_ENTRIES && !wide.uses_wide_lookup()
+            );
+            let narrow = table.ac_with_entries::<NARROW_PRIMARY_ENTRIES>().unwrap();
+            assert!(narrow.step_entries().is_none());
+        }
+
+        let custom =
+            HuffmanTable::from_raw(&nonstandard_dc_shape_raw(), HuffmanTableRole::Ac).unwrap();
+        let custom = custom.ac_with_entries::<FULL_PRIMARY_ENTRIES>().unwrap();
+        assert!(custom.step_entries().is_none());
     }
 
     #[test]

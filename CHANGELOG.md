@@ -145,6 +145,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- On x86-64, the JPEG decoder processes dense 4:2:0 scans in larger
+  groups when they use the standard Huffman tables. This also speeds up
+  skipping to the start of a region.
+
 - Progressive JPEG decoding keeps a few rows of each component in memory
   while it renders the image. Region decodes render only the rows they
   need, and grayscale output from YCbCr skips the color transforms.

@@ -3,8 +3,9 @@
 //! Progressive scan entropy traversal and coefficient refinement.
 
 use crate::entropy::huffman::RawHuffmanDecoder;
+use crate::entropy::invalid_huffman_symbol as invalid_symbol;
 use crate::entropy::ZIGZAG;
-use crate::error::{HuffmanFailure, JpegError};
+use crate::error::JpegError;
 use crate::internal::bit_reader::BitReader;
 
 use super::allocation::{allocate_coefficients, allocate_nonzero_masks, checked_phase_capacity};
@@ -765,11 +766,4 @@ pub(super) fn refine_band(
 )]
 fn band_offset(offset: usize) -> u8 {
     offset as u8
-}
-
-fn invalid_symbol() -> JpegError {
-    JpegError::HuffmanDecode {
-        mcu: 0,
-        reason: HuffmanFailure::InvalidSymbol,
-    }
 }

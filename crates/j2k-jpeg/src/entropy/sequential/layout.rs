@@ -38,6 +38,14 @@ impl StripeRegionLayout {
     }
 }
 
+/// Whether a scan of `scan_bytes` and `coded_mcus` MCUs holds at least
+/// `bytes_per_mcu` for each of them; see [`McuColumns::codes_at_least`].
+#[inline]
+pub(super) fn scan_codes_at_least(scan_bytes: usize, coded_mcus: u64, bytes_per_mcu: u64) -> bool {
+    let scan_bytes = u64::try_from(scan_bytes).unwrap_or(u64::MAX);
+    scan_bytes >= coded_mcus.saturating_mul(bytes_per_mcu)
+}
+
 /// The MCU grid of a scan and the MCU columns a decode deposits into its
 /// stripe; MCUs in the other columns are entropy-skipped.
 #[derive(Clone, Copy)]
@@ -89,6 +97,19 @@ impl McuColumns {
             current: mcu_y * self.mcus_per_row + mcu_x,
             total: self.mcu_rows * self.mcus_per_row,
         }
+    }
+
+    /// Whether a scan of `scan_bytes` holds at least `bytes_per_mcu` for each
+    /// MCU of the grid. The row kernels that decode an MCU at a time take the
+    /// scans this holds for: in a sparser scan most blocks hold a few
+    /// symbols, and the call per MCU costs more than the coefficient loop it
+    /// shares between blocks saves. Like the wide lookup, the estimate counts
+    /// restart stuffing and any trailer, and changes only the strategy, never
+    /// a decoded value.
+    #[inline]
+    pub(super) fn codes_at_least(self, scan_bytes: usize, bytes_per_mcu: u64) -> bool {
+        let coded_mcus = u64::from(self.mcus_per_row) * u64::from(self.mcu_rows);
+        scan_codes_at_least(scan_bytes, coded_mcus, bytes_per_mcu)
     }
 
     /// Whether every MCU column is decoded.
