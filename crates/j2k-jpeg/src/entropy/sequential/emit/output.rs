@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    super::{scaled_dimensions, uses_fancy_420_emit, OutputScratch, PreparedDecodePlan},
+    super::{uses_fancy_420_emit, OutputScratch, PreparedDecodePlan},
     four_component::{fill_four_component_rgb_row, FourComponentRow},
-    types::{ensure_color_components, StripeEmit, StripeNeighbors},
+    types::{stripe_context, StripeContext, StripeEmit},
     upsample::{
-        upsample_420_pair, upsample_component_row_stripe, Stripe420PairSpec, Stripe420PairUpsample,
-        StripeComponentUpsample, StripeComponentUpsampleSpec,
+        upsample_420_pair, upsample_component_rows, Stripe420PairSpec, Stripe420PairUpsample,
     },
 };
 use crate::{error::JpegError, info::ColorSpace, output::OutputWriter};
@@ -25,29 +24,17 @@ pub(in crate::entropy::sequential) fn emit_stripe<W: OutputWriter>(
     output_scratch: &mut OutputScratch<'_>,
     emit: StripeEmit<'_>,
 ) -> Result<(), JpegError> {
-    let StripeEmit {
-        prev,
+    let Some(StripeContext {
         curr,
-        next,
-        stripe_index,
-        source_width,
-        downscale,
+        y_start,
+        stripe_rows,
+        width,
+        neighbors,
         scaled,
-    } = emit;
-    let max_v = u32::from(plan.sampling.max_v);
-    let mcu_height_px = downscale.output_block_size() * max_v;
-    let y_start = stripe_index * mcu_height_px;
-    let (_, scaled_height) = scaled_dimensions(plan.dimensions, downscale);
-    let y_end = (y_start + mcu_height_px).min(scaled_height);
-    let stripe_rows = (y_end - y_start) as usize;
-
-    if stripe_rows == 0 {
+    }) = stripe_context(plan, emit)?
+    else {
         return Ok(());
-    }
-    ensure_color_components(plan)?;
-
-    let width = source_width;
-    let neighbors = StripeNeighbors { prev, curr, next };
+    };
     match plan.color_space {
         ColorSpace::Grayscale => {
             for local_y in 0..stripe_rows {
@@ -114,28 +101,8 @@ pub(in crate::entropy::sequential) fn emit_stripe<W: OutputWriter>(
 
                 for local_y in 0..stripe_rows {
                     let y_row = &curr.row(0, local_y)[..width];
-                    upsample_component_row_stripe(StripeComponentUpsample {
-                        neighbors,
-                        spec: StripeComponentUpsampleSpec {
-                            plane_idx: 1,
-                            component: scaled.component(1),
-                            local_y_out: local_y as u32,
-                            stripe_rows,
-                            width,
-                        },
-                        out: &mut scratch.cb_up,
-                    });
-                    upsample_component_row_stripe(StripeComponentUpsample {
-                        neighbors,
-                        spec: StripeComponentUpsampleSpec {
-                            plane_idx: 2,
-                            component: scaled.component(2),
-                            local_y_out: local_y as u32,
-                            stripe_rows,
-                            width,
-                        },
-                        out: &mut scratch.cr_up,
-                    });
+                    upsample_component_rows!(neighbors, scaled, local_y, stripe_rows, width;
+                        1 => &mut scratch.cb_up, 2 => &mut scratch.cr_up);
                     writer.write_ycbcr_row(
                         y_start + local_y as u32,
                         y_row,
@@ -151,39 +118,8 @@ pub(in crate::entropy::sequential) fn emit_stripe<W: OutputWriter>(
             };
 
             for local_y in 0..stripe_rows {
-                upsample_component_row_stripe(StripeComponentUpsample {
-                    neighbors,
-                    spec: StripeComponentUpsampleSpec {
-                        plane_idx: 0,
-                        component: scaled.component(0),
-                        local_y_out: local_y as u32,
-                        stripe_rows,
-                        width,
-                    },
-                    out: &mut scratch.r,
-                });
-                upsample_component_row_stripe(StripeComponentUpsample {
-                    neighbors,
-                    spec: StripeComponentUpsampleSpec {
-                        plane_idx: 1,
-                        component: scaled.component(1),
-                        local_y_out: local_y as u32,
-                        stripe_rows,
-                        width,
-                    },
-                    out: &mut scratch.g,
-                });
-                upsample_component_row_stripe(StripeComponentUpsample {
-                    neighbors,
-                    spec: StripeComponentUpsampleSpec {
-                        plane_idx: 2,
-                        component: scaled.component(2),
-                        local_y_out: local_y as u32,
-                        stripe_rows,
-                        width,
-                    },
-                    out: &mut scratch.b,
-                });
+                upsample_component_rows!(neighbors, scaled, local_y, stripe_rows, width;
+                    0 => &mut scratch.r, 1 => &mut scratch.g, 2 => &mut scratch.b);
                 writer.write_rgb_row(
                     y_start + local_y as u32,
                     &scratch.r,
@@ -216,6 +152,34 @@ pub(in crate::entropy::sequential) fn emit_stripe<W: OutputWriter>(
                 )?;
             }
         }
+    }
+    Ok(())
+}
+
+/// Emit plane 0 of a stripe as gray rows: the Y rows [`emit_stripe`] passes
+/// for a YCbCr scan, without reading the chroma planes.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "stripe row indices are bounded by validated u32 JPEG dimensions before writer dispatch"
+)]
+pub(in crate::entropy::sequential) fn emit_stripe_luma<W: OutputWriter>(
+    plan: &PreparedDecodePlan,
+    writer: &mut W,
+    emit: StripeEmit<'_>,
+) -> Result<(), JpegError> {
+    let Some(StripeContext {
+        curr,
+        y_start,
+        stripe_rows,
+        width,
+        ..
+    }) = stripe_context(plan, emit)?
+    else {
+        return Ok(());
+    };
+    for local_y in 0..stripe_rows {
+        let y_row = &curr.row(0, local_y)[..width];
+        writer.write_gray_row(y_start + local_y as u32, y_row)?;
     }
     Ok(())
 }

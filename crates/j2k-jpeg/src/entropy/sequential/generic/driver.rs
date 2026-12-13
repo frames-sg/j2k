@@ -12,6 +12,7 @@ use super::super::layout::{
 };
 use super::super::restart::{enter_scan_at_mcu, finish_scan};
 use super::super::{PreparedDecodePlan, StripeBuffer};
+use super::luma::LumaRowKernel;
 use super::row::{decode_mcu_row, McuRowContext, McuRowState};
 use super::scaled::ScaledRowKernel;
 use crate::backend::Backend;
@@ -52,6 +53,9 @@ pub(super) fn generic_rows_only() -> bool {
 #[derive(Clone, Copy)]
 pub(super) enum ScanOutputMode {
     ComponentRows,
+    /// The geometry of `ComponentRows`, for an emitter that reads only the
+    /// first component's plane.
+    LumaRows,
     InterleavedRgb,
 }
 
@@ -72,6 +76,9 @@ pub(super) struct ScanSetup {
     /// The dedicated row kernel of a reduced-size decode, when the scan has
     /// one; other scans decode with the generic kernel.
     scaled_kernel: Option<ScaledRowKernel>,
+    /// The row kernel that decodes luma and skips chroma, for
+    /// [`ScanOutputMode::LumaRows`] when the scan has one.
+    luma_kernel: Option<LumaRowKernel>,
 }
 
 impl ScanSetup {
@@ -88,11 +95,14 @@ impl ScanSetup {
         let grid = sequential_mcu_grid(plan);
         let (_, mcu_rows) = grid;
         let scaled_kernel = ScaledRowKernel::for_scan(plan, downscale, &scaled);
+        let luma_kernel = matches!(mode, ScanOutputMode::LumaRows)
+            .then(|| LumaRowKernel::for_scan(plan, &scaled))
+            .flatten();
         #[cfg(test)]
-        let scaled_kernel = if generic_rows_only() {
-            None
+        let (scaled_kernel, luma_kernel) = if GENERIC_ROWS_ONLY.get() {
+            (None, None)
         } else {
-            scaled_kernel
+            (scaled_kernel, luma_kernel)
         };
         let region = stripe_region_layout(plan, downscale, output_rect);
         let expanded_rect = expanded_output_rect(output_rect, width, height);
@@ -129,7 +139,13 @@ impl ScanSetup {
             decode_mcu_row_end,
             last_output_mcu_row: last_mcu_row_for_rect(emit_rect, mcu_height_px, mcu_rows),
             scaled_kernel,
+            luma_kernel,
         }
+    }
+
+    /// Whether the decode fills only the first component's stripe plane.
+    pub(super) const fn decodes_luma_only(self) -> bool {
+        self.luma_kernel.is_some()
     }
 
     pub(super) fn prepare_pool(
@@ -199,6 +215,7 @@ pub(super) fn decode_scan_rows<const N: usize, E: StripeEmitter>(
         columns,
         wide_huffman,
         scaled_kernel: setup.scaled_kernel,
+        luma_kernel: setup.luma_kernel,
     };
     let mut prev_stripe = stripe_a;
     let mut curr_stripe = stripe_b;

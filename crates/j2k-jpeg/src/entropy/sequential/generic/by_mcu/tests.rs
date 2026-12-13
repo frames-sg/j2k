@@ -3,7 +3,7 @@
 //! The by-MCU row kernel against the block-by-block kernels: full-size
 //! decodes against the generic kernel, and a check that dense scans with the
 //! standard tables reach it wherever the MCU decoder is built, so the
-//! comparisons here and in the reduced-size tests cover it.
+//! comparisons here and in the reduced-size and luma kernel tests cover it.
 
 use super::super::scaled::tests::{assert_routes_agree, for_each_damaged_scan, regions};
 use super::ROWS_BY_MCU;
@@ -96,7 +96,7 @@ fn dense_scans_with_standard_tables_decode_by_mcu_where_the_decoder_is_built() {
         w: 24,
         h: 20,
     };
-    let reduced = [
+    let reduced_and_gray = [
         (
             "half size",
             DecodeRequest::scaled(PixelFormat::Rgb8, Downscale::Half),
@@ -104,6 +104,14 @@ fn dense_scans_with_standard_tables_decode_by_mcu_where_the_decoder_is_built() {
         (
             "eighth size region",
             DecodeRequest::region_scaled(PixelFormat::Rgb8, region, Downscale::Eighth),
+        ),
+        (
+            "gray",
+            DecodeRequest::scaled(PixelFormat::Gray8, Downscale::None),
+        ),
+        (
+            "quarter size gray region",
+            DecodeRequest::region_scaled(PixelFormat::Gray8, region, Downscale::Quarter),
         ),
     ];
     for subsampling in [
@@ -115,7 +123,7 @@ fn dense_scans_with_standard_tables_decode_by_mcu_where_the_decoder_is_built() {
         // The fast 4:2:0 route decodes every full-size RGB region itself.
         let full_size = (subsampling != JpegSubsampling::Ybr420)
             .then(|| ("full-size region", rgba_region(region)));
-        for (what, request) in reduced.into_iter().chain(full_size) {
+        for (what, request) in reduced_and_gray.into_iter().chain(full_size) {
             assert_eq!(
                 rows_by_mcu(&bytes, request) > 0,
                 MCU_DECODE,

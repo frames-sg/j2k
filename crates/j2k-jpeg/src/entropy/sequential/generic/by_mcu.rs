@@ -5,7 +5,7 @@
 //! 4:4:4, 4:2:2, 4:4:0 and 4:2:0.
 //!
 //! [`decode_mcu`] decodes or skips each block as the block-by-block kernels
-//! in [`super::row`] and [`super::scaled`] do, so a row
+//! in [`super::row`], [`super::scaled`] and [`super::luma`] do, so a row
 //! decoded here deposits the blocks they deposit, including those of an MCU
 //! that fails part-way.
 

@@ -11,12 +11,12 @@ use crate::entropy::sequential::restart_checkpoint_from_index;
 use crate::error::Warning;
 
 use super::{
-    checkpoint_before_mcu, decode_progressive, decode_scan_baseline, decode_scan_baseline_rgb,
-    emit_decode_scan_profile, jpeg_profile_stages_enabled, merged_warnings,
-    restart_index_allocation_bytes, scaled_dimensions, scaled_rect_covering, stripe_region_layout,
-    DecodeOutcome, Decoder, DeviceCheckpoint, DownscaleFactor, FastRgbRequest, Instant,
-    InterleavedRgbWriter, JpegError, OutputWriter, ProgressiveRows, Rect, ScratchPool,
-    CPU_ROI_CHECKPOINT_MIN_TARGET_MCUS,
+    checkpoint_before_mcu, decode_progressive, decode_scan_baseline, decode_scan_baseline_luma,
+    decode_scan_baseline_rgb, emit_decode_scan_profile, jpeg_profile_stages_enabled,
+    merged_warnings, restart_index_allocation_bytes, scaled_dimensions, scaled_rect_covering,
+    stripe_region_layout, DecodeOutcome, Decoder, DeviceCheckpoint, DownscaleFactor,
+    FastRgbRequest, Instant, InterleavedRgbWriter, JpegError, OutputWriter, ProgressiveRows, Rect,
+    ScratchPool, CPU_ROI_CHECKPOINT_MIN_TARGET_MCUS,
 };
 
 fn checked_live_workspace_bytes(
@@ -277,7 +277,11 @@ impl Decoder<'_> {
             decoded,
             ("progressive", progressive_rows),
             |scan_bytes, pool, writer, output_rect| {
-                decode_scan_baseline(
+                let decode = match progressive_rows {
+                    ProgressiveRows::Components => decode_scan_baseline::<W>,
+                    ProgressiveRows::Luma => decode_scan_baseline_luma::<W>,
+                };
+                decode(
                     &self.plan,
                     self.backend,
                     scan_bytes,

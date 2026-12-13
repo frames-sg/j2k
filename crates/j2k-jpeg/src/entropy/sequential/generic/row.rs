@@ -11,6 +11,7 @@ use super::super::restart::RestartState;
 use super::super::rgb444::{decode_mcu_row_fast_rgb, FastRgbMcuRowContext};
 use super::super::{PreparedDecodePlan, StripeBuffer};
 use super::by_mcu::{decode_mcu_row_by_mcu, dense_scan_tables, may_decode_by_mcu};
+use super::luma::{decode_mcu_row_luma, LumaRowKernel};
 use super::scaled::{decode_mcu_row_scaled, luma_sampling_with_1x1_chroma, ScaledRowKernel};
 use crate::backend::Backend;
 use crate::color::scaled_sampling::ScaledSampling;
@@ -35,6 +36,8 @@ pub(super) struct McuRowContext<'a> {
     pub(super) wide_huffman: bool,
     /// The dedicated kernel of a reduced-size decode, when the scan has one.
     pub(super) scaled_kernel: Option<ScaledRowKernel>,
+    /// The kernel of a luma-only decode, when the scan has one.
+    pub(super) luma_kernel: Option<LumaRowKernel>,
 }
 
 pub(super) struct McuRowState<'a, 'b> {
@@ -51,6 +54,9 @@ pub(super) fn decode_mcu_row<const N: usize>(
     mcu_y: u32,
     stripe: &mut StripeBuffer,
 ) -> Result<(), JpegError> {
+    if let Some(kernel) = context.luma_kernel {
+        return decode_mcu_row_luma::<N>(kernel, context, state, mcu_y, stripe);
+    }
     if let Some(kernel) = context.scaled_kernel {
         return decode_mcu_row_scaled::<N>(kernel, context, state, mcu_y, stripe);
     }
