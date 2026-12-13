@@ -145,6 +145,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- Progressive JPEG decoding keeps a few rows of each component in memory
+  while it renders the image. Region decodes render only the rows they
+  need, and grayscale output from YCbCr skips the color transforms.
+
 - On x86-64 with AVX2, half-size and quarter-size JPEG decodes use
   vectorized inverse transforms for 8-bit images. The output matches
   the scalar decoder.

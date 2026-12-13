@@ -11,12 +11,11 @@
 use crate::color::scaled_sampling::{ScaledSampling, Upsample};
 use crate::decoder::Decoder;
 use crate::entropy::block::clamp_i16;
-use crate::entropy::progressive::decode_progressive_dct_blocks;
+use crate::entropy::progressive::{decode_progressive_dct_blocks, natural_order_quant};
 use crate::entropy::sequential::{
     decode_scan_dct_blocks_into, decode_scan_dct_rows_into, decode_scan_dct_window_into,
     sequential_mcu_grid, DctRowsTraversal, McuWindow,
 };
-use crate::entropy::ZIGZAG;
 use crate::error::JpegError;
 use crate::info::{DownscaleFactor, Info, Rect, SofKind};
 use crate::{JpegCapabilityRequest, JpegDecodeOp, Warning};
@@ -443,13 +442,11 @@ pub fn decode_device_dct_blocks_into(
             let bases = layout.block_bases()?;
             for component in &plan.components {
                 let index = component.output_index;
-                let quantized =
-                    decoded
-                        .quantized
-                        .get(index)
-                        .ok_or(JpegError::InternalInvariant {
-                            reason: "progressive coefficient/component count mismatch",
-                        })?;
+                let quantized = decoded
+                    .component(index)
+                    .ok_or(JpegError::InternalInvariant {
+                        reason: "progressive coefficient/component count mismatch",
+                    })?;
                 let count = layout.components()[index].block_count()?;
                 if quantized.len() != count {
                     return Err(JpegError::InternalInvariant {
@@ -470,15 +467,6 @@ pub fn decode_device_dct_blocks_into(
     }?;
     decoder.validate_completed_warnings(&warnings)?;
     Ok(warnings)
-}
-
-/// Quantization table permuted from zigzag to natural coefficient order.
-fn natural_order_quant(quant: &[u16; 64]) -> [u16; 64] {
-    let mut natural = [0u16; 64];
-    for (&q, &natural_idx) in quant.iter().zip(&ZIGZAG) {
-        natural[usize::from(natural_idx)] = q;
-    }
-    natural
 }
 
 /// How one component's decoded samples reach the output grid.

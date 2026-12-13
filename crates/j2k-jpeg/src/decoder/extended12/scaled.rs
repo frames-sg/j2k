@@ -317,7 +317,7 @@ impl Decoder<'_> {
         )?;
         let mut dequant = [0i16; 64];
         let mut pixels = [0u16; 64];
-        for (component, coeffs) in plan.components.iter().zip(&dct_blocks.quantized) {
+        for (component, coeffs) in plan.components.iter().zip(dct_blocks.components()) {
             let plane = planes
                 .get_mut(component.output_index)
                 .ok_or(JpegError::NotImplemented { sof })?;

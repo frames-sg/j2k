@@ -54,6 +54,15 @@ impl Decoder<'_> {
         let component_indices = progressive_color_component_indices(plan)?;
         let block_cols = plan.components[component_indices[0]].block_cols as usize;
         let block_rows = plan.components[component_indices[0]].block_rows as usize;
+        let mut component_blocks: [&[[i32; 64]]; 3] = [&[]; 3];
+        for (blocks, &component_index) in component_blocks.iter_mut().zip(&component_indices) {
+            *blocks =
+                dct_blocks
+                    .component(component_index)
+                    .ok_or(JpegError::InternalInvariant {
+                        reason: "progressive coefficient blocks lack a planned component",
+                    })?;
+        }
         let mut dequant = [[0i16; 64]; 3];
         let mut pixels = [[0u16; 64]; 3];
         let write_region = Extended12WriteRegion {
@@ -68,7 +77,7 @@ impl Decoder<'_> {
                 for output_index in 0..3 {
                     let component_index = component_indices[output_index];
                     let component = &plan.components[component_index];
-                    let component_coeffs = &dct_blocks.quantized[component_index];
+                    let component_coeffs = component_blocks[output_index];
                     let block_index = block_y * component.block_cols as usize + block_x;
                     dequantize_progressive12_block(
                         &component_coeffs[block_index],

@@ -166,7 +166,6 @@ pub(super) fn render_progressive12_color_planes(
     plan: &PreparedProgressivePlan,
     dct_blocks: &ProgressiveDctBlocks,
 ) -> Result<[Extended12Plane; 3], JpegError> {
-    let coeffs = &dct_blocks.quantized;
     let coefficient_bytes = dct_blocks.capacity_bytes()?;
     let mut planes = progressive12_color_planes(plan, coefficient_bytes)?;
     let mut dequant = [0i16; 64];
@@ -178,11 +177,16 @@ pub(super) fn render_progressive12_color_planes(
                 sof: SofKind::Progressive12,
             });
         }
+        let coeffs = dct_blocks
+            .component(component_index)
+            .ok_or(JpegError::InternalInvariant {
+                reason: "progressive coefficient blocks lack a planned component",
+            })?;
         for by in 0..component.block_rows as usize {
             for bx in 0..component.block_cols as usize {
                 let block_index = by * component.block_cols as usize + bx;
                 dequantize_progressive12_block(
-                    &coeffs[component_index][block_index],
+                    &coeffs[block_index],
                     &component.quant,
                     &mut dequant,
                 );
@@ -204,7 +208,6 @@ pub(super) fn render_progressive12_four_component_planes(
     plan: &PreparedProgressivePlan,
     dct_blocks: &ProgressiveDctBlocks,
 ) -> Result<[Extended12Plane; 4], JpegError> {
-    let coeffs = &dct_blocks.quantized;
     let coefficient_bytes = dct_blocks.capacity_bytes()?;
     let mut planes = progressive12_four_component_planes(plan, coefficient_bytes)?;
     let mut dequant = [0i16; 64];
@@ -216,11 +219,16 @@ pub(super) fn render_progressive12_four_component_planes(
                 sof: SofKind::Progressive12,
             });
         }
+        let coeffs = dct_blocks
+            .component(component_index)
+            .ok_or(JpegError::InternalInvariant {
+                reason: "progressive coefficient blocks lack a planned component",
+            })?;
         for by in 0..component.block_rows as usize {
             for bx in 0..component.block_cols as usize {
                 let block_index = by * component.block_cols as usize + bx;
                 dequantize_progressive12_block(
-                    &coeffs[component_index][block_index],
+                    &coeffs[block_index],
                     &component.quant,
                     &mut dequant,
                 );

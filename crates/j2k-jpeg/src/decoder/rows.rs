@@ -5,7 +5,7 @@
 use super::{
     checked_scratch_len, ensure_decodable_rect, jpeg_downscale, scaled_rect_covering, ColorSpace,
     ComponentRowWriter, CroppedWriter, DecodeOutcome, Decoder, Downscale, DownscaleFactor,
-    JpegError, Rect, RowSink, ScratchPool, SinkWriter, DEFAULT_SCRATCH,
+    JpegError, ProgressiveRows, Rect, RowSink, ScratchPool, SinkWriter, DEFAULT_SCRATCH,
 };
 
 impl Decoder<'_> {
@@ -198,12 +198,24 @@ impl Decoder<'_> {
         let scaled_roi = scaled_rect_covering(roi, downscale)?;
 
         if roi == Rect::full(self.info.dimensions) {
-            self.decode_with_writer(pool, &mut writer, downscale, roi)
+            self.decode_with_writer(
+                pool,
+                &mut writer,
+                downscale,
+                roi,
+                ProgressiveRows::Components,
+            )
         } else {
             let (source_x0, source_width) =
                 self.source_window_for_output_rect(downscale, scaled_roi);
             let mut cropped = CroppedWriter::new(writer, scaled_roi, source_x0, source_width)?;
-            self.decode_with_writer(pool, &mut cropped, downscale, roi)
+            self.decode_with_writer(
+                pool,
+                &mut cropped,
+                downscale,
+                roi,
+                ProgressiveRows::Components,
+            )
         }
     }
 }
