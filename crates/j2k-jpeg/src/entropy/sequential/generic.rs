@@ -2,8 +2,10 @@
 
 //! Generic baseline sequential scan entry points and typed output dispatch.
 
+mod by_mcu;
 mod driver;
 mod row;
+mod scaled;
 
 use self::driver::{decode_scan_rows, ScanOutputMode, ScanSetup, StripeEmitter};
 use super::emit::{emit_stripe, emit_stripe_rgb, StripeEmit};

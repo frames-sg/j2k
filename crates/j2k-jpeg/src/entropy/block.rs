@@ -244,6 +244,49 @@ pub(crate) fn decode_block_dequantized_into<const N: usize>(
     Ok(())
 }
 
+/// Decode one dequantized block into `out` and classify it.
+///
+/// `out` must hold zero AC coefficients; this function writes the DC
+/// coefficient and the decoded AC coefficients only, the values
+/// [`decode_block_with_activity`] stores. A caller that reuses `out` zeroes
+/// it again after a block that is not [`BlockActivity::DcOnly`], and after a
+/// failed decode, which may have stored some coefficients.
+#[expect(
+    clippy::inline_always,
+    reason = "measured entropy-block hot path requires cross-helper inlining"
+)]
+#[inline(always)]
+pub(crate) fn decode_block_dequantized_into_with_activity<const N: usize>(
+    br: &mut BitReader<'_>,
+    dc_table: DcHuffmanTable<'_, N>,
+    ac_table: AcHuffmanTable<'_, N>,
+    prev_dc: &mut i32,
+    quant: &[u16; 64],
+    out: &mut [i16; 64],
+) -> Result<BlockActivity, JpegError> {
+    let diff = dc_table.decode_fast_dc(br)?;
+    *prev_dc = prev_dc.wrapping_add(diff);
+    let dc_dequant = (*prev_dc).wrapping_mul(i32::from(quant[0]));
+    out[0] = clamp_i16(dc_dequant);
+
+    let mut ac_index_or = 0usize;
+    drive_ac_fast::<N, false, _>(
+        br,
+        ac_table,
+        // Inlined at every store of the coefficient loop: called out of line,
+        // the closure keeps the index accumulator in memory.
+        #[inline(always)]
+        |k, value| {
+            let natural_idx = ZIGZAG[k] as usize;
+            let dequant = value.wrapping_mul(i32::from(quant[k]));
+            out[natural_idx] = clamp_i16(dequant);
+            ac_index_or |= natural_idx;
+            Ok(())
+        },
+    )?;
+    Ok(activity_from_ac_indices(ac_index_or))
+}
+
 /// Decode one quantized block directly into a freshly zeroed output block.
 ///
 /// The caller must pass an output block that is all zeroes; this function only
@@ -1636,6 +1679,114 @@ mod tests {
                             }
                         }
                         assert_pair_loop_matches_one_symbol_loop::<NARROW_PRIMARY_ENTRIES>(
+                            &bytes, &dc, &ac, false, &quant, budget,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// [`decode_block_dequantized_into_with_activity`] against
+    /// [`decode_block_with_activity`] over the blocks of `bytes`: the same
+    /// coefficients, activity, errors, DC predictors and reader positions.
+    fn assert_into_with_activity_matches_block_decode<const N: usize>(
+        bytes: &[u8],
+        dc: &HuffmanTable,
+        ac: &HuffmanTable,
+        wide: bool,
+        quant: &[u16; 64],
+        blocks: usize,
+    ) {
+        let dc_table = dc.dc_with_entries::<N>().unwrap();
+        let ac_table = ac.ac_with_entries::<N>().unwrap().with_wide_lookup(wide);
+        let mut expected_reader = BitReader::new(bytes);
+        let mut actual_reader = BitReader::new(bytes);
+        let mut prev_dc = [0i32; 2];
+        let mut block = CoefficientBlock::default();
+        let mut out = [0i16; 64];
+        for index in 0..blocks {
+            let context = format!("N={N} wide={wide} block {index}");
+            let expected = decode_block_with_activity(
+                &mut expected_reader,
+                dc_table,
+                ac_table,
+                &mut prev_dc[0],
+                quant,
+                &mut block,
+            )
+            .map(|activity| (*block.coefficients(), activity));
+            let actual = decode_block_dequantized_into_with_activity(
+                &mut actual_reader,
+                dc_table,
+                ac_table,
+                &mut prev_dc[1],
+                quant,
+                &mut out,
+            )
+            .map(|activity| (out, activity));
+            assert_eq!(actual, expected, "{context}");
+            assert_eq!(
+                actual_reader.snapshot(),
+                expected_reader.snapshot(),
+                "{context}"
+            );
+            assert_eq!(prev_dc[1], prev_dc[0], "{context}");
+            let Ok((_, activity)) = actual else {
+                break;
+            };
+            // The caller's part of the contract: zero AC coefficients again.
+            if activity != BlockActivity::DcOnly {
+                out = [0; 64];
+            }
+        }
+    }
+
+    #[test]
+    fn dequantized_into_with_activity_matches_block_decode_on_encoded_and_damaged_scans() {
+        let mut state = 0x6a09_e667_f3bc_c908u64;
+        let mut quant = [1u16; 64];
+        for (index, q) in quant.iter_mut().enumerate() {
+            // Small steps, plus large ones that saturate the i16 clamp.
+            *q = if index % 9 == 8 {
+                4000
+            } else {
+                1 + u16::try_from(index % 7).unwrap()
+            };
+        }
+        let blocks = 48;
+        for tables in pair_test_tables() {
+            for requirement in [
+                HuffmanLookupRequirement::FusedFull,
+                HuffmanLookupRequirement::FusedNarrow,
+            ] {
+                let build = |raw: &RawHuffmanTable, role| {
+                    let mut live_bytes = 0;
+                    HuffmanTable::from_raw_with_requirement_and_live_budget(
+                        raw,
+                        role,
+                        requirement,
+                        &mut live_bytes,
+                        j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
+                    )
+                    .unwrap()
+                };
+                let dc = build(&tables.dc_raw, HuffmanTableRole::Dc);
+                let ac = build(&tables.ac_raw, HuffmanTableRole::Ac);
+                for _ in 0..6 {
+                    let scan = random_scan(&mut state, blocks, &tables.dc_codes, &tables.ac_codes);
+                    for bytes in scan_variants(&mut state, &scan) {
+                        let budget = blocks + 2;
+                        if requirement == HuffmanLookupRequirement::FusedFull {
+                            for wide in [false, true] {
+                                assert_into_with_activity_matches_block_decode::<
+                                    FULL_PRIMARY_ENTRIES,
+                                >(
+                                    &bytes, &dc, &ac, wide, &quant, budget
+                                );
+                            }
+                        }
+                        assert_into_with_activity_matches_block_decode::<NARROW_PRIMARY_ENTRIES>(
                             &bytes, &dc, &ac, false, &quant, budget,
                         );
                     }
