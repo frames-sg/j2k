@@ -32,7 +32,12 @@ fn cold_input_decode(
 
 fn validate_geometry_decode(result: &MetalBatchDecodeResult, expected: &[Vec<u8>]) {
     require_success(result);
-    assert_eq!(combined_dispatch_report(result).ht_tier1, 3);
+    // These RGB fixtures have matching component grids, so Metal processes
+    // all three planes in one HT Tier-1 dispatch.
+    let report = combined_dispatch_report(result);
+    assert_eq!(report.ht_tier1, 1);
+    assert_eq!(report.classic_tier1, 0);
+    assert_eq!(report.cpu_tier1_images, 0);
     let surfaces = result
         .groups()
         .iter()
