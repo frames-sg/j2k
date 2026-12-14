@@ -145,6 +145,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- JPEG header readers now report a second start-of-image marker as
+  `DuplicateMarker`. Decoding and inspection skip standalone TEM markers
+  before the first scan, as they already do between scans.
+
 - JPEG header inspection now rejects malformed tables and invalid first
   progressive scans. It counts scans correctly when markers have fill
   bytes. Both inspection and decoding report the first scan's restart

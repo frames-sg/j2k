@@ -126,6 +126,10 @@ impl<'a> HeaderParser<'a> {
                 )?;
                 Ok(false)
             }
+            0xd8 => Err(JpegError::DuplicateMarker {
+                offset: marker.offset,
+                marker: MarkerKind::Soi,
+            }),
             0xdd => {
                 self.restart_interval = parse_restart_interval(marker)?;
                 Ok(false)
@@ -142,7 +146,7 @@ impl<'a> HeaderParser<'a> {
                 self.jfif |= is_jfif_app0(marker.payload);
                 Ok(false)
             }
-            0xfe => Ok(false),
+            0x01 | 0xfe => Ok(false),
             0xe2 => {
                 let warning = if crate::icc::is_icc_app2_payload(marker.payload) {
                     Warning::IccProfileIgnored {

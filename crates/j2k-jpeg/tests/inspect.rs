@@ -941,6 +941,53 @@ fn inspect_reads_any_prefix_holding_the_first_scan_header() {
 }
 
 #[test]
+fn duplicate_soi_is_rejected_at_the_marker_in_each_header_reader() {
+    let mut bytes = minimal_baseline_jpeg();
+    bytes.splice(2..2, [0xff, 0xff, 0xd8]);
+    let expected = JpegError::DuplicateMarker {
+        offset: 3,
+        marker: j2k_jpeg::MarkerKind::Soi,
+    };
+    assert_eq!(
+        error_up_to_the_first_scan_header("second SOI", &bytes),
+        expected
+    );
+    assert_eq!(
+        iter_segments(&bytes).find_map(Result::err),
+        Some(expected.clone())
+    );
+    assert_eq!(
+        prepare_tiff_jpeg_tile(&bytes, None, prepare_options()).expect_err("second SOI"),
+        expected
+    );
+}
+
+#[test]
+fn tem_before_the_first_scan_preserves_header_and_pixels() {
+    use j2k_jpeg::{DecodeRequest, PixelFormat};
+
+    for image in [
+        fixtures::minimal_baseline_420_jpeg(),
+        progressive_8x8_jpeg(),
+    ] {
+        let with_tem = before_scan(&image, 0, &[0xff, 0x01]);
+        assert_eq!(
+            Decoder::inspect(&with_tem).expect("TEM"),
+            Decoder::inspect(&image).expect("original")
+        );
+        let decode = |bytes: &[u8]| {
+            Decoder::new(bytes)
+                .expect("header")
+                .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
+                .expect("RGB pixels")
+                .0
+        };
+        let expected = decode(&image);
+        assert_eq!(decode(&with_tem), expected);
+    }
+}
+
+#[test]
 fn inspect_treats_dri_zero_as_no_restart_interval() {
     let info = Decoder::inspect(&minimal_baseline_jpeg_with_restart_interval(0)).unwrap();
     assert!(info.restart_interval.is_none());

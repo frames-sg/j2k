@@ -644,7 +644,11 @@ impl<'a> JpegSegmentIter<'a> {
         self.pos += 1;
 
         match marker {
-            0x01 | 0xd0..=0xd9 => {
+            0xd8 => Err(JpegError::DuplicateMarker {
+                offset: marker_offset,
+                marker: MarkerKind::Soi,
+            }),
+            0x01 | 0xd0..=0xd7 | 0xd9 => {
                 if marker == 0xd9 {
                     self.finished = true;
                 }

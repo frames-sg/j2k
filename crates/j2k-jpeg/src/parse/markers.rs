@@ -249,9 +249,9 @@ impl<'a> MarkerWalker<'a> {
         self.pos += 1;
 
         match code {
-            // Stand-alone markers with no payload (restart markers, TEM, and
-            // the escape 0x00 which should not appear in header space).
-            0x00 | 0x01 | 0xD0..=0xD7 => {
+            // Standalone markers have no length field. Let the header
+            // parser reject a second SOI or a stray stuffing byte.
+            0x00 | 0x01 | 0xD0..=0xD8 => {
                 return Ok(Some(Marker {
                     code,
                     offset: marker_offset,
