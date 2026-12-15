@@ -1,11 +1,20 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::{Decoder, JpegError, MarkerKind};
+use crate::{DecodeOptions, Decoder, JpegError, MarkerKind, Warning};
 
 use super::{
     lossless_output_order, restart_index_allocation_bytes, restart_index_for_stream,
-    restart_segment_capacity, RestartSegment,
+    restart_segment_capacity, DecodeIntegrity, RestartSegment,
 };
+
+/// The crate's default policy, strict.
+fn strict() -> DecodeIntegrity {
+    DecodeIntegrity::sequential(DecodeOptions::default(), 3)
+}
+
+fn lenient() -> DecodeIntegrity {
+    DecodeIntegrity::sequential(DecodeOptions::default().with_strict(false), 3)
+}
 
 fn baseline_info() -> crate::Info {
     Decoder::new(j2k_test_support::JPEG_BASELINE_420_16X16)
@@ -33,16 +42,19 @@ fn restart_segment_capacity_has_an_exact_shared_cap_boundary() {
 fn restart_index_disabled_needs_no_scan_offset_or_allocation() {
     let info = baseline_info();
     assert_eq!(restart_index_allocation_bytes(&info, None), Ok(0));
-    assert_eq!(restart_index_for_stream(&[], None, &info, None), Ok(None));
     assert_eq!(
-        restart_index_for_stream(&[], None, &info, Some(0)),
+        restart_index_for_stream(&[], None, &info, None, strict()),
+        Ok(None)
+    );
+    assert_eq!(
+        restart_index_for_stream(&[], None, &info, Some(0), strict()),
         Ok(None)
     );
 }
 
 #[test]
 fn restart_index_requires_a_scan_offset_when_enabled() {
-    let error = restart_index_for_stream(&[], None, &baseline_info(), Some(1))
+    let error = restart_index_for_stream(&[], None, &baseline_info(), Some(1), strict())
         .expect_err("enabled restart parsing requires SOS");
     assert_eq!(
         error,
@@ -59,7 +71,7 @@ fn restart_index_parses_stuffing_fill_and_ordered_markers() {
     let bytes = [
         0x11, 0xff, 0x00, 0x22, 0xff, 0xff, 0xd0, 0x33, 0xff, 0xd1, 0xff, 0xd9,
     ];
-    let index = restart_index_for_stream(&bytes, Some(0), &info, Some(1))
+    let index = restart_index_for_stream(&bytes, Some(0), &info, Some(1), strict())
         .expect("valid restart stream")
         .expect("restart index");
 
@@ -78,46 +90,85 @@ fn restart_index_classifies_marker_failures() {
     info.mcu_geometry.count = 2;
 
     assert!(matches!(
-        restart_index_for_stream(&[0xff, 0xd1], Some(0), &info, Some(1)),
+        restart_index_for_stream(&[0xff, 0xd1], Some(0), &info, Some(1), strict()),
         Err(JpegError::RestartMismatch {
             expected: 0,
             found: 0xd1,
             ..
         })
     ));
+    // A marker where a restart marker is due is the mismatch decoding
+    // reports at that restart boundary.
+    for (bytes, found) in [(&[0xff, 0xd9][..], 0xd9), (&[0xff, 0xc0], 0xc0)] {
+        assert_eq!(
+            restart_index_for_stream(bytes, Some(0), &info, Some(1), strict()),
+            Err(JpegError::RestartMismatch {
+                offset: 0,
+                expected: 0,
+                found,
+            })
+        );
+    }
+    let mut three = baseline_info();
+    three.mcu_geometry.count = 3;
+    for policy in [strict(), lenient()] {
+        assert_eq!(
+            restart_index_for_stream(
+                &[0x11, 0xff, 0xd0, 0x22, 0xff, 0xfe, 0x00, 0x02, 0xff, 0xd9],
+                Some(0),
+                &three,
+                Some(1),
+                policy,
+            ),
+            Err(JpegError::RestartMismatch {
+                offset: 4,
+                expected: 1,
+                found: 0xfe,
+            })
+        );
+    }
+    // With every restart marker in place, a marker that may not follow the
+    // last MCU is unexpected there.
     assert!(matches!(
-        restart_index_for_stream(&[0xff, 0xd9], Some(0), &info, Some(1)),
-        Err(JpegError::UnexpectedEoi {
-            mcu_at: 1,
-            mcu_total: 2
-        })
-    ));
-    assert!(matches!(
-        restart_index_for_stream(&[0xff, 0xc0], Some(0), &info, Some(1)),
+        restart_index_for_stream(
+            &[0x11, 0xff, 0xd0, 0x22, 0xff, 0xc0],
+            Some(0),
+            &info,
+            Some(1),
+            strict()
+        ),
         Err(JpegError::UnexpectedMarker { found: 0xc0, .. })
     ));
-    assert!(matches!(
-        restart_index_for_stream(&[0xff], Some(0), &info, Some(1)),
-        Err(JpegError::Truncated {
-            offset: 0,
-            expected: 1
-        })
-    ));
-    assert_eq!(
-        restart_index_for_stream(&[0], Some(0), &info, Some(1)),
-        Err(JpegError::MissingMarker {
-            marker: MarkerKind::Eoi
-        })
-    );
+    // An input that ends, inside fill bytes or not, before the restart
+    // marker the geometry needs.
+    for bytes in [&[0xff][..], &[0]] {
+        assert_eq!(
+            restart_index_for_stream(bytes, Some(0), &info, Some(1), strict()),
+            Err(JpegError::UnexpectedEoi {
+                mcu_at: 1,
+                mcu_total: 2
+            })
+        );
+    }
 }
 
 #[test]
-fn restart_index_rejects_more_markers_than_geometry_allows() {
+fn restart_index_rejects_more_markers_than_geometry_allows_in_strict_mode() {
     let info = baseline_info();
-    assert!(matches!(
-        restart_index_for_stream(&[0xff, 0xd0], Some(0), &info, Some(1)),
-        Err(JpegError::UnexpectedMarker { found: 0xd0, .. })
-    ));
+    let bytes = &[0xff, 0xd0];
+    assert_eq!(
+        restart_index_for_stream(bytes, Some(0), &info, Some(1), strict()),
+        Err(JpegError::RecoveryRequired {
+            warning: Warning::ExtraneousData {
+                bytes: 0,
+                marker: Some(0xd0),
+            },
+        })
+    );
+    let index = restart_index_for_stream(bytes, Some(0), &info, Some(1), lenient())
+        .expect("lenient indexing accepts the trailing marker")
+        .expect("restart index");
+    assert_eq!(index.segments.len(), 1);
 }
 
 #[test]

@@ -6,7 +6,7 @@ use crate::parse::header::{parse_header, parse_header_with_external_live, Parsed
 use j2k_core::{CompressedPayloadKind, PassthroughCandidate};
 
 use super::core_traits::jpeg_passthrough_syntax;
-use super::{find_component_index, restart_index_for_stream};
+use super::{find_component_index, restart_index_for_stream, DecodeIntegrity};
 
 /// A parsed borrowed view of a JPEG stream.
 #[derive(Debug)]
@@ -124,20 +124,28 @@ impl<'a> JpegView<'a> {
             .all(|parsed| parsed.scan.ss == predictor)
     }
 
-    /// Build a restart-marker byte-offset index for the first scan.
+    /// Build a restart index for a single 8-bit sequential scan.
     ///
-    /// Offsets are absolute byte positions in the original JPEG byte slice.
-    /// Returns `Ok(None)` when the stream has no non-zero DRI marker.
+    /// Offsets are absolute positions in the JPEG input. Without a nonzero
+    /// restart interval this returns `Ok(None)`. Once all required restart
+    /// markers are present, the index accepts the same trailing metadata
+    /// and missing EOI as decoding. It reads markers only, so it cannot
+    /// identify stray entropy bytes in the last interval.
     ///
     /// # Errors
     ///
-    /// Returns an error when restart-marker syntax is malformed.
+    /// Returns [`JpegError::RestartMismatch`] if a different marker appears
+    /// at a restart boundary, or [`JpegError::UnexpectedEoi`] if the input
+    /// ends before that boundary. The view's strictness setting determines
+    /// whether a stray restart or DNL after the last interval is accepted.
+    /// Other frame types with a restart interval are unsupported.
     pub fn restart_index(&self) -> Result<Option<RestartIndex>, JpegError> {
         restart_index_for_stream(
             self.bytes,
             self.header.sos_offset,
             &self.info,
             self.info.restart_interval,
+            DecodeIntegrity::sequential(self.options, self.info.sampling.len()),
         )
     }
 

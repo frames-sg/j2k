@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    downscale_profile_name, emit_jpeg_profile_fields, ColorSpace, DownscaleFactor, Duration, Info,
-    JpegError, LosslessSample, MarkerKind, PreparedLosslessPlan, ProfileField, Rect, RestartIndex,
-    RestartSegment, SofKind,
+    downscale_profile_name, emit_jpeg_profile_fields, ColorSpace, DecodeIntegrity, DownscaleFactor,
+    Duration, Info, JpegError, LosslessSample, MarkerKind, PreparedLosslessPlan, ProfileField,
+    Rect, RestartIndex, RestartSegment, SofKind,
 };
 use crate::allocation::{checked_allocation_bytes, try_vec_with_capacity};
-use crate::entropy::sequential::PreparedDecodePlan;
-use crate::parse::markers::next_entropy_marker_code;
+use crate::entropy::sequential::{scan_end_warnings, PreparedDecodePlan};
+use crate::internal::checkpoint::expected_restart_markers;
+use crate::parse::markers::{next_entropy_marker, EntropyMarker};
 
 pub(crate) fn restart_index_allocation_bytes(
     info: &Info,
@@ -28,6 +29,7 @@ pub(super) fn restart_index_for_stream(
     scan_data_offset: Option<usize>,
     info: &Info,
     restart_interval: Option<u16>,
+    integrity: DecodeIntegrity,
 ) -> Result<Option<RestartIndex>, JpegError> {
     let Some(interval_mcus) = restart_interval
         .filter(|&interval| interval > 0)
@@ -42,7 +44,7 @@ pub(super) fn restart_index_for_stream(
         return Err(JpegError::NotImplemented { sof: info.sof_kind });
     }
     let total_mcus = info.mcu_geometry.count;
-    let expected_restarts = total_mcus.saturating_sub(1) / interval_mcus;
+    let expected_restarts = expected_restart_markers(total_mcus, restart_interval);
     let segment_capacity = restart_segment_capacity(total_mcus, interval_mcus)?;
     let mut segments = try_vec_with_capacity(segment_capacity)?;
     segments.push(RestartSegment {
@@ -52,69 +54,54 @@ pub(super) fn restart_index_for_stream(
         marker: None,
     });
 
-    let mut found_restarts = 0u32;
-    let mut expected_rst = 0xd0u8;
     let mut pos = scan_data_offset;
-    while let Some((marker_code_pos, marker)) = next_entropy_marker_code(bytes, pos)? {
-        let marker_offset = marker_code_pos - 1;
-        match marker {
-            0xd0..=0xd7 => {
-                if found_restarts >= expected_restarts {
-                    return Err(JpegError::UnexpectedMarker {
-                        offset: marker_offset,
-                        expected: MarkerKind::Eoi,
-                        found: marker,
-                    });
-                }
-                if marker != expected_rst {
-                    return Err(JpegError::RestartMismatch {
-                        offset: marker_offset,
-                        expected: expected_rst & 0x07,
-                        found: marker,
-                    });
-                }
-                found_restarts += 1;
-                segments.push(RestartSegment {
-                    start_mcu: found_restarts.saturating_mul(interval_mcus),
-                    entropy_offset: marker_code_pos + 1,
-                    marker_offset: Some(marker_offset),
-                    marker: Some(marker),
-                });
-                expected_rst = if expected_rst == 0xd7 {
-                    0xd0
-                } else {
-                    expected_rst + 1
-                };
-                pos = marker_code_pos + 1;
-            }
-            0xd9 => {
-                if found_restarts != expected_restarts {
-                    return Err(JpegError::UnexpectedEoi {
-                        mcu_at: found_restarts
-                            .saturating_add(1)
-                            .saturating_mul(interval_mcus),
-                        mcu_total: total_mcus,
-                    });
-                }
-                return Ok(Some(RestartIndex {
-                    scan_data_offset,
-                    interval_mcus,
-                    segments,
-                }));
-            }
-            found => {
-                return Err(JpegError::UnexpectedMarker {
-                    offset: marker_offset,
-                    expected: MarkerKind::Eoi,
-                    found,
-                });
-            }
+    for restart in 0..expected_restarts {
+        // Each restart begins an interval within the scan, so this product fits in u32.
+        let start_mcu = (restart + 1) * interval_mcus;
+        let Some(EntropyMarker::Marker { code_pos, code, .. }) = next_entropy_marker(bytes, pos)
+        else {
+            return Err(JpegError::UnexpectedEoi {
+                mcu_at: start_mcu,
+                mcu_total: total_mcus,
+            });
+        };
+        let expected = u8::try_from(restart % 8).unwrap_or_default();
+        if code != 0xd0 + expected {
+            return Err(JpegError::RestartMismatch {
+                offset: code_pos - 1,
+                expected,
+                found: code,
+            });
         }
+        pos = code_pos + 1;
+        segments.push(RestartSegment {
+            start_mcu,
+            entropy_offset: pos,
+            marker_offset: Some(code_pos - 1),
+            marker: Some(code),
+        });
     }
 
-    Err(JpegError::MissingMarker {
-        marker: MarkerKind::Eoi,
-    })
+    // The index cannot distinguish stray entropy bytes from the last
+    // interval. Apply the decoder's policy from the first marker after it.
+    match next_entropy_marker(bytes, pos) {
+        Some(EntropyMarker::Marker { code: 0xd9, .. }) => {}
+        marker => {
+            let end = match marker {
+                Some(
+                    EntropyMarker::Marker { fill_start, .. }
+                    | EntropyMarker::Unterminated { fill_start },
+                ) => fill_start,
+                None => bytes.len(),
+            };
+            integrity.validate(&scan_end_warnings(bytes, end)?)?;
+        }
+    }
+    Ok(Some(RestartIndex {
+        scan_data_offset,
+        interval_mcus,
+        segments,
+    }))
 }
 
 fn restart_segment_capacity(total_mcus: u32, interval_mcus: u32) -> Result<usize, JpegError> {

@@ -598,6 +598,7 @@ impl<'a> Decoder<'a> {
             Some(self.plan.scan_offset),
             &self.info,
             self.plan.restart_interval,
+            self.integrity,
         )
     }
 }

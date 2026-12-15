@@ -145,6 +145,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- JPEG restart indexes now accept comments and application metadata before
+  the end marker, or a missing end marker after the last interval. They
+  follow the view's strictness setting for stray restart and DNL markers,
+  and report missing restarts at the same boundary as decoding.
+
 - JPEG header readers now report a second start-of-image marker as
   `DuplicateMarker`. Decoding and inspection skip standalone TEM markers
   before the first scan, as they already do between scans.
