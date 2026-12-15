@@ -6,13 +6,14 @@ use super::layout::McuColumns;
 use super::restart::{enter_scan_at_mcu, finish_scan, skip_mcu, RestartState};
 use super::{HuffmanPrimaryWidth, PreparedDecodePlan};
 use crate::entropy::block::{
-    decode_block_dequantized_into, decode_block_quantized_and_dequantized_with_activity,
-    decode_block_quantized_into, CoefficientBlock,
+    decode_block_dequantized_into, decode_block_quantized_and_dequantized_into,
+    decode_block_quantized_into,
 };
 use crate::entropy::huffman::{FULL_PRIMARY_ENTRIES, NARROW_PRIMARY_ENTRIES};
-use crate::error::JpegError;
+use crate::error::{JpegError, Warning};
 use crate::internal::bit_reader::BitReader;
 use crate::internal::checkpoint::DeviceCheckpoint;
+use alloc::vec::Vec;
 
 mod allocation;
 mod rows;
@@ -21,13 +22,14 @@ use self::allocation::allocate_dct_decode_storage;
 pub(crate) use self::allocation::{DecodedDctBlocks, SequentialDctLifecycleMetadata};
 pub(crate) use self::rows::{decode_scan_dct_rows_into, DctRowsTraversal};
 
+/// Return the blocks and any warnings from the end of the scan.
 pub(crate) fn decode_scan_dct_blocks(
     plan: &PreparedDecodePlan,
     scan_bytes: &[u8],
     retain_quantized_blocks: bool,
     retain_dequantized_blocks: bool,
     lifecycle: SequentialDctLifecycleMetadata,
-) -> Result<DecodedDctBlocks, JpegError> {
+) -> Result<(DecodedDctBlocks, Vec<Warning>), JpegError> {
     match plan.huffman_primary_width {
         HuffmanPrimaryWidth::Narrow8 => {
             decode_scan_dct_blocks_with_entries::<NARROW_PRIMARY_ENTRIES>(
@@ -54,7 +56,7 @@ fn decode_scan_dct_blocks_with_entries<const N: usize>(
     retain_quantized_blocks: bool,
     retain_dequantized_blocks: bool,
     lifecycle: SequentialDctLifecycleMetadata,
-) -> Result<DecodedDctBlocks, JpegError> {
+) -> Result<(DecodedDctBlocks, Vec<Warning>), JpegError> {
     let grid = sequential_mcu_grid(plan);
     let (mcus_per_row, mcu_rows) = grid;
     let mut storage = allocate_dct_decode_storage(
@@ -67,10 +69,15 @@ fn decode_scan_dct_blocks_with_entries<const N: usize>(
     )?;
 
     let mut br = BitReader::new(scan_bytes);
-    let mut quantized_coeff = CoefficientBlock::default();
-    let mut dequantized_coeff = CoefficientBlock::default();
     let mut restart = RestartState::new(plan.restart_interval.unwrap_or(0));
     let columns = McuColumns::whole_rows(grid);
+    // Resolving once per scan helps AArch64. Keeping the lookup in the
+    // loop on x86-64 was faster for quantized 4:4:4 extraction.
+    let resolved = if cfg!(target_arch = "aarch64") {
+        Some(plan.resolved_components_with_entries::<N>(false)?)
+    } else {
+        None
+    };
 
     for mcu_y in 0..mcu_rows {
         for mcu_x in 0..mcus_per_row {
@@ -78,10 +85,15 @@ fn decode_scan_dct_blocks_with_entries<const N: usize>(
                 storage.prev_dc.fill(0);
             }
 
-            for component in &plan.components {
+            for (index, component) in plan.components.iter().enumerate() {
                 let plane_idx = component.output_index;
-                let dc_table = plan.dc_table_with_entries::<N>(component)?;
-                let ac_table = plan.ac_table_with_entries::<N>(component)?;
+                let (dc_table, ac_table) = match &resolved {
+                    Some(tables) => (tables[index].dc_table, tables[index].ac_table),
+                    None => (
+                        plan.dc_table_with_entries::<N>(component)?,
+                        plan.ac_table_with_entries::<N>(component)?,
+                    ),
+                };
                 let block_cols = storage.block_cols_by_component[plane_idx];
                 for vy in 0..u32::from(component.v) {
                     for vx in 0..u32::from(component.h) {
@@ -89,19 +101,15 @@ fn decode_scan_dct_blocks_with_entries<const N: usize>(
                         let block_y = mcu_y * u32::from(component.v) + vy;
                         let block_idx = (block_y * block_cols + block_x) as usize;
                         if retain_quantized_blocks && retain_dequantized_blocks {
-                            decode_block_quantized_and_dequantized_with_activity(
+                            decode_block_quantized_and_dequantized_into(
                                 &mut br,
                                 dc_table,
                                 ac_table,
                                 &mut storage.prev_dc[plane_idx],
                                 &component.quant,
-                                &mut quantized_coeff,
-                                &mut dequantized_coeff,
+                                &mut storage.quantized_blocks[plane_idx][block_idx],
+                                &mut storage.dequantized_blocks[plane_idx][block_idx],
                             )?;
-                            storage.quantized_blocks[plane_idx][block_idx] =
-                                *quantized_coeff.coefficients();
-                            storage.dequantized_blocks[plane_idx][block_idx] =
-                                *dequantized_coeff.coefficients();
                         } else if retain_quantized_blocks {
                             let block = &mut storage.quantized_blocks[plane_idx][block_idx];
                             decode_block_quantized_into(
@@ -129,8 +137,8 @@ fn decode_scan_dct_blocks_with_entries<const N: usize>(
         }
     }
 
-    finish_scan(&mut br, true)?;
-    storage.finish(lifecycle)
+    let warnings = finish_scan(&mut br, true)?;
+    Ok((storage.finish(lifecycle)?, warnings))
 }
 
 /// Full-size pixel size `(width, height)` of an MCU of a sequential

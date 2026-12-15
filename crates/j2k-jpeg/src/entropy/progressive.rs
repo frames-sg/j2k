@@ -22,7 +22,7 @@ pub(crate) use self::model::{
     PreparedProgressiveComponentPlan, PreparedProgressivePlan, PreparedProgressiveScan,
     PreparedProgressiveScanComponent, ProgressiveDctBlocks,
 };
-pub(crate) use self::render::natural_order_quant;
+pub(crate) use self::render::{dequantize_block, natural_order_quant};
 pub(crate) use self::scan::decode_progressive_dct_blocks;
 
 use self::allocation::checked_phase_capacity;

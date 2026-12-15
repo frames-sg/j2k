@@ -145,6 +145,12 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- JPEG coefficient extraction now supports progressive and split sequential
+  images with restart intervals and returns a restart index only for
+  single-scan images. It rejects stray data after a restart-coded scan
+  when strict decoding would reject it. Extracting dequantized blocks
+  from progressive JPEGs is faster on x86-64 and Apple Silicon.
+
 - JPEG restart indexes now accept comments and application metadata before
   the end marker, or a missing end marker after the last interval. They
   follow the view's strictness setting for stray restart and DNL markers,

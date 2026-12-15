@@ -16,13 +16,13 @@ use crate::decoder::{restart_index_allocation_bytes, Decoder};
 use crate::encoded_output::checked_jpeg_baseline_frame_capacity;
 use crate::encoder::{JpegBackend, JpegEncodeError, JpegEncodeOptions, JpegSubsampling};
 use crate::entropy::progressive::{
-    decode_progressive_dct_blocks, PreparedProgressiveComponentPlan, ProgressiveDctBlocks,
+    decode_progressive_dct_blocks, dequantize_block, natural_order_quant,
+    PreparedProgressiveComponentPlan, ProgressiveDctBlocks,
 };
 use crate::entropy::sequential::{
     decode_scan_dct_blocks, decode_scan_quantized_dct_windows_into, DecodedDctBlocks, McuWindow,
     SequentialDctLifecycleMetadata,
 };
-use crate::entropy::ZIGZAG;
 use crate::error::{JpegError, MarkerKind};
 use crate::info::{ColorSpace, RestartIndex, SofKind};
 use alloc::vec::Vec;
@@ -222,13 +222,17 @@ pub fn estimate_dct_windows(
                 })?,
         )?,
     )?;
-    let restart_bytes =
-        restart_index_allocation_bytes(decoder.info(), decoder.plan.restart_interval)?;
+    let progressive = decoder.progressive_plan.is_some();
+    // Progressive and split scans have separate restart intervals.
+    let restart_bytes = if progressive {
+        0
+    } else {
+        restart_index_allocation_bytes(decoder.info(), decoder.plan.restart_interval)?
+    };
     let retained_bytes = checked_add_allocation_bytes(
         checked_add_allocation_bytes(coefficient_retained_bytes, result_metadata)?,
         if windows.is_empty() { restart_bytes } else { 0 },
     )?;
-    let progressive = decoder.progressive_plan.is_some();
     // The streamed baseline route never holds whole-image coefficients, so
     // their size must not decide its admission.
     let streamed = !windows.is_empty()
@@ -344,7 +348,8 @@ pub struct JpegDctImage {
     pub scan_count: u16,
     /// Components in SOF declaration order, each at native resolution.
     pub components: Vec<JpegDctComponent>,
-    /// Restart-marker metadata when the stream uses a non-zero DRI interval.
+    /// Restart index for a single sequential scan with a nonzero restart
+    /// interval. Progressive and split sequential frames return `None`.
     pub restart_index: Option<RestartIndex>,
 }
 
@@ -392,8 +397,8 @@ pub struct JpegDctComponent {
     pub dequantized_blocks: Vec<[i16; 64]>,
 }
 
-/// Extract quantized and dequantized natural-order DCT blocks from a baseline
-/// sequential JPEG.
+/// Extract quantized and dequantized natural-order DCT blocks from an
+/// 8-bit baseline or progressive JPEG.
 ///
 /// The returned data remains in JPEG component space. No IDCT, chroma upsample,
 /// RGB conversion, or color transform is performed.
@@ -403,29 +408,40 @@ pub fn extract_dct_blocks(
 ) -> Result<JpegDctImage, JpegError> {
     validate_extract_options(options)?;
     let decoder = Decoder::new(bytes)?;
-    match decoder.info().color_space {
-        ColorSpace::Grayscale | ColorSpace::YCbCr | ColorSpace::Rgb => {}
-        color_space => return Err(JpegError::UnsupportedColorSpace { color_space }),
-    }
+    validate_extract_color_space(decoder.info().color_space)?;
+    validate_extract_frame(&decoder)?;
 
     let workspace_cap = decoder.decode_workspace_cap()?;
-    let planned_restart_index_bytes =
-        restart_index_allocation_bytes(decoder.info(), decoder.plan.restart_interval)?;
+    // Only a single sequential scan can have a frame-wide restart index.
+    let single_scan = decoder.progressive_plan.is_none();
+    let planned_restart_index_bytes = if single_scan {
+        restart_index_allocation_bytes(decoder.info(), decoder.plan.restart_interval)?
+    } else {
+        0
+    };
     let (coding_mode, components) = match decoder.info().sof_kind {
-        SofKind::Baseline8 if decoder.progressive_plan.is_none() => {
+        SofKind::Baseline8 if single_scan => {
             let scan_bytes = &decoder.bytes[decoder.plan.scan_offset..];
             let lifecycle = SequentialDctLifecycleMetadata::new(
                 checked_allocation_bytes::<JpegDctComponent>(decoder.info().sampling.len())?,
                 planned_restart_index_bytes,
                 workspace_cap,
             );
-            let decoded_blocks = decode_scan_dct_blocks(
+            let (decoded_blocks, scan_end) = decode_scan_dct_blocks(
                 &decoder.plan,
                 scan_bytes,
                 options.retain_quantized_blocks,
                 options.retain_dequantized_blocks,
                 lifecycle,
             )?;
+            // The restart index cannot see stray bytes before the final
+            // marker. Check them here before building the output.
+            let warnings = if decoder.plan.restart_interval.is_some() {
+                scan_end.as_slice()
+            } else {
+                &[]
+            };
+            decoder.validate_completed_warnings(warnings)?;
             (
                 JpegDctCodingMode::BaselineSequential,
                 build_sequential_components(&decoder, decoded_blocks, workspace_cap)?,
@@ -445,6 +461,7 @@ pub fn extract_dct_blocks(
                 workspace_cap,
             )?;
             let decoded_blocks = decode_progressive_dct_blocks(progressive_plan, decoder.bytes, 0)?;
+            decoder.validate_completed_warnings(&[])?;
             let coding_mode = if sof == SofKind::Progressive8 {
                 JpegDctCodingMode::Progressive
             } else {
@@ -463,14 +480,17 @@ pub fn extract_dct_blocks(
         }
         other => return Err(JpegError::NotImplemented { sof: other }),
     };
-    decoder.validate_completed_warnings(&[])?;
     let component_live_bytes = dct_component_capacity_bytes(components.capacity(), &components)?;
     ensure_dct_output_phase(
         component_live_bytes,
         planned_restart_index_bytes,
         workspace_cap,
     )?;
-    let restart_index = decoder.restart_index()?;
+    let restart_index = if single_scan {
+        decoder.restart_index()?
+    } else {
+        None
+    };
     ensure_dct_output_phase(
         component_live_bytes,
         restart_index_capacity_bytes(restart_index.as_ref())?,
@@ -1353,13 +1373,16 @@ fn build_progressive_components(
                 workspace_cap,
             )?;
         }
-        for block in quantized_i32 {
-            if retain_quantized_blocks {
-                quantized_blocks.push(quantized_i16_block(block));
-            }
-            if retain_dequantized_blocks {
-                dequantized_blocks.push(dequantize_progressive_block(block, &component.quant));
-            }
+        if retain_quantized_blocks {
+            quantized_blocks.extend(quantized_i32.iter().map(quantized_i16_block));
+        }
+        if retain_dequantized_blocks {
+            let natural_quant = natural_order_quant(&component.quant);
+            dequantized_blocks.extend(quantized_i32.iter().map(|block| {
+                let mut out = [0; 64];
+                dequantize_block(block, &natural_quant, &mut out);
+                out
+            }));
         }
         components.push(JpegDctComponent {
             component_index: component.output_index,
@@ -1414,20 +1437,6 @@ fn quantized_i16_block(block: &[i32; 64]) -> [i16; 64] {
     let mut out = [0i16; 64];
     for (dst, &value) in out.iter_mut().zip(block.iter()) {
         *dst = value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-    }
-    out
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "dequantized coefficients are explicitly clamped to i16 before storage"
-)]
-fn dequantize_progressive_block(block: &[i32; 64], quant: &[u16; 64]) -> [i16; 64] {
-    let mut out = [0i16; 64];
-    for (zigzag_idx, &natural_idx) in ZIGZAG.iter().enumerate() {
-        let value = block[usize::from(natural_idx)].wrapping_mul(i32::from(quant[zigzag_idx]));
-        out[usize::from(natural_idx)] =
-            value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
     }
     out
 }
