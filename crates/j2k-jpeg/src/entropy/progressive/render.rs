@@ -120,7 +120,7 @@ pub(crate) fn natural_order_quant(quant: &[u16; 64]) -> [u16; 64] {
 
 /// Dequantize a natural-order block with a natural-order quant table; a
 /// straight lane-wise loop the compiler vectorizes.
-fn dequantize_block(coeffs: &[i32; 64], natural_quant: &[u16; 64], out: &mut [i16; 64]) {
+pub(crate) fn dequantize_block(coeffs: &[i32; 64], natural_quant: &[u16; 64], out: &mut [i16; 64]) {
     for ((out, &coeff), &q) in out.iter_mut().zip(coeffs).zip(natural_quant) {
         *out = clamp_i16(coeff.wrapping_mul(i32::from(q)));
     }

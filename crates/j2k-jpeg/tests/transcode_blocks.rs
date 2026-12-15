@@ -133,13 +133,33 @@ fn extracts_grayscale_dct_blocks() {
 
 #[test]
 fn exposes_quantized_and_dequantized_natural_order_blocks() {
-    let image = extract_dct_blocks(
-        &fixtures::baseline_444_8x8_jpeg(),
-        DctExtractOptions::default(),
-    )
-    .expect("extract 4:4:4 DCT blocks");
-    let component = &image.components[0];
+    let cases = fixtures::scaled_matrix_cases();
+    let sample = |coding: &str| {
+        cases
+            .iter()
+            .find(|case| {
+                case.layout == "420"
+                    && case.coding == coding
+                    && case.precision == 8
+                    && case.width == 45
+            })
+            .expect("8-bit 4:2:0 fixture")
+            .jpeg
+    };
+    let baseline = fixtures::baseline_444_8x8_jpeg();
+    for bytes in [
+        baseline.as_slice(),
+        sample("progressive"),
+        sample("multiscan"),
+    ] {
+        let image = extract_dct_blocks(bytes, DctExtractOptions::default()).expect("DCT blocks");
+        for component in &image.components {
+            assert_natural_order_coefficients(component);
+        }
+    }
+}
 
+fn assert_natural_order_coefficients(component: &j2k_jpeg::transcode::JpegDctComponent) {
     assert_eq!(
         component.quantized_blocks.len(),
         component.dequantized_blocks.len()
@@ -533,6 +553,68 @@ fn extracts_progressive_ycbcr_420_dct_blocks_at_native_component_resolution() {
     assert_component(&image.components[1], (4, 4), (1, 1), (1, 1), 1);
     assert_component(&image.components[2], (4, 4), (1, 1), (1, 1), 1);
     assert!(image.restart_index.is_none());
+}
+
+#[test]
+fn multi_scan_extraction_keeps_restart_intervals_per_scan() {
+    let split = fixtures::scaled_matrix_cases()
+        .into_iter()
+        .find(|case| {
+            case.coding == "multiscan"
+                && case.layout == "444"
+                && case.precision == 8
+                && case.width == 4
+        })
+        .expect("small split sequential fixture");
+    for clean in [fixtures::progressive_8x8_jpeg(), split.jpeg.to_vec()] {
+        let expected = extract_dct_blocks(&clean, DctExtractOptions::default()).expect("clean");
+        let sos: Vec<usize> = clean
+            .windows(2)
+            .enumerate()
+            .filter_map(|(at, pair)| (pair == [0xff, 0xda]).then_some(at))
+            .collect();
+        assert_eq!(sos.len(), usize::from(expected.scan_count));
+        // Both fixtures fit in one MCU per scan. A DRI can change between
+        // scans without requiring any additional markers in the data.
+        for (first, second) in [
+            (Some(4u16), Some(0u16)),
+            (Some(0), Some(4)),
+            (Some(4), None),
+            (None, Some(4)),
+        ] {
+            let mut bytes = clean.clone();
+            for (at, interval) in [(sos[1], second), (sos[0], first)] {
+                if let Some(interval) = interval {
+                    let [hi, lo] = interval.to_be_bytes();
+                    bytes.splice(at..at, [0xff, 0xdd, 0x00, 0x04, hi, lo]);
+                }
+            }
+            let label = format!("{:?} DRI {first:?} then {second:?}", expected.coding_mode);
+            let image = extract_dct_blocks(&bytes, DctExtractOptions::default()).expect(&label);
+            assert_eq!(image.components, expected.components, "{label}");
+            assert_eq!(image.restart_index, None, "{label}");
+            let window = McuRect {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            };
+            for windows in [&[][..], &[window]] {
+                for options in [
+                    DctExtractOptions::default(),
+                    DctExtractOptions::quantized_only(),
+                ] {
+                    let estimate =
+                        |input: &[u8]| estimate_dct_windows(input, windows, options).expect(&label);
+                    assert_eq!(
+                        estimate(&bytes),
+                        estimate(&clean),
+                        "{label} {windows:?} {options:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

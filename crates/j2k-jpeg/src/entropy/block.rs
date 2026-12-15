@@ -81,18 +81,14 @@ impl CoefficientBlock {
         self.coeffs[0] = value;
     }
 
-    #[expect(
-        clippy::inline_always,
-        reason = "measured entropy-block hot path requires cross-helper inlining"
-    )]
-    #[inline(always)]
+    #[cfg(test)]
     fn store(&mut self, idx: usize, value: i16) {
         self.coeffs[idx] = value;
         self.ac_written = true;
     }
 
-    /// [`Self::store`] without the flag store; the caller records any AC
-    /// store once with [`Self::mark_ac_written`] after its coefficient loop.
+    /// Write a coefficient without setting the AC flag. The caller records
+    /// AC activity once with [`Self::mark_ac_written`] after the loop.
     #[expect(
         clippy::inline_always,
         reason = "measured entropy-block hot path requires cross-helper inlining"
@@ -313,40 +309,33 @@ pub(crate) fn decode_block_quantized_into<const N: usize>(
     })
 }
 
+/// Write both coefficient forms into two fresh, zeroed output blocks.
+/// Multiply before clamping so both outputs use the full decoded value.
 #[expect(
     clippy::inline_always,
     reason = "measured entropy-block hot path requires cross-helper inlining"
 )]
 #[inline(always)]
-pub(crate) fn decode_block_quantized_and_dequantized_with_activity<const N: usize>(
+pub(crate) fn decode_block_quantized_and_dequantized_into<const N: usize>(
     br: &mut BitReader<'_>,
     dc_table: DcHuffmanTable<'_, N>,
     ac_table: AcHuffmanTable<'_, N>,
     prev_dc: &mut i32,
     quant: &[u16; 64],
-    quantized_block: &mut CoefficientBlock,
-    dequantized_block: &mut CoefficientBlock,
-) -> Result<BlockActivity, JpegError> {
-    quantized_block.clear_touched();
-    dequantized_block.clear_touched();
-
-    // DC.
+    quantized_block: &mut [i16; 64],
+    dequantized_block: &mut [i16; 64],
+) -> Result<(), JpegError> {
     let diff = dc_table.decode_fast_dc(br)?;
     *prev_dc = prev_dc.wrapping_add(diff);
-    quantized_block.store_dc(clamp_i16(*prev_dc));
-    let dc_dequant = (*prev_dc).wrapping_mul(i32::from(quant[0]));
-    dequantized_block.store_dc(clamp_i16(dc_dequant));
+    quantized_block[0] = clamp_i16(*prev_dc);
+    dequantized_block[0] = clamp_i16((*prev_dc).wrapping_mul(i32::from(quant[0])));
 
-    let mut ac_index_or = 0usize;
     drive_ac_fast::<N, false, _>(br, ac_table, |k, value| {
-        let natural_idx = ZIGZAG[k] as usize;
-        quantized_block.store(natural_idx, clamp_i16(value));
-        let dequant = value.wrapping_mul(i32::from(quant[k]));
-        dequantized_block.store(natural_idx, clamp_i16(dequant));
-        ac_index_or |= natural_idx;
+        let index = ZIGZAG[k] as usize;
+        quantized_block[index] = clamp_i16(value);
+        dequantized_block[index] = clamp_i16(value.wrapping_mul(i32::from(quant[k])));
         Ok(())
-    })?;
-    Ok(activity_from_ac_indices(ac_index_or))
+    })
 }
 
 #[expect(

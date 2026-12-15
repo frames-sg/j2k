@@ -610,6 +610,40 @@ fn restart_index_matches_decode_at_the_end_of_the_scan() {
     }
 }
 
+#[test]
+fn restart_coded_extraction_matches_strict_decode_at_the_end_of_the_scan() {
+    use j2k_jpeg::transcode::{extract_dct_blocks, DctExtractOptions};
+
+    for (name, clean, fmt) in restart_seeds() {
+        let extract = |bytes: &[u8]| extract_dct_blocks(bytes, DctExtractOptions::quantized_only());
+        let expected = extract(&clean).expect("clean coefficients");
+        for case in jpeg_scan_tail_cases() {
+            let bytes = with_jpeg_scan_tail(&clean, &case.tail);
+            let label = format!("{name} {}", case.name);
+            // Extraction reads the entropy data too, so it can detect stray
+            // bytes before the final marker that the index alone cannot see.
+            let decoded = decode(&bytes, true, DecodeRequest::full(fmt));
+            match (decoded, extract(&bytes)) {
+                (Ok(_), Ok(image)) => {
+                    assert_eq!(image.components, expected.components, "{label}");
+                    assert_eq!(image.restart_index, expected.restart_index, "{label}");
+                }
+                (Err(decoded), Err(error)) => {
+                    assert!(
+                        same_error(&decoded, &error),
+                        "{label}: {decoded:?} {error:?}"
+                    );
+                }
+                (decoded, extracted) => panic!(
+                    "{label}: decode {:?}, extract {:?}",
+                    decoded.map(|_| ()),
+                    extracted.map(|_| ())
+                ),
+            }
+        }
+    }
+}
+
 /// Decoding's error and another route's are the same error. Some decode
 /// routes report an unexpected marker's offset within the scan data rather
 /// than the input, so only its marker is compared.
