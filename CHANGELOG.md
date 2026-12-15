@@ -145,6 +145,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- TIFF JPEG tiles with fill bytes before the end marker now pass restart
+  validation. Scan ranges exclude fill bytes before a marker or at the
+  end of the input. For tiles with valid dimensions, preparation reads
+  the compressed scan only when checking restart order, in a single pass.
+
 - JPEG coefficient extraction now supports progressive and split sequential
   images with restart intervals and returns a restart index only for
   single-scan images. It rejects stray data after a restart-coded scan

@@ -137,44 +137,76 @@ fn block_may_hold_marker(window: &[u8; STUFFED_BLOCK_BYTES + 1]) -> bool {
         })
 }
 
-/// [`next_entropy_marker`] for walks that reject input ending inside a fill
-/// run: the next marker's `(code_pos, code)`.
-pub(crate) fn next_entropy_marker_code(
-    bytes: &[u8],
-    pos: usize,
-) -> Result<Option<(usize, u8)>, JpegError> {
-    match next_entropy_marker(bytes, pos) {
-        None => Ok(None),
-        Some(EntropyMarker::Unterminated { fill_start }) => Err(JpegError::Truncated {
-            offset: fill_start,
-            expected: 1,
-        }),
-        Some(EntropyMarker::Marker { code_pos, code, .. }) => Ok(Some((code_pos, code))),
-    }
+/// How the entropy-coded data of a scan ends, as [`scan_data_end`] finds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScanDataEnd {
+    /// A marker other than a restart marker follows the data. The data ends
+    /// at `data_end`, the first of any `0xFF` fill bytes before the marker
+    /// (T.81 B.1.1.2); the marker's own `0xFF` is at `marker_offset`.
+    Marker {
+        data_end: usize,
+        marker_offset: usize,
+        code: u8,
+    },
+    /// The input ends first, after the data or inside a run of fill bytes
+    /// that starts at `data_end`: the scan has no EOI.
+    EndOfInput { data_end: usize },
 }
 
-pub(crate) fn next_marker_after_entropy(
-    bytes: &[u8],
-    mut pos: usize,
-) -> Result<Option<(usize, u8)>, JpegError> {
+/// Where the entropy-coded data that starts at `pos` ends, read past its
+/// restart markers the way decoding reads a scan.
+pub(crate) fn scan_data_end(bytes: &[u8], mut pos: usize) -> ScanDataEnd {
     loop {
         match next_entropy_marker(bytes, pos) {
-            None => return Ok(None),
-            Some(EntropyMarker::Unterminated { .. }) => {
-                return Err(JpegError::Truncated {
-                    offset: bytes.len(),
-                    expected: 1,
-                });
+            None => {
+                return ScanDataEnd::EndOfInput {
+                    data_end: bytes.len(),
+                }
+            }
+            Some(EntropyMarker::Unterminated { fill_start }) => {
+                return ScanDataEnd::EndOfInput {
+                    data_end: fill_start,
+                };
             }
             Some(EntropyMarker::Marker {
                 code_pos,
                 code: 0xD0..=0xD7,
                 ..
             }) => pos = code_pos + 1,
-            Some(EntropyMarker::Marker { code_pos, code, .. }) => {
-                return Ok(Some((code_pos - 1, code)));
+            Some(EntropyMarker::Marker {
+                fill_start,
+                code_pos,
+                code,
+            }) => {
+                return ScanDataEnd::Marker {
+                    data_end: fill_start,
+                    marker_offset: code_pos - 1,
+                    code,
+                };
             }
         }
+    }
+}
+
+/// [`scan_data_end`] for the walk between the scans of a progressive or
+/// split frame: the `(offset, code)` of the marker after the data, `None`
+/// when the input ends straight after it, and [`JpegError::Truncated`] when
+/// it ends inside fill bytes.
+pub(crate) fn next_marker_after_entropy(
+    bytes: &[u8],
+    pos: usize,
+) -> Result<Option<(usize, u8)>, JpegError> {
+    match scan_data_end(bytes, pos) {
+        ScanDataEnd::Marker {
+            marker_offset,
+            code,
+            ..
+        } => Ok(Some((marker_offset, code))),
+        ScanDataEnd::EndOfInput { data_end } if data_end == bytes.len() => Ok(None),
+        ScanDataEnd::EndOfInput { .. } => Err(JpegError::Truncated {
+            offset: bytes.len(),
+            expected: 1,
+        }),
     }
 }
 

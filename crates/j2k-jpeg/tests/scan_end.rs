@@ -718,3 +718,90 @@ fn restart_index_reports_missing_restarts_at_the_marker_offset() {
         }
     }
 }
+
+#[test]
+fn tile_preparation_requires_a_scan_even_without_restart_validation() {
+    use j2k_jpeg::{find_scan_ranges, prepare_tiff_jpeg_tile, JpegTilePrepareOptions, MarkerKind};
+
+    let mut tile = baseline(j2k_jpeg::JpegSubsampling::Gray, (24, 16), None);
+    let scan = find_scan_ranges(&tile).expect("clean ranges");
+    tile.truncate(scan.sos_marker_offset);
+    tile.extend_from_slice(&[0xff, 0xd9]);
+    assert_eq!(
+        prepare_tiff_jpeg_tile(&tile, None, JpegTilePrepareOptions::default()).unwrap_err(),
+        JpegError::MissingMarker {
+            marker: MarkerKind::Sos
+        }
+    );
+}
+
+#[test]
+fn tile_preparation_ends_the_scan_data_where_decoding_does() {
+    use j2k_jpeg::{
+        find_scan_ranges, iter_segments, prepare_tiff_jpeg_tile, JpegTilePrepareOptions,
+    };
+    let gray = (
+        "gray without restarts",
+        baseline(j2k_jpeg::JpegSubsampling::Gray, (24, 16), None),
+        PixelFormat::Gray8,
+    );
+    for (name, clean, fmt) in restart_seeds().into_iter().chain([gray]) {
+        let data_end = clean.len() - 2;
+        let ranges = find_scan_ranges(&clean).expect("clean ranges");
+        assert_eq!(ranges.entropy_range.end, data_end, "{name}");
+        for case in jpeg_scan_tail_cases() {
+            let label = format!("{name} {}", case.name);
+            let bytes = with_jpeg_scan_tail(&clean, &case.tail);
+            if decode(&bytes, false, DecodeRequest::full(fmt)).is_err() {
+                continue;
+            }
+            // Every tile lenient decoding accepts is prepared, and every
+            // tile strict decoding accepts passes restart validation too.
+            let strict = decode(&bytes, true, DecodeRequest::full(fmt)).is_ok();
+            for validate_restart_markers in [false, true] {
+                let options = JpegTilePrepareOptions {
+                    validate_restart_markers,
+                    ..JpegTilePrepareOptions::default()
+                };
+                let prepared = prepare_tiff_jpeg_tile(&bytes, None, options);
+                if strict || !validate_restart_markers {
+                    let tile = prepared.unwrap_or_else(|error| {
+                        panic!(
+                            "{label} validate_restart_markers={validate_restart_markers}: {error}"
+                        )
+                    });
+                    assert_eq!(tile.as_bytes(), bytes, "{label}");
+                }
+            }
+            // The segment iterator ends a scan's data the same way; after a
+            // segment that follows the scan it still needs a marker.
+            let has_segment = case
+                .tail
+                .windows(2)
+                .any(|pair| pair[0] == 0xff && matches!(pair[1], 0xdc | 0xe0..=0xef | 0xfe));
+            if !has_segment {
+                assert!(
+                    iter_segments(&bytes).all(|segment| segment.is_ok()),
+                    "{label}: segments"
+                );
+            }
+            let ranges =
+                find_scan_ranges(&bytes).unwrap_or_else(|error| panic!("{label}: {error}"));
+            // Fill bytes, a marker, or the end of the input straight after
+            // the data end it there. Restart markers belong to the scan's
+            // data as the ranges report it; only its geometry tells one past
+            // the last MCU apart.
+            let first_code = case.tail.iter().find(|&&byte| byte != 0xff);
+            if case.tail.first().is_none_or(|&byte| byte == 0xff)
+                && !matches!(first_code, Some(0xd0..=0xd7))
+            {
+                assert_eq!(ranges.entropy_range.end, data_end, "{label}");
+            }
+            let eoi = bytes.len() - 2;
+            let ends_in_eoi = bytes[eoi..] == [0xff, 0xd9] && ranges.entropy_range.end == data_end;
+            if ends_in_eoi && case.tail.iter().skip_while(|&&byte| byte == 0xff).count() == 1 {
+                assert_eq!(ranges.eoi_marker_offset, Some(eoi), "{label}");
+            }
+        }
+    }
+}
