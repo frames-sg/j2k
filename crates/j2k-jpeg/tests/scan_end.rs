@@ -545,3 +545,142 @@ fn extraneous_data_after_an_earlier_scan_of_a_split_lossless_frame_needs_recover
         }
     }
 }
+
+/// An index cannot separate leading junk from the final entropy interval.
+fn without_leading_junk(tail: &[u8]) -> &[u8] {
+    let marker = tail
+        .windows(2)
+        .position(|pair| pair[0] == 0xff && pair[1] != 0x00);
+    &tail[marker.unwrap_or(tail.len())..]
+}
+
+fn restart_seeds() -> [(&'static str, Vec<u8>, PixelFormat); 2] {
+    [
+        (
+            "gray",
+            j2k_test_support::restart_coded_grayscale_jpeg(24, 8),
+            PixelFormat::Gray8,
+        ),
+        (
+            "4:2:0",
+            baseline(j2k_jpeg::JpegSubsampling::Ybr420, (48, 32), Some(2)),
+            PixelFormat::Rgb8,
+        ),
+    ]
+}
+
+#[test]
+fn restart_index_matches_decode_at_the_end_of_the_scan() {
+    for (name, clean, fmt) in restart_seeds() {
+        let index = JpegView::parse(&clean)
+            .and_then(|view| view.restart_index())
+            .expect("clean scan")
+            .expect("restart index");
+        assert!(index.segments.len() > 1);
+        for case in jpeg_scan_tail_cases() {
+            let bytes = with_jpeg_scan_tail(&clean, &case.tail);
+            // The index only reads markers. Bytes before the first marker
+            // still belong to the last interval from its point of view.
+            let marker_tail = with_jpeg_scan_tail(&clean, without_leading_junk(&case.tail));
+            for strict in [true, false] {
+                let label = format!("{name} {} strict={strict}", case.name);
+                let decoded = decode(&marker_tail, strict, DecodeRequest::full(fmt));
+                let options = DecodeOptions::default().with_strict(strict);
+                let indexed = JpegView::parse_with_options(&bytes, options)
+                    .and_then(|view| view.restart_index());
+                if strict {
+                    assert_eq!(
+                        JpegView::parse(&bytes).and_then(|view| view.restart_index()),
+                        indexed,
+                        "{label}"
+                    );
+                }
+                match (decoded, indexed) {
+                    (Ok(_), Ok(Some(got))) => assert_eq!(got, index, "{label}"),
+                    (Err(decoded), Err(got)) => {
+                        assert!(same_error(&decoded, &got), "{label}: {decoded:?} {got:?}");
+                    }
+                    (decoded, indexed) => panic!(
+                        "{label}: decode {:?}, index {indexed:?}",
+                        decoded.map(|_| ())
+                    ),
+                }
+            }
+        }
+    }
+}
+
+/// Decoding's error and another route's are the same error. Some decode
+/// routes report an unexpected marker's offset within the scan data rather
+/// than the input, so only its marker is compared.
+fn same_error(decoded: &JpegError, other: &JpegError) -> bool {
+    match (decoded, other) {
+        (
+            JpegError::UnexpectedMarker { found, .. },
+            JpegError::UnexpectedMarker { found: other, .. },
+        ) => found == other,
+        (decoded, other) => decoded == other,
+    }
+}
+
+#[test]
+fn restart_index_reports_missing_restarts_at_the_marker_offset() {
+    for (name, clean, fmt) in restart_seeds() {
+        let sos = clean
+            .windows(2)
+            .rposition(|pair| pair == [0xff, 0xda])
+            .expect("SOS");
+        let last_restart = clean
+            .windows(2)
+            .rposition(|pair| pair[0] == 0xff && (0xd0..=0xd7).contains(&pair[1]))
+            .filter(|&at| at > sos)
+            .expect("a restart marker");
+        let short = &clean[..last_restart];
+        for (tail_name, tail) in [
+            ("EOI", &[0xff, 0xd9][..]),
+            ("fill EOI", &[0xff, 0xff, 0xd9]),
+            ("COM", &[0xff, 0xfe, 0x00, 0x04, b'h', b'i', 0xff, 0xd9]),
+            ("APP1", &[0xff, 0xe1, 0x00, 0x04, b'h', b'i', 0xff, 0xd9]),
+            ("DNL", &[0xff, 0xdc, 0x00, 0x04, 0x00, 0x08, 0xff, 0xd9]),
+            ("DHT", &[0xff, 0xc4, 0x00, 0x04, 0x00, 0x00, 0xff, 0xd9]),
+            ("end", &[]),
+        ] {
+            let bytes = [short, tail].concat();
+            for strict in [true, false] {
+                let label = format!("{name} {tail_name} strict={strict}");
+                let decoded = decode(&bytes, strict, DecodeRequest::full(fmt))
+                    .map(|_| ())
+                    .expect_err(&label);
+                assert!(
+                    matches!(
+                        decoded,
+                        JpegError::RestartMismatch { .. } | JpegError::UnexpectedEoi { .. }
+                    ),
+                    "{label}: {decoded:?}"
+                );
+                let options = DecodeOptions::default().with_strict(strict);
+                let indexed = JpegView::parse_with_options(&bytes, options)
+                    .and_then(|view| view.restart_index())
+                    .expect_err(&label);
+
+                match decoded {
+                    JpegError::RestartMismatch {
+                        expected, found, ..
+                    } => {
+                        let marker = tail.iter().position(|b| *b != 0xff).expect("marker code");
+                        assert_eq!(
+                            indexed,
+                            JpegError::RestartMismatch {
+                                offset: short.len() + marker - 1,
+                                expected,
+                                found
+                            },
+                            "{label}"
+                        );
+                    }
+                    _ => assert_eq!(decoded, indexed, "{label}"),
+                }
+            }
+        }
+    }
+}
