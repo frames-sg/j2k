@@ -993,6 +993,109 @@ fn tem_before_the_first_scan_preserves_header_and_pixels() {
     }
 }
 
+/// `Info::mcu_geometry` is the grid `restart_interval` counts in, so a
+/// planner can combine them: a single-scan stream holds
+/// `(count - 1) / restart_interval` restart markers. A lossless (SOF3) MCU
+/// is `max_h x max_v` samples, one sample per data unit, where the grid used
+/// to be reported in 8x8 blocks as for DCT frames.
+#[test]
+fn mcu_geometry_is_the_grid_restart_intervals_count() {
+    let cases = [
+        (
+            "baseline 4:2:0",
+            fixtures::baseline_420_restart_32x16_jpeg(),
+        ),
+        ("baseline gray", restart_coded_grayscale_jpeg(24, 8)),
+        (
+            "extended12 4:2:2",
+            fixtures::extended_12bit_ycbcr_422_restart_32x8_jpeg(),
+        ),
+        (
+            "lossless gray",
+            fixtures::lossless_restart_predictor_grayscale_3x3_jpeg(1),
+        ),
+        (
+            "lossless rgb",
+            fixtures::lossless_restart_predictor_rgb_3x3_jpeg(2),
+        ),
+        (
+            "lossless 4:2:2",
+            fixtures::lossless_rgb_8bit_422_restart_4x2_jpeg(1),
+        ),
+        (
+            "lossless 4:2:0",
+            fixtures::lossless_ycbcr_8bit_420_restart_4x4_jpeg(1),
+        ),
+    ];
+    for (name, bytes) in cases {
+        let info = Decoder::inspect(&bytes).expect("inspect");
+        assert_eq!(
+            &info,
+            Decoder::new(&bytes).expect("decoder").info(),
+            "{name}"
+        );
+        let interval = u32::from(info.restart_interval.expect("restart interval"));
+        let markers = bytes[scan_data_offset(&bytes)..]
+            .windows(2)
+            .filter(|pair| pair[0] == 0xff && (0xd0..=0xd7).contains(&pair[1]))
+            .count();
+        let geometry = info.mcu_geometry;
+        let layout = info.to_core_info().coded_unit_layout.expect("coded units");
+        assert_eq!(
+            (
+                layout.unit_width,
+                layout.unit_height,
+                layout.units_x,
+                layout.units_y
+            ),
+            (
+                geometry.width,
+                geometry.height,
+                geometry.columns,
+                geometry.rows
+            ),
+            "{name}"
+        );
+        assert_eq!(
+            u32::try_from(markers).expect("count"),
+            (geometry.count - 1) / interval,
+            "{name}: {geometry:?}"
+        );
+        let unit = if info.sof_kind == SofKind::Lossless {
+            1
+        } else {
+            8
+        };
+        assert_eq!(
+            (geometry.width, geometry.height),
+            (
+                u32::from(info.sampling.max_h) * unit,
+                u32::from(info.sampling.max_v) * unit
+            ),
+            "{name}"
+        );
+        assert_eq!(
+            (geometry.columns, geometry.rows),
+            (
+                info.dimensions.0.div_ceil(geometry.width),
+                info.dimensions.1.div_ceil(geometry.height)
+            ),
+            "{name}"
+        );
+    }
+    let info = Decoder::inspect(&fixtures::lossless_predictor_rgb_3x3_jpeg(1)).expect("inspect");
+    assert_eq!(
+        info.mcu_geometry,
+        McuGeometry {
+            width: 1,
+            height: 1,
+            columns: 3,
+            rows: 3,
+            count: 9,
+        }
+    );
+}
+
 #[test]
 fn inspect_treats_dri_zero_as_no_restart_interval() {
     let info = Decoder::inspect(&minimal_baseline_jpeg_with_restart_interval(0)).unwrap();

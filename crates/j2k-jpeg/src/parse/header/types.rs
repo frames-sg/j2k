@@ -67,6 +67,7 @@ impl ParsedHeader {
         )
     }
 
+    #[inline]
     pub(crate) fn info(&self) -> Info {
         Info {
             dimensions: self.dimensions,
@@ -75,7 +76,7 @@ impl ParsedHeader {
             sof_kind: self.sof_kind,
             bit_depth: self.bit_depth,
             restart_interval: self.restart_interval,
-            mcu_geometry: McuGeometry::from_sampling(self.dimensions, self.sampling),
+            mcu_geometry: McuGeometry::for_frame(self.sof_kind, self.dimensions, self.sampling),
             scan_count: self.scan_count,
         }
     }

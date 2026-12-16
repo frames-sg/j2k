@@ -145,6 +145,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- Lossless JPEG inspection and decoding now report the minimum coded unit
+  grid in samples. The JPEG-to-HTJ2K transcoder reports unsupported lossless
+  JPEG input before estimating memory for DCT blocks.
+
 - TIFF JPEG tile preparation now accepts empty quantization and Huffman
   table segments and rejects zero quantization values, as the decoder does.
   It checks the frame and the tables together in one pass over the header.

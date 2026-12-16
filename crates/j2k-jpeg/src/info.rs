@@ -167,7 +167,15 @@ impl SamplingFactors {
     }
 }
 
-/// Minimum coded unit geometry derived from SOF sampling factors.
+/// Minimum coded unit (MCU) grid of a frame's interleaved scans.
+///
+/// An MCU is `max_h` by `max_v` data units of [`Info::sampling`], where a
+/// data unit is an 8x8 block in DCT frames and one sample in lossless (SOF3)
+/// frames (T.81 A.2, H.1.1). In a frame coded in one scan,
+/// [`Info::restart_interval`] counts these MCUs. A scan that codes one
+/// component of several counts that component's data units instead (T.81
+/// A.2.2), so in a progressive frame, or one that codes its components in
+/// separate scans, the interval may count other units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct McuGeometry {
     /// MCU width in output pixels.
@@ -211,11 +219,22 @@ pub struct RestartSegment {
 }
 
 impl McuGeometry {
-    pub(crate) fn from_sampling(dimensions: (u32, u32), sampling: SamplingFactors) -> Self {
-        let width = u32::from(sampling.max_h) * 8;
-        let height = u32::from(sampling.max_v) * 8;
-        let columns = dimensions.0.div_ceil(width);
-        let rows = dimensions.1.div_ceil(height);
+    /// The MCU grid of a `sof_kind` frame of `dimensions` that decodes with
+    /// `sampling`.
+    pub(crate) fn for_frame(
+        sof_kind: SofKind,
+        dimensions: (u32, u32),
+        sampling: SamplingFactors,
+    ) -> Self {
+        let data_unit = if sof_kind == SofKind::Lossless { 1 } else { 8 };
+        let width = u32::from(sampling.max_h) * data_unit;
+        let height = u32::from(sampling.max_v) * data_unit;
+        // An unsubsampled lossless scan has one MCU per pixel.
+        let (columns, rows) = if (width, height) == (1, 1) {
+            dimensions
+        } else {
+            (dimensions.0.div_ceil(width), dimensions.1.div_ceil(height))
+        };
         Self {
             width,
             height,
@@ -467,7 +486,7 @@ pub struct Info {
     /// Restart interval in MCUs for the first scan. A missing or zero
     /// interval gives `None`. Later DRI markers affect only later scans.
     pub restart_interval: Option<u16>,
-    /// Derived MCU geometry for the image.
+    /// Frame grid in minimum coded units. See [`McuGeometry`] for restart intervals.
     pub mcu_geometry: McuGeometry,
     /// Scan count. For progressive or split frames, inspection counts SOS
     /// markers in the available input, including the first scan.

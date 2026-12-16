@@ -14,7 +14,7 @@ fn lossless_info(dimensions: (u32, u32), sampling: &[(u8, u8)], bit_depth: u8) -
         sof_kind: SofKind::Lossless,
         bit_depth,
         restart_interval: None,
-        mcu_geometry: McuGeometry::from_sampling(dimensions, sampling),
+        mcu_geometry: McuGeometry::for_frame(SofKind::Lossless, dimensions, sampling),
         scan_count: 1,
     }
 }

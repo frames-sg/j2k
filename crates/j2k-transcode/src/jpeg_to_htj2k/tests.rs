@@ -39,6 +39,57 @@ fn batch_preserves_an_individually_oversized_header_as_a_tile_error() {
     ));
 }
 
+/// A lossless gray JPEG header of `dimensions`; nothing reads its scan.
+fn lossless_gray_jpeg(dimensions: (u16, u16)) -> Vec<u8> {
+    let encoded = j2k_jpeg::encode_jpeg_lossless(
+        j2k_jpeg::JpegLosslessSamples::Gray8 {
+            data: &[0; 64],
+            width: 8,
+            height: 8,
+        },
+        j2k_jpeg::JpegLosslessEncodeOptions::new(8),
+    )
+    .expect("encode lossless seed")
+    .data;
+    rewrite_sof_dimensions(&encoded, dimensions).expect("rewrite lossless SOF")
+}
+
+/// A lossless JPEG has no DCT coefficients to transcode, whatever its size.
+/// It is rejected before the workspace estimate, which counts 8x8 blocks.
+#[test]
+fn lossless_jpeg_is_not_supported_at_any_size() {
+    for dimensions in [(8, 8), (2_000, 2_000), (65_500, 65_500)] {
+        let jpeg = lossless_gray_jpeg(dimensions);
+        let single = jpeg_to_htj2k(&jpeg, &JpegToHtj2kOptions::lossless_53());
+        assert!(
+            matches!(
+                single,
+                Err(JpegToHtj2kError::Jpeg(
+                    j2k_jpeg::JpegError::NotImplemented {
+                        sof: j2k_jpeg::SofKind::Lossless
+                    }
+                ))
+            ),
+            "{dimensions:?}: {single:?}"
+        );
+        let inputs = [JpegTileBatchInput { bytes: &jpeg }];
+        let batch = jpeg_to_htj2k_batch(&inputs, &JpegToHtj2kOptions::lossless_53())
+            .expect("an unsupported tile remains a per-tile failure");
+        assert!(
+            matches!(
+                batch.tiles.as_slice(),
+                [Err(JpegToHtj2kError::Jpeg(
+                    j2k_jpeg::JpegError::NotImplemented {
+                        sof: j2k_jpeg::SofKind::Lossless
+                    }
+                ))]
+            ),
+            "{dimensions:?} batch: {:?}",
+            batch.tiles
+        );
+    }
+}
+
 #[test]
 fn batch_rejects_valid_header_plans_that_exceed_the_aggregate_cap() {
     let jpeg = rewrite_sof_dimensions(JPEG_GRAYSCALE_8X8, (4096, 4096))
