@@ -102,6 +102,35 @@ fn encode_case_samples(case: JpegEncodeMatrixCase, data: &[u8]) -> Vec<u8> {
         .data
 }
 
+#[test]
+fn restart_index_matches_padded_frame_geometry() {
+    for (case, frame) in j2k_test_support::jpeg_encode_padded_cases() {
+        let pixels = j2k_test_support::replicate_edges(
+            &case.samples(),
+            (case.width, case.height),
+            case.channels(),
+            frame,
+        );
+        let padded = JpegEncodeMatrixCase {
+            width: frame.0,
+            height: frame.1,
+            ..case
+        };
+        let bytes = encode_case_samples(padded, &pixels);
+        let view = j2k_jpeg::JpegView::parse(&bytes).expect("padded frame");
+        assert_eq!(view.info().dimensions, frame);
+        let index = view.restart_index().expect("valid restart markers");
+        let Some(interval) = case.restart_interval else {
+            assert!(index.is_none());
+            continue;
+        };
+        let index = index.expect("restart interval");
+        let count = view.info().mcu_geometry.count.div_ceil(u32::from(interval));
+        assert_eq!(index.segments.len(), count as usize, "{frame:?}");
+        assert_eq!(index.segments.len(), count_restart_markers(&bytes) + 1);
+    }
+}
+
 /// The CPU encoder produces the bytes every baseline backend produces. Its
 /// SIMD and scalar transforms all yield the integer coefficients of
 /// `j2k_codec_math::jpeg::fdct`, so the golden holds on every target.

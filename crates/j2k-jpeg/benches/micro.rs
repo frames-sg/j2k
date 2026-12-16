@@ -7,8 +7,10 @@ use j2k_jpeg::bench_support::{
     bench_huffman_scan, bench_idct_reference_block, BenchColorRowScratch, BenchGrayRowScratch,
     BenchHuffmanState, BenchRgb420RowPairScratch, BenchRgbRowScratch, BenchUpsampleH2V2Scratch,
 };
-use j2k_jpeg::{Decoder, SofKind};
-use j2k_test_support::{collect_jpeg_paths, paths_from_env, JPEG_BASELINE_420_16X16};
+use j2k_jpeg::{Decoder, JpegView, SofKind};
+use j2k_test_support::{
+    collect_jpeg_paths, paths_from_env, JPEG_BASELINE_420_16X16, JPEG_BASELINE_444_RESTART_67X45,
+};
 
 #[expect(
     clippy::too_many_lines,
@@ -21,6 +23,17 @@ fn bench_micro(c: &mut Criterion) {
         b.iter(|| {
             let info = Decoder::inspect(small).expect("j2k inspect");
             std::hint::black_box(info);
+        });
+    });
+
+    // Time the marker walk and index allocation independently of header parsing.
+    let view = JpegView::parse(JPEG_BASELINE_444_RESTART_67X45).expect("restart fixture");
+    c.bench_function("micro/restart_index_444", |b| {
+        b.iter(|| {
+            std::hint::black_box(&view)
+                .restart_index()
+                .expect("valid restart markers")
+                .expect("nonzero restart interval")
         });
     });
 
