@@ -1037,7 +1037,7 @@ mod tests {
             sof_kind: SofKind::Baseline8,
             bit_depth: 8,
             restart_interval: None,
-            mcu_geometry: McuGeometry::from_sampling((16, 16), sampling),
+            mcu_geometry: McuGeometry::for_frame(SofKind::Baseline8, (16, 16), sampling),
             scan_count: 1,
         }
     }

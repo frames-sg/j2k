@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use j2k_jpeg::{Decoder, Info, SofKind};
+use j2k_jpeg::{Decoder, Info, JpegError, SofKind};
 
 use super::{JpegToHtj2kCoefficientPath, JpegToHtj2kError, JpegToHtj2kOptions};
 use crate::allocation::{
@@ -38,6 +38,14 @@ fn workspace_from_info(
     info: &Info,
     options: &JpegToHtj2kOptions,
 ) -> Result<JpegTranscodeWorkspace, JpegToHtj2kError> {
+    // A lossless frame has no DCT blocks, and its MCU grid counts samples.
+    // Reject it as extraction does, before estimating anything from it.
+    if info.sof_kind == SofKind::Lossless {
+        return Err(JpegError::NotImplemented {
+            sof: SofKind::Lossless,
+        }
+        .into());
+    }
     let JpegWorkspaceGeometry {
         total_blocks,
         total_samples,
