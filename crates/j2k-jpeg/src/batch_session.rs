@@ -425,62 +425,7 @@ impl JpegBatchSession {
         fmt: PixelFormat,
         decode_options: DecodeOptions,
     ) -> Result<Vec<DecodeOutcome>, TileBatchError> {
-        if jobs.is_empty() {
-            return Ok(Vec::new());
-        }
-        let job_count = jobs.len();
-        let planning_metadata = self.prepare_job_planning(job_count)?;
-        let plans = plan_regular_jobs(
-            jobs,
-            planning_metadata,
-            &mut self.workers,
-            |job, ctx, external_live_bytes| {
-                planned_jpeg_tile_decode_live_bytes(
-                    job.input,
-                    ctx,
-                    fmt,
-                    None,
-                    job.scale,
-                    decode_options,
-                    external_live_bytes,
-                )
-            },
-        )?;
-        let batch = self.prepare_batch::<DecodeOutcome, DecodeOutcome>(
-            &plans,
-            vec_capacity_bytes(&plans)?,
-            min_output_len(jobs),
-        )?;
-        let planned_jobs = &plans;
-        let decode_chunk =
-            |worker: &mut WorkerSlot,
-             start_index: usize,
-             chunk: &mut [_],
-             results: &mut [BatchResultSlot<DecodeOutcome>]| {
-                let chunk_plans = planned_job_chunk(planned_jobs, start_index, chunk.len())?;
-                worker.decode_tile_scaled_job_chunk(
-                    chunk,
-                    results,
-                    chunk_plans,
-                    fmt,
-                    decode_options,
-                )
-            };
-        let results = run_chunks(
-            &self.workers,
-            jobs,
-            batch,
-            &BatchThreads::for_batch(batch.worker_count),
-            decode_chunk,
-        )?;
-        let retained = retained_live_bytes(
-            &self.workers,
-            vec_capacity_bytes(&self.workers)?,
-            vec_capacity_bytes(&plans)?,
-            &results,
-            decode_outcome_retained_bytes,
-        )?;
-        collect_results(job_count, results, retained)
+        self.decode_scaled_jobs(jobs, fmt, decode_options)
     }
 
     /// Decode scaled JPEG tile regions into caller-owned output buffers.
@@ -507,6 +452,15 @@ impl JpegBatchSession {
         fmt: PixelFormat,
         decode_options: DecodeOptions,
     ) -> Result<Vec<DecodeOutcome>, TileBatchError> {
+        self.decode_scaled_jobs(jobs, fmt, decode_options)
+    }
+
+    fn decode_scaled_jobs<T: worker::ScaledTileJob>(
+        &mut self,
+        jobs: &mut [T],
+        fmt: PixelFormat,
+        decode_options: DecodeOptions,
+    ) -> Result<Vec<DecodeOutcome>, TileBatchError> {
         if jobs.is_empty() {
             return Ok(Vec::new());
         }
@@ -517,12 +471,13 @@ impl JpegBatchSession {
             planning_metadata,
             &mut self.workers,
             |job, ctx, external_live_bytes| {
+                let (input, roi, scale) = job.request();
                 planned_jpeg_tile_decode_live_bytes(
-                    job.input,
+                    input,
                     ctx,
                     fmt,
-                    Some(job.roi.into()),
-                    job.scale,
+                    roi,
+                    scale,
                     decode_options,
                     external_live_bytes,
                 )
@@ -533,20 +488,14 @@ impl JpegBatchSession {
             vec_capacity_bytes(&plans)?,
             min_output_len(jobs),
         )?;
-        let planned_jobs = &plans;
+
         let decode_chunk =
             |worker: &mut WorkerSlot,
              start_index: usize,
              chunk: &mut [_],
              results: &mut [BatchResultSlot<DecodeOutcome>]| {
-                let chunk_plans = planned_job_chunk(planned_jobs, start_index, chunk.len())?;
-                worker.decode_tile_region_scaled_job_chunk(
-                    chunk,
-                    results,
-                    chunk_plans,
-                    fmt,
-                    decode_options,
-                )
+                let chunk_plans = planned_job_chunk(&plans, start_index, chunk.len())?;
+                worker.decode_scaled_job_chunk(chunk, results, chunk_plans, fmt, decode_options)
             };
         let results = run_chunks(
             &self.workers,

@@ -25,6 +25,69 @@ pub(super) struct WorkerSlot {
     pool: ScratchPool,
 }
 
+pub(super) trait ScaledTileJob: super::planning::BatchJobOutput + Send {
+    fn request(&self) -> (&[u8], Option<crate::Rect>, j2k_core::Downscale);
+    fn decode(
+        &mut self,
+        worker: &mut WorkerSlot,
+        fmt: PixelFormat,
+        options: DecodeOptions,
+    ) -> Result<DecodeOutcome, JpegError>;
+}
+
+impl ScaledTileJob for TileScaledDecodeJob<'_, '_> {
+    fn request(&self) -> (&[u8], Option<crate::Rect>, j2k_core::Downscale) {
+        (self.input, None, self.scale)
+    }
+
+    fn decode(
+        &mut self,
+        worker: &mut WorkerSlot,
+        fmt: PixelFormat,
+        options: DecodeOptions,
+    ) -> Result<DecodeOutcome, JpegError> {
+        decode_tile_scaled_into_in_context_with_options(
+            self.input,
+            &mut worker.ctx,
+            &mut worker.pool,
+            TileDecodeOutput {
+                out: self.out,
+                stride: self.stride,
+                fmt,
+            },
+            self.scale,
+            options,
+        )
+    }
+}
+
+impl ScaledTileJob for TileRegionScaledDecodeJob<'_, '_> {
+    fn request(&self) -> (&[u8], Option<crate::Rect>, j2k_core::Downscale) {
+        (self.input, Some(self.roi.into()), self.scale)
+    }
+
+    fn decode(
+        &mut self,
+        worker: &mut WorkerSlot,
+        fmt: PixelFormat,
+        options: DecodeOptions,
+    ) -> Result<DecodeOutcome, JpegError> {
+        decode_tile_region_scaled_into_in_context_with_options(
+            self.input,
+            &mut worker.ctx,
+            &mut worker.pool,
+            TileDecodeOutput {
+                out: self.out,
+                stride: self.stride,
+                fmt,
+            },
+            self.roi.into(),
+            self.scale,
+            options,
+        )
+    }
+}
+
 impl WorkerSlot {
     pub(super) fn decode_prepared_decoder_job_chunk(
         &mut self,
@@ -113,9 +176,9 @@ impl WorkerSlot {
         Ok(())
     }
 
-    pub(super) fn decode_tile_scaled_job_chunk(
+    pub(super) fn decode_scaled_job_chunk<T: ScaledTileJob>(
         &mut self,
-        jobs: &mut [TileScaledDecodeJob<'_, '_>],
+        jobs: &mut [T],
         results: &mut [BatchResultSlot<DecodeOutcome>],
         plans: &[PlannedJob],
         fmt: PixelFormat,
@@ -125,51 +188,7 @@ impl WorkerSlot {
         ensure_result_slots(jobs.len(), plans.len())?;
         for ((job, plan), slot) in jobs.iter_mut().zip(plans).zip(results) {
             let outcome = retain_within_planned_warning_claim(
-                decode_tile_scaled_into_in_context_with_options(
-                    job.input,
-                    &mut self.ctx,
-                    &mut self.pool,
-                    TileDecodeOutput {
-                        out: job.out,
-                        stride: job.stride,
-                        fmt,
-                    },
-                    job.scale,
-                    options,
-                ),
-                plan,
-                |outcome| outcome.warnings.capacity(),
-            )?;
-            *slot = Some(outcome);
-        }
-        Ok(())
-    }
-
-    pub(super) fn decode_tile_region_scaled_job_chunk(
-        &mut self,
-        jobs: &mut [TileRegionScaledDecodeJob<'_, '_>],
-        results: &mut [BatchResultSlot<DecodeOutcome>],
-        plans: &[PlannedJob],
-        fmt: PixelFormat,
-        options: DecodeOptions,
-    ) -> Result<(), BatchInfrastructureError> {
-        ensure_result_slots(jobs.len(), results.len())?;
-        ensure_result_slots(jobs.len(), plans.len())?;
-        for ((job, plan), slot) in jobs.iter_mut().zip(plans).zip(results) {
-            let outcome = retain_within_planned_warning_claim(
-                decode_tile_region_scaled_into_in_context_with_options(
-                    job.input,
-                    &mut self.ctx,
-                    &mut self.pool,
-                    TileDecodeOutput {
-                        out: job.out,
-                        stride: job.stride,
-                        fmt,
-                    },
-                    job.roi.into(),
-                    job.scale,
-                    options,
-                ),
+                job.decode(self, fmt, options),
                 plan,
                 |outcome| outcome.warnings.capacity(),
             )?;
