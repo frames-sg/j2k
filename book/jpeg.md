@@ -12,6 +12,11 @@ cargo add j2k-jpeg
 `j2k-jpeg` builds only for `x86_64` and `aarch64`; other targets fail at
 compile time.
 
+A JPEG frame can be 1 to 65,535 pixels wide and 1 to 65,535 pixels high.
+For compatibility with libjpeg-turbo, keep both sides at or below 65,500
+pixels. Larger frames still have to fit the memory budget for the requested
+operation.
+
 ## Decode
 
 ```rust

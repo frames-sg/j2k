@@ -135,6 +135,8 @@ fn cuda_lossless_encode_matches_cpu_encode_when_required() {
         (PixelFormat::Gray8, 8, 1, 0, None, (97, 41)),
         (PixelFormat::Rgb8, 8, 7, 0, Some(5), (31, 30)),
         (PixelFormat::Gray16, 16, 1, 0, None, (2048, 37)),
+        (PixelFormat::Gray8, 8, 1, 0, None, (65_535, 3)),
+        (PixelFormat::Gray8, 8, 1, 0, None, (3, 65_535)),
     ];
     for (seed, &(format, precision, predictor, point_transform, restart_rows, dims)) in
         cases.iter().enumerate()

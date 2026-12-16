@@ -390,8 +390,8 @@ pub enum JpegError {
         height: u16,
     },
 
-    #[error("dimension overflow: {width}×{height} exceeds 65500")]
-    /// Dimensions exceed this crate's safe decode bounds.
+    #[error("JPEG geometry overflow for a {width}×{height} frame")]
+    /// Arithmetic on the frame dimensions overflowed.
     DimensionOverflow {
         /// Declared width.
         width: u32,

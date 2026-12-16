@@ -141,3 +141,22 @@ fn explicit_cuda_judges_what_follows_the_last_mcu_as_cpu_decode_does() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn cuda_decodes_maximum_frame_sides_without_padded_pixels() {
+    use j2k_jpeg::JpegSubsampling::{Ybr420, Ybr444};
+
+    if !j2k_test_support::cuda_runtime_gate(module_path!()) {
+        return;
+    }
+    let mut session = CudaSession::default();
+    for size in [(65_535, 9), (9, 65_535)] {
+        for sampling in [Ybr420, Ybr444] {
+            let bytes = seed(sampling, size, Some(7));
+            let expected = cpu_decode(&bytes, true).expect("CPU decode");
+            let pixels = cuda_decode(&bytes, true, &mut session).expect("CUDA decode");
+            assert_eq!(pixels.len(), size.0 as usize * size.1 as usize * 3);
+            assert!(pixels == expected, "{size:?} {sampling:?}");
+        }
+    }
+}

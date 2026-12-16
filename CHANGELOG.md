@@ -145,6 +145,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- JPEG decoding and TIFF JPEG tile preparation now accept the full range
+  of frame dimensions, up to 65,535 pixels per side. For compatibility
+  with libjpeg-turbo, keep both sides at or below 65,500 pixels.
+
 - Lossless JPEG inspection and decoding now report the minimum coded unit
   grid in samples. The JPEG-to-HTJ2K transcoder reports unsupported lossless
   JPEG input before estimating memory for DCT blocks.

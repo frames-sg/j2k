@@ -241,6 +241,11 @@ pub fn jpeg_encode_padded_cases() -> Vec<(JpegEncodeMatrixCase, (u32, u32))> {
         (Gray, (17, 9), (24, 13)),
         (Ybr420, (5, 3), (40, 21)),
         (Ybr444, (33, 31), (35, 33)),
+        // The last MCU reaches 65,536 internally, one pixel past the SOF limit.
+        (Gray, (65_534, 9), (65_535, 9)),
+        (Gray, (9, 65_534), (9, 65_535)),
+        (Ybr420, (65_534, 9), (65_535, 9)),
+        (Ybr420, (9, 65_534), (9, 65_535)),
     ];
     let mut cases = Vec::new();
     for (sampling, (width, height), frame) in geometries {
