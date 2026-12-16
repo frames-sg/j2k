@@ -73,6 +73,47 @@ fn single_worker_options() -> BatchDecodeOptions {
     }
 }
 
+#[test]
+fn retained_session_replaces_a_panicked_worker_and_decodes_again() {
+    let options = single_worker_options();
+    let mut session = CpuBatchDecoder::new(options);
+    let batch = session
+        .prepare(vec![EncodedImage::full(classic_fixture(64, 48, 1, 12))])
+        .expect("prepare");
+    let before = session.decode_prepared(&batch).expect("warm session");
+    assert_eq!(before.errors(), []);
+    assert!(
+        session
+            .workspace_stats()
+            .retained_prepared_plan_classic_workspace_bytes()
+            > 0
+    );
+
+    // Inject a panic at the same retained-worker boundary used by decode_prepared.
+    let error = super::super::run_retained_chunks(
+        session.workers.get_mut().expect("session workers"),
+        &mut [()],
+        &mut [None::<()>],
+        j2k_core::TileBatchOptions::new(options.workers),
+        |_, _, _| panic!("interrupted decode"),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        j2k_core::BatchInfrastructureError::WorkerPanicked { worker: 0 }
+    ));
+    assert_eq!(
+        session
+            .workspace_stats()
+            .retained_prepared_plan_classic_workspace_bytes(),
+        0
+    );
+
+    let after = session.decode_prepared(&batch).expect("reuse session");
+    assert_eq!(after.errors(), []);
+    assert_eq!(after.groups(), before.groups());
+}
+
 struct PlannedBound;
 
 impl PlannedBound {

@@ -6,10 +6,7 @@ use alloc::vec::Vec;
 
 use j2k_core::{BatchInfrastructureError, PixelFormat, TileBatchOptions};
 
-use super::{
-    allocate_result_slots, claim_parallelism, collect_results, plan_batch, run_dynamic,
-    BatchThreads,
-};
+use super::{allocate_result_slots, claim_parallelism, collect_results, plan_batch, BatchThreads};
 use crate::batch::allocation::{
     actual_warning_owner_bytes, ensure_execution_capacity, ensure_pre_execution_capacity,
 };
@@ -142,11 +139,12 @@ where
         worker.set_owned_inner_parallelism(plan.inner_parallelism);
         worker.set_tail_claim(false);
     }
-    let result = run_dynamic(
+    let result = super::dynamic::run_dynamic_with_recovery(
         workers,
         &threads,
         jobs,
         results,
+        BatchWorker::reset_after_panic,
         |worker: &mut BatchWorker, claim| {
             if inner == RetainedInner::PlannedWithTail {
                 let parallelism = claim_parallelism(
