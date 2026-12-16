@@ -227,8 +227,8 @@ pub(super) fn checked_output_geometry(
 ) -> Result<(usize, usize), JpegError> {
     #[cfg(target_pointer_width = "64")]
     {
-        // SOF parsing caps JPEG dimensions at 65_500, so these products cannot
-        // overflow usize on 64-bit targets. Keep the hot path to one cap check.
+        // Both SOF dimensions fit in u16, so the decoded byte count for
+        // any supported pixel format fits in a 64-bit usize.
         let stride = width as usize * bytes_per_pixel;
         let len = stride * height as usize;
         if len > DEFAULT_MAX_DECODE_BYTES {

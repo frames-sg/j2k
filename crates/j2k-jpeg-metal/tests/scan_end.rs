@@ -368,3 +368,23 @@ fn explicit_metal_judges_the_scan_ends_of_split_lossless_frames_as_cpu_decode_do
         "{seeds} seeds, {accepted} accepted, {rejected} rejected"
     );
 }
+
+#[test]
+fn metal_decodes_maximum_frame_sides_without_padded_pixels() {
+    use j2k_jpeg::JpegSubsampling::{Ybr420, Ybr444};
+
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let session = MetalBackendSession::system_default().expect("Metal session");
+    for size in [(65_535, 9), (9, 65_535)] {
+        for sampling in [Ybr420, Ybr444] {
+            let bytes = seed(sampling, size, Some(7));
+            let expected = cpu_decode(&bytes, true, DecodeRequest::full(PixelFormat::Rgb8))
+                .expect("CPU decode");
+            let pixels = batch_rgb8(&bytes, &session).expect("Metal decode");
+            assert_eq!(pixels.len(), size.0 as usize * size.1 as usize * 3);
+            assert!(pixels == expected, "{size:?} {sampling:?}");
+        }
+    }
+}

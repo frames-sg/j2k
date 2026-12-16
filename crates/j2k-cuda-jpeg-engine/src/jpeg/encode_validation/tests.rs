@@ -147,6 +147,21 @@ fn accepts_supported_sampling_shapes_and_retains_single_offsets() {
 }
 
 #[test]
+fn accepts_maximum_frame_sides_with_padded_mcu_grids() {
+    let tables = TestTables::default();
+    for (output_width, output_height) in [(65_535_u32, 9_u32), (17, 65_535)] {
+        let params = CudaJpegBaselineEncodeParams {
+            output_width,
+            output_height,
+            mcus_per_row: output_width.div_ceil(8),
+            mcu_rows: output_height.div_ceil(8),
+            ..valid_rgb444()
+        };
+        validate(&[params], INPUT_LEN, 0, ENTROPY_LEN, &tables).expect("maximum JPEG frame side");
+    }
+}
+
+#[test]
 fn rejects_empty_requests_and_each_dimension_or_geometry_field() {
     let tables = TestTables::default();
     assert!(

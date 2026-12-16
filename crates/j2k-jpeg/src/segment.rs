@@ -757,12 +757,6 @@ fn parse_sof_info_at(
     if !allow_zero_dimensions && (width == 0 || height == 0) {
         return Err(JpegError::ZeroDimension { width, height });
     }
-    if width > 65_500 || height > 65_500 {
-        return Err(JpegError::DimensionOverflow {
-            width: u32::from(width),
-            height: u32::from(height),
-        });
-    }
     if !matches!(component_count, 1 | 3 | 4) {
         return Err(JpegError::UnsupportedComponentCount {
             count: component_count,

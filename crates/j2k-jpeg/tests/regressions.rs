@@ -97,17 +97,181 @@ fn decoder_new_rejects_extra_sequential_scan() {
 }
 
 #[test]
-fn decoder_new_rejects_dimension_overflow() {
-    let bytes = minimal_baseline_jpeg((65_535, 65_535));
+fn maximum_frame_dimensions_preserve_the_output_memory_cap() {
+    use j2k_jpeg::{prepare_tiff_jpeg_tile, DecodeRequest, JpegTilePrepareOptions};
 
-    let err = Decoder::new(&bytes).expect_err("oversized dimensions must be rejected");
-    assert!(matches!(
-        err,
-        JpegError::DimensionOverflow {
-            width: 65_535,
-            height: 65_535
+    let bytes = minimal_baseline_jpeg((u16::MAX, u16::MAX));
+    let tile = prepare_tiff_jpeg_tile(&bytes, None, JpegTilePrepareOptions::default())
+        .expect("maximum TIFF JPEG header");
+    assert_eq!(tile.as_bytes(), bytes);
+    let info = Decoder::inspect(&bytes).expect("maximum JPEG header");
+    assert_eq!(info.dimensions, (65_535, 65_535));
+    // Each padded axis reaches 65,536 pixels.
+    assert_eq!(
+        (info.mcu_geometry.columns, info.mcu_geometry.rows),
+        (8192, 8192)
+    );
+    let decoder = Decoder::new(&bytes).expect("maximum frame geometry");
+    let err = decoder
+        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
+        .expect_err("full output exceeds the memory cap");
+    assert!(matches!(err, JpegError::MemoryCapExceeded { requested, cap } if requested > cap));
+}
+
+#[test]
+fn jpeg_frame_dimensions_use_the_full_16_bit_range() {
+    use j2k_jpeg::{
+        encode_jpeg_baseline, encode_jpeg_baseline_optimized, encode_jpeg_extended12,
+        encode_jpeg_lossless, DecodeRequest, EncodedJpeg, JpegEncodeError, JpegEncodeOptions,
+        JpegLosslessEncodeOptions, JpegLosslessSamples, JpegSamples, JpegSamples12,
+        JpegSubsampling,
+    };
+
+    let options = JpegEncodeOptions {
+        subsampling: JpegSubsampling::Gray,
+        ..JpegEncodeOptions::default()
+    };
+    for (width, height) in [
+        (65_500_u32, 8_u32),
+        (65_501, 8),
+        (8, 65_501),
+        (65_535, 8),
+        (8, 65_535),
+        (65_536, 8),
+        (8, 65_536),
+    ] {
+        // Neutral gray round-trips exactly at both precisions.
+        let gray8 = vec![128_u8; (width * height) as usize];
+        let gray12 = vec![2048_u16; (width * height) as usize];
+        let check = |name: &str, format, result: Result<EncodedJpeg, JpegEncodeError>| {
+            if width.max(height) > u32::from(u16::MAX) {
+                assert!(
+                    matches!(result, Err(JpegEncodeError::DimensionsTooLarge { width: w, height: h })
+                        if (w, h) == (width, height)),
+                    "{name} {width}x{height}"
+                );
+                return;
+            }
+            let jpeg = result.unwrap_or_else(|e| panic!("{name} {width}x{height}: {e}"));
+            let decoder = Decoder::new(&jpeg.data).expect("read encoded header");
+            assert_eq!(decoder.info().dimensions, (width, height), "{name}");
+            let (pixels, _) = decoder
+                .decode_request(DecodeRequest::full(format))
+                .unwrap_or_else(|e| panic!("{name} {width}x{height}: {e}"));
+            if format == PixelFormat::Gray16 {
+                assert_eq!(pixels.len(), std::mem::size_of_val(gray12.as_slice()));
+                let (words, _) = pixels.as_chunks::<2>();
+                assert!(words
+                    .iter()
+                    .map(|&w| u16::from_ne_bytes(w))
+                    .eq(gray12.iter().copied()));
+            } else {
+                assert!(pixels == gray8, "{name} {width}x{height}");
+            }
+        };
+        let samples = JpegSamples::Gray8 {
+            data: &gray8,
+            width,
+            height,
+        };
+        check(
+            "baseline",
+            PixelFormat::Gray8,
+            encode_jpeg_baseline(samples, options),
+        );
+        check(
+            "optimized",
+            PixelFormat::Gray8,
+            encode_jpeg_baseline_optimized(samples, options),
+        );
+        let samples = JpegSamples12::Gray {
+            data: &gray12,
+            width,
+            height,
+        };
+        check(
+            "extended",
+            PixelFormat::Gray16,
+            encode_jpeg_extended12(samples, options),
+        );
+        let samples = JpegLosslessSamples::Gray8 {
+            data: &gray8,
+            width,
+            height,
+        };
+        check(
+            "lossless",
+            PixelFormat::Gray8,
+            encode_jpeg_lossless(samples, JpegLosslessEncodeOptions::new(8)),
+        );
+    }
+}
+
+#[test]
+fn dct_frame_dimensions_cannot_wrap_to_16_bits() {
+    use j2k_jpeg::transcode::{
+        encode_baseline_dct_image, extract_dct_blocks, DctExtractOptions, JpegDctImageError,
+    };
+    use j2k_jpeg::JpegEncodeError;
+    let mut image = extract_dct_blocks(
+        &fixtures::grayscale_8x8_jpeg(),
+        DctExtractOptions::default(),
+    )
+    .expect("grayscale DCT image");
+    for (width, height) in [(65_536, 8), (8, 65_536)] {
+        image.width = width;
+        image.height = height;
+        assert!(matches!(
+            encode_baseline_dct_image(&image),
+            Err(JpegEncodeError::InvalidDctImage {
+                reason: JpegDctImageError::DimensionsTooLarge { .. }
+            })
+        ));
+    }
+}
+
+#[test]
+fn progressive_jpeg_decodes_the_last_block_on_a_maximum_side() {
+    use j2k_jpeg::{find_scan_ranges, iter_segments, rewrite_sof_dimensions, DecodeRequest};
+
+    // The fixture has one-bit Huffman codes for zero DC difference and AC EOB.
+    // Split the coefficients into two scans. Each has 8,192 blocks, so the
+    // entropy data ends on a byte boundary even with a partial final block.
+    let seed = fixtures::extended_12bit_grayscale_8x8_jpeg();
+    let sof = iter_segments(&seed)
+        .map(|segment| segment.expect("fixture segment"))
+        .find(|segment| segment.marker == 0xc1)
+        .expect("SOF1");
+    let sos = find_scan_ranges(&seed)
+        .expect("fixture scan")
+        .sos_marker_offset;
+    for (width, height) in [(u16::MAX, 8), (8, u16::MAX)] {
+        for (precision, format) in [(8, PixelFormat::Gray8), (12, PixelFormat::Gray16)] {
+            let mut bytes = rewrite_sof_dimensions(&seed, (width, height)).expect("dimensions");
+            bytes[sof.marker_offset + 1] = 0xc2;
+            bytes[sof.payload_offset] = precision;
+            bytes.truncate(sos);
+            for (first, last) in [(0, 0), (1, 63)] {
+                bytes.extend_from_slice(&[0xff, 0xda, 0, 8, 1, 1, 0, first, last, 0]);
+                bytes.extend(std::iter::repeat_n(0, 1024));
+            }
+            bytes.extend_from_slice(&[0xff, 0xd9]);
+            let decoder = Decoder::new(&bytes).expect("progressive frame");
+            assert_eq!(decoder.info().scan_count, 2);
+            let (pixels, _) = decoder
+                .decode_request(DecodeRequest::full(format))
+                .expect("progressive pixels");
+            let count = usize::from(width) * usize::from(height);
+            if precision == 8 {
+                assert_eq!(pixels.len(), count);
+                assert!(pixels.iter().all(|&sample| sample == 128));
+            } else {
+                assert_eq!(pixels.len(), count * 2);
+                let (words, _) = pixels.as_chunks::<2>();
+                assert!(words.iter().all(|&w| u16::from_ne_bytes(w) == 2048));
+            }
         }
-    ));
+    }
 }
 
 #[test]
