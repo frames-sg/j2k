@@ -7,7 +7,7 @@ use crate::allocation::{
 };
 use crate::error::{JpegError, MarkerKind, UnsupportedReason};
 use crate::info::{SamplingFactors, SofKind};
-use crate::parse::markers::{next_entropy_marker_code, next_marker_after_entropy};
+use crate::parse::markers::{next_entropy_marker, scan_data_end, EntropyMarker, ScanDataEnd};
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -64,7 +64,9 @@ pub struct JpegScanRanges {
     pub sos_marker_offset: usize,
     /// Payload range of the SOS segment, excluding marker and length bytes.
     pub sos_payload_range: Range<usize>,
-    /// Entropy-coded scan data range after SOS and before EOI or the next marker.
+    /// Entropy-coded scan data range after SOS, restart markers included, up
+    /// to EOI or the next other marker and any `0xFF` fill bytes before it,
+    /// or up to the end of the input or a run of fill bytes it ends in.
     pub entropy_range: Range<usize>,
     /// Offset of EOI when present.
     pub eoi_marker_offset: Option<usize>,
@@ -150,6 +152,9 @@ impl AsRef<[u8]> for PreparedJpeg<'_> {
 }
 
 /// Iterate over JPEG marker segments.
+///
+/// After a scan, trailing fill bytes without a marker are treated as a
+/// missing end-of-image marker.
 #[must_use]
 pub fn iter_segments(input: &[u8]) -> JpegSegmentIter<'_> {
     JpegSegmentIter {
@@ -210,22 +215,29 @@ pub fn parse_dri(payload: &[u8]) -> Result<Option<u16>, JpegError> {
 ///
 /// Returns an error when segment syntax is malformed or no SOS marker exists.
 pub fn find_scan_ranges(input: &[u8]) -> Result<JpegScanRanges, JpegError> {
+    let segment = first_scan_header(input)?;
+    let entropy_start = segment.payload_offset + segment.payload.len();
+    let (entropy_end, eoi_marker_offset) = match scan_data_end(input, entropy_start) {
+        ScanDataEnd::Marker {
+            data_end,
+            marker_offset,
+            code,
+        } => (data_end, (code == 0xd9).then_some(marker_offset)),
+        ScanDataEnd::EndOfInput { data_end } => (data_end, None),
+    };
+    Ok(JpegScanRanges {
+        sos_marker_offset: segment.marker_offset,
+        sos_payload_range: segment.payload_offset..entropy_start,
+        entropy_range: entropy_start..entropy_end,
+        eoi_marker_offset,
+    })
+}
+
+fn first_scan_header(input: &[u8]) -> Result<JpegSegment<'_>, JpegError> {
     for segment in iter_segments(input) {
         let segment = segment?;
         if segment.marker == 0xda {
-            let entropy_start = segment.payload_offset + segment.payload.len();
-            let next_marker = next_marker_after_entropy(input, entropy_start)?;
-            let (entropy_end, eoi_marker_offset) = match next_marker {
-                Some((marker_offset, 0xd9)) => (marker_offset, Some(marker_offset)),
-                Some((marker_offset, _)) => (marker_offset, None),
-                None => (input.len(), None),
-            };
-            return Ok(JpegScanRanges {
-                sos_marker_offset: segment.marker_offset,
-                sos_payload_range: segment.payload_offset..entropy_start,
-                entropy_range: entropy_start..entropy_end,
-                eoi_marker_offset,
-            });
+            return Ok(segment);
         }
     }
     Err(JpegError::MissingMarker {
@@ -310,11 +322,7 @@ fn finalize_prepared_bytes(
     opts: JpegTilePrepareOptions,
 ) -> Result<Option<Vec<u8>>, JpegError> {
     let repaired = repair_or_validate_dimensions(bytes, opts)?;
-    let validation_input = repaired.as_deref().unwrap_or(bytes);
-    let _ = find_scan_ranges(validation_input)?;
-    if opts.validate_restart_markers {
-        validate_restart_markers(validation_input)?;
-    }
+    validate_tile_scan(repaired.as_deref().unwrap_or(bytes), opts)?;
     Ok(repaired)
 }
 
@@ -326,11 +334,7 @@ fn finalize_owned_prepared_bytes(
         apply_dimension_repair(bytes, repair);
         validate_nonzero_sof_dimensions(bytes, opts)?;
     }
-    let _ = find_scan_ranges(bytes)?;
-    if opts.validate_restart_markers {
-        validate_restart_markers(bytes)?;
-    }
-    Ok(())
+    validate_tile_scan(bytes, opts)
 }
 
 fn repair_or_validate_dimensions(
@@ -449,34 +453,31 @@ fn validate_nonzero_sof_dimensions(
     Ok(())
 }
 
-fn validate_restart_markers(bytes: &[u8]) -> Result<(), JpegError> {
-    let ranges = find_scan_ranges(bytes)?;
-    let entropy = &bytes[..ranges.entropy_range.end];
+/// Require a scan header even when the caller only needs the prepared bytes.
+/// When requested, check restart order up to the first non-restart marker.
+fn validate_tile_scan(bytes: &[u8], opts: JpegTilePrepareOptions) -> Result<(), JpegError> {
+    let header = first_scan_header(bytes)?;
+    if !opts.validate_restart_markers {
+        return Ok(());
+    }
+
+    let mut pos = header.payload_offset + header.payload.len();
     let mut expected = 0u8;
-    let mut pos = ranges.entropy_range.start;
-    while let Some((marker_pos, marker)) = next_entropy_marker_code(entropy, pos)? {
-        match marker {
-            0xd0..=0xd7 => {
-                let found = marker & 0x07;
-                if found != expected {
-                    return Err(JpegError::RestartMismatch {
-                        offset: marker_pos - 1,
-                        expected,
-                        found: marker,
-                    });
-                }
-                expected = (expected + 1) & 0x07;
-                pos = marker_pos + 1;
-            }
-            0xd9 => break,
-            _ => {
-                return Err(JpegError::UnexpectedMarker {
-                    offset: marker_pos - 1,
-                    expected: MarkerKind::Eoi,
-                    found: marker,
-                });
-            }
+    while let Some(EntropyMarker::Marker {
+        code_pos,
+        code: code @ 0xd0..=0xd7,
+        ..
+    }) = next_entropy_marker(bytes, pos)
+    {
+        if code & 0x07 != expected {
+            return Err(JpegError::RestartMismatch {
+                offset: code_pos - 1,
+                expected,
+                found: code,
+            });
         }
+        expected = (expected + 1) & 0x07;
+        pos = code_pos + 1;
     }
     Ok(())
 }
@@ -571,21 +572,23 @@ impl<'a> Iterator for JpegSegmentIter<'a> {
             return Some(self.read_soi());
         }
         if self.scan_entropy {
-            match next_marker_after_entropy(self.input, self.pos) {
-                Ok(Some((marker_offset, marker))) => {
+            match scan_data_end(self.input, self.pos) {
+                ScanDataEnd::Marker {
+                    marker_offset,
+                    code,
+                    ..
+                } => {
                     self.pos = marker_offset;
                     self.scan_entropy = false;
-                    if marker == 0xd9 {
+                    if code == 0xd9 {
                         return Some(self.read_standalone_marker());
                     }
                 }
-                Ok(None) => {
+                // The input ends after the scan's data, inside fill bytes or
+                // not: it has no EOI, as decoding reads it.
+                ScanDataEnd::EndOfInput { .. } => {
                     self.finished = true;
                     return None;
-                }
-                Err(error) => {
-                    self.finished = true;
-                    return Some(Err(error));
                 }
             }
         }
