@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Inspection and decoding validate the same DQT and DHT definitions.
-//! Only decoding retains their values.
+//! Allocation-free walk over the table definitions of one DQT or DHT
+//! segment. The decoder (`parse_dqt`, `parse_dht`) and TIFF table
+//! normalization read segments through it, so both accept and reject the
+//! same segments with the same errors.
 
-use crate::error::JpegError;
+use crate::error::{JpegError, TableKind};
 
 /// Largest table identifier (`Tq`, `Th`): four slots per table kind.
 const MAX_TABLE_ID: u8 = 3;
@@ -18,10 +20,28 @@ pub(crate) enum TableKey {
     HuffmanAc(u8),
 }
 
-/// A validated definition, from its selector through its last value.
+impl TableKey {
+    pub(crate) const fn table_kind(self) -> TableKind {
+        match self {
+            Self::Quant(_) => TableKind::Quant,
+            Self::HuffmanDc(_) => TableKind::HuffmanDc,
+            Self::HuffmanAc(_) => TableKind::HuffmanAc,
+        }
+    }
+
+    pub(crate) const fn id(self) -> u8 {
+        match self {
+            Self::Quant(id) | Self::HuffmanDc(id) | Self::HuffmanAc(id) => id,
+        }
+    }
+}
+
+/// One validated table definition: its slot, the absolute offset of its
+/// selector byte, and its bytes from the selector through its last value.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TableDefinition<'a> {
     pub(crate) key: TableKey,
+    pub(crate) offset: usize,
     pub(crate) bytes: &'a [u8],
 }
 
@@ -76,11 +96,13 @@ pub(crate) fn for_each_dqt_definition<'a>(
             });
         }
         let values = &payload[position + 1..end];
-        if let Some(coefficient) = (0..64).find(|&k| {
-            values[k * value_bytes..(k + 1) * value_bytes]
-                .iter()
-                .all(|&byte| byte == 0)
-        }) {
+        let zero = if value_bytes == 1 {
+            memchr::memchr(0, values)
+        } else {
+            let (words, _) = values.as_chunks::<2>();
+            words.iter().position(|&word| word == [0, 0])
+        };
+        if let Some(coefficient) = zero {
             return Err(JpegError::InvalidQuantizationValue {
                 offset: payload_offset + position + 1 + coefficient * value_bytes,
                 table: id,
@@ -89,6 +111,7 @@ pub(crate) fn for_each_dqt_definition<'a>(
         }
         visit(TableDefinition {
             key: TableKey::Quant(id),
+            offset: payload_offset + position,
             bytes: &payload[position..end],
         })?;
         position = end;
@@ -163,6 +186,7 @@ pub(crate) fn for_each_dht_definition<'a>(
         };
         visit(TableDefinition {
             key,
+            offset: payload_offset + position,
             bytes: &payload[position..end],
         })?;
         position = end;

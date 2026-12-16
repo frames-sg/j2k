@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
+use crate::error::TableKind;
 use alloc::{vec, vec::Vec};
 
 fn dqt_definition(id: u8, value: u8) -> Vec<u8> {
@@ -136,11 +137,35 @@ fn allow_identical_rebuilds_partially_deduplicated_multi_table_markers() {
 }
 
 #[test]
+fn empty_table_segments_are_kept_as_the_decoder_reads_them() {
+    // A DQT or DHT segment with no definitions is valid, as libjpeg-turbo
+    // and the decoder read it; normalization passes it through.
+    for marker in [0xdb, 0xc4] {
+        let segment = marker_segment(marker, &[]);
+        let stream = table_stream(core::slice::from_ref(&segment));
+        for policy in [
+            DuplicateTablePolicy::RejectConflicting,
+            DuplicateTablePolicy::AllowIdentical,
+        ] {
+            assert_eq!(
+                normalized(&stream, policy).unwrap(),
+                segment,
+                "{marker:#04x}"
+            );
+        }
+    }
+}
+
+#[test]
 fn malformed_or_truncated_dqt_definitions_fail_closed() {
-    let empty = table_stream(&[marker_segment(0xdb, &[])]);
+    let zero = table_stream(&[marker_segment(0xdb, &dqt_definition(2, 0))]);
     assert!(matches!(
-        normalized(&empty, DuplicateTablePolicy::RejectConflicting),
-        Err(JpegError::InvalidSegmentLength { marker: 0xdb, .. })
+        normalized(&zero, DuplicateTablePolicy::RejectConflicting),
+        Err(JpegError::InvalidQuantizationValue {
+            table: 2,
+            coefficient: 0,
+            ..
+        })
     ));
 
     let invalid_id = table_stream(&[marker_segment(0xdb, &dqt_definition(4, 1))]);

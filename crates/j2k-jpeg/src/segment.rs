@@ -13,7 +13,7 @@ use core::ops::Range;
 
 mod table_normalization;
 
-use table_normalization::{for_each_normalized_segment, stream_has_complete_coding_tables};
+use table_normalization::{for_each_normalized_segment, plan_tile};
 
 /// One marker segment in a JPEG byte stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,54 +300,24 @@ pub fn prepare_tiff_jpeg_tile<'a>(
     tables: Option<&'a [u8]>,
     opts: JpegTilePrepareOptions,
 ) -> Result<PreparedJpeg<'a>, JpegError> {
-    if tile.starts_with(&[0xff, 0xd8]) && stream_has_complete_coding_tables(tile)? {
-        validate_complete_tile(tile, opts)
-    } else {
-        assemble_abbreviated_tile(tile, tables, opts)
+    if tile.starts_with(&[0xff, 0xd8]) {
+        match plan_tile(tile, opts)? {
+            TilePlan::Ready => return Ok(PreparedJpeg::Borrowed(tile)),
+            TilePlan::Repair(repair) => {
+                let mut bytes = try_copy_bytes(tile)?;
+                repair_tile_dimensions(&mut bytes, repair, opts)?;
+                return Ok(PreparedJpeg::Owned(bytes));
+            }
+            TilePlan::NeedsTables => {}
+        }
     }
+    assemble_abbreviated_tile(tile, tables, opts)
 }
 
-fn validate_complete_tile(
-    tile: &[u8],
-    opts: JpegTilePrepareOptions,
-) -> Result<PreparedJpeg<'_>, JpegError> {
-    if let Some(repaired) = finalize_prepared_bytes(tile, opts)? {
-        return Ok(PreparedJpeg::Owned(repaired));
-    }
-    Ok(PreparedJpeg::Borrowed(tile))
-}
-
-fn finalize_prepared_bytes(
-    bytes: &[u8],
-    opts: JpegTilePrepareOptions,
-) -> Result<Option<Vec<u8>>, JpegError> {
-    let repaired = repair_or_validate_dimensions(bytes, opts)?;
-    validate_tile_scan(repaired.as_deref().unwrap_or(bytes), opts)?;
-    Ok(repaired)
-}
-
-fn finalize_owned_prepared_bytes(
-    bytes: &mut [u8],
-    opts: JpegTilePrepareOptions,
-) -> Result<(), JpegError> {
-    if let Some(repair) = planned_dimension_repair(bytes, opts)? {
-        apply_dimension_repair(bytes, repair);
-        validate_nonzero_sof_dimensions(bytes, opts)?;
-    }
-    validate_tile_scan(bytes, opts)
-}
-
-fn repair_or_validate_dimensions(
-    bytes: &[u8],
-    opts: JpegTilePrepareOptions,
-) -> Result<Option<Vec<u8>>, JpegError> {
-    let Some(repair) = planned_dimension_repair(bytes, opts)? else {
-        return Ok(None);
-    };
-    let mut repaired = try_copy_bytes(bytes)?;
-    apply_dimension_repair(&mut repaired, repair);
-    validate_nonzero_sof_dimensions(&repaired, opts)?;
-    Ok(Some(repaired))
+enum TilePlan {
+    NeedsTables,
+    Ready,
+    Repair(SofDimensionRepair),
 }
 
 #[derive(Clone, Copy)]
@@ -357,77 +327,58 @@ struct SofDimensionRepair {
 }
 
 fn planned_dimension_repair(
-    bytes: &[u8],
+    segment: JpegSegment<'_>,
+    sof: &JpegSofInfo,
     opts: JpegTilePrepareOptions,
 ) -> Result<Option<SofDimensionRepair>, JpegError> {
-    let mut saw_sof = false;
-    for segment in iter_segments(bytes) {
-        let segment = segment?;
-        if segment.marker == 0xda {
-            break;
+    if sof.dimensions.0 == 0 || sof.dimensions.1 == 0 {
+        let Some(expected) = opts.expected_dimensions else {
+            return Err(JpegError::ExpectedDimensionsRequired {
+                offset: segment.marker_offset,
+            });
+        };
+        if !opts.repair_zero_sof_dimensions {
+            return Err(JpegError::ZeroDimension {
+                width: sof.dimensions.0,
+                height: sof.dimensions.1,
+            });
         }
-        if is_sof_marker(segment.marker) {
-            saw_sof = true;
-            let sof = parse_sof_info_allowing_zero_dimensions(
-                segment.marker,
-                segment.payload,
-                segment.payload_offset,
-            )?;
-            if sof.dimensions.0 == 0 || sof.dimensions.1 == 0 {
-                let Some(expected) = opts.expected_dimensions else {
-                    return Err(JpegError::ExpectedDimensionsRequired {
-                        offset: segment.marker_offset,
-                    });
-                };
-                if !opts.repair_zero_sof_dimensions {
-                    return Err(JpegError::ZeroDimension {
-                        width: sof.dimensions.0,
-                        height: sof.dimensions.1,
-                    });
-                }
-                if expected.0 == 0 || expected.1 == 0 {
-                    return Err(JpegError::ZeroDimension {
-                        width: expected.0,
-                        height: expected.1,
-                    });
-                }
-                return Ok(Some(SofDimensionRepair {
-                    payload_offset: segment.payload_offset,
-                    dimensions: expected,
-                }));
-            }
-            if let Some(expected) = opts.expected_dimensions {
-                if expected != sof.dimensions {
-                    return Err(JpegError::ConflictingExpectedDimensions {
-                        offset: segment.marker_offset,
-                        expected,
-                        actual: sof.dimensions,
-                    });
-                }
-            }
+        if expected.0 == 0 || expected.1 == 0 {
+            return Err(JpegError::ZeroDimension {
+                width: expected.0,
+                height: expected.1,
+            });
         }
+        return Ok(Some(SofDimensionRepair {
+            payload_offset: segment.payload_offset,
+            dimensions: expected,
+        }));
     }
-    if !saw_sof {
-        return Err(JpegError::MissingMarker {
-            marker: MarkerKind::Sof,
-        });
+    if let Some(expected) = opts.expected_dimensions {
+        if expected != sof.dimensions {
+            return Err(JpegError::ConflictingExpectedDimensions {
+                offset: segment.marker_offset,
+                expected,
+                actual: sof.dimensions,
+            });
+        }
     }
     Ok(None)
 }
 
-fn apply_dimension_repair(bytes: &mut [u8], repair: SofDimensionRepair) {
+fn repair_tile_dimensions(
+    bytes: &mut [u8],
+    repair: SofDimensionRepair,
+    opts: JpegTilePrepareOptions,
+) -> Result<(), JpegError> {
     let width = repair.dimensions.0.to_be_bytes();
     let height = repair.dimensions.1.to_be_bytes();
     bytes[repair.payload_offset + 1] = height[0];
     bytes[repair.payload_offset + 2] = height[1];
     bytes[repair.payload_offset + 3] = width[0];
     bytes[repair.payload_offset + 4] = width[1];
-}
 
-fn validate_nonzero_sof_dimensions(
-    bytes: &[u8],
-    opts: JpegTilePrepareOptions,
-) -> Result<(), JpegError> {
+    // Check all frame headers again after rewriting the dimensions.
     let mut saw_sof = false;
     for segment in iter_segments(bytes) {
         let segment = segment?;
@@ -450,13 +401,18 @@ fn validate_nonzero_sof_dimensions(
             marker: MarkerKind::Sof,
         });
     }
-    Ok(())
+    validate_tile_scan(bytes, first_scan_header(bytes)?, opts)
 }
 
-/// Require a scan header even when the caller only needs the prepared bytes.
-/// When requested, check restart order up to the first non-restart marker.
-fn validate_tile_scan(bytes: &[u8], opts: JpegTilePrepareOptions) -> Result<(), JpegError> {
-    let header = first_scan_header(bytes)?;
+/// Check restart order up to the first non-restart marker.
+// On x86-64, keeping this loop out of the header parser helps scans
+// with frequent restart markers.
+#[cfg_attr(target_arch = "x86_64", inline(never))]
+fn validate_tile_scan(
+    bytes: &[u8],
+    header: JpegSegment<'_>,
+    opts: JpegTilePrepareOptions,
+) -> Result<(), JpegError> {
     if !opts.validate_restart_markers {
         return Ok(());
     }
@@ -507,13 +463,17 @@ fn assemble_abbreviated_tile<'a>(
             reason: "normalized TIFF JPEG output length diverged from its preflight plan",
         });
     }
-    if !stream_has_complete_coding_tables(&out)? {
-        return Err(JpegError::InvalidJpegAssembly {
-            offset: 0,
-            reason: "supplied JPEGTables does not define every coding table required by the tile",
-        });
+    match plan_tile(&out, opts)? {
+        TilePlan::Ready => {}
+        TilePlan::Repair(repair) => repair_tile_dimensions(&mut out, repair, opts)?,
+        TilePlan::NeedsTables => {
+            return Err(JpegError::InvalidJpegAssembly {
+                offset: 0,
+                reason:
+                    "supplied JPEGTables does not define every coding table required by the tile",
+            });
+        }
     }
-    finalize_owned_prepared_bytes(&mut out, opts)?;
     Ok(PreparedJpeg::Owned(out))
 }
 
