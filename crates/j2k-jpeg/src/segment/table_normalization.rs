@@ -3,18 +3,18 @@
 //! Allocation-free DQT/DHT definition parsing and TIFF table normalization.
 
 use super::{
-    is_sof_marker, iter_segments, parse_sof_info_allowing_zero_dimensions, DuplicateTablePolicy,
-    JpegSofInfo,
+    is_sof_marker, iter_segments, parse_sof_info_allowing_zero_dimensions,
+    planned_dimension_repair, validate_tile_scan, DuplicateTablePolicy, JpegSofInfo,
+    JpegTilePrepareOptions, TilePlan,
 };
-use crate::error::{JpegError, TableKind};
+use crate::error::{JpegError, MarkerKind};
 use crate::info::SofKind;
 use crate::parse::scan::{parse_scan_header, ParsedScan};
+use crate::parse::tables::{for_each_table_definition, TableDefinition, TableKey};
 use alloc::vec::Vec;
 
 const JPEG_TABLE_SLOTS: usize = 4;
 const JPEG_HUFFMAN_CLASSES: usize = 2;
-const MAX_TABLE_ID: u8 = 3;
-const MAX_HUFFMAN_CLASS: u8 = 1;
 const MAX_DISTINCT_TABLES: usize = JPEG_TABLE_SLOTS + JPEG_TABLE_SLOTS * JPEG_HUFFMAN_CLASSES;
 
 #[derive(Clone, Copy, Debug)]
@@ -58,36 +58,6 @@ impl NormalizedSegment<'_> {
         }
         Ok(())
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TableKey {
-    Quant(u8),
-    HuffmanDc(u8),
-    HuffmanAc(u8),
-}
-
-impl TableKey {
-    fn table_kind(self) -> TableKind {
-        match self {
-            Self::Quant(_) => TableKind::Quant,
-            Self::HuffmanDc(_) => TableKind::HuffmanDc,
-            Self::HuffmanAc(_) => TableKind::HuffmanAc,
-        }
-    }
-
-    fn id(self) -> u8 {
-        match self {
-            Self::Quant(id) | Self::HuffmanDc(id) | Self::HuffmanAc(id) => id,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct TableDefinition<'a> {
-    key: TableKey,
-    offset: usize,
-    bytes: &'a [u8],
 }
 
 #[derive(Default)]
@@ -224,24 +194,6 @@ fn normalize_table_segment<'a>(
     })
 }
 
-fn for_each_table_definition<'a>(
-    marker: u8,
-    payload: &'a [u8],
-    payload_offset: usize,
-    mut visit: impl FnMut(TableDefinition<'a>) -> Result<(), JpegError>,
-) -> Result<(), JpegError> {
-    if payload.is_empty() {
-        return Err(invalid_table_segment(payload_offset, marker, payload.len()));
-    }
-    match marker {
-        0xdb => for_each_dqt_definition(payload, payload_offset, &mut visit),
-        0xc4 => for_each_dht_definition(payload, payload_offset, &mut visit),
-        _ => Err(JpegError::InternalInvariant {
-            reason: "non-table marker reached JPEG table definition parser",
-        }),
-    }
-}
-
 #[derive(Default)]
 struct CodingTablePresence {
     quant: [bool; JPEG_TABLE_SLOTS],
@@ -298,12 +250,13 @@ impl CodingTablePresence {
     }
 }
 
-/// Report whether the initial scan can resolve its referenced coding tables
-/// from the tile itself. A false result identifies a TIFF abbreviated stream
-/// that needs shared `JPEGTables` even when it retains SOI and EOI markers.
-pub(super) fn stream_has_complete_coding_tables(input: &[u8]) -> Result<bool, JpegError> {
+/// Check the frame, coding tables and first scan in one header walk.
+/// An abbreviated tile needs its shared tables before it can be validated.
+pub(super) fn plan_tile(input: &[u8], opts: JpegTilePrepareOptions) -> Result<TilePlan, JpegError> {
     let mut tables = CodingTablePresence::default();
     let mut sof = None;
+    let mut repair = Ok(None);
+    let mut header = None;
     for segment in iter_segments(input) {
         let segment = segment?;
         match segment.marker {
@@ -317,132 +270,45 @@ pub(super) fn stream_has_complete_coding_tables(input: &[u8]) -> Result<bool, Jp
                 },
             )?,
             marker if is_sof_marker(marker) => {
-                sof = Some(parse_sof_info_allowing_zero_dimensions(
+                let frame = parse_sof_info_allowing_zero_dimensions(
                     marker,
                     segment.payload,
                     segment.payload_offset,
-                )?);
+                )?;
+                // Missing tables take precedence over a dimension error. The
+                // assembled header may also have different marker offsets.
+                if matches!(repair, Ok(None)) {
+                    repair = planned_dimension_repair(segment, &frame, opts);
+                }
+                sof = Some(frame);
             }
             0xda => {
                 let Some(sof) = sof.as_ref() else {
-                    // Supplying coding tables cannot repair a missing SOF.
-                    return Ok(true);
+                    break;
                 };
                 let scan = parse_scan_header(segment.payload, segment.payload_offset)?;
-                // The initial scan is the table-state boundary supplied by
-                // TIFF JPEGTables. Later progressive scans may legitimately
-                // redefine their own tables inside the tile.
-                return Ok(tables.satisfies_scan(sof, &scan));
+                if !tables.satisfies_scan(sof, &scan) {
+                    return Ok(TilePlan::NeedsTables);
+                }
+                header = Some(segment);
+                break;
             }
             _ => {}
         }
     }
-    Ok(true)
-}
-
-fn for_each_dqt_definition<'a>(
-    payload: &'a [u8],
-    payload_offset: usize,
-    visit: &mut impl FnMut(TableDefinition<'a>) -> Result<(), JpegError>,
-) -> Result<(), JpegError> {
-    let mut position = 0usize;
-    while position < payload.len() {
-        let selector = payload[position];
-        let precision = selector >> 4;
-        let id = selector & 0x0f;
-        if id > MAX_TABLE_ID {
-            return Err(invalid_table_segment(
-                payload_offset + position,
-                0xdb,
-                payload.len(),
-            ));
-        }
-        let value_bytes = match precision {
-            0 => 1usize,
-            1 => 2,
-            _ => return Err(JpegError::UnsupportedBitDepth { depth: precision }),
-        };
-        let definition_len = 1 + 64 * value_bytes;
-        let end = position + definition_len;
-        if end > payload.len() {
-            return Err(JpegError::Truncated {
-                offset: payload_offset + end,
-                expected: end - payload.len(),
-            });
-        }
-        visit(TableDefinition {
-            key: TableKey::Quant(id),
-            offset: payload_offset + position,
-            bytes: &payload[position..end],
-        })?;
-        position = end;
+    if sof.is_none() {
+        return Err(JpegError::MissingMarker {
+            marker: MarkerKind::Sof,
+        });
     }
-    Ok(())
-}
-
-fn for_each_dht_definition<'a>(
-    payload: &'a [u8],
-    payload_offset: usize,
-    visit: &mut impl FnMut(TableDefinition<'a>) -> Result<(), JpegError>,
-) -> Result<(), JpegError> {
-    let mut position = 0usize;
-    while position < payload.len() {
-        let counts_end = position + 17;
-        if counts_end > payload.len() {
-            return Err(JpegError::Truncated {
-                offset: payload_offset + counts_end,
-                expected: counts_end - payload.len(),
-            });
-        }
-        let selector = payload[position];
-        let class = selector >> 4;
-        let id = selector & 0x0f;
-        if class > MAX_HUFFMAN_CLASS || id > MAX_TABLE_ID {
-            return Err(invalid_table_segment(
-                payload_offset + position,
-                0xc4,
-                payload.len(),
-            ));
-        }
-        let value_count = payload[position + 1..counts_end]
-            .iter()
-            .map(|&count| usize::from(count))
-            .sum::<usize>();
-        if value_count > 256 {
-            return Err(invalid_table_segment(
-                payload_offset + position + 1,
-                0xc4,
-                payload.len(),
-            ));
-        }
-        let end = counts_end + value_count;
-        if end > payload.len() {
-            return Err(JpegError::Truncated {
-                offset: payload_offset + end,
-                expected: end - payload.len(),
-            });
-        }
-        let key = if class == 0 {
-            TableKey::HuffmanDc(id)
-        } else {
-            TableKey::HuffmanAc(id)
-        };
-        visit(TableDefinition {
-            key,
-            offset: payload_offset + position,
-            bytes: &payload[position..end],
-        })?;
-        position = end;
+    if let Some(repair) = repair? {
+        return Ok(TilePlan::Repair(repair));
     }
-    Ok(())
-}
-
-fn invalid_table_segment(offset: usize, marker: u8, payload_len: usize) -> JpegError {
-    JpegError::InvalidSegmentLength {
-        offset,
-        marker,
-        length: u16::try_from(payload_len + 2).unwrap_or(u16::MAX),
-    }
+    let header = header.ok_or(JpegError::MissingMarker {
+        marker: MarkerKind::Sos,
+    })?;
+    validate_tile_scan(input, header, opts)?;
+    Ok(TilePlan::Ready)
 }
 
 fn conflicting_duplicate_error(definition: TableDefinition<'_>) -> JpegError {

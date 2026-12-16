@@ -481,11 +481,17 @@ fn zero_sof_dimensions_are_repaired_with_expected_dimensions() {
     let mut opts = prepare_options();
     opts.expected_dimensions = Some((16, 16));
     opts.repair_zero_sof_dimensions = true;
-    let prepared = prepare_tiff_jpeg_tile(&bytes, None, opts).expect("prepared");
-    let info = Decoder::inspect(prepared.as_bytes()).expect("inspect repaired");
-
-    assert_eq!(info.dimensions, (16, 16));
-    assert!(matches!(prepared, PreparedJpeg::Owned(_)));
+    let tables = jpeg_tables_only(&bytes);
+    let abbreviated = without_coding_tables(&bytes);
+    for (tile, shared) in [
+        (bytes.as_slice(), None),
+        (abbreviated.as_slice(), Some(tables.as_slice())),
+    ] {
+        let prepared = prepare_tiff_jpeg_tile(tile, shared, opts).expect("prepared");
+        let info = Decoder::inspect(prepared.as_bytes()).expect("inspect repaired");
+        assert_eq!(info.dimensions, (16, 16));
+        assert!(matches!(prepared, PreparedJpeg::Owned(_)));
+    }
 }
 
 #[test]
@@ -1142,4 +1148,111 @@ fn jpeg_lossless_other_predictors_use_general_lossless_syntax() {
             .transfer_syntax(),
         CompressedTransferSyntax::JpegLossless
     );
+}
+
+/// DQT and DHT payloads, valid and malformed, for every check made on them.
+fn table_payload_cases() -> Vec<(&'static str, u8, Vec<u8>)> {
+    let dqt8 = |id: u8, value: u8| {
+        let mut definition = vec![id];
+        definition.extend(std::iter::repeat_n(value, 64));
+        definition
+    };
+    let dqt16 = |id: u8, value: u16| {
+        let mut definition = vec![0x10 | id];
+        for _ in 0..64 {
+            definition.extend_from_slice(&value.to_be_bytes());
+        }
+        definition
+    };
+    let dht = |selector: u8, counts: [u8; 16], values: &[u8]| {
+        let mut definition = vec![selector];
+        definition.extend_from_slice(&counts);
+        definition.extend_from_slice(values);
+        definition
+    };
+    let one_code = {
+        let mut counts = [0; 16];
+        counts[0] = 1;
+        counts
+    };
+    let mut zero_last_8 = dqt8(1, 9);
+    zero_last_8[64] = 0;
+    let mut zero_first_16 = dqt16(2, 300);
+    zero_first_16[1..3].fill(0);
+    let mut zero_in_second = dqt8(0, 1);
+    zero_in_second.extend_from_slice(&dqt8(3, 0));
+    let mut two_dqt = dqt8(0, 1);
+    two_dqt.extend_from_slice(&dqt16(3, 1000));
+    let mut second_truncated = dqt8(0, 1);
+    second_truncated.extend_from_slice(&dqt8(1, 1)[..40]);
+    let mut two_dht = dht(0x01, one_code, &[3]);
+    two_dht.extend_from_slice(&dht(0x13, one_code, &[0]));
+    vec![
+        ("empty DQT", 0xdb, Vec::new()),
+        ("8-bit DQT", 0xdb, dqt8(0, 1)),
+        ("16-bit DQT", 0xdb, dqt16(1, 0xffff)),
+        ("zero high byte", 0xdb, dqt16(1, 0x0001)),
+        ("zero low byte", 0xdb, dqt16(1, 0x0100)),
+        ("two DQT", 0xdb, two_dqt),
+        ("zero last 8-bit quantizer", 0xdb, zero_last_8),
+        ("zero first 16-bit quantizer", 0xdb, zero_first_16),
+        ("zero in second DQT", 0xdb, zero_in_second),
+        ("DQT id 4", 0xdb, dqt8(4, 1)),
+        ("DQT precision 2", 0xdb, {
+            let mut definition = dqt8(0, 1);
+            definition[0] = 0x20;
+            definition
+        }),
+        ("truncated DQT", 0xdb, dqt8(0, 1)[..64].to_vec()),
+        ("truncated second DQT", 0xdb, second_truncated),
+        ("empty DHT", 0xc4, Vec::new()),
+        ("DC DHT", 0xc4, dht(0x00, one_code, &[5])),
+        ("two DHT", 0xc4, two_dht),
+        ("DHT class 2", 0xc4, dht(0x20, one_code, &[0])),
+        ("DHT id 4", 0xc4, dht(0x04, one_code, &[0])),
+        ("DHT over 256 values", 0xc4, dht(0x10, [17; 16], &[0; 272])),
+        (
+            "truncated DHT counts",
+            0xc4,
+            dht(0x10, one_code, &[])[..10].to_vec(),
+        ),
+        ("truncated DHT values", 0xc4, dht(0x10, [2; 16], &[0; 31])),
+    ]
+}
+
+#[test]
+fn decoder_and_tile_preparation_parse_tables_alike() {
+    let full = minimal_baseline_jpeg();
+    // The fixture's quantization table precedes SOF. Leave its Huffman
+    // tables in the tile, so only the injected segment and DQT are shared.
+    let sof = full
+        .windows(2)
+        .position(|window| window == [0xff, 0xc0])
+        .expect("SOF0");
+    let mut abbreviated = vec![0xff, 0xd8];
+    abbreviated.extend_from_slice(&full[sof..]);
+    for (name, marker, payload) in table_payload_cases() {
+        let extra = table_segment(marker, &payload);
+        let mut tile = full.clone();
+        tile.splice(2..2, extra.iter().copied());
+        let mut tables = tile[..sof + extra.len()].to_vec();
+        tables.extend_from_slice(&[0xff, 0xd9]);
+
+        let expected = JpegView::parse(&tile).err();
+        for (kind, input, shared) in [
+            ("complete", tile.as_slice(), None),
+            (
+                "abbreviated",
+                abbreviated.as_slice(),
+                Some(tables.as_slice()),
+            ),
+        ] {
+            let result = prepare_tiff_jpeg_tile(input, shared, prepare_options());
+            match (&expected, result) {
+                (None, Ok(prepared)) => assert_eq!(prepared.as_bytes(), tile, "{name}: {kind}"),
+                (Some(error), Err(actual)) => assert_eq!(error, &actual, "{name}: {kind}"),
+                (error, result) => panic!("{name}: {kind}: {error:?} vs {result:?}"),
+            }
+        }
+    }
 }

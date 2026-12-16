@@ -145,6 +145,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- TIFF JPEG tile preparation now accepts empty quantization and Huffman
+  table segments and rejects zero quantization values, as the decoder does.
+  It checks the frame and the tables together in one pass over the header.
+
 - TIFF JPEG tiles with fill bytes before the end marker now pass restart
   validation. Scan ranges exclude fill bytes before a marker or at the
   end of the input. For tiles with valid dimensions, preparation reads
