@@ -145,6 +145,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- For progressive and split JPEGs, a stray DNL marker after a scan now
+  produces a recovery warning in lenient mode. Strict decoding returns
+  `RecoveryRequired` instead of `InvalidMarker`.
+
 - JPEG decoding and TIFF JPEG tile preparation now accept the full range
   of frame dimensions, up to 65,535 pixels per side. For compatibility
   with libjpeg-turbo, keep both sides at or below 65,500 pixels.

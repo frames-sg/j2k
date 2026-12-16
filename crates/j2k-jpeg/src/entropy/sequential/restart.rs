@@ -113,28 +113,36 @@ pub(crate) fn scan_end_warnings(bytes: &[u8], data_end: usize) -> Result<Vec<War
     Ok(owned)
 }
 
-/// The warnings left by what lies between the last MCU of a scan that
-/// another scan follows, whose entropy-coded data ends at `data_end` in
-/// `bytes`, and the marker the header walk read next.
-///
-/// The walk judged that marker and the ones after it, up to the next SOS.
-/// It skips what this judges: bytes other than `0xFF` fill before the
-/// marker, and restart markers past the scan's last MCU. Either is
-/// [`Warning::ExtraneousData`], a recovery, as after a frame's last scan.
+/// Check a split lossless scan up to the next marker. As at the end of the
+/// frame, skip leading APP and COM segments. TEM is transparent, so junk
+/// on both sides counts toward the same recovery warning.
 pub(crate) fn scan_end_before_next_scan_warnings(
     bytes: &[u8],
     data_end: usize,
 ) -> Result<Vec<Warning>, JpegError> {
-    let Some(EntropyMarker::Marker {
-        fill_start, code, ..
-    }) = next_entropy_marker(bytes, data_end)
-    else {
-        return Err(JpegError::InternalInvariant {
-            reason: "a scan that another scan follows ends without a marker",
-        });
+    let mut pos = data_end;
+    let mut extraneous = 0usize;
+    let code = loop {
+        if extraneous == 0 {
+            pos = skip_metadata_segments(bytes, pos);
+        }
+        let Some(EntropyMarker::Marker {
+            fill_start,
+            code_pos,
+            code,
+        }) = next_entropy_marker(bytes, pos)
+        else {
+            return Err(JpegError::InternalInvariant {
+                reason: "a scan that another scan follows ends without a marker",
+            });
+        };
+        extraneous = extraneous.saturating_add(fill_start.saturating_sub(pos));
+        if code != 0x01 {
+            break code;
+        }
+        pos = code_pos + 1;
     };
-    let extraneous = fill_start.saturating_sub(data_end);
-    if extraneous == 0 && !matches!(code, 0xd0..=0xd7) {
+    if extraneous == 0 && !matches!(code, 0xd0..=0xd7 | 0xdc) {
         return Ok(Vec::new());
     }
     let mut warnings = try_vec_with_capacity(1)?;
