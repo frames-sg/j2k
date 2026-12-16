@@ -1161,6 +1161,39 @@ fn jpeg_view_restart_index_reports_original_byte_offsets() {
 }
 
 #[test]
+fn restart_index_counts_fill_bytes_when_restart_numbers_wrap() {
+    let mut bytes = fixtures::JPEG_BASELINE_444_RESTART_67X45.to_vec();
+    // The ninth marker starts the second RST0–RST7 cycle. Insert a fill
+    // byte so the marker prefix is the second 0xff in the run.
+    let wrap = restart_marker_offsets(&bytes)[8];
+    bytes.insert(wrap, 0xff);
+    let marker_offset = wrap + 1;
+    let index = JpegView::parse(&bytes)
+        .and_then(|view| view.restart_index())
+        .expect("valid restart sequence")
+        .expect("restart interval");
+    assert_eq!(
+        index.segments[9],
+        RestartSegment {
+            start_mcu: 9 * 3,
+            entropy_offset: marker_offset + 2,
+            marker_offset: Some(marker_offset),
+            marker: Some(0xd0),
+        }
+    );
+
+    bytes[marker_offset + 1] = 0xd1;
+    assert_eq!(
+        JpegView::parse(&bytes).and_then(|view| view.restart_index()),
+        Err(JpegError::RestartMismatch {
+            offset: marker_offset,
+            expected: 0,
+            found: 0xd1,
+        })
+    );
+}
+
+#[test]
 fn restart_index_is_none_without_dri() {
     let bytes = minimal_baseline_jpeg();
     let view = JpegView::parse(&bytes).expect("view");
