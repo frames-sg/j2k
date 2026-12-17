@@ -145,6 +145,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- Large single-tile 8-bit grayscale images that use the CPU plane decoder
+  can pack output as the final irreversible wavelet level is reconstructed,
+  reducing full-image decode time without changing pixel values.
+
 - When a CPU batch returns `WorkerPanicked`, the session discards the
   affected worker's scratch state and can decode the next batch.
 
