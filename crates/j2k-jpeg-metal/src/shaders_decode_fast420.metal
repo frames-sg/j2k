@@ -1,97 +1,10 @@
-kernel void jpeg_decode_fast420(
-    device const uchar *entropy [[buffer(0)]],
-    device uchar *y_plane [[buffer(1)]],
-    device uchar *cb_plane [[buffer(2)]],
-    device uchar *cr_plane [[buffer(3)]],
-    constant JpegFast420Params &params [[buffer(4)]],
-    constant ushort *y_quant [[buffer(5)]],
-    constant ushort *cb_quant [[buffer(6)]],
-    constant ushort *cr_quant [[buffer(7)]],
-    constant PreparedHuffman &y_dc [[buffer(8)]],
-    constant PreparedHuffman &y_ac [[buffer(9)]],
-    constant PreparedHuffman &cb_dc [[buffer(10)]],
-    constant PreparedHuffman &cb_ac [[buffer(11)]],
-    constant PreparedHuffman &cr_dc [[buffer(12)]],
-    constant PreparedHuffman &cr_ac [[buffer(13)]],
-    device const uint *restart_offsets [[buffer(14)]],
-    device JpegDecodeStatus *status [[buffer(15)]],
-    device const JpegEntropyCheckpoint *entropy_checkpoints [[buffer(16)]],
-    uint gid [[thread_position_in_grid]]
-) {
-    const uint total_mcus = params.mcus_per_row * params.mcu_rows;
-    JPEG_ENTROPY_THREAD_VARS();
-    if (!JPEG_CONFIGURE_ENTROPY_THREAD(
-        gid,
-        total_mcus,
-        params,
-        restart_offsets,
-        entropy_checkpoints
-    )) {
-        return;
-    }
-    device JpegDecodeStatus *thread_status = status + gid;
-
-    init_decode_status(thread_status);
-
-    thread short coeffs[64];
-
-    uint mx = 0u;
-    uint my = 0u;
-    init_mcu_cursor(start_mcu, params.mcus_per_row, mx, my);
-    for (uint mcu_index = start_mcu; mcu_index < end_mcu; ++mcu_index) {
-            const uint y_x = mx * 16u;
-            const uint y_y = my * 16u;
-            const uint c_x = mx * 8u;
-            const uint c_y = my * 8u;
-
-            if (!decode_idct_deposit_block(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.width, params.width, params.height, y_x, y_y, coeffs)) {
-                return;
-            }
-
-            if (!decode_idct_deposit_block(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.width, params.width, params.height, y_x + 8u, y_y, coeffs)) {
-                return;
-            }
-
-            if (!decode_idct_deposit_block(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.width, params.width, params.height, y_x, y_y + 8u, coeffs)) {
-                return;
-            }
-
-            if (!decode_idct_deposit_block(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.width, params.width, params.height, y_x + 8u, y_y + 8u, coeffs)) {
-                return;
-            }
-
-            if (!decode_idct_deposit_block(br, entropy, params.entropy_len, cb_dc, cb_ac, cb_quant, cb_prev_dc, thread_status, cb_plane, params.chroma_width, params.chroma_width, params.chroma_height, c_x, c_y, coeffs)) {
-                return;
-            }
-
-            if (!decode_idct_deposit_block(br, entropy, params.entropy_len, cr_dc, cr_ac, cr_quant, cr_prev_dc, thread_status, cr_plane, params.chroma_width, params.chroma_width, params.chroma_height, c_x, c_y, coeffs)) {
-                return;
-            }
-            advance_mcu_cursor(mx, my, params.mcus_per_row);
-    }
+kernel void jpeg_decode_fast420(JPEG_ENTROPY_PLANES(JpegFast420Params)) {
+    const JpegPlaneWindow luma = {uint2(params.width, params.height), uint2(0u), 0u};
+    jpeg_decode_planar_scan<2u, 2u, JpegFullPlane>(
+        JPEG_RESTART_SCAN, JPEG_PLANAR_INPUTS, luma, uint2(params.chroma_width, params.chroma_height));
 }
 
-kernel void jpeg_decode_fast420_batch(
-    device const uchar *entropy [[buffer(0)]],
-    device uchar *y_plane [[buffer(1)]],
-    device uchar *cb_plane [[buffer(2)]],
-    device uchar *cr_plane [[buffer(3)]],
-    constant JpegFast420BatchParams &params [[buffer(4)]],
-    constant ushort *y_quant [[buffer(5)]],
-    constant ushort *cb_quant [[buffer(6)]],
-    constant ushort *cr_quant [[buffer(7)]],
-    constant PreparedHuffman &y_dc [[buffer(8)]],
-    constant PreparedHuffman &y_ac [[buffer(9)]],
-    constant PreparedHuffman &cb_dc [[buffer(10)]],
-    constant PreparedHuffman &cb_ac [[buffer(11)]],
-    constant PreparedHuffman &cr_dc [[buffer(12)]],
-    constant PreparedHuffman &cr_ac [[buffer(13)]],
-    device const uint *entropy_offsets [[buffer(14)]],
-    device const uint *entropy_lens [[buffer(15)]],
-    device JpegDecodeStatus *status [[buffer(16)]],
-    device const JpegEntropyCheckpoint *entropy_checkpoints [[buffer(17)]],
-    uint gid [[thread_position_in_grid]]
-) {
+kernel void jpeg_decode_fast420_batch(JPEG_BATCH_ENTROPY_PLANES(JpegFast420BatchParams)) {
     const uint total_mcus = params.mcus_per_row * params.mcu_rows;
     JPEG_BATCH_ENTROPY_THREAD_VARS();
     if (!JPEG_CONFIGURE_BATCH_ENTROPY_THREAD(
@@ -153,20 +66,8 @@ kernel void jpeg_decode_fast420_batch(
 
 kernel void jpeg_decode_fast420_rgba_texture_batch(
     device const uchar *entropy [[buffer(0)]],
-    constant JpegFast420TextureBatchParams &params [[buffer(4)]],
-    constant ushort *y_quant [[buffer(5)]],
-    constant ushort *cb_quant [[buffer(6)]],
-    constant ushort *cr_quant [[buffer(7)]],
-    constant PreparedHuffman &y_dc [[buffer(8)]],
-    constant PreparedHuffman &y_ac [[buffer(9)]],
-    constant PreparedHuffman &cb_dc [[buffer(10)]],
-    constant PreparedHuffman &cb_ac [[buffer(11)]],
-    constant PreparedHuffman &cr_dc [[buffer(12)]],
-    constant PreparedHuffman &cr_ac [[buffer(13)]],
-    device const uint *entropy_offsets [[buffer(14)]],
-    device const uint *entropy_lens [[buffer(15)]],
-    device JpegDecodeStatus *status [[buffer(16)]],
-    device const JpegEntropyCheckpoint *entropy_checkpoints [[buffer(17)]],
+    JPEG_ENTROPY_TABLES(JpegFast420TextureBatchParams),
+    JPEG_BATCH_SEGMENTS,
     device uint *boundary_meta [[buffer(18)]],
     device uchar *boundary_samples [[buffer(19)]],
     device uint *vertical_meta [[buffer(20)]],
@@ -183,27 +84,9 @@ kernel void jpeg_decode_fast420_rgba_texture_batch(
     device JpegDecodeStatus *thread_status = status + status_index;
     init_decode_status(thread_status);
 
-    JPEG_BATCH_ENTROPY_THREAD_VARS();
-    if (!configure_batch_entropy_thread(
-        status_index,
-        total_mcus,
-        params.segment_count,
-        params.tile_index + 1u,
-        entropy_offsets,
-        entropy_lens,
-        entropy_checkpoints,
-        br,
-        tile_index,
-        start_mcu,
-        end_mcu,
-        entropy_end,
-        y_prev_dc,
-        cb_prev_dc,
-        cr_prev_dc
-    )) {
-        return;
-    }
-    if (tile_index != params.tile_index) {
+    JpegScanThread scan = {};
+    const JpegBatchScan batch = {params.segment_count, params.tile_index + 1u, entropy_offsets, entropy_lens};
+    if (!jpeg_start_scan(batch, status_index, total_mcus, entropy_checkpoints, scan) || scan.tile != params.tile_index) {
         return;
     }
 
@@ -227,47 +110,46 @@ kernel void jpeg_decode_fast420_rgba_texture_batch(
 
     uint mx = 0u;
     uint my = 0u;
-    init_mcu_cursor(start_mcu, params.mcus_per_row, mx, my);
-    for (uint mcu_index = start_mcu; mcu_index < end_mcu; ++mcu_index) {
+    init_mcu_cursor(scan.first_mcu, params.mcus_per_row, mx, my);
+    for (uint mcu_index = scan.first_mcu; mcu_index < scan.end_mcu; ++mcu_index) {
         const uint y_x = mx * 16u;
         const uint y_y = my * 16u;
-        bool dc_only = false;
 
-        if (!decode_block(br, entropy, entropy_end, y_dc, y_ac, y_quant, y_prev_dc, thread_status, coeffs, dc_only)) {
+        if (!jpeg_decode_texture_block(scan, entropy, thread_status, y_dc, y_ac, y_quant,
+                scan.y_dc, coeffs, y00_pixels)) {
             return;
         }
-        idct_block(coeffs, dc_only, y00_pixels);
 
-        if (!decode_block(br, entropy, entropy_end, y_dc, y_ac, y_quant, y_prev_dc, thread_status, coeffs, dc_only)) {
+        if (!jpeg_decode_texture_block(scan, entropy, thread_status, y_dc, y_ac, y_quant,
+                scan.y_dc, coeffs, y10_pixels)) {
             return;
         }
-        idct_block(coeffs, dc_only, y10_pixels);
 
-        if (!decode_block(br, entropy, entropy_end, y_dc, y_ac, y_quant, y_prev_dc, thread_status, coeffs, dc_only)) {
+        if (!jpeg_decode_texture_block(scan, entropy, thread_status, y_dc, y_ac, y_quant,
+                scan.y_dc, coeffs, y01_pixels)) {
             return;
         }
-        idct_block(coeffs, dc_only, y01_pixels);
 
-        if (!decode_block(br, entropy, entropy_end, y_dc, y_ac, y_quant, y_prev_dc, thread_status, coeffs, dc_only)) {
+        if (!jpeg_decode_texture_block(scan, entropy, thread_status, y_dc, y_ac, y_quant,
+                scan.y_dc, coeffs, y11_pixels)) {
             return;
         }
-        idct_block(coeffs, dc_only, y11_pixels);
 
-        if (!decode_block(br, entropy, entropy_end, cb_dc, cb_ac, cb_quant, cb_prev_dc, thread_status, coeffs, dc_only)) {
+        if (!jpeg_decode_texture_block(scan, entropy, thread_status, cb_dc, cb_ac, cb_quant,
+                scan.cb_dc, coeffs, cb_pixels)) {
             return;
         }
-        idct_block(coeffs, dc_only, cb_pixels);
 
-        if (!decode_block(br, entropy, entropy_end, cr_dc, cr_ac, cr_quant, cr_prev_dc, thread_status, coeffs, dc_only)) {
+        if (!jpeg_decode_texture_block(scan, entropy, thread_status, cr_dc, cr_ac, cr_quant,
+                scan.cr_dc, coeffs, cr_pixels)) {
             return;
         }
-        idct_block(coeffs, dc_only, cr_pixels);
 
         const uint copy_width = jpeg_clamped_extent(y_x, 16u, params.width);
         const uint copy_height = jpeg_clamped_extent(y_y, 16u, params.height);
         const uint chroma_y_base = my * 8u;
         const uint copy_chroma_height = jpeg_clamped_extent(chroma_y_base, 8u, params.chroma_height);
-        const bool starts_mid_row = mcu_index == start_mcu && mx > 0u;
+        const bool starts_mid_row = mcu_index == scan.first_mcu && mx > 0u;
         const bool has_left_mcu = mx > 0u;
         const bool has_right_mcu = mx + 1u < params.mcus_per_row;
         const bool has_top_mcu = my > 0u;

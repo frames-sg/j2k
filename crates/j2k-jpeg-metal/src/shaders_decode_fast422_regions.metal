@@ -1,156 +1,19 @@
-kernel void jpeg_decode_fast422(
-    device const uchar *entropy [[buffer(0)]],
-    device uchar *y_plane [[buffer(1)]],
-    device uchar *cb_plane [[buffer(2)]],
-    device uchar *cr_plane [[buffer(3)]],
-    constant JpegFast420Params &params [[buffer(4)]],
-    constant ushort *y_quant [[buffer(5)]],
-    constant ushort *cb_quant [[buffer(6)]],
-    constant ushort *cr_quant [[buffer(7)]],
-    constant PreparedHuffman &y_dc [[buffer(8)]],
-    constant PreparedHuffman &y_ac [[buffer(9)]],
-    constant PreparedHuffman &cb_dc [[buffer(10)]],
-    constant PreparedHuffman &cb_ac [[buffer(11)]],
-    constant PreparedHuffman &cr_dc [[buffer(12)]],
-    constant PreparedHuffman &cr_ac [[buffer(13)]],
-    device const uint *restart_offsets [[buffer(14)]],
-    device JpegDecodeStatus *status [[buffer(15)]],
-    device const JpegEntropyCheckpoint *entropy_checkpoints [[buffer(16)]],
-    uint gid [[thread_position_in_grid]]
-) {
-    const uint total_mcus = params.mcus_per_row * params.mcu_rows;
-    JPEG_ENTROPY_THREAD_VARS();
-    if (!JPEG_CONFIGURE_ENTROPY_THREAD(
-        gid,
-        total_mcus,
-        params,
-        restart_offsets,
-        entropy_checkpoints
-    )) {
-        return;
-    }
-    device JpegDecodeStatus *thread_status = status + gid;
-
-    init_decode_status(thread_status);
-
-    thread short coeffs[64];
-
-    uint mx = 0u;
-    uint my = 0u;
-    init_mcu_cursor(start_mcu, params.mcus_per_row, mx, my);
-    for (uint mcu_index = start_mcu; mcu_index < end_mcu; ++mcu_index) {
-        const uint y_x = mx * 16u;
-        const uint y_y = my * 8u;
-        const uint c_x = mx * 8u;
-        const uint c_y = my * 8u;
-
-        if (!decode_idct_deposit_block(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.width, params.width, params.height, y_x, y_y, coeffs)) {
-            return;
-        }
-
-        if (!decode_idct_deposit_block(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.width, params.width, params.height, y_x + 8u, y_y, coeffs)) {
-            return;
-        }
-
-        if (!decode_idct_deposit_block(br, entropy, params.entropy_len, cb_dc, cb_ac, cb_quant, cb_prev_dc, thread_status, cb_plane, params.chroma_width, params.chroma_width, params.chroma_height, c_x, c_y, coeffs)) {
-            return;
-        }
-
-        if (!decode_idct_deposit_block(br, entropy, params.entropy_len, cr_dc, cr_ac, cr_quant, cr_prev_dc, thread_status, cr_plane, params.chroma_width, params.chroma_width, params.chroma_height, c_x, c_y, coeffs)) {
-            return;
-        }
-        advance_mcu_cursor(mx, my, params.mcus_per_row);
-    }
+kernel void jpeg_decode_fast422(JPEG_ENTROPY_PLANES(JpegFast420Params)) {
+    const JpegPlaneWindow luma = {uint2(params.width, params.height), uint2(0u), 0u};
+    jpeg_decode_planar_scan<2u, 1u, JpegFullPlane>(
+        JPEG_RESTART_SCAN, JPEG_PLANAR_INPUTS, luma, uint2(params.chroma_width, params.chroma_height));
 }
 
-kernel void jpeg_decode_fast422_batch(
-    device const uchar *entropy [[buffer(0)]],
-    device uchar *y_plane [[buffer(1)]],
-    device uchar *cb_plane [[buffer(2)]],
-    device uchar *cr_plane [[buffer(3)]],
-    constant JpegFast420BatchParams &params [[buffer(4)]],
-    constant ushort *y_quant [[buffer(5)]],
-    constant ushort *cb_quant [[buffer(6)]],
-    constant ushort *cr_quant [[buffer(7)]],
-    constant PreparedHuffman &y_dc [[buffer(8)]],
-    constant PreparedHuffman &y_ac [[buffer(9)]],
-    constant PreparedHuffman &cb_dc [[buffer(10)]],
-    constant PreparedHuffman &cb_ac [[buffer(11)]],
-    constant PreparedHuffman &cr_dc [[buffer(12)]],
-    constant PreparedHuffman &cr_ac [[buffer(13)]],
-    device const uint *entropy_offsets [[buffer(14)]],
-    device const uint *entropy_lens [[buffer(15)]],
-    device JpegDecodeStatus *status [[buffer(16)]],
-    device const JpegEntropyCheckpoint *entropy_checkpoints [[buffer(17)]],
-    uint gid [[thread_position_in_grid]]
-) {
-    const uint total_mcus = params.mcus_per_row * params.mcu_rows;
-    JPEG_BATCH_ENTROPY_THREAD_VARS();
-    if (!JPEG_CONFIGURE_BATCH_ENTROPY_THREAD(
-        gid,
-        total_mcus,
-        params,
-        entropy_offsets,
-        entropy_lens,
-        entropy_checkpoints
-    )) {
-        return;
-    }
-    device JpegDecodeStatus *thread_status = status + gid;
-    init_decode_status(thread_status);
-
-    const uint y_plane_base = tile_index * params.width * params.height;
-    const uint chroma_plane_base = tile_index * params.chroma_width * params.chroma_height;
-    device uchar *tile_y_plane = y_plane + y_plane_base;
-    device uchar *tile_cb_plane = cb_plane + chroma_plane_base;
-    device uchar *tile_cr_plane = cr_plane + chroma_plane_base;
-
-    thread short coeffs[64];
-
-    uint mx = 0u;
-    uint my = 0u;
-    init_mcu_cursor(start_mcu, params.mcus_per_row, mx, my);
-    for (uint mcu_index = start_mcu; mcu_index < end_mcu; ++mcu_index) {
-        const uint y_x = mx * 16u;
-        const uint y_y = my * 8u;
-        const uint c_x = mx * 8u;
-        const uint c_y = my * 8u;
-
-        if (!decode_idct_deposit_block(br, entropy, entropy_end, y_dc, y_ac, y_quant, y_prev_dc, thread_status, tile_y_plane, params.width, params.width, params.height, y_x, y_y, coeffs)) {
-            return;
-        }
-
-        if (!decode_idct_deposit_block(br, entropy, entropy_end, y_dc, y_ac, y_quant, y_prev_dc, thread_status, tile_y_plane, params.width, params.width, params.height, y_x + 8u, y_y, coeffs)) {
-            return;
-        }
-
-        if (!decode_idct_deposit_block(br, entropy, entropy_end, cb_dc, cb_ac, cb_quant, cb_prev_dc, thread_status, tile_cb_plane, params.chroma_width, params.chroma_width, params.chroma_height, c_x, c_y, coeffs)) {
-            return;
-        }
-
-        if (!decode_idct_deposit_block(br, entropy, entropy_end, cr_dc, cr_ac, cr_quant, cr_prev_dc, thread_status, tile_cr_plane, params.chroma_width, params.chroma_width, params.chroma_height, c_x, c_y, coeffs)) {
-            return;
-        }
-        advance_mcu_cursor(mx, my, params.mcus_per_row);
-    }
+kernel void jpeg_decode_fast422_batch(JPEG_BATCH_ENTROPY_PLANES(JpegFast420BatchParams)) {
+    const JpegPlaneWindow luma = {uint2(params.width, params.height), uint2(0u), 0u};
+    jpeg_decode_planar_scan<2u, 1u, JpegFullPlane>(
+        JPEG_BATCH_SCAN, JPEG_PLANAR_INPUTS, luma, uint2(params.chroma_width, params.chroma_height));
 }
 
 kernel void jpeg_decode_fast422_rgba_texture_batch(
     device const uchar *entropy [[buffer(0)]],
-    constant JpegFast422TextureBatchParams &params [[buffer(4)]],
-    constant ushort *y_quant [[buffer(5)]],
-    constant ushort *cb_quant [[buffer(6)]],
-    constant ushort *cr_quant [[buffer(7)]],
-    constant PreparedHuffman &y_dc [[buffer(8)]],
-    constant PreparedHuffman &y_ac [[buffer(9)]],
-    constant PreparedHuffman &cb_dc [[buffer(10)]],
-    constant PreparedHuffman &cb_ac [[buffer(11)]],
-    constant PreparedHuffman &cr_dc [[buffer(12)]],
-    constant PreparedHuffman &cr_ac [[buffer(13)]],
-    device const uint *entropy_offsets [[buffer(14)]],
-    device const uint *entropy_lens [[buffer(15)]],
-    device JpegDecodeStatus *status [[buffer(16)]],
-    device const JpegEntropyCheckpoint *entropy_checkpoints [[buffer(17)]],
+    JPEG_ENTROPY_TABLES(JpegFast422TextureBatchParams),
+    JPEG_BATCH_SEGMENTS,
     device uint *boundary_meta [[buffer(18)]],
     device uchar *boundary_samples [[buffer(19)]],
     texture2d<float, access::write> out [[texture(0)]],
@@ -167,27 +30,9 @@ kernel void jpeg_decode_fast422_rgba_texture_batch(
     const uint boundary_meta_base = fast422_boundary_meta_base(status_index);
     jpeg_decode_clear_meta_quad(boundary_meta, boundary_meta_base);
 
-    JPEG_BATCH_ENTROPY_THREAD_VARS();
-    if (!configure_batch_entropy_thread(
-        status_index,
-        total_mcus,
-        params.segment_count,
-        params.tile_index + 1u,
-        entropy_offsets,
-        entropy_lens,
-        entropy_checkpoints,
-        br,
-        tile_index,
-        start_mcu,
-        end_mcu,
-        entropy_end,
-        y_prev_dc,
-        cb_prev_dc,
-        cr_prev_dc
-    )) {
-        return;
-    }
-    if (tile_index != params.tile_index) {
+    JpegScanThread scan = {};
+    const JpegBatchScan batch = {params.segment_count, params.tile_index + 1u, entropy_offsets, entropy_lens};
+    if (!jpeg_start_scan(batch, status_index, total_mcus, entropy_checkpoints, scan) || scan.tile != params.tile_index) {
         return;
     }
 
@@ -203,36 +48,35 @@ kernel void jpeg_decode_fast422_rgba_texture_batch(
 
     uint mx = 0u;
     uint my = 0u;
-    init_mcu_cursor(start_mcu, params.mcus_per_row, mx, my);
-    for (uint mcu_index = start_mcu; mcu_index < end_mcu; ++mcu_index) {
+    init_mcu_cursor(scan.first_mcu, params.mcus_per_row, mx, my);
+    for (uint mcu_index = scan.first_mcu; mcu_index < scan.end_mcu; ++mcu_index) {
         const uint y_x = mx * 16u;
         const uint y_y = my * 8u;
-        bool dc_only = false;
 
-        if (!decode_block(br, entropy, entropy_end, y_dc, y_ac, y_quant, y_prev_dc, thread_status, coeffs, dc_only)) {
+        if (!jpeg_decode_texture_block(scan, entropy, thread_status, y_dc, y_ac, y_quant,
+                scan.y_dc, coeffs, y_left_pixels)) {
             return;
         }
-        idct_block(coeffs, dc_only, y_left_pixels);
 
-        if (!decode_block(br, entropy, entropy_end, y_dc, y_ac, y_quant, y_prev_dc, thread_status, coeffs, dc_only)) {
+        if (!jpeg_decode_texture_block(scan, entropy, thread_status, y_dc, y_ac, y_quant,
+                scan.y_dc, coeffs, y_right_pixels)) {
             return;
         }
-        idct_block(coeffs, dc_only, y_right_pixels);
 
-        if (!decode_block(br, entropy, entropy_end, cb_dc, cb_ac, cb_quant, cb_prev_dc, thread_status, coeffs, dc_only)) {
+        if (!jpeg_decode_texture_block(scan, entropy, thread_status, cb_dc, cb_ac, cb_quant,
+                scan.cb_dc, coeffs, cb_pixels)) {
             return;
         }
-        idct_block(coeffs, dc_only, cb_pixels);
 
-        if (!decode_block(br, entropy, entropy_end, cr_dc, cr_ac, cr_quant, cr_prev_dc, thread_status, coeffs, dc_only)) {
+        if (!jpeg_decode_texture_block(scan, entropy, thread_status, cr_dc, cr_ac, cr_quant,
+                scan.cr_dc, coeffs, cr_pixels)) {
             return;
         }
-        idct_block(coeffs, dc_only, cr_pixels);
 
         const uint copy_width = jpeg_clamped_extent(y_x, 16u, params.width);
         const uint copy_height = jpeg_clamped_extent(y_y, 8u, params.height);
-        const bool starts_mid_row = mcu_index == start_mcu && mx > 0u;
-        const bool ends_mid_row = mcu_index + 1u >= end_mcu && mx + 1u < params.mcus_per_row;
+        const bool starts_mid_row = mcu_index == scan.first_mcu && mx > 0u;
+        const bool ends_mid_row = mcu_index + 1u >= scan.end_mcu && mx + 1u < params.mcus_per_row;
         const uint boundary_sample_base = fast422_boundary_sample_base(status_index);
         if (starts_mid_row) {
             boundary_meta[boundary_meta_base] = y_x;
@@ -362,582 +206,50 @@ kernel void jpeg_resolve_fast422_rgba_texture_boundaries(
     }
 }
 
-kernel void jpeg_decode_fast422_region(
-    device const uchar *entropy [[buffer(0)]],
-    device uchar *y_plane [[buffer(1)]],
-    device uchar *cb_plane [[buffer(2)]],
-    device uchar *cr_plane [[buffer(3)]],
-    constant JpegFast420Params &params [[buffer(4)]],
-    constant ushort *y_quant [[buffer(5)]],
-    constant ushort *cb_quant [[buffer(6)]],
-    constant ushort *cr_quant [[buffer(7)]],
-    constant PreparedHuffman &y_dc [[buffer(8)]],
-    constant PreparedHuffman &y_ac [[buffer(9)]],
-    constant PreparedHuffman &cb_dc [[buffer(10)]],
-    constant PreparedHuffman &cb_ac [[buffer(11)]],
-    constant PreparedHuffman &cr_dc [[buffer(12)]],
-    constant PreparedHuffman &cr_ac [[buffer(13)]],
-    device const uint *restart_offsets [[buffer(14)]],
-    device JpegDecodeStatus *status [[buffer(15)]],
-    device const JpegEntropyCheckpoint *entropy_checkpoints [[buffer(16)]],
-    uint gid [[thread_position_in_grid]]
-) {
-    const uint total_mcus = params.mcus_per_row * params.mcu_rows;
-    JPEG_ENTROPY_THREAD_VARS();
-    if (!JPEG_CONFIGURE_ENTROPY_THREAD(
-        gid,
-        total_mcus,
-        params,
-        restart_offsets,
-        entropy_checkpoints
-    )) {
-        return;
-    }
-    device JpegDecodeStatus *thread_status = status + gid;
-
-    init_decode_status(thread_status);
-
-    thread short coeffs[64];
-    thread uchar pixels[64];
-
-    const uint chroma_origin_x = params.origin_x / 2u;
-    const uint chroma_origin_y = params.origin_y;
-
-    uint mx = 0u;
-    uint my = 0u;
-    init_mcu_cursor(start_mcu, params.mcus_per_row, mx, my);
-    for (uint mcu_index = start_mcu; mcu_index < end_mcu; ++mcu_index) {
-        const uint y_x = mx * 16u;
-        const uint y_y = my * 8u;
-        const uint c_x = mx * 8u;
-        const uint c_y = my * 8u;
-        if (!jpeg_decode_idct_deposit_region_block_or_skip(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.width, params.width, params.height, params.origin_x, params.origin_y, y_x, y_y, 8u, 8u, coeffs, pixels)) {
-            return;
-        }
-        if (!jpeg_decode_idct_deposit_region_block_or_skip(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.width, params.width, params.height, params.origin_x, params.origin_y, y_x + 8u, y_y, 8u, 8u, coeffs, pixels)) {
-            return;
-        }
-        if (!jpeg_decode_idct_deposit_region_block_or_skip(br, entropy, params.entropy_len, cb_dc, cb_ac, cb_quant, cb_prev_dc, thread_status, cb_plane, params.chroma_width, params.chroma_width, params.chroma_height, chroma_origin_x, chroma_origin_y, c_x, c_y, 8u, 8u, coeffs, pixels)) {
-            return;
-        }
-        if (!jpeg_decode_idct_deposit_region_block_or_skip(br, entropy, params.entropy_len, cr_dc, cr_ac, cr_quant, cr_prev_dc, thread_status, cr_plane, params.chroma_width, params.chroma_width, params.chroma_height, chroma_origin_x, chroma_origin_y, c_x, c_y, 8u, 8u, coeffs, pixels)) {
-            return;
-        }
-        advance_mcu_cursor(mx, my, params.mcus_per_row);
-    }
+kernel void jpeg_decode_fast422_region(JPEG_ENTROPY_PLANES(JpegFast420Params)) {
+    const JpegPlaneWindow luma = {uint2(params.width, params.height), uint2(params.origin_x, params.origin_y), 0u};
+    jpeg_decode_planar_scan<2u, 1u, JpegRegionPlane>(
+        JPEG_RESTART_SCAN, JPEG_PLANAR_INPUTS, luma, uint2(params.chroma_width, params.chroma_height));
 }
 
-kernel void jpeg_decode_fast422_scaled(
-    device const uchar *entropy [[buffer(0)]],
-    device uchar *y_plane [[buffer(1)]],
-    device uchar *cb_plane [[buffer(2)]],
-    device uchar *cr_plane [[buffer(3)]],
-    constant JpegFast420ScaledParams &params [[buffer(4)]],
-    constant ushort *y_quant [[buffer(5)]],
-    constant ushort *cb_quant [[buffer(6)]],
-    constant ushort *cr_quant [[buffer(7)]],
-    constant PreparedHuffman &y_dc [[buffer(8)]],
-    constant PreparedHuffman &y_ac [[buffer(9)]],
-    constant PreparedHuffman &cb_dc [[buffer(10)]],
-    constant PreparedHuffman &cb_ac [[buffer(11)]],
-    constant PreparedHuffman &cr_dc [[buffer(12)]],
-    constant PreparedHuffman &cr_ac [[buffer(13)]],
-    device const uint *restart_offsets [[buffer(14)]],
-    device JpegDecodeStatus *status [[buffer(15)]],
-    device const JpegEntropyCheckpoint *entropy_checkpoints [[buffer(16)]],
-    uint gid [[thread_position_in_grid]]
-) {
-    const uint total_mcus = params.mcus_per_row * params.mcu_rows;
-    JPEG_ENTROPY_THREAD_VARS();
-    if (!JPEG_CONFIGURE_ENTROPY_THREAD(
-        gid,
-        total_mcus,
-        params,
-        restart_offsets,
-        entropy_checkpoints
-    )) {
-        return;
-    }
-    device JpegDecodeStatus *thread_status = status + gid;
-
-    init_decode_status(thread_status);
-
-    thread short coeffs[64];
-
-    const uint block_size = 8u >> params.scale_shift;
-    const uint mcu_width = 16u >> params.scale_shift;
-    const uint mcu_height = 8u >> params.scale_shift;
-
-    uint mx = 0u;
-    uint my = 0u;
-    init_mcu_cursor(start_mcu, params.mcus_per_row, mx, my);
-    for (uint mcu_index = start_mcu; mcu_index < end_mcu; ++mcu_index) {
-        const uint y_x = mx * mcu_width;
-        const uint y_y = my * mcu_height;
-        const uint c_x = mx * block_size;
-        const uint c_y = my * block_size;
-        if (!jpeg_decode_deposit_scaled_block(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.scaled_width, params.scaled_width, params.scaled_height, y_x, y_y, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_block(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.scaled_width, params.scaled_width, params.scaled_height, y_x + block_size, y_y, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_block(br, entropy, params.entropy_len, cb_dc, cb_ac, cb_quant, cb_prev_dc, thread_status, cb_plane, params.chroma_width, params.chroma_width, params.chroma_height, c_x, c_y, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_block(br, entropy, params.entropy_len, cr_dc, cr_ac, cr_quant, cr_prev_dc, thread_status, cr_plane, params.chroma_width, params.chroma_width, params.chroma_height, c_x, c_y, params.scale_shift, coeffs)) {
-            return;
-        }
-        advance_mcu_cursor(mx, my, params.mcus_per_row);
-    }
+kernel void jpeg_decode_fast422_scaled(JPEG_ENTROPY_PLANES(JpegFast420ScaledParams)) {
+    const JpegPlaneWindow luma = {uint2(params.scaled_width, params.scaled_height), uint2(0u), params.scale_shift};
+    jpeg_decode_planar_scan<2u, 1u, JpegScaledPlane>(
+        JPEG_RESTART_SCAN, JPEG_PLANAR_INPUTS, luma, uint2(params.chroma_width, params.chroma_height));
 }
 
-kernel void jpeg_decode_fast422_scaled_region(
-    device const uchar *entropy [[buffer(0)]],
-    device uchar *y_plane [[buffer(1)]],
-    device uchar *cb_plane [[buffer(2)]],
-    device uchar *cr_plane [[buffer(3)]],
-    constant JpegFast420ScaledParams &params [[buffer(4)]],
-    constant ushort *y_quant [[buffer(5)]],
-    constant ushort *cb_quant [[buffer(6)]],
-    constant ushort *cr_quant [[buffer(7)]],
-    constant PreparedHuffman &y_dc [[buffer(8)]],
-    constant PreparedHuffman &y_ac [[buffer(9)]],
-    constant PreparedHuffman &cb_dc [[buffer(10)]],
-    constant PreparedHuffman &cb_ac [[buffer(11)]],
-    constant PreparedHuffman &cr_dc [[buffer(12)]],
-    constant PreparedHuffman &cr_ac [[buffer(13)]],
-    device const uint *restart_offsets [[buffer(14)]],
-    device JpegDecodeStatus *status [[buffer(15)]],
-    device const JpegEntropyCheckpoint *entropy_checkpoints [[buffer(16)]],
-    uint gid [[thread_position_in_grid]]
-) {
-    const uint total_mcus = params.mcus_per_row * params.mcu_rows;
-    JPEG_ENTROPY_THREAD_VARS();
-    if (!JPEG_CONFIGURE_ENTROPY_THREAD(
-        gid,
-        total_mcus,
-        params,
-        restart_offsets,
-        entropy_checkpoints
-    )) {
-        return;
-    }
-    device JpegDecodeStatus *thread_status = status + gid;
-
-    init_decode_status(thread_status);
-
-    thread short coeffs[64];
-
-    const uint block_size = 8u >> params.scale_shift;
-    const uint mcu_width = 16u >> params.scale_shift;
-    const uint mcu_height = 8u >> params.scale_shift;
-    const uint chroma_origin_x = params.origin_x / 2u;
-    const uint chroma_origin_y = params.origin_y;
-
-    uint mx = 0u;
-    uint my = 0u;
-    init_mcu_cursor(start_mcu, params.mcus_per_row, mx, my);
-    for (uint mcu_index = start_mcu; mcu_index < end_mcu; ++mcu_index) {
-        const uint y_x = mx * mcu_width;
-        const uint y_y = my * mcu_height;
-        const uint c_x = mx * block_size;
-        const uint c_y = my * block_size;
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.scaled_width, params.scaled_width, params.scaled_height, params.origin_x, params.origin_y, y_x, y_y, block_size, block_size, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.scaled_width, params.scaled_width, params.scaled_height, params.origin_x, params.origin_y, y_x + block_size, y_y, block_size, block_size, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, params.entropy_len, cb_dc, cb_ac, cb_quant, cb_prev_dc, thread_status, cb_plane, params.chroma_width, params.chroma_width, params.chroma_height, chroma_origin_x, chroma_origin_y, c_x, c_y, block_size, block_size, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, params.entropy_len, cr_dc, cr_ac, cr_quant, cr_prev_dc, thread_status, cr_plane, params.chroma_width, params.chroma_width, params.chroma_height, chroma_origin_x, chroma_origin_y, c_x, c_y, block_size, block_size, params.scale_shift, coeffs)) {
-            return;
-        }
-        advance_mcu_cursor(mx, my, params.mcus_per_row);
-    }
+kernel void jpeg_decode_fast422_scaled_region(JPEG_ENTROPY_PLANES(JpegFast420ScaledParams)) {
+    const JpegPlaneWindow luma = {uint2(params.scaled_width, params.scaled_height), uint2(params.origin_x, params.origin_y), params.scale_shift};
+    jpeg_decode_planar_scan<2u, 1u, JpegScaledRegionPlane>(
+        JPEG_RESTART_SCAN, JPEG_PLANAR_INPUTS, luma, uint2(params.chroma_width, params.chroma_height));
 }
 
-kernel void jpeg_decode_fast422_scaled_region_batch(
-    device const uchar *entropy [[buffer(0)]],
-    device uchar *y_plane [[buffer(1)]],
-    device uchar *cb_plane [[buffer(2)]],
-    device uchar *cr_plane [[buffer(3)]],
-    constant JpegFastRegionScaledBatchParams &params [[buffer(4)]],
-    constant ushort *y_quant [[buffer(5)]],
-    constant ushort *cb_quant [[buffer(6)]],
-    constant ushort *cr_quant [[buffer(7)]],
-    constant PreparedHuffman &y_dc [[buffer(8)]],
-    constant PreparedHuffman &y_ac [[buffer(9)]],
-    constant PreparedHuffman &cb_dc [[buffer(10)]],
-    constant PreparedHuffman &cb_ac [[buffer(11)]],
-    constant PreparedHuffman &cr_dc [[buffer(12)]],
-    constant PreparedHuffman &cr_ac [[buffer(13)]],
-    device const uint *entropy_offsets [[buffer(14)]],
-    device const uint *entropy_lens [[buffer(15)]],
-    device JpegDecodeStatus *status [[buffer(16)]],
-    device const JpegEntropyCheckpoint *entropy_checkpoints [[buffer(17)]],
-    uint gid [[thread_position_in_grid]]
-) {
-    const uint total_mcus = params.mcus_per_row * params.mcu_rows;
-    JPEG_BATCH_ENTROPY_THREAD_VARS();
-    if (!JPEG_CONFIGURE_BATCH_ENTROPY_THREAD(
-        gid,
-        total_mcus,
-        params,
-        entropy_offsets,
-        entropy_lens,
-        entropy_checkpoints
-    )) {
-        return;
-    }
-    device JpegDecodeStatus *thread_status = status + gid;
-
-    init_decode_status(thread_status);
-
-    const uint y_plane_base = tile_index * params.scaled_width * params.scaled_height;
-    const uint chroma_plane_base = tile_index * params.chroma_width * params.chroma_height;
-    device uchar *tile_y_plane = y_plane + y_plane_base;
-    device uchar *tile_cb_plane = cb_plane + chroma_plane_base;
-    device uchar *tile_cr_plane = cr_plane + chroma_plane_base;
-
-    thread short coeffs[64];
-
-    const uint block_size = 8u >> params.scale_shift;
-    const uint mcu_width = 16u >> params.scale_shift;
-    const uint mcu_height = 8u >> params.scale_shift;
-    const uint chroma_origin_x = params.origin_x / 2u;
-    const uint chroma_origin_y = params.origin_y;
-
-    uint mx = 0u;
-    uint my = 0u;
-    init_mcu_cursor(start_mcu, params.mcus_per_row, mx, my);
-    for (uint mcu_index = start_mcu; mcu_index < end_mcu; ++mcu_index) {
-        const uint y_x = mx * mcu_width;
-        const uint y_y = my * mcu_height;
-        const uint c_x = mx * block_size;
-        const uint c_y = my * block_size;
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, entropy_end, y_dc, y_ac, y_quant, y_prev_dc, thread_status, tile_y_plane, params.scaled_width, params.scaled_width, params.scaled_height, params.origin_x, params.origin_y, y_x, y_y, block_size, block_size, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, entropy_end, y_dc, y_ac, y_quant, y_prev_dc, thread_status, tile_y_plane, params.scaled_width, params.scaled_width, params.scaled_height, params.origin_x, params.origin_y, y_x + block_size, y_y, block_size, block_size, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, entropy_end, cb_dc, cb_ac, cb_quant, cb_prev_dc, thread_status, tile_cb_plane, params.chroma_width, params.chroma_width, params.chroma_height, chroma_origin_x, chroma_origin_y, c_x, c_y, block_size, block_size, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, entropy_end, cr_dc, cr_ac, cr_quant, cr_prev_dc, thread_status, tile_cr_plane, params.chroma_width, params.chroma_width, params.chroma_height, chroma_origin_x, chroma_origin_y, c_x, c_y, block_size, block_size, params.scale_shift, coeffs)) {
-            return;
-        }
-        advance_mcu_cursor(mx, my, params.mcus_per_row);
-    }
+kernel void jpeg_decode_fast422_scaled_region_batch(JPEG_BATCH_ENTROPY_PLANES(JpegFastRegionScaledBatchParams)) {
+    const JpegPlaneWindow luma = {uint2(params.scaled_width, params.scaled_height), uint2(params.origin_x, params.origin_y), params.scale_shift};
+    jpeg_decode_planar_scan<2u, 1u, JpegScaledRegionPlane>(
+        JPEG_BATCH_SCAN, JPEG_PLANAR_INPUTS, luma, uint2(params.chroma_width, params.chroma_height));
 }
 
-kernel void jpeg_decode_fast420_region(
-    device const uchar *entropy [[buffer(0)]],
-    device uchar *y_plane [[buffer(1)]],
-    device uchar *cb_plane [[buffer(2)]],
-    device uchar *cr_plane [[buffer(3)]],
-    constant JpegFast420Params &params [[buffer(4)]],
-    constant ushort *y_quant [[buffer(5)]],
-    constant ushort *cb_quant [[buffer(6)]],
-    constant ushort *cr_quant [[buffer(7)]],
-    constant PreparedHuffman &y_dc [[buffer(8)]],
-    constant PreparedHuffman &y_ac [[buffer(9)]],
-    constant PreparedHuffman &cb_dc [[buffer(10)]],
-    constant PreparedHuffman &cb_ac [[buffer(11)]],
-    constant PreparedHuffman &cr_dc [[buffer(12)]],
-    constant PreparedHuffman &cr_ac [[buffer(13)]],
-    device const uint *restart_offsets [[buffer(14)]],
-    device JpegDecodeStatus *status [[buffer(15)]],
-    device const JpegEntropyCheckpoint *entropy_checkpoints [[buffer(16)]],
-    uint gid [[thread_position_in_grid]]
-) {
-    const uint total_mcus = params.mcus_per_row * params.mcu_rows;
-    JPEG_ENTROPY_THREAD_VARS();
-    if (!JPEG_CONFIGURE_ENTROPY_THREAD(
-        gid,
-        total_mcus,
-        params,
-        restart_offsets,
-        entropy_checkpoints
-    )) {
-        return;
-    }
-    device JpegDecodeStatus *thread_status = status + gid;
-
-    init_decode_status(thread_status);
-
-    thread short coeffs[64];
-    thread uchar pixels[64];
-
-    const uint chroma_origin_x = params.origin_x / 2u;
-    const uint chroma_origin_y = params.origin_y / 2u;
-
-    uint mx = 0u;
-    uint my = 0u;
-    init_mcu_cursor(start_mcu, params.mcus_per_row, mx, my);
-    for (uint mcu_index = start_mcu; mcu_index < end_mcu; ++mcu_index) {
-        const uint y_x = mx * 16u;
-        const uint y_y = my * 16u;
-        const uint c_x = mx * 8u;
-        const uint c_y = my * 8u;
-        if (!jpeg_decode_idct_deposit_region_block_or_skip(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.width, params.width, params.height, params.origin_x, params.origin_y, y_x, y_y, 8u, 8u, coeffs, pixels)) {
-            return;
-        }
-        if (!jpeg_decode_idct_deposit_region_block_or_skip(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.width, params.width, params.height, params.origin_x, params.origin_y, y_x + 8u, y_y, 8u, 8u, coeffs, pixels)) {
-            return;
-        }
-        if (!jpeg_decode_idct_deposit_region_block_or_skip(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.width, params.width, params.height, params.origin_x, params.origin_y, y_x, y_y + 8u, 8u, 8u, coeffs, pixels)) {
-            return;
-        }
-        if (!jpeg_decode_idct_deposit_region_block_or_skip(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.width, params.width, params.height, params.origin_x, params.origin_y, y_x + 8u, y_y + 8u, 8u, 8u, coeffs, pixels)) {
-            return;
-        }
-        if (!jpeg_decode_idct_deposit_region_block_or_skip(br, entropy, params.entropy_len, cb_dc, cb_ac, cb_quant, cb_prev_dc, thread_status, cb_plane, params.chroma_width, params.chroma_width, params.chroma_height, chroma_origin_x, chroma_origin_y, c_x, c_y, 8u, 8u, coeffs, pixels)) {
-            return;
-        }
-        if (!jpeg_decode_idct_deposit_region_block_or_skip(br, entropy, params.entropy_len, cr_dc, cr_ac, cr_quant, cr_prev_dc, thread_status, cr_plane, params.chroma_width, params.chroma_width, params.chroma_height, chroma_origin_x, chroma_origin_y, c_x, c_y, 8u, 8u, coeffs, pixels)) {
-            return;
-        }
-        advance_mcu_cursor(mx, my, params.mcus_per_row);
-    }
+kernel void jpeg_decode_fast420_region(JPEG_ENTROPY_PLANES(JpegFast420Params)) {
+    const JpegPlaneWindow luma = {uint2(params.width, params.height), uint2(params.origin_x, params.origin_y), 0u};
+    jpeg_decode_planar_scan<2u, 2u, JpegRegionPlane>(
+        JPEG_RESTART_SCAN, JPEG_PLANAR_INPUTS, luma, uint2(params.chroma_width, params.chroma_height));
 }
 
-kernel void jpeg_decode_fast420_scaled(
-    device const uchar *entropy [[buffer(0)]],
-    device uchar *y_plane [[buffer(1)]],
-    device uchar *cb_plane [[buffer(2)]],
-    device uchar *cr_plane [[buffer(3)]],
-    constant JpegFast420ScaledParams &params [[buffer(4)]],
-    constant ushort *y_quant [[buffer(5)]],
-    constant ushort *cb_quant [[buffer(6)]],
-    constant ushort *cr_quant [[buffer(7)]],
-    constant PreparedHuffman &y_dc [[buffer(8)]],
-    constant PreparedHuffman &y_ac [[buffer(9)]],
-    constant PreparedHuffman &cb_dc [[buffer(10)]],
-    constant PreparedHuffman &cb_ac [[buffer(11)]],
-    constant PreparedHuffman &cr_dc [[buffer(12)]],
-    constant PreparedHuffman &cr_ac [[buffer(13)]],
-    device const uint *restart_offsets [[buffer(14)]],
-    device JpegDecodeStatus *status [[buffer(15)]],
-    device const JpegEntropyCheckpoint *entropy_checkpoints [[buffer(16)]],
-    uint gid [[thread_position_in_grid]]
-) {
-    const uint total_mcus = params.mcus_per_row * params.mcu_rows;
-    JPEG_ENTROPY_THREAD_VARS();
-    if (!JPEG_CONFIGURE_ENTROPY_THREAD(
-        gid,
-        total_mcus,
-        params,
-        restart_offsets,
-        entropy_checkpoints
-    )) {
-        return;
-    }
-    device JpegDecodeStatus *thread_status = status + gid;
-
-    init_decode_status(thread_status);
-
-    thread short coeffs[64];
-
-    const uint y_block_size = 8u >> params.scale_shift;
-    const uint y_mcu_size = 16u >> params.scale_shift;
-    // Below full size libjpeg-turbo decodes 4:2:0 chroma with the next larger
-    // reduced IDCT, so each chroma block covers its whole MCU and the chroma
-    // planes are at output resolution (the pack kernels use CHROMA_UNSAMPLED).
-    const uint c_scale_shift = params.scale_shift == 0u ? 0u : params.scale_shift - 1u;
-    const uint c_block_size = 8u >> c_scale_shift;
-
-    uint mx = 0u;
-    uint my = 0u;
-    init_mcu_cursor(start_mcu, params.mcus_per_row, mx, my);
-    for (uint mcu_index = start_mcu; mcu_index < end_mcu; ++mcu_index) {
-        const uint y_x = mx * y_mcu_size;
-        const uint y_y = my * y_mcu_size;
-        const uint c_x = mx * c_block_size;
-        const uint c_y = my * c_block_size;
-        if (!jpeg_decode_deposit_scaled_block(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.scaled_width, params.scaled_width, params.scaled_height, y_x, y_y, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_block(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.scaled_width, params.scaled_width, params.scaled_height, y_x + y_block_size, y_y, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_block(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.scaled_width, params.scaled_width, params.scaled_height, y_x, y_y + y_block_size, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_block(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.scaled_width, params.scaled_width, params.scaled_height, y_x + y_block_size, y_y + y_block_size, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_block(br, entropy, params.entropy_len, cb_dc, cb_ac, cb_quant, cb_prev_dc, thread_status, cb_plane, params.chroma_width, params.chroma_width, params.chroma_height, c_x, c_y, c_scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_block(br, entropy, params.entropy_len, cr_dc, cr_ac, cr_quant, cr_prev_dc, thread_status, cr_plane, params.chroma_width, params.chroma_width, params.chroma_height, c_x, c_y, c_scale_shift, coeffs)) {
-            return;
-        }
-        advance_mcu_cursor(mx, my, params.mcus_per_row);
-    }
+kernel void jpeg_decode_fast420_scaled(JPEG_ENTROPY_PLANES(JpegFast420ScaledParams)) {
+    const JpegPlaneWindow luma = {uint2(params.scaled_width, params.scaled_height), uint2(0u), params.scale_shift};
+    jpeg_decode_planar_scan<2u, 2u, JpegScaledPlane>(
+        JPEG_RESTART_SCAN, JPEG_PLANAR_INPUTS, luma, uint2(params.chroma_width, params.chroma_height));
 }
 
-kernel void jpeg_decode_fast420_scaled_region(
-    device const uchar *entropy [[buffer(0)]],
-    device uchar *y_plane [[buffer(1)]],
-    device uchar *cb_plane [[buffer(2)]],
-    device uchar *cr_plane [[buffer(3)]],
-    constant JpegFast420ScaledParams &params [[buffer(4)]],
-    constant ushort *y_quant [[buffer(5)]],
-    constant ushort *cb_quant [[buffer(6)]],
-    constant ushort *cr_quant [[buffer(7)]],
-    constant PreparedHuffman &y_dc [[buffer(8)]],
-    constant PreparedHuffman &y_ac [[buffer(9)]],
-    constant PreparedHuffman &cb_dc [[buffer(10)]],
-    constant PreparedHuffman &cb_ac [[buffer(11)]],
-    constant PreparedHuffman &cr_dc [[buffer(12)]],
-    constant PreparedHuffman &cr_ac [[buffer(13)]],
-    device const uint *restart_offsets [[buffer(14)]],
-    device JpegDecodeStatus *status [[buffer(15)]],
-    device const JpegEntropyCheckpoint *entropy_checkpoints [[buffer(16)]],
-    uint gid [[thread_position_in_grid]]
-) {
-    const uint total_mcus = params.mcus_per_row * params.mcu_rows;
-    JPEG_ENTROPY_THREAD_VARS();
-    if (!JPEG_CONFIGURE_ENTROPY_THREAD(
-        gid,
-        total_mcus,
-        params,
-        restart_offsets,
-        entropy_checkpoints
-    )) {
-        return;
-    }
-    device JpegDecodeStatus *thread_status = status + gid;
-
-    init_decode_status(thread_status);
-
-    thread short coeffs[64];
-
-    const uint y_block_size = 8u >> params.scale_shift;
-    const uint y_mcu_size = 16u >> params.scale_shift;
-    // Below full size libjpeg-turbo decodes 4:2:0 chroma with the next larger
-    // reduced IDCT: chroma blocks cover whole MCUs at output resolution.
-    const bool chroma_unsampled = params.scale_shift != 0u;
-    const uint c_scale_shift = chroma_unsampled ? params.scale_shift - 1u : 0u;
-    const uint c_block_size = 8u >> c_scale_shift;
-    const uint chroma_origin_x = chroma_unsampled ? params.origin_x : params.origin_x / 2u;
-    const uint chroma_origin_y = chroma_unsampled ? params.origin_y : params.origin_y / 2u;
-
-    uint mx = 0u;
-    uint my = 0u;
-    init_mcu_cursor(start_mcu, params.mcus_per_row, mx, my);
-    for (uint mcu_index = start_mcu; mcu_index < end_mcu; ++mcu_index) {
-        const uint y_x = mx * y_mcu_size;
-        const uint y_y = my * y_mcu_size;
-        const uint c_x = mx * c_block_size;
-        const uint c_y = my * c_block_size;
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.scaled_width, params.scaled_width, params.scaled_height, params.origin_x, params.origin_y, y_x, y_y, y_block_size, y_block_size, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.scaled_width, params.scaled_width, params.scaled_height, params.origin_x, params.origin_y, y_x + y_block_size, y_y, y_block_size, y_block_size, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.scaled_width, params.scaled_width, params.scaled_height, params.origin_x, params.origin_y, y_x, y_y + y_block_size, y_block_size, y_block_size, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, params.entropy_len, y_dc, y_ac, y_quant, y_prev_dc, thread_status, y_plane, params.scaled_width, params.scaled_width, params.scaled_height, params.origin_x, params.origin_y, y_x + y_block_size, y_y + y_block_size, y_block_size, y_block_size, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, params.entropy_len, cb_dc, cb_ac, cb_quant, cb_prev_dc, thread_status, cb_plane, params.chroma_width, params.chroma_width, params.chroma_height, chroma_origin_x, chroma_origin_y, c_x, c_y, c_block_size, c_block_size, c_scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, params.entropy_len, cr_dc, cr_ac, cr_quant, cr_prev_dc, thread_status, cr_plane, params.chroma_width, params.chroma_width, params.chroma_height, chroma_origin_x, chroma_origin_y, c_x, c_y, c_block_size, c_block_size, c_scale_shift, coeffs)) {
-            return;
-        }
-        advance_mcu_cursor(mx, my, params.mcus_per_row);
-    }
+kernel void jpeg_decode_fast420_scaled_region(JPEG_ENTROPY_PLANES(JpegFast420ScaledParams)) {
+    const JpegPlaneWindow luma = {uint2(params.scaled_width, params.scaled_height), uint2(params.origin_x, params.origin_y), params.scale_shift};
+    jpeg_decode_planar_scan<2u, 2u, JpegScaledRegionPlane>(
+        JPEG_RESTART_SCAN, JPEG_PLANAR_INPUTS, luma, uint2(params.chroma_width, params.chroma_height));
 }
 
-kernel void jpeg_decode_fast420_scaled_region_batch(
-    device const uchar *entropy [[buffer(0)]],
-    device uchar *y_plane [[buffer(1)]],
-    device uchar *cb_plane [[buffer(2)]],
-    device uchar *cr_plane [[buffer(3)]],
-    constant JpegFastRegionScaledBatchParams &params [[buffer(4)]],
-    constant ushort *y_quant [[buffer(5)]],
-    constant ushort *cb_quant [[buffer(6)]],
-    constant ushort *cr_quant [[buffer(7)]],
-    constant PreparedHuffman &y_dc [[buffer(8)]],
-    constant PreparedHuffman &y_ac [[buffer(9)]],
-    constant PreparedHuffman &cb_dc [[buffer(10)]],
-    constant PreparedHuffman &cb_ac [[buffer(11)]],
-    constant PreparedHuffman &cr_dc [[buffer(12)]],
-    constant PreparedHuffman &cr_ac [[buffer(13)]],
-    device const uint *entropy_offsets [[buffer(14)]],
-    device const uint *entropy_lens [[buffer(15)]],
-    device JpegDecodeStatus *status [[buffer(16)]],
-    device const JpegEntropyCheckpoint *entropy_checkpoints [[buffer(17)]],
-    uint gid [[thread_position_in_grid]]
-) {
-    const uint total_mcus = params.mcus_per_row * params.mcu_rows;
-    JPEG_BATCH_ENTROPY_THREAD_VARS();
-    if (!JPEG_CONFIGURE_BATCH_ENTROPY_THREAD(
-        gid,
-        total_mcus,
-        params,
-        entropy_offsets,
-        entropy_lens,
-        entropy_checkpoints
-    )) {
-        return;
-    }
-    device JpegDecodeStatus *thread_status = status + gid;
-
-    init_decode_status(thread_status);
-
-    const uint y_plane_base = tile_index * params.scaled_width * params.scaled_height;
-    const uint chroma_plane_base = tile_index * params.chroma_width * params.chroma_height;
-    device uchar *tile_y_plane = y_plane + y_plane_base;
-    device uchar *tile_cb_plane = cb_plane + chroma_plane_base;
-    device uchar *tile_cr_plane = cr_plane + chroma_plane_base;
-
-    thread short coeffs[64];
-
-    const uint y_block_size = 8u >> params.scale_shift;
-    const uint y_mcu_size = 16u >> params.scale_shift;
-    // Below full size libjpeg-turbo decodes 4:2:0 chroma with the next larger
-    // reduced IDCT: chroma blocks cover whole MCUs at output resolution.
-    const bool chroma_unsampled = params.scale_shift != 0u;
-    const uint c_scale_shift = chroma_unsampled ? params.scale_shift - 1u : 0u;
-    const uint c_block_size = 8u >> c_scale_shift;
-    const uint chroma_origin_x = chroma_unsampled ? params.origin_x : params.origin_x / 2u;
-    const uint chroma_origin_y = chroma_unsampled ? params.origin_y : params.origin_y / 2u;
-
-    uint mx = 0u;
-    uint my = 0u;
-    init_mcu_cursor(start_mcu, params.mcus_per_row, mx, my);
-    for (uint mcu_index = start_mcu; mcu_index < end_mcu; ++mcu_index) {
-        const uint y_x = mx * y_mcu_size;
-        const uint y_y = my * y_mcu_size;
-        const uint c_x = mx * c_block_size;
-        const uint c_y = my * c_block_size;
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, entropy_end, y_dc, y_ac, y_quant, y_prev_dc, thread_status, tile_y_plane, params.scaled_width, params.scaled_width, params.scaled_height, params.origin_x, params.origin_y, y_x, y_y, y_block_size, y_block_size, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, entropy_end, y_dc, y_ac, y_quant, y_prev_dc, thread_status, tile_y_plane, params.scaled_width, params.scaled_width, params.scaled_height, params.origin_x, params.origin_y, y_x + y_block_size, y_y, y_block_size, y_block_size, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, entropy_end, y_dc, y_ac, y_quant, y_prev_dc, thread_status, tile_y_plane, params.scaled_width, params.scaled_width, params.scaled_height, params.origin_x, params.origin_y, y_x, y_y + y_block_size, y_block_size, y_block_size, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, entropy_end, y_dc, y_ac, y_quant, y_prev_dc, thread_status, tile_y_plane, params.scaled_width, params.scaled_width, params.scaled_height, params.origin_x, params.origin_y, y_x + y_block_size, y_y + y_block_size, y_block_size, y_block_size, params.scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, entropy_end, cb_dc, cb_ac, cb_quant, cb_prev_dc, thread_status, tile_cb_plane, params.chroma_width, params.chroma_width, params.chroma_height, chroma_origin_x, chroma_origin_y, c_x, c_y, c_block_size, c_block_size, c_scale_shift, coeffs)) {
-            return;
-        }
-        if (!jpeg_decode_deposit_scaled_region_block_or_skip(br, entropy, entropy_end, cr_dc, cr_ac, cr_quant, cr_prev_dc, thread_status, tile_cr_plane, params.chroma_width, params.chroma_width, params.chroma_height, chroma_origin_x, chroma_origin_y, c_x, c_y, c_block_size, c_block_size, c_scale_shift, coeffs)) {
-            return;
-        }
-        advance_mcu_cursor(mx, my, params.mcus_per_row);
-    }
+kernel void jpeg_decode_fast420_scaled_region_batch(JPEG_BATCH_ENTROPY_PLANES(JpegFastRegionScaledBatchParams)) {
+    const JpegPlaneWindow luma = {uint2(params.scaled_width, params.scaled_height), uint2(params.origin_x, params.origin_y), params.scale_shift};
+    jpeg_decode_planar_scan<2u, 2u, JpegScaledRegionPlane>(
+        JPEG_BATCH_SCAN, JPEG_PLANAR_INPUTS, luma, uint2(params.chroma_width, params.chroma_height));
 }
