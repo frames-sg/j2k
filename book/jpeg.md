@@ -108,6 +108,12 @@ let decoder = Decoder::from_view(JpegView::parse_with_options(&bytes, options)?)
   last scan. Between two of its scans, bytes other than fill before the next
   marker, or a restart marker after the scan's last MCU, are extraneous data
   too.
+- For progressive and split images with a known height, a stray Define
+  Number of Lines (DNL) marker after scan data requires recovery. Lenient
+  decoding keeps the frame height and reports `ExtraneousData`. A DNL with
+  the wrong length, a second DNL at the same scan boundary, or a DNL after
+  a new table definition is still an error. The frame header must specify
+  a nonzero height.
 - Lenient decoding never reduces precision.
 - `DecodeOutcome::recovered`, `DecodedTile::recovered`, and
   `JpegBatchGroup::recovered()` say whether a recovery was used. Cosmetic

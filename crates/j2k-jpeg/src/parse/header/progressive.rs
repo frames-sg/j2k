@@ -170,11 +170,15 @@ impl<'a> ProgressiveCollector<'a> {
     }
 
     fn collect(mut self) -> Result<Vec<ParsedProgressiveScan>, JpegError> {
+        let mut after_metadata = false;
         while let Some((marker_offset, code)) = self.next_marker()? {
+            let after_scan = self.pending.is_some() || after_metadata;
             self.finish_pending(marker_offset, code)?;
-            if self.handle_marker(marker_offset, code)? == MarkerFlow::Finish {
+            if self.handle_marker(marker_offset, code, after_scan)? == MarkerFlow::Finish {
                 return Ok(self.scans);
             }
+            // Comments, application metadata and TEM keep the scan tail open.
+            after_metadata = after_scan && matches!(code, 0x01 | 0xe0..=0xef | 0xfe);
         }
         let eof = self.bytes.len();
         self.finish_pending(eof, 0)?;
@@ -210,7 +214,12 @@ impl<'a> ProgressiveCollector<'a> {
         Ok(())
     }
 
-    fn handle_marker(&mut self, marker_offset: usize, code: u8) -> Result<MarkerFlow, JpegError> {
+    fn handle_marker(
+        &mut self,
+        marker_offset: usize,
+        code: u8,
+        after_scan: bool,
+    ) -> Result<MarkerFlow, JpegError> {
         match code {
             0xd9 => {
                 self.finish_terminal(marker_offset)?;
@@ -235,6 +244,29 @@ impl<'a> ProgressiveCollector<'a> {
                     self.huffman_tables,
                     self.allocation_budget,
                 )?;
+                self.position = next;
+                Ok(MarkerFlow::Continue)
+            }
+            0xdc if after_scan => {
+                let (payload, next) = marker_payload(self.bytes, marker_offset, code)?;
+                if payload.len() != 2 {
+                    return Err(JpegError::InvalidSegmentLength {
+                        offset: marker_offset,
+                        marker: code,
+                        length: segment_length(payload),
+                    });
+                }
+                // Frame height is already known. Lossless decoding reports
+                // the recovery itself when it reaches the end of this scan.
+                if self.sof.sof_kind != SofKind::Lossless {
+                    self.allocation_budget.try_push(
+                        self.warnings,
+                        Warning::ExtraneousData {
+                            bytes: 0,
+                            marker: Some(code),
+                        },
+                    )?;
+                }
                 self.position = next;
                 Ok(MarkerFlow::Continue)
             }

@@ -355,13 +355,8 @@ fn an_input_that_ends_early_decodes_as_it_does_with_eoi_appended() {
     }
 }
 
-/// The last scan of a lossless frame coded in several scans ends the frame
-/// as a single scan does, whatever marker the header walk finds after it:
-/// the tails are judged from where the scan's data ends, under both
-/// policies. The header walk reads the markers between scans before any
-/// scan decodes, so it differs in what it rejects outright: DNL, which no
-/// frame of several scans may hold there, and an `APPn` or COM segment the
-/// input cuts off.
+/// A split lossless frame follows the single-scan policy after its last
+/// scan. The header parser also rejects truncated APP and COM segments.
 #[test]
 fn what_follows_a_split_lossless_frames_last_scan_is_judged_as_a_single_scans_end_is() {
     let cases = j2k_test_support::lossless_matrix_cases()
@@ -408,15 +403,6 @@ fn what_follows_a_split_lossless_frames_last_scan_is_judged_as_a_single_scans_en
                         let error = result.as_ref().expect_err(&label);
                         assert!(
                             matches!(error, JpegError::Truncated { .. }),
-                            "{label}: {error:?}"
-                        );
-                    }
-                    ScanTailOutcome::Recovery {
-                        marker: Some(0xdc), ..
-                    } => {
-                        let error = result.as_ref().expect_err(&label);
-                        assert!(
-                            matches!(error, JpegError::InvalidMarker { marker: 0xdc, .. }),
                             "{label}: {error:?}"
                         );
                     }
@@ -516,7 +502,12 @@ fn extraneous_data_after_an_earlier_scan_of_a_split_lossless_frame_needs_recover
             marker: Some(0xd9),
         };
         let eoi: &[u8] = &[0xff, 0xd9];
-        let inputs: [(&str, Vec<u8>, Vec<Warning>); 4] = [
+        let inputs: [(&str, Vec<u8>, Vec<Warning>); 5] = [
+            (
+                "junk around TEM",
+                with(&[0x12, 0xff, 0x01, 0x34, 0x56], eoi),
+                vec![junk.clone()],
+            ),
             ("junk", with(&[0x12, 0x34, 0x56], eoi), vec![junk.clone()]),
             (
                 "fill after junk",
@@ -542,6 +533,98 @@ fn extraneous_data_after_an_earlier_scan_of_a_split_lossless_frame_needs_recover
             assert!(pixels == clean, "{label}: pixels");
             assert_eq!(outcome.warnings, warnings, "{label}");
             assert!(outcome.recovered, "{label}");
+        }
+    }
+}
+
+#[test]
+fn dnl_after_scan_data_needs_recovery_without_changing_pixels() {
+    let progressive = j2k_test_support::progressive_8x8_jpeg();
+    let sequential = j2k_test_support::scaled_matrix_cases()
+        .into_iter()
+        .find(|case| case.coding == "multiscan" && case.precision == 8 && case.layout == "444")
+        .expect("split sequential fixture");
+    let lossless = j2k_test_support::lossless_matrix_cases()
+        .into_iter()
+        .find(|case| case.scans.is_some() && case.precision == 8 && case.layout == "rgb444")
+        .expect("split lossless fixture");
+    let request = DecodeRequest::full(PixelFormat::Rgb8);
+    for (name, bytes) in [
+        ("progressive", progressive.as_slice()),
+        ("sequential", sequential.jpeg),
+        ("lossless", lossless.jpeg),
+    ] {
+        let clean = decode(bytes, true, request).expect("clean frame").0;
+        let first = first_scan_end(bytes);
+        let last = bytes.len() - 2;
+        let comment = [0xff, 0xfe, 0, 4, b'h', b'i'];
+        let tem = [0xff, 1];
+        let dnl = [0xff, 0xdc, 0, 4, 0, 8];
+        for (offset, prefix) in [
+            (first, &[][..]),
+            (first, &comment),
+            (first, &tem),
+            (last, &[]),
+            (last, &comment),
+        ] {
+            let mut with_dnl = bytes.to_vec();
+            with_dnl.splice(offset..offset, prefix.iter().chain(&dnl).copied());
+            let warning = Warning::ExtraneousData {
+                bytes: 0,
+                marker: Some(0xdc),
+            };
+            assert_eq!(
+                decode(&with_dnl, true, request).err(),
+                Some(JpegError::RecoveryRequired {
+                    warning: warning.clone()
+                }),
+                "{name} at {offset}"
+            );
+            let (pixels, outcome) = decode(&with_dnl, false, request).expect("lenient decode");
+            assert!(pixels == clean, "{name} at {offset}");
+            assert_eq!(outcome.warnings, [warning]);
+            assert!(outcome.recovered);
+        }
+    }
+}
+
+#[test]
+fn malformed_or_misplaced_dnl_is_rejected_under_both_policies() {
+    let bytes = j2k_test_support::progressive_8x8_jpeg();
+    let end = first_scan_end(&bytes);
+    let dnl = [0xff, 0xdc, 0, 4, 0, 8];
+    let dri = [0xff, 0xdd, 0, 4, 0, 0];
+    for strict in [true, false] {
+        let parse = |input: &[u8]| {
+            JpegView::parse_with_options(input, DecodeOptions::default().with_strict(strict)).err()
+        };
+        for length in [3u8, 5] {
+            let mut malformed = bytes.clone();
+            let segment = [0xff, 0xdc, 0, length, 0, 8, 0];
+            malformed.splice(end..end, segment[..usize::from(length) + 2].iter().copied());
+            assert_eq!(
+                parse(&malformed),
+                Some(JpegError::InvalidSegmentLength {
+                    offset: end,
+                    marker: 0xdc,
+                    length: u16::from(length),
+                })
+            );
+        }
+        assert!(matches!(
+            parse(&[&bytes[..end], &dnl[..5]].concat()),
+            Some(JpegError::Truncated { .. })
+        ));
+        for previous in [dri, dnl] {
+            let mut misplaced = bytes.clone();
+            misplaced.splice(end..end, previous.into_iter().chain(dnl));
+            assert_eq!(
+                parse(&misplaced),
+                Some(JpegError::InvalidMarker {
+                    offset: end + previous.len(),
+                    marker: 0xdc
+                })
+            );
         }
     }
 }
