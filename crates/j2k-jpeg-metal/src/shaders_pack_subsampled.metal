@@ -1,83 +1,105 @@
-kernel void jpeg_pack_420(
-    device const uchar *y_plane [[buffer(0)]],
-    device const uchar *cb_plane [[buffer(1)]],
-    device const uchar *cr_plane [[buffer(2)]],
-    device uchar *out [[buffer(3)]],
-    constant JpegFast420Params &params [[buffer(4)]],
-    uint2 gid [[thread_position_in_grid]]
+#define JPEG_BUFFER_PACK(Params, Grid) \
+    device const uchar *y_plane [[buffer(0)]], \
+    device const uchar *cb_plane [[buffer(1)]], \
+    device const uchar *cr_plane [[buffer(2)]], \
+    device uchar *out [[buffer(3)]], \
+    constant Params &params [[buffer(4)]], \
+    Grid gid [[thread_position_in_grid]]
+
+#define JPEG_TEXTURE_PACK(Params, Grid) \
+    device const uchar *y_plane [[buffer(0)]], \
+    device const uchar *cb_plane [[buffer(1)]], \
+    device const uchar *cr_plane [[buffer(2)]], \
+    constant Params &params [[buffer(3)]], \
+    texture2d<float, access::write> out [[texture(0)]], \
+    Grid gid [[thread_position_in_grid]]
+
+enum JpegChromaSampling { JpegH2V1, JpegH2V2 };
+
+template<JpegChromaSampling Sampling, typename Params>
+inline uchar2 jpeg_pack_chroma(
+    device const uchar *cb_plane, device const uchar *cr_plane,
+    constant Params &params, uint2 source
 ) {
-    if (gid.x >= params.width || gid.y >= params.height) {
-        return;
-    }
-
-    const uint y_idx = gid.y * params.width + gid.x;
-    if (params.out_format == OUT_GRAY) {
-        out[gid.y * params.out_stride + gid.x] = y_plane[y_idx];
-        return;
-    }
-
     uchar cb;
     uchar cr;
-    jpeg_sample_420_chroma(
-        cb_plane,
-        cr_plane,
-        params.chroma_width,
-        params.chroma_height,
+    if (Sampling == JpegH2V2) {
+        jpeg_sample_420_chroma(cb_plane, cr_plane, params.chroma_width, params.chroma_height,
+            params.chroma_mode, source.x, source.y, cb, cr);
+    } else {
+        jpeg_sample_422_chroma(cb_plane, cr_plane, params.chroma_width, params.chroma_height,
+            params.chroma_mode, source.x, source.y, cb, cr);
+    }
+    return uchar2(cb, cr);
+}
 
-        params.chroma_mode,
-        gid.x,
-        gid.y,
-        cb,
-        cr
-    );
-
-    uint out_idx = gid.y * params.out_stride + gid.x * (params.out_format == OUT_RGB ? 3u : 4u);
-    store_rgb_ycbcr(out, out_idx, y_plane[y_idx], cb, cr);
-    if (params.out_format == OUT_RGBA) {
-        out[out_idx + 3] = uchar(params.alpha);
+template<JpegChromaSampling Sampling, typename Params>
+inline void jpeg_pack_subsampled_pixel(
+    device const uchar *y_plane, device const uchar *cb_plane, device const uchar *cr_plane,
+    device uchar *out, constant Params &params, uint2 gid,
+    uint2 source, uint2 source_size, uint output_format
+) {
+    if (gid.x >= params.width || gid.y >= params.height || any(source >= source_size)) {
+        return;
+    }
+    const uchar y = y_plane[source.y * source_size.x + source.x];
+    const uint row_offset = gid.y * params.out_stride;
+    if (output_format == OUT_GRAY) {
+        out[row_offset + gid.x] = y;
+        return;
+    }
+    const uchar2 chroma = jpeg_pack_chroma<Sampling>(cb_plane, cr_plane, params, source);
+    const uint offset = row_offset + gid.x * (output_format == OUT_RGB ? 3u : 4u);
+    store_rgb_ycbcr(out, offset, y, chroma.x, chroma.y);
+    if (output_format == OUT_RGBA) {
+        out[offset + 3u] = uchar(params.alpha);
     }
 }
 
-kernel void jpeg_pack_420_rgb(
-    device const uchar *y_plane [[buffer(0)]],
-    device const uchar *cb_plane [[buffer(1)]],
-    device const uchar *cr_plane [[buffer(2)]],
-    device uchar *out [[buffer(3)]],
-    constant JpegFast420Params &params [[buffer(4)]],
-    uint2 gid [[thread_position_in_grid]]
+template<JpegChromaSampling Sampling>
+inline void jpeg_pack_windowed_rgb_batch(
+    device const uchar *y_plane, device const uchar *cb_plane, device const uchar *cr_plane,
+    device uchar *out, constant JpegWindowedPackBatchParams &params, uint3 gid
 ) {
-    if (gid.x >= params.width || gid.y >= params.height) {
+    if (gid.z >= params.tile_count) {
         return;
     }
-
-    const uint y_idx = gid.y * params.width + gid.x;
-    uchar cb;
-    uchar cr;
-    jpeg_sample_420_chroma(
-        cb_plane,
-        cr_plane,
-        params.chroma_width,
-        params.chroma_height,
-
-        params.chroma_mode,
-        gid.x,
-        gid.y,
-        cb,
-        cr
-    );
-
-    const uint out_idx = gid.y * params.out_stride + gid.x * 3u;
-    store_rgb_ycbcr(out, out_idx, y_plane[y_idx], cb, cr);
+    const uint y_base = gid.z * params.src_width * params.src_height;
+    const uint chroma_base = gid.z * params.chroma_width * params.chroma_height;
+    const uint out_base = gid.z * params.out_stride * params.height;
+    jpeg_pack_subsampled_pixel<Sampling>(y_plane + y_base, cb_plane + chroma_base,
+        cr_plane + chroma_base, out + out_base, params, gid.xy,
+        gid.xy + uint2(params.src_x, params.src_y), uint2(params.src_width, params.src_height), OUT_RGB);
 }
 
-kernel void jpeg_pack_420_rgb_batch(
-    device const uchar *y_plane [[buffer(0)]],
-    device const uchar *cb_plane [[buffer(1)]],
-    device const uchar *cr_plane [[buffer(2)]],
-    device uchar *out [[buffer(3)]],
-    constant JpegFast420BatchParams &params [[buffer(4)]],
-    uint3 gid [[thread_position_in_grid]]
+template<JpegChromaSampling Sampling>
+inline void jpeg_pack_windowed_texture(
+    device const uchar *y_plane, device const uchar *cb_plane, device const uchar *cr_plane,
+    constant JpegWindowedTexturePackBatchParams &params, texture2d<float, access::write> out, uint2 gid
 ) {
+    const uint2 source = gid + uint2(params.src_x, params.src_y);
+    if (gid.x >= params.width || gid.y >= params.height ||
+        source.x >= params.src_width || source.y >= params.src_height) {
+        return;
+    }
+    const uint y_base = params.tile_index * params.src_width * params.src_height;
+    const uint chroma_base = params.tile_index * params.chroma_width * params.chroma_height;
+    const uchar2 chroma = jpeg_pack_chroma<Sampling>(cb_plane + chroma_base, cr_plane + chroma_base, params, source);
+    const uchar y = y_plane[y_base + source.y * params.src_width + source.x];
+    out.write(rgba_float_ycbcr(y, chroma.x, chroma.y, params.alpha), gid);
+}
+
+kernel void jpeg_pack_420(JPEG_BUFFER_PACK(JpegFast420Params, uint2)) {
+    jpeg_pack_subsampled_pixel<JpegH2V2>(y_plane, cb_plane, cr_plane, out, params, gid,
+        gid, uint2(params.width, params.height), params.out_format);
+}
+
+kernel void jpeg_pack_420_rgb(JPEG_BUFFER_PACK(JpegFast420Params, uint2)) {
+    jpeg_pack_subsampled_pixel<JpegH2V2>(y_plane, cb_plane, cr_plane, out, params, gid,
+        gid, uint2(params.width, params.height), OUT_RGB);
+}
+
+kernel void jpeg_pack_420_rgb_batch(JPEG_BUFFER_PACK(JpegFast420BatchParams, uint3)) {
     const uint x0 = gid.x * 2u;
     const uint y0 = gid.y * 2u;
     if (x0 >= params.width || y0 >= params.height || gid.z >= params.tile_count) {
@@ -141,46 +163,12 @@ kernel void jpeg_pack_420_rgb_batch(
     }
 }
 
-kernel void jpeg_pack_420_rgba(
-    device const uchar *y_plane [[buffer(0)]],
-    device const uchar *cb_plane [[buffer(1)]],
-    device const uchar *cr_plane [[buffer(2)]],
-    device uchar *out [[buffer(3)]],
-    constant JpegFast420Params &params [[buffer(4)]],
-    uint2 gid [[thread_position_in_grid]]
-) {
-    if (gid.x >= params.width || gid.y >= params.height) {
-        return;
-    }
-
-    const uint y_idx = gid.y * params.width + gid.x;
-    uchar cb;
-    uchar cr;
-    jpeg_sample_420_chroma(
-        cb_plane,
-        cr_plane,
-        params.chroma_width,
-        params.chroma_height,
-
-        params.chroma_mode,
-        gid.x,
-        gid.y,
-        cb,
-        cr
-    );
-
-    const uint out_idx = gid.y * params.out_stride + gid.x * 4u;
-    store_rgba_ycbcr(out, out_idx, y_plane[y_idx], cb, cr, params.alpha);
+kernel void jpeg_pack_420_rgba(JPEG_BUFFER_PACK(JpegFast420Params, uint2)) {
+    jpeg_pack_subsampled_pixel<JpegH2V2>(y_plane, cb_plane, cr_plane, out, params, gid,
+        gid, uint2(params.width, params.height), OUT_RGBA);
 }
 
-kernel void jpeg_pack_420_rgba_texture(
-    device const uchar *y_plane [[buffer(0)]],
-    device const uchar *cb_plane [[buffer(1)]],
-    device const uchar *cr_plane [[buffer(2)]],
-    constant JpegTexturePackBatchParams &params [[buffer(3)]],
-    texture2d<float, access::write> out [[texture(0)]],
-    uint2 gid [[thread_position_in_grid]]
-) {
+kernel void jpeg_pack_420_rgba_texture(JPEG_TEXTURE_PACK(JpegTexturePackBatchParams, uint2)) {
     const uint x0 = gid.x * 2u;
     const uint y0 = gid.y * 2u;
     if (x0 >= params.width || y0 >= params.height) {
@@ -252,46 +240,12 @@ kernel void jpeg_pack_420_rgba_texture(
     }
 }
 
-kernel void jpeg_pack_422_rgb(
-    device const uchar *y_plane [[buffer(0)]],
-    device const uchar *cb_plane [[buffer(1)]],
-    device const uchar *cr_plane [[buffer(2)]],
-    device uchar *out [[buffer(3)]],
-    constant JpegFast420Params &params [[buffer(4)]],
-    uint2 gid [[thread_position_in_grid]]
-) {
-    if (gid.x >= params.width || gid.y >= params.height) {
-        return;
-    }
-
-    const uint y_idx = gid.y * params.width + gid.x;
-    uchar cb;
-    uchar cr;
-    jpeg_sample_422_chroma(
-        cb_plane,
-        cr_plane,
-        params.chroma_width,
-        params.chroma_height,
-
-        params.chroma_mode,
-        gid.x,
-        gid.y,
-        cb,
-        cr
-    );
-
-    const uint out_idx = gid.y * params.out_stride + gid.x * 3u;
-    store_rgb_ycbcr(out, out_idx, y_plane[y_idx], cb, cr);
+kernel void jpeg_pack_422_rgb(JPEG_BUFFER_PACK(JpegFast420Params, uint2)) {
+    jpeg_pack_subsampled_pixel<JpegH2V1>(y_plane, cb_plane, cr_plane, out, params, gid,
+        gid, uint2(params.width, params.height), OUT_RGB);
 }
 
-kernel void jpeg_pack_422_rgb_batch(
-    device const uchar *y_plane [[buffer(0)]],
-    device const uchar *cb_plane [[buffer(1)]],
-    device const uchar *cr_plane [[buffer(2)]],
-    device uchar *out [[buffer(3)]],
-    constant JpegFast420BatchParams &params [[buffer(4)]],
-    uint3 gid [[thread_position_in_grid]]
-) {
+kernel void jpeg_pack_422_rgb_batch(JPEG_BUFFER_PACK(JpegFast420BatchParams, uint3)) {
     const uint x0 = gid.x * 2u;
     if (x0 >= params.width || gid.y >= params.height || gid.z >= params.tile_count) {
         return;
@@ -324,14 +278,7 @@ kernel void jpeg_pack_422_rgb_batch(
     }
 }
 
-kernel void jpeg_pack_422_rgba_texture(
-    device const uchar *y_plane [[buffer(0)]],
-    device const uchar *cb_plane [[buffer(1)]],
-    device const uchar *cr_plane [[buffer(2)]],
-    constant JpegTexturePackBatchParams &params [[buffer(3)]],
-    texture2d<float, access::write> out [[texture(0)]],
-    uint2 gid [[thread_position_in_grid]]
-) {
+kernel void jpeg_pack_422_rgba_texture(JPEG_TEXTURE_PACK(JpegTexturePackBatchParams, uint2)) {
     const uint x0 = gid.x * 2u;
     if (x0 >= params.width || gid.y >= params.height) {
         return;
@@ -368,416 +315,50 @@ kernel void jpeg_pack_422_rgba_texture(
     }
 }
 
-kernel void jpeg_pack_422_rgba(
-    device const uchar *y_plane [[buffer(0)]],
-    device const uchar *cb_plane [[buffer(1)]],
-    device const uchar *cr_plane [[buffer(2)]],
-    device uchar *out [[buffer(3)]],
-    constant JpegFast420Params &params [[buffer(4)]],
-    uint2 gid [[thread_position_in_grid]]
-) {
-    if (gid.x >= params.width || gid.y >= params.height) {
-        return;
-    }
-
-    const uint y_idx = gid.y * params.width + gid.x;
-    uchar cb;
-    uchar cr;
-    jpeg_sample_422_chroma(
-        cb_plane,
-        cr_plane,
-        params.chroma_width,
-        params.chroma_height,
-
-        params.chroma_mode,
-        gid.x,
-        gid.y,
-        cb,
-        cr
-    );
-
-    const uint out_idx = gid.y * params.out_stride + gid.x * 4u;
-    store_rgba_ycbcr(out, out_idx, y_plane[y_idx], cb, cr, params.alpha);
+kernel void jpeg_pack_422_rgba(JPEG_BUFFER_PACK(JpegFast420Params, uint2)) {
+    jpeg_pack_subsampled_pixel<JpegH2V1>(y_plane, cb_plane, cr_plane, out, params, gid,
+        gid, uint2(params.width, params.height), OUT_RGBA);
 }
 
-kernel void jpeg_pack_422_windowed(
-    device const uchar *y_plane [[buffer(0)]],
-    device const uchar *cb_plane [[buffer(1)]],
-    device const uchar *cr_plane [[buffer(2)]],
-    device uchar *out [[buffer(3)]],
-    constant JpegFast420WindowedPackParams &params [[buffer(4)]],
-    uint2 gid [[thread_position_in_grid]]
-) {
-    if (gid.x >= params.width || gid.y >= params.height) {
-        return;
-    }
-
-    const uint src_x = gid.x + params.src_x;
-    const uint src_y = gid.y + params.src_y;
-    if (src_x >= params.src_width || src_y >= params.src_height) {
-        return;
-    }
-
-    const uint y_idx = src_y * params.src_width + src_x;
-    if (params.out_format == OUT_GRAY) {
-        out[gid.y * params.out_stride + gid.x] = y_plane[y_idx];
-        return;
-    }
-
-    uchar cb;
-    uchar cr;
-    jpeg_sample_422_chroma(
-        cb_plane,
-        cr_plane,
-        params.chroma_width,
-        params.chroma_height,
-
-        params.chroma_mode,
-        src_x,
-        src_y,
-        cb,
-        cr
-    );
-
-    uint out_idx = gid.y * params.out_stride + gid.x * (params.out_format == OUT_RGB ? 3u : 4u);
-    store_rgb_ycbcr(out, out_idx, y_plane[y_idx], cb, cr);
-    if (params.out_format == OUT_RGBA) {
-        out[out_idx + 3] = uchar(params.alpha);
-    }
+kernel void jpeg_pack_422_windowed(JPEG_BUFFER_PACK(JpegFast420WindowedPackParams, uint2)) {
+    jpeg_pack_subsampled_pixel<JpegH2V1>(y_plane, cb_plane, cr_plane, out, params, gid,
+        gid + uint2(params.src_x, params.src_y), uint2(params.src_width, params.src_height), params.out_format);
 }
 
-kernel void jpeg_pack_422_windowed_rgb(
-    device const uchar *y_plane [[buffer(0)]],
-    device const uchar *cb_plane [[buffer(1)]],
-    device const uchar *cr_plane [[buffer(2)]],
-    device uchar *out [[buffer(3)]],
-    constant JpegFast420WindowedPackParams &params [[buffer(4)]],
-    uint2 gid [[thread_position_in_grid]]
-) {
-    if (gid.x >= params.width || gid.y >= params.height) {
-        return;
-    }
-
-    const uint src_x = gid.x + params.src_x;
-    const uint src_y = gid.y + params.src_y;
-    if (src_x >= params.src_width || src_y >= params.src_height) {
-        return;
-    }
-
-    const uint y_idx = src_y * params.src_width + src_x;
-    uchar cb;
-    uchar cr;
-    jpeg_sample_422_chroma(
-        cb_plane,
-        cr_plane,
-        params.chroma_width,
-        params.chroma_height,
-
-        params.chroma_mode,
-        src_x,
-        src_y,
-        cb,
-        cr
-    );
-
-    const uint out_idx = gid.y * params.out_stride + gid.x * 3u;
-    store_rgb_ycbcr(out, out_idx, y_plane[y_idx], cb, cr);
+kernel void jpeg_pack_422_windowed_rgb(JPEG_BUFFER_PACK(JpegFast420WindowedPackParams, uint2)) {
+    jpeg_pack_subsampled_pixel<JpegH2V1>(y_plane, cb_plane, cr_plane, out, params, gid,
+        gid + uint2(params.src_x, params.src_y), uint2(params.src_width, params.src_height), OUT_RGB);
 }
 
-kernel void jpeg_pack_422_windowed_rgb_batch(
-    device const uchar *y_plane [[buffer(0)]],
-    device const uchar *cb_plane [[buffer(1)]],
-    device const uchar *cr_plane [[buffer(2)]],
-    device uchar *out [[buffer(3)]],
-    constant JpegWindowedPackBatchParams &params [[buffer(4)]],
-    uint3 gid [[thread_position_in_grid]]
-) {
-    if (gid.x >= params.width || gid.y >= params.height || gid.z >= params.tile_count) {
-        return;
-    }
-
-    const uint src_x = gid.x + params.src_x;
-    const uint src_y = gid.y + params.src_y;
-    if (src_x >= params.src_width || src_y >= params.src_height) {
-        return;
-    }
-
-    const uint y_plane_base = gid.z * params.src_width * params.src_height;
-    const uint chroma_plane_base = gid.z * params.chroma_width * params.chroma_height;
-    device const uchar *tile_y_plane = y_plane + y_plane_base;
-    device const uchar *tile_cb_plane = cb_plane + chroma_plane_base;
-    device const uchar *tile_cr_plane = cr_plane + chroma_plane_base;
-
-    const uint y_idx = src_y * params.src_width + src_x;
-    uchar cb;
-    uchar cr;
-    jpeg_sample_422_chroma(
-        tile_cb_plane,
-        tile_cr_plane,
-        params.chroma_width,
-        params.chroma_height,
-
-        params.chroma_mode,
-        src_x,
-        src_y,
-        cb,
-        cr
-    );
-
-    const uint out_base = gid.z * params.out_stride * params.height;
-    const uint out_idx = out_base + gid.y * params.out_stride + gid.x * 3u;
-    store_rgb_ycbcr(out, out_idx, tile_y_plane[y_idx], cb, cr);
+kernel void jpeg_pack_422_windowed_rgb_batch(JPEG_BUFFER_PACK(JpegWindowedPackBatchParams, uint3)) {
+    jpeg_pack_windowed_rgb_batch<JpegH2V1>(y_plane, cb_plane, cr_plane, out, params, gid);
 }
 
-kernel void jpeg_pack_422_windowed_rgba_texture(
-    device const uchar *y_plane [[buffer(0)]],
-    device const uchar *cb_plane [[buffer(1)]],
-    device const uchar *cr_plane [[buffer(2)]],
-    constant JpegWindowedTexturePackBatchParams &params [[buffer(3)]],
-    texture2d<float, access::write> out [[texture(0)]],
-    uint2 gid [[thread_position_in_grid]]
-) {
-    if (gid.x >= params.width || gid.y >= params.height) {
-        return;
-    }
-
-    const uint src_x = gid.x + params.src_x;
-    const uint src_y = gid.y + params.src_y;
-    if (src_x >= params.src_width || src_y >= params.src_height) {
-        return;
-    }
-
-    const uint y_plane_base = params.tile_index * params.src_width * params.src_height;
-    const uint chroma_plane_base = params.tile_index * params.chroma_width * params.chroma_height;
-    device const uchar *tile_y_plane = y_plane + y_plane_base;
-    device const uchar *tile_cb_plane = cb_plane + chroma_plane_base;
-    device const uchar *tile_cr_plane = cr_plane + chroma_plane_base;
-
-    const uint y_idx = src_y * params.src_width + src_x;
-    uchar cb;
-    uchar cr;
-    jpeg_sample_422_chroma(
-        tile_cb_plane,
-        tile_cr_plane,
-        params.chroma_width,
-        params.chroma_height,
-
-        params.chroma_mode,
-        src_x,
-        src_y,
-        cb,
-        cr
-    );
-    out.write(rgba_float_ycbcr(tile_y_plane[y_idx], cb, cr, params.alpha), gid);
+kernel void jpeg_pack_422_windowed_rgba_texture(JPEG_TEXTURE_PACK(JpegWindowedTexturePackBatchParams, uint2)) {
+    jpeg_pack_windowed_texture<JpegH2V1>(y_plane, cb_plane, cr_plane, params, out, gid);
 }
 
-kernel void jpeg_pack_422_windowed_rgba(
-    device const uchar *y_plane [[buffer(0)]],
-    device const uchar *cb_plane [[buffer(1)]],
-    device const uchar *cr_plane [[buffer(2)]],
-    device uchar *out [[buffer(3)]],
-    constant JpegFast420WindowedPackParams &params [[buffer(4)]],
-    uint2 gid [[thread_position_in_grid]]
-) {
-    if (gid.x >= params.width || gid.y >= params.height) {
-        return;
-    }
-
-    const uint src_x = gid.x + params.src_x;
-    const uint src_y = gid.y + params.src_y;
-    if (src_x >= params.src_width || src_y >= params.src_height) {
-        return;
-    }
-
-    const uint y_idx = src_y * params.src_width + src_x;
-    uchar cb;
-    uchar cr;
-    jpeg_sample_422_chroma(
-        cb_plane,
-        cr_plane,
-        params.chroma_width,
-        params.chroma_height,
-
-        params.chroma_mode,
-        src_x,
-        src_y,
-        cb,
-        cr
-    );
-
-    const uint out_idx = gid.y * params.out_stride + gid.x * 4u;
-    store_rgba_ycbcr(out, out_idx, y_plane[y_idx], cb, cr, params.alpha);
+kernel void jpeg_pack_422_windowed_rgba(JPEG_BUFFER_PACK(JpegFast420WindowedPackParams, uint2)) {
+    jpeg_pack_subsampled_pixel<JpegH2V1>(y_plane, cb_plane, cr_plane, out, params, gid,
+        gid + uint2(params.src_x, params.src_y), uint2(params.src_width, params.src_height), OUT_RGBA);
 }
 
-kernel void jpeg_pack_420_windowed(
-    device const uchar *y_plane [[buffer(0)]],
-    device const uchar *cb_plane [[buffer(1)]],
-    device const uchar *cr_plane [[buffer(2)]],
-    device uchar *out [[buffer(3)]],
-    constant JpegFast420WindowedPackParams &params [[buffer(4)]],
-    uint2 gid [[thread_position_in_grid]]
-) {
-    if (gid.x >= params.width || gid.y >= params.height) {
-        return;
-    }
-
-    const uint src_x = gid.x + params.src_x;
-    const uint src_y = gid.y + params.src_y;
-    if (src_x >= params.src_width || src_y >= params.src_height) {
-        return;
-    }
-
-    const uint y_idx = src_y * params.src_width + src_x;
-    if (params.out_format == OUT_GRAY) {
-        out[gid.y * params.out_stride + gid.x] = y_plane[y_idx];
-        return;
-    }
-
-    uchar cb;
-    uchar cr;
-    jpeg_sample_420_chroma(
-        cb_plane,
-        cr_plane,
-        params.chroma_width,
-        params.chroma_height,
-
-        params.chroma_mode,
-        src_x,
-        src_y,
-        cb,
-        cr
-    );
-
-    uint out_idx = gid.y * params.out_stride + gid.x * (params.out_format == OUT_RGB ? 3u : 4u);
-    store_rgb_ycbcr(out, out_idx, y_plane[y_idx], cb, cr);
-    if (params.out_format == OUT_RGBA) {
-        out[out_idx + 3] = uchar(params.alpha);
-    }
+kernel void jpeg_pack_420_windowed(JPEG_BUFFER_PACK(JpegFast420WindowedPackParams, uint2)) {
+    jpeg_pack_subsampled_pixel<JpegH2V2>(y_plane, cb_plane, cr_plane, out, params, gid,
+        gid + uint2(params.src_x, params.src_y), uint2(params.src_width, params.src_height), params.out_format);
 }
 
-kernel void jpeg_pack_420_windowed_rgb(
-    device const uchar *y_plane [[buffer(0)]],
-    device const uchar *cb_plane [[buffer(1)]],
-    device const uchar *cr_plane [[buffer(2)]],
-    device uchar *out [[buffer(3)]],
-    constant JpegFast420WindowedPackParams &params [[buffer(4)]],
-    uint2 gid [[thread_position_in_grid]]
-) {
-    if (gid.x >= params.width || gid.y >= params.height) {
-        return;
-    }
-
-    const uint src_x = gid.x + params.src_x;
-    const uint src_y = gid.y + params.src_y;
-    if (src_x >= params.src_width || src_y >= params.src_height) {
-        return;
-    }
-
-    const uint y_idx = src_y * params.src_width + src_x;
-    uchar cb;
-    uchar cr;
-    jpeg_sample_420_chroma(
-        cb_plane,
-        cr_plane,
-        params.chroma_width,
-        params.chroma_height,
-
-        params.chroma_mode,
-        src_x,
-        src_y,
-        cb,
-        cr
-    );
-
-    const uint out_idx = gid.y * params.out_stride + gid.x * 3u;
-    store_rgb_ycbcr(out, out_idx, y_plane[y_idx], cb, cr);
+kernel void jpeg_pack_420_windowed_rgb(JPEG_BUFFER_PACK(JpegFast420WindowedPackParams, uint2)) {
+    jpeg_pack_subsampled_pixel<JpegH2V2>(y_plane, cb_plane, cr_plane, out, params, gid,
+        gid + uint2(params.src_x, params.src_y), uint2(params.src_width, params.src_height), OUT_RGB);
 }
 
-kernel void jpeg_pack_420_windowed_rgb_batch(
-    device const uchar *y_plane [[buffer(0)]],
-    device const uchar *cb_plane [[buffer(1)]],
-    device const uchar *cr_plane [[buffer(2)]],
-    device uchar *out [[buffer(3)]],
-    constant JpegWindowedPackBatchParams &params [[buffer(4)]],
-    uint3 gid [[thread_position_in_grid]]
-) {
-    if (gid.x >= params.width || gid.y >= params.height || gid.z >= params.tile_count) {
-        return;
-    }
-
-    const uint src_x = gid.x + params.src_x;
-    const uint src_y = gid.y + params.src_y;
-    if (src_x >= params.src_width || src_y >= params.src_height) {
-        return;
-    }
-
-    const uint y_plane_base = gid.z * params.src_width * params.src_height;
-    const uint chroma_plane_base = gid.z * params.chroma_width * params.chroma_height;
-    device const uchar *tile_y_plane = y_plane + y_plane_base;
-    device const uchar *tile_cb_plane = cb_plane + chroma_plane_base;
-    device const uchar *tile_cr_plane = cr_plane + chroma_plane_base;
-
-    const uint y_idx = src_y * params.src_width + src_x;
-    uchar cb;
-    uchar cr;
-    jpeg_sample_420_chroma(
-        tile_cb_plane,
-        tile_cr_plane,
-        params.chroma_width,
-        params.chroma_height,
-
-        params.chroma_mode,
-        src_x,
-        src_y,
-        cb,
-        cr
-    );
-
-    const uint out_base = gid.z * params.out_stride * params.height;
-    const uint out_idx = out_base + gid.y * params.out_stride + gid.x * 3u;
-    store_rgb_ycbcr(out, out_idx, tile_y_plane[y_idx], cb, cr);
+kernel void jpeg_pack_420_windowed_rgb_batch(JPEG_BUFFER_PACK(JpegWindowedPackBatchParams, uint3)) {
+    jpeg_pack_windowed_rgb_batch<JpegH2V2>(y_plane, cb_plane, cr_plane, out, params, gid);
 }
 
-kernel void jpeg_pack_420_windowed_rgba_texture(
-    device const uchar *y_plane [[buffer(0)]],
-    device const uchar *cb_plane [[buffer(1)]],
-    device const uchar *cr_plane [[buffer(2)]],
-    constant JpegWindowedTexturePackBatchParams &params [[buffer(3)]],
-    texture2d<float, access::write> out [[texture(0)]],
-    uint2 gid [[thread_position_in_grid]]
-) {
-    if (gid.x >= params.width || gid.y >= params.height) {
-        return;
-    }
-
-    const uint src_x = gid.x + params.src_x;
-    const uint src_y = gid.y + params.src_y;
-    if (src_x >= params.src_width || src_y >= params.src_height) {
-        return;
-    }
-
-    const uint y_plane_base = params.tile_index * params.src_width * params.src_height;
-    const uint chroma_plane_base = params.tile_index * params.chroma_width * params.chroma_height;
-    device const uchar *tile_y_plane = y_plane + y_plane_base;
-    device const uchar *tile_cb_plane = cb_plane + chroma_plane_base;
-    device const uchar *tile_cr_plane = cr_plane + chroma_plane_base;
-
-    const uint y_idx = src_y * params.src_width + src_x;
-    uchar cb;
-    uchar cr;
-    jpeg_sample_420_chroma(
-        tile_cb_plane,
-        tile_cr_plane,
-        params.chroma_width,
-        params.chroma_height,
-
-        params.chroma_mode,
-        src_x,
-        src_y,
-        cb,
-        cr
-    );
-    out.write(rgba_float_ycbcr(tile_y_plane[y_idx], cb, cr, params.alpha), gid);
+kernel void jpeg_pack_420_windowed_rgba_texture(JPEG_TEXTURE_PACK(JpegWindowedTexturePackBatchParams, uint2)) {
+    jpeg_pack_windowed_texture<JpegH2V2>(y_plane, cb_plane, cr_plane, params, out, gid);
 }
 
 kernel void jpeg_copy_rgb8_to_rgba_texture(
@@ -799,40 +380,7 @@ kernel void jpeg_copy_rgb8_to_rgba_texture(
     ), gid);
 }
 
-kernel void jpeg_pack_420_windowed_rgba(
-    device const uchar *y_plane [[buffer(0)]],
-    device const uchar *cb_plane [[buffer(1)]],
-    device const uchar *cr_plane [[buffer(2)]],
-    device uchar *out [[buffer(3)]],
-    constant JpegFast420WindowedPackParams &params [[buffer(4)]],
-    uint2 gid [[thread_position_in_grid]]
-) {
-    if (gid.x >= params.width || gid.y >= params.height) {
-        return;
-    }
-
-    const uint src_x = gid.x + params.src_x;
-    const uint src_y = gid.y + params.src_y;
-    if (src_x >= params.src_width || src_y >= params.src_height) {
-        return;
-    }
-
-    const uint y_idx = src_y * params.src_width + src_x;
-    uchar cb;
-    uchar cr;
-    jpeg_sample_420_chroma(
-        cb_plane,
-        cr_plane,
-        params.chroma_width,
-        params.chroma_height,
-
-        params.chroma_mode,
-        src_x,
-        src_y,
-        cb,
-        cr
-    );
-
-    const uint out_idx = gid.y * params.out_stride + gid.x * 4u;
-    store_rgba_ycbcr(out, out_idx, y_plane[y_idx], cb, cr, params.alpha);
+kernel void jpeg_pack_420_windowed_rgba(JPEG_BUFFER_PACK(JpegFast420WindowedPackParams, uint2)) {
+    jpeg_pack_subsampled_pixel<JpegH2V2>(y_plane, cb_plane, cr_plane, out, params, gid,
+        gid + uint2(params.src_x, params.src_y), uint2(params.src_width, params.src_height), OUT_RGBA);
 }
