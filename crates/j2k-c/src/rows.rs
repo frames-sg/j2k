@@ -7,8 +7,8 @@
 
 use crate::{
     abi::{
-        J2kCDecodeOptions, J2kCOutputInfo, J2K_ALLOCATION_FAILED, J2K_I16_LE, J2K_STOPPED,
-        J2K_U16_LE, J2K_U8, J2K_UNSUPPORTED,
+        J2kCDecodeOptions, J2kCOutputInfo, J2K_I16_LE, J2K_STOPPED, J2K_U16_LE, J2K_U8,
+        J2K_UNSUPPORTED,
     },
     decoder::{in_pool, warning_bits, Decoder},
     error::{Error, Result},
@@ -135,7 +135,7 @@ impl Decoder {
 fn le_row(row_bytes: usize) -> Result<Vec<u8>> {
     let mut row = Vec::new();
     row.try_reserve_exact(row_bytes)
-        .map_err(|_| Error::new(J2K_ALLOCATION_FAILED, "could not allocate a row buffer"))?;
+        .map_err(|_| Error::allocation("could not allocate a row buffer"))?;
     row.resize(row_bytes, 0);
     Ok(row)
 }
