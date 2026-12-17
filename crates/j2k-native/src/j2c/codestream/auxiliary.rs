@@ -9,8 +9,10 @@ mod packet_lengths;
 
 #[cfg(test)]
 pub(crate) use packet_lengths::decode_packet_lengths;
-pub(super) use packet_lengths::plm_marker;
 pub(crate) use packet_lengths::plt_marker;
+pub(super) use packet_lengths::{
+    count_plm_packet_lengths, plm_segment, visit_plm_packet_lengths, PlmSegment,
+};
 
 /// COM Marker (A.9.2).
 pub(super) fn com_marker(reader: &mut BitReader<'_>) -> Option<()> {

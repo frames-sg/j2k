@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 
 use super::super::DecodeSettings;
-use super::auxiliary::{com_marker, crg_marker, plm_marker, ppm_marker, tlm_marker};
+use super::auxiliary::{com_marker, crg_marker, plm_segment, ppm_marker, tlm_marker};
 use super::markers;
 use super::size::size_marker;
 use super::validation::validate;
@@ -21,7 +21,8 @@ mod ppm;
 mod reduction;
 
 use allocation::{
-    try_extend_progression_changes, try_flatten_packet_lengths, try_none_vec, HeaderMarkerBudget,
+    try_collect_plm_packet_lengths, try_extend_progression_changes, try_none_vec,
+    HeaderMarkerBudget,
 };
 use components::build_component_infos;
 use ppm::try_flatten_ppm_packets;
@@ -179,10 +180,11 @@ pub(crate) fn read_header<'a>(
             }
             markers::PLM => {
                 reader.read_marker()?;
+                if plm_markers.len() > usize::from(u8::MAX) {
+                    bail!(MarkerError::ParseFailure("PLM"));
+                }
                 marker_budget.try_reserve_next(&mut plm_markers)?;
-                let marker = plm_marker(reader, marker_budget.remaining_bytes())?;
-                marker_budget.account_capacity::<u32>(marker.packet_lengths.capacity())?;
-                plm_markers.push(marker);
+                plm_markers.push(plm_segment(reader)?);
             }
             markers::COM => {
                 reader.read_marker()?;
@@ -234,14 +236,17 @@ pub(crate) fn read_header<'a>(
     )?;
 
     ppm_markers.sort_by_key(|ppm_marker| ppm_marker.sequence_idx);
-    plm_markers.sort_by_key(|plm_marker| plm_marker.sequence_idx);
 
     let header = Header {
         size_data,
         global_coding_style: cod,
         component_infos,
         progression_changes,
-        plm_packet_lengths: try_flatten_packet_lengths(plm_markers, &mut marker_budget)?,
+        plm_packet_lengths: try_collect_plm_packet_lengths(
+            plm_markers,
+            reader,
+            &mut marker_budget,
+        )?,
         ppm_packets: try_flatten_ppm_packets(ppm_markers, &mut marker_budget)?,
         skipped_resolution_levels,
         strict: settings.strict,

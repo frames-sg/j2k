@@ -5,9 +5,10 @@
 use alloc::vec::Vec;
 use core::mem::size_of;
 
+use super::super::auxiliary::{count_plm_packet_lengths, visit_plm_packet_lengths, PlmSegment};
 use super::super::{
-    CodingStyleComponent, CodingStyleDefault, ComponentInfo, ComponentSizeInfo, PacketLengthMarker,
-    ProgressionChange, QuantizationInfo, StepSize,
+    CodingStyleComponent, CodingStyleDefault, ComponentInfo, ComponentSizeInfo, ProgressionChange,
+    QuantizationInfo, StepSize,
 };
 use crate::error::{DecodeError, Result, ValidationError};
 use crate::{try_reserve_decode_elements, DEFAULT_MAX_DECODE_BYTES};
@@ -199,28 +200,32 @@ pub(super) fn try_extend_progression_changes(
     Ok(())
 }
 
-pub(super) fn try_flatten_packet_lengths(
-    markers: Vec<PacketLengthMarker>,
+/// The packet lengths the main header's PLM segments list, in order (see
+/// [`count_plm_packet_lengths`]).
+pub(super) fn try_collect_plm_packet_lengths(
+    mut segments: Vec<PlmSegment<'_>>,
+    tile_parts: &crate::reader::BitReader<'_>,
     budget: &mut HeaderMarkerBudget,
 ) -> Result<Vec<u32>> {
-    let marker_capacity = markers.capacity();
-    let source_packet_capacity = markers.iter().try_fold(0_usize, |total, marker| {
-        total
-            .checked_add(marker.packet_lengths.capacity())
-            .ok_or_else(allocation_overflow)
-    })?;
-    let packet_count = markers.iter().try_fold(0_usize, |total, marker| {
-        total
-            .checked_add(marker.packet_lengths.len())
-            .ok_or_else(allocation_overflow)
-    })?;
+    let segment_capacity = segments.capacity();
+    let packet_count = count_plm_packet_lengths(&mut segments, tile_parts)?;
     let mut packet_lengths = Vec::new();
     budget.try_reserve_len(&mut packet_lengths, packet_count)?;
-    for mut marker in markers {
-        packet_lengths.append(&mut marker.packet_lengths);
+    let mut beyond_count = false;
+    visit_plm_packet_lengths(&segments, |length| {
+        if packet_lengths.len() < packet_count {
+            packet_lengths.push(length);
+        } else {
+            beyond_count = true;
+        }
+    })?;
+    // The count walked the same lengths, so this holds; were it not to, the
+    // index would outgrow what the budget allowed for.
+    if beyond_count || packet_lengths.len() != packet_count {
+        return Err(ValidationError::ImageTooLarge.into());
     }
-    budget.release_capacity::<PacketLengthMarker>(marker_capacity)?;
-    budget.release_capacity::<u32>(source_packet_capacity)?;
+    drop(segments);
+    budget.release_capacity::<PlmSegment<'_>>(segment_capacity)?;
     Ok(packet_lengths)
 }
 

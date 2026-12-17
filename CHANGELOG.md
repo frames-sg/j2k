@@ -145,6 +145,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- JPEG 2000 decoding now reads main-header packet lengths (PLM) with
+  one byte count per tile-part, including lists split across segments.
+  It still reads the four-byte counts written by earlier J2K encoders.
+  More than 256 PLM segments in one header is an error.
+
 - JPEG 2000 tile-part headers now reject coding and quantization fields
   that extend beyond the declared COD, COC, QCD or QCC segment. Previously,
   the decoder could read fields from the next segment.
