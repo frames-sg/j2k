@@ -341,9 +341,11 @@ JPEG 2000 and HTJ2K.
 ## Encoding
 
 `encode(data, width, height, **options)` takes interleaved samples as `bytes`
-(one byte per sample up to 8 bits, two little-endian bytes above) and returns
-a raw codestream, or a file with `file=True`. Invalid combinations raise
-`ValueError`.
+and returns a raw codestream, or a file with `file=True`. Store each sample
+in `(bit_depth + 7) // 8` bytes, least significant byte first. For example,
+each 24-bit sample takes three bytes. The
+[bit depth limits](https://github.com/frames-sg/j2k/blob/main/book/format-support.md#high-bit-depths)
+depend on the codec and mode. Invalid combinations raise `ValueError`.
 
 | Keyword | Meaning |
 | --- | --- |
