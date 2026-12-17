@@ -68,7 +68,7 @@ pub(crate) fn count_plm_packet_lengths(
     let mut packet_count = 0_usize;
     visit_plm_runs(segments, |run| {
         packet_count = packet_count
-            .checked_add(count_packet_lengths(run, "PLM")?)
+            .checked_add(packet_length_slots(run, "PLM")?)
             .ok_or(ValidationError::ImageTooLarge)?;
         Ok(())
     })?;
@@ -199,7 +199,7 @@ fn decode_packet_lengths_with_limit(
     max_owned_bytes: usize,
     marker: &'static str,
 ) -> Result<Vec<u32>> {
-    let packet_count = count_packet_lengths(data, marker)?;
+    let packet_count = packet_length_slots(data, marker)?;
     validate_output_bytes(packet_count, max_owned_bytes)?;
 
     let mut packet_lengths = Vec::new();
@@ -218,11 +218,9 @@ fn validate_output_bytes(packet_count: usize, max_owned_bytes: usize) -> Result<
     Ok(())
 }
 
-/// The lengths in `data`, as [`visit_packet_lengths`] counts them: each ends
-/// at a byte with a clear high bit, and the last byte must end one. Its
-/// value arithmetic cannot fail (a 7-bit shift, then an add into the cleared
-/// low bits), so counting the ending bytes is enough.
-fn count_packet_lengths(data: &[u8], marker: &'static str) -> Result<usize> {
+/// Each byte with a clear high bit ends one length. Reserve that many
+/// slots, then check the values as we fill them.
+fn packet_length_slots(data: &[u8], marker: &'static str) -> Result<usize> {
     if data.last().is_some_and(|byte| byte & 0x80 != 0) {
         return Err(MarkerError::ParseFailure(marker).into());
     }
@@ -236,26 +234,22 @@ fn visit_packet_lengths(
 ) -> Result<usize> {
     let mut packet_count = 0_usize;
     let mut value = 0_u32;
-    let mut in_progress = false;
 
-    for byte in data {
-        value = value
-            .checked_shl(7)
-            .and_then(|value| value.checked_add(u32::from(byte & 0x7F)))
-            .ok_or(MarkerError::ParseFailure(marker))?;
-        in_progress = true;
-
-        if byte & 0x80 == 0 {
+    for &byte in data {
+        value |= u32::from(byte & 0x7F);
+        if byte & 0x80 != 0 {
+            // Make room for the next group without discarding high bits.
+            value = value
+                .checked_mul(128)
+                .ok_or(MarkerError::ParseFailure(marker))?;
+        } else {
             visit(value);
-            packet_count = packet_count
-                .checked_add(1)
-                .ok_or(ValidationError::ImageTooLarge)?;
+            // Every packet consumes at least one input byte.
+            packet_count += 1;
             value = 0;
-            in_progress = false;
         }
     }
-
-    if in_progress {
+    if data.last().is_some_and(|byte| byte & 0x80 != 0) {
         return Err(MarkerError::ParseFailure(marker).into());
     }
     Ok(packet_count)
@@ -283,12 +277,32 @@ mod tests {
                     _ => u8::try_from(next() >> 56).expect("top byte"),
                 })
                 .collect();
-            let walked = visit_packet_lengths(&data, "PLT", |_| {});
-            let counted = count_packet_lengths(&data, "PLT");
-            assert_eq!(walked.is_ok(), counted.is_ok(), "{data:02x?}");
-            if let (Ok(walked), Ok(counted)) = (walked, counted) {
-                assert_eq!(walked, counted, "{data:02x?}");
+            // The fixtures have up to 15 groups of seven bits, so a u128
+            // can hold every value before we check the u32 range.
+            let expected: Option<Vec<u32>> = data
+                .split_inclusive(|byte| byte & 0x80 == 0)
+                .map(|groups| {
+                    if groups.last()? & 0x80 != 0 {
+                        return None;
+                    }
+                    let value = groups
+                        .iter()
+                        .fold(0_u128, |acc, byte| (acc << 7) | u128::from(byte & 0x7f));
+                    u32::try_from(value).ok()
+                })
+                .collect();
+            let slots = packet_length_slots(&data, "PLT");
+            assert_eq!(
+                slots.is_ok(),
+                data.last().is_none_or(|byte| byte & 0x80 == 0),
+                "{data:02x?}"
+            );
+            let walked = visit_packet_lengths(&data, "PLT", |_| {}).ok();
+            assert_eq!(walked, expected.as_ref().map(Vec::len), "{data:02x?}");
+            if let Some(count) = walked {
+                assert_eq!(slots, Ok(count), "{data:02x?}");
             }
+            assert_eq!(decode_packet_lengths(&data).ok(), expected, "{data:02x?}");
         }
     }
 
