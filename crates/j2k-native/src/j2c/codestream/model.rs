@@ -17,6 +17,8 @@ pub(crate) struct Header<'a> {
     pub(crate) plm_packet_lengths: Vec<u32>,
     pub(crate) ppm_packets: Vec<PpmPacket<'a>>,
     pub(crate) skipped_resolution_levels: u8,
+    /// The CAP marker declares Part 15, even if all code blocks use Part 1.
+    pub(crate) declares_part15: bool,
     /// Whether strict mode is enabled for decoding.
     pub(crate) strict: bool,
     /// Whether the codestream may be cut off after its main header; see

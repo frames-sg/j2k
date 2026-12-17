@@ -145,6 +145,14 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- Raw JPEG 2000 inspection now requires SIZ immediately after SOC, as
+  decoding does. Raw input missing SIZ returns `Unsupported`. A JP2 payload
+  missing SIZ still reports the missing marker.
+
+- JP2 and JPH validation now recognizes a Part 15 declaration in CAP,
+  even when every code block uses classic JPEG 2000 coding. A codestream
+  with this declaration belongs in a JPH file.
+
 - JPEG 2000 decoding now accepts a progression order change (POC) before
   the default coding style (COD) in the main header.
 

@@ -56,6 +56,49 @@ fn no_colr_jph_preserves_application_defined_cdef_component_order() {
     assert_eq!(decoded.planes()[0].data(), &[7]);
 }
 
+/// A codestream whose CAP declares Part 15 is HTJ2K whatever its code-block
+/// styles, so it belongs in a JPH file and not a JP2 file; a Part 1
+/// codestream the other way round.
+#[test]
+fn a_cap_that_declares_part_15_makes_the_codestream_htj2k() {
+    const GREY: [u8; 7] = [1, 0, 0, 0, 0, 0, 17];
+    let classic =
+        crate::encode(&[7], 1, 1, 1, 8, false, &EncodeOptions::default()).expect("encode");
+    let siz_end = 4 + usize::from(u16::from_be_bytes([classic[4], classic[5]]));
+    let mut declared = classic.clone();
+    // CAP: Pcap15, then Ccap15 mode HTDECLARED.
+    declared.splice(
+        siz_end..siz_end,
+        [0xFF, 0x50, 0x00, 0x08, 0x00, 0x02, 0x00, 0x00, 0x80, 0x00],
+    );
+
+    for (codestream, brand, colr, accepted) in [
+        (&declared, *b"jph ", None, true),
+        (&declared, *b"jp2 ", Some(&GREY[..]), false),
+        (&classic, *b"jp2 ", Some(&GREY[..]), true),
+        (&classic, *b"jph ", None, false),
+    ] {
+        let file = wrapper(brand, colr, None, codestream);
+        let image = Image::new(&file, &DecodeSettings::default());
+        if accepted {
+            let decoded = image
+                .and_then(|image| image.decode_native())
+                .expect("decode");
+            assert_eq!(decoded.data, [7]);
+        } else {
+            assert!(
+                matches!(
+                    image,
+                    Err(crate::DecodeError::Format(
+                        crate::FormatError::InvalidFileType
+                    ))
+                ),
+                "{brand:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn repeated_metadata_boxes_replace_old_owners_without_losing_accounting() {
     let mut header = required_header_prefix(&[1, 0, 0, 0, 0, 0, 17]);
@@ -239,6 +282,12 @@ fn required_header_prefix(color_payload: &[u8]) -> Vec<u8> {
 }
 
 fn wrapper_without_colr(brand: [u8; 4], cdef: Option<&[u8]>, codestream: &[u8]) -> Vec<u8> {
+    wrapper(brand, None, cdef, codestream)
+}
+
+/// A file of `brand` around a one-pixel, one-component 8-bit `codestream`,
+/// with the given `colr` and `cdef` payloads.
+fn wrapper(brand: [u8; 4], colr: Option<&[u8]>, cdef: Option<&[u8]>, codestream: &[u8]) -> Vec<u8> {
     let mut output = Vec::new();
     push_child(&mut output, *b"jP  ", &[0x0d, 0x0a, 0x87, 0x0a]);
     let mut file_type = Vec::new();
@@ -254,6 +303,9 @@ fn wrapper_without_colr(brand: [u8; 4], cdef: Option<&[u8]>, codestream: &[u8]) 
     image_header.extend_from_slice(&[7, 7, 0, 0]);
     let mut header = Vec::new();
     push_child(&mut header, *b"ihdr", &image_header);
+    if let Some(colr) = colr {
+        push_child(&mut header, *b"colr", colr);
+    }
     if let Some(cdef) = cdef {
         push_child(&mut header, *b"cdef", cdef);
     }

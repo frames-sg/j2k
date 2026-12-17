@@ -426,9 +426,36 @@ fn view_and_decoder_share_inspect_info() {
 
 #[test]
 fn codestream_without_siz_is_rejected() {
-    let err = J2kDecoder::inspect(&codestream_without_siz()).unwrap_err();
+    // A raw codestream opens with SOC then SIZ (ITU-T T.800 A.5); without
+    // SIZ the input is not one, for inspection as for the decoder.
+    let not_jpeg_2000 = |error: &J2kError| {
+        matches!(
+            error,
+            J2kError::Unsupported(j2k_core::Unsupported {
+                what: "input is not a JP2 container or raw JPEG 2000 codestream"
+            })
+        )
+    };
+    let raw = codestream_without_siz();
+    assert!(not_jpeg_2000(&J2kDecoder::inspect(&raw).unwrap_err()));
+    assert!(not_jpeg_2000(
+        &extract_j2k_codestream_payload(&raw).unwrap_err()
+    ));
+    let Err(J2kError::NativeDecode { source, .. }) = J2kDecoder::new(&raw) else {
+        panic!("the decoder must reject it as not JPEG 2000");
+    };
     assert!(matches!(
-        err,
+        std::error::Error::source(&source)
+            .and_then(|source| source.downcast_ref::<j2k_native::DecodeError>()),
+        Some(j2k_native::DecodeError::Format(
+            j2k_native::FormatError::InvalidSignature
+        ))
+    ));
+
+    // In a JP2 file the payload is a codestream, which lacks SIZ.
+    let jp2 = wrap_jp2_codestream(&raw, 128, 64, 3, 8, 16);
+    assert!(matches!(
+        J2kDecoder::inspect(&jp2).unwrap_err(),
         J2kError::MissingRequiredMarker { marker: "SIZ" }
     ));
 }
