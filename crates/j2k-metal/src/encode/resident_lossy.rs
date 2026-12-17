@@ -59,6 +59,10 @@ pub(super) fn encode_resident_lossy_ht_tile(
         options,
         (job.code_block_width, job.code_block_height),
         job.num_decomposition_levels,
+        super::plan::ComponentTransform {
+            use_mct: job.use_mct,
+            guard_bits: job.guard_bits,
+        },
     )?
     else {
         return Ok(None);

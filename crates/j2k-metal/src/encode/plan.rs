@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use j2k::{J2kBlockCodingMode, J2kLosslessEncodeOptions, J2kProgressionOrder};
+use j2k::{J2kBlockCodingMode, J2kLosslessEncodeOptions, J2kProgressionOrder, ReversibleTransform};
 use j2k_native::{EncodeProgressionOrder, J2kSubBandType};
 use j2k_types::encode_geometry::{
     code_block_exponent, encode_dwt_level_dimensions, lossless_decomposition_levels,
@@ -44,6 +44,26 @@ impl LosslessDeviceEncodePlan {
 }
 
 pub(super) const RESIDENT_CLASSIC_CODE_BLOCK_EDGE: u32 = 32;
+
+/// Whether the encode applies the colour transform, and the QCD guard bits.
+#[derive(Clone, Copy)]
+pub(super) struct ComponentTransform {
+    pub(super) use_mct: bool,
+    pub(super) guard_bits: u8,
+}
+
+impl ComponentTransform {
+    /// The CPU encoder's lossless rule: the RCT when requested for three or
+    /// four components, with two guard bits; otherwise the default one.
+    pub(super) fn lossless(components: u8, options: J2kLosslessEncodeOptions) -> Self {
+        let use_mct = options.reversible_transform == ReversibleTransform::Rct53
+            && matches!(components, 3 | 4);
+        Self {
+            use_mct,
+            guard_bits: if use_mct { 2 } else { 1 },
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct LosslessSubbandInput {
@@ -170,6 +190,7 @@ pub(super) fn lossless_device_encode_plan(
         options,
         (code_block_width, code_block_height),
         num_decomposition_levels,
+        ComponentTransform::lossless(components, options),
     )
 }
 
@@ -184,8 +205,13 @@ pub(super) fn device_encode_plan_with_levels(
     options: J2kLosslessEncodeOptions,
     code_block_dimensions: (u32, u32),
     num_decomposition_levels: u8,
+    transform: ComponentTransform,
 ) -> Result<Option<LosslessDeviceEncodePlan>, crate::Error> {
     let (width, height) = dimensions;
+    let ComponentTransform {
+        use_mct,
+        guard_bits,
+    } = transform;
     let (code_block_width, code_block_height) = code_block_dimensions;
     if !matches!(
         options.block_coding_mode,
@@ -207,8 +233,6 @@ pub(super) fn device_encode_plan_with_levels(
         J2kProgressionOrder::Pcrl => EncodeProgressionOrder::Pcrl,
         J2kProgressionOrder::Cprl => EncodeProgressionOrder::Cprl,
     };
-    let use_mct = components >= 3;
-    let guard_bits: u8 = if use_mct { 2 } else { 1 };
     let mut code_blocks = Vec::new();
     let mut coefficient_offset = 0u32;
     let mut component_resolutions = Vec::<Vec<LosslessResolutionPlan>>::new();

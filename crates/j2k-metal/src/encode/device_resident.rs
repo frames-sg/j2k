@@ -92,6 +92,7 @@ fn try_encode_lossless_tile_device_resident_to_metal_buffer_with_report(
             bit_depth,
             num_decomposition_levels: plan.num_decomposition_levels,
             coefficient_count,
+            use_mct: plan.use_mct,
         },
         code_blocks,
     )?;

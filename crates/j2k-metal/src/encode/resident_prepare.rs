@@ -80,6 +80,7 @@ pub(super) fn prepare_planned_resident_lossless_tiles_batch(
                 bit_depth: metadata.bit_depth,
                 num_decomposition_levels: metadata.plan.num_decomposition_levels,
                 coefficient_count: plan_info.coefficient_count,
+                use_mct: metadata.plan.use_mct,
             },
             code_blocks: plan_info.code_blocks,
         });
