@@ -134,7 +134,10 @@ Both option types take the same layout settings:
 - `with_progression` picks one of the five progression orders
   (`J2kProgressionOrder`).
 - `with_marker_segments` adds TLM, PLT, PLM, PPM, PPT, SOP, or EPH markers
-  (`J2kMarkerSegment`). TLM is checked against the tile-part lengths.
+  (`J2kMarkerSegment`). TLM is checked against the tile-part lengths. PLM
+  can store up to 255 bytes of packet lengths per tile-part. A length
+  may take several bytes. If the encoder rejects a longer list, use PLT
+  or limit the packets per tile-part.
 - `with_tile_part_packet_limit` splits tiles into tile-parts.
 
 `encode_j2k_lossless_with_roi_regions` and `encode_j2k_lossy_with_roi_regions`

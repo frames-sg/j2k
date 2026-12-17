@@ -11,35 +11,46 @@ use crate::{EncodeError, EncodeResult};
 pub(super) const PACKET_HEADER_MARKER_PAYLOAD_LIMIT: usize = u16::MAX as usize - 3;
 pub(super) const PPM_PACKET_HEADER_LIMIT: usize = PACKET_HEADER_MARKER_PAYLOAD_LIMIT - 4;
 const MAX_PACKET_MARKERS: usize = u8::MAX as usize + 1;
-const PLT_CHUNK_SIZE: usize = u16::MAX as usize - 3;
-const PLM_CHUNK_SIZE: usize = u16::MAX as usize - 7;
+/// Bytes one PLT or PLM segment holds after its length and index.
+const PACKET_LENGTH_SEGMENT_PAYLOAD: usize = u16::MAX as usize - 3;
+/// Marker, segment length and segment index.
+const PACKET_LENGTH_SEGMENT_OVERHEAD: usize = 5;
+/// `Nplm` is one byte (T.800 Table A.35), so PLM can list a tile-part only
+/// while its packet lengths take at most 255 bytes.
+const PLM_TILE_PART_PAYLOAD_LIMIT: usize = u8::MAX as usize;
 
 pub(super) fn plt_marker_bytes(packet_lengths: &[u32]) -> EncodeResult<usize> {
-    let payload = packet_length_payload_len(packet_lengths)?;
-    chunked_marker_bytes(
-        payload,
-        PLT_CHUNK_SIZE,
-        5,
-        "PLT packet lengths require more than 256 marker segments",
-        "PLT marker byte length overflow",
-    )
+    let mut total = 0usize;
+    let mut segments = 0usize;
+    let mut start = 0usize;
+    while let Some((end, payload)) = next_plt_segment(packet_lengths, start) {
+        total = add_packet_length_segment(
+            total,
+            payload,
+            &mut segments,
+            "PLT packet lengths require more than 256 marker segments",
+            "PLT marker byte length overflow",
+        )?;
+        start = end;
+    }
+    Ok(total)
 }
 
 pub(super) fn plm_marker_bytes(tiles: &[TilePartData<'_>]) -> EncodeResult<usize> {
-    let payload = tiles.iter().try_fold(0usize, |bytes, tile| {
-        checked_add_bytes(
-            bytes,
-            packet_length_payload_len(tile.packet_lengths)?,
-            "PLM packet length payload",
-        )
-    })?;
-    chunked_marker_bytes(
-        payload,
-        PLM_CHUNK_SIZE,
-        9,
-        "PLM packet lengths require more than 256 marker segments",
-        "PLM marker byte length overflow",
-    )
+    let mut total = 0usize;
+    let mut segments = 0usize;
+    let mut start = 0usize;
+    while let Some((end, payload)) = next_plm_segment(tiles, start)? {
+        total = add_packet_length_segment(
+            total,
+            payload,
+            &mut segments,
+            "PLM packet lengths require more than 256 marker segments",
+            "PLM marker byte length overflow",
+        )?;
+        start = end;
+    }
+    Ok(total)
 }
 
 pub(super) fn ppm_marker_bytes(tiles: &[TilePartData<'_>]) -> EncodeResult<usize> {
@@ -70,26 +81,40 @@ pub(super) fn ppt_marker_bytes(packet_headers: &[Vec<u8>]) -> EncodeResult<usize
 }
 
 pub(super) fn write_plt_markers(out: &mut Vec<u8>, packet_lengths: &[u32]) -> EncodeResult<()> {
-    let payload = packet_length_payload_len(packet_lengths)?;
     plt_marker_bytes(packet_lengths)?;
-    write_packet_length_chunks(out, [packet_lengths], payload, PacketLengthMarker::Plt)
+    let mut start = 0usize;
+    let mut sequence = 0usize;
+    while let Some((end, payload)) = next_plt_segment(packet_lengths, start) {
+        begin_packet_length_segment(out, markers::PLT, sequence, payload)?;
+        write_packet_lengths(out, &packet_lengths[start..end]);
+        sequence += 1;
+        start = end;
+    }
+    Ok(())
 }
 
+/// Write the PLM segments of the main header: for each tile-part in
+/// codestream order, the one-byte count `Nplm` of the bytes its packet
+/// lengths take, then those lengths (T.800 A.7.2).
 pub(super) fn write_plm_markers(out: &mut Vec<u8>, tiles: &[TilePartData<'_>]) -> EncodeResult<()> {
-    let payload = tiles.iter().try_fold(0usize, |bytes, tile| {
-        checked_add_bytes(
-            bytes,
-            packet_length_payload_len(tile.packet_lengths)?,
-            "PLM packet length payload",
-        )
-    })?;
     plm_marker_bytes(tiles)?;
-    write_packet_length_chunks(
-        out,
-        tiles.iter().map(|tile| tile.packet_lengths),
-        payload,
-        PacketLengthMarker::Plm,
-    )
+    let mut start = 0usize;
+    let mut sequence = 0usize;
+    while let Some((end, payload)) = next_plm_segment(tiles, start)? {
+        begin_packet_length_segment(out, markers::PLM, sequence, payload)?;
+        for tile in &tiles[start..end] {
+            let length_bytes = packet_length_payload_len(tile.packet_lengths)?;
+            out.push(
+                u8::try_from(length_bytes).map_err(|_| EncodeError::InternalInvariant {
+                    what: "validated PLM tile-part length count exceeds u8",
+                })?,
+            );
+            write_packet_lengths(out, tile.packet_lengths);
+        }
+        sequence += 1;
+        start = end;
+    }
+    Ok(())
 }
 
 pub(super) fn write_ppm_markers(out: &mut Vec<u8>, tiles: &[TilePartData<'_>]) -> EncodeResult<()> {
@@ -160,75 +185,98 @@ pub(super) fn write_ppt_markers(out: &mut Vec<u8>, packet_headers: &[Vec<u8>]) -
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum PacketLengthMarker {
-    Plt,
-    Plm,
-}
-
-fn write_packet_length_chunks<'a>(
-    out: &mut Vec<u8>,
-    packet_length_sets: impl IntoIterator<Item = &'a [u32]>,
-    total_payload: usize,
-    marker: PacketLengthMarker,
-) -> EncodeResult<()> {
-    let chunk_size = match marker {
-        PacketLengthMarker::Plt => PLT_CHUNK_SIZE,
-        PacketLengthMarker::Plm => PLM_CHUNK_SIZE,
-    };
-    let mut payload_remaining = total_payload;
-    let mut chunk_remaining = 0usize;
-    let mut sequence = 0usize;
-    for packet_lengths in packet_length_sets {
-        for &packet_length in packet_lengths {
-            let (encoded, start) = encode_packet_length(packet_length);
-            for &byte in &encoded[start..] {
-                if chunk_remaining == 0 {
-                    let chunk_len = payload_remaining.min(chunk_size);
-                    begin_packet_length_marker(out, marker, sequence, chunk_len)?;
-                    sequence += 1;
-                    chunk_remaining = chunk_len;
-                    payload_remaining -= chunk_len;
-                }
-                out.push(byte);
-                chunk_remaining -= 1;
-            }
-        }
+/// The packet lengths from `start` that fit one PLT segment. A segment ends
+/// on a completed packet length (T.800 A.7.3), so a length is never split
+/// across two. Returns the index after the last length taken and the
+/// segment's payload bytes, or `None` once every length is placed.
+fn next_plt_segment(packet_lengths: &[u32], start: usize) -> Option<(usize, usize)> {
+    if start >= packet_lengths.len() {
+        return None;
     }
-    Ok(())
+    let mut end = start;
+    let mut payload = 0usize;
+    while let Some(&length) = packet_lengths.get(end) {
+        let bytes = encoded_packet_length_len(length);
+        if payload + bytes > PACKET_LENGTH_SEGMENT_PAYLOAD {
+            break;
+        }
+        payload += bytes;
+        end += 1;
+    }
+    Some((end, payload))
 }
 
-fn begin_packet_length_marker(
+/// The tile-parts from `start` whose `Nplm` byte and packet lengths fit one
+/// PLM segment whole. Returns the index after the last tile-part taken and
+/// the segment's payload bytes, or `None` once every tile-part is placed.
+fn next_plm_segment(
+    tiles: &[TilePartData<'_>],
+    start: usize,
+) -> EncodeResult<Option<(usize, usize)>> {
+    if start >= tiles.len() {
+        return Ok(None);
+    }
+    let mut end = start;
+    let mut payload = 0usize;
+    while let Some(tile) = tiles.get(end) {
+        let length_bytes = packet_length_payload_len(tile.packet_lengths)?;
+        if length_bytes > PLM_TILE_PART_PAYLOAD_LIMIT {
+            return invalid(
+                "PLM holds at most 255 bytes of packet lengths per tile-part. Use PLT or fewer packets per tile-part",
+            );
+        }
+        let entry = length_bytes + 1;
+        if payload + entry > PACKET_LENGTH_SEGMENT_PAYLOAD {
+            break;
+        }
+        payload += entry;
+        end += 1;
+    }
+    Ok(Some((end, payload)))
+}
+
+fn add_packet_length_segment(
+    total: usize,
+    payload: usize,
+    segments: &mut usize,
+    count_error: &'static str,
+    overflow_what: &'static str,
+) -> EncodeResult<usize> {
+    *segments += 1;
+    if *segments > MAX_PACKET_MARKERS {
+        return invalid(count_error);
+    }
+    checked_add_bytes(
+        total,
+        payload + PACKET_LENGTH_SEGMENT_OVERHEAD,
+        overflow_what,
+    )
+}
+
+fn begin_packet_length_segment(
     out: &mut Vec<u8>,
-    marker: PacketLengthMarker,
+    marker_code: u8,
     sequence: usize,
-    chunk_len: usize,
+    payload: usize,
 ) -> EncodeResult<()> {
-    let (marker_code, length_overhead) = match marker {
-        PacketLengthMarker::Plt => (markers::PLT, 3usize),
-        PacketLengthMarker::Plm => (markers::PLM, 7usize),
-    };
     write_marker(out, marker_code);
-    let marker_len =
-        u16::try_from(chunk_len + length_overhead).map_err(|_| EncodeError::InternalInvariant {
-            what: "validated packet-length marker length exceeds u16",
-        })?;
-    out.extend_from_slice(&marker_len.to_be_bytes());
+    let segment_len = u16::try_from(payload + 3).map_err(|_| EncodeError::InternalInvariant {
+        what: "validated packet-length marker length exceeds u16",
+    })?;
+    out.extend_from_slice(&segment_len.to_be_bytes());
     out.push(
         u8::try_from(sequence).map_err(|_| EncodeError::InternalInvariant {
             what: "validated packet-length marker sequence exceeds u8",
         })?,
     );
-    if matches!(marker, PacketLengthMarker::Plm) {
-        out.extend_from_slice(
-            &u32::try_from(chunk_len)
-                .map_err(|_| EncodeError::InternalInvariant {
-                    what: "validated PLM chunk length exceeds u32",
-                })?
-                .to_be_bytes(),
-        );
-    }
     Ok(())
+}
+
+fn write_packet_lengths(out: &mut Vec<u8>, packet_lengths: &[u32]) {
+    for &packet_length in packet_lengths {
+        let (encoded, start) = encode_packet_length(packet_length);
+        out.extend_from_slice(&encoded[start..]);
+    }
 }
 
 fn packet_length_payload_len(packet_lengths: &[u32]) -> EncodeResult<usize> {
@@ -396,4 +444,125 @@ fn ppm_tile_part_header_len(headers: &[Vec<u8>]) -> EncodeResult<u32> {
 
 fn invalid<T>(what: &'static str) -> EncodeResult<T> {
     Err(EncodeError::InvalidInput { what })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    fn tile_part(packet_lengths: &[u32]) -> TilePartData<'_> {
+        TilePartData {
+            tile_index: 0,
+            tile_part_index: 0,
+            num_tile_parts: 1,
+            data: &[],
+            packet_lengths,
+            packet_headers: &[],
+        }
+    }
+
+    /// The payload after `Zplt` or `Zplm` of every segment of `marker_code`
+    /// in `bytes`, which holds nothing but such segments.
+    fn segment_payloads(bytes: &[u8], marker_code: u8) -> Vec<&[u8]> {
+        let mut payloads = Vec::new();
+        let mut offset = 0;
+        while offset < bytes.len() {
+            assert_eq!(bytes[offset..offset + 2], [0xff, marker_code]);
+            let length = usize::from(u16::from_be_bytes([bytes[offset + 2], bytes[offset + 3]]));
+            assert_eq!(
+                usize::from(bytes[offset + 4]),
+                payloads.len(),
+                "segment index"
+            );
+            payloads.push(&bytes[offset + 5..offset + 2 + length]);
+            offset += 2 + length;
+        }
+        payloads
+    }
+
+    #[test]
+    fn plm_counts_each_tile_part_in_one_byte() {
+        let first = [0, 127, 128];
+        let second: [u32; 0] = [];
+        let third = [16_384];
+        let tiles = [tile_part(&first), tile_part(&second), tile_part(&third)];
+        let mut out = Vec::new();
+
+        write_plm_markers(&mut out, &tiles).expect("PLM writes");
+
+        assert_eq!(
+            out,
+            [
+                0xff, 0x57, 0x00, 0x0d, 0x00, // PLM, Lplm, Zplm
+                0x04, 0x00, 0x7f, 0x81, 0x00, // Nplm and three lengths
+                0x00, // a tile-part without packets
+                0x03, 0x81, 0x80, 0x00, // Nplm and one length
+            ]
+        );
+        assert_eq!(plm_marker_bytes(&tiles).expect("PLM size"), out.len());
+    }
+
+    #[test]
+    fn plm_refuses_a_tile_part_whose_lengths_need_more_than_one_count_byte() {
+        // 255 one-byte lengths fit Nplm; one more does not.
+        let fits = vec![1_u32; 255];
+        let too_many = vec![1_u32; 256];
+
+        let mut out = Vec::new();
+        write_plm_markers(&mut out, &[tile_part(&fits)]).expect("255 bytes fit");
+        assert_eq!(out[5], 255);
+
+        for result in [
+            plm_marker_bytes(&[tile_part(&too_many)]).map(|_| ()),
+            write_plm_markers(&mut Vec::new(), &[tile_part(&too_many)]),
+        ] {
+            assert!(matches!(result, Err(EncodeError::InvalidInput { .. })));
+        }
+    }
+
+    #[test]
+    fn plm_starts_a_new_segment_instead_of_splitting_a_tile_part() {
+        // Each tile-part takes 256 bytes (Nplm and 255 lengths); 255 of them
+        // fill 65280 of a segment's 65532 bytes and the next one does not fit.
+        let lengths = vec![1_u32; 255];
+        let tiles: Vec<_> = (0..300).map(|_| tile_part(&lengths)).collect();
+        let mut out = Vec::new();
+
+        write_plm_markers(&mut out, &tiles).expect("PLM writes");
+
+        let payloads = segment_payloads(&out, 0x57);
+        assert_eq!(
+            payloads
+                .iter()
+                .map(|payload| payload.len())
+                .collect::<Vec<_>>(),
+            [255 * 256, 45 * 256]
+        );
+        assert_eq!(plm_marker_bytes(&tiles).expect("PLM size"), out.len());
+    }
+
+    #[test]
+    fn plt_segments_end_on_a_completed_packet_length() {
+        // Two-byte lengths, with one one-byte length first so that a segment
+        // filled to its last byte would end inside a length.
+        let mut lengths = vec![128_u32; 40_000];
+        lengths[0] = 1;
+        let mut out = Vec::new();
+
+        write_plt_markers(&mut out, &lengths).expect("PLT writes");
+
+        let payloads = segment_payloads(&out, 0x58);
+        assert_eq!(payloads.len(), 2);
+        assert_eq!(payloads[0].len(), PACKET_LENGTH_SEGMENT_PAYLOAD - 1);
+        for payload in &payloads {
+            assert_eq!(payload.last().expect("segment holds lengths") & 0x80, 0);
+        }
+        assert_eq!(
+            payloads.iter().map(|payload| payload.len()).sum::<usize>(),
+            1 + 39_999 * 2
+        );
+        assert_eq!(plt_marker_bytes(&lengths).expect("PLT size"), out.len());
+    }
 }
