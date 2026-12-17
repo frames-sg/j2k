@@ -406,6 +406,34 @@ struct TilePlan<'a> {
 }
 
 impl TilePlan<'_> {
+    fn prepare_band_workers(
+        &self,
+        workers: usize,
+        tile_ctx: &mut TileDecodeContext,
+        storage: &mut DecompositionStorage<'_>,
+        budget: &mut DecodeAllocationBudget,
+    ) -> Result<usize> {
+        let structural = &mut storage.structural_workspace_bytes;
+        match self.coding {
+            CodeBlockCoding::Classic => prepare_uniform_task_workspaces(
+                &mut tile_ctx.classic_task_workspaces,
+                workers + 1,
+                self.max_width,
+                self.max_height,
+                structural,
+                budget,
+            ),
+            CodeBlockCoding::HighThroughput => prepare_uniform_task_workspaces(
+                &mut tile_ctx.ht_task_workspaces,
+                workers + 1,
+                self.max_width,
+                self.max_height,
+                structural,
+                budget,
+            ),
+        }
+    }
+
     /// What each thread's scratch holds for the plan, with block scratch of
     /// `samples`.
     fn scratch_sizes(&self, samples: usize) -> ScratchSizes {
@@ -1848,10 +1876,9 @@ pub(in crate::j2c::decode) struct BandRoute<'a> {
     plan: TilePlan<'a>,
     workers: usize,
     growths: usize,
-    /// The decode's budget with the plan, every thread's payload and block
-    /// scratch and the bank's growth charged, which stay live while the
-    /// bands decode, beside whatever the budget the route was planned in
-    /// held already.
+    /// The budget after planning this route. Independent routes include
+    /// worker scratch and bank growth here. Lockstep routes charge those
+    /// to the shared budget after planning all components.
     budget: DecodeAllocationBudget,
 }
 
@@ -1868,9 +1895,9 @@ pub(in crate::j2c::decode) enum BandRouting<'a> {
 
 /// Plan component `component_idx` of a tile whose sub-bands hold rings of
 /// bands, with the route's checks and cutoffs: its block coding, its coded
-/// bytes and its rows of code-blocks. With a plan, the coding's retained bank
-/// holds a workspace for each of `workers` pool threads and one more for the
-/// calling thread, charged to the structural workspace.
+/// bytes and its rows of code-blocks. Independent routes reserve the workers'
+/// workspaces here. Lockstep routes reserve them together after checking
+/// the work of all components.
 ///
 /// A `lockstep` decode, whose rows stream to a sink, has no per-sub-band
 /// path: a classic component with fewer rows of code-blocks than threads
@@ -1963,38 +1990,20 @@ pub(in crate::j2c::decode) fn plan_band_route_beside<'a>(
         return Ok(declined(route));
     }
     // Components streamed together share one executor and one work cutoff.
-    let shared = lockstep && tile.component_infos.len() > 1;
-    if !shared && !enough_band_work(plan.strips.iter(), tile_ctx) {
+    if !lockstep && !enough_band_work(plan.strips.iter(), tile_ctx) {
         return Ok(BandRouting::WholeWindows);
     }
     let workers = threads.min(plan.strips.len());
     let prepared = (|| -> Result<usize> {
         // The route itself, boxed beside the others of its tile.
         budget.include_bytes(size_of::<BandRoute<'_>>())?;
-        // Each thread holds scratch of its own, reserved before it starts.
-        if !lockstep {
-            band_scratch_sizes(&plan)?.include(&mut budget, workers + 1)?;
+        // Streamed routes share a bank. Grow it only once we know the
+        // whole tile has enough work to run on the pool.
+        if lockstep {
+            return Ok(0);
         }
-        let (width, height) = (plan.max_width, plan.max_height);
-        let structural = &mut storage.structural_workspace_bytes;
-        match coding {
-            CodeBlockCoding::Classic => prepare_uniform_task_workspaces(
-                &mut tile_ctx.classic_task_workspaces,
-                workers + 1,
-                width,
-                height,
-                structural,
-                &mut budget,
-            ),
-            CodeBlockCoding::HighThroughput => prepare_uniform_task_workspaces(
-                &mut tile_ctx.ht_task_workspaces,
-                workers + 1,
-                width,
-                height,
-                structural,
-                &mut budget,
-            ),
-        }
+        band_scratch_sizes(&plan)?.include(&mut budget, workers + 1)?;
+        plan.prepare_band_workers(workers, tile_ctx, storage, &mut budget)
     })();
     match prepared {
         Ok(growths) => Ok(BandRouting::Route(Box::new(BandRoute {
@@ -2053,6 +2062,18 @@ impl BandRoute<'_> {
         Self: 'r,
     {
         enough_band_work(routes.flat_map(|route| &route.plan.strips), ctx)
+    }
+
+    pub(in crate::j2c::decode) fn prepare_workers(
+        &mut self,
+        ctx: &mut TileDecodeContext,
+        storage: &mut DecompositionStorage<'_>,
+        live: &mut DecodeAllocationBudget,
+    ) -> Result<()> {
+        self.growths = self
+            .plan
+            .prepare_band_workers(self.workers, ctx, storage, live)?;
+        Ok(())
     }
 
     pub(in crate::j2c::decode) fn coding(&self) -> CodeBlockCoding {
