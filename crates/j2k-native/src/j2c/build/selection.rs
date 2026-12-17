@@ -22,7 +22,7 @@ use crate::j2c::decode::{
 };
 use crate::j2c::progression::{progression_iterator, ProgressionData};
 use crate::j2c::rect::IntRect;
-use crate::j2c::roi::RoiPlan;
+use crate::j2c::roi::{RoiBackend, RoiPlan};
 use crate::j2c::tag_tree::TagNode;
 use crate::j2c::tile::{ResolutionTile, Tile};
 use crate::DEFAULT_MAX_DECODE_BYTES;
@@ -237,6 +237,7 @@ pub(crate) fn select_region_precincts(
     header: &Header<'_>,
     storage: &mut DecompositionStorage<'_>,
     output_region: OutputRegion,
+    backend: RoiBackend,
     retained_baseline_bytes: usize,
 ) -> Result<Option<PrecinctSelection>> {
     // Region selection allocates a skeleton, ROI plan, selection map and, for
@@ -254,7 +255,7 @@ pub(crate) fn select_region_precincts(
 
     let mut budget = DecodeAllocationBudget::from_live_bytes(retained_baseline_bytes)?;
     build_skeleton(tile, &counts, storage, &mut budget)?;
-    storage.roi_plan = RoiPlan::build(tile, header, storage, output_region, &mut budget)?;
+    storage.roi_plan = RoiPlan::build(tile, header, storage, output_region, backend, &mut budget)?;
     let selection = match storage.roi_plan.as_ref() {
         Some(plan) => Some(select(
             tile,
@@ -325,9 +326,16 @@ fn whole_image_selection(
     let mut budget = DecodeAllocationBudget::from_live_bytes(retained_baseline_bytes)?;
     let mut skeleton = DecompositionStorage::default();
     build_skeleton(tile, counts, &mut skeleton, &mut budget)?;
-    RoiPlan::build(tile, header, &skeleton, whole_image, &mut budget)?
-        .map(|plan| select(tile, &skeleton, &plan, counts, &mut budget, 0)?.with_every_record())
-        .transpose()
+    RoiPlan::build(
+        tile,
+        header,
+        &skeleton,
+        whole_image,
+        RoiBackend::Native,
+        &mut budget,
+    )?
+    .map(|plan| select(tile, &skeleton, &plan, counts, &mut budget, 0)?.with_every_record())
+    .transpose()
 }
 
 /// Whether a precinct of the tile holds no code-block in any of its
@@ -935,6 +943,7 @@ mod tests {
             &image.header,
             &mut DecompositionStorage::default(),
             whole_image,
+            RoiBackend::Native,
             rejected,
         )
         .is_err());
@@ -1157,6 +1166,7 @@ mod tests {
                     &image.header,
                     &storage,
                     OutputRegion::from_tuple(roi),
+                    RoiBackend::Native,
                     &mut budget,
                 )
                 .unwrap()

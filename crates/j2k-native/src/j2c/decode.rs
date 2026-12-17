@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use super::build::{CodeBlock, Decomposition, Layer, Precinct, Segment, SubBand, SubBandType};
 use super::codestream::{ComponentInfo, Header, QuantizationStyle, WaveletTransform};
 use super::ht_block_decode;
-use super::roi::{roi_required_output_margin, tile_intersects_output_region};
+use super::roi::{roi_required_output_margin, tile_intersects_output_region, RoiBackend};
 use super::tag_tree::TagNode;
 use super::tile::{ComponentTile, ParsedTiles, ResolutionTile, Tile};
 use super::{bitplane, build, idwt, mct, segment, tile, ComponentData};
@@ -991,6 +991,11 @@ fn decode_tile<'a>(
             header,
             storage,
             output_region,
+            if ht_decoder.is_some() {
+                RoiBackend::External
+            } else {
+                RoiBackend::Native
+            },
             retained_decode_baseline,
         )?,
         // A decode that builds every precinct reads the packets a region

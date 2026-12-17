@@ -145,6 +145,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- CPU region decoding of JPEG 2000 and HTJ2K images reconstructs fewer
+  samples outside the requested area, reducing work and temporary storage.
+
 - When a CPU batch returns `WorkerPanicked`, the session discards the
   affected worker's scratch state and can decode the next batch.
 
