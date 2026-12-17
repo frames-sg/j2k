@@ -13,26 +13,29 @@ enum HuffmanRole {
     Ac,
 }
 
+// Both decode plans store the same six tables. Keep their validation
+// order and component labels together.
+macro_rules! validate_decode_tables {
+    ($plan:ident) => {{
+        validate_huffman_table(&$plan.y_dc_table, HuffmanRole::Dc, "Y DC")?;
+        validate_huffman_table(&$plan.y_ac_table, HuffmanRole::Ac, "Y AC")?;
+        validate_huffman_table(&$plan.cb_dc_table, HuffmanRole::Dc, "Cb DC")?;
+        validate_huffman_table(&$plan.cb_ac_table, HuffmanRole::Ac, "Cb AC")?;
+        validate_huffman_table(&$plan.cr_dc_table, HuffmanRole::Dc, "Cr DC")?;
+        validate_huffman_table(&$plan.cr_ac_table, HuffmanRole::Ac, "Cr AC")
+    }};
+}
+
 pub(super) fn validate_rgb8_huffman_tables(
     plan: &CudaJpegRgb8DecodePlan<'_>,
 ) -> Result<(), CudaError> {
-    validate_huffman_table(&plan.y_dc_table, HuffmanRole::Dc, "Y DC")?;
-    validate_huffman_table(&plan.y_ac_table, HuffmanRole::Ac, "Y AC")?;
-    validate_huffman_table(&plan.cb_dc_table, HuffmanRole::Dc, "Cb DC")?;
-    validate_huffman_table(&plan.cb_ac_table, HuffmanRole::Ac, "Cb AC")?;
-    validate_huffman_table(&plan.cr_dc_table, HuffmanRole::Dc, "Cr DC")?;
-    validate_huffman_table(&plan.cr_ac_table, HuffmanRole::Ac, "Cr AC")
+    validate_decode_tables!(plan)
 }
 
 pub(super) fn validate_entropy_huffman_tables(
     plan: &CudaJpegChunkedEntropyPlan<'_>,
 ) -> Result<(), CudaError> {
-    validate_huffman_table(&plan.y_dc_table, HuffmanRole::Dc, "Y DC")?;
-    validate_huffman_table(&plan.y_ac_table, HuffmanRole::Ac, "Y AC")?;
-    validate_huffman_table(&plan.cb_dc_table, HuffmanRole::Dc, "Cb DC")?;
-    validate_huffman_table(&plan.cb_ac_table, HuffmanRole::Ac, "Cb AC")?;
-    validate_huffman_table(&plan.cr_dc_table, HuffmanRole::Dc, "Cr DC")?;
-    validate_huffman_table(&plan.cr_ac_table, HuffmanRole::Ac, "Cr AC")
+    validate_decode_tables!(plan)
 }
 
 fn validate_huffman_table(

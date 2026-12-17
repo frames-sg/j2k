@@ -1133,6 +1133,73 @@ mod kernels {
         store_overflow(overflows, gid, out);
     }
 
+    macro_rules! begin_fast_rgb_thread {
+        (
+            $entropy:expr, $params:expr, $quant:expr, $huffman:expr, $checkpoints:expr,
+            $gid:expr, $mcu_size:expr, $thread_status:expr, $status:expr,
+            $reader:ident, $y_prev_dc:ident, $cb_prev_dc:ident, $cr_prev_dc:ident,
+            $y_decode:ident, $cb_decode:ident, $cr_decode:ident, $start_mcu:ident, $end_mcu:ident
+        ) => {
+            let thread_range = match validate_decode_thread_range(
+                $params,
+                $checkpoints,
+                $gid,
+                $mcu_size.0,
+                $mcu_size.1,
+                $thread_status,
+            ) {
+                Some(range) => range,
+                None => {
+                    store_decode_status($status, $gid, *$thread_status);
+                    return;
+                }
+            };
+            let checkpoint = thread_range.checkpoint;
+            let mut $reader = J2kJpegBitReader {
+                pos: checkpoint.entropy_pos,
+                acc: checkpoint.bit_acc,
+                bits: checkpoint.bit_count,
+            };
+            let mut $y_prev_dc = checkpoint.y_prev_dc;
+            let mut $cb_prev_dc = checkpoint.cb_prev_dc;
+            let mut $cr_prev_dc = checkpoint.cr_prev_dc;
+            let $y_decode = JpegDecodeBlockContext::new(
+                $entropy,
+                $params.entropy_len,
+                $huffman.y_dc,
+                $huffman.y_ac,
+                $quant.y,
+            );
+            let $cb_decode = JpegDecodeBlockContext::new(
+                $entropy,
+                $params.entropy_len,
+                $huffman.cb_dc,
+                $huffman.cb_ac,
+                $quant.cb,
+            );
+            let $cr_decode = JpegDecodeBlockContext::new(
+                $entropy,
+                $params.entropy_len,
+                $huffman.cr_dc,
+                $huffman.cr_ac,
+                $quant.cr,
+            );
+            let $start_mcu = thread_range.start_mcu;
+            let $end_mcu = thread_range.end_mcu;
+        };
+    }
+
+    macro_rules! decode_islow_block {
+        ($reader:expr, $context:expr, $previous_dc:expr, $status:expr, $coefficients:expr, $output:expr $(,)?) => {{
+            if !decode_block($reader, $context, $previous_dc, $status, $coefficients) {
+                false
+            } else {
+                islow_block($coefficients, $output);
+                true
+            }
+        }};
+    }
+
     #[kernel]
     pub unsafe fn j2k_jpeg_decode_fast420_rgb8(
         entropy: *const u8,
@@ -1155,33 +1222,26 @@ mod kernels {
         };
         store_decode_status(status, gid, thread_status);
 
-        let thread_range = match validate_decode_thread_range(
+        begin_fast_rgb_thread!(
+            entropy,
             params,
+            quant,
+            huffman,
             checkpoints,
             gid,
-            16,
-            16,
+            (16, 16),
             &mut thread_status,
-        ) {
-            Some(range) => range,
-            None => {
-                store_decode_status(status, gid, thread_status);
-                return;
-            }
-        };
-        let checkpoint = thread_range.checkpoint;
-        let start_mcu = thread_range.start_mcu;
-        let end_mcu = thread_range.end_mcu;
-
-        let mut reader = J2kJpegBitReader {
-            pos: checkpoint.entropy_pos,
-            acc: checkpoint.bit_acc,
-            bits: checkpoint.bit_count,
-        };
-        let mut y_prev_dc = checkpoint.y_prev_dc;
-        let mut cb_prev_dc = checkpoint.cb_prev_dc;
-        let mut cr_prev_dc = checkpoint.cr_prev_dc;
-
+            status,
+            reader,
+            y_prev_dc,
+            cb_prev_dc,
+            cr_prev_dc,
+            y_decode,
+            cb_decode,
+            cr_decode,
+            start_mcu,
+            end_mcu
+        );
         let mut coeffs = [0i32; 64];
         let mut y0 = [0u8; 64];
         let mut y1 = [0u8; 64];
@@ -1190,96 +1250,74 @@ mod kernels {
         let mut cb = [0u8; 64];
         let mut cr = [0u8; 64];
 
-        let y_decode = JpegDecodeBlockContext::new(
-            entropy,
-            params.entropy_len,
-            huffman.y_dc,
-            huffman.y_ac,
-            quant.y,
-        );
-        let cb_decode = JpegDecodeBlockContext::new(
-            entropy,
-            params.entropy_len,
-            huffman.cb_dc,
-            huffman.cb_ac,
-            quant.cb,
-        );
-        let cr_decode = JpegDecodeBlockContext::new(
-            entropy,
-            params.entropy_len,
-            huffman.cr_dc,
-            huffman.cr_ac,
-            quant.cr,
-        );
-
         let mut mcu = start_mcu;
         while mcu < end_mcu {
-            if !decode_block(
+            if !decode_islow_block!(
                 &mut reader,
                 y_decode,
                 &mut y_prev_dc,
                 &mut thread_status,
                 &mut coeffs,
+                &mut y0,
             ) {
                 store_decode_status(status, gid, thread_status);
                 return;
             }
-            islow_block(&coeffs, &mut y0);
-            if !decode_block(
+            if !decode_islow_block!(
                 &mut reader,
                 y_decode,
                 &mut y_prev_dc,
                 &mut thread_status,
                 &mut coeffs,
+                &mut y1,
             ) {
                 store_decode_status(status, gid, thread_status);
                 return;
             }
-            islow_block(&coeffs, &mut y1);
-            if !decode_block(
+            if !decode_islow_block!(
                 &mut reader,
                 y_decode,
                 &mut y_prev_dc,
                 &mut thread_status,
                 &mut coeffs,
+                &mut y2,
             ) {
                 store_decode_status(status, gid, thread_status);
                 return;
             }
-            islow_block(&coeffs, &mut y2);
-            if !decode_block(
+            if !decode_islow_block!(
                 &mut reader,
                 y_decode,
                 &mut y_prev_dc,
                 &mut thread_status,
                 &mut coeffs,
+                &mut y3,
             ) {
                 store_decode_status(status, gid, thread_status);
                 return;
             }
-            islow_block(&coeffs, &mut y3);
-            if !decode_block(
+            if !decode_islow_block!(
                 &mut reader,
                 cb_decode,
                 &mut cb_prev_dc,
                 &mut thread_status,
                 &mut coeffs,
+                &mut cb,
             ) {
                 store_decode_status(status, gid, thread_status);
                 return;
             }
-            islow_block(&coeffs, &mut cb);
-            if !decode_block(
+            if !decode_islow_block!(
                 &mut reader,
                 cr_decode,
                 &mut cr_prev_dc,
                 &mut thread_status,
                 &mut coeffs,
+                &mut cr,
             ) {
                 store_decode_status(status, gid, thread_status);
                 return;
             }
-            islow_block(&coeffs, &mut cr);
             let mx = mcu - (mcu / params.mcus_per_row) * params.mcus_per_row;
             let my = mcu / params.mcus_per_row;
             component_planes::store_420_mcu(
@@ -1323,102 +1361,78 @@ mod kernels {
         };
         store_decode_status(status, gid, thread_status);
 
-        let thread_range =
-            match validate_decode_thread_range(params, checkpoints, gid, 16, 8, &mut thread_status)
-            {
-                Some(range) => range,
-                None => {
-                    store_decode_status(status, gid, thread_status);
-                    return;
-                }
-            };
-        let checkpoint = thread_range.checkpoint;
-        let start_mcu = thread_range.start_mcu;
-        let end_mcu = thread_range.end_mcu;
-
-        let mut reader = J2kJpegBitReader {
-            pos: checkpoint.entropy_pos,
-            acc: checkpoint.bit_acc,
-            bits: checkpoint.bit_count,
-        };
-        let mut y_prev_dc = checkpoint.y_prev_dc;
-        let mut cb_prev_dc = checkpoint.cb_prev_dc;
-        let mut cr_prev_dc = checkpoint.cr_prev_dc;
-
+        begin_fast_rgb_thread!(
+            entropy,
+            params,
+            quant,
+            huffman,
+            checkpoints,
+            gid,
+            (16, 8),
+            &mut thread_status,
+            status,
+            reader,
+            y_prev_dc,
+            cb_prev_dc,
+            cr_prev_dc,
+            y_decode,
+            cb_decode,
+            cr_decode,
+            start_mcu,
+            end_mcu
+        );
         let mut coeffs = [0i32; 64];
         let mut y0 = [0u8; 64];
         let mut y1 = [0u8; 64];
         let mut cb = [0u8; 64];
         let mut cr = [0u8; 64];
 
-        let y_decode = JpegDecodeBlockContext::new(
-            entropy,
-            params.entropy_len,
-            huffman.y_dc,
-            huffman.y_ac,
-            quant.y,
-        );
-        let cb_decode = JpegDecodeBlockContext::new(
-            entropy,
-            params.entropy_len,
-            huffman.cb_dc,
-            huffman.cb_ac,
-            quant.cb,
-        );
-        let cr_decode = JpegDecodeBlockContext::new(
-            entropy,
-            params.entropy_len,
-            huffman.cr_dc,
-            huffman.cr_ac,
-            quant.cr,
-        );
-
         let mut mcu = start_mcu;
         while mcu < end_mcu {
-            if !decode_block(
+            if !decode_islow_block!(
                 &mut reader,
                 y_decode,
                 &mut y_prev_dc,
                 &mut thread_status,
                 &mut coeffs,
+                &mut y0,
             ) {
                 store_decode_status(status, gid, thread_status);
                 return;
             }
-            islow_block(&coeffs, &mut y0);
-            if !decode_block(
+            if !decode_islow_block!(
                 &mut reader,
                 y_decode,
                 &mut y_prev_dc,
                 &mut thread_status,
                 &mut coeffs,
+                &mut y1,
             ) {
                 store_decode_status(status, gid, thread_status);
                 return;
             }
-            islow_block(&coeffs, &mut y1);
-            if !decode_block(
+            if !decode_islow_block!(
                 &mut reader,
                 cb_decode,
                 &mut cb_prev_dc,
                 &mut thread_status,
                 &mut coeffs,
+                &mut cb,
             ) {
                 store_decode_status(status, gid, thread_status);
                 return;
             }
-            islow_block(&coeffs, &mut cb);
-            if !decode_block(
+            if !decode_islow_block!(
                 &mut reader,
                 cr_decode,
                 &mut cr_prev_dc,
                 &mut thread_status,
                 &mut coeffs,
+                &mut cr,
             ) {
                 store_decode_status(status, gid, thread_status);
                 return;
             }
-            islow_block(&coeffs, &mut cr);
             let mx = mcu - (mcu / params.mcus_per_row) * params.mcus_per_row;
             let my = mcu / params.mcus_per_row;
             component_planes::store_422_mcu(
@@ -1475,95 +1489,66 @@ mod kernels {
         };
         store_decode_status(status, gid, thread_status);
 
-        let thread_range = match validate_decode_thread_range(
+        begin_fast_rgb_thread!(
+            entropy,
             params,
+            quant,
+            huffman,
             checkpoints,
             gid,
-            8,
-            8,
+            (8, 8),
             &mut thread_status,
-        ) {
-            Some(range) => range,
-            None => {
-                store_decode_status(status, gid, thread_status);
-                return;
-            }
-        };
-        let checkpoint = thread_range.checkpoint;
-        let start_mcu = thread_range.start_mcu;
-        let end_mcu = thread_range.end_mcu;
-
-        let mut reader = J2kJpegBitReader {
-            pos: checkpoint.entropy_pos,
-            acc: checkpoint.bit_acc,
-            bits: checkpoint.bit_count,
-        };
-        let mut y_prev_dc = checkpoint.y_prev_dc;
-        let mut cb_prev_dc = checkpoint.cb_prev_dc;
-        let mut cr_prev_dc = checkpoint.cr_prev_dc;
-
+            status,
+            reader,
+            y_prev_dc,
+            cb_prev_dc,
+            cr_prev_dc,
+            y_decode,
+            cb_decode,
+            cr_decode,
+            start_mcu,
+            end_mcu
+        );
         let mut coeffs = [0i32; 64];
         let mut y = [0u8; 64];
         let mut cb = [0u8; 64];
         let mut cr = [0u8; 64];
 
-        let y_decode = JpegDecodeBlockContext::new(
-            entropy,
-            params.entropy_len,
-            huffman.y_dc,
-            huffman.y_ac,
-            quant.y,
-        );
-        let cb_decode = JpegDecodeBlockContext::new(
-            entropy,
-            params.entropy_len,
-            huffman.cb_dc,
-            huffman.cb_ac,
-            quant.cb,
-        );
-        let cr_decode = JpegDecodeBlockContext::new(
-            entropy,
-            params.entropy_len,
-            huffman.cr_dc,
-            huffman.cr_ac,
-            quant.cr,
-        );
-
         let mut mcu = start_mcu;
         while mcu < end_mcu {
-            if !decode_block(
+            if !decode_islow_block!(
                 &mut reader,
                 y_decode,
                 &mut y_prev_dc,
                 &mut thread_status,
                 &mut coeffs,
+                &mut y,
             ) {
                 store_decode_status(status, gid, thread_status);
                 return;
             }
-            islow_block(&coeffs, &mut y);
-            if !decode_block(
+            if !decode_islow_block!(
                 &mut reader,
                 cb_decode,
                 &mut cb_prev_dc,
                 &mut thread_status,
                 &mut coeffs,
+                &mut cb,
             ) {
                 store_decode_status(status, gid, thread_status);
                 return;
             }
-            islow_block(&coeffs, &mut cb);
-            if !decode_block(
+            if !decode_islow_block!(
                 &mut reader,
                 cr_decode,
                 &mut cr_prev_dc,
                 &mut thread_status,
                 &mut coeffs,
+                &mut cr,
             ) {
                 store_decode_status(status, gid, thread_status);
                 return;
             }
-            islow_block(&coeffs, &mut cr);
             let mx = mcu - (mcu / params.mcus_per_row) * params.mcus_per_row;
             let my = mcu / params.mcus_per_row;
             store_rgb444_mcu(out, params, mx, my, &y, &cb, &cr);
