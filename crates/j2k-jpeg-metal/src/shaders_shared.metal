@@ -786,3 +786,41 @@ inline uint jpeg_encode_blocks_per_mcu(
     }
     return blocks;
 }
+
+// Buffer layout used by bind_fast_decode_entropy_inputs for every JPEG sampling layout.
+#define JPEG_ENTROPY_TABLES(Params) \
+    constant Params &params [[buffer(4)]], \
+    constant ushort *y_quant [[buffer(5)]], \
+    constant ushort *cb_quant [[buffer(6)]], \
+    constant ushort *cr_quant [[buffer(7)]], \
+    constant PreparedHuffman &y_dc [[buffer(8)]], \
+    constant PreparedHuffman &y_ac [[buffer(9)]], \
+    constant PreparedHuffman &cb_dc [[buffer(10)]], \
+    constant PreparedHuffman &cb_ac [[buffer(11)]], \
+    constant PreparedHuffman &cr_dc [[buffer(12)]], \
+    constant PreparedHuffman &cr_ac [[buffer(13)]]
+
+#define JPEG_ENTROPY_COMPONENTS(Params) \
+    device const uchar *entropy [[buffer(0)]], \
+    device uchar *y_plane [[buffer(1)]], \
+    device uchar *cb_plane [[buffer(2)]], \
+    device uchar *cr_plane [[buffer(3)]], \
+    JPEG_ENTROPY_TABLES(Params)
+
+#define JPEG_ENTROPY_PLANES(Params) \
+    JPEG_ENTROPY_COMPONENTS(Params), \
+    device const uint *restart_offsets [[buffer(14)]], \
+    device JpegDecodeStatus *status [[buffer(15)]], \
+    device const JpegEntropyCheckpoint *entropy_checkpoints [[buffer(16)]], \
+    uint gid [[thread_position_in_grid]]
+
+#define JPEG_BATCH_SEGMENTS \
+    device const uint *entropy_offsets [[buffer(14)]], \
+    device const uint *entropy_lens [[buffer(15)]], \
+    device JpegDecodeStatus *status [[buffer(16)]], \
+    device const JpegEntropyCheckpoint *entropy_checkpoints [[buffer(17)]]
+
+#define JPEG_BATCH_ENTROPY_PLANES(Params) \
+    JPEG_ENTROPY_COMPONENTS(Params), \
+    JPEG_BATCH_SEGMENTS, \
+    uint gid [[thread_position_in_grid]]
