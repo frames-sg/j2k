@@ -5,6 +5,7 @@
 use super::request::{
     MetalBufferBatchTarget, Rgb8MetalBatchOp, Rgb8MetalBatchRequest, Rgb8MetalBatchSource,
 };
+use super::target::BatchTarget;
 use crate::{compute, Codec, Error, MetalBackendSession, MetalBatchOutputBuffer, Surface};
 use j2k_core::{Downscale, Rect};
 
@@ -32,50 +33,18 @@ impl Codec {
         target: MetalBufferBatchTarget<'_>,
         session: &MetalBackendSession,
     ) -> Result<Vec<Result<Surface, Error>>, Error> {
-        if request.source.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let resizable = matches!(target, MetalBufferBatchTarget::Resizable(_));
-        let (plan, tile_count) =
-            Self::plan_rgb8_metal_batch(request.source, request.op, resizable)?;
-        let output: &MetalBatchOutputBuffer = match target {
-            MetalBufferBatchTarget::Reusable(output) => output,
-            MetalBufferBatchTarget::Resizable(output) => {
-                if let Rgb8MetalBatchSource::Decoders(decoders) = request.source {
-                    let report = Self::inspect_rgb8_decoder_batch_metal_output(
-                        decoders,
-                        Self::rgb8_batch_jpeg_decode_op(request.op),
-                    );
-                    output.ensure_rgb8_batch_report(session, &report)?;
-                }
-                let Some(output_dimensions) = plan.output_dimensions else {
-                    return Ok(Vec::new());
-                };
-                output.ensure_rgb8_tiles(session, output_dimensions, tile_count)?;
-                output
-            }
+        let target = match target {
+            MetalBufferBatchTarget::Reusable(output) => BatchTarget::Reusable(output),
+            MetalBufferBatchTarget::Resizable(output) => BatchTarget::Resizable(output),
         };
-
-        let results = match request.op {
-            Rgb8MetalBatchOp::Full => {
-                compute::batch_entry::decode_full_rgb8_batch_into_output_with_session(
-                    &plan.requests,
-                    output,
-                    session,
-                )?
-            }
-            Rgb8MetalBatchOp::Scaled(_) | Rgb8MetalBatchOp::RegionScaled { .. } => {
-                compute::batch_entry::decode_region_scaled_rgb8_batch_into_output_with_session(
-                    &plan.requests,
-                    output,
-                    session,
-                )?
-            }
-        };
-        results.ok_or(Error::capability_rejected(
-            j2k_core::CapabilityRejection::unsupported_operation(unsupported_reason(request.op)),
-        ))
+        target.decode(
+            request,
+            session,
+            unsupported_reason(request.op),
+            MetalBatchOutputBuffer::ensure_rgb8_tiles,
+            compute::batch_entry::decode_full_rgb8_batch_into_output_with_session,
+            compute::batch_entry::decode_region_scaled_rgb8_batch_into_output_with_session,
+        )
     }
 
     /// Decode a region-scaled RGB8 JPEG batch into a resizable Metal buffer.
