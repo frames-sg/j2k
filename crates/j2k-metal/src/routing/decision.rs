@@ -121,17 +121,22 @@ pub(crate) fn is_native_transforms_not_exact(error: &j2k_native::DecodeError) ->
     )
 }
 
+#[cfg(any(test, target_os = "macos"))]
+const INEXACT_TRANSFORM_REASON: &str = "J2K Metal decode: reversible transform values may exceed 2^24; the device transforms are not exact for this stream";
+
 /// The capability rejection of an explicit Metal decode of a reversible
 /// stream whose header doesn't prove the device's `f32` transforms exact.
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) fn reversible_transforms_rejection() -> Error {
-    ExplicitMetalRejection::ReversibleTransformsNotExact.error()
+    Error::capability_rejected(j2k_core::CapabilityRejection::unsupported_bit_depth(
+        INEXACT_TRANSFORM_REASON,
+    ))
 }
 
 /// Only a refusal before GPU execution can select CPU decoding in Auto.
 #[cfg(target_os = "macos")]
 pub(crate) fn needs_integer_decode(error: &Error) -> bool {
-    matches!(error, Error::UnsupportedMetalRequest { reason } if *reason == ExplicitMetalRejection::ReversibleTransformsNotExact.error_reason())
+    matches!(error, Error::UnsupportedMetalRequest { reason } if *reason == INEXACT_TRANSFORM_REASON)
 }
 
 /// Whether the header of `image` proves every `f32` reversible transform
