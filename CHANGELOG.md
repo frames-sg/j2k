@@ -145,6 +145,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- Direct and referenced JPEG 2000 decode plans reject lossless images when
+  the header cannot guarantee exact arithmetic in 32-bit floating point.
+  Use the image decoder for these files. It can switch to integer arithmetic
+  when a wavelet or color transform would lose precision.
+
 - When a CPU batch returns `WorkerPanicked`, the session discards the
   affected worker's scratch state and can decode the next batch.
 

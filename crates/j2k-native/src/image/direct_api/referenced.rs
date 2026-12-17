@@ -2,11 +2,10 @@
 
 //! Referenced HTJ2K plans whose compressed payloads remain in caller-owned input.
 
-use crate::error::bail;
 use crate::j2c;
 use crate::{
-    ColorSpace, DecoderContext, DecodingError, DirectPlanUnsupportedReason,
-    J2kReferencedClassicPlan, J2kReferencedHtj2kPlan, Result,
+    ColorSpace, DecoderContext, DirectPlanUnsupportedReason, J2kReferencedClassicPlan,
+    J2kReferencedHtj2kPlan, Result,
 };
 
 use super::super::Image;
@@ -21,7 +20,7 @@ impl<'a> Image<'a> {
         output_region: (u32, u32, u32, u32),
     ) -> Result<J2kReferencedClassicPlan> {
         self.with_packet_cache_retry(|| {
-            validate_referenced_color_shape(&self.color_space, self.has_alpha)?;
+            self.validate_referenced_color_shape(decoder_context)?;
             let retained_planning_bytes = decoder_context
                 .operation_control()
                 .baseline(self.retained_planning_bytes()?)?;
@@ -65,7 +64,7 @@ impl<'a> Image<'a> {
         output_region: (u32, u32, u32, u32),
     ) -> Result<J2kReferencedHtj2kPlan> {
         self.with_packet_cache_retry(|| {
-            validate_referenced_color_shape(&self.color_space, self.has_alpha)?;
+            self.validate_referenced_color_shape(decoder_context)?;
             let retained_planning_bytes = decoder_context
                 .operation_control()
                 .baseline(self.retained_planning_bytes()?)?;
@@ -99,19 +98,17 @@ impl<'a> Image<'a> {
             result
         })
     }
-}
 
-fn validate_referenced_color_shape(color_space: &ColorSpace, has_alpha: bool) -> Result<()> {
-    if matches!(
-        (color_space, has_alpha),
-        (ColorSpace::Gray, false) | (ColorSpace::RGB, _)
-    ) {
-        return Ok(());
+    fn validate_referenced_color_shape(&self, context: &DecoderContext<'a>) -> Result<()> {
+        match (&self.color_space, self.has_alpha) {
+            (ColorSpace::Gray, false) | (ColorSpace::RGB, _) => Ok(()),
+            (_, true) => {
+                self.refuse_plan_layout(context, DirectPlanUnsupportedReason::RgbaRgbImageWithAlpha)
+            }
+            (_, false) => self.refuse_plan_layout(
+                context,
+                DirectPlanUnsupportedReason::ColorRgbImageWithoutAlpha,
+            ),
+        }
     }
-    let reason = if has_alpha {
-        DirectPlanUnsupportedReason::RgbaRgbImageWithAlpha
-    } else {
-        DirectPlanUnsupportedReason::ColorRgbImageWithoutAlpha
-    };
-    bail!(DecodingError::DirectPlanUnsupported(reason));
 }

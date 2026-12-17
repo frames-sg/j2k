@@ -4,9 +4,9 @@
 
 use super::{
     append_classic_payload_records, append_retained_records, bail,
-    build_direct_grayscale_tile_plan, grayscale_plan_rects, output_region_rect,
+    build_direct_grayscale_tile_plan, grayscale_plan_rects, output_region_rect, parse_plan_tiles,
     payload_record_span, referenced_output_region, reject_grayscale_mct,
-    strip_classic_payload_owners, tile, tile_intersects_output, validate_grayscale_tile,
+    strip_classic_payload_owners, tile_intersects_output, validate_grayscale_tile,
     validate_ht_payload_records, BitReader, ClassicPayloadCollector, DecodeAllocationBudget,
     DecoderContext, DecodingError, Header, J2kReferencedClassicPlan, J2kReferencedHtj2kPlan,
     J2kReferencedTileGeometry, J2kReferencedTilePlan, Result, ValidationError, Vec,
@@ -22,7 +22,7 @@ pub(crate) fn build_referenced_htj2k_grayscale_plan<'a>(
     ctx.release_reusable_allocations();
     let result = (|| {
         let mut reader = BitReader::with_cancellation(data, ctx.operation_control().cancellation());
-        let parsed_tiles = tile::parse(&mut reader, header, retained_image_bytes)?;
+        let parsed_tiles = parse_plan_tiles(&mut reader, header, retained_image_bytes)?;
         let output_region = referenced_output_region(header, ctx);
         let output_rect = output_region_rect(output_region);
         let mut retained =
@@ -110,7 +110,7 @@ pub(crate) fn build_referenced_classic_grayscale_plan<'a>(
     ctx.release_reusable_allocations();
     let result = (|| {
         let mut reader = BitReader::with_cancellation(data, ctx.operation_control().cancellation());
-        let parsed_tiles = tile::parse(&mut reader, header, retained_image_bytes)?;
+        let parsed_tiles = parse_plan_tiles(&mut reader, header, retained_image_bytes)?;
         let output_region = referenced_output_region(header, ctx);
         let output_rect = output_region_rect(output_region);
         let mut payloads = Vec::new();

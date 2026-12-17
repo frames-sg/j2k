@@ -18,6 +18,11 @@
 
 use alloc::vec::Vec;
 
+use j2k_test_support::{
+    coarse_bands_raised, exponent_of_24_bits, qcd_guard_bits, with_component_exponents,
+    with_qcd_exponents,
+};
+
 use crate::j2c::codestream::FORCE_EXACT_INTEGER_DECODE;
 use crate::j2c::keeping_wide_samples;
 use crate::{
@@ -71,71 +76,6 @@ pub(super) fn codestream(
         encode(&pixels, width, height, components, 16, false, &options)
     }
     .expect("encode source")
-}
-
-/// The offset and length of the main header's QCD marker segment.
-fn qcd(bytes: &[u8]) -> (usize, usize) {
-    let mut at = 2;
-    loop {
-        let marker = u16::from_be_bytes([bytes[at], bytes[at + 1]]);
-        assert_ne!(marker, 0xFF90, "QCD in the main header");
-        let length = usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
-        if marker == 0xFF5C {
-            return (at, length);
-        }
-        at += 2 + length;
-    }
-}
-
-/// `bytes` with the main header's no-quantization exponents changed by
-/// `change`, which takes the band index and exponent.
-pub(super) fn with_qcd_exponents(bytes: &[u8], change: impl Fn(usize, u8) -> u8) -> Vec<u8> {
-    let mut bytes = bytes.to_vec();
-    let (at, length) = qcd(&bytes);
-    assert_eq!(bytes[at + 4] & 0x1F, 0, "no quantization");
-    for (band, byte) in bytes[at + 5..at + 2 + length].iter_mut().enumerate() {
-        *byte = change(band, *byte >> 3) << 3;
-    }
-    bytes
-}
-
-/// `bytes` with a QCC after the QCD giving `component` the QCD's exponents
-/// changed by `change`, which takes the band index and exponent.
-pub(super) fn with_component_exponents(
-    bytes: &[u8],
-    component: u8,
-    change: impl Fn(usize, u8) -> u8,
-) -> Vec<u8> {
-    let (at, length) = qcd(bytes);
-    let qcd_body = &bytes[at + 4..at + 2 + length];
-    let mut qcc = Vec::from([0xFF, 0x5D]);
-    let qcc_length = u16::try_from(length + 1).expect("short marker");
-    qcc.extend_from_slice(&qcc_length.to_be_bytes());
-    qcc.push(component);
-    qcc.push(qcd_body[0]);
-    qcc.extend(
-        qcd_body[1..]
-            .iter()
-            .enumerate()
-            .map(|(band, byte)| change(band, byte >> 3) << 3),
-    );
-    let end = at + 2 + length;
-    [&bytes[..end], &qcc, &bytes[end..]].concat()
-}
-
-/// Exponents with every band but the three finest detail bands (the last
-/// of four levels' 13) raised to `ceiling`, at most 24 bits with the guard
-/// bits: their coefficients stay integers `f32` holds, but the coarse
-/// levels reconstruct samples near 2^24, and the finest level's sums of
-/// those with its odd detail coefficients pass it.
-pub(super) fn coarse_bands_raised(ceiling: u8) -> impl Fn(usize, u8) -> u8 {
-    move |band, exponent| if band < 10 { ceiling } else { exponent }
-}
-
-/// The exponent that gives `bytes`' QCD 24 magnitude bits.
-pub(super) fn exponent_of_24_bits(bytes: &[u8]) -> u8 {
-    let (at, _) = qcd(bytes);
-    25 - (bytes[at + 4] >> 5)
 }
 
 /// The tile-components whose IDWT and the tiles whose RCT switched to
@@ -311,8 +251,7 @@ fn reversible_streams_past_the_f32_range_decode_like_the_integer_transforms() {
             let label = alloc::format!("{coder} x{components}");
             // HT takes 31 bitplanes, as in the fuzzed stream whose exponent
             // of 31 with one guard bit first showed the error.
-            let (at, _) = qcd(&source);
-            let guard_bits = source[at + 4] >> 5;
+            let guard_bits = qcd_guard_bits(&source);
             let exponent = if high_throughput { 32 - guard_bits } else { 27 };
             assert_matches_integer_decode(
                 &with_qcd_exponents(
@@ -327,8 +266,10 @@ fn reversible_streams_past_the_f32_range_decode_like_the_integer_transforms() {
                 ),
                 &alloc::format!("{label} exponent {exponent}"),
             );
-            let raised =
-                with_qcd_exponents(&source, coarse_bands_raised(exponent_of_24_bits(&source)));
+            let raised = with_qcd_exponents(
+                &source,
+                coarse_bands_raised(4, exponent_of_24_bits(&source)),
+            );
             let label = alloc::format!("{label} coarse bands raised");
             assert_eq!(
                 integer_switches(&raised).0,
@@ -346,7 +287,7 @@ fn reversible_streams_past_the_f32_range_decode_like_the_integer_transforms() {
             let raised = with_component_exponents(
                 &source,
                 1,
-                coarse_bands_raised(exponent_of_24_bits(&source)),
+                coarse_bands_raised(4, exponent_of_24_bits(&source)),
             );
             let label = alloc::format!("{coder} x3 mct {mct} one component raised");
             assert_eq!(integer_switches(&raised).0, 1, "{label}");
@@ -367,8 +308,10 @@ fn reversible_streams_past_the_f32_range_decode_like_the_integer_transforms() {
                 Some((64, 64)),
                 |x, y| x < 64 && y < 64,
             );
-            let raised =
-                with_qcd_exponents(&source, coarse_bands_raised(exponent_of_24_bits(&source)));
+            let raised = with_qcd_exponents(
+                &source,
+                coarse_bands_raised(4, exponent_of_24_bits(&source)),
+            );
             let label = alloc::format!("{coder} x{components} tiled, one noisy tile");
             for parallelism in [CpuDecodeParallelism::Serial, CpuDecodeParallelism::Auto] {
                 assert_eq!(

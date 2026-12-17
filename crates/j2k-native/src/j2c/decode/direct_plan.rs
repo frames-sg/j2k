@@ -81,6 +81,25 @@ impl ClassicPayloadCollector<'_> {
     }
 }
 
+/// Check the tile headers already parsed for the plan, including
+/// overrides in tile-parts, without parsing the codestream a second time.
+fn parse_plan_tiles<'a>(
+    reader: &mut BitReader<'a>,
+    header: &Header<'a>,
+    retained_image_bytes: usize,
+) -> Result<tile::ParsedTiles<'a>> {
+    let tiles = tile::parse(reader, header, retained_image_bytes)?;
+    if !tiles
+        .iter()
+        .all(crate::j2c::reversible_range::tile_transforms_proven_f32_exact)
+    {
+        bail!(DecodingError::UnsupportedFeature(
+            crate::j2c::PLAN_TRANSFORMS_NOT_EXACT
+        ));
+    }
+    Ok(tiles)
+}
+
 fn build_and_parse_direct_tile_metadata<'a>(
     tile: &Tile<'a>,
     header: &Header<'_>,
@@ -157,7 +176,7 @@ fn build_direct_grayscale_plan_inner<'a>(
     classic_payloads: Option<&mut ClassicPayloadCollector<'_>>,
 ) -> Result<J2kDirectGrayscalePlan> {
     let mut reader = BitReader::with_cancellation(data, ctx.operation_control().cancellation());
-    let tiles = tile::parse(&mut reader, header, retained_image_bytes)?;
+    let tiles = parse_plan_tiles(&mut reader, header, retained_image_bytes)?;
 
     if tiles.len() != 1 {
         bail!(DecodingError::DirectPlanUnsupported(

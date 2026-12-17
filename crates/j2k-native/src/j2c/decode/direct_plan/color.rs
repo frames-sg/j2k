@@ -3,11 +3,11 @@
 //! Direct RGB/RGBA plan construction.
 
 use super::{
-    bail, build_and_parse_direct_tile_metadata, build_component_plan_from_storage, tile, BitReader,
-    ClassicPayloadCollector, ColorError, DecodeAllocationBudget, DecoderContext, DecodingError,
-    DirectPlanUnsupportedReason, Header, HtCodeBlockPayloadRanges, J2kDirectBandId,
-    J2kDirectColorPlan, J2kDirectGrayscalePlan, J2kDirectRgbaPlan, J2kWaveletTransform,
-    PayloadRangeOwner, Result, Tile, Vec,
+    bail, build_and_parse_direct_tile_metadata, build_component_plan_from_storage,
+    parse_plan_tiles, BitReader, ClassicPayloadCollector, ColorError, DecodeAllocationBudget,
+    DecoderContext, DecodingError, DirectPlanUnsupportedReason, Header, HtCodeBlockPayloadRanges,
+    J2kDirectBandId, J2kDirectColorPlan, J2kDirectGrayscalePlan, J2kDirectRgbaPlan,
+    J2kWaveletTransform, PayloadRangeOwner, Result, Tile, Vec,
 };
 
 pub(crate) fn build_direct_color_plan<'a>(
@@ -108,7 +108,7 @@ fn build_direct_color_components_plan_inner<'a, const COMPONENT_COUNT: usize>(
     component_grid: bool,
 ) -> Result<DirectColorComponentPlans<COMPONENT_COUNT>> {
     let mut reader = BitReader::with_cancellation(data, ctx.operation_control().cancellation());
-    let tiles = tile::parse(&mut reader, header, retained_image_bytes)?;
+    let tiles = parse_plan_tiles(&mut reader, header, retained_image_bytes)?;
 
     if tiles.len() != 1 {
         bail!(DecodingError::DirectPlanUnsupported(

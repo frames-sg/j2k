@@ -14,6 +14,28 @@ use super::Image;
 mod referenced;
 
 impl<'a> Image<'a> {
+    /// A precision limit applies to every plan, even when the caller
+    /// requested the wrong layout. Use the caller's memory and cancellation
+    /// limits for this check on the rejection path.
+    fn refuse_plan_layout<T>(
+        &self,
+        context: &DecoderContext<'a>,
+        reason: DirectPlanUnsupportedReason,
+    ) -> Result<T> {
+        let control = context.operation_control();
+        if !j2c::reversible_transforms_fit_f32(
+            self.codestream,
+            &self.header,
+            control.baseline(self.retained_planning_bytes()?)?,
+            control,
+        )? {
+            bail!(DecodingError::UnsupportedFeature(
+                j2c::PLAN_TRANSFORMS_NOT_EXACT
+            ));
+        }
+        bail!(DecodingError::DirectPlanUnsupported(reason));
+    }
+
     /// Build full-image RGB component plans on their native sampling grids.
     ///
     /// Unlike the full-resolution color plan, each component's output dimensions
@@ -37,9 +59,10 @@ impl<'a> Image<'a> {
     ) -> Result<(J2kDirectColorPlan, [(u8, u8); 3])> {
         self.with_packet_cache_retry(|| {
             if !matches!(self.color_space, ColorSpace::RGB) || self.has_alpha {
-                bail!(DecodingError::DirectPlanUnsupported(
-                    DirectPlanUnsupportedReason::ColorRgbImageWithoutAlpha
-                ));
+                return self.refuse_plan_layout(
+                    decoder_context,
+                    DirectPlanUnsupportedReason::ColorRgbImageWithoutAlpha,
+                );
             }
             j2c::build_component_grid_color_plan(
                 self.codestream,
@@ -60,9 +83,10 @@ impl<'a> Image<'a> {
     ) -> Result<J2kDirectGrayscalePlan> {
         self.with_packet_cache_retry(|| {
             if !matches!(self.color_space, ColorSpace::Gray) || self.has_alpha {
-                bail!(DecodingError::DirectPlanUnsupported(
-                    DirectPlanUnsupportedReason::GrayscaleImageWithoutAlpha
-                ));
+                return self.refuse_plan_layout(
+                    decoder_context,
+                    DirectPlanUnsupportedReason::GrayscaleImageWithoutAlpha,
+                );
             }
 
             j2c::build_direct_grayscale_plan(
@@ -85,9 +109,10 @@ impl<'a> Image<'a> {
     ) -> Result<J2kDirectGrayscalePlan> {
         self.with_packet_cache_retry(|| {
             if !matches!(self.color_space, ColorSpace::Gray) || self.has_alpha {
-                bail!(DecodingError::DirectPlanUnsupported(
-                    DirectPlanUnsupportedReason::GrayscaleImageWithoutAlpha
-                ));
+                return self.refuse_plan_layout(
+                    decoder_context,
+                    DirectPlanUnsupportedReason::GrayscaleImageWithoutAlpha,
+                );
             }
 
             let retained_planning_bytes = decoder_context
@@ -113,9 +138,10 @@ impl<'a> Image<'a> {
     ) -> Result<J2kDirectColorPlan> {
         self.with_packet_cache_retry(|| {
             if !matches!(self.color_space, ColorSpace::RGB) || self.has_alpha {
-                bail!(DecodingError::DirectPlanUnsupported(
-                    DirectPlanUnsupportedReason::ColorRgbImageWithoutAlpha
-                ));
+                return self.refuse_plan_layout(
+                    decoder_context,
+                    DirectPlanUnsupportedReason::ColorRgbImageWithoutAlpha,
+                );
             }
 
             j2c::build_direct_color_plan(
@@ -138,9 +164,10 @@ impl<'a> Image<'a> {
     ) -> Result<J2kDirectColorPlan> {
         self.with_packet_cache_retry(|| {
             if !matches!(self.color_space, ColorSpace::RGB) || self.has_alpha {
-                bail!(DecodingError::DirectPlanUnsupported(
-                    DirectPlanUnsupportedReason::ColorRgbImageWithoutAlpha
-                ));
+                return self.refuse_plan_layout(
+                    decoder_context,
+                    DirectPlanUnsupportedReason::ColorRgbImageWithoutAlpha,
+                );
             }
 
             let retained_planning_bytes = decoder_context

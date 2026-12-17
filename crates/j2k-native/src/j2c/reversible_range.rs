@@ -22,6 +22,19 @@ pub(crate) const F32_EXACT_INTEGER_LIMIT: u64 = 1 << 24;
 /// The most coefficient bits `f32` holds exactly.
 const F32_EXACT_COEFFICIENT_BITS: u32 = 24;
 
+pub(crate) const PLAN_TRANSFORMS_NOT_EXACT: &str =
+    "reversible transform values may exceed 2^24; the f32 plan transforms are not exact for this stream";
+
+/// Plans have neither the image decoder's integer path nor its check of
+/// decoded coefficients. The header alone must prove every step exact.
+pub(crate) fn tile_transforms_proven_f32_exact(tile: &Tile<'_>) -> bool {
+    !tile
+        .component_infos
+        .iter()
+        .any(ComponentInfo::requires_exact_integer_decode)
+        && tile_header_fits_f32(tile)
+}
+
 /// Whether every reversible transform value of every tile-component of the
 /// codestream stays within [`F32_EXACT_INTEGER_LIMIT`] for any code-block
 /// data, with tile-part coding and quantization overrides applied.
@@ -36,7 +49,7 @@ pub(crate) fn reversible_transforms_fit_f32(
     let tiles = super::tile::parse(&mut reader, header, retained_baseline_bytes)?;
     control.check()?;
     for tile in tiles.iter() {
-        if !tile_header_fits_f32(tile) {
+        if !tile_transforms_proven_f32_exact(tile) {
             return Ok(false);
         }
     }
