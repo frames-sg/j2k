@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use j2k::{
     J2kEncodeStageError, J2kPacketizationBlockCodingMode, J2kPacketizationCodeBlock,
-    J2kPacketizationEncodeJob, J2kPacketizationPacketDescriptor, J2kPacketizationResolution,
-    J2kPacketizationSubband, J2kResidentHtj2kTileEncodeJob,
+    J2kPacketizationEncodeJob, J2kPacketizationPacketDescriptor, J2kPacketizationProgressionOrder,
+    J2kPacketizationResolution, J2kPacketizationSubband, J2kResidentHtj2kTileEncodeJob,
 };
 use j2k_cuda_runtime::CudaContext;
 
@@ -35,6 +35,7 @@ pub(super) fn cuda_packetize_tile_body(
         resolution_packets.len(),
         1,
         job.input.num_components(),
+        job.progression_order,
         &mut host_budget,
     )?;
     let resolutions = cuda_tile_packetization_resolutions(resolution_packets, &mut host_budget)?;
@@ -147,10 +148,14 @@ fn cuda_tile_packetization_resolutions<'a>(
     Ok(resolutions)
 }
 
+/// One descriptor per packet of a tile with one precinct per resolution, in
+/// the order the progression writes them. `packet_index` and `state_index`
+/// keep pointing at the resolution-major packet data.
 fn cuda_tile_packet_descriptors(
     packet_count: usize,
     num_layers: u8,
     num_components: u16,
+    progression_order: J2kPacketizationProgressionOrder,
     host_budget: &mut HostPhaseBudget,
 ) -> CudaStageResult<Vec<J2kPacketizationPacketDescriptor>> {
     if num_layers != 1 {
@@ -184,6 +189,15 @@ fn cuda_tile_packet_descriptors(
                 },
             )
             .map_err(htj2k_allocation_error)?;
+    }
+    // One layer and one precinct leave only the component and resolution.
+    // The other orders already match the resolution-major input. Sort in
+    // place so packet ordering needs no scratch allocation.
+    if matches!(
+        progression_order,
+        J2kPacketizationProgressionOrder::Pcrl | J2kPacketizationProgressionOrder::Cprl
+    ) {
+        descriptors.sort_unstable_by_key(|d| (d.component, d.resolution));
     }
     Ok(descriptors)
 }

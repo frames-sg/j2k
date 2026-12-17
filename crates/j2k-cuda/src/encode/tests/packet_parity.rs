@@ -157,3 +157,70 @@ fn cuda_whole_tile_declines_tag_trees_past_the_packetizer_bound_when_runtime_req
         assert!(actual == expected, "{label}: CUDA bytes differ from CPU");
     }
 }
+
+/// With no explicit precincts the whole-tile route has one precinct per
+/// resolution, so only the progression order decides where a packet goes:
+/// PCRL and CPRL write every resolution of a component before the next
+/// component, and the other orders write every component of a resolution.
+#[cfg(feature = "cuda-runtime")]
+#[test]
+fn cuda_whole_tile_packets_follow_the_progression_order_when_runtime_required() {
+    if !j2k_test_support::cuda_runtime_and_strict_oxide_gate(module_path!()) {
+        return;
+    }
+
+    let (width, height) = (128u32, 96u32);
+    for (components, reversible, levels, progression_order) in [
+        (3u8, true, 1u8, EncodeProgressionOrder::Lrcp),
+        (3, true, 1, EncodeProgressionOrder::Rlcp),
+        (3, true, 1, EncodeProgressionOrder::Rpcl),
+        (3, true, 1, EncodeProgressionOrder::Pcrl),
+        (3, true, 2, EncodeProgressionOrder::Cprl),
+        (4, true, 1, EncodeProgressionOrder::Cprl),
+        (1, true, 2, EncodeProgressionOrder::Pcrl),
+        (3, false, 2, EncodeProgressionOrder::Cprl),
+        (3, false, 2, EncodeProgressionOrder::Pcrl),
+    ] {
+        let label = format!(
+            "{components} components, reversible={reversible}, {levels} levels, {progression_order:?}"
+        );
+        let pixels = textured_pixels(width, height, components);
+        let options = EncodeOptions {
+            reversible,
+            use_ht_block_coding: true,
+            use_mct: components == 3,
+            num_decomposition_levels: levels,
+            progression_order,
+            ..EncodeOptions::default()
+        };
+        let expected = j2k_native::encode_htj2k(
+            &pixels,
+            width,
+            height,
+            u16::from(components),
+            8,
+            false,
+            &options,
+        )
+        .unwrap_or_else(|error| panic!("{label}: CPU encode failed: {error:?}"));
+        let mut accelerator = CudaEncodeStageAccelerator::default();
+        let actual = encode_with_cuda_test_accelerator(CudaTestEncodeRequest {
+            pixels: &pixels,
+            width,
+            height,
+            components,
+            bit_depth: 8,
+            signed: false,
+            options: &options,
+            accelerator: &mut accelerator,
+        })
+        .unwrap_or_else(|error| panic!("{label}: CUDA encode failed: {error:?}"));
+
+        assert_eq!(
+            accelerator.htj2k_tile_dispatches(),
+            1,
+            "{label}: the whole-tile route did not run"
+        );
+        assert!(actual == expected, "{label}: CUDA bytes differ from CPU");
+    }
+}

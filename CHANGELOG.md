@@ -348,6 +348,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Encoding
 
+- CUDA HTJ2K encoding now writes multi-component images in the requested
+  PCRL or CPRL order when no precinct sizes are set. Previously, validation
+  could reject the output, and unchecked streams could decode incorrectly.
+  Re-encode affected images from the originals.
+
 - Lossless encodes can hold more than 512 MiB of host memory in one phase
   when the caller asks for it, for images such as 4096 x 4096 RGBA and
   larger. `J2kLosslessEncodeOptions::max_host_allocation_bytes` (and
