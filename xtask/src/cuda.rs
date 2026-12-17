@@ -4,6 +4,7 @@
 
 use std::{collections::BTreeSet, env, ffi::OsString};
 
+use crate::command_support::{listed_rust_tests, passed_rust_tests};
 use crate::gpu_validation::ValidationMode;
 use crate::process::{self, cargo, CommandContext};
 
@@ -548,14 +549,6 @@ fn reject_cuda_skip_markers(output: &str, label: &str) -> Result<(), String> {
     }
 }
 
-fn listed_rust_tests(output: &str) -> BTreeSet<String> {
-    output
-        .lines()
-        .filter_map(|line| line.trim().strip_suffix(": test"))
-        .map(str::to_string)
-        .collect()
-}
-
 /// Names of tests libtest reported as ignored, with or without a reason.
 fn ignored_rust_tests(output: &str) -> Vec<String> {
     output
@@ -563,16 +556,6 @@ fn ignored_rust_tests(output: &str) -> Vec<String> {
         .filter_map(|line| {
             let (name, status) = line.trim().strip_prefix("test ")?.split_once(" ... ")?;
             (status == "ignored" || status.starts_with("ignored, ")).then(|| name.to_string())
-        })
-        .collect()
-}
-
-fn passed_rust_tests(output: &str) -> BTreeSet<String> {
-    output
-        .lines()
-        .filter_map(|line| {
-            let rest = line.trim().strip_prefix("test ")?;
-            rest.strip_suffix(" ... ok").map(str::to_string)
         })
         .collect()
 }

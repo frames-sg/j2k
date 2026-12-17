@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -83,6 +84,24 @@ pub(super) fn run_cargo_test_with_pass_floor(
         ));
     }
     Ok(())
+}
+
+pub(super) fn listed_rust_tests(output: &str) -> BTreeSet<String> {
+    output
+        .lines()
+        .filter_map(|line| line.trim().strip_suffix(": test"))
+        .map(str::to_string)
+        .collect()
+}
+
+pub(super) fn passed_rust_tests(output: &str) -> BTreeSet<String> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let rest = line.trim().strip_prefix("test ")?;
+            rest.strip_suffix(" ... ok").map(str::to_string)
+        })
+        .collect()
 }
 
 pub(super) fn passed_test_count(output: &str) -> usize {
