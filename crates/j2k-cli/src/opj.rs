@@ -135,7 +135,7 @@ fn decode_to_file(args: &DecodeArgs, notes: &mut Vec<String>) -> Result<(), Stri
     let image = pool.install(|| decode::decode(&bytes, args.area, args.reduce, notes))?;
     drop(bytes);
     let image = if args.force_rgb {
-        write::force_rgb(image)
+        write::force_rgb(image)?
     } else {
         image
     };

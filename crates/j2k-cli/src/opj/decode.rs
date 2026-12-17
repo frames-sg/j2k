@@ -6,12 +6,77 @@
 //! `-d` rectangle onto the facade's request, chooses the output
 //! interpretation and keeps the samples `opj_decompress` would write.
 
+use std::fmt;
+
 use j2k::{
     J2kComponentInfo, J2kDecodedNativeComponents, J2kDecoder, J2kError, J2kNativeComponentPlane,
     J2kReferenceGrid, J2kScratchPool, J2kSrgb8Layout, NativeSampleType, Rect,
 };
 
 use super::args::DecodeArea;
+
+/// Memory for image samples, sized from the image header, could not be
+/// allocated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct AllocationError {
+    bytes: usize,
+}
+
+impl fmt::Display for AllocationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "could not allocate {} bytes for the image samples",
+            self.bytes
+        )
+    }
+}
+
+impl From<AllocationError> for String {
+    fn from(error: AllocationError) -> Self {
+        error.to_string()
+    }
+}
+
+/// Reserve a header-sized sample buffer without aborting on allocation failure.
+pub(super) fn try_vec<T>(len: usize) -> Result<Vec<T>, AllocationError> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(len).map_err(|_| AllocationError {
+        bytes: len.saturating_mul(size_of::<T>()),
+    })?;
+    Ok(values)
+}
+
+/// Ask the allocator for zeroed storage so we avoid writing the whole
+/// buffer before the decoder accepts the request.
+fn try_zeroed_bytes(len: usize) -> Result<Vec<u8>, AllocationError> {
+    bytemuck::allocation::try_zeroed_vec(len).map_err(|()| AllocationError { bytes: len })
+}
+
+/// Collect `values` into a vector reserved with [`try_vec`].
+pub(super) fn try_collect<T>(
+    values: impl ExactSizeIterator<Item = T>,
+) -> Result<Vec<T>, AllocationError> {
+    let mut collected = try_vec(values.len())?;
+    collected.extend(values);
+    Ok(collected)
+}
+
+/// Why the native route returned no image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NativeError {
+    /// The native route doesn't decode this image; the 8-bit sRGB route may.
+    Route(String),
+    /// Its samples could not be allocated. No other route is tried: one that
+    /// fits in memory would write different samples.
+    Allocation(AllocationError),
+}
+
+impl From<AllocationError> for NativeError {
+    fn from(error: AllocationError) -> Self {
+        Self::Allocation(error)
+    }
+}
 
 /// Decoded samples ready for an output writer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,7 +130,8 @@ pub(crate) fn decode(
         })?;
     let (covering, image) = match decode_native(&mut decoder, region, reduce, notes) {
         Ok(native_image) => native_image,
-        Err(native) => decode_srgb8(&mut decoder, region, reduce, notes)
+        Err(NativeError::Allocation(error)) => return Err(error.into()),
+        Err(NativeError::Route(native)) => decode_srgb8(&mut decoder, region, reduce, notes)
             .map_err(|srgb8| format!("{native}; as 8-bit sRGB: {srgb8}"))?,
     };
     crop(image, covering, window)
@@ -197,10 +263,10 @@ fn decode_native(
     region: Rect,
     reduce: u8,
     notes: &mut Vec<String>,
-) -> Result<(Rect, DecodedImage), String> {
+) -> Result<(Rect, DecodedImage), NativeError> {
     let plan = decoder
         .native_region_decode_plan(region, reduce)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| NativeError::Route(error.to_string()))?;
     let samples = &plan.samples;
     if samples.precision < 8 || (samples.signed && samples.precision == 8) {
         // The packed 8- and 16-bit layouts widen these samples across their
@@ -208,7 +274,7 @@ fn decode_native(
         return decode_planes(decoder, region, reduce, samples.color.channels());
     }
     let layout = plan.region;
-    let mut output = vec![0_u8; layout.buffer_bytes];
+    let mut output = try_zeroed_bytes(layout.buffer_bytes)?;
     let outcome = decoder
         .decode_region_scaled_pow2_into(
             &mut J2kScratchPool::new(),
@@ -218,7 +284,7 @@ fn decode_native(
             region,
             reduce,
         )
-        .map_err(|error| format!("failed to decode image: {error}"))?;
+        .map_err(|error| NativeError::Route(format!("failed to decode image: {error}")))?;
     notes.extend(
         outcome
             .warnings
@@ -226,20 +292,22 @@ fn decode_native(
             .map(|warning| format!("warning: {warning}")),
     );
     let samples = match plan.samples.sample_type {
-        NativeSampleType::U8 => output.iter().copied().map(i32::from).collect(),
-        NativeSampleType::U16 => output
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&pair| i32::from(u16::from_ne_bytes(pair)))
-            .collect(),
-        NativeSampleType::I16 => output
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&pair| i32::from(i16::from_ne_bytes(pair)))
-            .collect(),
-        _ => return Err("unsupported native sample type".into()),
+        NativeSampleType::U8 => try_collect(output.iter().copied().map(i32::from))?,
+        NativeSampleType::U16 => try_collect(
+            output
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&pair| i32::from(u16::from_ne_bytes(pair))),
+        )?,
+        NativeSampleType::I16 => try_collect(
+            output
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&pair| i32::from(i16::from_ne_bytes(pair))),
+        )?,
+        _ => return Err(NativeError::Route("unsupported native sample type".into())),
     };
     let covering = layout.output_region;
     Ok((
@@ -264,13 +332,13 @@ fn decode_planes(
     region: Rect,
     reduce: u8,
     channels: usize,
-) -> Result<(Rect, DecodedImage), String> {
+) -> Result<(Rect, DecodedImage), NativeError> {
     let components = if reduce == 0 {
         decoder.decode_native_region_components(region)
     } else {
         decoder.decode_native_components_at_reduction(reduce)
     }
-    .map_err(|error| format!("failed to decode image: {error}"))?;
+    .map_err(|error| NativeError::Route(format!("failed to decode image: {error}")))?;
     let (width, height) = components.dimensions();
     let covering = if reduce == 0 {
         region
@@ -284,7 +352,9 @@ fn decode_planes(
     };
     let image = interleave(&components, channels)?;
     if (image.width, image.height) != (covering.w, covering.h) {
-        return Err("decoded component planes disagree with the decode area".into());
+        return Err(NativeError::Route(
+            "decoded component planes disagree with the decode area".into(),
+        ));
     }
     Ok((covering, image))
 }
@@ -293,10 +363,11 @@ fn decode_planes(
 fn interleave(
     decoded: &J2kDecodedNativeComponents,
     channels: usize,
-) -> Result<DecodedImage, String> {
+) -> Result<DecodedImage, NativeError> {
+    let route = |message: &str| NativeError::Route(message.into());
     let planes = decoded.planes();
     let Some(first) = planes.first() else {
-        return Err("the decoded image has no component planes".into());
+        return Err(route("the decoded image has no component planes"));
     };
     let shape = |plane: &J2kNativeComponentPlane| {
         (
@@ -307,7 +378,7 @@ fn interleave(
         )
     };
     if planes.len() != channels || planes.iter().any(|plane| shape(plane) != shape(first)) {
-        return Err("unsupported native component planes".into());
+        return Err(route("unsupported native component planes"));
     }
     let values = planes
         .iter()
@@ -316,11 +387,12 @@ fn interleave(
     let (width, height) = first.dimensions();
     let count = width as usize * height as usize;
     if values.iter().any(|plane| plane.len() != count) {
-        return Err("decoded component planes disagree with their dimensions".into());
+        return Err(route(
+            "decoded component planes disagree with their dimensions",
+        ));
     }
-    let samples = (0..count)
-        .flat_map(|index| values.iter().map(move |plane| plane[index]))
-        .collect();
+    let mut samples = try_vec(count.saturating_mul(channels))?;
+    samples.extend((0..count).flat_map(|index| values.iter().map(move |plane| plane[index])));
     Ok(DecodedImage {
         width,
         height,
@@ -332,26 +404,30 @@ fn interleave(
 }
 
 /// The little-endian samples of one plane, `bytes` bytes each.
-fn plane_samples(data: &[u8], bytes: u8, signed: bool) -> Result<Vec<i32>, String> {
+fn plane_samples(data: &[u8], bytes: u8, signed: bool) -> Result<Vec<i32>, NativeError> {
     Ok(match (bytes, signed) {
-        (1, false) => data.iter().copied().map(i32::from).collect(),
-        (1, true) => data
-            .iter()
-            .map(|&byte| i32::from(i8::from_le_bytes([byte])))
-            .collect(),
-        (2, false) => data
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&pair| i32::from(u16::from_le_bytes(pair)))
-            .collect(),
-        (2, true) => data
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&pair| i32::from(i16::from_le_bytes(pair)))
-            .collect(),
-        _ => return Err(format!("unsupported {bytes}-byte component samples")),
+        (1, false) => try_collect(data.iter().copied().map(i32::from))?,
+        (1, true) => try_collect(
+            data.iter()
+                .map(|&byte| i32::from(i8::from_le_bytes([byte]))),
+        )?,
+        (2, false) => try_collect(
+            data.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&pair| i32::from(u16::from_le_bytes(pair))),
+        )?,
+        (2, true) => try_collect(
+            data.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&pair| i32::from(i16::from_le_bytes(pair))),
+        )?,
+        _ => {
+            return Err(NativeError::Route(format!(
+                "unsupported {bytes}-byte component samples"
+            )))
+        }
     })
 }
 
@@ -392,7 +468,7 @@ fn decode_srgb8(
             channels,
             precision: 8,
             signed: false,
-            samples: image.data().iter().copied().map(i32::from).collect(),
+            samples: try_collect(image.data().iter().copied().map(i32::from))?,
         },
     ))
 }
@@ -415,14 +491,16 @@ fn crop(image: DecodedImage, covering: Rect, window: Rect) -> Result<DecodedImag
     let row = covering.w as usize * channels;
     let span = window.w as usize * channels;
     let first = left as usize * channels;
-    let samples = image
-        .samples
-        .chunks_exact(row)
-        .skip(top as usize)
-        .take(window.h as usize)
-        .flat_map(|samples| &samples[first..first + span])
-        .copied()
-        .collect();
+    let mut samples = try_vec(span.saturating_mul(window.h as usize))?;
+    samples.extend(
+        image
+            .samples
+            .chunks_exact(row)
+            .skip(top as usize)
+            .take(window.h as usize)
+            .flat_map(|samples| &samples[first..first + span])
+            .copied(),
+    );
     Ok(DecodedImage {
         width: window.w,
         height: window.h,

@@ -2538,6 +2538,7 @@ dependencies = [
 name = "j2k-cli"
 version = "0.15.0"
 dependencies = [
+ "bytemuck",
  "image",
  "j2k",
  "j2k-jpeg",
