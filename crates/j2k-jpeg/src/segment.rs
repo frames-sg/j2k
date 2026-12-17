@@ -5,9 +5,10 @@
 use crate::allocation::{
     checked_add_allocation_bytes, checked_allocation_bytes, try_vec_with_capacity,
 };
-use crate::error::{JpegError, MarkerKind, UnsupportedReason};
+use crate::error::{JpegError, MarkerKind};
 use crate::info::{SamplingFactors, SofKind};
 use crate::parse::markers::{next_entropy_marker, scan_data_end, EntropyMarker, ScanDataEnd};
+use crate::parse::sof::parse_declared_sof;
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -51,7 +52,9 @@ pub struct JpegSofInfo {
     pub dimensions: (u16, u16),
     /// Component identifiers in declaration order.
     pub component_ids: Vec<u8>,
-    /// Component sampling factors in declaration order.
+    /// Sampling factors as declared in the frame header. For a single
+    /// component, [`crate::Info::sampling`] reports the 1x1 factors used
+    /// for decoding.
     pub sampling: SamplingFactors,
     /// Quantization-table selectors in declaration order.
     pub quant_table_ids: Vec<u8>,
@@ -697,124 +700,15 @@ fn parse_sof_info_at(
     payload_offset: usize,
     allow_zero_dimensions: bool,
 ) -> Result<JpegSofInfo, JpegError> {
-    if payload.len() < 8 {
-        return Err(JpegError::Truncated {
-            offset: payload_offset + payload.len(),
-            expected: 8 - payload.len(),
-        });
-    }
-
-    let bit_depth = payload[0];
-    let height = u16::from_be_bytes([payload[1], payload[2]]);
-    let width = u16::from_be_bytes([payload[3], payload[4]]);
-    let component_count = payload[5];
-    let expected_len = 6 + usize::from(component_count) * 3;
-    if payload.len() < expected_len {
-        return Err(JpegError::Truncated {
-            offset: payload_offset + payload.len(),
-            expected: expected_len - payload.len(),
-        });
-    }
-
-    let sof_kind = match (marker, bit_depth) {
-        (0xc0, 8) => SofKind::Baseline8,
-        (0xc1, 8) => SofKind::Extended8,
-        (0xc1, 12) => SofKind::Extended12,
-        (0xc2, 8) => SofKind::Progressive8,
-        (0xc2, 12) => SofKind::Progressive12,
-        (0xc3, 2..=16) => SofKind::Lossless,
-        (0xc5, _) => {
-            return Err(JpegError::UnsupportedSof {
-                marker,
-                reason: UnsupportedReason::DifferentialBaseline,
-            });
-        }
-        (0xc6 | 0xc7, _) => {
-            return Err(JpegError::UnsupportedSof {
-                marker,
-                reason: UnsupportedReason::Hierarchical,
-            });
-        }
-        (0xc9..=0xcb, _) => {
-            return Err(JpegError::UnsupportedSof {
-                marker,
-                reason: UnsupportedReason::ArithmeticCoding,
-            });
-        }
-        (0xcd..=0xcf, _) => {
-            return Err(JpegError::UnsupportedSof {
-                marker,
-                reason: UnsupportedReason::ArithmeticAndHierarchical,
-            });
-        }
-        (_, bad_precision) => {
-            return Err(JpegError::UnsupportedBitDepth {
-                depth: bad_precision,
-            })
-        }
-    };
-
-    if !allow_zero_dimensions && (width == 0 || height == 0) {
-        return Err(JpegError::ZeroDimension { width, height });
-    }
-    if !matches!(component_count, 1 | 3 | 4) {
-        return Err(JpegError::UnsupportedComponentCount {
-            count: component_count,
-        });
-    }
-
-    let components = parse_sof_components(payload, component_count)?;
-
+    let sof = parse_declared_sof(marker, payload, payload_offset, allow_zero_dimensions)?;
     Ok(JpegSofInfo {
         marker,
-        sof_kind,
-        bit_depth,
-        dimensions: (width, height),
-        component_ids: components.ids,
-        sampling: SamplingFactors::from_validated_components(
-            &components.sampling[..usize::from(component_count)],
-        ),
-        quant_table_ids: components.quant_table_ids,
-    })
-}
-
-struct ParsedSofComponents {
-    ids: Vec<u8>,
-    sampling: [(u8, u8); 4],
-    quant_table_ids: Vec<u8>,
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "validated SOF component indices fit the JPEG component-count byte"
-)]
-fn parse_sof_components(
-    payload: &[u8],
-    component_count: u8,
-) -> Result<ParsedSofComponents, JpegError> {
-    let count = usize::from(component_count);
-    let mut sampling = [(0u8, 0u8); 4];
-    let mut ids = try_vec_with_capacity(count)?;
-    let mut quant_table_ids = try_vec_with_capacity(count)?;
-    for (i, sampling_slot) in sampling.iter_mut().take(count).enumerate() {
-        let base = 6 + i * 3;
-        let sampling_byte = payload[base + 1];
-        let (h, v) = (sampling_byte >> 4, sampling_byte & 0x0f);
-        if !(1..=4).contains(&h) || !(1..=4).contains(&v) {
-            return Err(JpegError::InvalidSampling {
-                component: i as u8,
-                h,
-                v,
-            });
-        }
-        ids.push(payload[base]);
-        *sampling_slot = (h, v);
-        quant_table_ids.push(payload[base + 2]);
-    }
-    Ok(ParsedSofComponents {
-        ids,
-        sampling,
-        quant_table_ids,
+        sof_kind: sof.sof_kind,
+        bit_depth: sof.bit_depth,
+        dimensions: (sof.width, sof.height),
+        component_ids: try_copy_bytes(&sof.component_ids)?,
+        sampling: sof.sampling,
+        quant_table_ids: try_copy_bytes(&sof.quant_table_ids)?,
     })
 }
 
