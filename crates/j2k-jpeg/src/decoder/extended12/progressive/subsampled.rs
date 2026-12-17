@@ -6,7 +6,7 @@ use super::super::super::{
     decode_progressive_dct_blocks, scaled_rect_covering, try_clone_warnings, DecodeOutcome,
     Decoder, DownscaleFactor, JpegError, Rect,
 };
-use super::super::planes::render_progressive12_color_planes;
+use super::super::planes::render_progressive12_planes;
 use super::super::sampling::{progressive_color_sampling, Extended12ColorSampling};
 use super::super::writers::{
     write_extended12_color420_planes_region, write_extended12_color422_planes_region,
@@ -41,7 +41,7 @@ impl Decoder<'_> {
 
         let output_rect = scaled_rect_covering(roi, downscale)?;
         let dct_blocks = decode_progressive_dct_blocks(plan, self.bytes, 0)?;
-        let planes = render_progressive12_color_planes(self.backend, plan, &dct_blocks)?;
+        let planes = render_progressive12_planes::<3>(self.backend, plan, &dct_blocks)?;
         let write_region = Extended12WriteRegion {
             output_rect,
             dimensions: self.info.dimensions,

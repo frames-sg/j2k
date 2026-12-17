@@ -49,20 +49,7 @@ pub(super) fn validate_extended12_color444_plan(
     plan: &PreparedDecodePlan,
     sof: SofKind,
 ) -> Result<(), JpegError> {
-    if plan.components.len() != 3 || plan.sampling.max_h != 1 || plan.sampling.max_v != 1 {
-        return Err(JpegError::NotImplemented { sof });
-    }
-    let mut seen = [false; 3];
-    for component in &plan.components {
-        if component.h != 1 || component.v != 1 || component.output_index > 2 {
-            return Err(JpegError::NotImplemented { sof });
-        }
-        if seen[component.output_index] {
-            return Err(JpegError::NotImplemented { sof });
-        }
-        seen[component.output_index] = true;
-    }
-    if seen.iter().any(|&present| !present) {
+    if extended12_color_sampling(plan, sof)? != Extended12ColorSampling::S444 {
         return Err(JpegError::NotImplemented { sof });
     }
     Ok(())
@@ -82,10 +69,7 @@ pub(super) fn extended12_color_sampling(
     plan: &PreparedDecodePlan,
     sof: SofKind,
 ) -> Result<Extended12ColorSampling, JpegError> {
-    if plan.components.len() != 3 {
-        return Err(JpegError::NotImplemented { sof });
-    }
-    let components = color_component_sampling_from_sequential(plan, sof)?;
+    let components = sequential_sampling::<3>(plan, sof)?;
     color_sampling_from_components(plan.sampling.max_h, plan.sampling.max_v, components, sof)
 }
 
@@ -93,10 +77,7 @@ pub(super) fn extended12_color_layout(
     plan: &PreparedDecodePlan,
     sof: SofKind,
 ) -> Result<Extended12Layout, JpegError> {
-    if plan.components.len() != 3 {
-        return Err(JpegError::NotImplemented { sof });
-    }
-    let components = color_component_sampling_from_sequential(plan, sof)?;
+    let components = sequential_sampling::<3>(plan, sof)?;
     color_layout_from_components(plan.sampling, components, sof)
 }
 
@@ -104,75 +85,35 @@ pub(super) fn extended12_four_component_layout(
     plan: &PreparedDecodePlan,
     sof: SofKind,
 ) -> Result<Extended12Layout, JpegError> {
-    if plan.components.len() != 4 {
-        return Err(JpegError::NotImplemented { sof });
-    }
-    let components = four_component_sampling_from_sequential(plan, sof)?;
-    four_component_layout_from_components(plan.sampling, components, sof)
+    let components = sequential_sampling::<4>(plan, sof)?;
+    color_layout_from_components(plan.sampling, components, sof)
 }
 
 pub(super) fn extended12_four_component_sampling(
     plan: &PreparedDecodePlan,
     sof: SofKind,
 ) -> Result<Extended12ColorSampling, JpegError> {
-    if plan.components.len() != 4 {
-        return Err(JpegError::NotImplemented { sof });
-    }
-    let components = four_component_sampling_from_sequential(plan, sof)?;
-    four_component_sampling_from_components(
-        plan.sampling.max_h,
-        plan.sampling.max_v,
-        components,
+    let components = sequential_sampling::<4>(plan, sof)?;
+    color_sampling_from_components(plan.sampling.max_h, plan.sampling.max_v, components, sof)
+}
+
+fn sequential_sampling<const N: usize>(
+    plan: &PreparedDecodePlan,
+    sof: SofKind,
+) -> Result<[(u8, u8); N], JpegError> {
+    ordered_sampling(
+        plan.components
+            .iter()
+            .map(|component| (component.output_index, component.h, component.v)),
         sof,
     )
-}
-
-pub(super) fn color_component_sampling_from_sequential(
-    plan: &PreparedDecodePlan,
-    sof: SofKind,
-) -> Result<[(u8, u8); 3], JpegError> {
-    let mut components = [(0u8, 0u8); 3];
-    let mut seen = [false; 3];
-    for component in &plan.components {
-        if component.output_index > 2 || seen[component.output_index] {
-            return Err(JpegError::NotImplemented { sof });
-        }
-        seen[component.output_index] = true;
-        components[component.output_index] = (component.h, component.v);
-    }
-    if seen.iter().any(|&present| !present) {
-        return Err(JpegError::NotImplemented { sof });
-    }
-    Ok(components)
-}
-
-pub(super) fn four_component_sampling_from_sequential(
-    plan: &PreparedDecodePlan,
-    sof: SofKind,
-) -> Result<[(u8, u8); 4], JpegError> {
-    let mut components = [(0u8, 0u8); 4];
-    let mut seen = [false; 4];
-    for component in &plan.components {
-        if component.output_index > 3 || seen[component.output_index] {
-            return Err(JpegError::NotImplemented { sof });
-        }
-        seen[component.output_index] = true;
-        components[component.output_index] = (component.h, component.v);
-    }
-    if seen.iter().any(|&present| !present) {
-        return Err(JpegError::NotImplemented { sof });
-    }
-    Ok(components)
 }
 
 pub(super) fn progressive_color_sampling(
     plan: &PreparedProgressivePlan,
     sof: SofKind,
 ) -> Result<Extended12ColorSampling, JpegError> {
-    if plan.components.len() != 3 {
-        return Err(JpegError::NotImplemented { sof });
-    }
-    let components = color_component_sampling_from_progressive(plan, sof)?;
+    let components = progressive_sampling::<3>(plan, sof)?;
     color_sampling_from_components(plan.sampling.max_h, plan.sampling.max_v, components, sof)
 }
 
@@ -180,10 +121,7 @@ pub(super) fn progressive_color_layout(
     plan: &PreparedProgressivePlan,
     sof: SofKind,
 ) -> Result<Extended12Layout, JpegError> {
-    if plan.components.len() != 3 {
-        return Err(JpegError::NotImplemented { sof });
-    }
-    let components = color_component_sampling_from_progressive(plan, sof)?;
+    let components = progressive_sampling::<3>(plan, sof)?;
     color_layout_from_components(plan.sampling, components, sof)
 }
 
@@ -191,126 +129,79 @@ pub(super) fn progressive_four_component_layout(
     plan: &PreparedProgressivePlan,
     sof: SofKind,
 ) -> Result<Extended12Layout, JpegError> {
-    if plan.components.len() != 4 {
-        return Err(JpegError::NotImplemented { sof });
-    }
-    let components = four_component_sampling_from_progressive(plan, sof)?;
-    four_component_layout_from_components(plan.sampling, components, sof)
+    let components = progressive_sampling::<4>(plan, sof)?;
+    color_layout_from_components(plan.sampling, components, sof)
 }
 
 pub(super) fn progressive_four_component_sampling(
     plan: &PreparedProgressivePlan,
     sof: SofKind,
 ) -> Result<Extended12ColorSampling, JpegError> {
-    if plan.components.len() != 4 {
-        return Err(JpegError::NotImplemented { sof });
-    }
-    let components = four_component_sampling_from_progressive(plan, sof)?;
-    four_component_sampling_from_components(
-        plan.sampling.max_h,
-        plan.sampling.max_v,
-        components,
+    let components = progressive_sampling::<4>(plan, sof)?;
+    color_sampling_from_components(plan.sampling.max_h, plan.sampling.max_v, components, sof)
+}
+
+fn progressive_sampling<const N: usize>(
+    plan: &PreparedProgressivePlan,
+    sof: SofKind,
+) -> Result<[(u8, u8); N], JpegError> {
+    ordered_sampling(
+        plan.components
+            .iter()
+            .map(|component| (component.output_index, component.h, component.v)),
         sof,
     )
 }
 
-pub(super) fn color_component_sampling_from_progressive(
-    plan: &PreparedProgressivePlan,
+fn ordered_sampling<const N: usize>(
+    factors: impl Iterator<Item = (usize, u8, u8)>,
     sof: SofKind,
-) -> Result<[(u8, u8); 3], JpegError> {
-    let mut components = [(0u8, 0u8); 3];
-    let mut seen = [false; 3];
-    for component in &plan.components {
-        if component.output_index > 2 || seen[component.output_index] {
+) -> Result<[(u8, u8); N], JpegError> {
+    let mut components = [(0, 0); N];
+    let mut seen = [false; N];
+    for (index, h, v) in factors {
+        if index >= N || seen[index] {
             return Err(JpegError::NotImplemented { sof });
         }
-        seen[component.output_index] = true;
-        components[component.output_index] = (component.h, component.v);
+        seen[index] = true;
+        components[index] = (h, v);
     }
-    if seen.iter().any(|&present| !present) {
+    if seen.contains(&false) {
         return Err(JpegError::NotImplemented { sof });
     }
     Ok(components)
 }
 
-pub(super) fn four_component_sampling_from_progressive(
-    plan: &PreparedProgressivePlan,
-    sof: SofKind,
-) -> Result<[(u8, u8); 4], JpegError> {
-    let mut components = [(0u8, 0u8); 4];
-    let mut seen = [false; 4];
-    for component in &plan.components {
-        if component.output_index > 3 || seen[component.output_index] {
-            return Err(JpegError::NotImplemented { sof });
-        }
-        seen[component.output_index] = true;
-        components[component.output_index] = (component.h, component.v);
-    }
-    if seen.iter().any(|&present| !present) {
-        return Err(JpegError::NotImplemented { sof });
-    }
-    Ok(components)
-}
-
-pub(super) fn color_sampling_from_components(
+fn color_sampling_from_components<const N: usize>(
     max_h: u8,
     max_v: u8,
-    components: [(u8, u8); 3],
+    components: [(u8, u8); N],
     sof: SofKind,
 ) -> Result<Extended12ColorSampling, JpegError> {
-    match (max_h, max_v, components) {
-        (1, 1, [(1, 1), (1, 1), (1, 1)]) => Ok(Extended12ColorSampling::S444),
-        (2, 1, [(2, 1), (1, 1), (1, 1)]) => Ok(Extended12ColorSampling::S422),
-        (2, 2, [(2, 2), (1, 1), (1, 1)]) => Ok(Extended12ColorSampling::S420),
+    let Some((first, rest)) = components.split_first() else {
+        return Err(JpegError::NotImplemented { sof });
+    };
+    if *first != (max_h, max_v) || rest.iter().any(|&sampling| sampling != (1, 1)) {
+        return Err(JpegError::NotImplemented { sof });
+    }
+    match *first {
+        (1, 1) => Ok(Extended12ColorSampling::S444),
+        (2, 1) => Ok(Extended12ColorSampling::S422),
+        (2, 2) => Ok(Extended12ColorSampling::S420),
         _ => Err(JpegError::NotImplemented { sof }),
     }
 }
 
-fn color_layout_from_components(
+fn color_layout_from_components<const N: usize>(
     sampling: SamplingFactors,
-    components: [(u8, u8); 3],
+    components: [(u8, u8); N],
     sof: SofKind,
 ) -> Result<Extended12Layout, JpegError> {
     if let Ok(direct) =
         color_sampling_from_components(sampling.max_h, sampling.max_v, components, sof)
     {
-        return Ok(Extended12Layout::Direct(direct));
-    }
-    if sampling.has_integral_ratios() {
-        Ok(Extended12Layout::Planes)
-    } else {
-        Err(JpegError::NotImplemented { sof })
-    }
-}
-
-pub(super) fn four_component_sampling_from_components(
-    max_h: u8,
-    max_v: u8,
-    components: [(u8, u8); 4],
-    sof: SofKind,
-) -> Result<Extended12ColorSampling, JpegError> {
-    match (max_h, max_v, components) {
-        (1, 1, [(1, 1), (1, 1), (1, 1), (1, 1)]) => Ok(Extended12ColorSampling::S444),
-        (2, 1, [(2, 1), (1, 1), (1, 1), (1, 1)]) => Ok(Extended12ColorSampling::S422),
-        (2, 2, [(2, 2), (1, 1), (1, 1), (1, 1)]) => Ok(Extended12ColorSampling::S420),
-        _ => Err(JpegError::NotImplemented { sof }),
-    }
-}
-
-/// 4:4:4, 4:2:2 and 4:2:0 (subsampled first component) keep the direct
-/// writers; any other whole-ratio layout, such as YCCK with Y and K at 2x2,
-/// renders through component planes.
-fn four_component_layout_from_components(
-    sampling: SamplingFactors,
-    components: [(u8, u8); 4],
-    sof: SofKind,
-) -> Result<Extended12Layout, JpegError> {
-    if let Ok(direct) =
-        four_component_sampling_from_components(sampling.max_h, sampling.max_v, components, sof)
-    {
-        return Ok(Extended12Layout::Direct(direct));
-    }
-    if sampling.has_integral_ratios() {
+        Ok(Extended12Layout::Direct(direct))
+    } else if sampling.has_integral_ratios() {
         Ok(Extended12Layout::Planes)
     } else {
         Err(JpegError::NotImplemented { sof })

@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use super::super::PreparedDecodePlan;
 use crate::allocation::{
     checked_add_allocation_bytes, checked_allocation_bytes, checked_allocation_len,
-    try_reserve_for_len_with_live_budget, try_vec_filled_with_live_budget,
+    ensure_phase_capacity, try_reserve_for_len_with_live_budget, try_vec_filled_with_live_budget,
 };
 use crate::error::JpegError;
 use j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;
@@ -222,19 +222,6 @@ fn validate_actual_dct_lifecycle(
         returned_metadata,
         lifecycle.workspace_cap,
     )
-}
-
-fn ensure_phase_capacity(initial: usize, additional: usize, cap: usize) -> Result<(), JpegError> {
-    let requested = initial
-        .checked_add(additional)
-        .ok_or(JpegError::MemoryCapExceeded {
-            requested: usize::MAX,
-            cap,
-        })?;
-    if requested > cap {
-        return Err(JpegError::MemoryCapExceeded { requested, cap });
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy)]
