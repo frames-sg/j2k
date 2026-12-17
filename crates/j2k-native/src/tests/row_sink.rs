@@ -304,6 +304,49 @@ fn row_sink_matches_component_planes_bit_for_bit() {
     }
 }
 
+/// A tight crop can leave little coded data in one colour component. The
+/// shared executor still has the other components' bands to keep it busy.
+#[cfg(feature = "parallel")]
+#[test]
+fn sparse_component_keeps_a_busy_region_on_the_pool() {
+    let mut pixels = noisy_pixels(3);
+    for pixel in pixels.as_chunks_mut::<3>().0 {
+        pixel[2] &= 1;
+    }
+    let bytes = encode(
+        &pixels,
+        WIDTH,
+        HEIGHT,
+        3,
+        8,
+        false,
+        &EncodeOptions {
+            reversible: true,
+            use_mct: false,
+            num_decomposition_levels: 3,
+            code_block_height_exp: 3,
+            ..EncodeOptions::default()
+        },
+    )
+    .expect("encode sparse component");
+    let image = Image::new(&bytes, &DecodeSettings::strict()).unwrap();
+    let roi = (21, 13, 161, 131);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    let expected = decode_planes(&image, roi);
+    for (cutoff, pooled) in [(crate::j2c::MIN_BAND_WORK, 3), (usize::MAX, 0)] {
+        let rows = pool.install(|| {
+            decode_rows_with(&image, roi, CpuDecodeParallelism::Auto, |ctx| {
+                ctx.tile_decode_context.band_work_cutoff = cutoff;
+            })
+        });
+        assert_eq!(rows.planes, expected.planes);
+        assert_eq!(rows.pool_components, pooled);
+    }
+}
+
 /// With two threads or more, a region decode whose bands the route can
 /// decode streams its rows too, with every component's bands on the pool at
 /// once. Its rows must match the serial planes bit for bit, decode and skip

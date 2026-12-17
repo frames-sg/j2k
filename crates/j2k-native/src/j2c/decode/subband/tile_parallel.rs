@@ -1962,17 +1962,9 @@ pub(in crate::j2c::decode) fn plan_band_route_beside<'a>(
     if let Some(route) = fallback(plan.strips.len(), plan.coded_bytes) {
         return Ok(declined(route));
     }
-    let work = plan
-        .strips
-        .iter()
-        .fold(0usize, |work, strip| work.saturating_add(strip.work));
-    // Unit tests use tiny fixtures and take the pool unless a test sets the
-    // cutoff on the decode's context.
-    #[cfg(test)]
-    let min_band_work = tile_ctx.band_work_cutoff;
-    #[cfg(not(test))]
-    let min_band_work = MIN_BAND_WORK;
-    if work / plan.strips.len().max(1) < min_band_work {
+    // Components streamed together share one executor and one work cutoff.
+    let shared = lockstep && tile.component_infos.len() > 1;
+    if !shared && !enough_band_work(plan.strips.iter(), tile_ctx) {
         return Ok(BandRouting::WholeWindows);
     }
     let workers = threads.min(plan.strips.len());
@@ -2034,7 +2026,35 @@ fn band_scratch_sizes(plan: &TilePlan<'_>) -> Result<ScratchSizes> {
     Ok(plan.scratch_sizes(samples))
 }
 
+fn enough_band_work<'a>(strips: impl Iterator<Item = &'a Strip>, ctx: &TileDecodeContext) -> bool {
+    // Tests use tiny fixtures and take the pool unless a test sets the cutoff.
+    #[cfg(test)]
+    let cutoff = ctx.band_work_cutoff;
+    #[cfg(not(test))]
+    let cutoff = {
+        let _ = ctx;
+        MIN_BAND_WORK
+    };
+    let (work, count) = strips.fold((0usize, 0usize), |(work, count), strip| {
+        (work.saturating_add(strip.work), count + 1)
+    });
+    work / count.max(1) >= cutoff
+}
+
 impl BandRoute<'_> {
+    /// A sparse colour component can fall below the cutoff on its own when
+    /// a crop drops a few blocks. Only decline the pool if the average over
+    /// all the bands it would schedule is too low.
+    pub(in crate::j2c::decode) fn enough_shared_work<'r>(
+        routes: impl Iterator<Item = &'r Self>,
+        ctx: &TileDecodeContext,
+    ) -> bool
+    where
+        Self: 'r,
+    {
+        enough_band_work(routes.flat_map(|route| &route.plan.strips), ctx)
+    }
+
     pub(in crate::j2c::decode) fn coding(&self) -> CodeBlockCoding {
         self.plan.coding
     }

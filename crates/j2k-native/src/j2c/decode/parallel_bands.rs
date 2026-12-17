@@ -406,6 +406,10 @@ pub(super) fn decode_tile_rows<'a>(
             }
         }
     }
+    if components > 1 && !BandRoute::enough_shared_work(routes.iter().map(AsRef::as_ref), tile_ctx)
+    {
+        return Ok(false);
+    }
     // Every component's rings and bands live beside the plans while the
     // bands decode; planning each holds its own rings, bands and row scales
     // beside them.
