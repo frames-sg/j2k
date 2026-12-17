@@ -10,10 +10,10 @@ use super::{
     integer_wavelet_from_first_level, store_float97_batch_wavelet, store_integer_batch_wavelet,
     try_store_grouped_i16_preencoded_float97_batches, try_store_prequantized_float97_batch_group,
     validate_component_block_grid, BatchComponentRef, DctGridI16ToHtj2k97CodeBlockJob,
-    DctGridToDwt97Job, DctToWaveletStageAccelerator, Dwt97BatchStageTimings, Float97BatchTile,
-    Htj2k97CodeBlockOptions, IndexedParallelIterator, Instant, IntegerBatchTile, IntegerWavelet,
-    IntoParallelIterator, IntoParallelRefIterator, JpegToHtj2kEncodeOptions, JpegToHtj2kError,
-    JpegToHtj2kOptions, JpegToHtj2kScratch, ParallelIterator, TranscodeTimingReport,
+    DctGridToDwt97Job, DctToWaveletStageAccelerator, Float97BatchTile, Htj2k97CodeBlockOptions,
+    IndexedParallelIterator, Instant, IntegerBatchTile, IntegerWavelet, IntoParallelIterator,
+    IntoParallelRefIterator, JpegToHtj2kEncodeOptions, JpegToHtj2kError, JpegToHtj2kOptions,
+    JpegToHtj2kScratch, ParallelIterator, TranscodeTimingReport,
 };
 use crate::allocation::try_vec_with_capacity;
 use crate::dct97_f32::Dct97F32Scratch;
@@ -218,14 +218,12 @@ pub(in super::super) fn float97_wavelets_for_batch_group<A: DctToWaveletStageAcc
     let accelerated_first_levels = accelerator
         .dct_grid_to_dwt97_batch(&jobs)
         .map_err(JpegToHtj2kError::Accelerator)?;
-    if let Some(stage_timings) = accelerator.last_dwt97_batch_stage_timings() {
-        add_dwt97_batch_stage_timings(timings, stage_timings);
-    }
     timings.dct_to_wavelet_accelerator_us = timings
         .dct_to_wavelet_accelerator_us
         .saturating_add(accelerator_start.elapsed().as_micros());
 
     if let Some(first_levels) = accelerated_first_levels {
+        add_dwt97_batch_stage_timings(timings, accelerator);
         if first_levels.len() != group.len() {
             return Err(JpegToHtj2kError::Validation(
                 "9/7 batch accelerator returned wrong component count",
@@ -269,10 +267,15 @@ pub(in super::super) fn float97_wavelets_for_batch_group<A: DctToWaveletStageAcc
     Ok(wavelets)
 }
 
+/// Read timings only for a handled dispatch. An accelerator can keep
+/// the previous timings when it declines a job or a hook is skipped.
 pub(in super::super) fn add_dwt97_batch_stage_timings(
     timings: &mut TranscodeTimingReport,
-    stage_timings: Dwt97BatchStageTimings,
+    accelerator: &impl DctToWaveletStageAccelerator,
 ) {
+    let Some(stage_timings) = accelerator.last_dwt97_batch_stage_timings() else {
+        return;
+    };
     timings.dwt97_batch_pack_upload_us = timings
         .dwt97_batch_pack_upload_us
         .saturating_add(stage_timings.pack_upload_us);

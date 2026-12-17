@@ -1156,6 +1156,31 @@ fn float97_batch_transcode_offers_prequantized_ht_blocks_to_encode_accelerator()
 }
 
 #[test]
+fn declined_batch_hooks_do_not_replay_a_previous_dispatch() {
+    let inputs = vec![
+        JpegTileBatchInput {
+            bytes: JPEG_GRAYSCALE_8X8
+        };
+        4
+    ];
+    let mut transcoder = JpegToHtj2kTranscoder::default();
+    let mut transform = Preencoded97Accelerator::default();
+    let mut encode = CountingHtEncodeAccelerator::default();
+    let options = JpegToHtj2kOptions::lossy_97();
+    for offer_i16 in [false, true] {
+        transform.offer_i16 = offer_i16;
+        let batch = transcoder
+            .transcode_batch_with_accelerators(&inputs, &options, &mut transform, &mut encode)
+            .expect("transcode with a reused accelerator");
+        assert_eq!(batch.report.successful_tiles, inputs.len());
+        let timings = batch.report.timings;
+        assert_eq!(timings.dwt97_batch_ht_codeblock_dispatches, 1);
+        assert_eq!(timings.dwt97_batch_ht_encode_us, 7);
+    }
+    assert_eq!(transform.preencoded_batch_sizes, [4, 4]);
+}
+
+#[test]
 fn float97_preencoded_batch_skips_encode_codeblock_hooks() {
     let jpeg = JPEG_GRAYSCALE_8X8;
     let options = JpegToHtj2kOptions::lossy_97();
@@ -1546,6 +1571,7 @@ struct Prequantized97Accelerator {
 
 #[derive(Default)]
 struct Preencoded97Accelerator {
+    offer_i16: bool,
     preencoded_batch_sizes: Vec<usize>,
     last_timings: Option<Dwt97BatchStageTimings>,
 }
@@ -1610,6 +1636,11 @@ impl DctToWaveletStageAccelerator for Prequantized97Accelerator {
 }
 
 impl DctToWaveletStageAccelerator for Preencoded97Accelerator {
+    fn supports_htj2k97_i16_preencoded_batch(&self) -> bool {
+        // The default i16 hooks decline the jobs without dispatching them.
+        self.offer_i16
+    }
+
     fn supports_htj2k97_codeblock_batch(&self) -> bool {
         true
     }
