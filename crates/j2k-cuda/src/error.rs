@@ -250,6 +250,39 @@ impl CodecError for Error {
     }
 }
 
+/// What `j2k_native` plan builders refuse a reversible stream with when its
+/// header doesn't prove the `f32` 5/3 and colour transforms exact: the CPU
+/// decoder then decodes it with integers, or checks its decoded
+/// coefficients, and the device transforms would return other samples.
+const NATIVE_PLAN_TRANSFORMS_NOT_EXACT: &str =
+    "reversible transform values may exceed 2^24; the f32 plan transforms are not exact for this stream";
+
+/// Whether `error` is a native plan builder's refusal of a stream whose
+/// `f32` reversible transforms its header doesn't prove exact.
+pub(crate) fn is_native_transforms_not_exact(error: &NativeDecodeError) -> bool {
+    matches!(
+        error,
+        NativeDecodeError::Decoding(j2k_native::DecodingError::UnsupportedFeature(what))
+            if *what == NATIVE_PLAN_TRANSFORMS_NOT_EXACT
+    )
+}
+
+const TRANSFORMS_NOT_EXACT: &str = "J2K CUDA decode: reversible transform values may exceed 2^24; the device transforms are not exact for this stream";
+
+/// Only automatic selection can route this specific plan refusal to the
+/// integer-capable CPU decoder. Other CUDA errors still reach the caller.
+pub(crate) fn needs_integer_decode<T>(result: &Result<T, Error>) -> bool {
+    matches!(result, Err(Error::UnsupportedCudaRequest { reason }) if *reason == TRANSFORMS_NOT_EXACT)
+}
+
+/// The capability rejection of an explicit CUDA decode of a reversible
+/// stream whose header doesn't prove the device's `f32` transforms exact.
+pub(crate) fn reversible_transforms_rejection() -> Error {
+    Error::capability_rejected(j2k_core::CapabilityRejection::unsupported_bit_depth(
+        TRANSFORMS_NOT_EXACT,
+    ))
+}
+
 #[cfg_attr(
     not(any(test, feature = "cuda-runtime")),
     expect(
@@ -258,6 +291,12 @@ impl CodecError for Error {
     )
 )]
 pub(crate) fn native_decode_error(error: NativeDecodeError) -> Error {
+    // A plan builder's refusal of a stream whose `f32` reversible transforms
+    // its header doesn't prove exact is the capability rejection an explicit
+    // CUDA decode of it returns, from every route.
+    if is_native_transforms_not_exact(&error) {
+        return reversible_transforms_rejection();
+    }
     Error::NativeDecode {
         context: "native JPEG 2000 backend failed",
         source: NativeBackendError::decode(error),
@@ -322,6 +361,38 @@ mod tests {
         assert!(error.is_unsupported());
         assert!(!error.is_truncated());
         assert!(!error.is_not_implemented());
+    }
+
+    /// A native plan builder refuses a stream whose header doesn't prove the
+    /// `f32` reversible transforms exact; every CUDA route maps that refusal
+    /// to this crate's capability rejection, which no route takes as a
+    /// reason to decode elsewhere. Runs without a device.
+    #[test]
+    fn native_plan_refusal_of_inexact_transforms_is_a_capability_rejection() {
+        let bytes = j2k_test_support::lifting_mismatch_codestream(true, 32, 1);
+        let image =
+            j2k_native::Image::new(&bytes, &j2k_native::DecodeSettings::default()).expect("parse");
+        let Err(native) = image
+            .build_direct_grayscale_plan_with_context(&mut j2k_native::DecoderContext::default())
+        else {
+            panic!("the plan builder takes a stream whose transforms aren't proven");
+        };
+        assert!(super::is_native_transforms_not_exact(&native), "{native:?}");
+        let error = native_decode_error(native);
+        assert!(
+            matches!(
+                error,
+                Error::UnsupportedCudaRequest { reason }
+                    if reason.contains("reversible transform values may exceed 2^24")
+            ),
+            "{error:?}"
+        );
+        assert!(error.is_unsupported());
+        // An ordinary refusal keeps its native classification.
+        let other = native_decode_error(NativeDecodeError::Decoding(
+            NativeDecodingError::UnsupportedFeature("test feature"),
+        ));
+        assert!(matches!(other, Error::NativeDecode { .. }), "{other:?}");
     }
 
     #[test]

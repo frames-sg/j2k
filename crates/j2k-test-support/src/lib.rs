@@ -26,6 +26,8 @@ mod manifest;
 mod metal;
 mod packet_edits;
 mod pixels;
+#[cfg(feature = "j2k-native-fixtures")]
+pub mod reversible_cases;
 mod reversible_streams;
 mod scaled_matrix;
 

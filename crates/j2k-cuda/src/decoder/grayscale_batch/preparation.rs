@@ -185,10 +185,20 @@ fn build_grayscale_input_with_cap<'a>(
             )?
         }
         (None, None) => {
+            // `j2k` withholds the offset plan of a stream whose header
+            // doesn't prove the `f32` reversible transforms exact; an exact
+            // operation has no plan from bytes to fall back on.
             let device_plan = input
                 .geometry
                 .map(PreparedInputGeometry::request_plan)
-                .transpose()?;
+                .transpose()
+                .map_err(|error| {
+                    if crate::decoder::input_transforms_proven_exact(input.bytes) {
+                        error
+                    } else {
+                        crate::error::reversible_transforms_rejection()
+                    }
+                })?;
             let plan_settings = if device_plan.is_some() {
                 settings
             } else {

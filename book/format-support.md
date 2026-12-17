@@ -54,6 +54,12 @@ bits, in both encode and decode.
   most 31.
 - Lossless encode above 20 bits and lossy encode above 24 bits run on the CPU
   only. Nothing above 16 bits decodes on a GPU.
+- For lossless JPEG 2000, CUDA also checks the range of intermediate
+  wavelet and color transform values. A 32-bit float represents every
+  integer up to 2^24 in magnitude. Guard bits, quantization exponents,
+  region-of-interest shifts and the number of wavelet levels can push
+  the bound above that limit even for 16-bit samples. An explicit CUDA
+  request then returns an unsupported-bit-depth error. `Auto` uses the CPU.
 - `J2kDecoder::decode_components` and its region forms return `f32` planes
   and stop at 24 bits. `decode_native_components` returns deeper samples, as
   does `decode_native` in `j2k-native`.

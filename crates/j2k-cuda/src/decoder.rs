@@ -76,6 +76,16 @@ fn precision_rejection() -> Error {
     ))
 }
 
+/// A prepared batch may have withheld a plan because float transforms
+/// are insufficient. Preserve the original error on malformed input.
+#[cfg(feature = "cuda-runtime")]
+pub(crate) fn input_transforms_proven_exact(bytes: &[u8]) -> bool {
+    j2k_native::Image::new(bytes, &j2k_native::DecodeSettings::default())
+        .ok()
+        .and_then(|image| image.reversible_transforms_fit_f32().ok())
+        .unwrap_or(true)
+}
+
 mod api;
 #[cfg(feature = "cuda-runtime")]
 mod color_batch;

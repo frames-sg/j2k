@@ -65,10 +65,20 @@ fn prepare_native_color_from_bytes<'a>(
     colors: &Vec<CudaHtj2kColorDecodePlans>,
     shared_payload: &mut Vec<u8>,
 ) -> Result<Vec<CudaHtj2kColorDecodePlans>, Error> {
+    // `j2k` withholds the offset plan of a stream whose header doesn't prove
+    // the `f32` reversible transforms exact; an exact operation has no plan
+    // from bytes to fall back on.
+    let device_plan = input.geometry.request_plan().map_err(|error| {
+        if crate::decoder::input_transforms_proven_exact(input.bytes) {
+            error
+        } else {
+            crate::error::reversible_transforms_rejection()
+        }
+    })?;
     let mut color = build_cuda_color_plan_from_bytes_for_device_plan_with_profile(
         input.bytes,
         fmt,
-        input.geometry.request_plan()?,
+        device_plan,
         input.settings,
         native_context,
     )?;

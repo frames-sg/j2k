@@ -290,7 +290,10 @@ impl TileBatchDecodeManyDevice for Codec {
                 )
                 && auto_cuda_available(&mut session)?
             {
-                return Self::decode_tiles_to_cuda_batch(inputs, fmt, &mut session);
+                let result = Self::decode_tiles_to_cuda_batch(inputs, fmt, &mut session);
+                if !crate::error::needs_integer_decode(&result) {
+                    return result;
+                }
             }
         }
 

@@ -131,7 +131,7 @@ impl<'a> J2kDecoder<'a> {
                     .is_some_and(|operation| self.auto_decode_uses_cuda(dims, fmt, operation))
                 && auto_cuda_available(session)?);
         if use_cuda {
-            return match request {
+            let result = match request {
                 DeviceDecodeRequest::Full => {
                     decode_to_cuda_resident_surface_impl(self, session, fmt)
                 }
@@ -147,6 +147,9 @@ impl<'a> J2kDecoder<'a> {
                     )
                 }
             };
+            if backend != BackendRequest::Auto || !crate::error::needs_integer_decode(&result) {
+                return result;
+            }
         }
 
         let operation = match request {
