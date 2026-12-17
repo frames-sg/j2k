@@ -2016,7 +2016,7 @@ $L__BB0_190:                            // %j2k_cuda_oxide_jpeg_decode__decode_b
                                         //   in Loop: Header=BB0_41 Depth=1
 	not.pred 	%p199, %p511;
 	@%p199 bra 	$L__BB0_666;
-// %bb.191:                             // %bb15
+// %bb.191:                             // %bb18
                                         //   in Loop: Header=BB0_41 Depth=1
 	st.local.b32 	[%rd9], 0;
 	st.local.b32 	[%rd9+4], 0;
@@ -2925,7 +2925,7 @@ $L__BB0_275:                            // %j2k_cuda_oxide_jpeg_decode__decode_b
                                         //   in Loop: Header=BB0_41 Depth=1
 	not.pred 	%p263, %p517;
 	@%p263 bra 	$L__BB0_666;
-// %bb.276:                             // %bb18
+// %bb.276:                             // %bb24
                                         //   in Loop: Header=BB0_41 Depth=1
 	st.local.b32 	[%rd8], 0;
 	st.local.b32 	[%rd8+4], 0;
@@ -3836,7 +3836,7 @@ $L__BB0_360:                            // %j2k_cuda_oxide_jpeg_decode__decode_b
                                         //   in Loop: Header=BB0_41 Depth=1
 	not.pred 	%p328, %p523;
 	@%p328 bra 	$L__BB0_666;
-// %bb.361:                             // %bb21
+// %bb.361:                             // %bb30
                                         //   in Loop: Header=BB0_41 Depth=1
 	st.local.b32 	[%rd7], 0;
 	st.local.b32 	[%rd7+4], 0;
@@ -4747,7 +4747,7 @@ $L__BB0_445:                            // %j2k_cuda_oxide_jpeg_decode__decode_b
                                         //   in Loop: Header=BB0_41 Depth=1
 	not.pred 	%p393, %p529;
 	@%p393 bra 	$L__BB0_666;
-// %bb.446:                             // %bb24
+// %bb.446:                             // %bb36
                                         //   in Loop: Header=BB0_41 Depth=1
 	st.local.b32 	[%rd6], 0;
 	st.local.b32 	[%rd6+4], 0;
@@ -5658,7 +5658,7 @@ $L__BB0_530:                            // %j2k_cuda_oxide_jpeg_decode__decode_b
                                         //   in Loop: Header=BB0_41 Depth=1
 	not.pred 	%p458, %p535;
 	@%p458 bra 	$L__BB0_666;
-// %bb.531:                             // %bb27
+// %bb.531:                             // %bb42
                                         //   in Loop: Header=BB0_41 Depth=1
 	st.local.b32 	[%rd5], 0;
 	st.local.b32 	[%rd5+4], 0;
@@ -6617,12 +6617,12 @@ $L__BB0_662:                            // %bb8.i2259.6
 	ld.local.b8 	%rs60, [%rd133+7];
 	st.global.b8 	[%rd141], %rs60;
 	bra.uni 	$L__BB0_664;
-$L__BB0_666:                            // %bb34.sink.split
+$L__BB0_666:                            // %bb52.sink.split
 	st.global.b32 	[%rd35], %r1384;
 	st.global.b32 	[%rd35+4], %r1383;
 	st.global.b32 	[%rd35+8], %r1382;
 	st.global.b32 	[%rd35+12], 0;
-$L__BB0_667:                            // %bb34
+$L__BB0_667:                            // %bb52
 	ret;
 $L__BB0_10:                             // %bb26.i
 	mad.lo.s64 	%rd36, %rd34, 40, %rd2;
@@ -8744,7 +8744,7 @@ $L__BB1_190:                            // %j2k_cuda_oxide_jpeg_decode__decode_b
                                         //   in Loop: Header=BB1_41 Depth=1
 	not.pred 	%p194, %p286;
 	@%p194 bra 	$L__BB1_304;
-// %bb.191:                             // %bb15
+// %bb.191:                             // %bb18
                                         //   in Loop: Header=BB1_41 Depth=1
 	st.local.b32 	[%rd6], 0;
 	st.local.b32 	[%rd6+4], 0;
@@ -9655,7 +9655,7 @@ $L__BB1_275:                            // %j2k_cuda_oxide_jpeg_decode__decode_b
                                         //   in Loop: Header=BB1_41 Depth=1
 	not.pred 	%p259, %p292;
 	@%p259 bra 	$L__BB1_304;
-// %bb.276:                             // %bb18
+// %bb.276:                             // %bb24
                                         //   in Loop: Header=BB1_41 Depth=1
 	st.local.b32 	[%rd5], 0;
 	st.local.b32 	[%rd5+4], 0;
@@ -10047,12 +10047,12 @@ $L__BB1_299:                            // %bb5.i407
 	add.s64 	%rd199, %rd4, %rd198;
 	st.global.b8 	[%rd199], %rs17;
 	bra.uni 	$L__BB1_301;
-$L__BB1_304:                            // %bb25.sink.split
+$L__BB1_304:                            // %bb34.sink.split
 	st.global.b32 	[%rd26], %r703;
 	st.global.b32 	[%rd26+4], %r702;
 	st.global.b32 	[%rd26+8], %r701;
 	st.global.b32 	[%rd26+12], 0;
-$L__BB1_305:                            // %bb25
+$L__BB1_305:                            // %bb34
 	ret;
 $L__BB1_10:                             // %bb26.i
 	mad.lo.s64 	%rd27, %rd25, 40, %rd2;
@@ -12211,7 +12211,7 @@ $L__BB2_190:                            // %j2k_cuda_oxide_jpeg_decode__decode_b
                                         //   in Loop: Header=BB2_41 Depth=1
 	not.pred 	%p195, %p374;
 	@%p195 bra 	$L__BB2_458;
-// %bb.191:                             // %bb15
+// %bb.191:                             // %bb18
                                         //   in Loop: Header=BB2_41 Depth=1
 	st.local.b32 	[%rd7], 0;
 	st.local.b32 	[%rd7+4], 0;
@@ -13122,7 +13122,7 @@ $L__BB2_275:                            // %j2k_cuda_oxide_jpeg_decode__decode_b
                                         //   in Loop: Header=BB2_41 Depth=1
 	not.pred 	%p260, %p380;
 	@%p260 bra 	$L__BB2_458;
-// %bb.276:                             // %bb18
+// %bb.276:                             // %bb24
                                         //   in Loop: Header=BB2_41 Depth=1
 	st.local.b32 	[%rd6], 0;
 	st.local.b32 	[%rd6+4], 0;
@@ -14033,7 +14033,7 @@ $L__BB2_360:                            // %j2k_cuda_oxide_jpeg_decode__decode_b
                                         //   in Loop: Header=BB2_41 Depth=1
 	not.pred 	%p325, %p386;
 	@%p325 bra 	$L__BB2_458;
-// %bb.361:                             // %bb21
+// %bb.361:                             // %bb30
                                         //   in Loop: Header=BB2_41 Depth=1
 	st.local.b32 	[%rd5], 0;
 	st.local.b32 	[%rd5+4], 0;
@@ -14785,12 +14785,12 @@ $L__BB2_454:                            // %bb8.i1494.6
 	ld.local.b8 	%rs40, [%rd97+7];
 	st.global.b8 	[%rd105], %rs40;
 	bra.uni 	$L__BB2_456;
-$L__BB2_458:                            // %bb28.sink.split
+$L__BB2_458:                            // %bb40.sink.split
 	st.global.b32 	[%rd29], %r954;
 	st.global.b32 	[%rd29+4], %r953;
 	st.global.b32 	[%rd29+8], %r952;
 	st.global.b32 	[%rd29+12], 0;
-$L__BB2_459:                            // %bb28
+$L__BB2_459:                            // %bb40
 	ret;
 $L__BB2_10:                             // %bb26.i
 	mad.lo.s64 	%rd30, %rd28, 40, %rd2;
