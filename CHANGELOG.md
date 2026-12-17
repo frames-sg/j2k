@@ -145,6 +145,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- When a CPU batch returns `WorkerPanicked`, the session discards the
+  affected worker's scratch state and can decode the next batch.
+
 - For progressive and split JPEGs, a stray DNL marker after a scan now
   produces a recovery warning in lenient mode. Strict decoding returns
   `RecoveryRequired` instead of `InvalidMarker`.

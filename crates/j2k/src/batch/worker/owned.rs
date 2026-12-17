@@ -13,6 +13,12 @@ impl BatchWorker {
         Self::new(super::inner_parallelism_for_batch(batch_size), None)
     }
 
+    /// A panic can interrupt a workspace update. Discard the whole worker;
+    /// the scheduler configures its replacement before the next batch.
+    pub(in crate::batch) fn reset_after_panic(&mut self) {
+        *self = Self::new(CpuDecodeParallelism::Serial, None);
+    }
+
     /// Prepare retained facade context and row scratch for one independent
     /// owned batch job. Nested native parallelism stays disabled unless the
     /// scheduler admitted fewer workers than the host has threads.

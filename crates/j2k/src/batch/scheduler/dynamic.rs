@@ -137,12 +137,12 @@ impl<'a, J, R> DynamicJobs<'a, J, R> {
 
     /// Decode claims on worker `worker` until none are left. A panic while
     /// decoding is reported as [`BatchInfrastructureError::WorkerPanicked`]
-    /// and stops the batch; the worker's state may be inconsistent, so the
-    /// caller must not keep it.
+    /// and stops the batch. Call `on_panic` before the state can be reused.
     pub(crate) fn run_worker<W>(
         &self,
         worker: usize,
         state: &mut W,
+        on_panic: fn(&mut W),
         decode: &(impl Fn(&mut W, Claim<'a, J, R>) -> Result<(), BatchInfrastructureError> + Sync),
     ) {
         while let Some(claim) = self.claim() {
@@ -155,6 +155,7 @@ impl<'a, J, R> DynamicJobs<'a, J, R> {
                 }
                 Err(_) => {
                     self.fail(start, BatchInfrastructureError::WorkerPanicked { worker });
+                    on_panic(state);
                     return;
                 }
             }
@@ -351,6 +352,26 @@ where
     R: Send,
     F: Fn(&mut W, Claim<'_, J, R>) -> Result<(), BatchInfrastructureError> + Sync,
 {
+    // One-shot workers are dropped when this batch returns.
+    run_dynamic_with_recovery(states, threads, jobs, results, |_| {}, decode)
+}
+
+/// Recover each worker whose claim panics, even when several claims panic
+/// concurrently and only one error can be returned to the caller.
+pub(super) fn run_dynamic_with_recovery<W, J, R, F>(
+    states: &mut [W],
+    threads: &BatchThreads,
+    jobs: &mut [J],
+    results: &mut [R],
+    on_panic: fn(&mut W),
+    decode: F,
+) -> Result<(), BatchInfrastructureError>
+where
+    W: Send,
+    J: Send,
+    R: Send,
+    F: Fn(&mut W, Claim<'_, J, R>) -> Result<(), BatchInfrastructureError> + Sync,
+{
     if jobs.is_empty() {
         return Ok(());
     }
@@ -362,21 +383,21 @@ where
         });
     }
     let shared = DynamicJobs::new(jobs, results, worker_count)?;
-    let decode = &decode;
+    let run_worker = |index, state: &mut W| shared.run_worker(index, state, on_panic, &decode);
     match (threads.threads, threads.leased_pool()) {
         (WorkerThreads::Pool, Some(pool)) if worker_count > 1 => {
-            run_broadcast(pool, states, &shared, decode)?;
+            run_broadcast(pool, states, &run_worker)?;
         }
         (WorkerThreads::Caller, _) if worker_count == 1 => {
             let state = &mut states[0];
             match threads.shared_pool() {
                 // The caller blocks while a pool thread runs the worker and
                 // the pool's other threads take its parallel work.
-                Some(pool) => pool.install(|| shared.run_worker(0, state, decode)),
-                None => shared.run_worker(0, state, decode),
+                Some(pool) => pool.install(|| run_worker(0, state)),
+                None => run_worker(0, state),
             }
         }
-        _ => run_spawned(states, &shared, decode)?,
+        _ => run_spawned(states, &shared, &run_worker)?,
     }
     shared.finish()
 }
@@ -386,18 +407,11 @@ where
 /// thread, so a thread waiting inside a decode never picks up another
 /// worker of this batch, and the caller, not a Rayon worker, blocks
 /// without running pool jobs.
-fn run_broadcast<'a, W, J, R, F>(
+fn run_broadcast<W: Send>(
     pool: &rayon::ThreadPool,
     states: &mut [W],
-    shared: &DynamicJobs<'a, J, R>,
-    decode: &F,
-) -> Result<(), BatchInfrastructureError>
-where
-    W: Send,
-    J: Send,
-    R: Send,
-    F: Fn(&mut W, Claim<'a, J, R>) -> Result<(), BatchInfrastructureError> + Sync,
-{
+    run_worker: &(impl Fn(usize, &mut W) + Sync),
+) -> Result<(), BatchInfrastructureError> {
     let mut cells = Vec::new();
     cells.try_reserve_exact(states.len()).map_err(|_| {
         BatchInfrastructureError::HostAllocationFailed {
@@ -415,7 +429,7 @@ where
         while let Some(cell) = cells.get(worker) {
             let state = cell.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some(state) = state {
-                shared.run_worker(worker, state, decode);
+                run_worker(worker, state);
             }
             worker = worker.saturating_add(threads);
         }
@@ -423,16 +437,13 @@ where
     Ok(())
 }
 
-fn run_spawned<'a, W, J, R, F>(
+fn run_spawned<W, J, R>(
     states: &mut [W],
-    shared: &DynamicJobs<'a, J, R>,
-    decode: &F,
+    shared: &DynamicJobs<'_, J, R>,
+    run_worker: &(impl Fn(usize, &mut W) + Sync),
 ) -> Result<(), BatchInfrastructureError>
 where
     W: Send,
-    J: Send,
-    R: Send,
-    F: Fn(&mut W, Claim<'a, J, R>) -> Result<(), BatchInfrastructureError> + Sync,
 {
     let (first, others) =
         states
@@ -446,7 +457,9 @@ where
         for (index, state) in others.iter_mut().enumerate() {
             let worker = index + 1;
             if std::thread::Builder::new()
-                .spawn_scoped(scope, move || shared.run_worker(worker, state, decode))
+                .spawn_scoped(scope, move || {
+                    run_worker(worker, state);
+                })
                 .is_err()
             {
                 spawn_error = Some(BatchInfrastructureError::WorkerSpawnFailed { worker });
@@ -458,7 +471,7 @@ where
         if let Some(error) = spawn_error {
             shared.fail(0, error);
         }
-        shared.run_worker(0, first, decode);
+        run_worker(0, first);
     });
     Ok(())
 }

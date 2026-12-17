@@ -7,7 +7,10 @@ use std::time::{Duration, Instant};
 
 use j2k_core::BatchInfrastructureError;
 
-use super::{run_dynamic, BatchPools, BatchThreads, SharedPool, WorkerThreads, MAX_BATCH_POOLS};
+use super::{
+    run_dynamic, run_dynamic_with_recovery, BatchPools, BatchThreads, SharedPool, WorkerThreads,
+    MAX_BATCH_POOLS,
+};
 use crate::CpuDecodeParallelism;
 
 /// A private pool, so tests never share threads with each other.
@@ -135,13 +138,14 @@ fn a_panicking_job_is_an_error_after_claimed_work_finishes() {
             let finished = AtomicUsize::new(0);
             let mut jobs = (0..16).collect::<Vec<_>>();
             let mut results = vec![None::<usize>; 16];
-            let mut states = vec![(); workers];
-            let error = run_dynamic(
-                &mut states,
+            let mut reset = vec![false; workers];
+            let error = run_dynamic_with_recovery(
+                &mut reset,
                 &threads,
                 &mut jobs,
                 &mut results,
-                |(), claim| {
+                |state| *state = true,
+                |_, claim| {
                     for job in claim.jobs.iter() {
                         assert_ne!(*job, 3, "job 3 panics");
                         spin(*job);
@@ -152,13 +156,42 @@ fn a_panicking_job_is_an_error_after_claimed_work_finishes() {
             )
             .expect_err("panicking job");
             assert!(
-                matches!(error, BatchInfrastructureError::WorkerPanicked { worker } if worker < workers),
+                matches!(error, BatchInfrastructureError::WorkerPanicked { worker } if reset.get(worker) == Some(&true)),
                 "{error:?} on {label}"
+            );
+            assert_eq!(
+                reset.iter().filter(|&&was_reset| was_reset).count(),
+                1,
+                "only the panicked worker is reset on {label}"
             );
             // Jobs 0..3 were claimed before job 3 and always finish.
             assert!(finished.load(Ordering::SeqCst) >= 3, "{label}");
         }
     }
+}
+
+#[test]
+fn every_concurrently_panicked_worker_is_reset() {
+    let claimed = AtomicUsize::new(0);
+    let mut workers = [(None, false); 2];
+    let error = run_dynamic_with_recovery(
+        &mut workers,
+        &BatchThreads::on_pool(private_pool(2)),
+        &mut [(), ()],
+        &mut [(), ()],
+        |state| state.1 = true,
+        |state, claim| {
+            state.0 = Some(claim.start);
+            claimed.fetch_add(1, Ordering::SeqCst);
+            wait_for(&claimed, 2, "both workers to claim a job");
+            panic!("both workers panic after taking a claim");
+        },
+    )
+    .unwrap_err();
+    assert!(workers.iter().all(|(_, reset)| *reset));
+    assert!(
+        matches!(error, BatchInfrastructureError::WorkerPanicked { worker } if workers[worker].0 == Some(0))
+    );
 }
 
 #[test]
