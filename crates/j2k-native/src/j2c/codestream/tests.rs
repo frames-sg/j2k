@@ -48,7 +48,7 @@ fn poc_marker_preserves_wide_component_bounds() {
     marker.extend_from_slice(&512_u16.to_be_bytes()); // CEpoc
     marker.push(0); // LRCP
 
-    let changes = poc_marker(&mut BitReader::new(&marker), 600, 1, usize::MAX).expect("POC parses");
+    let changes = poc_marker(&mut BitReader::new(&marker), 600, usize::MAX).expect("POC parses");
 
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].component_start, 300);
@@ -70,7 +70,7 @@ fn poc_marker_accepts_wide_all_components_sentinel() {
     marker.extend_from_slice(&u16::MAX.to_be_bytes()); // CEpoc sentinel
     marker.push(4); // CPRL
 
-    let changes = poc_marker(&mut BitReader::new(&marker), 600, 1, usize::MAX).expect("POC parses");
+    let changes = poc_marker(&mut BitReader::new(&marker), 600, usize::MAX).expect("POC parses");
 
     assert_eq!(changes[0].component_end, u16::MAX);
     assert!(matches!(
@@ -221,7 +221,7 @@ fn invalid_poc_geometry_consumes_the_complete_change() {
     let data = [0, 9, 1, 0, 0, 1, 1, 2, 0, 0xA5];
     let mut reader = BitReader::new(&data);
 
-    assert!(poc_marker(&mut reader, 3, 1, usize::MAX).is_err());
+    assert!(poc_marker(&mut reader, 3, usize::MAX).is_err());
     assert_eq!(reader.offset(), 9);
     assert_eq!(reader.tail(), Some(&data[9..]));
 }
@@ -276,7 +276,7 @@ fn public_marker_function_signatures_stay_stable() {
     let _: fn(&mut BitReader<'_>, u16) -> Result<(u16, CodingStyleComponent)> = coc_marker;
     let _: fn(&mut BitReader<'_>) -> Result<QuantizationInfo> = qcd_marker;
     let _: fn(&mut BitReader<'_>, u16) -> Result<(u16, QuantizationInfo)> = qcc_marker;
-    let _: fn(&mut BitReader<'_>, u16, u8, usize) -> Result<Vec<ProgressionChange>> = poc_marker;
+    let _: fn(&mut BitReader<'_>, u16, usize) -> Result<Vec<ProgressionChange>> = poc_marker;
     let _: fn(&mut BitReader<'_>, usize) -> Result<PacketLengthMarker> = plt_marker;
     let _: fn(&mut BitReader<'_>, u16) -> Option<RgnMarkerData> = rgn_marker;
     let _: fn(&mut BitReader<'_>) -> Option<()> = skip_marker_segment;

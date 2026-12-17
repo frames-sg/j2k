@@ -145,6 +145,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- JPEG 2000 decoding now accepts a progression order change (POC) before
+  the default coding style (COD) in the main header.
+
 - JPEG 2000 decoding now reads main-header packet lengths (PLM) with
   one byte count per tile-part, including lists split across segments.
   It still reads the four-byte counts written by earlier J2K encoders.

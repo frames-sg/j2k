@@ -12,7 +12,6 @@ use crate::try_reserve_decode_elements;
 pub(crate) fn poc_marker(
     reader: &mut BitReader<'_>,
     csiz: u16,
-    _num_layers: u8,
     max_owned_bytes: usize,
 ) -> Result<Vec<ProgressionChange>> {
     let length = reader.read_u16().ok_or(MarkerError::ParseFailure("POC"))?;

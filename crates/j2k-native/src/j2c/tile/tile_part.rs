@@ -117,7 +117,6 @@ pub(super) fn parse_tile_part<'a>(
                 let progression_changes = codestream::poc_marker(
                     reader,
                     num_components,
-                    tile.num_layers,
                     allocations.remaining_bytes() / 2,
                 )?;
                 allocations.track_temporary_vec(&progression_changes)?;
