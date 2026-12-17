@@ -188,11 +188,13 @@ pub(super) fn account_component_metadata_peak(
     let component_count = component_sizes.len();
     budget.account_elements::<ComponentInfo>(component_count)?;
     for idx in 0..component_count {
-        let coding = coding_overrides[idx]
-            .as_ref()
-            .unwrap_or(&coding_default.component_parameters);
-        let quantization = quantization_overrides[idx]
-            .as_ref()
+        let coding = super::components::component_coding_source(
+            coding_overrides.get(idx).and_then(Option::as_ref),
+            coding_default,
+        );
+        let quantization = quantization_overrides
+            .get(idx)
+            .and_then(Option::as_ref)
             .unwrap_or(quantization_default);
         budget.account_elements::<(u8, u8)>(coding.parameters.precinct_exponents.len())?;
         budget.account_elements::<StepSize>(quantization.step_sizes.len())?;
