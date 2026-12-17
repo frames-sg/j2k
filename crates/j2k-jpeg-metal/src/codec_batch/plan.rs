@@ -70,21 +70,16 @@ pub(super) fn rgb8_metal_output_dimensions_for_op(
     full_dimensions: (u32, u32),
     op: j2k_jpeg::JpegDecodeOp,
 ) -> Option<(u32, u32)> {
-    match op {
-        j2k_jpeg::JpegDecodeOp::Full => Some(full_dimensions),
-        j2k_jpeg::JpegDecodeOp::Scaled(scale) => Some(scaled_dims(full_dimensions, scale)),
-        j2k_jpeg::JpegDecodeOp::RegionScaled { roi, scale } => {
-            let scaled = Rect {
-                x: roi.x,
-                y: roi.y,
-                w: roi.w,
-                h: roi.h,
-            }
-            .scaled_covering(scale);
-            Some((scaled.w, scaled.h))
-        }
-        j2k_jpeg::JpegDecodeOp::Region(_) => None,
-    }
+    let batch_op = match op {
+        j2k_jpeg::JpegDecodeOp::Full => Rgb8MetalBatchOp::Full,
+        j2k_jpeg::JpegDecodeOp::Scaled(scale) => Rgb8MetalBatchOp::Scaled(scale),
+        j2k_jpeg::JpegDecodeOp::RegionScaled { roi, scale } => Rgb8MetalBatchOp::RegionScaled {
+            roi: roi.into(),
+            scale,
+        },
+        j2k_jpeg::JpegDecodeOp::Region(_) => return None,
+    };
+    Some(Codec::rgb8_batch_op_and_dimensions(batch_op, full_dimensions).1)
 }
 
 impl Codec {
@@ -146,8 +141,7 @@ impl Codec {
     pub(super) fn plan_rgb8_metal_batch(
         source: Rgb8MetalBatchSource<'_, '_>,
         op: Rgb8MetalBatchOp,
-        track_output_dimensions: bool,
-    ) -> Result<(Rgb8MetalBatchPlan, usize), Error> {
+    ) -> Result<Rgb8MetalBatchPlan, Error> {
         match source {
             Rgb8MetalBatchSource::Bytes(inputs) => {
                 let mut state = session::SessionState::default();
@@ -158,7 +152,7 @@ impl Codec {
                     0,
                     "JPEG Metal RGB8 raw request owners and metadata",
                 )?;
-                let mut plan = build_rgb8_batch_plan(inputs, &mut context, |input, context| {
+                build_rgb8_batch_plan(inputs, &mut context, |input, context| {
                     let external_live_bytes = context.resolver_external_live_bytes()?;
                     let (resolved, decoder) = state
                         .resolve_jpeg_plan_with_decoder_and_external_live(
@@ -181,11 +175,7 @@ impl Codec {
                         output_dimensions,
                         cache_retained_bytes: state.jpeg_plan_cache_diagnostics().retained_bytes,
                     })
-                })?;
-                if !track_output_dimensions {
-                    plan.output_dimensions = None;
-                }
-                Ok((plan, inputs.len()))
+                })
             }
             Rgb8MetalBatchSource::Decoders(decoders) => {
                 let decoder_owner_bytes = distinct_decoder_retained_bytes(decoders)?;
@@ -196,22 +186,15 @@ impl Codec {
                     decoder_owner_bytes,
                     "JPEG Metal RGB8 decoder request owners and metadata",
                 )?;
-                let mut plan =
-                    build_rgb8_batch_plan(decoders, &mut context, |decoder, _context| {
-                        let (batch_op, output_dimensions) = Self::rgb8_batch_op_and_dimensions(
-                            op,
-                            decoder.inner().info().dimensions,
-                        );
-                        Ok(ResolvedRgb8BatchSource {
-                            request: decoder.rgb8_metal_request(batch_op),
-                            output_dimensions,
-                            cache_retained_bytes: 0,
-                        })
-                    })?;
-                if !track_output_dimensions {
-                    plan.output_dimensions = None;
-                }
-                Ok((plan, decoders.len()))
+                build_rgb8_batch_plan(decoders, &mut context, |decoder, _context| {
+                    let (batch_op, output_dimensions) =
+                        Self::rgb8_batch_op_and_dimensions(op, decoder.inner().info().dimensions);
+                    Ok(ResolvedRgb8BatchSource {
+                        request: decoder.rgb8_metal_request(batch_op),
+                        output_dimensions,
+                        cache_retained_bytes: 0,
+                    })
+                })
             }
         }
     }
@@ -235,12 +218,12 @@ mod tests {
             .map(|input| Decoder::new(input).expect("prepared decoder"))
             .collect::<Vec<_>>();
         let decoder_refs = decoders.iter().collect::<Vec<_>>();
-        let raw = Codec::plan_rgb8_metal_batch(Rgb8MetalBatchSource::Bytes(inputs), op, true);
+        let raw = Codec::plan_rgb8_metal_batch(Rgb8MetalBatchSource::Bytes(inputs), op);
         let prepared =
-            Codec::plan_rgb8_metal_batch(Rgb8MetalBatchSource::Decoders(&decoder_refs), op, true);
+            Codec::plan_rgb8_metal_batch(Rgb8MetalBatchSource::Decoders(&decoder_refs), op);
         match (raw, prepared) {
-            (Ok((raw, raw_count)), Ok((prepared, prepared_count))) => {
-                assert_eq!(raw_count, prepared_count);
+            (Ok(raw), Ok(prepared)) => {
+                assert_eq!(raw.requests.len(), inputs.len());
                 assert_eq!(raw.output_dimensions, prepared.output_dimensions);
                 assert_eq!(raw.requests.len(), prepared.requests.len());
                 for (raw, prepared) in raw.requests.iter().zip(&prepared.requests) {

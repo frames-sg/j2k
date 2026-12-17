@@ -18,6 +18,8 @@ mod request;
 mod source;
 mod submit;
 #[cfg(target_os = "macos")]
+mod target;
+#[cfg(target_os = "macos")]
 mod texture_target;
 
 #[cfg(target_os = "macos")]
