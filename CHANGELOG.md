@@ -158,6 +158,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   even when every code block uses classic JPEG 2000 coding. A codestream
   with this declaration belongs in a JPH file.
 
+- Repeated coding and quantization defaults in JPEG 2000 tile headers
+  now take less time to process. The decoder checks every segment and
+  copies only the final defaults to the components.
+
 - JPEG 2000 images with no component overrides now open with fewer
   allocations. The decoder also skips sorting packed packet headers
   that are already in order.
