@@ -39,9 +39,10 @@ fn assert_marker_payloads(codestream: &[u8]) {
     assert_eq!(marker_offsets(codestream, markers::SOT).len(), 2);
     let plm = marker_offsets(codestream, markers::PLM);
     assert_eq!(plm.len(), 1);
+    // Lplm, Zplm, then each tile-part's Nplm and packet lengths.
     assert_eq!(
-        &codestream[plm[0] + 9..plm[0] + 16],
-        &[0x00, 0x7f, 0x81, 0x00, 0x81, 0x80, 0x00]
+        &codestream[plm[0] + 2..plm[0] + 14],
+        &[0x00, 0x0c, 0x00, 0x04, 0x00, 0x7f, 0x81, 0x00, 0x03, 0x81, 0x80, 0x00]
     );
     let ppm = marker_offsets(codestream, markers::PPM);
     assert_eq!(ppm.len(), 1);
