@@ -145,6 +145,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- When a marker segment is shorter than its length field,
+  `J2kDecoder::inspect` now returns `J2kError::CodestreamHeader` with the
+  byte offset of the field. It previously reported an invalid JP2 box
+  even for a raw codestream.
+
 - Raw JPEG 2000 inspection now requires SIZ immediately after SOC, as
   decoding does. Raw input missing SIZ returns `Unsupported`. A JP2 payload
   missing SIZ still reports the missing marker.

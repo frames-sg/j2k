@@ -636,3 +636,24 @@ fn jp2_file_is_not_eligible_for_raw_dicom_codestream_copy() {
         })
     );
 }
+
+#[test]
+fn malformed_marker_reports_its_codestream_offset() {
+    let mut bytes = minimal_j2k_codestream();
+    let after_siz = 4 + usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+    // A COM segment shorter than its two-byte length field.
+    bytes.splice(after_siz..after_siz, [0xff, 0x64, 0, 1]);
+    let error = J2kDecoder::inspect(&bytes).unwrap_err();
+    let J2kError::CodestreamHeader { source, .. } = &error else {
+        panic!("expected a codestream error, got {error:?}");
+    };
+    let offset = after_siz + 2;
+    let cause = std::error::Error::source(source)
+        .and_then(|err| err.downcast_ref::<j2k_native::J2kCodestreamHeaderError>());
+    assert!(matches!(
+        cause,
+        Some(j2k_native::J2kCodestreamHeaderError::InvalidSegment { offset: at, .. })
+            if *at == offset
+    ));
+    assert!(error.to_string().contains(&format!("offset {offset}")));
+}
