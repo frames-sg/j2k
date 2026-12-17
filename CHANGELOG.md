@@ -36,6 +36,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### C and C++
 
+- Metal decoding now distinguishes allocation failures, resource limits
+  and invalid arguments from a short output buffer. A Metal setup failure
+  reports `J2K_DECODE_FAILED` unless the backend is unavailable. Invalid
+  DICOM RLE buffer arguments also return `J2K_INVALID_ARGUMENT`.
+
 - With `J2K_OPEN_PARTIAL`, `j2k_decoder_feed` now accepts JP2 and JPH
   files cut off inside the codestream box, just as `j2k_decoder_open` does.
 

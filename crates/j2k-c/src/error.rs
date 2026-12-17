@@ -42,16 +42,18 @@ impl Error {
         Self::new(J2K_INTERNAL_ERROR, message)
     }
 
+    /// A host allocation, or a worker thread, that this crate requested
+    /// itself could not be created.
+    pub(crate) fn allocation(message: &'static str) -> Self {
+        Self::new(J2K_ALLOCATION_FAILED, message)
+    }
+
     pub(crate) fn codec(error: &J2kError) -> Self {
         let code = match error {
             J2kError::Cancelled => J2K_CANCELLED,
             J2kError::IncompleteCodestream => J2K_INCOMPLETE,
-            J2kError::Buffer(
-                BufferError::AllocationTooLarge { .. } | BufferError::SizeOverflow { .. },
-            )
-            | J2kError::ResourceLimit { .. } => J2K_RESOURCE_LIMIT,
-            J2kError::Buffer(BufferError::HostAllocationFailed { .. }) => J2K_ALLOCATION_FAILED,
-            J2kError::Buffer(BufferError::OutputTooSmall { .. }) => J2K_BUFFER_TOO_SMALL,
+            J2kError::Buffer(source) => buffer_code(source),
+            J2kError::ResourceLimit { .. } => J2K_RESOURCE_LIMIT,
             J2kError::InvalidRegion { .. }
             | J2kError::InvalidSamples { .. }
             | J2kError::DimensionOverflow { .. } => J2K_INVALID_ARGUMENT,
@@ -105,13 +107,7 @@ impl Error {
     /// not know: invalid input when decoding, an encode failure when encoding.
     pub(crate) fn tile_codec(error: &TileCodecError, fallback: u32) -> Self {
         let code = match error {
-            TileCodecError::Buffer(
-                BufferError::AllocationTooLarge { .. } | BufferError::SizeOverflow { .. },
-            ) => J2K_RESOURCE_LIMIT,
-            TileCodecError::Buffer(BufferError::HostAllocationFailed { .. }) => {
-                J2K_ALLOCATION_FAILED
-            }
-            TileCodecError::Buffer(BufferError::OutputTooSmall { .. }) => J2K_BUFFER_TOO_SMALL,
+            TileCodecError::Buffer(source) => buffer_code(source),
             TileCodecError::LengthMismatch { .. } => J2K_INVALID_ARGUMENT,
             TileCodecError::Unsupported(_) => J2K_UNSUPPORTED,
             TileCodecError::Input(_) | TileCodecError::Malformed { .. } => J2K_INVALID_INPUT,
@@ -144,6 +140,32 @@ impl Error {
         Self::new(code, error.to_string())
     }
 
+    /// Keep the underlying failure category when decoding through Metal.
+    #[cfg(feature = "metal")]
+    pub(crate) fn metal(error: &j2k_metal::Error) -> Self {
+        use j2k_metal::Error as Metal;
+        let code = match error {
+            Metal::Decode(source) => return Self::codec(source),
+            Metal::BatchInfrastructure(source) => return Self::infrastructure(*source),
+            Metal::Buffer(source) => buffer_code(source),
+            Metal::PreparedPlanCacheAllocation { .. } => J2K_ALLOCATION_FAILED,
+            Metal::UnsupportedBackend { .. }
+            | Metal::UnsupportedMetalRequest { .. }
+            | Metal::MetalUnavailable => J2K_UNSUPPORTED,
+            Metal::NativeDecode { .. }
+            | Metal::NativeEncode { .. }
+            | Metal::MetalSupport { .. }
+            | Metal::MetalRuntime { .. }
+            | Metal::PreparedPlanCacheInvariant { .. }
+            | Metal::MetalKernel { .. }
+            | Metal::MetalKernelRetryable { .. }
+            | Metal::MetalDirectFallback { .. }
+            | Metal::MetalStatePoisoned { .. }
+            | Metal::MetalStateInvariant { .. } => J2K_DECODE_FAILED,
+        };
+        Self::new(code, error.to_string())
+    }
+
     pub(crate) fn diagnostic(&self) -> J2kCError {
         let mut result = J2kCError {
             code: self.code,
@@ -170,3 +192,21 @@ impl From<J2kError> for Error {
         Self::codec(&value)
     }
 }
+
+/// The status of a buffer validation or allocation failure, whichever error
+/// type carries it.
+fn buffer_code(error: &BufferError) -> u32 {
+    match error {
+        BufferError::OutputTooSmall { .. } => J2K_BUFFER_TOO_SMALL,
+        BufferError::AllocationTooLarge { .. } | BufferError::SizeOverflow { .. } => {
+            J2K_RESOURCE_LIMIT
+        }
+        BufferError::HostAllocationFailed { .. } => J2K_ALLOCATION_FAILED,
+        // Input, stride and sample-type mismatches describe the caller's
+        // buffers, as do variants this version does not know.
+        _ => J2K_INVALID_ARGUMENT,
+    }
+}
+
+#[cfg(test)]
+mod tests;

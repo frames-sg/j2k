@@ -4,15 +4,13 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(feature = "metal")]
-use crate::abi::J2K_DECODE_FAILED;
 use crate::{
     abi::{
         J2kCColorInfo, J2kCCompleteness, J2kCComponentInfo, J2kCDecodeOptions, J2kCImageInfo,
-        J2kCOpenOptions, J2kCOutputInfo, J2K_ALLOCATION_FAILED, J2K_ALPHA_NONE,
-        J2K_ALPHA_PREMULTIPLIED, J2K_ALPHA_STRAIGHT, J2K_BUFFER_TOO_SMALL, J2K_COLOR_ENUMERATED,
-        J2K_COLOR_ICC, J2K_COLOR_NONE, J2K_COLOR_UNKNOWN, J2K_I16_LE, J2K_INVALID_INPUT,
-        J2K_OPEN_FLAGS, J2K_OPEN_LENIENT, J2K_OPEN_PARTIAL, J2K_SYNTAX_HT_JPEG2000_LOSSLESS,
+        J2kCOpenOptions, J2kCOutputInfo, J2K_ALPHA_NONE, J2K_ALPHA_PREMULTIPLIED,
+        J2K_ALPHA_STRAIGHT, J2K_BUFFER_TOO_SMALL, J2K_COLOR_ENUMERATED, J2K_COLOR_ICC,
+        J2K_COLOR_NONE, J2K_COLOR_UNKNOWN, J2K_I16_LE, J2K_INVALID_INPUT, J2K_OPEN_FLAGS,
+        J2K_OPEN_LENIENT, J2K_OPEN_PARTIAL, J2K_SYNTAX_HT_JPEG2000_LOSSLESS,
         J2K_SYNTAX_HT_JPEG2000_LOSSY, J2K_SYNTAX_JPEG2000_LOSSLESS, J2K_SYNTAX_JPEG2000_LOSSY,
         J2K_SYNTAX_OTHER, J2K_U16_LE, J2K_U8, J2K_UNSUPPORTED, J2K_WARNING_LENIENT_RECOVERY,
     },
@@ -99,12 +97,7 @@ impl Decoder {
                     .num_threads(threads as usize)
                     .thread_name(|index| format!("j2k-c-{index}"))
                     .build()
-                    .map_err(|_| {
-                        Error::new(
-                            J2K_ALLOCATION_FAILED,
-                            "could not start the decoder's threads",
-                        )
-                    })?,
+                    .map_err(|_| Error::allocation("could not start the decoder's threads"))?,
             ),
         };
         let mut batch_options = BatchDecodeOptions::default();
@@ -618,8 +611,8 @@ impl Decoder {
     /// successful `metal_decode_full` call reuses this session.
     pub(crate) fn metal_init(&mut self) -> Result<()> {
         if self.metal.is_none() {
-            let session = MetalBackendSession::system_default()
-                .map_err(|error| Error::new(J2K_UNSUPPORTED, error.to_string()))?;
+            let session =
+                MetalBackendSession::system_default().map_err(|error| Error::metal(&error))?;
             self.metal = Some(session);
         }
         Ok(())
@@ -661,10 +654,10 @@ impl Decoder {
         // cannot apply, and a partial codestream cannot satisfy a full-image
         // request. Parse with the codec defaults.
         let mut decoder =
-            j2k_metal::J2kDecoder::new(&bytes).map_err(|error| metal_error(&error))?;
+            j2k_metal::J2kDecoder::new(&bytes).map_err(|error| Error::metal(&error))?;
         let surface = decoder
             .decode_request_to_device_with_session(request, session)
-            .map_err(|error| metal_error(&error))?;
+            .map_err(|error| Error::metal(&error))?;
 
         // Download tightly packed rows first so a failed copy cannot leave the
         // caller's destination partially written, then place each row without
@@ -679,33 +672,17 @@ impl Decoder {
         let mut staging = Vec::new();
         staging
             .try_reserve_exact(tight_len)
-            .map_err(|_| Error::limit("could not allocate the Metal staging buffer"))?;
+            .map_err(|_| Error::allocation("could not allocate the Metal staging buffer"))?;
         staging.resize(tight_len, 0);
         surface
             .download_into(&mut staging, row_bytes)
-            .map_err(|error| metal_error(&error))?;
+            .map_err(|error| Error::metal(&error))?;
         for (row, samples) in staging.chunks_exact(row_bytes).enumerate() {
             let start = row * stride;
             output[start..start + row_bytes].copy_from_slice(samples);
         }
         Ok(info)
     }
-}
-
-/// Map a Metal backend failure to the C ABI status codes.
-#[cfg(feature = "metal")]
-fn metal_error(error: &j2k_metal::Error) -> Error {
-    let message = error.to_string();
-    let code = match error {
-        j2k_metal::Error::Decode(source) => return Error::codec(source),
-        j2k_metal::Error::BatchInfrastructure(source) => return Error::infrastructure(*source),
-        j2k_metal::Error::Buffer(_) => J2K_BUFFER_TOO_SMALL,
-        j2k_metal::Error::UnsupportedBackend { .. }
-        | j2k_metal::Error::UnsupportedMetalRequest { .. }
-        | j2k_metal::Error::MetalUnavailable => J2K_UNSUPPORTED,
-        _ => J2K_DECODE_FAILED,
-    };
-    Error::new(code, message)
 }
 
 impl Decoder {
