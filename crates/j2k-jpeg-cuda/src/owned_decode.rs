@@ -38,6 +38,54 @@ use plan::cuda_entropy_checkpoints_with_cap;
 use plan::{build_cuda_rgb8_plan_data, fast_rgb8_packet_parts};
 
 #[cfg(feature = "cuda-runtime")]
+fn with_owned_rgb8_operation<T>(
+    decoder: &CpuDecoder<'_>,
+    session: &mut CudaSession,
+    work: impl FnOnce(
+        &LeasedOwnedPacket,
+        (u32, u32),
+        &mut CudaSession,
+        &j2k_cuda_runtime::CudaContext,
+    ) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let info = decoder.info();
+    validate_owned_cuda_rgb8_preflight(info.dimensions, info.color_space)?;
+    let operation_gate = session.jpeg_host_operation_gate();
+    let _operation = operation_gate
+        .lock()
+        .map_err(|_| Error::JpegHostOperationPoisoned)?;
+    let context = session.cuda_context()?;
+    let pinned_upload = context
+        .begin_pinned_upload_operation()
+        .map_err(crate::runtime::cuda_error)?;
+    let pinned_accounting = session.reserve_pinned_upload_retention(&context, &pinned_upload)?;
+    let packet = resolve_owned_rgb8_packet_from_decoder(decoder, session)?;
+    pinned_accounting.finish(work(&packet, info.dimensions, session, &context))
+}
+
+#[cfg(feature = "cuda-runtime")]
+fn owned_rgb8_surface(
+    dimensions: (u32, u32),
+    buffer: CudaDeviceBuffer,
+    stats: j2k_cuda_runtime::CudaExecutionStats,
+) -> Surface {
+    Surface {
+        backend: BackendKind::Cuda,
+        dimensions,
+        fmt: PixelFormat::Rgb8,
+        pitch_bytes: dimensions.0 as usize * PixelFormat::Rgb8.bytes_per_pixel(),
+        stats: CudaSurfaceStats {
+            kernel_dispatches: stats.kernel_dispatches(),
+            copy_kernel_dispatches: stats.copy_kernel_dispatches(),
+            decode_kernel_dispatches: stats.decode_kernel_dispatches(),
+            hardware_decode: false,
+            decode_path: CudaJpegDecodePath::OwnedCuda,
+        },
+        storage: Storage::Cuda(buffer),
+    }
+}
+
+#[cfg(feature = "cuda-runtime")]
 mod diagnostic;
 #[cfg(feature = "cuda-runtime")]
 pub(crate) use diagnostic::diagnose_owned_cuda_420_entropy;
@@ -49,69 +97,31 @@ pub(crate) fn decode_owned_cuda_rgb8_from_decoder(
     decoder: &CpuDecoder<'_>,
     session: &mut CudaSession,
 ) -> Result<Surface, Error> {
-    let info = decoder.info();
-    validate_owned_cuda_rgb8_preflight(info.dimensions, info.color_space)?;
-    let operation_gate = session.jpeg_host_operation_gate();
-    let _operation = operation_gate
-        .lock()
-        .map_err(|_| Error::JpegHostOperationPoisoned)?;
-    let context = session.cuda_context()?;
-    let pinned_upload = context
-        .begin_pinned_upload_operation()
-        .map_err(crate::runtime::cuda_error)?;
-    let pinned_accounting = session.reserve_pinned_upload_retention(&context, &pinned_upload)?;
-    let packet = resolve_owned_rgb8_packet_from_decoder(decoder, session)?;
-    let result = decode_owned_cuda_rgb8_from_packet(&packet, info.dimensions, session, &context);
-    pinned_accounting.finish(result)
+    with_owned_rgb8_operation(decoder, session, decode_owned_cuda_rgb8_from_packet)
 }
 
 #[cfg(feature = "cuda-runtime")]
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "`PinnedUploadAccountingGuard::finish` consumes the accounting guard at its last use"
-)]
 pub(crate) fn profile_owned_cuda_rgb8_from_decoder(
     decoder: &CpuDecoder<'_>,
     session: &mut CudaSession,
 ) -> Result<crate::CudaJpegDecodeProfile, Error> {
-    let info = decoder.info();
-    validate_owned_cuda_rgb8_preflight(info.dimensions, info.color_space)?;
-    let operation_gate = session.jpeg_host_operation_gate();
-    let _operation = operation_gate
-        .lock()
-        .map_err(|_| Error::JpegHostOperationPoisoned)?;
-    let context = session.cuda_context()?;
-    let pinned_upload = context
-        .begin_pinned_upload_operation()
-        .map_err(crate::runtime::cuda_error)?;
-    let pinned_accounting = session.reserve_pinned_upload_retention(&context, &pinned_upload)?;
-    let packet = resolve_owned_rgb8_packet_from_decoder(decoder, session)?;
-    let packet_parts = fast_rgb8_packet_parts(&packet.packet);
-    let plan_data = build_cuda_rgb8_plan_data(&packet_parts, info.dimensions, session)?;
-    let runtime_external_live = session.owned_host_live_bytes()?;
-    let profiled = JpegCudaEngine::new(&context)
-        .profile_decode_rgb8_owned_with_external_live(&plan_data.as_plan(), runtime_external_live)
-        .map_err(cuda_owned_decode_error);
-    let profiled = pinned_accounting.finish(profiled)?;
-    let (output, stage_timings) = profiled.into_parts();
-    let (buffer, stats) = output.into_parts();
-    let surface = Surface {
-        backend: BackendKind::Cuda,
-        dimensions: info.dimensions,
-        fmt: PixelFormat::Rgb8,
-        pitch_bytes: info.dimensions.0 as usize * PixelFormat::Rgb8.bytes_per_pixel(),
-        stats: CudaSurfaceStats {
-            kernel_dispatches: stats.kernel_dispatches(),
-            copy_kernel_dispatches: stats.copy_kernel_dispatches(),
-            decode_kernel_dispatches: stats.decode_kernel_dispatches(),
-            hardware_decode: false,
-            decode_path: CudaJpegDecodePath::OwnedCuda,
-        },
-        storage: Storage::Cuda(buffer),
-    };
-    Ok(crate::CudaJpegDecodeProfile {
-        surface,
-        stage_timings,
+    with_owned_rgb8_operation(decoder, session, |packet, dimensions, session, context| {
+        let packet_parts = fast_rgb8_packet_parts(&packet.packet);
+        let plan_data = build_cuda_rgb8_plan_data(&packet_parts, dimensions, session)?;
+        let runtime_external_live = session.owned_host_live_bytes()?;
+        let profiled = JpegCudaEngine::new(context)
+            .profile_decode_rgb8_owned_with_external_live(
+                &plan_data.as_plan(),
+                runtime_external_live,
+            )
+            .map_err(cuda_owned_decode_error)?;
+        let (output, stage_timings) = profiled.into_parts();
+        let (buffer, stats) = output.into_parts();
+        let surface = owned_rgb8_surface(dimensions, buffer, stats);
+        Ok(crate::CudaJpegDecodeProfile {
+            surface,
+            stage_timings,
+        })
     })
 }
 
@@ -130,20 +140,7 @@ fn decode_owned_cuda_rgb8_from_packet(
         .decode_rgb8_owned_with_external_live(&plan, runtime_external_live)
         .map_err(cuda_owned_decode_error)?;
     let (buffer, stats) = output.into_parts();
-    Ok(Surface {
-        backend: BackendKind::Cuda,
-        dimensions,
-        fmt: PixelFormat::Rgb8,
-        pitch_bytes: dimensions.0 as usize * PixelFormat::Rgb8.bytes_per_pixel(),
-        stats: CudaSurfaceStats {
-            kernel_dispatches: stats.kernel_dispatches(),
-            copy_kernel_dispatches: stats.copy_kernel_dispatches(),
-            decode_kernel_dispatches: stats.decode_kernel_dispatches(),
-            hardware_decode: false,
-            decode_path: CudaJpegDecodePath::OwnedCuda,
-        },
-        storage: Storage::Cuda(buffer),
-    })
+    Ok(owned_rgb8_surface(dimensions, buffer, stats))
 }
 
 #[cfg(feature = "cuda-runtime")]
