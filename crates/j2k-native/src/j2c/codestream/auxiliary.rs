@@ -78,6 +78,26 @@ pub(crate) fn skip_marker_segment(reader: &mut BitReader<'_>) -> Option<()> {
     marker_segment_payload(reader).map(|_| ())
 }
 
+/// The marker segment at `reader`, from its length field to the end its
+/// length `L` declares (ITU-T T.800 A.1.3), as a reader of its own; `reader`
+/// moves past the segment. A parser that reads the segment's fields from the
+/// returned reader fails when they run past `L`, and does not see the bytes
+/// after the segment. Bytes after the fields, inside `L`, are left unread.
+pub(crate) fn declared_segment<'a>(
+    reader: &mut BitReader<'a>,
+    marker: &'static str,
+) -> Result<BitReader<'a>> {
+    let length = reader
+        .peek_bytes(2)
+        .map(|length| usize::from(u16::from_be_bytes([length[0], length[1]])))
+        .filter(|&length| length >= 2)
+        .ok_or(MarkerError::ParseFailure(marker))?;
+    let segment = reader
+        .read_bytes(length)
+        .ok_or(MarkerError::ParseFailure(marker))?;
+    Ok(reader.child(segment))
+}
+
 pub(crate) fn marker_segment_payload<'a>(reader: &mut BitReader<'a>) -> Option<&'a [u8]> {
     let length = reader.read_u16()?.checked_sub(2)?;
     reader.read_bytes(length as usize)

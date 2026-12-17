@@ -145,6 +145,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- JPEG 2000 tile-part headers now reject coding and quantization fields
+  that extend beyond the declared COD, COC, QCD or QCC segment. Previously,
+  the decoder could read fields from the next segment.
+
 - CUDA and Metal reject lossless JPEG 2000 images when the header cannot
   guarantee exact wavelet and color transforms on the GPU. Automatic
   selection uses the CPU for those images.

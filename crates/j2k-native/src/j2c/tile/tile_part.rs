@@ -80,7 +80,10 @@ pub(super) fn parse_tile_part<'a>(
             markers::COC => {
                 reader.read_marker()?;
 
-                let (component_index, coc) = codestream::coc_marker(reader, num_components)?;
+                let (component_index, coc) = codestream::coc_marker(
+                    &mut codestream::declared_segment(reader, "COC")?,
+                    num_components,
+                )?;
                 allocations.track_temporary_vec(&coc.parameters.precinct_exponents)?;
 
                 let component_index = component_index as usize;
@@ -96,7 +99,10 @@ pub(super) fn parse_tile_part<'a>(
             }
             markers::QCC => {
                 reader.read_marker()?;
-                let (component_index, qcc) = codestream::qcc_marker(reader, num_components)?;
+                let (component_index, qcc) = codestream::qcc_marker(
+                    &mut codestream::declared_segment(reader, "QCC")?,
+                    num_components,
+                )?;
                 allocations.track_temporary_vec(&qcc.step_sizes)?;
 
                 let component_index = component_index as usize;
@@ -402,7 +408,7 @@ fn apply_tile_cod(
     tile: &mut Tile<'_>,
     allocations: &mut TileMetadataTransaction<'_>,
 ) -> Result<()> {
-    let cod = codestream::cod_marker(reader)?;
+    let cod = codestream::cod_marker(&mut codestream::declared_segment(reader, "COD")?)?;
     allocations.track_temporary_vec(&cod.component_parameters.parameters.precinct_exponents)?;
 
     tile.mct = cod.mct;
@@ -440,7 +446,7 @@ fn apply_tile_qcd(
     tile: &mut Tile<'_>,
     allocations: &mut TileMetadataTransaction<'_>,
 ) -> Result<()> {
-    let qcd = codestream::qcd_marker(reader)?;
+    let qcd = codestream::qcd_marker(&mut codestream::declared_segment(reader, "QCD")?)?;
     allocations.track_temporary_vec(&qcd.step_sizes)?;
 
     let component_count = tile.component_infos.len();
