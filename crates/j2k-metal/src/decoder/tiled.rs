@@ -672,10 +672,10 @@ fn decode_sole_group(
     if bytes > budget {
         // The codestream carries more coded data than the estimate: decode
         // it in two groups instead, without keeping the plan.
-        let (first, second) = whole
+        let halves = whole
             .split()
             .ok_or_else(|| tile_over_budget(bytes, budget))?;
-        return Ok(SoleGroup::Split([first, second]));
+        return Ok(SoleGroup::Split(halves.into()));
     }
     record_planned_group_bytes(bytes);
     if !direct {
