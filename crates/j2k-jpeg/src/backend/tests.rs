@@ -118,6 +118,49 @@ impl<'a> Rgb420Fixture<'a> {
     }
 }
 
+struct OwnedRgb420Fixture {
+    y_top: Vec<u8>,
+    y_bottom: Vec<u8>,
+    cb: [Vec<u8>; 3],
+    cr: [Vec<u8>; 3],
+}
+
+impl OwnedRgb420Fixture {
+    fn patterned(width: usize) -> Self {
+        let chroma_width = width.div_ceil(2);
+        let wrapping_indices = |len| (0..=u8::MAX).cycle().take(len);
+        let row = |len, multiplier: u8, addend: u8| {
+            wrapping_indices(len)
+                .map(|index| index.wrapping_mul(multiplier).wrapping_add(addend))
+                .collect()
+        };
+        let inverse = |len, multiplier: u8| {
+            wrapping_indices(len)
+                .map(|index| 255u8.wrapping_sub(index.wrapping_mul(multiplier)))
+                .collect()
+        };
+        Self {
+            y_top: row(width, 37, 11),
+            y_bottom: inverse(width, 19),
+            cb: [
+                row(chroma_width, 17, 41),
+                row(chroma_width, 29, 13),
+                row(chroma_width, 43, 7),
+            ],
+            cr: [11, 23, 31].map(|multiplier| inverse(chroma_width, multiplier)),
+        }
+    }
+
+    fn borrowed(&self) -> Rgb420Fixture<'_> {
+        Rgb420Fixture::new(
+            &self.y_top,
+            Some(&self.y_bottom),
+            self.cb.each_ref().map(Vec::as_slice),
+            self.cr.each_ref().map(Vec::as_slice),
+        )
+    }
+}
+
 fn assert_ycbcr_rows_match_scalar(
     label: &str,
     y: &[u8],
@@ -554,82 +597,32 @@ fn backend_scalar_420_row_pair_handles_missing_bottom_row() {
 }
 
 #[test]
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "the synthetic byte pattern intentionally wraps the bounded row index"
-)]
 fn backend_scalar_420_cropped_row_pair_matches_full_width_crop() {
     let backend = backend_for_kind(super::BackendKind::Scalar);
-    let width = 73usize;
-    let crop_start = 3usize;
-    let crop_width = 53usize;
-    let chroma_width = width.div_ceil(2);
-    let y_top: Vec<u8> = (0..width)
-        .map(|i| ((i as u8).wrapping_mul(37)).wrapping_add(11))
-        .collect();
-    let y_bot: Vec<u8> = (0..width)
-        .map(|i| 255u8.wrapping_sub((i as u8).wrapping_mul(19)))
-        .collect();
-    let prev_cb: Vec<u8> = (0..chroma_width)
-        .map(|i| ((i as u8).wrapping_mul(17)).wrapping_add(41))
-        .collect();
-    let curr_cb: Vec<u8> = (0..chroma_width)
-        .map(|i| ((i as u8).wrapping_mul(29)).wrapping_add(13))
-        .collect();
-    let next_cb: Vec<u8> = (0..chroma_width)
-        .map(|i| ((i as u8).wrapping_mul(43)).wrapping_add(7))
-        .collect();
-    let prev_cr: Vec<u8> = (0..chroma_width)
-        .map(|i| 255u8.wrapping_sub((i as u8).wrapping_mul(11)))
-        .collect();
-    let curr_cr: Vec<u8> = (0..chroma_width)
-        .map(|i| 255u8.wrapping_sub((i as u8).wrapping_mul(23)))
-        .collect();
-    let next_cr: Vec<u8> = (0..chroma_width)
-        .map(|i| 255u8.wrapping_sub((i as u8).wrapping_mul(31)))
-        .collect();
-
+    let (width, crop_start, crop_width) = (73usize, 3usize, 53usize);
+    let fixture = OwnedRgb420Fixture::patterned(width);
     let mut expected_top = vec![0u8; width * 3];
-    let mut expected_bot = vec![0u8; width * 3];
-    scalar::fill_rgb_row_pair_from_420(rgb420_pair!(
-        &y_top,
-        Some(&y_bot),
-        &prev_cb,
-        &curr_cb,
-        &next_cb,
-        &prev_cr,
-        &curr_cr,
-        &next_cr,
-        &mut expected_top,
-        Some(&mut expected_bot),
-    ));
-
+    let mut expected_bottom = vec![0u8; width * 3];
+    scalar::fill_rgb_row_pair_from_420(
+        fixture
+            .borrowed()
+            .request(&mut expected_top, Some(&mut expected_bottom)),
+    );
     let mut actual_top = vec![0u8; crop_width * 3];
-    let mut actual_bot = vec![0u8; crop_width * 3];
-    backend.fill_rgb_row_pair_from_420_cropped(rgb420_cropped_pair!(
-        &y_top,
-        Some(&y_bot),
-        &prev_cb,
-        &curr_cb,
-        &next_cb,
-        &prev_cr,
-        &curr_cr,
-        &next_cr,
+    let mut actual_bottom = vec![0u8; crop_width * 3];
+    backend.fill_rgb_row_pair_from_420_cropped(fixture.borrowed().cropped_request(
         crop_start,
         crop_width,
         &mut actual_top,
-        Some(&mut actual_bot),
+        Some(&mut actual_bottom),
     ));
-
-    let crop_bytes = crop_width * 3;
-    let crop_byte_start = crop_start * 3;
     assert_eq!(
         actual_top,
-        expected_top[crop_byte_start..crop_byte_start + crop_bytes]
+        expected_top[crop_start * 3..(crop_start + crop_width) * 3]
     );
     assert_eq!(
-        actual_bot,
-        expected_bot[crop_byte_start..crop_byte_start + crop_bytes]
+        actual_bottom,
+        expected_bottom[crop_start * 3..(crop_start + crop_width) * 3]
     );
 }
 
@@ -892,44 +885,12 @@ fn avx2_420_cropped_row_pair_matches_scalar_reference() {
         return;
     }
 
-    let width = 73usize;
-    let crop_start = 3usize;
-    let crop_width = 53usize;
-    let chroma_width = width.div_ceil(2);
-    let y_top: Vec<u8> = (0..width)
-        .map(|i| (x86_fixture_byte(i).wrapping_mul(37)).wrapping_add(11))
-        .collect();
-    let y_bot: Vec<u8> = (0..width)
-        .map(|i| 255u8.wrapping_sub(x86_fixture_byte(i).wrapping_mul(19)))
-        .collect();
-    let prev_cb: Vec<u8> = (0..chroma_width)
-        .map(|i| (x86_fixture_byte(i).wrapping_mul(17)).wrapping_add(41))
-        .collect();
-    let curr_cb: Vec<u8> = (0..chroma_width)
-        .map(|i| (x86_fixture_byte(i).wrapping_mul(29)).wrapping_add(13))
-        .collect();
-    let next_cb: Vec<u8> = (0..chroma_width)
-        .map(|i| (x86_fixture_byte(i).wrapping_mul(43)).wrapping_add(7))
-        .collect();
-    let prev_cr: Vec<u8> = (0..chroma_width)
-        .map(|i| 255u8.wrapping_sub(x86_fixture_byte(i).wrapping_mul(11)))
-        .collect();
-    let curr_cr: Vec<u8> = (0..chroma_width)
-        .map(|i| 255u8.wrapping_sub(x86_fixture_byte(i).wrapping_mul(23)))
-        .collect();
-    let next_cr: Vec<u8> = (0..chroma_width)
-        .map(|i| 255u8.wrapping_sub(x86_fixture_byte(i).wrapping_mul(31)))
-        .collect();
-
+    let (width, crop_start, crop_width) = (73usize, 3usize, 53usize);
+    let fixture = OwnedRgb420Fixture::patterned(width);
     assert_rgb420_cropped_pair_matches_scalar(
         "AVX2 cropped 4:2:0 pair",
         super::BackendKind::Avx2,
-        Rgb420Fixture::new(
-            &y_top,
-            Some(&y_bot),
-            [&prev_cb, &curr_cb, &next_cb],
-            [&prev_cr, &curr_cr, &next_cr],
-        ),
+        fixture.borrowed(),
         crop_start,
         crop_width,
     );
@@ -1122,43 +1083,10 @@ fn neon_420_row_pair_matches_scalar_reference_for_tail_widths() {
 
 #[cfg(target_arch = "aarch64")]
 #[test]
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "the synthetic byte pattern intentionally wraps the bounded row index"
-)]
 fn neon_420_row_pair_matches_scalar_reference_across_multiple_chunks() {
     for len in [31usize, 63, 127, 257, 511] {
-        let y_top: Vec<u8> = (0..len)
-            .map(|i| ((i as u8).wrapping_mul(37)).wrapping_add(11))
-            .collect();
-        let y_bot: Vec<u8> = (0..len)
-            .map(|i| 255u8.wrapping_sub((i as u8).wrapping_mul(19)))
-            .collect();
-        let chroma_len = len.div_ceil(2);
-        let prev_cb: Vec<u8> = (0..chroma_len)
-            .map(|i| ((i as u8).wrapping_mul(17)).wrapping_add(41))
-            .collect();
-        let curr_cb: Vec<u8> = (0..chroma_len)
-            .map(|i| ((i as u8).wrapping_mul(29)).wrapping_add(13))
-            .collect();
-        let next_cb: Vec<u8> = (0..chroma_len)
-            .map(|i| ((i as u8).wrapping_mul(43)).wrapping_add(7))
-            .collect();
-        let prev_cr: Vec<u8> = (0..chroma_len)
-            .map(|i| 255u8.wrapping_sub((i as u8).wrapping_mul(11)))
-            .collect();
-        let curr_cr: Vec<u8> = (0..chroma_len)
-            .map(|i| 255u8.wrapping_sub((i as u8).wrapping_mul(23)))
-            .collect();
-        let next_cr: Vec<u8> = (0..chroma_len)
-            .map(|i| 255u8.wrapping_sub((i as u8).wrapping_mul(31)))
-            .collect();
-        let fixture = Rgb420Fixture::new(
-            &y_top,
-            Some(&y_bot),
-            [&prev_cb, &curr_cb, &next_cb],
-            [&prev_cr, &curr_cr, &next_cr],
-        );
+        let owned = OwnedRgb420Fixture::patterned(len);
+        let fixture = owned.borrowed();
         assert_rgb420_pair_matches_scalar(
             "NEON 16k-1 multi-chunk 4:2:0 pair",
             super::BackendKind::Neon,
@@ -1229,49 +1157,13 @@ fn neon_420_row_pair_handles_missing_bottom_row() {
 
 #[cfg(target_arch = "aarch64")]
 #[test]
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "the synthetic byte pattern intentionally wraps the bounded row index"
-)]
 fn neon_420_cropped_row_pair_matches_scalar_reference_across_chunks() {
-    let width = 73usize;
-    let crop_start = 3usize;
-    let crop_width = 53usize;
-    let chroma_width = width.div_ceil(2);
-    let y_top: Vec<u8> = (0..width)
-        .map(|i| ((i as u8).wrapping_mul(37)).wrapping_add(11))
-        .collect();
-    let y_bot: Vec<u8> = (0..width)
-        .map(|i| 255u8.wrapping_sub((i as u8).wrapping_mul(19)))
-        .collect();
-    let prev_cb: Vec<u8> = (0..chroma_width)
-        .map(|i| ((i as u8).wrapping_mul(17)).wrapping_add(41))
-        .collect();
-    let curr_cb: Vec<u8> = (0..chroma_width)
-        .map(|i| ((i as u8).wrapping_mul(29)).wrapping_add(13))
-        .collect();
-    let next_cb: Vec<u8> = (0..chroma_width)
-        .map(|i| ((i as u8).wrapping_mul(43)).wrapping_add(7))
-        .collect();
-    let prev_cr: Vec<u8> = (0..chroma_width)
-        .map(|i| 255u8.wrapping_sub((i as u8).wrapping_mul(11)))
-        .collect();
-    let curr_cr: Vec<u8> = (0..chroma_width)
-        .map(|i| 255u8.wrapping_sub((i as u8).wrapping_mul(23)))
-        .collect();
-    let next_cr: Vec<u8> = (0..chroma_width)
-        .map(|i| 255u8.wrapping_sub((i as u8).wrapping_mul(31)))
-        .collect();
-
+    let (width, crop_start, crop_width) = (73usize, 3usize, 53usize);
+    let fixture = OwnedRgb420Fixture::patterned(width);
     assert_rgb420_cropped_pair_matches_scalar(
         "NEON cropped 4:2:0 pair",
         super::BackendKind::Neon,
-        Rgb420Fixture::new(
-            &y_top,
-            Some(&y_bot),
-            [&prev_cb, &curr_cb, &next_cb],
-            [&prev_cr, &curr_cr, &next_cr],
-        ),
+        fixture.borrowed(),
         crop_start,
         crop_width,
     );
