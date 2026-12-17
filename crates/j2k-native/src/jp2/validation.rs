@@ -11,11 +11,13 @@ pub(super) fn validate_codestream_file_kind(
     file_kind: Jp2FileKind,
     header: &crate::j2c::Header<'_>,
 ) -> Result<()> {
-    let high_throughput = header.component_infos.iter().any(|component| {
-        component
-            .code_block_style()
-            .uses_high_throughput_block_coding()
-    });
+    // HTDECLARED permits a codestream with only classic code blocks.
+    let high_throughput = header.declares_part15
+        || header.component_infos.iter().any(|component| {
+            component
+                .code_block_style()
+                .uses_high_throughput_block_coding()
+        });
     match (file_kind, high_throughput) {
         (Jp2FileKind::Jph, false) | (Jp2FileKind::Jp2, true) => {
             bail!(FormatError::InvalidFileType);

@@ -1163,6 +1163,7 @@ mod tests {
             plm_packet_lengths: vec![],
             ppm_packets: vec![],
             skipped_resolution_levels: 0,
+            declares_part15: false,
             strict: false,
             partial: false,
         };

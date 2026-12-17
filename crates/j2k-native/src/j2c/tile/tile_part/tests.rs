@@ -74,6 +74,7 @@ pub(super) fn header() -> Header<'static> {
         plm_packet_lengths: Vec::new(),
         ppm_packets: Vec::new(),
         skipped_resolution_levels: 0,
+        declares_part15: false,
         strict: true,
         partial: false,
     }
