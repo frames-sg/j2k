@@ -10,6 +10,7 @@ mod walk;
 
 pub(crate) use markers::count_scan_markers;
 pub(crate) use types::ParsedHeader;
+pub(crate) use validation::parse_dri_payload;
 pub(crate) use walk::{parse_header, parse_header_with_external_live, parse_info};
 
 #[cfg(test)]

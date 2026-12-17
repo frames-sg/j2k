@@ -210,6 +210,26 @@ pub(crate) fn next_marker_after_entropy(
     }
 }
 
+/// SOI, EOI, TEM and the eight restart markers have no length field.
+pub(crate) const fn is_standalone_marker(code: u8) -> bool {
+    matches!(code, 0x01 | 0xd0..=0xd9)
+}
+
+pub(crate) fn check_soi(bytes: &[u8]) -> Result<(), JpegError> {
+    match bytes {
+        [0xFF, 0xD8, ..] => Ok(()),
+        [_, found, ..] => Err(JpegError::UnexpectedMarker {
+            offset: 0,
+            expected: MarkerKind::Soi,
+            found: *found,
+        }),
+        short => Err(JpegError::Truncated {
+            offset: 0,
+            expected: 2 - short.len(),
+        }),
+    }
+}
+
 impl<'a> MarkerWalker<'a> {
     pub(crate) fn new(bytes: &'a [u8]) -> Self {
         Self {
@@ -222,19 +242,7 @@ impl<'a> MarkerWalker<'a> {
     /// Read and consume the SOI marker (`FFD8`). Must be called before
     /// `next_marker`.
     pub(crate) fn read_soi(&mut self) -> Result<(), JpegError> {
-        if self.bytes.len() < 2 {
-            return Err(JpegError::Truncated {
-                offset: self.pos,
-                expected: 2 - self.bytes.len(),
-            });
-        }
-        if self.bytes[0] != 0xFF || self.bytes[1] != 0xD8 {
-            return Err(JpegError::UnexpectedMarker {
-                offset: 0,
-                expected: MarkerKind::Soi,
-                found: self.bytes[1],
-            });
-        }
+        check_soi(self.bytes)?;
         self.pos = 2;
         self.soi_seen = true;
         Ok(())
@@ -280,21 +288,16 @@ impl<'a> MarkerWalker<'a> {
         let marker_offset = self.pos - 1; // safe: we consumed ≥1 0xFF
         self.pos += 1;
 
-        match code {
-            // Standalone markers have no length field. Let the header
-            // parser reject a second SOI or a stray stuffing byte.
-            0x00 | 0x01 | 0xD0..=0xD8 => {
-                return Ok(Some(Marker {
-                    code,
-                    offset: marker_offset,
-                    payload: &[],
-                }));
-            }
-            // EOI: end of image — terminates header walk.
-            0xD9 => {
-                return Ok(None);
-            }
-            _ => {}
+        if code == 0xd9 {
+            return Ok(None);
+        }
+        // The header parser diagnoses a duplicate SOI or stray stuffing.
+        if code == 0 || is_standalone_marker(code) {
+            return Ok(Some(Marker {
+                code,
+                offset: marker_offset,
+                payload: &[],
+            }));
         }
 
         // Length-prefixed marker (including SOS).

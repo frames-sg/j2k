@@ -28,12 +28,17 @@ pub(super) fn validate_scan_parameters(
     Ok(())
 }
 
-pub(super) const fn normalize_restart_interval(interval: u16) -> Option<u16> {
-    if interval == 0 {
-        None
-    } else {
-        Some(interval)
-    }
+/// A DRI payload holds a two-byte interval in MCUs. Zero disables restarts.
+pub(crate) fn parse_dri_payload(payload: &[u8], offset: usize) -> Result<Option<u16>, JpegError> {
+    let &[high, low] = payload else {
+        return Err(JpegError::InvalidSegmentLength {
+            offset,
+            marker: 0xdd,
+            length: u16::try_from(payload.len().saturating_add(2)).unwrap_or(u16::MAX),
+        });
+    };
+    let interval = u16::from_be_bytes([high, low]);
+    Ok((interval != 0).then_some(interval))
 }
 
 #[expect(
