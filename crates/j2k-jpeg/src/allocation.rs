@@ -91,6 +91,23 @@ pub(crate) fn ensure_allocation_bytes(requested: usize) -> Result<(), JpegError>
     Ok(())
 }
 
+pub(crate) fn ensure_phase_capacity(
+    initial: usize,
+    additional: usize,
+    cap: usize,
+) -> Result<(), JpegError> {
+    let requested = initial
+        .checked_add(additional)
+        .ok_or(JpegError::MemoryCapExceeded {
+            requested: usize::MAX,
+            cap,
+        })?;
+    if requested > cap {
+        return Err(JpegError::MemoryCapExceeded { requested, cap });
+    }
+    Ok(())
+}
+
 pub(crate) fn try_vec_with_capacity<T>(capacity: usize) -> Result<Vec<T>, JpegError> {
     checked_allocation_bytes::<T>(capacity)?;
     let values = try_host_vec_with_capacity(capacity).map_err(host_allocation_error)?;

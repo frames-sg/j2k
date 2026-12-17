@@ -8,10 +8,12 @@ use super::super::super::{
     checked_scratch_len, JpegError, PreparedDecodePlan, PreparedProgressivePlan, SofKind,
 };
 use crate::allocation::{
-    checked_add_allocation_bytes, checked_allocation_bytes, try_vec_filled_with_live_budget,
+    checked_add_allocation_bytes, checked_allocation_bytes, ensure_phase_capacity,
+    try_vec_filled_with_live_budget,
 };
 use crate::entropy::progressive::ProgressiveDctBlocks;
 
+#[derive(Default)]
 pub(in crate::decoder::extended12) struct Extended12Plane {
     pub(in crate::decoder::extended12) pixels: Vec<u16>,
     pub(in crate::decoder::extended12) stride: usize,
@@ -45,48 +47,17 @@ fn allocate_plane(
     })
 }
 
-fn allocate_three_planes(
-    specs: [Extended12PlaneSpec; 3],
-    initial_live_bytes: usize,
+fn allocate_planes<const N: usize>(
+    specs: [Extended12PlaneSpec; N],
+    mut live_bytes: usize,
     cap: usize,
-) -> Result<[Extended12Plane; 3], JpegError> {
-    let planned = preflight_plane_specs(&specs)?;
-    ensure_phase_capacity(initial_live_bytes, planned, cap)?;
-    let mut live_bytes = initial_live_bytes;
-    Ok([
-        allocate_plane(specs[0], &mut live_bytes, cap)?,
-        allocate_plane(specs[1], &mut live_bytes, cap)?,
-        allocate_plane(specs[2], &mut live_bytes, cap)?,
-    ])
-}
-
-fn allocate_four_planes(
-    specs: [Extended12PlaneSpec; 4],
-    initial_live_bytes: usize,
-    cap: usize,
-) -> Result<[Extended12Plane; 4], JpegError> {
-    let planned = preflight_plane_specs(&specs)?;
-    ensure_phase_capacity(initial_live_bytes, planned, cap)?;
-    let mut live_bytes = initial_live_bytes;
-    Ok([
-        allocate_plane(specs[0], &mut live_bytes, cap)?,
-        allocate_plane(specs[1], &mut live_bytes, cap)?,
-        allocate_plane(specs[2], &mut live_bytes, cap)?,
-        allocate_plane(specs[3], &mut live_bytes, cap)?,
-    ])
-}
-
-fn ensure_phase_capacity(initial: usize, additional: usize, cap: usize) -> Result<(), JpegError> {
-    let requested = initial
-        .checked_add(additional)
-        .ok_or(JpegError::MemoryCapExceeded {
-            requested: usize::MAX,
-            cap,
-        })?;
-    if requested > cap {
-        return Err(JpegError::MemoryCapExceeded { requested, cap });
+) -> Result<[Extended12Plane; N], JpegError> {
+    ensure_phase_capacity(live_bytes, preflight_plane_specs(&specs)?, cap)?;
+    let mut planes = core::array::from_fn(|_| Extended12Plane::default());
+    for (plane, spec) in planes.iter_mut().zip(specs) {
+        *plane = allocate_plane(spec, &mut live_bytes, cap)?;
     }
-    Ok(())
+    Ok(planes)
 }
 
 fn plane_capacity_bytes(planes: &[Extended12Plane]) -> Result<usize, JpegError> {
@@ -158,18 +129,11 @@ fn sequential_plane_specs<const N: usize>(
     Ok(specs)
 }
 
-pub(super) fn extended12_planes_for_sequential_plan(
+pub(super) fn extended12_planes_for_sequential_plan<const N: usize>(
     plan: &PreparedDecodePlan,
     sof: SofKind,
-) -> Result<[Extended12Plane; 3], JpegError> {
-    allocate_three_planes(sequential_plane_specs(plan, sof)?, 0, plan.scratch_bytes)
-}
-
-pub(super) fn extended12_four_component_planes_for_sequential_plan(
-    plan: &PreparedDecodePlan,
-    sof: SofKind,
-) -> Result<[Extended12Plane; 4], JpegError> {
-    allocate_four_planes(sequential_plane_specs(plan, sof)?, 0, plan.scratch_bytes)
+) -> Result<[Extended12Plane; N], JpegError> {
+    allocate_planes(sequential_plane_specs(plan, sof)?, 0, plan.scratch_bytes)
 }
 
 fn progressive_plane_specs<const N: usize>(
@@ -195,22 +159,11 @@ fn progressive_plane_specs<const N: usize>(
     Ok(specs)
 }
 
-pub(super) fn progressive12_color_planes(
+pub(super) fn progressive12_color_planes<const N: usize>(
     plan: &PreparedProgressivePlan,
     initial_live_bytes: usize,
-) -> Result<[Extended12Plane; 3], JpegError> {
-    allocate_three_planes(
-        progressive_plane_specs(plan)?,
-        initial_live_bytes,
-        plan.scratch_bytes,
-    )
-}
-
-pub(super) fn progressive12_four_component_planes(
-    plan: &PreparedProgressivePlan,
-    initial_live_bytes: usize,
-) -> Result<[Extended12Plane; 4], JpegError> {
-    allocate_four_planes(
+) -> Result<[Extended12Plane; N], JpegError> {
+    allocate_planes(
         progressive_plane_specs(plan)?,
         initial_live_bytes,
         plan.scratch_bytes,

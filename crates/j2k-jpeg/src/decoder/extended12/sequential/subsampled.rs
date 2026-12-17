@@ -5,7 +5,7 @@
 use super::super::super::{
     merged_warnings, scaled_rect_covering, DecodeOutcome, Decoder, DownscaleFactor, JpegError, Rect,
 };
-use super::super::planes::decode_extended12_color_planes;
+use super::super::planes::decode_extended12_planes;
 use super::super::sampling::{extended12_color_sampling, Extended12ColorSampling};
 use super::super::writers::{
     write_extended12_color420_planes_region, write_extended12_color422_planes_region,
@@ -34,7 +34,7 @@ impl Decoder<'_> {
 
         let output_rect = scaled_rect_covering(roi, downscale)?;
         let scan_bytes = &self.bytes[self.plan.scan_offset..];
-        let (planes, scan_warnings) = decode_extended12_color_planes(
+        let (planes, scan_warnings) = decode_extended12_planes::<3>(
             self.backend,
             &self.plan,
             scan_bytes,
