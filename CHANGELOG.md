@@ -145,7 +145,7 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
-- CUDA now rejects lossless JPEG 2000 images when the header cannot
+- CUDA and Metal reject lossless JPEG 2000 images when the header cannot
   guarantee exact wavelet and color transforms on the GPU. Automatic
   selection uses the CPU for those images.
 

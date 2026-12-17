@@ -97,6 +97,10 @@ fn complete_device_result(
             reason: crate::MetalDirectFallbackReason::UnsupportedPlan,
             ..
         })) => false,
+        // A precision refusal on one tile must not reject its neighbours.
+        // Let the individual routes decide which device each request can use.
+        #[cfg(target_os = "macos")]
+        Some(Err(error)) if crate::routing::needs_integer_decode(&error) => false,
         Some(Ok(surfaces)) => {
             if !complete_batch_surfaces(completions, requests, surfaces) {
                 complete_device_failure(

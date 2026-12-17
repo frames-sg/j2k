@@ -6,8 +6,14 @@ use crate::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExplicitMetalRejection {
-    UnsupportedFormat { fmt: PixelFormat },
+    UnsupportedFormat {
+        fmt: PixelFormat,
+    },
     PrecisionAboveSixteen,
+    /// The header of a reversible stream doesn't prove its 5/3 and colour
+    /// transform values within 2^24, which the device transforms hold
+    /// exactly in `f32`.
+    ReversibleTransformsNotExact,
 }
 
 impl ExplicitMetalRejection {
@@ -17,7 +23,7 @@ impl ExplicitMetalRejection {
             Self::UnsupportedFormat { .. } => {
                 j2k_core::CapabilityRejection::unsupported_operation(reason)
             }
-            Self::PrecisionAboveSixteen => {
+            Self::PrecisionAboveSixteen | Self::ReversibleTransformsNotExact => {
                 j2k_core::CapabilityRejection::unsupported_bit_depth(reason)
             }
         })
@@ -34,6 +40,9 @@ impl ExplicitMetalRejection {
             Self::PrecisionAboveSixteen => {
                 "J2K Metal decode supports component precisions of at most 16 bits"
             }
+            Self::ReversibleTransformsNotExact => {
+                "J2K Metal decode: reversible transform values may exceed 2^24; the device transforms are not exact for this stream"
+            }
         }
     }
 
@@ -41,6 +50,7 @@ impl ExplicitMetalRejection {
         match self {
             Self::UnsupportedFormat { .. } => "unsupported_format",
             Self::PrecisionAboveSixteen => "precision_above_sixteen",
+            Self::ReversibleTransformsNotExact => "reversible_transforms_not_exact",
         }
     }
 }

@@ -6,6 +6,7 @@ mod classic_split;
 mod decode_stage_profile;
 mod fused_store;
 mod grouping;
+mod hook_exactness;
 mod ht_zero_rects;
 mod hybrid;
 mod hybrid_support;

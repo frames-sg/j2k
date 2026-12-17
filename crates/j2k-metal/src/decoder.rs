@@ -52,14 +52,20 @@ pub(crate) fn prepare_full_grayscale_direct_plan_with_session(
     session: &MetalBackendSession,
 ) -> Result<Arc<crate::engine::PreparedDirectGrayscalePlan>, Error> {
     let mut decoder = J2kDecoder::new(input)?;
-    decoder
-        .ensure_prepared_direct_gray_plan_with_session(fmt, session)?
-        .ok_or_else(|| Error::MetalDirectFallback {
+    match decoder.ensure_prepared_direct_gray_plan_with_session(fmt, session)? {
+        Some(plan) => Ok(plan),
+        // A multi-tile image takes no plan here; one whose transforms aren't
+        // proven exact takes no Metal route at all.
+        None if decoder.transforms_not_proven_exact() => {
+            Err(crate::routing::reversible_transforms_rejection())
+        }
+        None => Err(Error::MetalDirectFallback {
             message: format!(
                 "explicit J2K MetalDirect destination could not build a full grayscale plan; fmt={fmt:?}"
             ),
             reason: MetalDirectFallbackReason::UnsupportedPlan,
-        })
+        }),
+    }
 }
 
 #[cfg(test)]

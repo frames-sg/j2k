@@ -337,6 +337,11 @@ impl J2kDecoder<'_> {
             None => self.ensure_prepared_direct_gray_plan()?,
         };
         let Some(plan) = plan else {
+            // A multi-tile image takes no plan here; one whose transforms
+            // aren't proven exact takes no Metal route at all.
+            if self.transforms_not_proven_exact() {
+                return Err(crate::routing::reversible_transforms_rejection());
+            }
             return Err(Error::MetalDirectFallback {
                 message: format!(
                     "explicit J2K MetalDirect repeated batch does not support {fmt:?}"
@@ -439,6 +444,9 @@ impl J2kDecoder<'_> {
                 reason: MetalDirectFallbackReason::UnsupportedPlan,
                 ..
             }) => self.decode_repeated_cpu_to_surfaces(fmt, count),
+            Err(error) if crate::routing::needs_integer_decode(&error) => {
+                self.decode_repeated_cpu_to_surfaces(fmt, count)
+            }
             result => result,
         }
     }
@@ -470,6 +478,9 @@ impl J2kDecoder<'_> {
                 reason: MetalDirectFallbackReason::UnsupportedPlan,
                 ..
             }) => self.decode_repeated_cpu_to_surfaces(fmt, count),
+            Err(error) if crate::routing::needs_integer_decode(&error) => {
+                self.decode_repeated_cpu_to_surfaces(fmt, count)
+            }
             result => result,
         }
     }

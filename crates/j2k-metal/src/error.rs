@@ -267,8 +267,15 @@ impl CodecError for Error {
     }
 }
 
+/// A native decode failure as the adapter reports it. A plan builder's
+/// refusal of a stream whose `f32` reversible transforms its header doesn't
+/// prove exact is the capability rejection an explicit Metal decode of it
+/// returns, from every route.
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) fn native_decode_error(error: NativeDecodeError) -> Error {
+    if crate::routing::is_native_transforms_not_exact(&error) {
+        return crate::routing::reversible_transforms_rejection();
+    }
     Error::NativeDecode {
         context: "native JPEG 2000 backend failed",
         source: NativeBackendError::decode(error),
@@ -341,6 +348,36 @@ mod tests {
         assert!(error.is_unsupported());
         assert!(!error.is_truncated());
         assert!(!error.is_not_implemented());
+    }
+
+    /// A native plan builder refuses a stream whose header doesn't prove the
+    /// `f32` reversible transforms exact; every Metal route maps that refusal
+    /// to the capability rejection, which no route takes as a reason to try
+    /// another. Runs without a device.
+    #[test]
+    fn native_plan_refusal_of_inexact_transforms_is_a_capability_rejection() {
+        let bytes = j2k_test_support::lifting_mismatch_codestream(true, 32, 1);
+        let image =
+            j2k_native::Image::new(&bytes, &j2k_native::DecodeSettings::default()).expect("parse");
+        let Err(native) = image
+            .build_direct_grayscale_plan_with_context(&mut j2k_native::DecoderContext::default())
+        else {
+            panic!("the plan builder takes a stream whose transforms aren't proven");
+        };
+        assert!(
+            crate::routing::is_native_transforms_not_exact(&native),
+            "{native:?}"
+        );
+        let error = native_decode_error(native);
+        assert!(
+            matches!(
+                error,
+                Error::UnsupportedMetalRequest { reason }
+                    if reason.contains("reversible transform values may exceed 2^24")
+            ),
+            "{error:?}"
+        );
+        assert!(error.is_unsupported());
     }
 
     #[test]

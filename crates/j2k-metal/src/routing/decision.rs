@@ -100,6 +100,67 @@ pub(crate) fn precision_rejection() -> Error {
     ExplicitMetalRejection::PrecisionAboveSixteen.error()
 }
 
+/// What `j2k_native` plan builders refuse a reversible stream with when its
+/// header doesn't prove the `f32` 5/3 and colour transforms exact: the
+/// image decoder then decodes it with integers, or checks its decoded
+/// coefficients, and the device transforms would return other samples.
+/// The native error carries it as an unsupported feature, which is not a
+/// `DirectPlanUnsupported` reason to try another route.
+#[cfg(any(test, target_os = "macos"))]
+const NATIVE_PLAN_TRANSFORMS_NOT_EXACT: &str =
+    "reversible transform values may exceed 2^24; the f32 plan transforms are not exact for this stream";
+
+/// Whether `error` is a native plan builder's refusal of a stream whose
+/// `f32` reversible transforms its header doesn't prove exact.
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn is_native_transforms_not_exact(error: &j2k_native::DecodeError) -> bool {
+    matches!(
+        error,
+        j2k_native::DecodeError::Decoding(j2k_native::DecodingError::UnsupportedFeature(what))
+            if *what == NATIVE_PLAN_TRANSFORMS_NOT_EXACT
+    )
+}
+
+/// The capability rejection of an explicit Metal decode of a reversible
+/// stream whose header doesn't prove the device's `f32` transforms exact.
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn reversible_transforms_rejection() -> Error {
+    ExplicitMetalRejection::ReversibleTransformsNotExact.error()
+}
+
+/// Only a refusal before GPU execution can select CPU decoding in Auto.
+#[cfg(target_os = "macos")]
+pub(crate) fn needs_integer_decode(error: &Error) -> bool {
+    matches!(error, Error::UnsupportedMetalRequest { reason } if *reason == ExplicitMetalRejection::ReversibleTransformsNotExact.error_reason())
+}
+
+/// Whether the header of `image` proves every `f32` reversible transform
+/// value of every tile exact, as decode plans require: `false` when the CPU
+/// decoder would decode a tile with integers or check its coefficients.
+/// Automatic selection keeps such images on the CPU, and the routes that
+/// don't build a plan reject them for an explicit Metal request.
+///
+/// # Errors
+/// Returns the tile-header parse error.
+#[cfg(target_os = "macos")]
+pub(crate) fn reversible_transforms_proven_exact(
+    image: &j2k_native::Image<'_>,
+) -> Result<bool, Error> {
+    image
+        .reversible_transforms_fit_f32()
+        .map_err(crate::error::native_decode_error)
+}
+
+/// [`reversible_transforms_proven_exact`] of `bytes`, `true` when they
+/// don't parse: the decode then reports the error.
+#[cfg(target_os = "macos")]
+pub(crate) fn input_transforms_proven_exact(bytes: &[u8]) -> bool {
+    j2k_native::Image::new(bytes, &j2k_native::DecodeSettings::default())
+        .ok()
+        .and_then(|image| image.reversible_transforms_fit_f32().ok())
+        .unwrap_or(true)
+}
+
 pub(crate) fn decision_error(decision: RouteDecision) -> Option<Error> {
     match decision {
         RouteDecision::RejectExplicitMetal { reason } => Some(reason.error()),

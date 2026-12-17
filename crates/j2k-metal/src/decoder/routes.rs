@@ -156,6 +156,21 @@ impl J2kDecoder<'_> {
         check_cpu_output_layout(image, fmt)
     }
 
+    /// Whether this image's header doesn't prove the device's `f32`
+    /// reversible transforms exact (see
+    /// [`routing::reversible_transforms_proven_exact`]): automatic selection
+    /// keeps it on the CPU, and explicit Metal rejects it. An image that
+    /// doesn't parse counts as proven, so that its route reports the error.
+    #[cfg(target_os = "macos")]
+    pub(super) fn transforms_not_proven_exact(&mut self) -> bool {
+        if self.ensure_native_image().is_err() {
+            return false;
+        }
+        self.native_image.as_ref().is_some_and(|image| {
+            routing::reversible_transforms_proven_exact(image).is_ok_and(|proven| !proven)
+        })
+    }
+
     pub(crate) fn decode_op_to_surface_impl(
         &mut self,
         request: MetalDecodeRequest,
@@ -244,7 +259,7 @@ impl J2kDecoder<'_> {
             self.check_output_layout(request.fmt)?;
         }
 
-        match (route, session) {
+        let mut decode = |route| match (route, session) {
             (routing::RouteDecision::CpuHost, _) => match request.op {
                 MetalDecodeOp::Full => self.decode_to_cpu_surface(request.fmt),
                 MetalDecodeOp::Region(_) => self.decode_region_to_cpu_surface(request.fmt, plan),
@@ -312,7 +327,18 @@ impl J2kDecoder<'_> {
             (routing::RouteDecision::MetalUnavailable, _) => {
                 unreachable!("handled by decision_error")
             }
+        };
+        let result = decode(route);
+        // The plan already parsed the tile headers. Route only this precise
+        // refusal back to the CPU, without parsing every good input twice.
+        #[cfg(target_os = "macos")]
+        if request.backend == BackendRequest::Auto
+            && route == routing::RouteDecision::MetalKernel
+            && result.as_ref().is_err_and(routing::needs_integer_decode)
+        {
+            return decode(routing::RouteDecision::CpuHost);
         }
+        result
     }
 }
 
