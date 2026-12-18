@@ -359,6 +359,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Encoding
 
+- Lossless multi-tile encoding can now handle high-contrast tiles that
+  previously exceeded the declared bitplane count. Classic JPEG 2000 and
+  HTJ2K use the same guard-bit count across all tiles.
+  ([#358](https://github.com/frames-sg/j2k/issues/358))
+
 - Metal lossless RGB encoding now honors `ReversibleTransform::None53`
   and leaves the color components independent. Previously, the device
   encoder could apply the reversible color transform even when disabled.

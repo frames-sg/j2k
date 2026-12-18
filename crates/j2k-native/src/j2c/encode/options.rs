@@ -25,7 +25,9 @@ pub struct EncodeOptions {
     pub code_block_width_exp: u8,
     /// Code-block height exponent minus 2 (default: 4, meaning 2^6=64).
     pub code_block_height_exp: u8,
-    /// Number of guard bits, at most 7 (default: 1 for reversible, 2 for irreversible).
+    /// Requested guard bits, at most 7 (default 1 for reversible, 2 for irreversible).
+    /// A lossless multi-tile encode without ROI shifts can increase this count
+    /// if a tile needs more bitplanes than the main header allows.
     pub guard_bits: u8,
     /// Encode using HT block coding (HTJ2K / Part 15) instead of classic EBCOT.
     pub use_ht_block_coding: bool,

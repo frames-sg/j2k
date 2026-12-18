@@ -126,7 +126,11 @@ are rejected and a weight of two is accepted.
 Both option types take the same layout settings:
 
 - `with_tile_size(Some((w, h)))` writes a multi-tile codestream. Tiles don't
-  need to align with the wavelet, code-block, or precinct grids.
+  need to align with the wavelet, code-block, or precinct grids. For a
+  lossless image without region-of-interest shifts, a high-contrast tile
+  can require more bits than the main header declares. In that case the
+  encoder retries the image with one more guard bit for every tile, up to
+  seven. Images that fit on the first pass need no retry.
 - `with_progression` picks one of the five progression orders
   (`J2kProgressionOrder`).
 - `with_marker_segments` adds TLM, PLT, PLM, PPM, PPT, SOP, or EPH markers

@@ -263,13 +263,9 @@ fn multi_tile_encode_preserves_samples_across_wavelet_and_block_boundaries() {
 }
 
 #[test]
-fn multi_tile_lossless_encode_rejects_coefficients_beyond_the_header_exponents() {
-    // A two-pixel full-scale checkerboard makes the 5/3 low-pass overshoot
-    // the nominal bitplane count. A single-tile encode raises its exponents
-    // for it. Every tile shares the main header's exponents, so a tile must
-    // report the overflow instead of coding more bitplanes than they declare.
-    // Only one tile holds the checkerboard, so the error has to come from
-    // that tile, whether it is the first tile or a later one.
+fn multi_tile_lossless_encode_accounts_for_high_contrast_in_any_tile() {
+    // A two-pixel checkerboard makes the 5/3 low pass exceed the nominal
+    // bitplane count. Only one tile needs the extra precision.
     let (width, height, tile) = (64_u32, 64_u32, 32_u32);
     for busy_tile in [(0_u32, 0_u32), (1, 0), (1, 1)] {
         let pixels: Vec<u8> = (0..height)
@@ -300,24 +296,27 @@ fn multi_tile_lossless_encode_rejects_coefficients_beyond_the_header_exponents()
                 .expect("decode the single-tile codestream");
             assert_eq!(decoded, pixels, "{label}");
 
-            let tiled = crate::encode(
-                &pixels,
-                width,
-                height,
-                1,
-                8,
-                false,
-                &options(Some((tile, tile))),
-            )
-            .map(|codestream| codestream.len());
-            assert!(
-                matches!(
-                    tiled,
-                    Err(EncodeError::InvalidInput { what })
-                        if what.contains("magnitude exceeds configured bitplane count")
-                ),
-                "{label}: {tiled:?}"
+            let mut layout = options(Some((tile, tile)));
+            if busy_tile == (1, 1) {
+                layout.write_tlm = true;
+                layout.write_plt = true;
+                layout.tile_part_packet_limit = Some(1);
+            }
+            let tiled = crate::encode(&pixels, width, height, 1, 8, false, &layout)
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            // Some readers ignore tile quantization overrides. The shared
+            // main header must cover even the last tile.
+            let mut reader = BitReader::new(&tiled);
+            assert_eq!(reader.read_marker().unwrap(), markers::SOC);
+            let header = read_header(&mut reader, &DecodeSettings::default(), 0, None).unwrap();
+            assert_eq!(
+                header.component_infos[0].quantization_info.guard_bits, 2,
+                "{label}"
             );
+            let decoded = crate::Image::new(&tiled, &DecodeSettings::default())
+                .and_then(|image| image.decode())
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            assert_eq!(decoded, pixels, "{label}");
         }
     }
 }

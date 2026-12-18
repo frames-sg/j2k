@@ -195,6 +195,17 @@ impl MultiTileLoopPlan {
         &self.child_options
     }
 
+    /// Each guard bit lets every band carry one more magnitude bit.
+    /// Change the child options and the shared main header together.
+    pub(super) fn add_guard_bit(&mut self) -> bool {
+        if self.guard_bits >= j2k_types::MAX_QUANTIZATION_GUARD_BITS {
+            return false;
+        }
+        self.guard_bits += 1;
+        self.child_options.guard_bits = self.guard_bits;
+        true
+    }
+
     pub(super) const fn retained_bytes(&self) -> usize {
         self.retained_bytes
     }
@@ -210,6 +221,11 @@ impl MultiTileLoopPlan {
             child_options,
             retained_bytes: _,
         } = self;
+        let guard_delta = guard_bits.saturating_sub(requested_guard_bits(
+            &child_options,
+            use_mct,
+            request.session.openhtj2k_qfactor().is_some(),
+        ));
         drop(child_options);
         let tile_bytes =
             encoded_tile_parts_retained_bytes(request.tile_bodies, request.tile_bodies.capacity())?;
@@ -236,7 +252,7 @@ impl MultiTileLoopPlan {
             quant_params,
             step_sizes,
             component_step_sizes,
-        } = build_final_plan_owners(request, num_levels, use_mct, guard_bits)?;
+        } = build_final_plan_owners(request, num_levels, use_mct, guard_bits, guard_delta)?;
         let live_construction_bytes = checked_add_bytes(
             tile_bytes,
             checked_add_bytes(
@@ -271,12 +287,8 @@ fn build_final_plan_owners(
     num_levels: u8,
     use_mct: bool,
     guard_bits: u8,
+    guard_delta: u8,
 ) -> NativeEncodePipelineResult<FinalPlanOwners> {
-    let guard_delta = guard_bits.saturating_sub(requested_guard_bits(
-        request.options,
-        use_mct,
-        request.session.openhtj2k_qfactor().is_some(),
-    ));
     let (mut step_sizes, mut component_step_sizes) = build_step_graph(
         request.bit_depth,
         num_levels,
