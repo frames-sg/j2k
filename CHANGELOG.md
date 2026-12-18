@@ -377,6 +377,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Encoding
 
+- PLM output now uses a one-byte count per tile-part so other JPEG 2000
+  decoders can read it. If the packet lengths of a tile-part take more than
+  255 bytes, use PLT or set a tile-part packet limit. PLT no longer splits
+  a packet length across marker segments.
+
 - Lossless multi-tile encoding can now handle high-contrast tiles that
   previously exceeded the declared bitplane count. Classic JPEG 2000 and
   HTJ2K use the same guard-bit count across all tiles.

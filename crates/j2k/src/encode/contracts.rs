@@ -409,6 +409,9 @@ pub enum J2kMarkerSegment {
     /// PLT packet length marker segments.
     Plt,
     /// PLM packet length marker segments.
+    ///
+    /// The packet lengths of each tile-part must fit in 255 bytes. For
+    /// larger lists, use [`Self::Plt`] or set a tile-part packet limit.
     Plm,
     /// PPM packed packet-header marker segments.
     Ppm,
