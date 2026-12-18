@@ -10,6 +10,7 @@ mod fused_last_level;
 mod ht_refinement;
 mod idwt_into_channels;
 mod idwt_window_storage;
+pub(crate) mod lifting_mismatch;
 mod line_region_idwt;
 #[cfg(feature = "parallel")]
 mod multi_segment;
@@ -17,6 +18,7 @@ mod multi_segment;
 mod packet_directory;
 #[cfg(feature = "parallel")]
 mod parallel_bands;
+mod plan_reversible_exactness;
 mod progression_matrix;
 mod reversible_data_check;
 mod reversible_exactness;

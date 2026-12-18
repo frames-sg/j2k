@@ -14,10 +14,11 @@
 
 use alloc::vec::Vec;
 
-use super::reversible_data_check::{
-    coarse_bands_raised, codestream, crafted_codestream, exponent_of_24_bits,
-    with_component_exponents, with_qcd_exponents, HEIGHT, WIDTH,
+use j2k_test_support::{
+    coarse_bands_raised, exponent_of_24_bits, with_component_exponents, with_qcd_exponents,
 };
+
+use super::reversible_data_check::{codestream, crafted_codestream, HEIGHT, WIDTH};
 use crate::j2c::codestream::FORCE_EXACT_INTEGER_DECODE;
 use crate::j2c::keeping_wide_samples;
 use crate::{
@@ -357,8 +358,10 @@ fn streamed_reversible_transforms_past_the_f32_range_decode_like_the_integer_pat
                 None,
                 everywhere,
             );
-            let raised =
-                with_qcd_exponents(&source, coarse_bands_raised(exponent_of_24_bits(&source)));
+            let raised = with_qcd_exponents(
+                &source,
+                coarse_bands_raised(4, exponent_of_24_bits(&source)),
+            );
             let label = alloc::format!("{coder} x{components} coarse bands raised");
             let switches = assert_streams_match_integer_decode(&raised, &label);
             assert!(switches.levels > 0, "{label}: {switches:?}");
@@ -394,7 +397,7 @@ fn streamed_reversible_transforms_past_the_f32_range_decode_like_the_integer_pat
             let raised = with_component_exponents(
                 &source,
                 1,
-                coarse_bands_raised(exponent_of_24_bits(&source)),
+                coarse_bands_raised(4, exponent_of_24_bits(&source)),
             );
             let label = alloc::format!("{coder} x3 mct {mct} one component raised");
             let switches = assert_streams_match_integer_decode(&raised, &label);
@@ -418,8 +421,10 @@ fn streamed_levels_switch_to_integers_partway_down_the_image() {
                 None,
                 |_, y| y >= HEIGHT / 2,
             );
-            let raised =
-                with_qcd_exponents(&source, coarse_bands_raised(exponent_of_24_bits(&source)));
+            let raised = with_qcd_exponents(
+                &source,
+                coarse_bands_raised(4, exponent_of_24_bits(&source)),
+            );
             let label = alloc::format!(
                 "{} x{components} noisy bottom half",
                 if high_throughput { "HT" } else { "classic" }
@@ -443,7 +448,10 @@ fn streamed_tiles_switch_on_their_own_data() {
             Some((64, 64)),
             |x, y| (64..128).contains(&x) && y < 64,
         );
-        let raised = with_qcd_exponents(&source, coarse_bands_raised(exponent_of_24_bits(&source)));
+        let raised = with_qcd_exponents(
+            &source,
+            coarse_bands_raised(4, exponent_of_24_bits(&source)),
+        );
         let label = alloc::format!(
             "{} tiled, one noisy tile",
             if high_throughput { "HT" } else { "classic" }
@@ -479,7 +487,10 @@ fn streamed_rgb8_rows_past_the_f32_range_pack_like_the_integer_path() {
             crate::encode(&pixels, 256, 128, 3, 8, false, &options)
         }
         .expect("encode 8-bit source");
-        let raised = with_qcd_exponents(&source, coarse_bands_raised(exponent_of_24_bits(&source)));
+        let raised = with_qcd_exponents(
+            &source,
+            coarse_bands_raised(4, exponent_of_24_bits(&source)),
+        );
         let image = Image::new(&raised, &DecodeSettings::default()).expect("parse");
         let mut levels = 0;
         for roi in [(0, 0, 256, 128), (30, 20, 150, 90)] {

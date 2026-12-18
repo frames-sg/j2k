@@ -5,9 +5,9 @@
 use super::{
     append_classic_payload_records, append_retained_records,
     color::{build_direct_color_tile_components_plan, DirectColorComponentPlans},
-    color_plan_rects, output_region_rect, payload_record_span, referenced_output_region, tile,
-    tile_intersects_output, validate_and_strip_classic_payload_owners, validate_color_tile,
-    validate_referenced_payload_records, BitReader, ClassicPayloadCollector,
+    color_plan_rects, output_region_rect, parse_plan_tiles, payload_record_span,
+    referenced_output_region, tile_intersects_output, validate_and_strip_classic_payload_owners,
+    validate_color_tile, validate_referenced_payload_records, BitReader, ClassicPayloadCollector,
     DecodeAllocationBudget, DecoderContext, DirectPlanUnsupportedReason, Header,
     HtCodeBlockPayloadRanges, J2kClassicCodeBlockPayload, J2kCodestreamRange, J2kDirectBandId,
     J2kRect, J2kReferencedClassicPlan, J2kReferencedHtj2kPlan, J2kReferencedTileGeometry,
@@ -78,7 +78,7 @@ fn build_referenced_htj2k_color_components_plan<'a, const COMPONENT_COUNT: usize
     ctx.release_reusable_allocations();
     let result = (|| {
         let mut reader = BitReader::with_cancellation(data, ctx.operation_control().cancellation());
-        let parsed_tiles = tile::parse(&mut reader, header, retained_image_bytes)?;
+        let parsed_tiles = parse_plan_tiles(&mut reader, header, retained_image_bytes)?;
         let output_region = referenced_output_region(header, ctx);
         let output_rect = output_region_rect(output_region);
         let mut retained =
@@ -222,7 +222,7 @@ fn build_referenced_classic_color_components_plan<'a, const COMPONENT_COUNT: usi
     ctx.release_reusable_allocations();
     let result = (|| {
         let mut reader = BitReader::with_cancellation(data, ctx.operation_control().cancellation());
-        let parsed_tiles = tile::parse(&mut reader, header, retained_image_bytes)?;
+        let parsed_tiles = parse_plan_tiles(&mut reader, header, retained_image_bytes)?;
         let output_region = referenced_output_region(header, ctx);
         let output_rect = output_region_rect(output_region);
         let mut payloads = Vec::new();

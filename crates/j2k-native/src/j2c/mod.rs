@@ -71,7 +71,7 @@ pub(crate) use decode::{
 };
 pub use decode::{CpuDecodeParallelism, DecoderContext, DecoderWorkspace, DecoderWorkspaceStats};
 pub use recode::Reversible53CoefficientImage;
-pub(crate) use reversible_range::reversible_transforms_fit_f32;
+pub(crate) use reversible_range::{reversible_transforms_fit_f32, PLAN_TRANSFORMS_NOT_EXACT};
 pub(crate) use roi::output_grid_offset;
 #[cfg(feature = "std")]
 pub(crate) use segment::directory::PacketDirectory;

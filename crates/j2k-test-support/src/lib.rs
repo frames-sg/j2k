@@ -26,6 +26,7 @@ mod manifest;
 mod metal;
 mod packet_edits;
 mod pixels;
+mod reversible_streams;
 mod scaled_matrix;
 
 #[cfg(feature = "j2k-native-fixtures")]
@@ -125,6 +126,14 @@ pub use pixels::{
     crop_interleaved_bytes, crop_interleaved_u16, project_scaled_interleaved_u16,
     project_scaled_interleaved_u8, rgb16le_to_rgba16le, rgb16ne_to_opaque_rgba16ne, rgb8_to_rgba8,
     scaled_rect_covering, u16_samples_to_le_bytes, PixelRect,
+};
+#[cfg(feature = "j2k-native-fixtures")]
+pub use reversible_streams::lifting_mismatch_codestream;
+pub use reversible_streams::{
+    coarse_bands_raised, exponent_of_24_bits, lifting_mismatch_image, qcd_coded_bitplanes,
+    qcd_guard_bits, qcd_segment, with_component_exponents, with_component_precision,
+    with_qcd_exponents, with_roi_shift, LiftingMismatchImage, LIFTING_MISMATCH_EXACT,
+    LIFTING_MISMATCH_FULL_SAMPLE, LIFTING_MISMATCH_HALF_SAMPLE,
 };
 pub use scaled_matrix::{scaled_matrix_cases, ScaledMatrixCase, SCALED_MATRIX_DENOMINATORS};
 
