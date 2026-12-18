@@ -133,7 +133,7 @@ fn run() -> Result<(), String> {
         "release-status" => release_status::release_status(env::args().skip(2)),
         "release-cpu" => release_cpu(),
         "release-cuda" => cuda::release_cuda(env::args().skip(2)),
-        "metal-compile" => metal::metal_compile(),
+        "metal-compile" => metal::metal_compile(env::args().skip(2)),
         "release-metal" => metal::release_metal(env::args().skip(2)),
         "coverage" => coverage::coverage(env::args().skip(2)),
         "j2k-ml-package-smoke" => j2k_ml_package_smoke(),
@@ -190,7 +190,7 @@ fn print_help() {
            release-status verify one frozen SHA's scoped T.803 evidence [--sha SHA] [--repository owner/name] [--scope cpu|cuda|metal|all]\n\
            release-cpu   run release-mode CPU codec tests\n\
            release-cuda  run fail-closed CUDA validation, including cuda-ptx, on Linux x86_64 [--mode quick|full]\n\
-           metal-compile compile all Metal targets and run default/pure tests on hosted macOS\n\
+           metal-compile compile all Metal targets and run pure tests on macOS [--mode quick|full]\n\
            release-metal run fail-closed Metal hardware validation on macOS [--mode quick|full]\n\
            coverage      enforce >=80% host-wide or accelerator critical-path coverage [host|metal|cuda] [--base REV]\n\
            j2k-ml-package-smoke compile j2k-ml from an external consumer without third-party path patches\n\

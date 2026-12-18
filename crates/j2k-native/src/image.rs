@@ -30,16 +30,46 @@ use self::allocation::retained_metadata_bytes;
 pub(crate) use self::allocation::{retained_container_metadata_bytes, DecodeOwnerBudget};
 use self::native::{try_clone_color_space, NativeOutputBudget};
 
-/// What [`Image::decode_image_for_rgb8`] leaves to the RGB8 pack: the
-/// deferred MCT, the first component's LL band of a last level the MCT
-/// carries, and the image.
-type Rgb8DecodedImage<'ctx, 'boxes> = (
-    Option<DeferredMct>,
-    &'ctx [f32],
-    [&'ctx mut [f32]; 2],
-    DecodedImage<'ctx, 'boxes>,
-    usize,
-);
+/// Planes and any work left for the interleaved 8-bit pack.
+struct DecodedForU8<'ctx, 'boxes> {
+    image: DecodedImage<'ctx, 'boxes>,
+    retained_bytes: usize,
+    mct: Option<DeferredMct>,
+    gray: Option<(j2c::idwt::LastLevel, j2c::mct::SampleShift)>,
+    first_ll: &'ctx [f32],
+    scratch: [&'ctx mut [f32]; 2],
+}
+
+impl DecodedForU8<'_, '_> {
+    fn pack(&mut self, output: &mut [u8], parallel: bool) -> Result<()> {
+        let Self {
+            image,
+            mct,
+            gray,
+            first_ll,
+            scratch,
+            ..
+        } = self;
+        let [coarse, bands] = scratch;
+        let scratch = [&mut **coarse, &mut **bands];
+        validate_interleaved_output_buffer(image, output)?;
+        if let Some((level, shift)) = gray.take() {
+            let plane = image.decoded_components[0].container.truncated();
+            return native::pack_last_level_gray_native(
+                level,
+                shift,
+                plane,
+                first_ll,
+                scratch,
+                &mut output[..plane.len()],
+                8,
+                false,
+                parallel,
+            );
+        }
+        interleave_and_convert_after_mct(image, output, mct.take(), first_ll, scratch, parallel)
+    }
+}
 
 /// Post-decode owners carried into output conversion. Borrowed plane handoff
 /// adds the current packet cache itself so that it can evict that optional owner.
@@ -844,8 +874,14 @@ impl<'a> Image<'a> {
                 let retained_image_bytes = self.retained_header_metadata_bytes()?;
                 let parallel =
                     self.decode_parallelism(decoder_context, None) == CpuDecodeParallelism::Auto;
-                let (mct, first_ll, scratch, mut decoded_image, retained_image_bytes) =
-                    self.decode_image_for_rgb8(decoder_context, None, retained_image_bytes)?;
+                let mut decoded = self.decode_image_for_u8(
+                    decoder_context,
+                    None,
+                    retained_image_bytes,
+                    parallel,
+                )?;
+                let retained_image_bytes = decoded.retained_bytes;
+                let decoded_image = &mut decoded.image;
                 let component_owner_capacity = decoded_image.decoded_components.capacity();
                 let buffer_size = checked_decode_byte_len3(
                     self.width() as usize,
@@ -865,15 +901,7 @@ impl<'a> Image<'a> {
                 let mut data = Vec::new();
                 try_resize_decode_elements(&mut data, buffer_size, 0_u8)?;
                 budget.include_capacity_overage::<u8>(buffer_size, data.capacity())?;
-                validate_interleaved_output_buffer(&decoded_image, &data)?;
-                interleave_and_convert_after_mct(
-                    &mut decoded_image,
-                    &mut data,
-                    mct,
-                    first_ll,
-                    scratch,
-                    parallel,
-                )?;
+                decoded.pack(&mut data, parallel)?;
                 let bitmap = Bitmap {
                     color_space,
                     data,
@@ -884,7 +912,7 @@ impl<'a> Image<'a> {
                 };
                 NativeOutputBudget::validate_bitmap_pack(
                     retained_image_bytes,
-                    decoded_image.decoded_components,
+                    decoded.image.decoded_components,
                     component_owner_capacity,
                     &bitmap,
                 )?;
@@ -1142,8 +1170,14 @@ impl<'a> Image<'a> {
                 )?;
                 let parallel =
                     decoder_context.cpu_decode_parallelism() == CpuDecodeParallelism::Auto;
-                let (mct, first_ll, scratch, mut decoded_image, retained_image_bytes) =
-                    self.decode_image_for_rgb8(decoder_context, Some(roi), retained_image_bytes)?;
+                let mut decoded = self.decode_image_for_u8(
+                    decoder_context,
+                    Some(roi),
+                    retained_image_bytes,
+                    parallel,
+                )?;
+                let retained_image_bytes = decoded.retained_bytes;
+                let decoded_image = &mut decoded.image;
                 let component_owner_capacity = decoded_image.decoded_components.capacity();
                 let (_x, _y, width, height) = roi;
                 let data_len = checked_decode_byte_len3(
@@ -1164,18 +1198,11 @@ impl<'a> Image<'a> {
                 let mut data = Vec::new();
                 try_resize_decode_elements(&mut data, data_len, 0_u8)?;
                 budget.include_capacity_overage::<u8>(data_len, data.capacity())?;
-                if mct.is_some() {
-                    interleave_and_convert_after_mct(
-                        &mut decoded_image,
-                        &mut data,
-                        mct,
-                        first_ll,
-                        scratch,
-                        parallel,
-                    )?;
+                if decoded.mct.is_some() {
+                    decoded.pack(&mut data, parallel)?;
                 } else {
                     interleave_and_convert_region(
-                        &mut decoded_image,
+                        &mut decoded.image,
                         width as usize,
                         (0, 0, width, height),
                         &mut data,
@@ -1191,7 +1218,7 @@ impl<'a> Image<'a> {
                 };
                 NativeOutputBudget::validate_bitmap_pack(
                     retained_image_bytes,
-                    decoded_image.decoded_components,
+                    decoded.image.decoded_components,
                     component_owner_capacity,
                     &bitmap,
                 )?;
@@ -1265,19 +1292,8 @@ impl<'a> Image<'a> {
             let parallel =
                 self.decode_parallelism(decoder_context, None) == CpuDecodeParallelism::Auto;
             let retained = self.retained_header_metadata_bytes()?;
-            let (mct, first_ll, scratch, mut decoded_image, _retained_image_bytes) =
-                self.decode_image_for_rgb8(decoder_context, None, retained)?;
-            validate_interleaved_output_buffer(&decoded_image, buf)?;
-            interleave_and_convert_after_mct(
-                &mut decoded_image,
-                buf,
-                mct,
-                first_ll,
-                scratch,
-                parallel,
-            )?;
-
-            Ok(())
+            self.decode_image_for_u8(decoder_context, None, retained, parallel)?
+                .pack(buf, parallel)
         })
     }
 
@@ -1320,20 +1336,35 @@ impl<'a> Image<'a> {
         ))
     }
 
-    /// [`Self::decode_image`] for an RGB8 pack. A plain colour image (see
-    /// [`Self::permits_line_region_idwt`]) leaves its inverse MCT, and
-    /// possibly its last IDWT level, to the pack, which receives them with
-    /// the image. Regions keep the streamed IDWT and only defer the MCT.
-    fn decode_image_for_rgb8<'ctx>(
+    /// Leave inverse MCT and, where possible, the final IDWT level to the
+    /// 8-bit pack. Only full-image decodes can defer the final level.
+    fn decode_image_for_u8<'ctx>(
         &self,
         decoder_context: &'ctx mut DecoderContext<'a>,
         output_region: Option<(u32, u32, u32, u32)>,
         retained_baseline_bytes: usize,
-    ) -> Result<Rgb8DecodedImage<'ctx, '_>> {
-        let defer_mct = self.permits_line_region_idwt();
+        parallel: bool,
+    ) -> Result<DecodedForU8<'ctx, '_>> {
+        let plain = self.permits_line_region_idwt();
         #[cfg(test)]
-        let defer_mct = defer_mct && !decoder_context.tile_decode_context.staged_rgb8_pack;
-        decoder_context.set_defer_mct(defer_mct);
+        let plain = plain && !decoder_context.tile_decode_context.staged_rgb8_pack;
+        decoder_context.set_defer_mct(plain);
+        // Small images showed mixed results. Use the fused pack once the
+        // full f32 plane is large enough for the extra traversal to matter.
+        let defer_gray = cfg!(feature = "parallel")
+            && plain
+            && parallel
+            && output_region.is_none()
+            && self.tile_count() == 1
+            && !self.has_alpha
+            && u64::from(self.width()) * u64::from(self.height()) >= 4 * 1024 * 1024
+            && matches!(self.header.component_infos.as_slice(), [info]
+                if info.size_info.precision == 8
+                    && !info.size_info.signed
+                    && info.wavelet_transform() == j2c::codestream::WaveletTransform::Irreversible97);
+        #[cfg(feature = "parallel")]
+        let defer_gray = defer_gray && rayon::current_num_threads() > 1;
+        decoder_context.set_defer_gray_last_level(defer_gray);
         let decoded = self.run_decode(
             decoder_context,
             output_region,
@@ -1342,24 +1373,25 @@ impl<'a> Image<'a> {
             retained_baseline_bytes,
         );
         decoder_context.set_defer_mct(false);
-        let retained_baseline_bytes = decoded?;
+        decoder_context.set_defer_gray_last_level(false);
+        let retained_bytes = decoded?;
         let tile_ctx = &mut decoder_context.tile_decode_context;
-        let mct = tile_ctx.deferred_mct.take();
         let image = self.finish_decoded_image(
             &mut tile_ctx.channel_data,
-            retained_baseline_bytes,
+            retained_bytes,
             tile_ctx.straight_alpha_output,
         )?;
-        Ok((
-            mct,
-            &tile_ctx.idwt_output.coefficients,
-            [
+        Ok(DecodedForU8 {
+            image,
+            retained_bytes,
+            mct: tile_ctx.deferred_mct.take(),
+            gray: tile_ctx.deferred_gray_last_level.take(),
+            first_ll: &tile_ctx.idwt_output.coefficients,
+            scratch: [
                 &mut tile_ctx.idwt_scratch_buffer,
                 &mut tile_ctx.idwt_band_scratch,
             ],
-            image,
-            retained_baseline_bytes,
-        ))
+        })
     }
 
     // Capacity failures can occur after core decoding, while packing or

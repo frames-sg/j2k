@@ -133,9 +133,7 @@ fn window_clipped_region_storage_matches_whole_code_blocks_bit_for_bit() {
                                 clipped_coefficients <= whole_coefficients,
                                 "{label}: {clipped_coefficients} > {whole_coefficients}"
                             );
-                            // At 1/2 resolution the 9/7 margins reach every
-                            // stored block of this small fixture.
-                            if roi == interior && !tiled && reduction == 0 {
+                            if roi == interior && !tiled {
                                 assert!(
                                     clipped_coefficients < whole_coefficients,
                                     "{label}: {clipped_coefficients} >= {whole_coefficients}"

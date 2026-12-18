@@ -84,6 +84,53 @@ fn decode(image: &Image<'_>, roi: (u32, u32, u32, u32), lines: bool) -> Decoded 
 }
 
 #[test]
+fn narrow_regions_match_full_decode_at_every_reduction() {
+    for reversible in [true, false] {
+        let bytes = codestream(1, 8, reversible, false);
+        for reduction in 0..=4 {
+            let image = Image::new_with_reduction(&bytes, &DecodeSettings::strict(), reduction)
+                .expect("parse fixture");
+            let full = image.decode_native().unwrap().data;
+            let (w, h) = (image.width(), image.height());
+            let (x, y) = (w / 2, h / 2);
+            for roi in [
+                (x, y, 1, 1),
+                (x + 1, y, 1, 1),
+                (x, y + 1, 1, 1),
+                (x + 1, y + 1, 1, 1),
+                (0, y, w, 1),
+                (x, 0, 1, h),
+                (0, 0, 1, 1),
+                (w - 1, h - 1, 1, 1),
+            ] {
+                let expected = super::crop_interleaved(&full, w, 1, roi);
+                for lines in [false, true] {
+                    let mut context = DecoderContext::default();
+                    context.set_line_region_idwt(lines);
+                    let region = image
+                        .decode_native_region_with_context(roi, &mut context)
+                        .unwrap();
+                    assert_eq!(
+                        region.data, expected,
+                        "reversible={reversible}, reduction={reduction}, {roi:?}, lines={lines}"
+                    );
+                    if !lines && reduction == 0 && roi == (x, y, 1, 1) {
+                        // Each level halves the previous window (rounding
+                        // outward) before adding two margins of its own.
+                        let side = if reversible { 10 } else { 18 };
+                        let work = context
+                            .tile_decode_context
+                            .debug_counters
+                            .idwt_output_samples;
+                        assert!(work > 0 && work <= 4 * side * side, "{work} samples");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn line_region_idwt_matches_the_whole_window_idwt_bit_for_bit() {
     for (components, bit_depth) in [(1_u8, 8_u8), (3, 8), (1, 12)] {
         for reversible in [true, false] {

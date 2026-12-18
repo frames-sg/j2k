@@ -1575,7 +1575,9 @@ fn region_decode_parses_skipped_precincts_in_shared_scratch() {
             // parsed only to reach it. Only the code-blocks the region reads
             // get layer records; in scratch, the others are not built at all
             // beyond the scratch precincts.
-            for roi in [(SIZE - 12, SIZE - 12, 12, 12), (40, 52, 14, 10)] {
+            // Align the expanded LL window with precinct boundaries. A
+            // partly used LL precinct can itself own unlayered blocks.
+            for roi in [(SIZE - 26, SIZE - 26, 26, 26), (38, 38, 15, 15)] {
                 let mut context = DecoderContext::default();
                 let region = image
                     .decode_native_region_with_context(roi, &mut context)

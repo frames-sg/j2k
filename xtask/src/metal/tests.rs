@@ -79,12 +79,12 @@ fn metal_commands_execute_complete_hermetic_compile_and_release_plans() {
     let _cargo = use_test_cargo_program(recording.program().as_os_str().to_owned());
 
     if cfg!(target_os = "macos") {
-        metal_compile().expect("hermetic Metal compile plan");
+        metal_compile(std::iter::empty()).expect("hermetic Metal compile plan");
         release_metal(std::iter::empty()).expect("hermetic Metal release plan");
     } else {
-        run_metal_compile().expect("platform-independent Metal compile plan");
+        run_metal_compile(ValidationMode::Full).expect("platform-independent Metal compile plan");
         run_release_metal(ValidationMode::Full).expect("platform-independent Metal release plan");
-        assert!(metal_compile().is_err());
+        assert!(metal_compile(std::iter::empty()).is_err());
         assert!(release_metal(std::iter::empty()).is_err());
     }
 
@@ -105,6 +105,24 @@ fn metal_commands_execute_complete_hermetic_compile_and_release_plans() {
     assert!(log.contains("-p j2k-mpsgraph"));
     assert!(log.contains("-p j2k-c"));
     assert!(log.contains("one_thousand_direct_submissions_reuse_one_session"));
+}
+
+#[test]
+fn quick_metal_compile_only_changes_the_test_profile() {
+    let recording = recording_metal_cargo();
+    let _cargo = use_test_cargo_program(recording.program().as_os_str().to_owned());
+
+    run_metal_compile(ValidationMode::Full).expect("full plan");
+    let full = recording.log();
+    run_metal_compile(ValidationMode::Quick).expect("quick plan");
+    let both = recording.log();
+    let quick = both
+        .strip_prefix(&full)
+        .expect("quick commands follow full");
+    assert_eq!(
+        quick,
+        full.replace("test --release ", "test --profile gpu-quick ")
+    );
 }
 
 #[test]

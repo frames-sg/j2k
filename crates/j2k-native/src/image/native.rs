@@ -439,7 +439,7 @@ const PARALLEL_PACK_SAMPLES: usize = 1024;
     clippy::too_many_arguments,
     reason = "single-component fused last-level reconstruction keeps geometry, buffers, and packer explicit"
 )]
-fn pack_last_level_gray_native(
+pub(super) fn pack_last_level_gray_native(
     level: crate::j2c::idwt::LastLevel,
     shift: crate::j2c::mct::SampleShift,
     plane: &[f32],
