@@ -230,6 +230,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   its size when every component shares one subsampling. It previously
   reported the smaller component grid and mapped regions onto it twice.
 
+- Classic JPEG 2000 images decode faster on Apple Silicon by using the
+  packed neighbor flags directly to look up coefficient sign contexts.
+
 - CPU whole-image and streamed region decodes of lossless (reversible) JPEG
   2000 now return exact samples for streams whose quantization exponents let
   the wavelet or colour transform values grow past 2^24, such as corrupt or
