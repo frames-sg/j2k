@@ -145,6 +145,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- Large single-tile 8-bit grayscale images that use the CPU plane decoder
+  can pack output as the final irreversible wavelet level is reconstructed,
+  reducing full-image decode time without changing pixel values.
+
 - CPU region decoding of JPEG 2000 and HTJ2K images reconstructs fewer
   samples outside the requested area, reducing work and temporary storage.
 
