@@ -362,3 +362,76 @@ fn exact_reduction_rejects_a_target_resolution_hint() {
         ))
     ));
 }
+
+#[cfg(feature = "parallel")]
+#[test]
+fn fused_gray8_matches_staged_decode_with_reused_context() {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .expect("decode pool");
+    pool.install(|| {
+        let (width, height) = (2049, 2051);
+        let len = (width * height) as usize;
+        let pixels: Vec<u8> = (0..height)
+            .flat_map(|y| (0..width).map(move |x| ((3 * x + 5 * y) % 251) as u8))
+            .collect();
+        let options = EncodeOptions {
+            reversible: false,
+            irreversible_quantization_scale: 6.0,
+            ..EncodeOptions::default()
+        };
+        let encoded = encode_htj2k(&pixels, width, height, 1, 8, false, &options)
+            .expect("encode lossy grayscale");
+        let image = Image::new(&encoded, &crate::DecodeSettings::default()).expect("parse image");
+        let mut staged = DecoderContext::default();
+        staged.tile_decode_context.staged_rgb8_pack = true;
+        let expected = image
+            .decode_with_context(&mut staged)
+            .expect("staged decode");
+        let staged_samples = staged
+            .tile_decode_context
+            .debug_counters
+            .idwt_output_samples;
+
+        let mut context = DecoderContext::default();
+        let bitmap = image
+            .decode_with_context(&mut context)
+            .expect("fused bitmap");
+        assert_eq!(bitmap.data, expected.data);
+        assert!(
+            context
+                .tile_decode_context
+                .debug_counters
+                .idwt_output_samples
+                < staged_samples
+        );
+
+        let mut output = vec![0xa5; len + 17];
+        image
+            .decode_into(&mut output, &mut context)
+            .expect("fused decode into reused buffer");
+        assert_eq!(&output[..len], expected.data);
+        assert_eq!(&output[len..], &[0xa5; 17]);
+        assert!(
+            context
+                .tile_decode_context
+                .debug_counters
+                .idwt_output_samples
+                < staged_samples
+        );
+
+        context.set_cpu_decode_parallelism(CpuDecodeParallelism::Serial);
+        image
+            .decode_into(&mut output, &mut context)
+            .expect("serial decode with reused context");
+        assert_eq!(&output[..len], expected.data);
+        assert!(
+            context
+                .tile_decode_context
+                .debug_counters
+                .idwt_output_samples
+                >= len
+        );
+    });
+}
