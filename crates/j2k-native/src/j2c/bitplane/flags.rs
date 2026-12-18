@@ -83,6 +83,27 @@ pub(in crate::j2c) fn zero_coding_label(table: &[u8; 512], flags: u32, shift: u3
     table[((flags >> shift) & SIGMA_NEIGHBOURS) as usize]
 }
 
+// The north, west, east and south significance bits already occupy bits
+// 1, 3, 5 and 7 of the window. Put each sign in the bit below it and
+// translate to Table D.3's pair order and encoding once at compile time.
+static SIGN_WINDOW: [(u8, u8); 256] = {
+    let mut table = [(0, 0); 256];
+    let mut window = 0;
+    while window < 256 {
+        let mut index = 0;
+        let mut shift = 0;
+        while shift < 8 {
+            // Table D.3 uses 0 for insignificant, 1 for positive, 2 for negative.
+            let pair = (window >> shift) & 3;
+            index = (index << 2) | if pair < 2 { 0 } else { pair - 1 };
+            shift += 2;
+        }
+        table[window] = SIGN_CONTEXT_LOOKUP[index];
+        window += 1;
+    }
+    table
+};
+
 /// Sign-coding context label and XOR bit (Table D.3) for the row whose window
 /// starts at bit `shift`, from the column word and its left and right neighbors.
 #[expect(
@@ -92,18 +113,18 @@ pub(in crate::j2c) fn zero_coding_label(table: &[u8; 512], flags: u32, shift: u3
 #[inline(always)]
 pub(in crate::j2c) fn sign_coding_label(flags: u32, left: u32, right: u32, shift: u32) -> (u8, u8) {
     let window = flags >> shift;
-    let significances = (((window >> 1) & 1) << 6)
-        | (((window >> 3) & 1) << 4)
-        | (((window >> 5) & 1) << 2)
-        | ((window >> 7) & 1);
-    // The sign of row - 1 is bit 18 for row 0 and 19 + 3 * (row - 1) after.
-    let north_sign_bit = if shift == 0 { 18 } else { 16 + shift };
-    let signs = (((flags >> north_sign_bit) & 1) << 6)
-        | (((left >> (19 + shift)) & 1) << 4)
-        | (((right >> (19 + shift)) & 1) << 2)
-        | ((flags >> (22 + shift)) & 1);
-    let merged = ((significances & signs) << 1) | (significances & !signs);
-    SIGN_CONTEXT_LOOKUP[merged as usize]
+    // The stripe above supplies row zero's north sign in bit 18.
+    let north = if shift == 0 {
+        flags >> 18
+    } else {
+        window >> 16
+    };
+    let index = (window & 0xaa)
+        | (north & 1)
+        | ((window >> 16) & 64)
+        | ((left >> shift >> 17) & 4)
+        | ((right >> shift >> 15) & 16);
+    SIGN_WINDOW[index as usize]
 }
 
 /// Record that the row at window shift `shift` (three times the row) of the

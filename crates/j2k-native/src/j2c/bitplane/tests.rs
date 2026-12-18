@@ -622,6 +622,34 @@ fn vertically_causal_context_masks_only_the_next_stripe_neighbor() {
 }
 
 #[test]
+fn packed_sign_context_matches_all_neighbor_combinations() {
+    // Center the target in a padded 3-column, 3-stripe block so its north
+    // and south neighbors can cross either stripe boundary.
+    for y in 4_u32..8 {
+        for mut pattern in 0_u32..81 {
+            let mut flags = [0_u32; 25];
+            let mut index = 0_usize;
+            for (x, row) in [(2, y - 1), (1, y), (3, y), (2, y + 1)] {
+                let state = pattern % 3;
+                pattern /= 3;
+                index = (index << 2) | state as usize;
+                if state != 0 {
+                    let i = (1 + row as usize / 4) * 5 + x;
+                    let mut own = flags[i];
+                    set_significant(&mut flags, &mut own, i, 5, 3 * (row % 4), state - 1);
+                    flags[i] = own;
+                }
+            }
+            assert_eq!(
+                sign_coding_label(flags[12], flags[11], flags[13], 3 * (y % 4)),
+                j2k_codec_math::classic::SIGN_CONTEXT_LOOKUP[index],
+                "row {y}, context index {index}"
+            );
+        }
+    }
+}
+
+#[test]
 fn packed_column_contexts_match_per_coefficient_contexts() {
     // Random significance and sign patterns, including stripe edges, a short
     // final stripe, and block borders, recorded through both bookkeeping

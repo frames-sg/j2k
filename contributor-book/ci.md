@@ -20,7 +20,7 @@ decides which of the other jobs are needed.
 | Minimum supported Rust | always | Checks the workspace and a `j2k-native` build with default features disabled on the MSRV. Checks the CUDA device crates with the CUDA-Oxide compiler. |
 | Rust quality | Rust changes | `cargo xtask fmt`, `clippy`, `clippy-strict`, `test`, `release-integrity`, `repo-lint`, and `x86-codegen-audit`. |
 | Documentation | documentation changes | `cargo xtask doc`, `release-integrity`, `public-support`, and `repo-lint`. |
-| Metal compile and pure tests | changes that can affect Metal | `cargo xtask metal-compile` on hosted macOS. |
+| Metal compile and pure tests | changes that can affect Metal | `cargo xtask metal-compile --mode quick` on hosted macOS. |
 | Public API review | changes that can affect a published API | `cargo xtask stable-api` and `cargo xtask semver` on macOS (see [Public API changes](public-api.md)). |
 | C/C++ API | changes that can affect `j2k-c` | Tests, packages, and builds the C and C++ consumers against the package on Ubuntu and macOS. |
 | GPU evidence policy | always | Requires a GPU validation run for the head commit when the change can affect CUDA or Metal. |
@@ -85,9 +85,12 @@ The quick jobs run `cargo xtask release-cuda --mode quick` and
 `cargo xtask release-metal --mode quick`. Both fail on a skipped runtime test
 or a missing device (see [Testing](testing.md#gpu-tests)). `release-cuda`
 first rebuilds the CUDA kernels from source and fails if the prebuilt PTX in
-the crates differs. Hosted macOS only
-runs `cargo xtask metal-compile`, which compiles everything and runs the tests
-that need no GPU.
+the crates differs.
+
+On hosted macOS, `cargo xtask metal-compile` runs Clippy and the tests
+that need no GPU. Pull requests use `--mode quick` to build the same tests
+and doctests with the `gpu-quick` profile. Full validation uses the default
+`release` profile.
 
 A release candidate needs one dispatch with `target=all` and `mode=full` for
 its exact commit, in which `GPU / CUDA full release validation` and

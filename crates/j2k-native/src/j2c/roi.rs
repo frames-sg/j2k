@@ -134,15 +134,13 @@ impl RoiPlan {
                 continue;
             }
 
+            let margin = roi_required_output_margin(component_info.wavelet_transform());
             let mut required_output = final_window;
             for local_decomposition_idx in (0..active_len).rev() {
                 let decomposition_idx =
                     tile_decompositions.decompositions.start + local_decomposition_idx;
                 let decomposition = &decompositions[local_decomposition_idx];
-                let expanded = required_output.expanded_within(
-                    roi_required_output_margin(component_info.wavelet_transform()),
-                    decomposition.rect,
-                );
+                let expanded = required_output.expanded_within(margin, decomposition.rect);
                 plan.add_idwt_window(decomposition_idx, expanded);
 
                 let ll_window = plan.add_idwt_input_windows(decomposition, expanded, storage);
@@ -267,15 +265,8 @@ fn low_band_rect(output_rect: IntRect) -> IntRect {
     )
 }
 
-fn native_wavelet_transform(transform: WaveletTransform) -> crate::J2kWaveletTransform {
-    match transform {
-        WaveletTransform::Reversible53 => crate::J2kWaveletTransform::Reversible53,
-        WaveletTransform::Irreversible97 => crate::J2kWaveletTransform::Irreversible97,
-    }
-}
-
 pub(crate) fn roi_required_output_margin(transform: WaveletTransform) -> u32 {
-    crate::idwt_required_output_margin(native_wavelet_transform(transform))
+    crate::idwt_required_output_margin(transform.into())
 }
 
 fn required_region_from_int_rect(rect: IntRect) -> J2kRequiredBandRegion {
