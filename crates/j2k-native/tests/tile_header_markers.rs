@@ -1006,6 +1006,243 @@ fn tile_part_coc_takes_precedence_over_tile_part_cod_in_either_order() {
     }
 }
 
+/// A tile-part COD whose Lcod (12) leaves out the precinct byte its Scod
+/// declares, followed by a tile-part QCD. The COD is malformed, as the same
+/// COD in the main header is, so decoding fails instead of reading the QCD
+/// marker as the precinct byte and skipping the QCD.
+#[test]
+fn tile_part_cod_missing_its_precinct_byte_is_rejected() {
+    let style = Style {
+        levels: 0,
+        ..IRREVERSIBLE
+    };
+    let original = encode_fixture(SINGLE_TILE, 1, style, None);
+    let qcd = main_header_segment(&original, QCD);
+    let other_qcd = with_other_mantissas(&qcd);
+    let mut only_qcd = original.clone();
+    insert_tile_part_segments(&mut only_qcd, 0, &other_qcd);
+    assert_decode_differs(&only_qcd, &original, "tile-part QCD alone");
+
+    let mut cod = main_header_segment(&original, COD);
+    assert_eq!(cod.len(), 14, "no precinct bytes");
+    cod[4] |= 0x01; // Scod: precincts follow
+    let mut patched = original.clone();
+    insert_tile_part_segments(&mut patched, 0, &[cod, other_qcd].concat());
+
+    let decoded =
+        Image::new(&patched, &DecodeSettings::default()).and_then(|image| image.decode_native());
+    assert!(
+        decoded.is_err(),
+        "a tile-part COD that runs into the next marker must not decode"
+    );
+}
+
+/// `segment` with `extra` after its fields, counted in its length.
+fn with_trailing_bytes(segment: &[u8], extra: &[u8]) -> Vec<u8> {
+    let extra_len = u16::try_from(extra.len()).expect("extra bytes fit a segment");
+    let len = u16::from_be_bytes([segment[2], segment[3]]) + extra_len;
+    let mut longer = segment.to_vec();
+    longer[2..4].copy_from_slice(&len.to_be_bytes());
+    longer.extend_from_slice(extra);
+    longer
+}
+
+/// A tile-part COD or QCD whose length counts bytes after its fields is read
+/// by that length: the fields are used and the bytes after them skipped,
+/// even when they look like a marker.
+#[test]
+fn tile_part_cod_and_qcd_longer_than_their_fields_decode() {
+    for style in [REVERSIBLE, IRREVERSIBLE] {
+        let original = encode_fixture(SINGLE_TILE, 3, style, None);
+        let mut other_main = original.clone();
+        swap_main_header_wavelet(&mut other_main);
+        assert_decode_differs(&other_main, &original, "main-header COD");
+        let cod = with_trailing_bytes(&main_header_segment(&original, COD), &[0, 0xFF, 0x93]);
+        let mut patched = other_main;
+        insert_tile_part_segments(&mut patched, 0, &cod);
+        assert_decodes_match(&patched, &original, &format!("{style:?}: long COD"));
+    }
+
+    let original = encode_fixture(SINGLE_TILE, 3, IRREVERSIBLE, None);
+    let qcd = main_header_segment(&original, QCD);
+    let at = main_header_segment_offset(&original, QCD);
+    let mut other_main = original.clone();
+    other_main[at..at + qcd.len()].copy_from_slice(&with_other_mantissas(&qcd));
+    assert_decode_differs(&other_main, &original, "main-header QCD");
+    // One byte more is an odd scalar expounded payload: half a step.
+    for extra in [&[0x00][..], &[0x00, 0xFF, 0x93]] {
+        let mut patched = other_main.clone();
+        insert_tile_part_segments(&mut patched, 0, &with_trailing_bytes(&qcd, extra));
+        assert_decodes_match(&patched, &original, &format!("QCD with {extra:02X?}"));
+    }
+    // A scalar derived QCD reads one step whatever its length says.
+    let derived = [0xFF, QCD, 0x00, 0x05, (qcd[4] & 0xE0) | 1, qcd[5], qcd[6]];
+    let mut exact = other_main.clone();
+    insert_tile_part_segments(&mut exact, 0, &derived);
+    let mut padded = other_main;
+    insert_tile_part_segments(
+        &mut padded,
+        0,
+        &with_trailing_bytes(&derived, &[0x12, 0x34]),
+    );
+    assert_decodes_match(&padded, &exact, "scalar derived QCD with a spare step");
+}
+
+/// A tile-part COD or QCD whose fields run past its length is rejected, even
+/// when the bytes after the segment would complete them.
+#[test]
+fn tile_part_cod_and_qcd_fields_past_their_length_are_rejected() {
+    let style = Style {
+        levels: 0,
+        ..IRREVERSIBLE
+    };
+    let original = encode_fixture(SINGLE_TILE, 1, style, None);
+    let mut cod = main_header_segment(&original, COD);
+    assert_eq!(cod.len(), 14, "no precinct bytes");
+    cod[4] |= 0x01; // Scod: precincts follow; Lcod still ends before them.
+    cod.push(0x77); // A precinct byte after the segment.
+    let qcd = main_header_segment(&original, QCD);
+    // A scalar derived QCD whose Lqcd 4 ends before its step.
+    let derived = [0xFF, QCD, 0x00, 0x04, (qcd[4] & 0xE0) | 1, qcd[5], qcd[6]];
+    for (case, segment) in [("COD", &cod[..]), ("QCD", &derived[..])] {
+        let mut patched = original.clone();
+        insert_tile_part_segments(&mut patched, 0, segment);
+        let decoded = Image::new(&patched, &DecodeSettings::default())
+            .and_then(|image| image.decode_native());
+        assert!(decoded.is_err(), "{case}: fields past the segment's length");
+    }
+}
+
+/// Of two CODs, two QCDs or two COCs for one component in one tile-part
+/// header, the last one is used.
+#[test]
+fn the_last_of_repeated_tile_part_coding_segments_wins() {
+    let style = Style {
+        mct: false,
+        ..IRREVERSIBLE
+    };
+    let original = encode_fixture(SINGLE_TILE, 3, style, None);
+    let cod = main_header_segment(&original, COD);
+    let mut other_cod = cod.clone();
+    swap_wavelet(&mut other_cod);
+    let qcd = main_header_segment(&original, QCD);
+    let other_qcd = with_other_mantissas(&qcd);
+    let coc = coc_from_cod(&cod, 1);
+    let mut coc_with_other_wavelet = coc.clone();
+    swap_wavelet(&mut coc_with_other_wavelet);
+
+    for (case, other, own) in [
+        ("COD", &other_cod, &cod),
+        ("QCD", &other_qcd, &qcd),
+        ("COC", &coc_with_other_wavelet, &coc),
+    ] {
+        let mut last_is_other = original.clone();
+        insert_tile_part_segments(
+            &mut last_is_other,
+            0,
+            &[own.clone(), other.clone()].concat(),
+        );
+        assert_decode_differs(&last_is_other, &original, &format!("{case}: other last"));
+        let mut last_is_own = original.clone();
+        insert_tile_part_segments(
+            &mut last_is_own,
+            0,
+            &[other.clone(), other.clone(), own.clone()].concat(),
+        );
+        assert_decodes_match(&last_is_own, &original, &format!("{case}: own last"));
+    }
+}
+
+/// Tile-part COC and QCC segments are read by their lengths, as COD and QCD
+/// are: bytes after the fields are skipped, even when they look like a
+/// marker.
+#[test]
+fn tile_part_coc_and_qcc_longer_than_their_fields_decode() {
+    let style = Style {
+        mct: false,
+        ..IRREVERSIBLE
+    };
+    let original = encode_fixture(SINGLE_TILE, 3, style, None);
+    let coc = coc_from_cod(&main_header_segment(&original, COD), 1);
+    let mut other_wavelet = coc.clone();
+    swap_wavelet(&mut other_wavelet);
+    let qcd = main_header_segment(&original, QCD);
+    let qcc = qcc_from_qcd(&qcd, 1);
+    let other_steps = qcc_from_qcd(&with_other_mantissas(&qcd), 1);
+
+    for (case, main, own) in [("COC", &other_wavelet, &coc), ("QCC", &other_steps, &qcc)] {
+        let mut other_main = original.clone();
+        insert_after_main_header_segment(&mut other_main, QCD, main);
+        assert_decode_differs(&other_main, &original, &format!("main-header {case}"));
+        for extra in [&[0x00][..], &[0x00, 0xFF, 0x93]] {
+            let mut patched = other_main.clone();
+            insert_tile_part_segments(&mut patched, 0, &with_trailing_bytes(own, extra));
+            assert_decodes_match(&patched, &original, &format!("{case} with {extra:02X?}"));
+        }
+    }
+}
+
+/// A tile-part COC or QCC whose fields run past its length is rejected, even
+/// when the bytes after the segment would complete them.
+#[test]
+fn tile_part_coc_and_qcc_fields_past_their_length_are_rejected() {
+    let original = encode_fixture(SINGLE_TILE, 1, IRREVERSIBLE, None);
+    // COC for component 0: Scoc says precincts follow, five levels, 9/7, and
+    // Lcoc 9 ends before the six precinct bytes that follow it anyway.
+    let mut coc = vec![
+        0xFF, COC, 0x00, 0x09, 0x00, 0x01, 0x05, 0x04, 0x04, 0x00, 0x00,
+    ];
+    coc.extend_from_slice(&[0x77; 6]);
+    let qcd = main_header_segment(&original, QCD);
+    // A scalar derived QCC whose Lqcc 5 ends before its step.
+    let qcc = [
+        0xFF,
+        QCC,
+        0x00,
+        0x05,
+        0x00,
+        (qcd[4] & 0xE0) | 1,
+        qcd[5],
+        qcd[6],
+    ];
+    for (case, segment) in [("COC", &coc[..]), ("QCC", &qcc[..])] {
+        let mut patched = original.clone();
+        insert_tile_part_segments(&mut patched, 0, segment);
+        let decoded = Image::new(&patched, &DecodeSettings::default())
+            .and_then(|image| image.decode_native());
+        assert!(decoded.is_err(), "{case}: fields past the segment's length");
+    }
+}
+
+/// Thousands of COC and QCC segments for one component in one tile-part
+/// header: the last of each is the one used.
+#[test]
+fn thousands_of_repeated_tile_part_coc_and_qcc_decode_as_the_last() {
+    let style = Style {
+        mct: false,
+        ..IRREVERSIBLE
+    };
+    let original = encode_fixture(SINGLE_TILE, 3, style, None);
+    let coc = coc_from_cod(&main_header_segment(&original, COD), 1);
+    let mut other_wavelet = coc.clone();
+    swap_wavelet(&mut other_wavelet);
+    let qcd = main_header_segment(&original, QCD);
+    let qcc = qcc_from_qcd(&qcd, 1);
+    let other_steps = qcc_from_qcd(&with_other_mantissas(&qcd), 1);
+    let repeated = [other_wavelet.clone(), other_steps.clone()]
+        .concat()
+        .repeat(5000);
+
+    let mut own_last = original.clone();
+    insert_tile_part_segments(&mut own_last, 0, &[&repeated[..], &coc, &qcc].concat());
+    assert_decodes_match(&own_last, &original, "own COC and QCC last");
+
+    let mut other_last = original.clone();
+    let segments = [&coc[..], &qcc, &repeated].concat();
+    insert_tile_part_segments(&mut other_last, 0, &segments);
+    assert_decode_differs(&other_last, &original, "other COC and QCC last");
+}
+
 #[test]
 fn tile_part_qcc_takes_precedence_over_tile_part_qcd_in_either_order() {
     let original = encode_fixture(SINGLE_TILE, 3, IRREVERSIBLE, None);
