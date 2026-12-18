@@ -74,6 +74,8 @@ struct Decoded {
     streamed: bool,
     channel_bytes: usize,
     peak_bytes: usize,
+    #[cfg(feature = "parallel")]
+    tier1_bytes: usize,
     #[cfg_attr(
         not(feature = "parallel"),
         expect(dead_code, reason = "only the pool band tests compare the counters")
@@ -137,6 +139,8 @@ fn decode_planes(image: &Image<'_>, roi: (u32, u32, u32, u32)) -> Decoded {
         streamed: false,
         channel_bytes: peak.channels,
         peak_bytes: peak.total(),
+        #[cfg(feature = "parallel")]
+        tier1_bytes: peak.tier1,
         pool_components: counters.pool_band_components,
         decoded_blocks: counters.decoded_code_blocks,
         skipped_blocks: counters.skipped_code_blocks,
@@ -189,6 +193,8 @@ fn decode_rows_with(
         streamed: context.tile_decode_context.stream_rows,
         channel_bytes: peak.channels,
         peak_bytes: peak.total(),
+        #[cfg(feature = "parallel")]
+        tier1_bytes: peak.tier1,
         pool_components: counters.pool_band_components,
         decoded_blocks: counters.decoded_code_blocks,
         skipped_blocks: counters.skipped_code_blocks,
@@ -300,6 +306,53 @@ fn row_sink_matches_component_planes_bit_for_bit() {
                 let parallel = decode_rows(&image, roi, CpuDecodeParallelism::Auto);
                 assert_eq!(parallel.planes, planes.planes, "{label}: parallel");
             }
+        }
+    }
+}
+
+/// A tight crop can leave little coded data in one colour component. The
+/// shared executor still has the other components' bands to keep it busy.
+#[cfg(feature = "parallel")]
+#[test]
+fn sparse_component_keeps_a_busy_region_on_the_pool() {
+    let mut pixels = noisy_pixels(3);
+    for pixel in pixels.as_chunks_mut::<3>().0 {
+        pixel[2] &= 1;
+    }
+    let bytes = encode(
+        &pixels,
+        WIDTH,
+        HEIGHT,
+        3,
+        8,
+        false,
+        &EncodeOptions {
+            reversible: true,
+            use_mct: false,
+            num_decomposition_levels: 3,
+            code_block_height_exp: 3,
+            ..EncodeOptions::default()
+        },
+    )
+    .expect("encode sparse component");
+    let image = Image::new(&bytes, &DecodeSettings::strict()).unwrap();
+    let roi = (21, 13, 161, 131);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    let serial = decode_rows(&image, roi, CpuDecodeParallelism::Serial);
+    for (cutoff, pooled) in [(crate::j2c::MIN_BAND_WORK, 3), (usize::MAX, 0)] {
+        let rows = pool.install(|| {
+            decode_rows_with(&image, roi, CpuDecodeParallelism::Auto, |ctx| {
+                ctx.tile_decode_context.band_work_cutoff = cutoff;
+            })
+        });
+        assert_eq!(rows.planes, serial.planes);
+        assert_eq!(rows.pool_components, pooled);
+        if pooled == 0 {
+            // Declining the pool must not leave worker workspaces live.
+            assert_eq!(rows.tier1_bytes, serial.tier1_bytes);
         }
     }
 }

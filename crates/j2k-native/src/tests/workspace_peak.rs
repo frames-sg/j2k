@@ -19,6 +19,10 @@ fn decode_context(bytes: &[u8], roi: Option<(u32, u32, u32, u32)>) -> DecoderCon
     }
     match roi {
         Some(roi) => {
+            // Measure the window buffers even when the last level fits
+            // directly in the output planes.
+            context.set_line_region_idwt(false);
+            context.tile_decode_context.separate_last_idwt_level = true;
             image
                 .decode_region_with_context(roi, &mut context)
                 .expect("region decode");

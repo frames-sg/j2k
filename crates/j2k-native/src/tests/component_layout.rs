@@ -334,3 +334,53 @@ fn high_bit_component_at_a_time_decode_matches_the_whole_tile_layout() {
         }
     }
 }
+
+/// The last packet is outside the middle crop's wavelet support. All
+/// routes must skip it there and reject its missing EPH at the far corner.
+#[test]
+fn region_and_direct_plan_agree_on_packet_damage() {
+    let pixels = gradient_pixels(64, 64, 1);
+    for reversible in [true, false] {
+        for ht in [true, false] {
+            let options = EncodeOptions {
+                num_decomposition_levels: 1,
+                code_block_width_exp: 0,
+                code_block_height_exp: 0,
+                precinct_exponents: alloc::vec![(3, 3); 2],
+                write_eph: true,
+                ..options(reversible, ht, false)
+            };
+            let clean = encode(&pixels, 64, 64, 1, 8, false, &options).unwrap();
+            let mut damaged = clean.clone();
+            let last = damaged.windows(2).rposition(|m| m == [0xff, 0x92]).unwrap();
+            damaged[last + 1] = 0;
+
+            for (bytes, intact) in [(&clean, true), (&damaged, false)] {
+                let image = Image::new(bytes, &DecodeSettings::strict()).unwrap();
+                for x in [0, 63, 42] {
+                    let roi = (x, x, 1, 1);
+                    let expected = intact || x != 63;
+                    let mut ctx = DecoderContext::default();
+                    let native = image
+                        .decode_region_components_with_context(roi, &mut ctx)
+                        .is_ok();
+                    let hooked = image
+                        .decode_region_components_with_ht_decoder(
+                            &mut ctx,
+                            roi,
+                            &mut DecliningDecoder,
+                        )
+                        .is_ok();
+                    let direct = image
+                        .build_direct_grayscale_plan_region_with_context(&mut ctx, roi)
+                        .is_ok();
+                    assert_eq!(
+                        [native, hooked, direct],
+                        [expected; 3],
+                        "reversible={reversible}, ht={ht}, intact={intact}, roi={roi:?}"
+                    );
+                }
+            }
+        }
+    }
+}
