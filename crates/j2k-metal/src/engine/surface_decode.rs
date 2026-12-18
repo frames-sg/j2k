@@ -15,12 +15,25 @@ use super::{
 use crate::error::native_decode_error;
 use crate::{Error, Surface};
 
+/// The native integer path bypasses Metal reconstruction hooks. Reject
+/// this route before decoding when the header cannot prove the device
+/// transforms exact. Only automatic selection can use the CPU instead.
+#[cfg(target_os = "macos")]
+fn require_exact_device_transforms(image: &NativeImage<'_>) -> Result<(), Error> {
+    if crate::routing::reversible_transforms_proven_exact(image)? {
+        Ok(())
+    } else {
+        Err(crate::routing::reversible_transforms_rejection())
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn decode_image_to_surface<'a>(
     image: &NativeImage<'a>,
     context: &mut NativeDecoderContext<'a>,
     fmt: PixelFormat,
 ) -> Result<Surface, Error> {
+    require_exact_device_transforms(image)?;
     with_runtime(|runtime| {
         let mut code_block_decoder = MetalCodeBlockDecoder::default();
         // The planes are packed to integer surfaces, so irreversible samples
@@ -50,6 +63,7 @@ pub(crate) fn decode_image_region_to_surface<'a>(
     fmt: PixelFormat,
     roi: Rect,
 ) -> Result<Surface, Error> {
+    require_exact_device_transforms(image)?;
     with_runtime(|runtime| {
         let mut code_block_decoder = MetalCodeBlockDecoder::default();
         let decoded = image

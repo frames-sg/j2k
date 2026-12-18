@@ -136,6 +136,11 @@ impl MetalBatchDecoder {
             return Ok(plan);
         }
         if !image.is_full_resolution_image() {
+            // `j2k` withholds the offset plan of a stream whose header doesn't
+            // prove the `f32` reversible transforms exact; say so.
+            if !crate::routing::input_transforms_proven_exact(image.bytes()) {
+                return Err(crate::routing::reversible_transforms_rejection());
+            }
             let reason = if asynchronous {
                 "J2K Metal asynchronous external ROI/reduction requires a prepared HTJ2K offset plan"
             } else {
@@ -235,6 +240,11 @@ impl MetalBatchDecoder {
     ) -> Result<Arc<crate::engine::PreparedDirectColorPlan>, Error> {
         self.prepared_color_plan_for_image(image, fmt)?
             .ok_or_else(|| {
+                // `j2k` withholds the offset plan of a stream whose header
+                // doesn't prove the `f32` reversible transforms exact.
+                if !crate::routing::input_transforms_proven_exact(image.bytes()) {
+                    return crate::routing::reversible_transforms_rejection();
+                }
                 let reason = if matches!(
                     fmt,
                     PixelFormat::Rgba8 | PixelFormat::Rgba16 | PixelFormat::RgbaI16

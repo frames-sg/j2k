@@ -32,13 +32,16 @@ pub(super) enum TiledPlanScope<'s> {
 }
 
 /// The planner's result, or `None` for an error that means the image can't
-/// take the multi-tile route rather than that the codestream is invalid.
+/// take the multi-tile route rather than that the codestream is invalid. A
+/// stream whose `f32` reversible transforms its header doesn't prove exact
+/// takes no Metal route, so its refusal is returned.
 fn planned<T>(plan: j2k_native::Result<T>) -> Result<Option<T>, Error> {
     match plan {
         Ok(plan) => Ok(Some(plan)),
         Err(error)
-            if crate::direct::is_unsupported_direct_plan_error(&error)
-                || matches!(error.classify(), DecodeErrorClass::Unsupported { .. }) =>
+            if !crate::routing::is_native_transforms_not_exact(&error)
+                && (crate::direct::is_unsupported_direct_plan_error(&error)
+                    || matches!(error.classify(), DecodeErrorClass::Unsupported { .. })) =>
         {
             Ok(None)
         }
