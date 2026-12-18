@@ -231,6 +231,11 @@ pub(super) fn native_color_inputs(
                 None => None,
             };
             if referenced_plan.is_none() && referenced_classic_plan.is_none() {
+                // `j2k` withholds the offset plan of a stream whose header
+                // doesn't prove the `f32` reversible transforms exact.
+                if !crate::decoder::input_transforms_proven_exact(image.bytes()) {
+                    return Err(crate::error::reversible_transforms_rejection());
+                }
                 return Err(Error::capability_rejected(
                     j2k_core::CapabilityRejection::missing_prepared_plan(
                         "exact CUDA color batch requires a supported prepared device plan",

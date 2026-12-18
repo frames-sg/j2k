@@ -145,6 +145,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- CUDA now rejects lossless JPEG 2000 images when the header cannot
+  guarantee exact wavelet and color transforms on the GPU. Automatic
+  selection uses the CPU for those images.
+
 - Direct and referenced JPEG 2000 decode plans reject lossless images when
   the header cannot guarantee exact arithmetic in 32-bit floating point.
   Use the image decoder for these files. It can switch to integer arithmetic
