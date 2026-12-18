@@ -126,12 +126,18 @@ pub struct J2kIdwtRequiredInputWindows {
     pub hh: J2kRequiredBandRegion,
 }
 
-/// Return the conservative output margin used when back-propagating IDWT ROI windows.
+/// Output samples required on each side of a region at one inverse wavelet level.
+///
+/// Each lifting step reads immediate neighbours, so an artificial edge can
+/// affect at most one more sample per step on either axis. Scaling is
+/// pointwise. Expand before splitting by parity and repeat at each coarser
+/// level. The CPU, decoder hooks and direct plans must use the same support
+/// so they agree on which packets the region needs.
 #[must_use]
 pub const fn idwt_required_output_margin(transform: J2kWaveletTransform) -> u32 {
     match transform {
-        J2kWaveletTransform::Reversible53 => 16,
-        J2kWaveletTransform::Irreversible97 => 40,
+        J2kWaveletTransform::Reversible53 => 2,
+        J2kWaveletTransform::Irreversible97 => 4,
     }
 }
 
@@ -289,11 +295,11 @@ mod tests {
     fn idwt_required_output_margin_matches_transform_support() {
         assert_eq!(
             idwt_required_output_margin(J2kWaveletTransform::Reversible53),
-            16
+            2
         );
         assert_eq!(
             idwt_required_output_margin(J2kWaveletTransform::Irreversible97),
-            40
+            4
         );
     }
 

@@ -63,13 +63,6 @@ pub(crate) fn output_grid_offset(size_data: &SizeData) -> (u32, u32) {
     )
 }
 
-/// Direct plans and decoder hooks must keep the windows expected by external backends.
-#[derive(Clone, Copy)]
-pub(crate) enum RoiBackend {
-    Native,
-    External,
-}
-
 #[derive(Debug)]
 #[expect(
     clippy::struct_field_names,
@@ -97,7 +90,6 @@ impl RoiPlan {
         header: &Header<'_>,
         storage: &DecompositionStorage<'_>,
         output_region: OutputRegion,
-        backend: RoiBackend,
         budget: &mut DecodeAllocationBudget,
     ) -> Result<Option<Self>> {
         if !Self::supports_components(&tile.component_infos) {
@@ -142,11 +134,7 @@ impl RoiPlan {
                 continue;
             }
 
-            let transform = component_info.wavelet_transform();
-            let margin = match backend {
-                RoiBackend::Native => roi_required_output_margin(transform),
-                RoiBackend::External => crate::idwt_required_output_margin(transform.into()),
-            };
+            let margin = roi_required_output_margin(component_info.wavelet_transform());
             let mut required_output = final_window;
             for local_decomposition_idx in (0..active_len).rev() {
                 let decomposition_idx =
@@ -277,20 +265,8 @@ fn low_band_rect(output_rect: IntRect) -> IntRect {
     )
 }
 
-/// Support of one inverse transform level, in that level's output samples.
-/// Each lifting step reads the two immediate neighbours. After k steps only
-/// the outer k samples can depend on extension at an artificial window edge.
-/// Scaling is pointwise, and the two axes lift independently. At a real tile
-/// edge the window and full transform use the same symmetric extension.
-///
-/// We expand before splitting into bands, preserving the grid's parity.
-/// The LL input becomes the next coarser level's requested output, so each
-/// level adds its own support even for an odd origin or a reduced decode.
-pub(crate) const fn roi_required_output_margin(transform: WaveletTransform) -> u32 {
-    match transform {
-        WaveletTransform::Reversible53 => 2,
-        WaveletTransform::Irreversible97 => 4,
-    }
+pub(crate) fn roi_required_output_margin(transform: WaveletTransform) -> u32 {
+    crate::idwt_required_output_margin(transform.into())
 }
 
 fn required_region_from_int_rect(rect: IntRect) -> J2kRequiredBandRegion {

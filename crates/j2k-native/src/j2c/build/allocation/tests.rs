@@ -129,7 +129,6 @@ fn exact_region_coefficients_and_integer_windows_share_the_live_budget() {
             &image.header,
             &mut storage,
             OutputRegion::from_tuple((59, 53, 7, 9)),
-            crate::j2c::roi::RoiBackend::Native,
             0,
         )
         .unwrap();

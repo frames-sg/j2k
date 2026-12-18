@@ -94,7 +94,6 @@ fn build_and_parse_direct_tile_metadata<'a>(
             header,
             storage,
             output_region,
-            crate::j2c::roi::RoiBackend::External,
             structural_workspace_bytes,
         )?,
         // A plan reads the packets the decodes read.

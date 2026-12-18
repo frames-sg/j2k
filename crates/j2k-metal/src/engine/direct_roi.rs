@@ -179,10 +179,6 @@ pub(super) fn prune_prepared_direct_grayscale_plan_to_store_windows(
             let Some(output_region) = required_region(&required, idwt.step.output_band_id) else {
                 continue;
             };
-            // Native ROI uses conservative synthesis-support margins: 16 samples
-            // for reversible 5/3 and 40 for irreversible 9/7. Expanding before
-            // back-propagation keeps parity/filter support available when a
-            // later store crops the final output region.
             let expanded = output_region.expanded_within_band(
                 idwt_required_output_margin(idwt.step.transform),
                 idwt.step.rect.width(),

@@ -149,8 +149,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   can pack output as the final irreversible wavelet level is reconstructed,
   reducing full-image decode time without changing pixel values.
 
-- CPU region decoding of JPEG 2000 and HTJ2K images reconstructs fewer
-  samples outside the requested area, reducing work and temporary storage.
+- CPU, CUDA and Metal region decoders now use the same smaller wavelet
+  margins for JPEG 2000 and HTJ2K. They reconstruct fewer samples outside
+  the crop and can skip damaged packets that the crop does not need.
 
 - When a CPU batch returns `WorkerPanicked`, the session discards the
   affected worker's scratch state and can decode the next batch.
