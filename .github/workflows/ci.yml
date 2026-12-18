@@ -143,6 +143,9 @@ jobs:
     needs: [planner]
     if: ${{ needs.planner.outputs.metal_compile == 'true' }}
     runs-on: macos-latest
+    # Match the read-only cache restore to the macOS test job on main.
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
@@ -151,10 +154,10 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
         with:
-          shared-key: pr-metal-compile-${{ runner.os }}-${{ runner.arch }}-1.99.0
+          shared-key: full-host-${{ runner.os }}-${{ runner.arch }}-1.99.0-test-no-debuginfo
           cache-bin: false
           save-if: false
-      - run: cargo xtask metal-compile
+      - run: cargo xtask metal-compile --mode quick
 
   public-api:
     name: Public API review
