@@ -38,6 +38,8 @@ pub(crate) struct J2kLosslessDevicePrepareJob<'a> {
     pub(crate) bit_depth: u8,
     pub(crate) num_decomposition_levels: u8,
     pub(crate) coefficient_count: usize,
+    /// Apply the reversible colour transform to the three components.
+    pub(crate) use_mct: bool,
 }
 
 #[cfg(target_os = "macos")]

@@ -6,8 +6,8 @@ use super::{
     dispatch_forward_rct_on_buffers, dispatch_lossless_deinterleave,
     dispatch_lossless_deinterleave_rct_rgb8, dispatch_lossless_extract_coefficients,
     forward_dwt53_levels, lossless_deinterleave_rct_rgb8_supported, lossless_prepare_sizes,
-    new_command_buffer, prepare_fused_lossless_device_code_blocks, size_of,
-    take_recyclable_private_buffer, with_runtime_for_session, zeroed_shared_buffer, Error,
+    lossless_separate_rct_required, new_command_buffer, prepare_fused_lossless_device_code_blocks,
+    size_of, take_recyclable_private_buffer, with_runtime_for_session, zeroed_shared_buffer, Error,
     J2kLosslessCoefficientJob, J2kLosslessDeviceCodeBlock, J2kLosslessDevicePrepareJob,
     J2kMctStatus, J2kPreparedLosslessDeviceCodeBlocks,
 };
@@ -95,7 +95,7 @@ pub(crate) fn prepare_lossless_device_code_blocks(
                 &plane_buffers[2],
             )?;
         }
-        if job.component_count == 3 && !lossless_deinterleave_rct_rgb8_supported(job) {
+        if lossless_separate_rct_required(job) {
             dispatch_forward_rct_on_buffers(
                 runtime,
                 &command_buffer,

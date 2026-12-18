@@ -8,9 +8,10 @@ use super::{
     dispatch_forward_dwt53_on_buffers, dispatch_forward_dwt53_on_buffers_split_profile,
     dispatch_forward_rct_on_buffers, dispatch_lossless_deinterleave,
     dispatch_lossless_deinterleave_rct_rgb8, dispatch_lossless_extract_coefficients,
-    lossless_deinterleave_rct_rgb8_supported, new_resident_encode_command_buffer, size_of,
-    take_recyclable_private_buffer, zeroed_shared_buffer, Buffer, CommandBuffer, CommandBufferRef,
-    Error, ForwardDwt53ComponentsDispatch, ForwardDwt53SplitProfile, J2kLosslessCoefficientJob,
+    lossless_deinterleave_rct_rgb8_supported, lossless_separate_rct_required,
+    new_resident_encode_command_buffer, size_of, take_recyclable_private_buffer,
+    zeroed_shared_buffer, Buffer, CommandBuffer, CommandBufferRef, Error,
+    ForwardDwt53ComponentsDispatch, ForwardDwt53SplitProfile, J2kLosslessCoefficientJob,
     J2kLosslessDeviceBatchPrepareItem, J2kLosslessDevicePrepareJob, J2kLosslessPrepareSizes,
     J2kMctStatus, J2kPreparedLosslessDeviceCodeBlocks, MetalRuntime,
 };
@@ -236,7 +237,7 @@ pub(in crate::engine) fn prepare_lossless_batch_item(
             item.tile_index
         ),
     })?;
-    if job.component_count == 3 && !lossless_deinterleave_rct_rgb8_supported(job) {
+    if lossless_separate_rct_required(job) {
         dispatch_forward_rct_on_buffers(
             runtime,
             &deinterleave_command_buffer,

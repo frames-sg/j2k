@@ -30,8 +30,8 @@ pub(super) fn forward_dwt53_levels(
     Ok(levels)
 }
 
-/// Runs the RCT and every 5/3 level with one fused dispatch per level, which
-/// writes the coefficients straight into their code blocks.
+/// Runs the job's RCT and every 5/3 level with one fused dispatch per level,
+/// which writes the coefficients straight into their code blocks.
 #[cfg(target_os = "macos")]
 pub(super) fn prepare_fused_lossless_device_code_blocks(
     session: &crate::MetalBackendSession,
@@ -87,6 +87,7 @@ pub(super) fn prepare_fused_lossless_device_code_blocks(
                 first_band,
                 from_samples: u32::from(level == 0),
                 low_to_coefficients: u32::from(level + 1 == levels.len()),
+                forward_rct: u32::from(job.use_mct),
             };
             first_band += 4 * input.components;
             let encoder = new_compute_command_encoder(&command_buffer)?;

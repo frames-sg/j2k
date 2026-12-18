@@ -305,6 +305,7 @@ struct J2kFusedDwt53LevelParams {
     uint first_band;
     uint from_samples;
     uint low_to_coefficients;
+    uint forward_rct;
 };
 
 // A sub-band whose code blocks are stored in raster order from
@@ -354,7 +355,7 @@ inline void j2k_fdwt53_lift(
 
 // One 5/3 analysis level of every component in a single pass: each
 // threadgroup loads its tile and halo (level 0 straight from the interleaved
-// samples, with the RCT for three components), lifts the columns, then the
+// samples, with the RCT when `forward_rct` is set), lifts the columns, then the
 // rows, in threadgroup memory, and writes the sub-bands once: detail bands,
 // and the last level's LL, as code-block coefficients, other LL bands as the
 // next level's planes. Mirrored loads give the edge samples the symmetric
@@ -396,8 +397,10 @@ kernel void j2k_forward_dwt53_fused_level(
             s[c] = j2k_lossless_load_sample(samples, base, c, components, input.bytes_per_sample,
                 input.bit_depth, input.sample_offset, input.signed_samples, inside);
         }
-        if (components == 1u) {
-            tile[i] = s[0];
+        if (components == 1u || params.forward_rct == 0u) {
+            for (uint c = 0u; c < components; ++c) {
+                tile[c * J2K_FDWT53_TILE_LEN + i] = s[c];
+            }
             continue;
         }
         tile[i] = floor((s[0] + 2.0f * s[1] + s[2]) * 0.25f);

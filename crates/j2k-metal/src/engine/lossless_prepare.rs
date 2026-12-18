@@ -49,8 +49,8 @@ pub(in crate::engine) use self::commands::{
     dispatch_forward_dwt53_on_buffers_split_profile, dispatch_forward_rct_on_buffers,
     dispatch_lossless_deinterleave, dispatch_lossless_deinterleave_rct_rgb8,
     dispatch_lossless_extract_coefficients, lossless_deinterleave_params,
-    lossless_deinterleave_rct_rgb8_supported, ForwardDwt53ComponentsDispatch,
-    ForwardDwt53SplitProfile,
+    lossless_deinterleave_rct_rgb8_supported, lossless_separate_rct_required,
+    ForwardDwt53ComponentsDispatch, ForwardDwt53SplitProfile,
 };
 pub(crate) use self::forward_encode::{
     encode_forward_ict, encode_forward_rct, encode_quantize_subband,

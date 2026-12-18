@@ -406,6 +406,7 @@ pub(crate) struct J2kFusedDwt53LevelParams {
     pub(crate) first_band: u32,
     pub(crate) from_samples: u32,
     pub(crate) low_to_coefficients: u32,
+    pub(crate) forward_rct: u32,
 }
 
 #[cfg(target_os = "macos")]

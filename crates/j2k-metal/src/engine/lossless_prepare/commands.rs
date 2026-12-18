@@ -164,7 +164,15 @@ pub(in crate::engine) fn dispatch_lossless_deinterleave_rct_rgb8(
 pub(in crate::engine) fn lossless_deinterleave_rct_rgb8_supported(
     job: J2kLosslessDevicePrepareJob<'_>,
 ) -> bool {
-    job.component_count == 3 && job.bytes_per_sample == 1
+    job.use_mct && job.component_count == 3 && job.bytes_per_sample == 1
+}
+
+/// Whether the RCT runs as its own pass after the plain deinterleave.
+#[cfg(target_os = "macos")]
+pub(in crate::engine) fn lossless_separate_rct_required(
+    job: J2kLosslessDevicePrepareJob<'_>,
+) -> bool {
+    job.use_mct && job.component_count == 3 && !lossless_deinterleave_rct_rgb8_supported(job)
 }
 
 #[cfg(target_os = "macos")]

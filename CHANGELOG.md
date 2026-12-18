@@ -359,6 +359,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Encoding
 
+- Metal lossless RGB encoding now honors `ReversibleTransform::None53`
+  and leaves the color components independent. Previously, the device
+  encoder could apply the reversible color transform even when disabled.
+
 - CUDA HTJ2K encoding now writes multi-component images in the requested
   PCRL or CPRL order when no precinct sizes are set. Previously, validation
   could reject the output, and unchecked streams could decode incorrectly.

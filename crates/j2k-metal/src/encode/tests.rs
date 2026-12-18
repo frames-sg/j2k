@@ -68,6 +68,8 @@ mod resident_lossy;
 #[cfg(target_os = "macos")]
 mod resident_schedule;
 #[cfg(target_os = "macos")]
+mod reversible_transform;
+#[cfg(target_os = "macos")]
 mod routing;
 mod stage_validation;
 mod stats_inflight;

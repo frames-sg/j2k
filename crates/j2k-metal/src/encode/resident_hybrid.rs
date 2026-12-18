@@ -74,6 +74,7 @@ pub(super) fn encode_resident_ht_tile_body_with_cpu_packetization(
             bit_depth,
             num_decomposition_levels: plan.num_decomposition_levels,
             coefficient_count,
+            use_mct: plan.use_mct,
         },
         code_blocks,
     )?;
