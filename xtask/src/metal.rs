@@ -136,7 +136,7 @@ const METAL_TEST_SUITES: &[MetalTestSuite] = &[
 ];
 
 /// Compiles every Metal-facing target and runs default/pure tests on hosted macOS.
-pub(crate) fn metal_compile() -> Result<(), String> {
+pub(crate) fn metal_compile(args: impl Iterator<Item = String>) -> Result<(), String> {
     require_macos("metal-compile")?;
     if env::var_os("J2K_REQUIRE_METAL_RUNTIME").is_some() {
         return Err(
@@ -144,10 +144,10 @@ pub(crate) fn metal_compile() -> Result<(), String> {
                 .to_string(),
         );
     }
-    run_metal_compile()
+    run_metal_compile(ValidationMode::parse(args)?)
 }
 
-fn run_metal_compile() -> Result<(), String> {
+fn run_metal_compile(mode: ValidationMode) -> Result<(), String> {
     let mut library_clippy_args = vec!["clippy", "--lib", "--all-features"];
     append_packages(&mut library_clippy_args);
     library_clippy_args.extend_from_slice(&["--", "-D", "warnings"]);
@@ -165,14 +165,11 @@ fn run_metal_compile() -> Result<(), String> {
     append_non_library_clippy_flags(&mut non_library_clippy_args);
     process::run_command(cargo(), &non_library_clippy_args, CommandContext::new())?;
 
-    let mut test_args = vec![
-        "test",
-        "--release",
-        "--all-features",
-        "--lib",
-        "--bins",
-        "--tests",
-    ];
+    let mut test_args = vec!["test"];
+    test_args.extend_from_slice(mode.cargo_profile_args());
+    test_args.push("--all-features");
+    let mut doc_args = test_args.clone();
+    test_args.extend_from_slice(&["--lib", "--bins", "--tests"]);
     append_packages(&mut test_args);
     let skips = GpuSkipLog::new("metal-compile")?;
     let test_envs = METAL_COMPILE_ENV
@@ -183,7 +180,7 @@ fn run_metal_compile() -> Result<(), String> {
     process::run_command(cargo(), &test_args, CommandContext::new().envs(&test_envs))?;
     skips.report("cargo xtask metal-compile")?;
 
-    let mut doc_args = vec!["test", "--release", "--all-features", "--doc"];
+    doc_args.push("--doc");
     append_packages(&mut doc_args);
     process::run_command(cargo(), &doc_args, CommandContext::new())
 }
