@@ -21,7 +21,7 @@ use super::progressive::{
 };
 use super::types::{HeaderWalk, ParsedHeader, ParsedProgressiveScan};
 use super::validation::{
-    is_split_frame_scan, normalize_restart_interval, validate_progressive_scan_components,
+    is_split_frame_scan, parse_dri_payload, validate_progressive_scan_components,
     validate_scan_parameters, validate_sequential_scan_components, validate_split_scan,
 };
 
@@ -131,7 +131,7 @@ impl<'a> HeaderParser<'a> {
                 marker: MarkerKind::Soi,
             }),
             0xdd => {
-                self.restart_interval = parse_restart_interval(marker)?;
+                self.restart_interval = parse_dri_payload(marker.payload, marker.offset)?;
                 Ok(false)
             }
             0xda => {
@@ -297,22 +297,4 @@ impl<'a> HeaderParser<'a> {
             .finish(header.retained_allocation_bytes()?)?;
         Ok(header)
     }
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "DRI payload lengths are bounded by the JPEG 16-bit marker grammar"
-)]
-fn parse_restart_interval(marker: Marker<'_>) -> Result<Option<u16>, JpegError> {
-    if marker.payload.len() != 2 {
-        return Err(JpegError::InvalidSegmentLength {
-            offset: marker.offset,
-            marker: 0xdd,
-            length: (marker.payload.len() + 2) as u16,
-        });
-    }
-    Ok(normalize_restart_interval(u16::from_be_bytes([
-        marker.payload[0],
-        marker.payload[1],
-    ])))
 }

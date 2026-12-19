@@ -775,6 +775,29 @@ fn frame_kind_cases() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 #[test]
+fn malformed_dri_reports_the_marker_offset_before_and_between_scans() {
+    let jpeg = progressive_8x8_jpeg();
+    let offsets = sos_offsets(&jpeg);
+    let invalid = |offset| JpegError::InvalidSegmentLength {
+        offset,
+        marker: 0xdd,
+        length: 3,
+    };
+    let short = [0xff, 0xdd, 0, 3, 1];
+    assert_eq!(parse_dri(&short[4..]), Err(invalid(0)));
+    let first = before_scan(&jpeg, 0, &short);
+    assert_eq!(
+        error_up_to_the_first_scan_header("short DRI", &first),
+        invalid(offsets[0])
+    );
+    let later = before_scan(&jpeg, 1, &short);
+    assert_eq!(
+        error_after_the_first_scan_header("later short DRI", &later),
+        invalid(offsets[1])
+    );
+}
+
+#[test]
 fn inspect_and_decode_report_the_first_restart_interval() {
     let progressive = progressive_8x8_jpeg();
     // The restart interval in force for the first scan, whatever later

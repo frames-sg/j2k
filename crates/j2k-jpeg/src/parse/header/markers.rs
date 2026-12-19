@@ -3,7 +3,7 @@
 //! Post-entropy marker payload and scan-count helpers.
 
 use crate::error::JpegError;
-use crate::parse::markers::{next_entropy_marker, EntropyMarker};
+use crate::parse::markers::{is_standalone_marker, next_entropy_marker, EntropyMarker};
 
 #[expect(
     clippy::cast_possible_truncation,
@@ -57,7 +57,7 @@ pub(crate) fn count_scan_markers(bytes: &[u8], mut position: usize) -> u16 {
         position = code_pos + 1;
         match code {
             0xd9 => break,
-            0x01 | 0xd0..=0xd8 => {}
+            code if is_standalone_marker(code) => {}
             _ => {
                 if code == 0xda {
                     count = count.saturating_add(1);

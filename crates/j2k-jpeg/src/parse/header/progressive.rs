@@ -21,7 +21,7 @@ use self::script::ProgressiveScriptState;
 use super::markers::{marker_payload, segment_length};
 use super::types::ParsedProgressiveScan;
 use super::validation::{
-    normalize_restart_interval, validate_progressive_scan_components, validate_scan_parameters,
+    parse_dri_payload, validate_progressive_scan_components, validate_scan_parameters,
     validate_split_scan,
 };
 use crate::error::{JpegError, MarkerKind, Warning};
@@ -294,15 +294,7 @@ impl<'a> ProgressiveCollector<'a> {
         code: u8,
     ) -> Result<MarkerFlow, JpegError> {
         let (payload, next) = marker_payload(self.bytes, marker_offset, code)?;
-        if payload.len() != 2 {
-            return Err(JpegError::InvalidSegmentLength {
-                offset: marker_offset,
-                marker: 0xdd,
-                length: segment_length(payload),
-            });
-        }
-        self.restart_interval =
-            normalize_restart_interval(u16::from_be_bytes([payload[0], payload[1]]));
+        self.restart_interval = parse_dri_payload(payload, marker_offset)?;
         self.position = next;
         Ok(MarkerFlow::Continue)
     }

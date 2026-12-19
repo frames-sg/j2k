@@ -7,7 +7,9 @@ use crate::allocation::{
 };
 use crate::error::{JpegError, MarkerKind};
 use crate::info::{SamplingFactors, SofKind};
-use crate::parse::markers::{next_entropy_marker, scan_data_end, EntropyMarker, ScanDataEnd};
+use crate::parse::markers::{
+    check_soi, is_standalone_marker, next_entropy_marker, scan_data_end, EntropyMarker, ScanDataEnd,
+};
 use crate::parse::sof::parse_declared_sof;
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -201,15 +203,7 @@ pub(crate) fn parse_sof_info_allowing_zero_dimensions(
 ///
 /// Returns an error when the DRI payload length is not exactly two bytes.
 pub fn parse_dri(payload: &[u8]) -> Result<Option<u16>, JpegError> {
-    if payload.len() != 2 {
-        return Err(JpegError::InvalidSegmentLength {
-            offset: 0,
-            marker: 0xdd,
-            length: u16::try_from(payload.len() + 2).unwrap_or(u16::MAX),
-        });
-    }
-    let interval = u16::from_be_bytes([payload[0], payload[1]]);
-    Ok((interval > 0).then_some(interval))
+    crate::parse::header::parse_dri_payload(payload, 0)
 }
 
 /// Find the first SOS header and scan data ranges.
@@ -561,19 +555,7 @@ impl<'a> Iterator for JpegSegmentIter<'a> {
 
 impl<'a> JpegSegmentIter<'a> {
     fn read_soi(&mut self) -> Result<JpegSegment<'a>, JpegError> {
-        if self.input.len() < 2 {
-            return Err(JpegError::Truncated {
-                offset: 0,
-                expected: 2 - self.input.len(),
-            });
-        }
-        if self.input[0] != 0xff || self.input[1] != 0xd8 {
-            return Err(JpegError::UnexpectedMarker {
-                offset: 0,
-                expected: MarkerKind::Soi,
-                found: self.input.get(1).copied().unwrap_or(0),
-            });
-        }
+        check_soi(self.input)?;
         self.pos = 2;
         Ok(JpegSegment {
             marker: 0xd8,
@@ -614,7 +596,7 @@ impl<'a> JpegSegmentIter<'a> {
                 offset: marker_offset,
                 marker: MarkerKind::Soi,
             }),
-            0x01 | 0xd0..=0xd7 | 0xd9 => {
+            code if is_standalone_marker(code) => {
                 if marker == 0xd9 {
                     self.finished = true;
                 }
