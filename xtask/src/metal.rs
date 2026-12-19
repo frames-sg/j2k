@@ -4,6 +4,7 @@
 
 use std::{collections::BTreeSet, env};
 
+use crate::command_support::{listed_rust_tests, passed_rust_tests, passed_test_count};
 use crate::gpu_validation::{GpuSkipLog, ValidationMode, GPU_TEST_SKIP_LOG_ENV};
 use crate::process::{self, cargo, CommandContext};
 
@@ -446,37 +447,6 @@ fn reject_skip_markers(output: &str, label: &str) -> Result<(), String> {
     } else {
         Ok(())
     }
-}
-
-fn passed_test_count(output: &str) -> usize {
-    output
-        .lines()
-        .filter_map(|line| {
-            let rest = line.trim().strip_prefix("test result: ok.")?;
-            if !rest.contains(" passed") {
-                return None;
-            }
-            rest.split_whitespace().next()?.parse::<usize>().ok()
-        })
-        .sum()
-}
-
-fn listed_rust_tests(output: &str) -> BTreeSet<String> {
-    output
-        .lines()
-        .filter_map(|line| line.trim().strip_suffix(": test"))
-        .map(str::to_string)
-        .collect()
-}
-
-fn passed_rust_tests(output: &str) -> BTreeSet<String> {
-    output
-        .lines()
-        .filter_map(|line| {
-            let rest = line.trim().strip_prefix("test ")?;
-            rest.strip_suffix(" ... ok").map(str::to_string)
-        })
-        .collect()
 }
 
 #[cfg(test)]
