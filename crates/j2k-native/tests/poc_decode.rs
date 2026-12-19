@@ -184,3 +184,34 @@ fn tile_header_poc_changes_packet_iteration_order() {
     assert_eq!(decoded.num_components, 3);
     assert_eq!(decoded.data, pixels);
 }
+
+/// Like [`force_cod_lrcp_and_insert_main_header_cprl_poc`], but with the POC
+/// placed before COD, right after SIZ: T.800 A.4.1 lets the main-header
+/// segments after SIZ come in any order.
+fn force_cod_lrcp_and_insert_cprl_poc_before_cod(codestream: Vec<u8>) -> Vec<u8> {
+    let mut codestream = force_cod_lrcp_and_insert_main_header_cprl_poc(codestream);
+    let poc_offset = marker_offset(&codestream, 0x5F);
+    let poc: Vec<u8> = codestream.drain(poc_offset..poc_offset + 11).collect();
+    let siz_offset = marker_offset(&codestream, 0x51);
+    let lsiz = u16::from_be_bytes([codestream[siz_offset + 2], codestream[siz_offset + 3]]);
+    let siz_end = siz_offset + 2 + usize::from(lsiz);
+    codestream.splice(siz_end..siz_end, poc);
+    assert!(marker_offset(&codestream, 0x5F) < marker_offset(&codestream, 0x52));
+    codestream
+}
+
+#[test]
+fn main_header_poc_before_cod_decodes_and_inspects() {
+    let pixels = fixture_pixels();
+    let with_poc = force_cod_lrcp_and_insert_cprl_poc_before_cod(cprl_fixture(&pixels));
+
+    let header =
+        j2k_native::inspect_j2k_codestream_header(&with_poc).expect("a POC before COD inspects");
+    assert_eq!(header.dimensions, (64, 64));
+    let decoded = Image::new(&with_poc, &DecodeSettings::default())
+        .expect("a POC before COD parses")
+        .decode_native()
+        .expect("a POC before COD decodes");
+
+    assert_eq!(decoded.data, pixels);
+}
