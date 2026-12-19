@@ -85,8 +85,9 @@ struct Report {
 }
 
 /// Encode interleaved samples: lossless by default, or lossy with optional
-/// rate or quality targets. Samples of up to 8 bits take one byte; deeper
-/// samples take two, little-endian.
+/// rate or quality targets. Each sample occupies `(bit_depth + 7) // 8`
+/// little-endian bytes. For example, a 24-bit sample takes three bytes.
+/// Invalid lengths and unsupported depths raise `ValueError`.
 #[pyfunction]
 #[pyo3(signature = (
     data, width, height, *, components=3, bit_depth=8, signed=false, codec="htj2k",

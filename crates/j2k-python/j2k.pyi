@@ -123,7 +123,7 @@ Marker = Literal["sop", "eph", "tlm", "plt", "plm", "ppm", "ppt"]
 
 # Interleaved samples on the CPU: lossless by default, or mode="lossy" with at
 # most one of target_bpp, target_bytes, target_psnr (a list gives cumulative
-# quality layers). Samples of up to 8 bits take one byte; deeper ones two, little-endian.
+# quality layers). Each sample occupies (bit_depth + 7) // 8 bytes, little-endian.
 # return_report=True also returns codestream_bytes, bits_per_pixel, psnr_db
 # (None when not measured), and quality_layers.
 @overload

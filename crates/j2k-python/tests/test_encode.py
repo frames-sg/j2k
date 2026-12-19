@@ -94,6 +94,21 @@ class EncodeTests(unittest.TestCase):
         info = j2k.inspect(j2k.encode(pixels, WIDTH, HEIGHT))
         self.assertEqual((info["color_specification"], info["icc_profile"]), ("none", None))
 
+    def test_samples_take_as_many_bytes_as_their_bit_depth_needs(self):
+        # Drop the padding byte from each little-endian uint32.
+        values = (np.arange(WIDTH * HEIGHT, dtype=np.uint32) * 40503 + 7) % (1 << 24)
+        deep = values.astype("<u4").view(np.uint8).reshape(-1, 4)[:, :3].tobytes()
+        data = j2k.encode(deep, WIDTH, HEIGHT, components=1, bit_depth=24, codec="j2k")
+        self.assertEqual(j2k.inspect(data)["bit_depth"], 24)
+        for case, samples, bit_depth in [
+            ("two bytes per 24-bit sample", values.astype("<u2").tobytes(), 24),
+            ("four bytes per 24-bit sample", values.astype("<u4").tobytes(), 24),
+            ("deeper than the codec's limit", bytes(WIDTH * HEIGHT * 5), 39),
+            ("zero bits", bytes(WIDTH * HEIGHT), 0),
+        ]:
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                j2k.encode(samples, WIDTH, HEIGHT, components=1, bit_depth=bit_depth, codec="j2k")
+
     def test_invalid_arguments_raise_value_error(self):
         pixels = rgb().tobytes()
         for case, options in [
