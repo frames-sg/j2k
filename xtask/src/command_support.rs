@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::process::{self, cargo};
 
@@ -56,14 +55,11 @@ pub(super) fn run_cargo_test_with_pass_floor(
     );
 
     let cargo = cargo();
-    let mut command = Command::new(&cargo);
-    command.args(&test_args);
-    for (key, value) in envs {
-        command.env(key, value);
-    }
-    let output = command
-        .output()
-        .map_err(|err| format!("failed to start `{}`: {err}", cargo.to_string_lossy()))?;
+    let output = process::command_output(
+        &cargo,
+        &test_args,
+        process::CommandContext::new().envs(envs),
+    )?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     print!("{stdout}");

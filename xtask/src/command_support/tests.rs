@@ -122,6 +122,18 @@ printf 'test result: ok. %s passed; 0 failed;\n' "${STDERR_PASSED-0}" >&2
 exit "${EXIT_CODE-0}"
 "#,
     );
+    // Linux refuses to exec a script while a writable descriptor is open.
+    #[cfg(target_os = "linux")]
+    let writer = {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(&program)
+            .expect("hold test executable open");
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            drop(file);
+        })
+    };
     let _cargo = use_test_cargo_program(program.into_os_string());
 
     run_cargo_test_with_pass_floor(
@@ -131,6 +143,8 @@ exit "${EXIT_CODE-0}"
         "fixture parity",
     )
     .expect("combined pass floor");
+    #[cfg(target_os = "linux")]
+    writer.join().expect("close test executable");
     let error =
         run_cargo_test_with_pass_floor(&["test"], &[("STDOUT_PASSED", "1")], 2, "fixture parity")
             .expect_err("pass floor shortfall");
