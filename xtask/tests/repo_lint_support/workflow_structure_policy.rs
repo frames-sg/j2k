@@ -6,7 +6,8 @@ mod github_expression;
 mod yaml;
 
 use std::collections::BTreeSet;
-use std::path::{Component, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 
 use serde_yaml_ng::{Mapping, Value};
 
@@ -16,6 +17,87 @@ use self::yaml::{
     workflow, workflows, Workflow,
 };
 use super::repo_root;
+
+fn python_wheel_package_paths() -> BTreeSet<String> {
+    let root = repo_root();
+    let mut paths = BTreeSet::new();
+    for (target, features) in [
+        ("x86_64-unknown-linux-gnu", "extension-module"),
+        ("aarch64-apple-darwin", "extension-module,metal"),
+    ] {
+        let output = Command::new("cargo")
+            .args([
+                "tree",
+                "--color",
+                "never",
+                "--locked",
+                "--depth",
+                "workspace",
+                "-p",
+                "j2k-python",
+                "--target",
+                target,
+                "--features",
+                features,
+                "-e",
+                "normal,build",
+                "--prefix",
+                "none",
+                "--format",
+                "{p}",
+            ])
+            .current_dir(root)
+            .output()
+            .expect("resolve portable Python wheel Cargo tree");
+        assert!(
+            output.status.success(),
+            "resolve {target} Python wheel Cargo tree: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for line in String::from_utf8(output.stdout)
+            .expect("Cargo tree output is UTF-8")
+            .lines()
+        {
+            let path = line
+                .trim_end_matches(" (*)")
+                .split_once(" (")
+                .and_then(|(_, path)| path.strip_suffix(')'))
+                .expect("cargo tree workspace package has a local path");
+            let relative = Path::new(path)
+                .strip_prefix(root)
+                .expect("workspace package is below the repository root")
+                .to_str()
+                .expect("workspace package path is UTF-8")
+                .replace('\\', "/");
+            paths.insert(format!("{relative}/**"));
+        }
+    }
+    paths
+}
+
+#[test]
+fn python_wheel_pr_paths_cover_portable_cargo_trees_and_external_fixtures() {
+    let workflow = workflow("python-bindings.yml");
+    let root = value_mapping(&workflow.document, &workflow.file_name);
+    let triggers = mapping_get(root, "on")
+        .and_then(Value::as_mapping)
+        .expect("Python workflow triggers");
+    let pull_request = mapping_get(triggers, "pull_request")
+        .and_then(Value::as_mapping)
+        .expect("Python pull_request trigger");
+    let actual = string_set(
+        mapping_get(pull_request, "paths").expect("Python pull_request paths"),
+        "Python pull_request paths",
+    );
+    let mut required = python_wheel_package_paths();
+    // The installed-wheel tests consume these files without a Cargo edge.
+    required.insert("crates/j2k-test-support/**".to_owned());
+    let missing = required.difference(&actual).collect::<Vec<_>>();
+    assert!(
+        missing.is_empty(),
+        "Python wheel pull_request paths miss portable Cargo dependencies or fixtures: {missing:?}"
+    );
+}
 
 #[test]
 fn every_action_reference_is_pinned_to_a_forty_hex_sha() {
