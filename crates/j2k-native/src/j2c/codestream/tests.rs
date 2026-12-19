@@ -254,6 +254,19 @@ fn crg_marker_requires_one_registration_pair_per_component() {
 }
 
 #[test]
+fn packet_lengths_must_fit_u32() {
+    let maximum = [0x8f, 0xff, 0xff, 0xff, 0x7f];
+    assert_eq!(decode_packet_lengths(&maximum), Ok(vec![u32::MAX]));
+    let too_large = [0x90, 0x80, 0x80, 0x80, 0x00];
+    assert!(matches!(
+        decode_packet_lengths(&too_large),
+        Err(DecodeError::Marker(MarkerError::ParseFailure(
+            "packet lengths"
+        )))
+    ));
+}
+
+#[test]
 fn incomplete_packet_length_varint_is_rejected() {
     assert_eq!(
         decode_packet_lengths(&[0x81]),
