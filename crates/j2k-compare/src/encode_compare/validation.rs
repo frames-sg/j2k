@@ -190,7 +190,9 @@ pub(super) struct CodProfile {
 }
 
 pub(super) fn cod_profile(codestream: &[u8]) -> Result<CodProfile, String> {
-    if !j2k_native::looks_like_j2k_codestream(codestream) {
+    // The comparison tool diagnoses malformed markers after SOC itself.
+    // Checking for SIZ here would misreport them as a missing SOC.
+    if !codestream.starts_with(&[0xff, 0x4f]) {
         return Err("codestream is missing SOC marker".to_string());
     }
     let mut offset = 2_usize;

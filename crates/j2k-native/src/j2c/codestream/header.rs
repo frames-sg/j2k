@@ -231,6 +231,7 @@ pub(crate) fn read_header<'a>(
     ppm_markers.sort_by_key(|ppm_marker| ppm_marker.sequence_idx);
 
     let header = Header {
+        declares_part15: capabilities.high_throughput(),
         size_data,
         global_coding_style: cod,
         component_infos,

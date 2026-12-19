@@ -286,17 +286,8 @@ struct InspectedMainHeader {
 }
 
 fn inspect_main_header(input: &[u8]) -> Result<InspectedMainHeader, J2kCodestreamHeaderError> {
-    if input.len() < 2 {
-        return Err(J2kCodestreamHeaderError::TooShort {
-            need: 2,
-            have: input.len(),
-        });
-    }
     if !looks_like_j2k_codestream(input) {
-        return Err(J2kCodestreamHeaderError::InvalidMarker {
-            offset: 0,
-            marker: input[1],
-        });
+        return Err(signature_error(input));
     }
 
     let mut offset = 2usize;
@@ -402,10 +393,25 @@ fn map_capability_error(error: CapabilityMarkerError) -> J2kCodestreamHeaderErro
     }
 }
 
-/// Return whether bytes start with the raw JPEG 2000 SOC marker.
+fn signature_error(input: &[u8]) -> J2kCodestreamHeaderError {
+    match input {
+        [] | [_] => J2kCodestreamHeaderError::TooShort {
+            need: 2,
+            have: input.len(),
+        },
+        [0xff, MARKER_SOC, ..] => J2kCodestreamHeaderError::MissingRequiredMarker { marker: "SIZ" },
+        [_, marker, ..] => J2kCodestreamHeaderError::InvalidMarker {
+            offset: 0,
+            marker: *marker,
+        },
+    }
+}
+
+/// Return whether the input starts with the raw JPEG 2000 signature,
+/// SOC followed immediately by SIZ.
 #[must_use]
 pub fn looks_like_j2k_codestream(input: &[u8]) -> bool {
-    input.len() >= 2 && input[0] == 0xFF && input[1] == MARKER_SOC
+    input.starts_with(crate::CODESTREAM_MAGIC)
 }
 
 #[derive(Debug, Clone)]
@@ -688,6 +694,27 @@ mod tests {
         inspect_j2k_codestream_header, inspect_j2k_coding_style, J2kCodestreamHeaderError,
     };
     use alloc::{vec, vec::Vec};
+
+    #[test]
+    fn raw_detection_requires_siz_immediately_after_soc() {
+        let valid = minimal_codestream();
+        let mut early_comment = valid.clone();
+        early_comment.splice(2..2, [0xff, 0x64, 0, 5, 0, 1, b'x']);
+        assert!(super::looks_like_j2k_codestream(&valid));
+        for input in [&early_comment[..], &valid[..2], &valid[..3]] {
+            assert!(!super::looks_like_j2k_codestream(input));
+            assert!(matches!(
+                inspect_j2k_codestream_header(input),
+                Err(J2kCodestreamHeaderError::MissingRequiredMarker { marker: "SIZ" })
+            ));
+        }
+        assert!(matches!(
+            crate::Image::new(&early_comment, &crate::DecodeSettings::default()),
+            Err(crate::DecodeError::Format(
+                crate::FormatError::InvalidSignature
+            ))
+        ));
+    }
 
     /// Offset of the first COD payload byte (`Scod`) in `bytes`.
     fn cod_payload_offset(bytes: &[u8]) -> usize {
