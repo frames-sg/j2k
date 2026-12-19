@@ -136,9 +136,6 @@ fn map_header_error(error: J2kCodestreamHeaderError) -> J2kError {
         J2kCodestreamHeaderError::MissingRequiredMarker { marker } => {
             J2kError::MissingRequiredMarker { marker }
         }
-        J2kCodestreamHeaderError::InvalidSegment { offset, what } => {
-            J2kError::InvalidBox { offset, what }
-        }
         J2kCodestreamHeaderError::InvalidSiz { what } => J2kError::InvalidSiz { what },
         J2kCodestreamHeaderError::InvalidCod { what } => J2kError::InvalidCod { what },
         J2kCodestreamHeaderError::Unsupported { what } => {

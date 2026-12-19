@@ -144,7 +144,9 @@ impl fmt::Display for J2kCodestreamHeaderError {
             Self::MissingRequiredMarker { marker } => {
                 write!(f, "missing required codestream marker {marker}")
             }
-            Self::InvalidSegment { what, .. } => write!(f, "invalid marker segment: {what}"),
+            Self::InvalidSegment { offset, what } => {
+                write!(f, "invalid marker segment at offset {offset}: {what}")
+            }
             Self::InvalidSiz { what } => write!(f, "invalid SIZ segment: {what}"),
             Self::InvalidCod { what } => write!(f, "invalid COD segment: {what}"),
             Self::InvalidCap { what } => write!(f, "invalid CAP segment: {what}"),
