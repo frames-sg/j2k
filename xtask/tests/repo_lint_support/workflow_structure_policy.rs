@@ -28,6 +28,8 @@ fn python_wheel_package_paths() -> BTreeSet<String> {
         let output = Command::new("cargo")
             .args([
                 "tree",
+                "--color",
+                "never",
                 "--locked",
                 "--depth",
                 "workspace",
