@@ -24,7 +24,7 @@ use crate::entropy::sequential::{
     SequentialDctLifecycleMetadata,
 };
 use crate::error::{JpegError, MarkerKind};
-use crate::info::{ColorSpace, RestartIndex, SofKind};
+use crate::info::{ColorSpace, McuGeometry, RestartIndex, SofKind};
 use alloc::vec::Vec;
 
 mod validation;
@@ -175,10 +175,9 @@ pub fn estimate_dct_windows(
     validate_extract_options(options)?;
     let decoder = Decoder::new(bytes)?;
     validate_extract_color_space(decoder.info().color_space)?;
-    validate_extract_frame(&decoder)?;
-    let (mcu_cols, mcu_rows, _, _) = decoder_mcu_grid(&decoder);
+    let grid = dct_grid(&decoder)?;
     for &window in windows {
-        validate_mcu_window(window, mcu_cols, mcu_rows)?;
+        validate_mcu_window(window, grid.columns, grid.rows)?;
     }
     let output_blocks = if windows.is_empty() {
         coefficient_blocks_for_window(
@@ -186,8 +185,8 @@ pub fn estimate_dct_windows(
             McuRect {
                 x: 0,
                 y: 0,
-                width: mcu_cols,
-                height: mcu_rows,
+                width: grid.columns,
+                height: grid.rows,
             },
         )?
     } else {
@@ -261,8 +260,8 @@ pub fn estimate_dct_windows(
             McuRect {
                 x: 0,
                 y: 0,
-                width: mcu_cols,
-                height: mcu_rows,
+                width: grid.columns,
+                height: grid.rows,
             },
         )?;
         let full_output_bytes =
@@ -409,7 +408,7 @@ pub fn extract_dct_blocks(
     validate_extract_options(options)?;
     let decoder = Decoder::new(bytes)?;
     validate_extract_color_space(decoder.info().color_space)?;
-    validate_extract_frame(&decoder)?;
+    dct_grid(&decoder)?;
 
     let workspace_cap = decoder.decode_workspace_cap()?;
     // Only a single sequential scan can have a frame-wide restart index.
@@ -524,13 +523,13 @@ pub fn extract_dct_windows(
     if windows.is_empty() {
         let decoder = Decoder::new(bytes)?;
         validate_extract_color_space(decoder.info().color_space)?;
-        validate_extract_frame(&decoder)?;
+        dct_grid(&decoder)?;
         return Ok(Vec::new());
     }
     let estimate = estimate_dct_windows(bytes, windows, options)?;
     let decoder = Decoder::new(bytes)?;
     validate_extract_color_space(decoder.info().color_space)?;
-    validate_extract_frame(&decoder)?;
+    let grid = dct_grid(&decoder)?;
     let workspace_cap = decoder.decode_workspace_cap()?;
     if estimate.peak_bytes > workspace_cap {
         return Err(JpegError::MemoryCapExceeded {
@@ -538,9 +537,8 @@ pub fn extract_dct_windows(
             cap: workspace_cap,
         });
     }
-    let (mcu_cols, mcu_rows, mcu_width, mcu_height) = decoder_mcu_grid(&decoder);
     for &window in windows {
-        validate_mcu_window(window, mcu_cols, mcu_rows)?;
+        validate_mcu_window(window, grid.columns, grid.rows)?;
     }
     if decoder.info().sof_kind == SofKind::Baseline8
         && decoder.progressive_plan.is_none()
@@ -549,7 +547,7 @@ pub fn extract_dct_windows(
         let out = extract_sequential_quantized_windows(
             &decoder,
             windows,
-            (mcu_width, mcu_height),
+            (grid.width, grid.height),
             workspace_cap,
         )?;
         decoder.validate_completed_warnings(&[])?;
@@ -565,7 +563,7 @@ pub fn extract_dct_windows(
         out.push(window_from_full(
             &full,
             window,
-            (mcu_width, mcu_height),
+            (grid.width, grid.height),
             &mut live_bytes,
             workspace_cap,
         )?);
@@ -580,7 +578,8 @@ pub fn extract_dct_windows(
 /// the requested pixels in that MCU-aligned output. Baseline and progressive
 /// Huffman inputs with one or three 8-bit components are emitted as baseline
 /// sequential JPEGs with their JFIF/Adobe signalling, component identifiers,
-/// sampling, and per-component quantization tables preserved.
+/// decoded sampling, and per-component quantization tables preserved.
+/// A single component is written with 1x1 sampling, as it is decoded.
 pub fn lossless_crop(
     bytes: &[u8],
     rect: crate::Rect,
@@ -615,14 +614,14 @@ pub fn lossless_crop(
             height: source.1,
         })?
         .min(source.1);
-    let (_, _, mcu_width, mcu_height) = decoder_mcu_grid(&decoder);
-    let x0 = rect.x - rect.x % mcu_width;
-    let y0 = rect.y - rect.y % mcu_height;
+    let grid = dct_grid(&decoder)?;
+    let x0 = rect.x - rect.x % grid.width;
+    let y0 = rect.y - rect.y % grid.height;
     let window = McuRect {
-        x: x0 / mcu_width,
-        y: y0 / mcu_height,
-        width: (x_end - x0).div_ceil(mcu_width),
-        height: (y_end - y0).div_ceil(mcu_height),
+        x: x0 / grid.width,
+        y: y0 / grid.height,
+        width: (x_end - x0).div_ceil(grid.width),
+        height: (y_end - y0).div_ceil(grid.height),
     };
     drop(decoder);
 
@@ -749,9 +748,10 @@ fn validate_extract_color_space(color_space: ColorSpace) -> Result<(), JpegError
     }
 }
 
-fn validate_extract_frame(decoder: &Decoder<'_>) -> Result<(), JpegError> {
+/// Only DCT frames use a grid of 8x8 blocks. A lossless frame counts samples.
+fn dct_grid(decoder: &Decoder<'_>) -> Result<McuGeometry, JpegError> {
     match decoder.info().sof_kind {
-        SofKind::Baseline8 | SofKind::Progressive8 => Ok(()),
+        SofKind::Baseline8 | SofKind::Progressive8 => Ok(decoder.info().mcu_geometry),
         sof => Err(JpegError::NotImplemented { sof }),
     }
 }
@@ -762,19 +762,6 @@ fn validate_extract_options(options: DctExtractOptions) -> Result<(), JpegError>
     } else {
         Err(JpegError::InvalidDctExtractOptions)
     }
-}
-
-fn decoder_mcu_grid(decoder: &Decoder<'_>) -> (u32, u32, u32, u32) {
-    let sampling = decoder.info().sampling;
-    let mcu_width = u32::from(sampling.max_h) * 8;
-    let mcu_height = u32::from(sampling.max_v) * 8;
-    let (width, height) = decoder.info().dimensions;
-    (
-        width.div_ceil(mcu_width),
-        height.div_ceil(mcu_height),
-        mcu_width,
-        mcu_height,
-    )
 }
 
 fn validate_mcu_window(window: McuRect, cols: u32, rows: u32) -> Result<(), JpegError> {

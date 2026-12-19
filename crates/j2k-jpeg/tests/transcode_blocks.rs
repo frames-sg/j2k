@@ -4,12 +4,85 @@ use j2k_test_support as fixtures;
 
 use j2k_jpeg::transcode::{
     estimate_dct_windows, extract_dct_blocks, extract_dct_windows, idct_islow_block, lossless_crop,
-    DctExtractOptions, JpegDctCodingMode, LosslessCropOptions, McuRect,
+    DctExtractOptions, JpegDctCodingMode, LosslessCropError, LosslessCropOptions, McuRect,
 };
 use j2k_jpeg::{
-    encode_jpeg_baseline, rewrite_sof_dimensions, JpegEncodeOptions, JpegError, JpegSamples,
-    JpegSubsampling, Rect,
+    encode_jpeg_baseline, encode_jpeg_lossless, iter_segments, rewrite_sof_dimensions,
+    JpegEncodeOptions, JpegError, JpegLosslessEncodeOptions, JpegLosslessSamples, JpegSamples,
+    JpegSubsampling, Rect, SofKind,
 };
+
+/// A lossless gray frame of `dimensions` whose scan restarts after every
+/// sample when `restart_every_sample` is set. Only the header matters: the
+/// extraction entry points reject the frame before reading its scan.
+fn lossless_gray_header(dimensions: (u16, u16), restart_every_sample: bool) -> Vec<u8> {
+    let encoded = encode_jpeg_lossless(
+        JpegLosslessSamples::Gray8 {
+            data: &[0; 64],
+            width: 8,
+            height: 8,
+        },
+        JpegLosslessEncodeOptions::new(8),
+    )
+    .expect("encode lossless seed")
+    .data;
+    let mut bytes = rewrite_sof_dimensions(&encoded, dimensions).expect("rewrite lossless SOF");
+    if restart_every_sample {
+        let sos = iter_segments(&bytes)
+            .map(|segment| segment.expect("lossless seed segments"))
+            .find(|segment| segment.marker == 0xda)
+            .expect("lossless seed has a scan")
+            .marker_offset;
+        bytes.splice(sos..sos, [0xff, 0xdd, 0x00, 0x04, 0x00, 0x01]);
+    }
+    bytes
+}
+
+/// Lossless frames have sample-sized MCUs. All DCT entry points should
+/// reject those frames before using the grid to size a coefficient buffer.
+#[test]
+fn lossless_frames_are_not_dct_frames_at_any_size() {
+    for dimensions in [(8, 8), (2_000, 2_000), (u16::MAX, u16::MAX)] {
+        for restart_every_sample in [false, true] {
+            let bytes = lossless_gray_header(dimensions, restart_every_sample);
+            let case = format!("{dimensions:?} restart={restart_every_sample}");
+            let unsupported = JpegError::NotImplemented {
+                sof: SofKind::Lossless,
+            };
+            for options in [
+                DctExtractOptions::default(),
+                DctExtractOptions::dequantized_only(),
+            ] {
+                for result in [
+                    extract_dct_blocks(&bytes, options).map(drop),
+                    estimate_dct_windows(&bytes, &[], options).map(drop),
+                    extract_dct_windows(&bytes, &[], options).map(drop),
+                ] {
+                    assert_eq!(result.as_ref().err(), Some(&unsupported), "{case}");
+                }
+            }
+            let crop = lossless_crop(
+                &bytes,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: 8,
+                    h: 8,
+                },
+                LosslessCropOptions::default(),
+            );
+            assert!(
+                matches!(
+                    &crop,
+                    Err(LosslessCropError::Decode(JpegError::NotImplemented {
+                        sof: SofKind::Lossless
+                    }))
+                ),
+                "lossless_crop {case}: {crop:?}"
+            );
+        }
+    }
+}
 
 #[test]
 fn huge_sequential_dct_planes_are_rejected_before_entropy_for_both_extract_modes() {
