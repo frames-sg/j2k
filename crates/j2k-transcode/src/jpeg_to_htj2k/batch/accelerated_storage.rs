@@ -121,10 +121,8 @@ pub(in super::super) fn try_store_grouped_i16_preencoded_float97_batches<
     } else {
         None
     };
-    if let Some(stage_timings) = accelerator.last_dwt97_batch_stage_timings() {
-        add_dwt97_batch_stage_timings(timings, stage_timings);
-    }
     if let Some(compact_grouped_components) = compact_grouped_components {
+        add_dwt97_batch_stage_timings(timings, accelerator);
         let required_magnitude_bounds = exact_required_magnitude_bounds(accelerator, total_jobs)?;
         timings.dct_to_wavelet_accelerator_us = timings
             .dct_to_wavelet_accelerator_us
@@ -144,14 +142,12 @@ pub(in super::super) fn try_store_grouped_i16_preencoded_float97_batches<
     let grouped_components = accelerator
         .dct_grid_i16_to_htj2k97_preencoded_batch_groups(&batches, codeblock_options)
         .map_err(JpegToHtj2kError::Accelerator)?;
-    if let Some(stage_timings) = accelerator.last_dwt97_batch_stage_timings() {
-        add_dwt97_batch_stage_timings(timings, stage_timings);
-    }
     timings.dct_to_wavelet_accelerator_us = timings
         .dct_to_wavelet_accelerator_us
         .saturating_add(accelerator_start.elapsed().as_micros());
 
     if let Some(grouped_components) = grouped_components {
+        add_dwt97_batch_stage_timings(timings, accelerator);
         let required_magnitude_bounds = exact_required_magnitude_bounds(accelerator, total_jobs)?;
         store_grouped_preencoded_components(
             groups,
@@ -308,10 +304,8 @@ fn try_store_i16_preencoded_float97_batch_group<A: DctToWaveletStageAccelerator>
     } else {
         None
     };
-    if let Some(stage_timings) = accelerator.last_dwt97_batch_stage_timings() {
-        add_dwt97_batch_stage_timings(timings, stage_timings);
-    }
     if let Some(compact_batch) = compact_preencoded_components {
+        add_dwt97_batch_stage_timings(timings, accelerator);
         let required_magnitude_bounds = exact_required_magnitude_bounds(accelerator, group.len())?;
         timings.dct_to_wavelet_accelerator_us = timings
             .dct_to_wavelet_accelerator_us
@@ -342,15 +336,13 @@ fn try_store_i16_preencoded_float97_batch_group<A: DctToWaveletStageAccelerator>
     let preencoded_components = accelerator
         .dct_grid_i16_to_htj2k97_preencoded_batch(&jobs, codeblock_options)
         .map_err(JpegToHtj2kError::Accelerator)?;
-    if let Some(stage_timings) = accelerator.last_dwt97_batch_stage_timings() {
-        add_dwt97_batch_stage_timings(timings, stage_timings);
-    }
     timings.dct_to_wavelet_accelerator_us = timings
         .dct_to_wavelet_accelerator_us
         .saturating_add(accelerator_start.elapsed().as_micros());
     let Some(components) = preencoded_components else {
         return Ok(false);
     };
+    add_dwt97_batch_stage_timings(timings, accelerator);
     let required_magnitude_bounds = exact_required_magnitude_bounds(accelerator, group.len())?;
     if components.len() != group.len() {
         return Err(JpegToHtj2kError::Validation(
@@ -419,10 +411,8 @@ fn try_store_f64_prequantized_float97_batch_group<A: DctToWaveletStageAccelerato
         .dct_grid_to_htj2k97_preencoded_batch(&jobs, codeblock_options)
         .map_err(JpegToHtj2kError::Accelerator)?;
     if let Some(components) = preencoded_components {
+        add_dwt97_batch_stage_timings(timings, accelerator);
         let required_magnitude_bounds = exact_required_magnitude_bounds(accelerator, group.len())?;
-        if let Some(stage_timings) = accelerator.last_dwt97_batch_stage_timings() {
-            add_dwt97_batch_stage_timings(timings, stage_timings);
-        }
         timings.dct_to_wavelet_accelerator_us = timings
             .dct_to_wavelet_accelerator_us
             .saturating_add(accelerator_start.elapsed().as_micros());
@@ -448,9 +438,6 @@ fn try_store_f64_prequantized_float97_batch_group<A: DctToWaveletStageAccelerato
     let accelerated_components = accelerator
         .dct_grid_to_htj2k97_codeblock_batch(&jobs, codeblock_options)
         .map_err(JpegToHtj2kError::Accelerator)?;
-    if let Some(stage_timings) = accelerator.last_dwt97_batch_stage_timings() {
-        add_dwt97_batch_stage_timings(timings, stage_timings);
-    }
     timings.dct_to_wavelet_accelerator_us = timings
         .dct_to_wavelet_accelerator_us
         .saturating_add(accelerator_start.elapsed().as_micros());
@@ -458,6 +445,7 @@ fn try_store_f64_prequantized_float97_batch_group<A: DctToWaveletStageAccelerato
     let Some(components) = accelerated_components else {
         return Ok(false);
     };
+    add_dwt97_batch_stage_timings(timings, accelerator);
     if components.len() != group.len() {
         return Err(JpegToHtj2kError::Validation(
             "9/7 code-block accelerator returned wrong component count",

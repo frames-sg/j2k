@@ -414,6 +414,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Encoding
 
+- JPEG-to-HTJ2K batch reports count each 9/7 accelerator dispatch once.
+  Previously, a skipped or declined operation could count the previous
+  dispatch again when reusing an accelerator.
+
 - PLM output now uses a one-byte count per tile-part so other JPEG 2000
   decoders can read it. If the packet lengths of a tile-part take more than
   255 bytes, use PLT or set a tile-part packet limit. PLT no longer splits

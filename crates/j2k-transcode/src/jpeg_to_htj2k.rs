@@ -45,8 +45,8 @@ use crate::{
     CpuOnlyDctToWaveletStageAccelerator, DctGridI16ToHtj2k97CodeBlockBatch,
     DctGridI16ToHtj2k97CodeBlockJob, DctGridToDwt53Job, DctGridToDwt97Job,
     DctGridToHtj2k97CodeBlockJob, DctGridToReversibleDwt53Job, DctToWaveletStageAccelerator,
-    DctTransformError, Dwt53TwoDimensional, Dwt97BatchStageTimings, Dwt97TwoDimensional,
-    Htj2k97CodeBlockOptions, ReversibleDwt53FirstLevel, TranscodeStageError,
+    DctTransformError, Dwt53TwoDimensional, Dwt97TwoDimensional, Htj2k97CodeBlockOptions,
+    ReversibleDwt53FirstLevel, TranscodeStageError,
 };
 
 mod options;
