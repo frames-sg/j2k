@@ -460,13 +460,28 @@ pub unsafe extern "C" fn j2k_decoder_output_info(
     out: *mut J2kCOutputInfo,
     error: *mut J2kCError,
 ) -> u32 {
-    // SAFETY: Caller supplies live disjoint storage; validate versioned prefixes first.
+    // SAFETY: the caller supplies a live decoder and disjoint versioned output storage.
+    unsafe { write_decode_info(decoder, options, out, error, Decoder::prepare) }
+}
+
+/// # Safety
+/// The decoder must be live and exclusive. All supplied pointers must meet the
+/// lifetime, size and disjointness requirements of `j2k_decoder_output_info`.
+unsafe fn write_decode_info(
+    decoder: *mut J2kCDecoder,
+    options: *const J2kCDecodeOptions,
+    out: *mut J2kCOutputInfo,
+    error: *mut J2kCError,
+    query: impl FnOnce(&mut Decoder, J2kCDecodeOptions) -> Result<J2kCOutputInfo>,
+) -> u32 {
+    // SAFETY: the caller guarantees disjoint live storage; check both versioned
+    // structures and the handle before writing the successful query result.
     unsafe {
         boundary(error, || {
             validate_struct(out)?;
             let options = read_options(options)?;
             with_decoder(decoder, |state| {
-                out.write(state.prepare(options)?);
+                out.write(query(state, options)?);
                 Ok(())
             })
         })
@@ -495,13 +510,7 @@ pub unsafe extern "C" fn j2k_decoder_decode_into(
             check_bytes(output, output_len)?;
             with_decoder(decoder, |state| {
                 let info = state.prepare(options)?;
-                let required = state.output_span(info, stride)?;
-                if output_len < required {
-                    return Err(Error::new(
-                        J2K_BUFFER_TOO_SMALL,
-                        "output buffer is shorter than the requested strided image",
-                    ));
-                }
+                let required = state.check_output_span(info, stride, output_len)?;
                 state.decode_prepared(slice::from_raw_parts_mut(output, required), stride)
             })
         })
@@ -583,15 +592,10 @@ pub unsafe extern "C" fn j2k_decoder_output_info_native(
     out: *mut J2kCOutputInfo,
     error: *mut J2kCError,
 ) -> u32 {
-    // SAFETY: Caller supplies live disjoint storage; prefixes are validated first.
+    // SAFETY: the caller supplies a live decoder and disjoint versioned output storage.
     unsafe {
-        boundary(error, || {
-            validate_struct(out)?;
-            let options = read_options(options)?;
-            with_decoder(decoder, |state| {
-                out.write(state.output_info_native(options)?);
-                Ok(())
-            })
+        write_decode_info(decoder, options, out, error, |decoder, options| {
+            decoder.output_info_native(options)
         })
     }
 }
@@ -617,14 +621,41 @@ pub unsafe extern "C" fn j2k_decoder_decode_full_into(
     stride: usize,
     error: *mut J2kCError,
 ) -> u32 {
-    // SAFETY: Caller owns the destination and handle; sizes are validated
-    // before a mutable slice is formed.
+    // SAFETY: the caller owns the handle and a disjoint output region of output_len bytes.
+    unsafe {
+        decode_full_into(
+            decoder,
+            options,
+            output,
+            output_len,
+            stride,
+            error,
+            Decoder::decode_full_core,
+        )
+    }
+}
+
+/// # Safety
+/// The handle and output must be exclusive, and the options and error record
+/// must meet the pointer contract of `j2k_decoder_decode_full_into`.
+unsafe fn decode_full_into(
+    decoder: *mut J2kCDecoder,
+    options: *const J2kCDecodeOptions,
+    output: *mut u8,
+    output_len: usize,
+    stride: usize,
+    error: *mut J2kCError,
+    decode: impl FnOnce(&mut Decoder, J2kCDecodeOptions, &mut [u8], usize) -> Result<J2kCOutputInfo>,
+) -> u32 {
+    // SAFETY: validate the byte range before forming its exclusive slice.
+    // The caller keeps that range and the decoder live throughout the call.
     unsafe {
         boundary(error, || {
             let options = read_options(options)?;
             check_bytes(output, output_len)?;
             with_decoder(decoder, |state| {
-                state.decode_full_core(
+                decode(
+                    state,
                     options,
                     slice::from_raw_parts_mut(output, output_len),
                     stride,
@@ -698,21 +729,17 @@ pub unsafe extern "C" fn j2k_decoder_metal_decode_into(
     stride: usize,
     error: *mut J2kCError,
 ) -> u32 {
-    // SAFETY: Caller owns the destination and handle; sizes are validated
-    // before a mutable slice is formed.
+    // SAFETY: the caller owns the handle and a disjoint output region of output_len bytes.
     unsafe {
-        boundary(error, || {
-            let options = read_options(options)?;
-            check_bytes(output, output_len)?;
-            with_decoder(decoder, |state| {
-                state.metal_decode_full(
-                    options,
-                    slice::from_raw_parts_mut(output, output_len),
-                    stride,
-                )?;
-                Ok(())
-            })
-        })
+        decode_full_into(
+            decoder,
+            options,
+            output,
+            output_len,
+            stride,
+            error,
+            Decoder::metal_decode_full,
+        )
     }
 }
 
@@ -767,17 +794,8 @@ pub unsafe extern "C" fn j2k_decoder_row_info(
     out: *mut J2kCOutputInfo,
     error: *mut J2kCError,
 ) -> u32 {
-    // SAFETY: Caller supplies live disjoint storage; validate versioned prefixes first.
-    unsafe {
-        boundary(error, || {
-            validate_struct(out)?;
-            let options = read_options(options)?;
-            with_decoder(decoder, |state| {
-                out.write(state.row_info(options)?);
-                Ok(())
-            })
-        })
-    }
+    // SAFETY: the caller supplies a live decoder and disjoint versioned output storage.
+    unsafe { write_decode_info(decoder, options, out, error, Decoder::row_info) }
 }
 
 /// Decode the full image and hand its rows to `callback` in order, once each.

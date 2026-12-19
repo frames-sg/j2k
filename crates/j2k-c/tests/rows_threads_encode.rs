@@ -648,6 +648,20 @@ fn lossless_encode_rejects_bad_arguments_and_leaves_the_result_empty() {
     ] {
         assert_eq!(encode(&samples, &options).0, J2K_INVALID_ARGUMENT, "{case}");
     }
+    // j2k.h documents bit depths 1 to 16. Deeper samples, which the codec
+    // would read at three bytes each, are outside that contract.
+    let deep = [0_u8; 8 * 8 * 3];
+    let (status, _, text) = encode(
+        &deep,
+        &J2kCEncodeOptions {
+            bit_depth: 24,
+            ..valid
+        },
+    );
+    assert_eq!(
+        (status, text.as_str()),
+        (J2K_INVALID_ARGUMENT, "bit depth must be between 1 and 16")
+    );
     let mut data = ptr::without_provenance_mut(1);
     let mut length = 7;
     // SAFETY: Null options are rejected; the result slots are valid.

@@ -297,13 +297,7 @@ impl Decoder {
         stride: usize,
     ) -> Result<J2kCOutputInfo> {
         let info = self.output_info_native(options)?;
-        let required = self.output_span(info, stride)?;
-        if output.len() < required {
-            return Err(Error::new(
-                J2K_BUFFER_TOO_SMALL,
-                "output buffer is shorter than the requested strided image",
-            ));
-        }
+        self.check_output_span(info, stride, output.len())?;
         let fmt = core_pixel_format(&info).ok_or_else(|| {
             Error::new(
                 J2K_UNSUPPORTED,
@@ -535,6 +529,22 @@ impl Decoder {
             .map_err(|_| Error::limit("output does not fit the host address space"))
     }
 
+    pub(crate) fn check_output_span(
+        &self,
+        info: J2kCOutputInfo,
+        stride: usize,
+        available: usize,
+    ) -> Result<usize> {
+        let required = self.output_span(info, stride)?;
+        if available < required {
+            return Err(Error::new(
+                J2K_BUFFER_TOO_SMALL,
+                "output buffer is shorter than the requested strided image",
+            ));
+        }
+        Ok(required)
+    }
+
     /// One byte per sample position of the requested area, clipped to the source, at the
     /// requested resolution, on the grid the decode writes. Never exceeds the prepared
     /// `buffer_bytes` of a valid request.
@@ -630,13 +640,7 @@ impl Decoder {
         stride: usize,
     ) -> Result<J2kCOutputInfo> {
         let info = self.output_info_native(options)?;
-        let required = self.output_span(info, stride)?;
-        if output.len() < required {
-            return Err(Error::new(
-                J2K_BUFFER_TOO_SMALL,
-                "output buffer is shorter than the requested strided image",
-            ));
-        }
+        self.check_output_span(info, stride, output.len())?;
         let fmt = core_pixel_format(&info).ok_or_else(|| {
             Error::new(
                 J2K_UNSUPPORTED,

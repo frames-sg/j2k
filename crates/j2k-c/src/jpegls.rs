@@ -7,7 +7,7 @@
 
 use crate::{
     abi::{
-        J2kCJpegLsEncodeOptions, J2kCJpegLsInfo, J2K_ALLOCATION_FAILED, J2K_JPEGLS_INTERLEAVE_LINE,
+        J2kCJpegLsEncodeOptions, J2kCJpegLsInfo, J2K_JPEGLS_INTERLEAVE_LINE,
         J2K_JPEGLS_INTERLEAVE_NONE, J2K_JPEGLS_INTERLEAVE_SAMPLE,
     },
     error::{Error, Result},
@@ -105,12 +105,9 @@ fn little_endian_words(bytes: &[u8]) -> Result<Vec<u16>> {
         ));
     }
     let mut words = Vec::new();
-    words.try_reserve_exact(bytes.len() / 2).map_err(|_| {
-        Error::new(
-            J2K_ALLOCATION_FAILED,
-            "could not allocate the 16-bit samples",
-        )
-    })?;
+    words
+        .try_reserve_exact(bytes.len() / 2)
+        .map_err(|_| Error::allocation("could not allocate the 16-bit samples"))?;
     words.extend(
         bytes
             .as_chunks::<2>()
