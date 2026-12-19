@@ -36,6 +36,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### C and C++
 
+- With `J2K_OPEN_PARTIAL`, `j2k_decoder_feed` now accepts JP2 and JPH
+  files cut off inside the codestream box, just as `j2k_decoder_open` does.
+
 - Decode full images on the Apple GPU with the optional `metal` feature.
   `j2k_decoder_metal_init` creates one persistent Metal session per decoder
   and `j2k_decoder_metal_decode_into` reuses it, strictly without CPU

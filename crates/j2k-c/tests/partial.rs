@@ -12,12 +12,16 @@ use std::ptr;
 const SIDE: u32 = 64;
 
 fn codestream() -> Vec<u8> {
-    let pixels: Vec<u8> = (0..SIDE * SIDE)
-        .map(|i| u8::try_from((((i % SIDE) * 7) ^ ((i / SIDE) * 3)) % 256).unwrap())
+    encoded(SIDE, J2kBlockCodingMode::HighThroughput)
+}
+
+fn encoded(side: u32, mode: J2kBlockCodingMode) -> Vec<u8> {
+    let pixels: Vec<u8> = (0..side * side)
+        .map(|i| u8::try_from((((i % side) * 7) ^ ((i / side) * 3)) % 256).unwrap())
         .collect();
-    let samples = J2kLosslessSamples::new(&pixels, SIDE, SIDE, 1, 8, false).expect("samples");
+    let samples = J2kLosslessSamples::new(&pixels, side, side, 1, 8, false).expect("samples");
     let options = J2kLosslessEncodeOptions::default()
-        .with_block_coding_mode(J2kBlockCodingMode::HighThroughput)
+        .with_block_coding_mode(mode)
         .with_progression(J2kProgressionOrder::Rpcl)
         .with_max_decomposition_levels(Some(3));
     encode_j2k_lossless(samples, &options)
@@ -140,6 +144,61 @@ fn partial_input_decodes_the_reductions_it_holds() {
     }
     for reduction in 0..=3 {
         assert!(reductions_seen.contains(&reduction), "{reductions_seen:?}");
+    }
+}
+
+fn feed(handle: *mut J2kCDecoder, bytes: &[u8]) -> u32 {
+    // SAFETY: The handle is live and exclusive. The slice is readable and disjoint.
+    unsafe { j2k_decoder_feed(handle, bytes.as_ptr(), bytes.len(), ptr::null_mut()) }
+}
+
+fn grid(handle: *mut J2kCDecoder) -> [u32; 6] {
+    let mut info = J2kCImageInfo::default();
+    // SAFETY: The handle is live and exclusive. The initialized output is disjoint.
+    let status = unsafe { j2k_decoder_info(handle, &raw mut info, ptr::null_mut()) };
+    assert_eq!(status, J2K_OK);
+    [
+        info.image_x0,
+        info.image_y0,
+        info.tile_x0,
+        info.tile_y0,
+        info.tile_width,
+        info.tile_height,
+    ]
+}
+
+#[test]
+fn partial_feed_matches_open_for_cut_jp2_and_jph_boxes() {
+    let initial = encoded(SIDE / 2, J2kBlockCodingMode::HighThroughput);
+    for (mode, wrapper) in [
+        (J2kBlockCodingMode::Classic, j2k::J2kFileWrapOptions::jp2()),
+        (
+            J2kBlockCodingMode::HighThroughput,
+            j2k::J2kFileWrapOptions::jph(),
+        ),
+    ] {
+        let file = j2k::wrap_j2k_codestream(&encoded(SIDE, mode), wrapper).expect("wrap");
+        let cut = &file[..file.len() - file.len() / 3];
+        let opened = open(cut, J2K_OPEN_PARTIAL).expect("partial open");
+        let fed = open(&initial, J2K_OPEN_PARTIAL).expect("open a smaller image");
+        assert_ne!(grid(fed), grid(opened));
+        assert_eq!(feed(fed, cut), J2K_OK);
+        assert_eq!(grid(fed), grid(opened));
+        let (after_feed, after_open) = (completeness(fed), completeness(opened));
+        assert_eq!(
+            (after_feed.complete, after_feed.min_exact_reduction),
+            (after_open.complete, after_open.min_exact_reduction)
+        );
+        assert_eq!(feed(opened, cut), J2K_OK);
+        close(fed);
+        close(opened);
+
+        let rejected = open(cut, 0).expect_err("strict open rejects a cut box");
+        let strict = open(&initial, 0).expect("strict open");
+        let previous = grid(strict);
+        assert_eq!(feed(strict, cut), rejected);
+        assert_eq!(grid(strict), previous);
+        close(strict);
     }
 }
 

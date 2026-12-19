@@ -91,13 +91,7 @@ impl Decoder {
         }
         .with_partial_codestream(options.flags & J2K_OPEN_PARTIAL != 0);
         let support = J2kDecoder::inspect_support_with_settings(input, settings)?;
-        let grid = if settings.is_partial_codestream() {
-            // The container may be cut off inside its codestream box, which
-            // only the decoder's own parse reads.
-            j2k::J2kView::parse_with_settings(input, settings)?.reference_grid()
-        } else {
-            J2kDecoder::inspect_reference_grid(input)?
-        };
+        let grid = inspect_grid(input, settings)?;
         let pool = match options.workers {
             0 => None,
             threads => Some(
@@ -160,7 +154,7 @@ impl Decoder {
             ));
         }
         let support = J2kDecoder::inspect_support_with_settings(input, self.settings)?;
-        let grid = J2kDecoder::inspect_reference_grid(input)?;
+        let grid = inspect_grid(input, self.settings)?;
         self.bytes = Arc::from(input);
         self.support = support;
         self.grid = grid;
@@ -740,6 +734,15 @@ pub(crate) fn warning_bits(warnings: &[J2kDecodeWarning]) -> u32 {
         J2kDecodeWarning::LenientMetadataRecovery => bits | J2K_WARNING_LENIENT_RECOVERY,
         _ => bits,
     })
+}
+
+fn inspect_grid(input: &[u8], settings: DecodeSettings) -> Result<J2kReferenceGrid> {
+    if settings.is_partial_codestream() {
+        // The codestream box may extend past the available bytes.
+        Ok(j2k::J2kView::parse_with_settings(input, settings)?.reference_grid())
+    } else {
+        Ok(J2kDecoder::inspect_reference_grid(input)?)
+    }
 }
 
 /// JP2/JPH signature box, or the SOC and SIZ markers that open a raw codestream.
