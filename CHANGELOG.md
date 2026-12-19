@@ -158,6 +158,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   even when every code block uses classic JPEG 2000 coding. A codestream
   with this declaration belongs in a JPH file.
 
+- JPEG 2000 images with no component overrides now open with fewer
+  allocations. The decoder also skips sorting packed packet headers
+  that are already in order.
+
 - JPEG 2000 decoding now accepts a progression order change (POC) before
   the default coding style (COD) in the main header.
 

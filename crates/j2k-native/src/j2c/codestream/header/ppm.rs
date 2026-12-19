@@ -9,12 +9,20 @@ use super::allocation::HeaderMarkerBudget;
 use crate::error::{MarkerError, Result, ValidationError};
 
 pub(super) fn try_flatten_ppm_packets<'a>(
-    markers: Vec<PpmMarkerData<'a>>,
+    mut markers: Vec<PpmMarkerData<'a>>,
     budget: &mut HeaderMarkerBudget,
 ) -> Result<Vec<PpmPacket<'a>>> {
     let marker_capacity = markers.capacity();
-    for (expected, marker) in markers.iter().enumerate() {
-        if u8::try_from(expected).ok() != Some(marker.sequence_idx) {
+    let ordered = |markers: &[PpmMarkerData<'_>]| {
+        markers
+            .iter()
+            .enumerate()
+            .all(|(i, marker)| i == usize::from(marker.sequence_idx))
+    };
+    if !ordered(&markers) {
+        // Duplicate indexes are invalid, so equal keys need no stable order.
+        markers.sort_unstable_by_key(|marker| marker.sequence_idx);
+        if !ordered(&markers) {
             return Err(MarkerError::ParseFailure("PPM").into());
         }
     }
