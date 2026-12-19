@@ -10,7 +10,7 @@ use super::super::{
     CodingStyleComponent, CodingStyleDefault, ComponentInfo, ComponentSizeInfo, ProgressionChange,
     QuantizationInfo, StepSize,
 };
-use crate::error::{DecodeError, Result, ValidationError};
+use crate::error::{DecodeError, MarkerError, Result, ValidationError};
 use crate::{try_reserve_decode_elements, DEFAULT_MAX_DECODE_BYTES};
 
 const HEADER_ALLOCATION_WHAT: &str = "native codestream header metadata";
@@ -63,6 +63,24 @@ impl HeaderMarkerBudget {
 
     pub(super) fn remaining_bytes(&self) -> usize {
         DEFAULT_MAX_DECODE_BYTES - self.owned_bytes
+    }
+
+    /// PLM and PPM segments have one-byte indexes. Grow each table
+    /// geometrically and reject excess segments before allocating for them.
+    pub(super) fn try_reserve_segment<T>(
+        &mut self,
+        segments: &mut Vec<T>,
+        marker: &'static str,
+    ) -> Result<()> {
+        let limit = usize::from(u8::MAX) + 1;
+        let len = segments.len();
+        if len >= limit {
+            return Err(MarkerError::ParseFailure(marker).into());
+        }
+        if len == segments.capacity() {
+            self.try_reserve_len(segments, (2 * len).clamp(1, limit))?;
+        }
+        Ok(())
     }
 
     pub(super) fn try_reserve_next<T>(&mut self, values: &mut Vec<T>) -> Result<()> {

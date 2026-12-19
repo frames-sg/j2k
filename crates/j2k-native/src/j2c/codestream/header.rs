@@ -173,10 +173,7 @@ pub(crate) fn read_header<'a>(
             }
             markers::PLM => {
                 reader.read_marker()?;
-                if plm_markers.len() > usize::from(u8::MAX) {
-                    bail!(MarkerError::ParseFailure("PLM"));
-                }
-                marker_budget.try_reserve_next(&mut plm_markers)?;
+                marker_budget.try_reserve_segment(&mut plm_markers, "PLM")?;
                 plm_markers.push(plm_segment(reader)?);
             }
             markers::COM => {
@@ -185,7 +182,7 @@ pub(crate) fn read_header<'a>(
             }
             markers::PPM => {
                 reader.read_marker()?;
-                marker_budget.try_reserve_next(&mut ppm_markers)?;
+                marker_budget.try_reserve_segment(&mut ppm_markers, "PPM")?;
                 ppm_markers.push(ppm_marker(reader)?);
             }
             markers::CRG => {
@@ -228,7 +225,8 @@ pub(crate) fn read_header<'a>(
         exact_reduction_levels,
     )?;
 
-    ppm_markers.sort_by_key(|ppm_marker| ppm_marker.sequence_idx);
+    // Duplicate PPM indexes are invalid, so equal keys need no stable order.
+    ppm_markers.sort_unstable_by_key(|ppm_marker| ppm_marker.sequence_idx);
 
     let header = Header {
         declares_part15: capabilities.high_throughput(),
