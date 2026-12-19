@@ -412,6 +412,38 @@ fn threads_and_force_rgb_do_not_change_samples() {
         .all(|pixel| pixel[0] == pixel[1] && pixel[1] == pixel[2]));
 }
 
+/// The header fits in memory. Its 2^62-byte sample buffer cannot.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn unallocatable_output_is_a_cli_error() {
+    let dir = temp_dir("allocation");
+    let opj = opj_link(&dir);
+    let samples = j2k::J2kLosslessSamples::new(&[7], 1, 1, 1, 8, false).expect("samples");
+    let mut stream = j2k::encode_j2k_lossless(samples, &j2k::J2kLosslessEncodeOptions::default())
+        .expect("one-pixel image")
+        .codestream;
+    // SIZ image and tile dimensions. No pixel data is needed for this check.
+    assert_eq!(stream[..4], [0xFF, 0x4F, 0xFF, 0x51]);
+    for offset in [8, 12, 24, 28] {
+        stream[offset..offset + 4].copy_from_slice(&(1_u32 << 31).to_be_bytes());
+    }
+    let input = dir.join("large.j2k");
+    fs::write(&input, stream).expect("write header");
+    let out = dir.join("large.pgm");
+    let args = [
+        "-i",
+        input.to_str().expect("input"),
+        "-o",
+        out.to_str().expect("output"),
+    ];
+    for result in [j2k(&args), run(&opj, &args)] {
+        let diagnostic = text(&result.stderr);
+        assert_eq!(result.status.code(), Some(1), "{diagnostic}");
+        assert!(diagnostic.contains("could not allocate"), "{diagnostic}");
+        assert!(!out.exists());
+    }
+}
+
 #[test]
 fn failures_exit_nonzero_with_opj_decompress_messages() {
     let dir = temp_dir("errors");

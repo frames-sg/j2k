@@ -25,7 +25,10 @@ use image::{
     ExtendedColorType, ImageEncoder,
 };
 
-use super::{args::OutputFormat, decode::DecodedImage};
+use super::{
+    args::OutputFormat,
+    decode::{try_collect, try_vec, AllocationError, DecodedImage},
+};
 
 /// The bytes of `image` in `format`.
 pub(crate) fn encode(image: &DecodedImage, format: OutputFormat) -> Result<Vec<u8>, String> {
@@ -39,20 +42,17 @@ pub(crate) fn encode(image: &DecodedImage, format: OutputFormat) -> Result<Vec<u
 
 /// `force-rgb`: replicate gray into red, green and blue, as
 /// `opj_decompress` converts a gray image; colour images are unchanged.
-pub(crate) fn force_rgb(image: DecodedImage) -> DecodedImage {
+pub(crate) fn force_rgb(image: DecodedImage) -> Result<DecodedImage, String> {
     if image.channels != 1 {
-        return image;
+        return Ok(image);
     }
-    let samples = image
-        .samples
-        .iter()
-        .flat_map(|&sample| [sample; 3])
-        .collect();
-    DecodedImage {
+    let mut samples = try_vec(image.samples.len().saturating_mul(3))?;
+    samples.extend(image.samples.iter().flat_map(|&sample| [sample; 3]));
+    Ok(DecodedImage {
         channels: 3,
         samples,
         ..image
-    }
+    })
 }
 
 fn signed_offset(precision: u8, signed: bool) -> i32 {
@@ -65,40 +65,34 @@ fn signed_offset(precision: u8, signed: bool) -> i32 {
 
 /// `clip_component`: clamp samples to `precision` bits, reading unsigned
 /// samples as unsigned 32-bit values as `opj_decompress` does.
-fn clip(samples: &[i32], precision: u8, signed: bool) -> Vec<i32> {
+fn clip(samples: &[i32], precision: u8, signed: bool) -> Result<Vec<i32>, AllocationError> {
     let max = (1_i64 << precision) - 1;
-    samples
-        .iter()
-        .map(|&sample| {
-            if signed {
-                let high = max / 2;
-                i32::try_from(i64::from(sample).clamp(-high - 1, high)).unwrap_or(sample)
-            } else if i64::from(sample) > max || sample < 0 {
-                i32::try_from(max).unwrap_or(i32::MAX)
-            } else {
-                sample
-            }
-        })
-        .collect()
+    try_collect(samples.iter().map(|&sample| {
+        if signed {
+            let high = max / 2;
+            i32::try_from(i64::from(sample).clamp(-high - 1, high)).unwrap_or(sample)
+        } else if i64::from(sample) > max || sample < 0 {
+            i32::try_from(max).unwrap_or(i32::MAX)
+        } else {
+            sample
+        }
+    }))
 }
 
 /// `scale_component`: rescale to `to` bits, multiplying up with truncating
 /// division or shifting down.
-fn scale(samples: &[i32], from: u8, to: u8, signed: bool) -> Vec<i32> {
-    samples
-        .iter()
-        .map(|&sample| {
-            let value = i64::from(sample);
-            let scaled = if from > to {
-                value >> (from - to)
-            } else if signed {
-                value * (1_i64 << (to - 1)) / (1_i64 << (from - 1))
-            } else {
-                value * ((1_i64 << to) - 1) / ((1_i64 << from) - 1)
-            };
-            i32::try_from(scaled).unwrap_or(sample)
-        })
-        .collect()
+fn scale(samples: &[i32], from: u8, to: u8, signed: bool) -> Result<Vec<i32>, AllocationError> {
+    try_collect(samples.iter().map(|&sample| {
+        let value = i64::from(sample);
+        let scaled = if from > to {
+            value >> (from - to)
+        } else if signed {
+            value * (1_i64 << (to - 1)) / (1_i64 << (from - 1))
+        } else {
+            value * ((1_i64 << to) - 1) / ((1_i64 << from) - 1)
+        };
+        i32::try_from(scaled).unwrap_or(sample)
+    }))
 }
 
 fn to_u8(sample: i32) -> u8 {
@@ -123,11 +117,17 @@ fn color_type(channels: usize, sixteen: bool) -> Result<ExtendedColorType, Strin
     })
 }
 
-fn native_bytes(samples: &[u16]) -> Vec<u8> {
-    samples
-        .iter()
-        .flat_map(|sample| sample.to_ne_bytes())
-        .collect()
+fn native_bytes(samples: &[i32], offset: i32, sixteen: bool) -> Result<Vec<u8>, AllocationError> {
+    if !sixteen {
+        return try_collect(samples.iter().map(|&sample| to_u8(sample + offset)));
+    }
+    let mut bytes = try_vec(samples.len().saturating_mul(2))?;
+    bytes.extend(
+        samples
+            .iter()
+            .flat_map(|&sample| to_u16(sample + offset).to_ne_bytes()),
+    );
+    Ok(bytes)
 }
 
 /// `imagetobmp`: 24-bit BGR from the first three channels, or 8-bit gray
@@ -149,11 +149,13 @@ fn bmp(image: &DecodedImage) -> Result<Vec<u8>, String> {
         to_u8(value)
     };
     let kept = if image.channels >= 3 { 3 } else { 1 };
-    let pixels = image
-        .samples
-        .chunks_exact(image.channels)
-        .flat_map(|pixel| pixel[..kept].iter().map(|&sample| eight(sample)))
-        .collect::<Vec<_>>();
+    let mut pixels = try_vec((image.samples.len() / image.channels).saturating_mul(kept))?;
+    pixels.extend(
+        image
+            .samples
+            .chunks_exact(image.channels)
+            .flat_map(|pixel| pixel[..kept].iter().map(|&sample| eight(sample))),
+    );
     let mut output = Vec::new();
     BmpEncoder::new(&mut output)
         .encode(&pixels, image.width, image.height, color_type(kept, false)?)
@@ -166,7 +168,7 @@ fn bmp(image: &DecodedImage) -> Result<Vec<u8>, String> {
 fn png(image: &DecodedImage) -> Result<Vec<u8>, String> {
     let channels = image.channels;
     let mut precision = image.precision;
-    let mut samples = clip(&image.samples, precision, image.signed);
+    let mut samples = clip(&image.samples, precision, image.signed)?;
     let target = match precision {
         9..=15 => 16,
         1..=7 if channels > 1 => 8,
@@ -178,7 +180,7 @@ fn png(image: &DecodedImage) -> Result<Vec<u8>, String> {
     // and 16-bit PNG.
     let target = if target < 8 { 8 } else { target };
     if target != precision {
-        samples = scale(&samples, precision, target, image.signed);
+        samples = scale(&samples, precision, target, image.signed)?;
         precision = target;
     }
     if precision != 8 && precision != 16 {
@@ -187,19 +189,7 @@ fn png(image: &DecodedImage) -> Result<Vec<u8>, String> {
         ));
     }
     let offset = signed_offset(precision, image.signed);
-    let bytes = if precision == 16 {
-        native_bytes(
-            &samples
-                .iter()
-                .map(|&sample| to_u16(sample + offset))
-                .collect::<Vec<_>>(),
-        )
-    } else {
-        samples
-            .iter()
-            .map(|&sample| to_u8(sample + offset))
-            .collect()
-    };
+    let bytes = native_bytes(&samples, offset, precision == 16)?;
     let mut output = Vec::new();
     PngEncoder::new(&mut output)
         .write_image(
@@ -222,21 +212,9 @@ fn tiff(image: &DecodedImage) -> Result<Vec<u8>, String> {
         ));
     }
     let offset = signed_offset(precision, image.signed);
-    let samples = clip(&image.samples, precision, image.signed);
+    let samples = clip(&image.samples, precision, image.signed)?;
     let sixteen = precision > 8;
-    let bytes = if sixteen {
-        native_bytes(
-            &samples
-                .iter()
-                .map(|&sample| to_u16(sample + offset))
-                .collect::<Vec<_>>(),
-        )
-    } else {
-        samples
-            .iter()
-            .map(|&sample| to_u8(sample + offset))
-            .collect()
-    };
+    let bytes = native_bytes(&samples, offset, sixteen)?;
     let mut output = Vec::new();
     TiffEncoder::new(Cursor::new(&mut output))
         .write_image(
@@ -301,16 +279,15 @@ fn pnm(image: &DecodedImage, want_gray: bool) -> Result<Vec<u8>, String> {
     let mut output = Vec::new();
     let mut encoder = PnmEncoder::new(&mut output).with_header(header);
     let color = color_type(channels, sixteen)?;
+    let count = (image.samples.len() / image.channels).saturating_mul(channels);
     let result = if sixteen {
-        let samples = samples
-            .map(|sample| to_u16(sample + offset))
-            .collect::<Vec<_>>();
-        encoder.encode(samples.as_slice(), width, height, color)
+        let mut values = try_vec(count)?;
+        values.extend(samples.map(|sample| to_u16(sample + offset)));
+        encoder.encode(values.as_slice(), width, height, color)
     } else {
-        let samples = samples
-            .map(|sample| to_u8(sample + offset))
-            .collect::<Vec<_>>();
-        encoder.encode(samples.as_slice(), width, height, color)
+        let mut values = try_vec(count)?;
+        values.extend(samples.map(|sample| to_u8(sample + offset)));
+        encoder.encode(values.as_slice(), width, height, color)
     };
     result.map_err(|error| format!("imagetopnm: {error}"))?;
     Ok(output)
@@ -384,10 +361,10 @@ mod tests {
             .map(|&pair| u16::from_ne_bytes(pair))
             .collect::<Vec<_>>();
         assert_eq!(values, vec![0, 16, 65535]);
-        assert_eq!(scale(&[-2048, 2047], 12, 16, true), vec![-32768, 32752]);
-        assert_eq!(scale(&[3], 2, 8, false), vec![255]);
-        assert_eq!(clip(&[-1, 300], 8, false), vec![255, 255]);
-        assert_eq!(clip(&[-200, 300], 8, true), vec![-128, 127]);
+        assert_eq!(scale(&[-2048, 2047], 12, 16, true), Ok(vec![-32768, 32752]));
+        assert_eq!(scale(&[3], 2, 8, false), Ok(vec![255]));
+        assert_eq!(clip(&[-1, 300], 8, false), Ok(vec![255, 255]));
+        assert_eq!(clip(&[-200, 300], 8, true), Ok(vec![-128, 127]));
     }
 
     #[test]
@@ -429,9 +406,9 @@ mod tests {
 
     #[test]
     fn force_rgb_replicates_gray_only() {
-        let gray = force_rgb(image(1, 8, false, vec![7, 9]));
+        let gray = force_rgb(image(1, 8, false, vec![7, 9])).expect("gray");
         assert_eq!((gray.channels, gray.samples), (3, vec![7, 7, 7, 9, 9, 9]));
-        let rgb = force_rgb(image(3, 8, false, vec![1, 2, 3]));
+        let rgb = force_rgb(image(3, 8, false, vec![1, 2, 3])).expect("rgb");
         assert_eq!(rgb.samples, vec![1, 2, 3]);
     }
 }

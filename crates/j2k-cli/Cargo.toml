@@ -18,6 +18,7 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
+bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
 image = { workspace = true }
 j2k  = { path = "../j2k", version = "=0.15.0" }
 j2k-jpeg = { path = "../j2k-jpeg", version = "=0.15.0" }

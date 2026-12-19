@@ -633,6 +633,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   classic code blocks with no coding passes, large region decodes, and
   lossless encodes did this.
 
+### Command line
+
+- If a sample buffer is too large to allocate, `j2k decode` and
+  `opj_decompress` report the error and exit with status 1.
+
 ### Python
 
 - `Decoder.decode` emits `RecoveredImageWarning` when a lenient JPEG 2000
