@@ -9,13 +9,12 @@ use crate::metal_types::{
 use j2k_core::{PixelFormat, Rect};
 #[cfg(target_os = "macos")]
 use j2k_native::{
-    idwt_required_input_windows, idwt_required_output_margin,
-    pack_j2k_code_block_scalar_from_tier1_tokens, ColorSpace as NativeColorSpace,
-    DecodedComponents as NativeDecodedComponents, EncodeProgressionOrder, EncodedHtJ2kCodeBlock,
-    EncodedHtJ2kCodeBlockSet, EncodedJ2kCodeBlock, HtCodeBlockDecodeJob, HtSubBandDecodeJob,
-    J2kCodeBlockDecodeJob, J2kCodeBlockSegment, J2kDeinterleaveMctToF32Job,
-    J2kDeinterleaveToF32Job, J2kDirectBandId, J2kDirectGrayscalePlan, J2kDirectGrayscaleStep,
-    J2kDirectIdwtStep, J2kDirectStoreStep, J2kForwardDwt53Level, J2kForwardDwt53Output,
+    idwt_required_regions, pack_j2k_code_block_scalar_from_tier1_tokens,
+    ColorSpace as NativeColorSpace, DecodedComponents as NativeDecodedComponents,
+    EncodeProgressionOrder, EncodedHtJ2kCodeBlock, EncodedHtJ2kCodeBlockSet, EncodedJ2kCodeBlock,
+    HtCodeBlockDecodeJob, HtSubBandDecodeJob, J2kCodeBlockDecodeJob, J2kCodeBlockSegment,
+    J2kDeinterleaveMctToF32Job, J2kDeinterleaveToF32Job, J2kDirectBandId, J2kDirectGrayscalePlan,
+    J2kDirectGrayscaleStep, J2kDirectStoreStep, J2kForwardDwt53Level, J2kForwardDwt53Output,
     J2kForwardDwt97Level, J2kForwardDwt97Output, J2kHtCodeBlockEncodeJob,
     J2kHtCodeBlockSetEncodeJob, J2kInverseMctJob, J2kPacketizationBlockCodingMode,
     J2kPacketizationEncodeJob, J2kPacketizationPacketDescriptor, J2kQuantizeSubbandJob,
