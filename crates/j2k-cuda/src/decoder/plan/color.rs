@@ -45,33 +45,14 @@ pub(in crate::decoder) fn build_cuda_color_plan_from_bytes_for_device_plan_with_
         "j2k CUDA exact classic color plan owners",
     )?;
     let flatten_us = profile::elapsed_us(flatten_start);
-    let block_count = components
-        .iter()
-        .map(CudaHtj2kDecodePlan::block_count)
-        .sum::<usize>();
-    let classic_block_count = components
-        .iter()
-        .map(|plan| plan.classic_code_blocks().len())
-        .sum::<usize>();
-    let ht_block_count = components
-        .iter()
-        .map(|plan| plan.code_blocks().len())
-        .sum::<usize>();
-    let payload_bytes = payload.len();
-    let report = CudaHtj2kProfileReport {
+    let report = color_plan_report(
+        &components,
+        payload.len(),
+        total_start,
         parse_us,
         plan_us,
         flatten_us,
-        total_us: profile::elapsed_us(total_start),
-        block_count,
-        classic_block_count,
-        ht_block_count,
-        payload_bytes,
-        dispatch_count: 0,
-        residency: crate::SurfaceResidency::CudaResidentDecode,
-        detail: CudaHtj2kDecodeProfileDetail::default(),
-        ..CudaHtj2kProfileReport::default()
-    };
+    );
     report.emit("classic_prepared_plan");
     Ok(CudaHtj2kColorDecodePlans {
         output_index: 0,
@@ -109,7 +90,7 @@ pub(in crate::decoder) fn build_cuda_htj2k_color_plans_from_bytes_with_profile_a
     let total_start = profile::profile_now(true);
 
     let parse_start = profile::profile_now(true);
-    let (image, mut host_budget) = parse_with_host_cap(
+    let (image, host_budget) = parse_with_host_cap(
         input,
         &DecodeSettings::default(),
         None,
@@ -124,6 +105,26 @@ pub(in crate::decoder) fn build_cuda_htj2k_color_plans_from_bytes_with_profile_a
         .map_err(native_decode_error)?;
     let plan_us = profile::elapsed_us(plan_start);
 
+    finish_color_plan(
+        &native_plan,
+        fmt,
+        host_cap,
+        host_budget,
+        total_start,
+        parse_us,
+        plan_us,
+    )
+}
+
+pub(super) fn finish_color_plan(
+    native_plan: &j2k_native::J2kDirectColorPlan,
+    fmt: PixelFormat,
+    host_cap: usize,
+    mut host_budget: super::HostPhaseBudget,
+    total_start: Option<j2k_profile::ProfileInstant>,
+    parse_us: u128,
+    plan_us: u128,
+) -> Result<CudaHtj2kColorDecodePlans, Error> {
     let flatten_start = profile::profile_now(true);
     host_budget.account_bytes(
         native_plan
@@ -132,40 +133,21 @@ pub(in crate::decoder) fn build_cuda_htj2k_color_plans_from_bytes_with_profile_a
             .map_err(native_decode_error)?,
     )?;
     let (payload, components) = flatten_cuda_color_components_with_budget(
-        &native_plan,
+        native_plan,
         fmt,
         None,
         host_cap,
         &mut host_budget,
     )?;
     let flatten_us = profile::elapsed_us(flatten_start);
-    let block_count = components
-        .iter()
-        .map(CudaHtj2kDecodePlan::block_count)
-        .sum::<usize>();
-    let classic_block_count = components
-        .iter()
-        .map(|plan| plan.classic_code_blocks().len())
-        .sum::<usize>();
-    let ht_block_count = components
-        .iter()
-        .map(|plan| plan.code_blocks().len())
-        .sum::<usize>();
-    let payload_bytes = payload.len();
-    let report = CudaHtj2kProfileReport {
+    let report = color_plan_report(
+        &components,
+        payload.len(),
+        total_start,
         parse_us,
         plan_us,
         flatten_us,
-        total_us: profile::elapsed_us(total_start),
-        block_count,
-        classic_block_count,
-        ht_block_count,
-        payload_bytes,
-        dispatch_count: 0,
-        residency: crate::SurfaceResidency::CudaResidentDecode,
-        detail: CudaHtj2kDecodeProfileDetail::default(),
-        ..CudaHtj2kProfileReport::default()
-    };
+    );
     report.emit("plan");
     Ok(CudaHtj2kColorDecodePlans {
         output_index: 0,
@@ -178,4 +160,40 @@ pub(in crate::decoder) fn build_cuda_htj2k_color_plans_from_bytes_with_profile_a
         components,
         report,
     })
+}
+
+pub(super) fn color_plan_report(
+    components: &[CudaHtj2kDecodePlan],
+    payload_bytes: usize,
+    total_start: Option<j2k_profile::ProfileInstant>,
+    parse_us: u128,
+    plan_us: u128,
+    flatten_us: u128,
+) -> CudaHtj2kProfileReport {
+    let block_count = components
+        .iter()
+        .map(CudaHtj2kDecodePlan::block_count)
+        .sum::<usize>();
+    let classic_block_count = components
+        .iter()
+        .map(|plan| plan.classic_code_blocks().len())
+        .sum::<usize>();
+    let ht_block_count = components
+        .iter()
+        .map(|plan| plan.code_blocks().len())
+        .sum::<usize>();
+    CudaHtj2kProfileReport {
+        parse_us,
+        plan_us,
+        flatten_us,
+        total_us: profile::elapsed_us(total_start),
+        block_count,
+        classic_block_count,
+        ht_block_count,
+        payload_bytes,
+        dispatch_count: 0,
+        residency: crate::SurfaceResidency::CudaResidentDecode,
+        detail: CudaHtj2kDecodeProfileDetail::default(),
+        ..CudaHtj2kProfileReport::default()
+    }
 }

@@ -14,6 +14,7 @@ Target: `aarch64-apple-darwin`.
 ## `j2k`
 
 ```text
+impl j2k::DevicePlanSource<'_, '_>
 impl j2k::J2kProgressionOrder
 impl j2k::PreparedDeviceOperation
 impl j2k::PreparedDeviceOperationGroup
@@ -38,12 +39,17 @@ pub const fn j2k::PreparedDeviceOperation::source_region(&self) -> j2k_core::typ
 pub const fn j2k::PreparedDeviceOperation::used_lenient_metadata_recovery(&self) -> bool
 pub const fn j2k::PreparedDeviceOperationGroup::info(&self) -> &j2k::BatchGroupInfo
 pub fn j2k::BatchGroupInfo::classify_native_output(&j2k::J2kSupportInfo, (u32, u32), j2k::BatchDecodeOptions) -> core::result::Result<Self, j2k::BatchItemError>
+pub fn j2k::DevicePlanSource<'_, '_>::color(&mut self, core::option::Option<j2k_core::types::Rect>) -> core::result::Result<j2k_types::decode_plan::J2kDirectColorPlan, j2k::NativeBackendError>
+pub fn j2k::DevicePlanSource<'_, '_>::dimensions(&self) -> (u32, u32)
+pub fn j2k::DevicePlanSource<'_, '_>::grayscale(&mut self, core::option::Option<j2k_core::types::Rect>) -> core::result::Result<j2k_types::decode_plan::J2kDirectGrayscalePlan, j2k::NativeBackendError>
+pub fn j2k::DevicePlanSource<'_, '_>::retained_bytes(&self) -> core::result::Result<usize, j2k::NativeBackendError>
 pub fn j2k::J2kCodec::decode_tile(&mut Self::Context, &mut Self::Pool, &[u8], &mut [u8], usize, j2k_core::pixel::PixelFormat) -> core::result::Result<j2k_core::types::DecodeOutcome<Self::Warning>, Self::Error>
 pub fn j2k::J2kCodec::decode_tile_region(&mut Self::Context, &mut Self::Pool, &[u8], &mut [u8], usize, j2k_core::pixel::PixelFormat, j2k_core::types::Rect) -> core::result::Result<j2k_core::types::DecodeOutcome<Self::Warning>, Self::Error>
 pub fn j2k::J2kCodec::decode_tile_region_scaled(&mut Self::Context, &mut Self::Pool, j2k_core::pixel::PixelFormat, j2k_core::batch::TileRegionScaledDecodeJob<'_, '_>) -> core::result::Result<j2k_core::types::DecodeOutcome<Self::Warning>, Self::Error>
 pub fn j2k::J2kCodec::decode_tile_scaled(&mut Self::Context, &mut Self::Pool, &[u8], &mut [u8], usize, j2k_core::pixel::PixelFormat, j2k_core::scale::Downscale) -> core::result::Result<j2k_core::types::DecodeOutcome<Self::Warning>, Self::Error>
 pub fn j2k::J2kContext::cache_stats(&self) -> j2k_core::context::CacheStats
 pub fn j2k::J2kContext::clear(&mut self)
+pub fn j2k::J2kDecoder<'a>::cached_device_source(&mut self, j2k_core::scale::Downscale) -> core::option::Option<j2k::DevicePlanSource<'_, 'a>>
 pub fn j2k::J2kDecoder<'a>::decode_into(&mut self, &mut [u8], usize, j2k_core::pixel::PixelFormat) -> core::result::Result<j2k_core::types::DecodeOutcome<Self::Warning>, Self::Error>
 pub fn j2k::J2kDecoder<'a>::decode_into_with_scratch(&mut self, &mut Self::Pool, &mut [u8], usize, j2k_core::pixel::PixelFormat) -> core::result::Result<j2k_core::types::DecodeOutcome<Self::Warning>, Self::Error>
 pub fn j2k::J2kDecoder<'a>::decode_region_into(&mut self, &mut Self::Pool, &mut [u8], usize, j2k_core::pixel::PixelFormat, j2k_core::types::Rect) -> core::result::Result<j2k_core::types::DecodeOutcome<Self::Warning>, Self::Error>
@@ -76,6 +82,7 @@ pub fn j2k::decode_tile_region_scaled_into_in_context(&[u8], &mut j2k::J2kContex
 pub fn j2k::decode_tile_scaled_into_in_context(&[u8], &mut j2k::J2kContext, &mut j2k::J2kScratchPool, j2k::TileDecodeOutput<'_>, j2k_core::scale::Downscale) -> core::result::Result<j2k_core::types::DecodeOutcome<j2k::J2kDecodeWarning>, j2k::J2kError>
 pub fn j2k::encode_j2k_lossless_resident_with_accelerator(j2k_types::resident::J2kResidentEncodeInput, &j2k::J2kLosslessEncodeOptions, j2k_core::backend::BackendKind, &mut impl j2k_types::dispatch::accelerator::J2kEncodeStageAccelerator) -> core::result::Result<j2k::EncodedJ2k, j2k::J2kError>
 pub fn j2k::prepare_device_operations(&[j2k::PreparedImageOperation<'_>], j2k::BatchDecodeOptions) -> core::result::Result<j2k::PreparedDeviceOperations, j2k_core::batch::BatchInfrastructureError>
+pub struct j2k::DevicePlanSource<'s, 'a>
 pub struct j2k::PreparedDeviceOperation
 pub struct j2k::PreparedDeviceOperationGroup
 pub struct j2k::PreparedDeviceOperations

@@ -232,6 +232,30 @@ pub(super) fn parse_with_host_cap<'a>(
     Ok((image, budget))
 }
 
+fn cached_plan_error(error: j2k::NativeBackendError) -> Error {
+    use std::error::Error as _;
+    if let Some(source) = error
+        .source()
+        .and_then(|e| e.downcast_ref::<j2k_native::DecodeError>())
+    {
+        return native_decode_error(*source);
+    }
+    Error::Decode(j2k::J2kError::NativeDecode {
+        context: "device planning failed",
+        source: error,
+    })
+}
+
+fn cached_budget(
+    source: &j2k::DevicePlanSource<'_, '_>,
+    what: &'static str,
+) -> Result<HostPhaseBudget, Error> {
+    Ok(HostPhaseBudget::with_live_bytes(
+        what,
+        source.retained_bytes().map_err(cached_plan_error)?,
+    )?)
+}
+
 /// Preserve an exact reduction across native planning, including its live owners.
 #[expect(
     clippy::cast_possible_truncation,

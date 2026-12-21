@@ -498,6 +498,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### GPU
 
+- CUDA reuses the decoder's parsed image for grayscale and RGB plans
+  when the input is strict and complete and the requested resolution matches.
+
 - `Auto` on a machine with CUDA now decodes JPEG 2000 images whose components
   differ in sampling on the CPU. An RGB8 image large enough for a measured
   CUDA route, whose chroma is subsampled, was sent to CUDA, which can't

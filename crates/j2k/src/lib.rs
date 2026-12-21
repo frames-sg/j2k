@@ -57,6 +57,8 @@ pub use j2k_types::{
 };
 
 mod view;
+#[doc(hidden)]
+pub use view::DevicePlanSource;
 pub use view::{
     J2kCancellationToken, J2kCodec, J2kCodestreamCompleteness, J2kDecodeControl, J2kDecodePlan,
     J2kDecodeRoute, J2kDecoder, J2kNativeRegionDecodePlan, J2kRegionDecodePlan,

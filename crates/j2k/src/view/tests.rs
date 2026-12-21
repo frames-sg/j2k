@@ -27,6 +27,44 @@ fn passthrough_is_disabled_only_when_lenient_parsing_needed_recovery() {
 }
 
 #[test]
+fn device_planning_reuses_only_complete_strict_images_at_the_requested_scale() {
+    let data = j2k_native::encode(
+        &[7; 64],
+        8,
+        8,
+        1,
+        8,
+        false,
+        &j2k_native::EncodeOptions::default(),
+    )
+    .unwrap();
+    let mut decoder = J2kDecoder::new(&data).unwrap();
+    assert!(decoder.cached_device_source(Downscale::Half).is_none());
+    let mut source = decoder
+        .cached_device_source(Downscale::None)
+        .expect("full image");
+    assert_eq!(source.grayscale(None).unwrap().dimensions, (8, 8));
+    decoder.ensure_image_at_reduction(1).unwrap();
+    assert!(decoder.cached_device_source(Downscale::None).is_none());
+    assert_eq!(
+        decoder
+            .cached_device_source(Downscale::Half)
+            .unwrap()
+            .dimensions(),
+        (4, 4)
+    );
+    decoder.set_preparation_cache_limit_bytes(0);
+    assert!(decoder.cached_device_source(Downscale::Half).is_none());
+    for settings in [
+        DecodeSettings::lenient(),
+        DecodeSettings::strict().with_partial_codestream(true),
+    ] {
+        let mut decoder = J2kDecoder::new_with_settings(&data, settings).unwrap();
+        assert!(decoder.cached_device_source(Downscale::None).is_none());
+    }
+}
+
+#[test]
 fn fresh_native_context_preserves_configured_parallelism() {
     let mut decoder = J2kDecoder {
         bytes: &[],

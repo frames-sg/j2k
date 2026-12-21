@@ -19,8 +19,11 @@ use j2k_core::{Downscale, Info, PassthroughCandidate, PixelFormat, Rect};
 mod completeness;
 mod control;
 mod deep_scale;
+mod device;
 pub use completeness::J2kCodestreamCompleteness;
 pub use control::{J2kCancellationToken, J2kDecodeControl};
+#[doc(hidden)]
+pub use device::DevicePlanSource;
 mod plan;
 mod rows;
 pub use plan::{

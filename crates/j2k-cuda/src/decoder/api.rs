@@ -25,21 +25,7 @@ use crate::{
 impl<'a> J2kDecoder<'a> {
     /// Create a CUDA-facing decoder from compressed bytes.
     pub fn new(input: &'a [u8]) -> Result<Self, Error> {
-        let view = J2kView::parse(input)?;
-        let (transfer_syntax, payload_kind) = view.support_info().map_or((None, None), |support| {
-            (Some(support.transfer_syntax), Some(support.payload_kind))
-        });
-        let differing_sampling = view
-            .support_info()
-            .is_some_and(super::components_differ_in_sampling);
-        Ok(Self {
-            bytes: input,
-            inner: CpuDecoder::from_view(view)?,
-            transfer_syntax,
-            payload_kind,
-            differing_sampling,
-            pool: CpuJ2kScratchPool::new(),
-        })
+        Self::from_cpu_view(J2kView::parse(input)?)
     }
 
     fn auto_decode_uses_cuda(
