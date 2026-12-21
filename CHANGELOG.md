@@ -157,6 +157,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- JP2 and JPH inspection now rejects unsupported primary enumerated colour
+  spaces that the decoder rejects. Secondary colour boxes remain available
+  as metadata.
+
 - Native region planning now reuses the pixel layout from open, avoiding a
   second copy of ICC metadata outside the working-memory limit. An empty
   wavelet level no longer causes a panic in debug builds.
@@ -505,6 +509,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   offsets, as some encoders write them, and reports what it accepted.
 
 ### GPU
+
+- Metal can decode three-channel ICC profiles equivalent to sRGB into
+  RGB8 and RGBA8 without changing the samples. This includes automatic
+  selection of Metal for eligible JPH images.
 
 - Metal reuses the decoder's parsed image for compatible full-resolution
   plans, including tiled images. Automatic routing uses the same header.

@@ -158,7 +158,7 @@ fn get_color_space(
                 )?,
                 num_channels: 3,
             }),
-            _ => Err(FormatError::Unsupported.into()),
+            EnumeratedColorspace::Unsupported => Err(FormatError::Unsupported.into()),
         },
         jp2::colr::ColorSpace::Icc(profile) => {
             Ok(resolve_icc_color_space(profile, retained_container_bytes)?

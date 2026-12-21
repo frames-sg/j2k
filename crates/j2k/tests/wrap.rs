@@ -819,3 +819,43 @@ fn lossless_encode_facade_roundtrips_more_than_four_components() {
         assert_eq!(plane.samples().len(), 4);
     }
 }
+
+#[test]
+fn inspection_and_open_reject_unsupported_primary_colours_only() {
+    for (bytes, wrapper) in [
+        (classic_codestream(), J2kFileWrapOptions::jp2()),
+        (ht_codestream(), J2kFileWrapOptions::jph()),
+    ] {
+        let gray = J2kFileColorSpec::Enumerated(Colorspace::SGray);
+        let mut file =
+            wrap_j2k_codestream(&bytes, wrapper.with_color_specs(&[gray, gray])).unwrap();
+        let offsets: Vec<_> = file
+            .windows(4)
+            .enumerate()
+            .filter_map(|(offset, tag)| (tag == b"colr").then_some(offset + 7))
+            .collect();
+        let first = offsets[0];
+        let second = offsets[1];
+        file[second..second + 4].copy_from_slice(&11u32.to_be_bytes());
+        let metadata = J2kDecoder::inspect_support(&file)
+            .unwrap()
+            .file_metadata
+            .unwrap();
+        assert_eq!(
+            metadata.color_specs[1],
+            J2kColorSpec::Enumerated { value: 11 }
+        );
+        J2kDecoder::new(&file).expect("the second colour specification is metadata only");
+        for code in [0u32, 1, 3, 4, 9, 11, 13, 15, 19, 22, 23, 24, 25, 26] {
+            file[first..first + 4].copy_from_slice(&code.to_be_bytes());
+            for settings in [
+                j2k::DecodeSettings::strict(),
+                j2k::DecodeSettings::lenient(),
+            ] {
+                assert!(J2kDecoder::new_with_settings(&file, settings).is_err());
+                assert!(J2kDecoder::inspect_support_with_settings(&file, settings).is_err());
+            }
+            assert!(J2kDecoder::inspect(&file).is_err());
+        }
+    }
+}

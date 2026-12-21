@@ -139,6 +139,43 @@ impl J2kDecoder<'_> {
         })
     }
 
+    /// Direct plans require untagged RGB. Use the native hooks and the
+    /// request's already computed output rectangle for an equivalent ICC profile.
+    #[cfg(target_os = "macos")]
+    fn decode_tagged_rgb(
+        &mut self,
+        plan: DeviceDecodePlan,
+        output: Srgb8Output,
+        session: Option<&MetalBackendSession>,
+    ) -> Result<Surface, Error> {
+        let reduced;
+        let image = if plan.scale() == Downscale::None {
+            super::direct_paths::strict_image(self.bytes, &mut self.strict_fallback)?
+        } else {
+            let levels =
+                u8::try_from(plan.scale().denominator().trailing_zeros()).unwrap_or(u8::MAX);
+            reduced = j2k_native::Image::new_with_reduction(
+                self.bytes,
+                &j2k_native::DecodeSettings::default(),
+                levels,
+            )
+            .map_err(crate::error::native_decode_error)?;
+            &reduced
+        };
+        let mut decode = || {
+            crate::engine::decode_tagged_rgb_region(
+                image,
+                &mut self.native_context,
+                plan.output_rect(),
+                output,
+            )
+        };
+        match session {
+            Some(session) => crate::engine::with_runtime_for_session(session, |_| decode()),
+            None => decode(),
+        }
+    }
+
     /// Rejects a Metal decode into `fmt` that the CPU decoder rejects for the
     /// image's component precisions or colour space, with the CPU's error,
     /// before any Metal work. An image of many components would otherwise
@@ -146,7 +183,7 @@ impl J2kDecoder<'_> {
     /// them, and 16-bit output of components of different precisions would
     /// succeed where the CPU refuses it.
     #[cfg(target_os = "macos")]
-    fn check_output_layout(&mut self, fmt: PixelFormat) -> Result<(), Error> {
+    fn check_output_layout(&mut self, fmt: PixelFormat) -> Result<Option<Srgb8Output>, Error> {
         if let Some(source) = self.inner.cached_device_source(Downscale::None) {
             if fmt.bytes_per_sample() == 2 {
                 super::plan_source::plan_result(source.validate_samples())?
@@ -266,12 +303,16 @@ impl J2kDecoder<'_> {
             return Err(error);
         }
         #[cfg(target_os = "macos")]
-        if route == routing::RouteDecision::MetalKernel {
-            self.check_output_layout(request.fmt)?;
-        }
+        let srgb = if route == routing::RouteDecision::MetalKernel {
+            self.check_output_layout(request.fmt)?
+        } else {
+            None
+        };
 
-        let mut decode = |route| match (route, session) {
-            (routing::RouteDecision::CpuHost, _) => match request.op {
+        #[cfg(not(target_os = "macos"))]
+        let srgb = None::<()>;
+        let mut decode = |route| match (route, session, srgb) {
+            (routing::RouteDecision::CpuHost, _, _) => match request.op {
                 MetalDecodeOp::Full => self.decode_to_cpu_surface(request.fmt),
                 MetalDecodeOp::Region(_) => self.decode_region_to_cpu_surface(request.fmt, plan),
                 MetalDecodeOp::Scaled(scale) => {
@@ -286,7 +327,11 @@ impl J2kDecoder<'_> {
                     ),
             },
             #[cfg(target_os = "macos")]
-            (routing::RouteDecision::MetalKernel, Some(session)) => match request.op {
+            (routing::RouteDecision::MetalKernel, session, Some(output)) => {
+                self.decode_tagged_rgb(plan, output, session)
+            }
+            #[cfg(target_os = "macos")]
+            (routing::RouteDecision::MetalKernel, Some(session), None) => match request.op {
                 MetalDecodeOp::Full => crate::engine::with_runtime_for_session(session, |_| {
                     self.decode_direct_to_surface_with_session(request.fmt, session)?
                         .map_or_else(
@@ -315,7 +360,7 @@ impl J2kDecoder<'_> {
                     ),
             },
             #[cfg(target_os = "macos")]
-            (routing::RouteDecision::MetalKernel, None) => match request.op {
+            (routing::RouteDecision::MetalKernel, None, None) => match request.op {
                 MetalDecodeOp::Full => self
                     .decode_direct_to_surface(request.fmt)?
                     .map_or_else(|| self.decode_full_to_metal_surface(request.fmt), Ok),
@@ -331,11 +376,12 @@ impl J2kDecoder<'_> {
                 routing::RouteDecision::RejectExplicitMetal { .. }
                 | routing::RouteDecision::RejectUnsupportedBackend { .. },
                 _,
+                _,
             ) => {
                 unreachable!("handled by decision_error")
             }
             #[cfg(not(target_os = "macos"))]
-            (routing::RouteDecision::MetalUnavailable, _) => {
+            (routing::RouteDecision::MetalUnavailable, _, _) => {
                 unreachable!("handled by decision_error")
             }
         };
@@ -353,26 +399,40 @@ impl J2kDecoder<'_> {
     }
 }
 
-/// Apply the same output rules to shared and separately parsed images.
-/// At 8 bits the CPU can write a three-channel ICC profile equivalent to sRGB.
+/// Proof that this request can pack its ICC-tagged samples unchanged.
+/// Only the CPU decoder's equivalence test can produce it.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+pub(crate) struct Srgb8Output(PixelFormat);
+
+#[cfg(target_os = "macos")]
+impl Srgb8Output {
+    pub(crate) const fn format(self) -> PixelFormat {
+        self.0
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn check_color_layout(
     fmt: PixelFormat,
     opaque_gray: bool,
     rgb: bool,
     rgb_profile: Option<&[u8]>,
-) -> Result<(), Error> {
-    let supported = match fmt {
-        PixelFormat::Gray8 | PixelFormat::Gray16 => opaque_gray,
-        PixelFormat::Rgb8 | PixelFormat::Rgba8 => {
-            rgb || rgb_profile.is_some_and(j2k::is_srgb_equivalent_icc_profile)
+) -> Result<Option<Srgb8Output>, Error> {
+    match fmt {
+        PixelFormat::Gray8 | PixelFormat::Gray16 if opaque_gray => Ok(None),
+        PixelFormat::Rgb8 | PixelFormat::Rgba8 | PixelFormat::Rgb16 | PixelFormat::Rgba16
+            if rgb =>
+        {
+            Ok(None)
         }
-        PixelFormat::Rgb16 | PixelFormat::Rgba16 => rgb,
-        _ => false,
-    };
-    supported
-        .then_some(())
-        .ok_or_else(|| unmappable_layout_error(fmt))
+        PixelFormat::Rgb8 | PixelFormat::Rgba8
+            if rgb_profile.is_some_and(j2k::is_srgb_equivalent_icc_profile) =>
+        {
+            Ok(Some(Srgb8Output(fmt)))
+        }
+        _ => Err(unmappable_layout_error(fmt)),
+    }
 }
 
 /// The CPU decoder's error for an image whose colour space it can't write
@@ -401,7 +461,10 @@ fn cpu_native_error(error: j2k_native::DecodeError) -> Error {
 /// The CPU decoder's rejection of `image` decoded into `fmt`, if it rejects
 /// it for its component precisions or colour space.
 #[cfg(target_os = "macos")]
-fn check_cpu_output_layout(image: &j2k_native::Image<'_>, fmt: PixelFormat) -> Result<(), Error> {
+fn check_cpu_output_layout(
+    image: &j2k_native::Image<'_>,
+    fmt: PixelFormat,
+) -> Result<Option<Srgb8Output>, Error> {
     if fmt.bytes_per_sample() == 2 {
         // The CPU writes 16-bit output from the native interleaved samples,
         // which need one precision for every component.
