@@ -431,6 +431,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Encoding
 
+- Accelerated JPEG-to-HTJ2K batches now accept the same explicit tile
+  sizes and single-layer byte targets as single-image transcoding.
+
 - JPEG-to-HTJ2K batch reports count each 9/7 accelerator dispatch once.
   Previously, a skipped or declined operation could count the previous
   dispatch again when reusing an accelerator.

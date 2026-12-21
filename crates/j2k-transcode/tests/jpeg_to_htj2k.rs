@@ -949,6 +949,35 @@ fn float53_individual_batch_preserves_order_errors_and_scalar_output() {
 }
 
 #[test]
+fn accelerated_batch_matches_single_with_explicit_tiles_and_byte_targets() {
+    let jpeg = JPEG_GRAYSCALE_8X8;
+    for (tile, targets) in [
+        (Some((8, 8)), vec![]),
+        (Some((64, 32)), vec![]),
+        (None, vec![96]),
+    ] {
+        let mut options = JpegToHtj2kOptions::lossy_97();
+        options.encode_options.num_decomposition_levels = 1;
+        options.encode_options.tile_size = tile;
+        options.encode_options.quality_layer_byte_targets = targets;
+        let single = jpeg_to_htj2k(jpeg, &options).expect("single-image transcode");
+        let inputs = [JpegTileBatchInput { bytes: jpeg }; 2];
+        let batch = JpegToHtj2kTranscoder::default()
+            .transcode_batch_with_accelerators(
+                &inputs,
+                &options,
+                &mut CountingAccelerator::default(),
+                &mut CountingHtEncodeAccelerator::default(),
+            )
+            .expect("accelerated batch transcode");
+        assert_eq!(batch.tiles.len(), inputs.len());
+        for result in batch.tiles {
+            assert_eq!(result.expect("encoded tile").codestream, single.codestream);
+        }
+    }
+}
+
+#[test]
 fn float97_batch_transcode_groups_components_across_tiles() {
     for fixture in [
         BatchFixture {
