@@ -10,7 +10,10 @@ use crate::error::{MarkerError, Result};
 use crate::reader::BitReader;
 use crate::try_reserve_decode_elements;
 
-pub(crate) const MAX_LAYER_COUNT: u8 = 32;
+/// Quality layers a decode accepts. Table A.14 allows 65,535; layer records
+/// count against the decode's memory budget, and layer indices are `u8`.
+/// JJ2000 files stored in DICOM have 33.
+pub(crate) const MAX_LAYER_COUNT: u8 = u8::MAX;
 const MAX_RESOLUTION_COUNT: u8 = 32;
 const MAX_PRECINCT_EXPONENT: u8 = 31;
 /// Code-block width and height exponents are at most 10, and their sum is at
@@ -126,7 +129,6 @@ pub(crate) fn cod_marker(reader: &mut BitReader<'_>) -> Result<CodingStyleDefaul
 
     let num_layers = reader.read_u16().ok_or(MarkerError::ParseFailure("COD"))?;
 
-    // We don't support more than 32-bit (and thus 32 layers).
     if num_layers == 0 || num_layers > u16::from(MAX_LAYER_COUNT) {
         return Err(MarkerError::ParseFailure("COD").into());
     }
