@@ -3,10 +3,10 @@
 //! Grayscale plan construction for prepared and one-shot inputs.
 
 use super::{
-    native_decode_error, parse_at_scale, parse_with_host_cap, profile, CudaHtj2kDecodePlan,
+    native_decode_error, parse_with_host_cap, profile, CudaHtj2kDecodePlan,
     CudaHtj2kDecodeProfileDetail, CudaHtj2kProfileReport, DecodeSettings, DeviceDecodePlan,
     Downscale, Error, HostPhaseBudget, J2kDecoder, J2kReferencedClassicPlan,
-    J2kReferencedHtj2kPlan, NativeDecoderContext, NativeImage, PixelFormat, Rect,
+    J2kReferencedHtj2kPlan, NativeDecoderContext, PixelFormat, Rect,
 };
 
 pub(in crate::decoder) fn build_cuda_htj2k_grayscale_plan_from_bytes_with_profile<'a>(
@@ -36,7 +36,7 @@ pub(in crate::decoder) fn build_cuda_htj2k_grayscale_plan_from_bytes_for_device_
 ) -> Result<(CudaHtj2kDecodePlan, CudaHtj2kProfileReport), Error> {
     let total_start = profile::profile_now(true);
     let parse_start = profile::profile_now(true);
-    let (image, mut host_budget) = parse_with_host_cap(
+    let (image, host_budget) = parse_with_host_cap(
         input,
         &settings,
         device_plan
@@ -71,6 +71,26 @@ pub(in crate::decoder) fn build_cuda_htj2k_grayscale_plan_from_bytes_for_device_
     };
     let plan_us = profile::elapsed_us(plan_start);
 
+    finish_grayscale_plan(
+        &native_plan,
+        fmt,
+        selected_rect,
+        host_budget,
+        total_start,
+        parse_us,
+        plan_us,
+    )
+}
+
+pub(super) fn finish_grayscale_plan(
+    native_plan: &j2k_native::J2kDirectGrayscalePlan,
+    fmt: PixelFormat,
+    selected_rect: Option<Rect>,
+    mut host_budget: super::HostPhaseBudget,
+    total_start: Option<j2k_profile::ProfileInstant>,
+    parse_us: u128,
+    plan_us: u128,
+) -> Result<(CudaHtj2kDecodePlan, CudaHtj2kProfileReport), Error> {
     let flatten_start = profile::profile_now(true);
     host_budget.account_bytes(
         native_plan
@@ -80,14 +100,14 @@ pub(in crate::decoder) fn build_cuda_htj2k_grayscale_plan_from_bytes_for_device_
     )?;
     let cuda_plan = match selected_rect {
         Some(rect) => CudaHtj2kDecodePlan::from_grayscale_direct_plan_region_with_budget(
-            &native_plan,
+            native_plan,
             fmt,
             (rect.x, rect.y),
             (rect.w, rect.h),
             &mut host_budget,
         )?,
         None => CudaHtj2kDecodePlan::from_grayscale_direct_plan_with_budget(
-            &native_plan,
+            native_plan,
             fmt,
             (0, 0),
             &mut host_budget,
@@ -299,11 +319,87 @@ pub(in crate::decoder) fn build_cuda_classic_grayscale_plans_from_referenced_wit
 }
 
 impl J2kDecoder<'_> {
+    fn build_cuda_grayscale_op_with_profile(
+        &mut self,
+        fmt: PixelFormat,
+        scale: Downscale,
+        region: Option<Rect>,
+    ) -> Result<(CudaHtj2kDecodePlan, CudaHtj2kProfileReport), Error> {
+        let total_start = profile::profile_now(true);
+        let parse_start = profile::profile_now(true);
+        let (native_plan, parse_us, plan_us) =
+            if let Some(mut source) = self.inner.cached_device_source(scale) {
+                let start = profile::profile_now(true);
+                let plan = source.grayscale(region).map_err(super::cached_plan_error)?;
+                (plan, 0, profile::elapsed_us(start))
+            } else {
+                let image = super::parse_at_scale(
+                    self.bytes,
+                    &j2k_native::DecodeSettings::default(),
+                    scale,
+                    0,
+                )?;
+                let parse_us = profile::elapsed_us(parse_start);
+                let plan_start = profile::profile_now(true);
+                let mut native_context = NativeDecoderContext::default();
+                let plan = match region {
+                    Some(roi) => image.build_direct_grayscale_plan_region_with_context(
+                        &mut native_context,
+                        (roi.x, roi.y, roi.w, roi.h),
+                    ),
+                    None => image.build_direct_grayscale_plan_with_context(&mut native_context),
+                }
+                .map_err(native_decode_error)?;
+
+                (plan, parse_us, profile::elapsed_us(plan_start))
+            };
+        let flatten_start = profile::profile_now(true);
+        let cuda_plan = match region {
+            Some(roi) => CudaHtj2kDecodePlan::from_grayscale_direct_plan_region(
+                &native_plan,
+                fmt,
+                (roi.x, roi.y),
+                (roi.w, roi.h),
+            )?,
+            None => CudaHtj2kDecodePlan::from_grayscale_direct_plan(&native_plan, fmt, (0, 0))?,
+        };
+        let report = CudaHtj2kProfileReport {
+            parse_us,
+            plan_us,
+            flatten_us: profile::elapsed_us(flatten_start),
+            total_us: profile::elapsed_us(total_start),
+            block_count: cuda_plan.block_count(),
+            classic_block_count: cuda_plan.classic_code_blocks().len(),
+            ht_block_count: cuda_plan.code_blocks().len(),
+            payload_bytes: cuda_plan.payload().len(),
+            residency: crate::SurfaceResidency::CudaResidentDecode,
+            detail: CudaHtj2kDecodeProfileDetail::default(),
+            ..CudaHtj2kProfileReport::default()
+        };
+        report.emit("plan");
+        Ok((cuda_plan, report))
+    }
+
     /// Build a flat CUDA HTJ2K grayscale decode plan and return stage timings.
     pub(crate) fn build_cuda_htj2k_grayscale_plan_with_profile(
         &mut self,
         fmt: PixelFormat,
     ) -> Result<(CudaHtj2kDecodePlan, CudaHtj2kProfileReport), Error> {
+        if let Some(mut source) = self.inner.cached_device_source(Downscale::None) {
+            let start = profile::profile_now(true);
+            let budget = super::cached_budget(&source, "j2k CUDA bounded grayscale planning")?;
+            let plan_start = profile::profile_now(true);
+            let plan = source.grayscale(None).map_err(super::cached_plan_error)?;
+            return finish_grayscale_plan(
+                &plan,
+                fmt,
+                None,
+                budget,
+                start,
+                0,
+                profile::elapsed_us(plan_start),
+            );
+        }
         let mut native_context = NativeDecoderContext::default();
         build_cuda_htj2k_grayscale_plan_from_bytes_with_profile(
             self.bytes,
@@ -318,48 +414,7 @@ impl J2kDecoder<'_> {
         fmt: PixelFormat,
         roi: Rect,
     ) -> Result<(CudaHtj2kDecodePlan, CudaHtj2kProfileReport), Error> {
-        let total_start = profile::profile_now(true);
-
-        let parse_start = profile::profile_now(true);
-        let image = NativeImage::new(self.bytes, &DecodeSettings::default())
-            .map_err(native_decode_error)?;
-        let parse_us = profile::elapsed_us(parse_start);
-
-        let plan_start = profile::profile_now(true);
-        let mut native_context = NativeDecoderContext::default();
-        let native_plan = image
-            .build_direct_grayscale_plan_region_with_context(
-                &mut native_context,
-                (roi.x, roi.y, roi.w, roi.h),
-            )
-            .map_err(native_decode_error)?;
-        let plan_us = profile::elapsed_us(plan_start);
-
-        let flatten_start = profile::profile_now(true);
-        let cuda_plan = CudaHtj2kDecodePlan::from_grayscale_direct_plan_region(
-            &native_plan,
-            fmt,
-            (roi.x, roi.y),
-            (roi.w, roi.h),
-        )?;
-        let flatten_us = profile::elapsed_us(flatten_start);
-
-        let report = CudaHtj2kProfileReport {
-            parse_us,
-            plan_us,
-            flatten_us,
-            total_us: profile::elapsed_us(total_start),
-            block_count: cuda_plan.block_count(),
-            classic_block_count: cuda_plan.classic_code_blocks().len(),
-            ht_block_count: cuda_plan.code_blocks().len(),
-            payload_bytes: cuda_plan.payload().len(),
-            dispatch_count: 0,
-            residency: crate::SurfaceResidency::CudaResidentDecode,
-            detail: CudaHtj2kDecodeProfileDetail::default(),
-            ..CudaHtj2kProfileReport::default()
-        };
-        report.emit("plan");
-        Ok((cuda_plan, report))
+        self.build_cuda_grayscale_op_with_profile(fmt, Downscale::None, Some(roi))
     }
 
     /// Build a flat reduced-resolution CUDA HTJ2K grayscale decode plan and
@@ -369,39 +424,7 @@ impl J2kDecoder<'_> {
         fmt: PixelFormat,
         scale: Downscale,
     ) -> Result<(CudaHtj2kDecodePlan, CudaHtj2kProfileReport), Error> {
-        let total_start = profile::profile_now(true);
-
-        let parse_start = profile::profile_now(true);
-        let image = parse_at_scale(self.bytes, &DecodeSettings::default(), scale, 0)?;
-        let parse_us = profile::elapsed_us(parse_start);
-
-        let plan_start = profile::profile_now(true);
-        let mut native_context = NativeDecoderContext::default();
-        let native_plan = image
-            .build_direct_grayscale_plan_with_context(&mut native_context)
-            .map_err(native_decode_error)?;
-        let plan_us = profile::elapsed_us(plan_start);
-
-        let flatten_start = profile::profile_now(true);
-        let cuda_plan = CudaHtj2kDecodePlan::from_grayscale_direct_plan(&native_plan, fmt, (0, 0))?;
-        let flatten_us = profile::elapsed_us(flatten_start);
-
-        let report = CudaHtj2kProfileReport {
-            parse_us,
-            plan_us,
-            flatten_us,
-            total_us: profile::elapsed_us(total_start),
-            block_count: cuda_plan.block_count(),
-            classic_block_count: cuda_plan.classic_code_blocks().len(),
-            ht_block_count: cuda_plan.code_blocks().len(),
-            payload_bytes: cuda_plan.payload().len(),
-            dispatch_count: 0,
-            residency: crate::SurfaceResidency::CudaResidentDecode,
-            detail: CudaHtj2kDecodeProfileDetail::default(),
-            ..CudaHtj2kProfileReport::default()
-        };
-        report.emit("plan");
-        Ok((cuda_plan, report))
+        self.build_cuda_grayscale_op_with_profile(fmt, scale, None)
     }
 
     /// Build a flat reduced-resolution CUDA HTJ2K grayscale region decode
@@ -412,47 +435,7 @@ impl J2kDecoder<'_> {
         scaled_roi: Rect,
         scale: Downscale,
     ) -> Result<(CudaHtj2kDecodePlan, CudaHtj2kProfileReport), Error> {
-        let total_start = profile::profile_now(true);
-
-        let parse_start = profile::profile_now(true);
-        let image = parse_at_scale(self.bytes, &DecodeSettings::default(), scale, 0)?;
-        let parse_us = profile::elapsed_us(parse_start);
-
-        let plan_start = profile::profile_now(true);
-        let mut native_context = NativeDecoderContext::default();
-        let native_plan = image
-            .build_direct_grayscale_plan_region_with_context(
-                &mut native_context,
-                (scaled_roi.x, scaled_roi.y, scaled_roi.w, scaled_roi.h),
-            )
-            .map_err(native_decode_error)?;
-        let plan_us = profile::elapsed_us(plan_start);
-
-        let flatten_start = profile::profile_now(true);
-        let cuda_plan = CudaHtj2kDecodePlan::from_grayscale_direct_plan_region(
-            &native_plan,
-            fmt,
-            (scaled_roi.x, scaled_roi.y),
-            (scaled_roi.w, scaled_roi.h),
-        )?;
-        let flatten_us = profile::elapsed_us(flatten_start);
-
-        let report = CudaHtj2kProfileReport {
-            parse_us,
-            plan_us,
-            flatten_us,
-            total_us: profile::elapsed_us(total_start),
-            block_count: cuda_plan.block_count(),
-            classic_block_count: cuda_plan.classic_code_blocks().len(),
-            ht_block_count: cuda_plan.code_blocks().len(),
-            payload_bytes: cuda_plan.payload().len(),
-            dispatch_count: 0,
-            residency: crate::SurfaceResidency::CudaResidentDecode,
-            detail: CudaHtj2kDecodeProfileDetail::default(),
-            ..CudaHtj2kProfileReport::default()
-        };
-        report.emit("plan");
-        Ok((cuda_plan, report))
+        self.build_cuda_grayscale_op_with_profile(fmt, scale, Some(scaled_roi))
     }
 }
 

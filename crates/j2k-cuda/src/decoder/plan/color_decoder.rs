@@ -2,21 +2,108 @@
 
 //! Region and reduced-resolution color planning on the decoder facade.
 
+use super::color::color_plan_report;
 use super::{
     build_cuda_htj2k_color_plans_from_bytes_with_profile, flatten_cuda_color_components,
-    native_decode_error, parse_at_scale, profile, rgba_bit_depths_from_rgb,
-    CudaHtj2kColorDecodePlans, CudaHtj2kDecodePlan, CudaHtj2kDecodeProfileDetail,
-    CudaHtj2kProfileReport, CudaHtj2kTransform, DecodeSettings, Downscale, Error, J2kDecoder,
-    NativeDecoderContext, NativeImage, PixelFormat, Rect,
+    native_decode_error, profile, rgba_bit_depths_from_rgb, CudaHtj2kColorDecodePlans,
+    CudaHtj2kDecodePlan, CudaHtj2kTransform, Downscale, Error, J2kDecoder, NativeDecoderContext,
+    PixelFormat, Rect,
 };
 
 impl J2kDecoder<'_> {
+    #[cfg(feature = "cuda-runtime")]
+    fn build_cuda_color_op_with_profile(
+        &mut self,
+        fmt: PixelFormat,
+        scale: Downscale,
+        region: Option<Rect>,
+    ) -> Result<CudaHtj2kColorDecodePlans, Error> {
+        let total_start = profile::profile_now(true);
+        let parse_start = profile::profile_now(true);
+        let (native_plan, parse_us, plan_us) =
+            if let Some(mut source) = self.inner.cached_device_source(scale) {
+                let start = profile::profile_now(true);
+                let plan = source.color(region).map_err(super::cached_plan_error)?;
+                (plan, 0, profile::elapsed_us(start))
+            } else {
+                let image = super::parse_at_scale(
+                    self.bytes,
+                    &j2k_native::DecodeSettings::default(),
+                    scale,
+                    0,
+                )?;
+                let parse_us = profile::elapsed_us(parse_start);
+                let plan_start = profile::profile_now(true);
+                let mut native_context = NativeDecoderContext::default();
+                let plan = match region {
+                    Some(roi) => image.build_direct_color_plan_region_with_context(
+                        &mut native_context,
+                        (roi.x, roi.y, roi.w, roi.h),
+                    ),
+                    None => image.build_direct_color_plan_with_context(&mut native_context),
+                }
+                .map_err(native_decode_error)?;
+
+                (plan, parse_us, profile::elapsed_us(plan_start))
+            };
+        let flatten_start = profile::profile_now(true);
+        let region_plan = region.map(|roi| ((roi.x, roi.y), (roi.w, roi.h)));
+        let (payload, components) = flatten_cuda_color_components(
+            &native_plan,
+            fmt,
+            region_plan,
+            match (region, scale) {
+                (None, _) => "j2k CUDA scaled color decode plans",
+                (Some(_), Downscale::None) => "j2k CUDA region color decode plans",
+                (Some(_), _) => "j2k CUDA scaled region color decode plans",
+            },
+        )?;
+        let flatten_us = profile::elapsed_us(flatten_start);
+        let report = color_plan_report(
+            &components,
+            payload.len(),
+            total_start,
+            parse_us,
+            plan_us,
+            flatten_us,
+        );
+        report.emit("plan");
+        Ok(CudaHtj2kColorDecodePlans {
+            output_index: 0,
+            dimensions: region.map_or(native_plan.dimensions, |roi| (roi.w, roi.h)),
+            mct_dimensions: region.map_or(native_plan.dimensions, |_| {
+                final_band_dimensions(&components)
+            }),
+            bit_depths: rgba_bit_depths_from_rgb(native_plan.bit_depths),
+            mct: native_plan.mct,
+            transform: CudaHtj2kTransform::from_native(native_plan.transform),
+            payload,
+            components,
+            report,
+        })
+    }
+
     /// Build flat CUDA HTJ2K RGB component plans and return stage timings.
     #[cfg(feature = "cuda-runtime")]
     pub(in crate::decoder) fn build_cuda_htj2k_color_plans_with_profile(
         &mut self,
         fmt: PixelFormat,
     ) -> Result<CudaHtj2kColorDecodePlans, Error> {
+        if let Some(mut source) = self.inner.cached_device_source(Downscale::None) {
+            let start = profile::profile_now(true);
+            let budget = super::cached_budget(&source, "j2k CUDA bounded color planning")?;
+            let plan_start = profile::profile_now(true);
+            let plan = source.color(None).map_err(super::cached_plan_error)?;
+            return super::color::finish_color_plan(
+                &plan,
+                fmt,
+                j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
+                budget,
+                start,
+                0,
+                profile::elapsed_us(plan_start),
+            );
+        }
         let mut native_context = NativeDecoderContext::default();
         build_cuda_htj2k_color_plans_from_bytes_with_profile(self.bytes, fmt, &mut native_context)
     }
@@ -27,66 +114,7 @@ impl J2kDecoder<'_> {
         fmt: PixelFormat,
         scale: Downscale,
     ) -> Result<CudaHtj2kColorDecodePlans, Error> {
-        let total_start = profile::profile_now(true);
-
-        let parse_start = profile::profile_now(true);
-        let image = parse_at_scale(self.bytes, &DecodeSettings::default(), scale, 0)?;
-        let parse_us = profile::elapsed_us(parse_start);
-
-        let plan_start = profile::profile_now(true);
-        let mut native_context = NativeDecoderContext::default();
-        let native_plan = image
-            .build_direct_color_plan_with_context(&mut native_context)
-            .map_err(native_decode_error)?;
-        let plan_us = profile::elapsed_us(plan_start);
-
-        let flatten_start = profile::profile_now(true);
-        let (payload, components) = flatten_cuda_color_components(
-            &native_plan,
-            fmt,
-            None,
-            "j2k CUDA scaled color decode plans",
-        )?;
-        let flatten_us = profile::elapsed_us(flatten_start);
-        let block_count = components
-            .iter()
-            .map(CudaHtj2kDecodePlan::block_count)
-            .sum::<usize>();
-        let classic_block_count = components
-            .iter()
-            .map(|plan| plan.classic_code_blocks().len())
-            .sum::<usize>();
-        let ht_block_count = components
-            .iter()
-            .map(|plan| plan.code_blocks().len())
-            .sum::<usize>();
-        let payload_bytes = payload.len();
-        let report = CudaHtj2kProfileReport {
-            parse_us,
-            plan_us,
-            flatten_us,
-            total_us: profile::elapsed_us(total_start),
-            block_count,
-            classic_block_count,
-            ht_block_count,
-            payload_bytes,
-            dispatch_count: 0,
-            residency: crate::SurfaceResidency::CudaResidentDecode,
-            detail: CudaHtj2kDecodeProfileDetail::default(),
-            ..CudaHtj2kProfileReport::default()
-        };
-        report.emit("plan");
-        Ok(CudaHtj2kColorDecodePlans {
-            output_index: 0,
-            dimensions: native_plan.dimensions,
-            mct_dimensions: native_plan.dimensions,
-            bit_depths: rgba_bit_depths_from_rgb(native_plan.bit_depths),
-            mct: native_plan.mct,
-            transform: CudaHtj2kTransform::from_native(native_plan.transform),
-            payload,
-            components,
-            report,
-        })
+        self.build_cuda_color_op_with_profile(fmt, scale, None)
     }
 
     #[cfg(feature = "cuda-runtime")]
@@ -95,70 +123,7 @@ impl J2kDecoder<'_> {
         fmt: PixelFormat,
         roi: Rect,
     ) -> Result<CudaHtj2kColorDecodePlans, Error> {
-        let total_start = profile::profile_now(true);
-
-        let parse_start = profile::profile_now(true);
-        let image = NativeImage::new(self.bytes, &DecodeSettings::default())
-            .map_err(native_decode_error)?;
-        let parse_us = profile::elapsed_us(parse_start);
-
-        let plan_start = profile::profile_now(true);
-        let mut native_context = NativeDecoderContext::default();
-        let native_plan = image
-            .build_direct_color_plan_region_with_context(
-                &mut native_context,
-                (roi.x, roi.y, roi.w, roi.h),
-            )
-            .map_err(native_decode_error)?;
-        let plan_us = profile::elapsed_us(plan_start);
-
-        let flatten_start = profile::profile_now(true);
-        let (payload, components) = flatten_cuda_color_components(
-            &native_plan,
-            fmt,
-            Some(((roi.x, roi.y), (roi.w, roi.h))),
-            "j2k CUDA region color decode plans",
-        )?;
-        let flatten_us = profile::elapsed_us(flatten_start);
-        let block_count = components
-            .iter()
-            .map(CudaHtj2kDecodePlan::block_count)
-            .sum::<usize>();
-        let classic_block_count = components
-            .iter()
-            .map(|plan| plan.classic_code_blocks().len())
-            .sum::<usize>();
-        let ht_block_count = components
-            .iter()
-            .map(|plan| plan.code_blocks().len())
-            .sum::<usize>();
-        let payload_bytes = payload.len();
-        let report = CudaHtj2kProfileReport {
-            parse_us,
-            plan_us,
-            flatten_us,
-            total_us: profile::elapsed_us(total_start),
-            block_count,
-            classic_block_count,
-            ht_block_count,
-            payload_bytes,
-            dispatch_count: 0,
-            residency: crate::SurfaceResidency::CudaResidentDecode,
-            detail: CudaHtj2kDecodeProfileDetail::default(),
-            ..CudaHtj2kProfileReport::default()
-        };
-        report.emit("plan");
-        Ok(CudaHtj2kColorDecodePlans {
-            output_index: 0,
-            dimensions: (roi.w, roi.h),
-            mct_dimensions: final_band_dimensions(&components),
-            bit_depths: rgba_bit_depths_from_rgb(native_plan.bit_depths),
-            mct: native_plan.mct,
-            transform: CudaHtj2kTransform::from_native(native_plan.transform),
-            payload,
-            components,
-            report,
-        })
+        self.build_cuda_color_op_with_profile(fmt, Downscale::None, Some(roi))
     }
 
     #[cfg(feature = "cuda-runtime")]
@@ -168,69 +133,7 @@ impl J2kDecoder<'_> {
         scaled_roi: Rect,
         scale: Downscale,
     ) -> Result<CudaHtj2kColorDecodePlans, Error> {
-        let total_start = profile::profile_now(true);
-
-        let parse_start = profile::profile_now(true);
-        let image = parse_at_scale(self.bytes, &DecodeSettings::default(), scale, 0)?;
-        let parse_us = profile::elapsed_us(parse_start);
-
-        let plan_start = profile::profile_now(true);
-        let mut native_context = NativeDecoderContext::default();
-        let native_plan = image
-            .build_direct_color_plan_region_with_context(
-                &mut native_context,
-                (scaled_roi.x, scaled_roi.y, scaled_roi.w, scaled_roi.h),
-            )
-            .map_err(native_decode_error)?;
-        let plan_us = profile::elapsed_us(plan_start);
-
-        let flatten_start = profile::profile_now(true);
-        let (payload, components) = flatten_cuda_color_components(
-            &native_plan,
-            fmt,
-            Some(((scaled_roi.x, scaled_roi.y), (scaled_roi.w, scaled_roi.h))),
-            "j2k CUDA scaled region color decode plans",
-        )?;
-        let flatten_us = profile::elapsed_us(flatten_start);
-        let block_count = components
-            .iter()
-            .map(CudaHtj2kDecodePlan::block_count)
-            .sum::<usize>();
-        let classic_block_count = components
-            .iter()
-            .map(|plan| plan.classic_code_blocks().len())
-            .sum::<usize>();
-        let ht_block_count = components
-            .iter()
-            .map(|plan| plan.code_blocks().len())
-            .sum::<usize>();
-        let payload_bytes = payload.len();
-        let report = CudaHtj2kProfileReport {
-            parse_us,
-            plan_us,
-            flatten_us,
-            total_us: profile::elapsed_us(total_start),
-            block_count,
-            classic_block_count,
-            ht_block_count,
-            payload_bytes,
-            dispatch_count: 0,
-            residency: crate::SurfaceResidency::CudaResidentDecode,
-            detail: CudaHtj2kDecodeProfileDetail::default(),
-            ..CudaHtj2kProfileReport::default()
-        };
-        report.emit("plan");
-        Ok(CudaHtj2kColorDecodePlans {
-            output_index: 0,
-            dimensions: (scaled_roi.w, scaled_roi.h),
-            mct_dimensions: final_band_dimensions(&components),
-            bit_depths: rgba_bit_depths_from_rgb(native_plan.bit_depths),
-            mct: native_plan.mct,
-            transform: CudaHtj2kTransform::from_native(native_plan.transform),
-            payload,
-            components,
-            report,
-        })
+        self.build_cuda_color_op_with_profile(fmt, scale, Some(scaled_roi))
     }
 }
 
@@ -294,7 +197,7 @@ mod reduction_tests {
                         bytes,
                         PixelFormat::Rgb8,
                         request_plan,
-                        DecodeSettings::default(),
+                        j2k_native::DecodeSettings::default(),
                         &mut NativeDecoderContext::default(),
                     )
                     .expect("prepared plan");
