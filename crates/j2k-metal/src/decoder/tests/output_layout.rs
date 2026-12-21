@@ -124,6 +124,20 @@ fn colour_the_cpu_cannot_write_is_rejected_before_metal_work() {
     );
 }
 
+#[test]
+fn non_srgb_rgb_profile_is_rejected_before_metal_work() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    // ROMM RGB resolves to a three-channel ProPhoto ICC profile.
+    let bytes = j2k_test_support::wrap_jp2_codestream(&encode_components(3), 17, 13, 3, 8, 21);
+    let formats = [PixelFormat::Rgb8, PixelFormat::Rgba8];
+    for fmt in formats {
+        assert!(super::super::output_layout_is_rejected(&bytes, fmt));
+    }
+    assert_rejected_like_cpu(&bytes, &formats, "ROMM RGB");
+}
+
 /// Three lossless components of 12, 10 and 12 bits. The component encoder
 /// writes one tile only, so a tiled image is a 12-bit one whose SIZ marker
 /// says its second component has 10 bits.

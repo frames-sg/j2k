@@ -5,8 +5,7 @@
 use std::sync::Arc;
 
 use j2k_native::{
-    DecodeErrorClass, DecoderContext as NativeDecoderContext, Image as NativeImage,
-    J2kDirectGrayscalePlan as NativeGrayscalePlan, J2kReferencedClassicPlan,
+    DecodeErrorClass, J2kDirectGrayscalePlan as NativeGrayscalePlan, J2kReferencedClassicPlan,
     J2kReferencedHtj2kPlan, J2kReferencedTilePlan,
 };
 
@@ -14,6 +13,7 @@ use super::super::direct_paths::{
     build_referenced_plan_copying_codestream, referenced_payload_copy_is_bounded,
 };
 use super::groups::TileRect;
+use super::PlanSource;
 use crate::engine::{PreparedDirectColorPlan, PreparedDirectGrayscalePlan};
 use crate::error::native_decode_error;
 use crate::Error;
@@ -58,27 +58,26 @@ enum TiledReferencedPlan {
 
 impl TiledReferencedPlan {
     fn build<'a>(
-        image: &NativeImage<'a>,
-        context: &mut NativeDecoderContext<'a>,
+        image: &mut PlanSource<'_, 'a>,
         bytes: &'a [u8],
         scope: TiledPlanScope<'_>,
     ) -> Result<Option<Self>, Error> {
         let region = match scope {
-            TiledPlanScope::Image => (0, 0, image.width(), image.height()),
+            TiledPlanScope::Image => {
+                let (width, height) = image.dimensions();
+                (0, 0, width, height)
+            }
             TiledPlanScope::Tiles { rect, .. } => rect,
         };
-        if !image.uses_high_throughput_block_coding() {
-            return Ok(planned(
-                image.build_referenced_classic_plan_region_with_context(context, region),
-            )?
-            .map(Self::Classic));
+        if !image.uses_ht_blocks() {
+            return Ok(planned(image.referenced_classic(region)?)?.map(Self::Classic));
         }
         let (plan, shared) = match scope {
             TiledPlanScope::Image => {
                 if !referenced_payload_copy_is_bounded(bytes.len()) {
                     return Ok(None);
                 }
-                build_referenced_plan_copying_codestream(image, context, bytes)
+                build_referenced_plan_copying_codestream(image, bytes)?
             }
             TiledPlanScope::Tiles { input, .. } => {
                 let shared = match input {
@@ -86,10 +85,7 @@ impl TiledReferencedPlan {
                     None if referenced_payload_copy_is_bounded(bytes.len()) => Arc::from(bytes),
                     None => return Ok(None),
                 };
-                (
-                    image.build_referenced_htj2k_plan_region_with_context(context, region),
-                    shared,
-                )
+                (image.referenced_ht(region)?, shared)
             }
         };
         Ok(planned(plan)?.map(|plan| Self::Htj2k(plan, shared)))
@@ -171,16 +167,15 @@ fn merged<P>(
 /// when the image can't take this route. A plan whose rectangle doesn't
 /// cover whole tiles is pruned to what its stores read when `prune` is set.
 pub(super) fn build_prepared_tiled_gray_plan<'a>(
-    image: &NativeImage<'a>,
-    context: &mut NativeDecoderContext<'a>,
+    image: &mut PlanSource<'_, 'a>,
     bytes: &'a [u8],
     scope: TiledPlanScope<'_>,
     prune: bool,
 ) -> Result<Option<PreparedDirectGrayscalePlan>, Error> {
-    if !matches!(image.color_space(), j2k_native::ColorSpace::Gray) || image.has_alpha() {
+    if !image.opaque_gray() {
         return Ok(None);
     }
-    let Some(plan) = TiledReferencedPlan::build(image, context, bytes, scope)? else {
+    let Some(plan) = TiledReferencedPlan::build(image, bytes, scope)? else {
         return Ok(None);
     };
     if !tiles_share_gray_geometry(plan.tiles()) {
@@ -205,16 +200,15 @@ pub(super) fn build_prepared_tiled_gray_plan<'a>(
 /// image can't take this route. Pruned as
 /// [`build_prepared_tiled_gray_plan`] is.
 pub(super) fn build_prepared_tiled_color_plan<'a>(
-    image: &NativeImage<'a>,
-    context: &mut NativeDecoderContext<'a>,
+    image: &mut PlanSource<'_, 'a>,
     bytes: &'a [u8],
     scope: TiledPlanScope<'_>,
     prune: bool,
 ) -> Result<Option<PreparedDirectColorPlan>, Error> {
-    if !matches!(image.color_space(), j2k_native::ColorSpace::RGB) || image.has_alpha() {
+    if !image.opaque_rgb() {
         return Ok(None);
     }
-    let Some(plan) = TiledReferencedPlan::build(image, context, bytes, scope)? else {
+    let Some(plan) = TiledReferencedPlan::build(image, bytes, scope)? else {
         return Ok(None);
     };
     if !tiles_share_color_geometry(plan.tiles()) {

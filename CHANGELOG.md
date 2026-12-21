@@ -498,6 +498,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### GPU
 
+- Metal reuses the decoder's parsed image for compatible full-resolution
+  plans, including tiled images. Automatic routing uses the same header.
+- Metal now rejects RGB8 and RGBA8 output from non-sRGB ICC profiles
+  before GPU work, with the same error as the CPU decoder.
+
 - CUDA reuses the decoder's parsed image for grayscale and RGB plans
   when the input is strict and complete and the requested resolution matches.
 

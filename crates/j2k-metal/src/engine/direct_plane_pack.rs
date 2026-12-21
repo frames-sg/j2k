@@ -50,8 +50,8 @@ fn supported_plane_color_space(color_space: &NativeColorSpace) -> Result<NativeC
     match color_space {
         NativeColorSpace::Gray => Ok(NativeColorSpace::Gray),
         NativeColorSpace::RGB => Ok(NativeColorSpace::RGB),
-        unsupported => Err(Error::MetalKernel {
-            message: format!("unsupported J2K Metal plane mapping for {unsupported:?}"),
+        _ => Err(Error::MetalKernel {
+            message: "unsupported J2K Metal plane mapping".into(),
         }),
     }
 }

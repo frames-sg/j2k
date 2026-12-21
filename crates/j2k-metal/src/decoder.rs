@@ -7,6 +7,8 @@ mod core;
 #[cfg(target_os = "macos")]
 mod destination;
 mod direct_paths;
+#[cfg(target_os = "macos")]
+mod plan_source;
 mod request;
 mod routes;
 mod surface;

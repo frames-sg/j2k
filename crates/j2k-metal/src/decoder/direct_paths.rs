@@ -11,11 +11,10 @@ use crate::metal_types::Device;
 #[cfg(target_os = "macos")]
 use j2k_core::{BackendRequest, PixelFormat, DEFAULT_MAX_HOST_ALLOCATION_BYTES};
 #[cfg(target_os = "macos")]
-use j2k_native::{
-    DecodeSettings as NativeDecodeSettings, DecoderContext as NativeDecoderContext,
-    Image as NativeImage,
-};
+use j2k_native::{DecodeSettings as NativeDecodeSettings, Image as NativeImage};
 
+#[cfg(target_os = "macos")]
+use super::plan_source::{plan_result, PlanSource};
 use super::J2kDecoder;
 #[cfg(target_os = "macos")]
 use crate::direct;
@@ -84,21 +83,20 @@ macro_rules! define_ensure_prepared_direct_plan {
             device_registry_id: u64,
         ) -> Result<Option<Arc<$prepared_ty>>, Error> {
             if self.$prepared_field.is_none() {
-                self.ensure_native_image()?;
                 let bytes = self.bytes;
-                let (Some(image), native_context) =
-                    (self.native_image.as_ref(), &mut self.native_context)
-                else {
-                    return Err(Error::Decode(adapter_backend_error(
-                        "native image cache missing".to_string(),
-                    )));
-                };
+                let single_tile = !self.is_multi_tile();
+                let mut source = PlanSource::full(
+                    &mut self.inner,
+                    bytes,
+                    &mut self.strict_fallback,
+                    &mut self.native_context,
+                )?;
                 let prepared = if let Some((session, _)) = &session_cache {
                     crate::engine::with_runtime_for_session(session, |_| {
-                        $build_prepared(image, native_context, bytes)
+                        $build_prepared(&mut source, bytes, single_tile)
                     })?
                 } else {
-                    $build_prepared(image, native_context, bytes)?
+                    $build_prepared(&mut source, bytes, single_tile)?
                 };
                 let Some(prepared) = prepared.map(Arc::new) else {
                     return Ok(None);
@@ -115,18 +113,26 @@ macro_rules! define_ensure_prepared_direct_plan {
     };
 }
 
-impl J2kDecoder<'_> {
-    #[cfg(target_os = "macos")]
-    pub(super) fn ensure_native_image(&mut self) -> Result<(), Error> {
-        if self.native_image.is_none() {
-            self.native_image = Some(
-                NativeImage::new(self.bytes, &NativeDecodeSettings::default())
-                    .map_err(native_decode_error)?,
-            );
-        }
-        Ok(())
+/// A strict image for native hooks and requests that cannot borrow the CPU image.
+#[cfg(target_os = "macos")]
+pub(super) fn strict_image<'s, 'a>(
+    bytes: &'a [u8],
+    fallback: &'s mut Option<NativeImage<'a>>,
+) -> Result<&'s NativeImage<'a>, Error> {
+    if fallback.is_none() {
+        *fallback = Some(
+            NativeImage::new(bytes, &NativeDecodeSettings::default())
+                .map_err(native_decode_error)?,
+        );
     }
+    fallback.as_ref().ok_or_else(|| {
+        Error::Decode(adapter_backend_error(
+            "native image cache missing".to_string(),
+        ))
+    })
+}
 
+impl J2kDecoder<'_> {
     define_ensure_prepared_direct_plan! {
         with_session: ensure_prepared_direct_gray_plan_with_session,
         plain: ensure_prepared_direct_gray_plan,
@@ -158,7 +164,7 @@ impl J2kDecoder<'_> {
         &mut self,
         fmt: PixelFormat,
     ) -> Result<Option<Surface>, Error> {
-        if self.is_multi_tile()? {
+        if self.is_multi_tile() {
             return self
                 .decode_tiled_direct_to_surface(super::tiled::TiledRequest::full(fmt), None);
         }
@@ -194,7 +200,7 @@ impl J2kDecoder<'_> {
         fmt: PixelFormat,
         session: &MetalBackendSession,
     ) -> Result<Option<Surface>, Error> {
-        if self.is_multi_tile()? {
+        if self.is_multi_tile() {
             return self.decode_tiled_direct_to_surface(
                 super::tiled::TiledRequest::full(fmt),
                 Some(session),
@@ -237,26 +243,41 @@ impl J2kDecoder<'_> {
     }
 
     #[cfg(target_os = "macos")]
+    fn try_sampled_color(&mut self, fmt: PixelFormat) -> Result<Option<Surface>, Error> {
+        let plans = std::iter::once_with(|| {
+            let plan = if let Some(mut source) =
+                self.inner.cached_device_source(j2k_core::Downscale::None)
+            {
+                plan_result(source.sampled_color())?
+            } else {
+                let image = strict_image(self.bytes, &mut self.strict_fallback)?;
+                image.build_component_grid_color_plan_with_context(&mut self.native_context)
+            };
+            crate::engine::prepare_sampled_plan(plan)
+        });
+        match crate::engine::decode_component_grid_color_batch(plans, fmt, None) {
+            Ok(mut surfaces) => surfaces
+                .pop()
+                .ok_or_else(adapter_missing_sampled_surface)
+                .map(Some),
+            Err(Error::MetalDirectFallback {
+                reason: MetalDirectFallbackReason::UnsupportedPlan,
+                ..
+            }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
     pub(super) fn decode_full_to_metal_surface(
         &mut self,
         fmt: PixelFormat,
     ) -> Result<Surface, Error> {
-        let inputs = [self.bytes];
-        match crate::engine::decode_component_grid_color_batch(&inputs, fmt, None) {
-            Ok(mut surfaces) => return surfaces.pop().ok_or_else(adapter_missing_sampled_surface),
-            Err(Error::MetalDirectFallback {
-                reason: MetalDirectFallbackReason::UnsupportedPlan,
-                ..
-            }) => {}
-            Err(error) => return Err(error),
+        if let Some(surface) = self.try_sampled_color(fmt)? {
+            return Ok(surface);
         }
-        self.ensure_native_image()?;
-        let (Some(image), native_context) = (self.native_image.as_ref(), &mut self.native_context)
-        else {
-            return Err(Error::Decode(adapter_backend_error(
-                "native image cache missing".to_string(),
-            )));
-        };
+        let image = strict_image(self.bytes, &mut self.strict_fallback)?;
+        let native_context = &mut self.native_context;
         crate::engine::decode_image_to_surface(image, native_context, fmt)
     }
 
@@ -266,22 +287,11 @@ impl J2kDecoder<'_> {
         fmt: PixelFormat,
         device: &Device,
     ) -> Result<Surface, Error> {
-        let inputs = [self.bytes];
-        match crate::engine::decode_component_grid_color_batch(&inputs, fmt, None) {
-            Ok(mut surfaces) => return surfaces.pop().ok_or_else(adapter_missing_sampled_surface),
-            Err(Error::MetalDirectFallback {
-                reason: MetalDirectFallbackReason::UnsupportedPlan,
-                ..
-            }) => {}
-            Err(error) => return Err(error),
+        if let Some(surface) = self.try_sampled_color(fmt)? {
+            return Ok(surface);
         }
-        self.ensure_native_image()?;
-        let (Some(image), native_context) = (self.native_image.as_ref(), &mut self.native_context)
-        else {
-            return Err(Error::Decode(adapter_backend_error(
-                "native image cache missing".to_string(),
-            )));
-        };
+        let image = strict_image(self.bytes, &mut self.strict_fallback)?;
+        let native_context = &mut self.native_context;
         crate::engine::decode_image_to_surface_with_device(image, native_context, fmt, device)
     }
 
@@ -427,15 +437,15 @@ impl J2kDecoder<'_> {
             return Ok(Vec::new());
         }
         let dims = self.inner.info().dimensions;
-        let Some(support) = j2k::J2kDecoder::inspect_support(self.bytes).ok() else {
+        let Some((transfer_syntax, payload_kind)) = self.routing_info else {
             return self.decode_repeated_cpu_to_surfaces(fmt, count);
         };
         if !crate::routing::auto_repeated_decode_uses_metal(
             dims,
             fmt,
             count,
-            support.transfer_syntax,
-            support.payload_kind,
+            transfer_syntax,
+            payload_kind,
         ) {
             return self.decode_repeated_cpu_to_surfaces(fmt, count);
         }
@@ -461,15 +471,15 @@ impl J2kDecoder<'_> {
         if count == 0 {
             return Ok(Vec::new());
         }
-        let Some(support) = j2k::J2kDecoder::inspect_support(self.bytes).ok() else {
+        let Some((transfer_syntax, payload_kind)) = self.routing_info else {
             return self.decode_repeated_cpu_to_surfaces(fmt, count);
         };
         if !crate::routing::auto_repeated_decode_uses_metal(
             self.inner.info().dimensions,
             fmt,
             count,
-            support.transfer_syntax,
-            support.payload_kind,
+            transfer_syntax,
+            payload_kind,
         ) {
             return self.decode_repeated_cpu_to_surfaces(fmt, count);
         }
@@ -791,7 +801,13 @@ pub(crate) fn decode_full_color_batch_direct_to_device_routed(
     )? {
         BatchPlans::Ready(plans) => plans,
         BatchPlans::Unsupported => {
-            return crate::engine::decode_component_grid_color_batch(inputs, fmt, session);
+            let plans = inputs.iter().map(|input| {
+                crate::engine::prepare_component_grid_color_plan(
+                    input.as_ref(),
+                    &NativeDecodeSettings::default(),
+                )
+            });
+            return crate::engine::decode_component_grid_color_batch(plans, fmt, session);
         }
     };
     match session {
@@ -820,22 +836,23 @@ pub(super) const fn referenced_payload_copy_is_bounded(input_len: usize) -> bool
 /// copy no longer waits for the packet headers to be parsed. The copy is
 /// returned whether or not the plan builds.
 #[cfg(target_os = "macos")]
-pub(super) fn build_referenced_plan_copying_codestream<'a>(
-    image: &NativeImage<'a>,
-    context: &mut NativeDecoderContext<'a>,
-    bytes: &'a [u8],
-) -> (
-    j2k_native::Result<j2k_native::J2kReferencedHtj2kPlan>,
-    Arc<[u8]>,
-) {
-    let region = (0, 0, image.width(), image.height());
+pub(super) fn build_referenced_plan_copying_codestream(
+    source: &mut PlanSource<'_, '_>,
+    bytes: &[u8],
+) -> Result<
+    (
+        j2k_native::Result<j2k_native::J2kReferencedHtj2kPlan>,
+        Arc<[u8]>,
+    ),
+    Error,
+> {
+    let (width, height) = source.dimensions();
     let mut shared = None;
     let plan = rayon::in_place_scope(|scope| {
         scope.spawn(|_| shared = Some(Arc::from(bytes)));
-        image.build_referenced_htj2k_plan_region_with_context(context, region)
-    });
-    // The scope returns after its spawned copy has run.
-    (plan, shared.unwrap_or_else(|| Arc::from(bytes)))
+        source.referenced_ht((0, 0, width, height))
+    })?;
+    Ok((plan, shared.unwrap_or_else(|| Arc::from(bytes))))
 }
 
 /// Builds and prepares the direct grayscale plan, or `None` when the image
@@ -848,17 +865,14 @@ pub(super) fn build_referenced_plan_copying_codestream<'a>(
 /// the owned plan.
 #[cfg(target_os = "macos")]
 fn build_prepared_direct_gray_plan<'a>(
-    image: &NativeImage<'a>,
-    context: &mut NativeDecoderContext<'a>,
+    source: &mut PlanSource<'_, 'a>,
     bytes: &'a [u8],
+    single_tile: bool,
 ) -> Result<Option<crate::engine::PreparedDirectGrayscalePlan>, Error> {
     // The single-image executor owns one final surface, while a flattened
     // multi-tile plan has one final store per tile.
-    if referenced_payload_copy_is_bounded(bytes.len())
-        && image.tile_count() == 1
-        && image.uses_high_throughput_block_coding()
-    {
-        let (plan, shared) = build_referenced_plan_copying_codestream(image, context, bytes);
+    if single_tile && referenced_payload_copy_is_bounded(bytes.len()) && source.uses_ht_blocks() {
+        let (plan, shared) = build_referenced_plan_copying_codestream(source, bytes)?;
         match plan {
             Ok(plan) => {
                 return crate::engine::prepare_referenced_htj2k_grayscale_plan(&plan, &shared)
@@ -872,7 +886,13 @@ fn build_prepared_direct_gray_plan<'a>(
             Err(error) => return Err(native_decode_error(error)),
         }
     }
-    match image.build_direct_grayscale_plan_with_context(context) {
+    let plan = match source {
+        PlanSource::Shared { source, .. } => plan_result(source.grayscale(None))?,
+        PlanSource::Separate(image, context) => {
+            image.build_direct_grayscale_plan_with_context(context)
+        }
+    };
+    match plan {
         Ok(plan) => crate::engine::prepare_direct_grayscale_plan(&plan).map(Some),
         Err(error) if direct::is_unsupported_direct_plan_error(&error) => Ok(None),
         Err(error) => Err(native_decode_error(error)),
@@ -884,20 +904,20 @@ fn build_prepared_direct_gray_plan<'a>(
 /// [`build_prepared_direct_gray_plan`].
 #[cfg(target_os = "macos")]
 fn build_prepared_direct_color_plan<'a>(
-    image: &NativeImage<'a>,
-    context: &mut NativeDecoderContext<'a>,
+    source: &mut PlanSource<'_, 'a>,
     bytes: &'a [u8],
+    single_tile: bool,
 ) -> Result<Option<crate::engine::PreparedDirectColorPlan>, Error> {
     // The referenced builder returns an RGBA plan for images with alpha,
     // which the owned builder below rejects. Keep multi-tile images on the
     // existing stitched route for the same reason as grayscale above.
-    let rgb = matches!(image.color_space(), j2k_native::ColorSpace::RGB) && !image.has_alpha();
-    if referenced_payload_copy_is_bounded(bytes.len())
+    let rgb = source.opaque_rgb();
+    if single_tile
+        && referenced_payload_copy_is_bounded(bytes.len())
         && rgb
-        && image.tile_count() == 1
-        && image.uses_high_throughput_block_coding()
+        && source.uses_ht_blocks()
     {
-        let (plan, shared) = build_referenced_plan_copying_codestream(image, context, bytes);
+        let (plan, shared) = build_referenced_plan_copying_codestream(source, bytes)?;
         match plan {
             Ok(plan) => {
                 return crate::engine::prepare_referenced_htj2k_color_plan(&plan, &shared)
@@ -911,7 +931,11 @@ fn build_prepared_direct_color_plan<'a>(
             Err(error) => return Err(native_decode_error(error)),
         }
     }
-    match image.build_direct_color_plan_with_context(context) {
+    let plan = match source {
+        PlanSource::Shared { source, .. } => plan_result(source.color(None))?,
+        PlanSource::Separate(image, context) => image.build_direct_color_plan_with_context(context),
+    };
+    match plan {
         Ok(plan) => crate::engine::prepare_direct_color_plan(&plan).map(Some),
         Err(error) if direct::is_unsupported_direct_plan_error(&error) => Ok(None),
         Err(error) => Err(native_decode_error(error)),

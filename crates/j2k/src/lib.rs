@@ -74,6 +74,8 @@ pub use batch::{
     TileRegionScaledDecodeJob, TileScaledDecodeJob,
 };
 
+#[doc(hidden)]
+pub use decode::is_srgb_equivalent_icc_profile;
 pub use decode::{
     DecodeSettings, J2kComponentPlane, J2kDecodeWarning, J2kDecodedColorSpace,
     J2kDecodedComponents, J2kDecodedNativeComponents, J2kNativeComponentPlane, J2kSrgb8Image,

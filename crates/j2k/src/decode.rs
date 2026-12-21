@@ -30,6 +30,8 @@ pub(crate) use route::{
     RouteRequest,
 };
 pub use settings::DecodeSettings;
+#[doc(hidden)]
+pub use srgb8::is_srgb_equivalent_icc_profile;
 pub(crate) use srgb8::{
     check_icc_working_control, decode_image_region_srgb8, decode_image_srgb8_with_control,
     srgb8_output_layout, RoutedSrgb8,

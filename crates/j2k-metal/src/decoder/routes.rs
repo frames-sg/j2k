@@ -66,7 +66,7 @@ impl J2kDecoder<'_> {
         scale: Downscale,
         session: Option<&MetalBackendSession>,
     ) -> Result<Option<Surface>, Error> {
-        if !self.is_multi_tile()? {
+        if !self.is_multi_tile() {
             return Ok(None);
         }
         let device_request = if scale == Downscale::None {
@@ -147,12 +147,19 @@ impl J2kDecoder<'_> {
     /// succeed where the CPU refuses it.
     #[cfg(target_os = "macos")]
     fn check_output_layout(&mut self, fmt: PixelFormat) -> Result<(), Error> {
-        self.ensure_native_image()?;
-        let Some(image) = self.native_image.as_ref() else {
-            return Err(Error::Decode(crate::error::adapter_backend_error(
-                "native image cache missing".to_string(),
-            )));
-        };
+        if let Some(source) = self.inner.cached_device_source(Downscale::None) {
+            if fmt.bytes_per_sample() == 2 {
+                super::plan_source::plan_result(source.validate_samples())?
+                    .map_err(cpu_native_error)?;
+            }
+            return check_color_layout(
+                fmt,
+                source.is_gray(),
+                source.is_rgb(),
+                source.rgb_profile(),
+            );
+        }
+        let image = super::direct_paths::strict_image(self.bytes, &mut self.strict_fallback)?;
         check_cpu_output_layout(image, fmt)
     }
 
@@ -163,12 +170,12 @@ impl J2kDecoder<'_> {
     /// doesn't parse counts as proven, so that its route reports the error.
     #[cfg(target_os = "macos")]
     pub(super) fn transforms_not_proven_exact(&mut self) -> bool {
-        if self.ensure_native_image().is_err() {
-            return false;
+        if let Some(source) = self.inner.cached_device_source(Downscale::None) {
+            return source.transforms_fit_f32().is_ok_and(|proven| !proven);
         }
-        self.native_image.as_ref().is_some_and(|image| {
-            routing::reversible_transforms_proven_exact(image).is_ok_and(|proven| !proven)
-        })
+        super::direct_paths::strict_image(self.bytes, &mut self.strict_fallback).is_ok_and(
+            |image| routing::reversible_transforms_proven_exact(image).is_ok_and(|proven| !proven),
+        )
     }
 
     pub(crate) fn decode_op_to_surface_impl(
@@ -207,31 +214,35 @@ impl J2kDecoder<'_> {
             MetalDecodeOp::Full
                 if request.backend == BackendRequest::Auto
                     && (request.fmt != PixelFormat::Rgb8 || single_tile)
-                    && j2k::J2kDecoder::inspect_support(self.bytes).is_ok_and(|support| {
-                        routing::auto_full_decode_uses_metal(
-                            plan.output_dims(),
-                            support.component_count(),
-                            request.fmt,
-                            support.transfer_syntax,
-                            support.payload_kind,
-                        )
-                    }) =>
+                    && self
+                        .routing_info
+                        .is_some_and(|(transfer_syntax, payload_kind)| {
+                            routing::auto_full_decode_uses_metal(
+                                plan.output_dims(),
+                                self.inner.info().components,
+                                request.fmt,
+                                transfer_syntax,
+                                payload_kind,
+                            )
+                        }) =>
             {
                 BackendRequest::Metal
             }
             MetalDecodeOp::Scaled(scale)
                 if request.backend == BackendRequest::Auto
                     && single_tile
-                    && j2k::J2kDecoder::inspect_support(self.bytes).is_ok_and(|support| {
-                        routing::auto_scaled_decode_uses_metal(
-                            plan.output_dims(),
-                            support.component_count(),
-                            request.fmt,
-                            support.transfer_syntax,
-                            support.payload_kind,
-                            scale,
-                        )
-                    }) =>
+                    && self
+                        .routing_info
+                        .is_some_and(|(transfer_syntax, payload_kind)| {
+                            routing::auto_scaled_decode_uses_metal(
+                                plan.output_dims(),
+                                self.inner.info().components,
+                                request.fmt,
+                                transfer_syntax,
+                                payload_kind,
+                                scale,
+                            )
+                        }) =>
             {
                 BackendRequest::Metal
             }
@@ -342,33 +353,26 @@ impl J2kDecoder<'_> {
     }
 }
 
-/// Whether the CPU decoder writes an image of `color_space` and `has_alpha`
-/// in `fmt`; otherwise its decodes fail with
-/// [`unmappable_layout_error`]. Three-channel ICC colour counts as written
-/// at 8 bits: the CPU writes it when the profile is equivalent to sRGB.
+/// Apply the same output rules to shared and separately parsed images.
+/// At 8 bits the CPU can write a three-channel ICC profile equivalent to sRGB.
 #[cfg(target_os = "macos")]
-fn cpu_writes_layout(
-    color_space: &j2k_native::ColorSpace,
-    has_alpha: bool,
+fn check_color_layout(
     fmt: PixelFormat,
-) -> bool {
-    use j2k_native::ColorSpace;
-
-    match fmt {
-        PixelFormat::Gray8 | PixelFormat::Gray16 => {
-            matches!(color_space, ColorSpace::Gray) && !has_alpha
+    opaque_gray: bool,
+    rgb: bool,
+    rgb_profile: Option<&[u8]>,
+) -> Result<(), Error> {
+    let supported = match fmt {
+        PixelFormat::Gray8 | PixelFormat::Gray16 => opaque_gray,
+        PixelFormat::Rgb8 | PixelFormat::Rgba8 => {
+            rgb || rgb_profile.is_some_and(j2k::is_srgb_equivalent_icc_profile)
         }
-        PixelFormat::Rgb8 | PixelFormat::Rgba8 => matches!(
-            color_space,
-            ColorSpace::RGB
-                | ColorSpace::Icc {
-                    num_channels: 3,
-                    ..
-                }
-        ),
-        PixelFormat::Rgb16 | PixelFormat::Rgba16 => matches!(color_space, ColorSpace::RGB),
+        PixelFormat::Rgb16 | PixelFormat::Rgba16 => rgb,
         _ => false,
-    }
+    };
+    supported
+        .then_some(())
+        .ok_or_else(|| unmappable_layout_error(fmt))
 }
 
 /// The CPU decoder's error for an image whose colour space it can't write
@@ -405,11 +409,19 @@ fn check_cpu_output_layout(image: &j2k_native::Image<'_>, fmt: PixelFormat) -> R
             .validate_region_sample_layout(false)
             .map_err(cpu_native_error)?;
     }
-    if cpu_writes_layout(image.color_space(), image.has_alpha(), fmt) {
-        Ok(())
-    } else {
-        Err(unmappable_layout_error(fmt))
-    }
+    let color = image.color_space();
+    check_color_layout(
+        fmt,
+        matches!(color, j2k_native::ColorSpace::Gray) && !image.has_alpha(),
+        matches!(color, j2k_native::ColorSpace::RGB),
+        match color {
+            j2k_native::ColorSpace::Icc {
+                num_channels: 3,
+                profile,
+            } => Some(profile),
+            _ => None,
+        },
+    )
 }
 
 /// Whether a Metal decode of `input` into `fmt` fails the check of
