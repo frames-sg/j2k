@@ -130,10 +130,10 @@ The [J2K Book](book/README.md) is the user guide. API documentation is on
 
 |                                 | CPU | CUDA | Metal |
 | ------------------------------- | --- | ---- | ----- |
-| JPEG 2000 and HTJ2K decode      | ☑️  | ☑️   | ☑️    |
-| JPEG 2000 and HTJ2K encode      | ☑️  | ☑️   | ☑️    |
-| JPEG decode and encode          | ☑️  | ☑️   | ☑️    |
-| JPEG to HTJ2K transcode         | ☑️  | ☑️   | ☑️    |
+| JPEG 2000 and HTJ2K decode      | Yes | Yes  | Yes   |
+| JPEG 2000 and HTJ2K encode      | Yes | Yes  | Yes   |
+| JPEG decode and encode          | Yes | Yes  | Yes   |
+| JPEG to HTJ2K transcode         | Yes | Yes  | Yes   |
 | Platforms                       | Linux, macOS, Windows | Linux, NVIDIA driver | macOS |
 
 The CPU still parses the file, and the GPU does the expensive parts: block
@@ -152,7 +152,7 @@ setup and what runs where.
 
 <details>
 <summary>
-Machine learning pipelines 🧠
+Machine learning pipelines
 </summary>
 <br />
 
@@ -192,7 +192,7 @@ together.
 
 <details>
 <summary>
-Command line and image servers 🖼️
+Command line and image servers
 </summary>
 <br />
 
