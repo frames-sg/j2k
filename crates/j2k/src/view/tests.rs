@@ -3,13 +3,27 @@
 use super::*;
 
 #[test]
-fn parse_fallback_requires_an_actual_lenient_recovery() {
-    let error = J2kError::Unsupported(j2k_core::Unsupported {
-        what: "test metadata rejection",
-    });
-
-    assert!(!should_fallback_to_backend_after_parse_error(&error, false));
-    assert!(should_fallback_to_backend_after_parse_error(&error, true));
+fn passthrough_is_disabled_only_when_lenient_parsing_needed_recovery() {
+    let data = j2k_native::encode(
+        &[7],
+        1,
+        1,
+        1,
+        8,
+        false,
+        &j2k_native::EncodeOptions::default(),
+    )
+    .unwrap();
+    let mut file = j2k_test_support::wrap_jp2_codestream(&data, 1, 1, 1, 8, 17);
+    let settings = DecodeSettings::lenient();
+    let intact = J2kView::parse_with_settings(&file, settings).unwrap();
+    assert!(intact.passthrough_candidate().is_some());
+    drop(intact);
+    file.extend_from_slice(&[0, 0, 0, 16, b'x', b'm', b'l', b' ']);
+    assert!(J2kView::parse(&file).is_err());
+    let recovered = J2kView::parse_with_settings(&file, settings).unwrap();
+    assert!(recovered.passthrough_candidate().is_none());
+    assert!(recovered.support_info().is_some());
 }
 
 #[test]

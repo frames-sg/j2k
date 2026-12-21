@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::j2c::capabilities::{CapabilityMarkerError, CapabilityMarkerState, Htj2kCapabilities};
+use crate::j2c::codestream;
 use crate::{MAX_J2K_SPEC_COMPONENTS, MAX_J2K_TILE_COUNT};
 
 const MARKER_SOC: u8 = 0x4F;
@@ -383,6 +384,66 @@ fn inspect_main_header(input: &[u8]) -> Result<InspectedMainHeader, J2kCodestrea
         },
         htj2k,
     })
+}
+
+/// Borrowed main-header fields shared with the facade. The descriptors
+/// are read from SIZ and include components omitted from decoded output.
+#[doc(hidden)]
+pub struct ParsedCodestreamHeader<'a> {
+    size: &'a codestream::SizeData,
+    /// Resolution levels in the main COD.
+    pub resolution_levels: u8,
+    /// Multi-component transform selected by COD.
+    pub has_mct: bool,
+    /// Whether COD selects the reversible 5/3 transform.
+    pub reversible: bool,
+    /// Part 15 declaration or high-throughput block coding in COD.
+    pub high_throughput: bool,
+}
+
+impl ParsedCodestreamHeader<'_> {
+    /// Number of tiles on the reference grid.
+    #[must_use]
+    pub fn tile_count(&self) -> (u32, u32) {
+        (self.size.num_x_tiles(), self.size.num_y_tiles())
+    }
+
+    /// Validated component precision, signedness and sampling in file order.
+    pub fn components(&self) -> impl ExactSizeIterator<Item = J2kCodestreamComponentHeader> + '_ {
+        self.size
+            .component_sizes
+            .iter()
+            .copied()
+            .map(component_header)
+    }
+}
+
+impl crate::Image<'_> {
+    /// Borrow the validated main header without reading the input or
+    /// allocating another array of component descriptors.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn codestream_header(&self) -> ParsedCodestreamHeader<'_> {
+        let header = &self.header;
+        let cod = &header.global_coding_style;
+        ParsedCodestreamHeader {
+            size: &header.size_data,
+            resolution_levels: cod.component_parameters.parameters.num_resolution_levels,
+            has_mct: cod.mct,
+            reversible: cod.component_parameters.parameters.transformation
+                == codestream::WaveletTransform::Reversible53,
+            high_throughput: header.declares_part15 || self.uses_high_throughput_block_coding(),
+        }
+    }
+}
+
+fn component_header(component: codestream::ComponentSizeInfo) -> J2kCodestreamComponentHeader {
+    J2kCodestreamComponentHeader {
+        bit_depth: component.precision,
+        signed: component.signed,
+        x_rsiz: component.horizontal_resolution,
+        y_rsiz: component.vertical_resolution,
+    }
 }
 
 fn map_capability_error(error: CapabilityMarkerError) -> J2kCodestreamHeaderError {

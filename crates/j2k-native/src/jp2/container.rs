@@ -224,6 +224,7 @@ pub(crate) fn parse_with_control<'a>(
         exact_reduction_levels,
         control,
     )?;
+    image_boxes.file_kind = Some(container.file_kind);
     validate_codestream_file_kind(container.file_kind, &parsed_codestream.header)?;
     validate_image_header_matches_codestream(&image_boxes, &parsed_codestream.header)?;
     validate_component_precision_metadata(&image_boxes, &parsed_codestream.header)?;
@@ -252,6 +253,7 @@ pub(crate) fn parse_with_control<'a>(
             });
         }
         image_boxes.component_mapping = Some(ComponentMappingBox { entries: mappings });
+        image_boxes.implicit_mapping = true;
     }
 
     let mut color = resolve_alpha_and_color_space(

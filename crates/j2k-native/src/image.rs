@@ -220,6 +220,9 @@ pub struct Image<'a> {
     pub(crate) codestream: &'a [u8],
     /// The header of the J2C codestream.
     pub(crate) header: Header<'a>,
+    /// The main header owns fixed allocations once parsing and reduction finish.
+    /// File boxes, colour profiles and the packet cache are charged separately.
+    header_bytes: usize,
     /// The JP2 boxes of the image. In the case of a raw codestream, we
     /// will synthesize the necessary boxes.
     pub(crate) boxes: ImageBoxes,
@@ -357,12 +360,14 @@ impl<'a> Image<'a> {
                     ignored_components,
                 },
         } = properties;
-        let metadata_bytes = retained_metadata_bytes(&header, &boxes, &color_space)?;
+        let header_bytes = j2c::codestream::allocation::retained_header_bytes(&header)?;
+        let metadata_bytes = retained_metadata_bytes(header_bytes, &boxes, &color_space)?;
         allocation::combine_retained_bytes(retained_baseline_bytes, metadata_bytes)?;
         Ok(Self {
             encoded_input: source.encoded_input,
             codestream: source.codestream,
             header,
+            header_bytes,
             boxes,
             settings,
             used_lenient_metadata_recovery,
@@ -376,7 +381,7 @@ impl<'a> Image<'a> {
     }
 
     fn retained_header_metadata_bytes(&self) -> Result<usize> {
-        retained_metadata_bytes(&self.header, &self.boxes, &self.color_space)
+        retained_metadata_bytes(self.header_bytes, &self.boxes, &self.color_space)
     }
 
     pub(crate) fn retained_metadata_bytes(&self) -> Result<usize> {

@@ -40,7 +40,7 @@ fn push_box(out: &mut Vec<u8>, box_type: &[u8; 4], payload: &[u8]) {
     out.extend_from_slice(payload);
 }
 
-fn jp2_with_palette_mapping(codestream: &[u8]) -> Vec<u8> {
+fn jp2_with_palette(codestream: &[u8], rows: u16, explicit_mapping: bool) -> Vec<u8> {
     let mut jp2 = Vec::new();
     jp2.extend_from_slice(&[0, 0, 0, 12, b'j', b'P', b' ', b' ', 0x0d, 0x0a, 0x87, 0x0a]);
 
@@ -64,11 +64,12 @@ fn jp2_with_palette_mapping(codestream: &[u8]) -> Vec<u8> {
     push_box(&mut jp2h, b"colr", &colr);
 
     let mut pclr = Vec::new();
-    pclr.extend_from_slice(&2_u16.to_be_bytes());
+    pclr.extend_from_slice(&rows.to_be_bytes());
     pclr.push(3);
     pclr.extend_from_slice(&[7, 7, 7]);
     pclr.extend_from_slice(&[10, 20, 30]);
     pclr.extend_from_slice(&[200, 210, 220]);
+    pclr.resize(6 + 3 * usize::from(rows), 0);
     push_box(&mut jp2h, b"pclr", &pclr);
 
     let mut cmap = Vec::new();
@@ -77,7 +78,9 @@ fn jp2_with_palette_mapping(codestream: &[u8]) -> Vec<u8> {
         cmap.push(1);
         cmap.push(column);
     }
-    push_box(&mut jp2h, b"cmap", &cmap);
+    if explicit_mapping {
+        push_box(&mut jp2h, b"cmap", &cmap);
+    }
 
     let mut cdef = Vec::new();
     cdef.extend_from_slice(&3_u16.to_be_bytes());
@@ -188,9 +191,11 @@ fn inspect_and_decode_jp2_palette_component_mapping_metadata() {
         &EncodeOptions::default(),
     )
     .expect("encode palette indices");
-    let jp2 = jp2_with_palette_mapping(&codestream);
+    let jp2 = jp2_with_palette(&codestream, 2, true);
 
     let support = J2kDecoder::inspect_support(&jp2).expect("inspect paletted JP2");
+    let view = j2k::J2kView::parse(&jp2).expect("parse paletted JP2");
+    assert_eq!(view.support_info(), Some(&support));
     assert_eq!(support.info.colorspace, Colorspace::SRgb);
     let metadata = support.file_metadata.expect("JP2 metadata");
     assert!(metadata.has_palette);
@@ -225,6 +230,29 @@ fn inspect_and_decode_jp2_palette_component_mapping_metadata() {
         output,
         [10, 20, 30, 200, 210, 220, 200, 210, 220, 10, 20, 30]
     );
+}
+
+#[test]
+fn a_recovered_palette_preserves_the_file_mapping_and_respects_the_view_budget() {
+    let mut jp2 = jp2_with_palette(&classic_codestream(), 1024, false);
+    // A broken trailing box needs lenient recovery, which must not hide
+    // the cost of keeping both the decoder's palette and the view's copy.
+    jp2.extend_from_slice(&[0, 0, 0, 16, b'x', b'm', b'l', b' ']);
+    let settings = j2k::DecodeSettings::lenient();
+    let view = j2k::J2kView::parse_with_settings(&jp2, settings).expect("recover trailer");
+    assert!(view.passthrough_candidate().is_none());
+    let support = J2kDecoder::inspect_support_with_settings(&jp2, settings).unwrap();
+    assert_eq!(view.support_info(), Some(&support));
+    let metadata = support.file_metadata.unwrap();
+    assert!(!metadata.has_component_mapping);
+    assert_eq!(metadata.component_mappings, []);
+
+    let mut control = j2k::J2kDecodeControl::default();
+    control.max_working_memory_bytes = core::num::NonZeroUsize::new(72 * 1024);
+    assert!(matches!(
+        j2k::J2kView::parse_with_control(&jp2, settings, &control),
+        Err(J2kError::ResourceLimit { .. })
+    ));
 }
 
 #[test]
