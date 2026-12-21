@@ -302,6 +302,25 @@ fn pipelined_color_entropy_retires_prefix_before_returning_late_plan_error() {
 }
 
 #[test]
+fn repeated_color_inputs_share_payload_and_preserve_each_output() {
+    if !j2k_test_support::cuda_runtime_and_strict_oxide_gate(module_path!()) {
+        return;
+    }
+    let (encoded, pixels) = j2k_test_support::htj2k_rgb8_fixture_with_pixels(129, 131);
+    let inputs = [encoded.as_slice(); 6];
+    let mut session = CudaSession::default();
+    force_small_entropy_pipeline(&mut session, &inputs);
+    let surfaces =
+        J2kDecoder::decode_batch_to_device_with_session(&inputs, PixelFormat::Rgb8, &mut session)
+            .unwrap();
+    assert_eq!(surfaces.len(), inputs.len());
+    assert_eq!(
+        Surface::download_batch_tight(&surfaces).unwrap(),
+        pixels.repeat(inputs.len())
+    );
+}
+
+#[test]
 fn pipelined_color_entropy_maps_late_kernel_failure_to_global_source_and_job() {
     if !j2k_test_support::cuda_runtime_and_strict_oxide_gate(module_path!()) {
         return;
@@ -377,7 +396,10 @@ fn assert_late_kernel_failure_mapping(
     corrupted_source: usize,
     chunked: bool,
 ) {
-    let valid_inputs = vec![valid; input_count];
+    // Force the distinct-payload path. A repeated slice uploads one copy,
+    // which fits below the chunk threshold this test needs to cross.
+    let owners = vec![valid.to_vec(); input_count];
+    let valid_inputs: Vec<_> = owners.iter().map(Vec::as_slice).collect();
     let mut corrupted_inputs = valid_inputs.clone();
     corrupted_inputs[corrupted_source] = corrupted;
     let mut session = CudaSession::default();

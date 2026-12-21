@@ -520,6 +520,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### GPU
 
+- CUDA keeps one matching host decode plan of up to 16 MiB per decoder.
+  Repeated full-image inputs that borrow the same bytes share a compressed
+  payload within each planned batch group. Outputs remain independent.
+
 - Metal can decode three-channel ICC profiles equivalent to sRGB into
   RGB8 and RGBA8 without changing the samples. This includes automatic
   selection of Metal for eligible JPH images.

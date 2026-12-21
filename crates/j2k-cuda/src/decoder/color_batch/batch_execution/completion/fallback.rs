@@ -29,7 +29,7 @@ pub(super) fn finish_color_cuda_resident_batch_surfaces_individually(
     let mut surfaces = output_budget.try_vec_with_capacity(colors.len())?;
     let mut reports = output_budget.try_vec_with_capacity(colors.len())?;
     let mut work_iter = component_work.into_iter();
-    for color in colors {
+    for mut color in colors {
         let component_count = color.components.len();
         let component_work =
             take_component_work(&mut work_iter, component_count, &mut output_budget)?;
@@ -38,7 +38,7 @@ pub(super) fn finish_color_cuda_resident_batch_surfaces_individually(
                 context,
                 pool,
                 fmt,
-                color,
+                color: &mut color,
                 component_work,
                 wall_started: None,
                 collect_stage_timings,

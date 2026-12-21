@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+#[cfg(feature = "cuda-runtime")]
+use super::super::cached_plan::{CachedPlan, FlatPlan};
 #[cfg(all(test, feature = "cuda-runtime"))]
 use super::super::color_batch::CUDA_HTJ2K_BATCH_DECODE_CALLS;
 #[cfg(feature = "cuda-runtime")]
 use super::super::color_batch::{
     decode_color_cuda_resident_batch_surfaces_with_profile,
-    decode_color_cuda_resident_region_scaled_surface, decode_color_cuda_resident_region_surface,
-    decode_color_cuda_resident_scaled_surface, decode_color_cuda_resident_surface_with_profile,
-    offset_color_batch_error, COLOR_BATCH_CHUNK_IMAGES,
+    decode_color_cuda_resident_surface_with_plans_profile, offset_color_batch_error,
+    COLOR_BATCH_CHUNK_IMAGES,
 };
 #[cfg(feature = "cuda-runtime")]
 use super::super::decode_profile::add_decode_report;
@@ -61,31 +62,14 @@ fn decode_to_cuda_resident_surface_with_profile_control(
     collect_stage_timings: bool,
 ) -> Result<(Surface, CudaHtj2kProfileReport), Error> {
     check_precision(decoder)?;
-    let collect_stage_timings = collect_stage_timings || profile::profile_stages_enabled();
-    let wall_started = profile::profile_now(collect_stage_timings);
-    match fmt {
-        PixelFormat::Gray8 | PixelFormat::Gray16 => {
-            decode_grayscale_cuda_resident_surface_with_profile(
-                decoder,
-                session,
-                fmt,
-                wall_started,
-                collect_stage_timings,
-            )
-        }
-        PixelFormat::Rgb8 | PixelFormat::Rgba8 | PixelFormat::Rgb16 | PixelFormat::Rgba16 => {
-            decode_color_cuda_resident_surface_with_profile(
-                decoder,
-                session,
-                fmt,
-                wall_started,
-                collect_stage_timings,
-            )
-        }
-        _ => Err(Error::capability_rejected(
-            j2k_core::CapabilityRejection::unsupported_format(CUDA_HTJ2K_OUTPUT_FORMAT_UNSUPPORTED),
-        )),
-    }
+    decode_single(
+        decoder,
+        session,
+        fmt,
+        Downscale::None,
+        None,
+        collect_stage_timings,
+    )
 }
 
 #[cfg(feature = "cuda-runtime")]
@@ -109,7 +93,12 @@ pub(in crate::decoder) fn decode_batch_to_cuda_resident_surface_with_profile_con
         ));
     }
     // Inputs that fail to parse are reported by the decode below.
-    if inputs.iter().any(|input| {
+    let distinct = if crate::routing::inputs_repeat_one_slice(inputs) {
+        &inputs[..1]
+    } else {
+        inputs
+    };
+    if distinct.iter().any(|input| {
         j2k::J2kDecoder::inspect_support(input)
             .is_ok_and(|support| support.info.bit_depth > MAX_CUDA_DECODE_PRECISION)
     }) {
@@ -202,17 +191,15 @@ pub(in crate::decoder) fn decode_region_to_cuda_resident_surface_impl(
         return decode_to_cuda_resident_surface_impl(decoder, session, fmt);
     }
 
-    match fmt {
-        PixelFormat::Gray8 | PixelFormat::Gray16 => {
-            decode_grayscale_cuda_resident_region_surface(decoder, session, fmt, plan.source_rect())
-        }
-        PixelFormat::Rgb8 | PixelFormat::Rgba8 | PixelFormat::Rgb16 | PixelFormat::Rgba16 => {
-            decode_color_cuda_resident_region_surface(decoder, session, fmt, plan.source_rect())
-        }
-        _ => Err(Error::capability_rejected(
-            j2k_core::CapabilityRejection::unsupported_format(CUDA_HTJ2K_OUTPUT_FORMAT_UNSUPPORTED),
-        )),
-    }
+    decode_single(
+        decoder,
+        session,
+        fmt,
+        Downscale::None,
+        Some(plan.source_rect()),
+        false,
+    )
+    .map(|(surface, _)| surface)
 }
 
 #[cfg(feature = "cuda-runtime")]
@@ -231,17 +218,7 @@ pub(in crate::decoder) fn decode_scaled_to_cuda_resident_surface_impl(
         DeviceDecodeRequest::Scaled { scale },
     )?;
 
-    match fmt {
-        PixelFormat::Gray8 | PixelFormat::Gray16 => {
-            decode_grayscale_cuda_resident_scaled_surface(decoder, session, fmt, scale)
-        }
-        PixelFormat::Rgb8 | PixelFormat::Rgba8 | PixelFormat::Rgb16 | PixelFormat::Rgba16 => {
-            decode_color_cuda_resident_scaled_surface(decoder, session, fmt, scale)
-        }
-        _ => Err(Error::capability_rejected(
-            j2k_core::CapabilityRejection::unsupported_format(CUDA_HTJ2K_OUTPUT_FORMAT_UNSUPPORTED),
-        )),
-    }
+    decode_single(decoder, session, fmt, scale, None, false).map(|(surface, _)| surface)
 }
 
 #[cfg(feature = "cuda-runtime")]
@@ -262,107 +239,31 @@ pub(in crate::decoder) fn decode_region_scaled_to_cuda_resident_surface_impl(
     )?;
     let scaled_roi = plan.output_rect();
 
-    match fmt {
-        PixelFormat::Gray8 | PixelFormat::Gray16 => {
-            decode_grayscale_cuda_resident_region_scaled_surface(
-                decoder, session, fmt, scaled_roi, scale,
-            )
-        }
-        PixelFormat::Rgb8 | PixelFormat::Rgba8 | PixelFormat::Rgb16 | PixelFormat::Rgba16 => {
-            decode_color_cuda_resident_region_scaled_surface(
-                decoder, session, fmt, scaled_roi, scale,
-            )
-        }
-        _ => Err(Error::capability_rejected(
-            j2k_core::CapabilityRejection::unsupported_format(CUDA_HTJ2K_OUTPUT_FORMAT_UNSUPPORTED),
-        )),
-    }
+    decode_single(decoder, session, fmt, scale, Some(scaled_roi), false).map(|(surface, _)| surface)
 }
 
 #[cfg(feature = "cuda-runtime")]
-fn decode_grayscale_cuda_resident_surface_with_profile(
+fn decode_single(
     decoder: &mut J2kDecoder<'_>,
     session: &mut CudaSession,
     fmt: PixelFormat,
-    wall_started: Option<profile::ProfileInstant>,
-    collect_stage_timings: bool,
+    scale: Downscale,
+    region: Option<Rect>,
+    collect: bool,
 ) -> Result<(Surface, CudaHtj2kProfileReport), Error> {
-    let (plan, mut report) = decoder.build_cuda_htj2k_grayscale_plan_with_profile(fmt)?;
-    decode_grayscale_cuda_resident_surface_with_plan_profile(
-        session,
-        fmt,
-        &plan,
-        &mut report,
-        wall_started,
-        collect_stage_timings,
-    )
-}
-
-#[cfg(feature = "cuda-runtime")]
-fn decode_grayscale_cuda_resident_region_surface(
-    decoder: &mut J2kDecoder<'_>,
-    session: &mut CudaSession,
-    fmt: PixelFormat,
-    roi: Rect,
-) -> Result<Surface, Error> {
-    let collect_stage_timings = profile::profile_stages_enabled();
-    let wall_started = profile::profile_now(collect_stage_timings);
-    let (plan, mut report) =
-        decoder.build_cuda_htj2k_grayscale_region_plan_with_profile(fmt, roi)?;
-    decode_grayscale_cuda_resident_surface_with_plan_profile(
-        session,
-        fmt,
-        &plan,
-        &mut report,
-        wall_started,
-        collect_stage_timings,
-    )
-    .map(|(surface, _report)| surface)
-}
-
-#[cfg(feature = "cuda-runtime")]
-fn decode_grayscale_cuda_resident_scaled_surface(
-    decoder: &mut J2kDecoder<'_>,
-    session: &mut CudaSession,
-    fmt: PixelFormat,
-    scale: Downscale,
-) -> Result<Surface, Error> {
-    let collect_stage_timings = profile::profile_stages_enabled();
-    let wall_started = profile::profile_now(collect_stage_timings);
-    let (plan, mut report) =
-        decoder.build_cuda_htj2k_grayscale_scaled_plan_with_profile(fmt, scale)?;
-    decode_grayscale_cuda_resident_surface_with_plan_profile(
-        session,
-        fmt,
-        &plan,
-        &mut report,
-        wall_started,
-        collect_stage_timings,
-    )
-    .map(|(surface, _report)| surface)
-}
-
-#[cfg(feature = "cuda-runtime")]
-fn decode_grayscale_cuda_resident_region_scaled_surface(
-    decoder: &mut J2kDecoder<'_>,
-    session: &mut CudaSession,
-    fmt: PixelFormat,
-    scaled_roi: Rect,
-    scale: Downscale,
-) -> Result<Surface, Error> {
-    let collect_stage_timings = profile::profile_stages_enabled();
-    let wall_started = profile::profile_now(collect_stage_timings);
-    let (plan, mut report) = decoder
-        .build_cuda_htj2k_grayscale_region_scaled_plan_with_profile(fmt, scaled_roi, scale)?;
-    decode_grayscale_cuda_resident_surface_with_plan_profile(
-        session,
-        fmt,
-        &plan,
-        &mut report,
-        wall_started,
-        collect_stage_timings,
-    )
-    .map(|(surface, _report)| surface)
+    let collect = collect || profile::profile_stages_enabled();
+    let start = profile::profile_now(collect);
+    let mut cached = CachedPlan::take_or_build(decoder, fmt, scale, region)?;
+    let result = match &mut cached.plan {
+        FlatPlan::Gray(plan, report) => decode_grayscale_cuda_resident_surface_with_plan_profile(
+            session, fmt, plan, report, start, collect,
+        ),
+        FlatPlan::Color(color) => decode_color_cuda_resident_surface_with_plans_profile(
+            session, fmt, color, start, collect,
+        ),
+    }?;
+    cached.retain_after_success(decoder, &result.1);
+    Ok(result)
 }
 
 #[cfg(not(feature = "cuda-runtime"))]

@@ -5,9 +5,9 @@ use super::super::{
     CudaHtj2kProfileReport, CudaSurfaceStats, PixelFormat, Storage, Surface, SurfaceResidency,
 };
 
-pub(super) struct FinalizeColorSurfaceRequest {
+pub(super) struct FinalizeColorSurfaceRequest<'a> {
     pub(super) fmt: PixelFormat,
-    pub(super) color: CudaHtj2kColorDecodePlans,
+    pub(super) color: &'a mut CudaHtj2kColorDecodePlans,
     pub(super) surface_buffer: CudaDeviceBuffer,
     pub(super) dispatches: usize,
     pub(super) decode_dispatches: usize,
@@ -18,11 +18,11 @@ pub(super) struct FinalizeColorSurfaceRequest {
 }
 
 pub(super) fn finalize_color_surface(
-    request: FinalizeColorSurfaceRequest,
+    request: FinalizeColorSurfaceRequest<'_>,
 ) -> (Surface, CudaHtj2kProfileReport) {
     let FinalizeColorSurfaceRequest {
         fmt,
-        mut color,
+        color,
         surface_buffer,
         mut dispatches,
         mut decode_dispatches,
@@ -58,5 +58,5 @@ pub(super) fn finalize_color_surface(
         },
         storage: Storage::Cuda(surface_buffer),
     };
-    (surface, color.report)
+    (surface, core::mem::take(&mut color.report))
 }

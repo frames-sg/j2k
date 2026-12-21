@@ -122,6 +122,28 @@ impl CudaHtj2kDecodePlan {
         Ok(())
     }
 
+    /// Repeat only the jobs and stores for a second output. All block
+    /// offsets still address the first and only uploaded payload.
+    #[cfg(feature = "cuda-runtime")]
+    pub(crate) fn repeat_layout(&self, budget: &mut HostPhaseBudget) -> Result<Self, Error> {
+        Ok(Self {
+            dimensions: self.dimensions,
+            bit_depth: self.bit_depth,
+            signed: self.signed,
+            output_format: self.output_format,
+            output_origin: self.output_origin,
+            transform: self.transform,
+            payload: Vec::new(),
+            code_blocks: budget.try_vec_from_slice(&self.code_blocks)?,
+            classic_code_blocks: budget.try_vec_from_slice(&self.classic_code_blocks)?,
+            classic_segments: budget.try_vec_from_slice(&self.classic_segments)?,
+            classic_subbands: budget.try_vec_from_slice(&self.classic_subbands)?,
+            subbands: budget.try_vec_from_slice(&self.subbands)?,
+            idwt_steps: budget.try_vec_from_slice(&self.idwt_steps)?,
+            store_steps: budget.try_vec_from_slice(&self.store_steps)?,
+        })
+    }
+
     #[cfg(feature = "cuda-runtime")]
     pub(crate) fn account_host_owners(&self, budget: &mut HostPhaseBudget) -> Result<(), Error> {
         budget.account_vec(&self.payload)?;

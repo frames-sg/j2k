@@ -171,3 +171,62 @@ fn cuda_region_decodes_match_cpu_wherever_the_region_sits() {
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
+
+#[test]
+fn reused_plans_keep_outputs_and_profile_counts_per_request() {
+    use j2k::DeviceDecodeRequest;
+    if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
+        return;
+    }
+    let mut session = j2k_cuda::CudaSession::default();
+    for (channels, fmt) in [(1, PixelFormat::Gray8), (3, PixelFormat::Rgb8)] {
+        let bytes = codestream(channels, true, true);
+        let mut decoder = J2kDecoder::new(&bytes).unwrap();
+        let mut cpu = j2k::J2kDecoder::new(&bytes).unwrap();
+        let mut pool = J2kScratchPool::new();
+        let stride = WIDTH as usize * fmt.bytes_per_pixel();
+        let mut expected = vec![0; HEIGHT as usize * stride];
+        cpu.decode_into(&mut expected, stride, fmt).unwrap();
+        let mut counts = None;
+        for round in 0..3 {
+            let (surface, report) = decoder
+                .decode_to_device_with_session_and_profile(fmt, &mut session)
+                .unwrap();
+            let mut actual = vec![0; expected.len()];
+            surface.download_into(&mut actual, stride).unwrap();
+            assert_eq!(actual, expected);
+            let current = (
+                report.block_count,
+                report.payload_bytes,
+                report.dispatch_count,
+            );
+            assert!(report.block_count > 0 && report.payload_bytes > 0);
+            assert_eq!(*counts.get_or_insert(current), current);
+            if round == 1 {
+                assert_eq!((report.plan_us, report.flatten_us), (0, 0));
+                for x in [11, 11, 29] {
+                    let roi = Rect {
+                        x,
+                        y: 13,
+                        w: 64,
+                        h: 48,
+                    };
+                    let crop = decoder
+                        .decode_request_to_device_with_session(
+                            fmt,
+                            DeviceDecodeRequest::Region { roi },
+                            &mut session,
+                        )
+                        .unwrap();
+                    let pitch = roi.w as usize * fmt.bytes_per_pixel();
+                    let mut pixels = vec![0; roi.h as usize * pitch];
+                    let mut reference = vec![0; pixels.len()];
+                    crop.download_into(&mut pixels, pitch).unwrap();
+                    cpu.decode_region_into(&mut pool, &mut reference, pitch, fmt, roi)
+                        .unwrap();
+                    assert_eq!(pixels, reference);
+                }
+            }
+        }
+    }
+}

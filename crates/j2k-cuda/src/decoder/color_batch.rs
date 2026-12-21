@@ -31,10 +31,7 @@ use self::finish::{
 #[cfg(feature = "cuda-runtime")]
 use self::host_owners::{append_color_payload_to_shared, take_component_work};
 #[cfg(feature = "cuda-runtime")]
-pub(in crate::decoder) use self::single::{
-    decode_color_cuda_resident_region_scaled_surface, decode_color_cuda_resident_region_surface,
-    decode_color_cuda_resident_scaled_surface, decode_color_cuda_resident_surface_with_profile,
-};
+pub(in crate::decoder) use self::single::decode_color_cuda_resident_surface_with_plans_profile;
 #[cfg(feature = "cuda-runtime")]
 use self::store::{
     can_fuse_mct_store_for_stores, dispatch_color_store, final_vertical_fuses_with_store,
@@ -54,8 +51,8 @@ use super::resident::{
 use super::{
     cuda_error, profile, Arc, BackendKind, CudaBufferPool, CudaComponentDecodeWork,
     CudaDecodedComponent, CudaDeviceBuffer, CudaExecutionStats, CudaHtj2kColorDecodePlans,
-    CudaHtj2kProfileReport, CudaQueuedIdwtBatch, CudaSession, CudaSurfaceStats, Error, J2kDecoder,
-    NativeDecoderContext, PixelFormat, Rect, Storage, Surface, SurfaceResidency,
+    CudaHtj2kProfileReport, CudaQueuedIdwtBatch, CudaSession, CudaSurfaceStats, Error,
+    NativeDecoderContext, PixelFormat, Storage, Surface, SurfaceResidency,
     CUDA_HTJ2K_BATCH_PAYLOAD_TOO_LARGE, CUDA_HTJ2K_KERNELS_NOT_READY,
 };
 #[cfg(feature = "cuda-runtime")]

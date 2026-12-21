@@ -88,6 +88,8 @@ pub(crate) fn input_transforms_proven_exact(bytes: &[u8]) -> bool {
 
 mod api;
 #[cfg(feature = "cuda-runtime")]
+mod cached_plan;
+#[cfg(feature = "cuda-runtime")]
 mod color_batch;
 #[path = "decoder/profile.rs"]
 mod decode_profile;
@@ -140,6 +142,8 @@ pub struct J2kDecoder<'a> {
     /// on the CPU.
     differing_sampling: bool,
     pool: CpuJ2kScratchPool,
+    #[cfg(feature = "cuda-runtime")]
+    cached_plan: Option<Box<cached_plan::CachedPlan>>,
 }
 
 pub(crate) fn components_differ_in_sampling(support: &j2k::J2kSupportInfo) -> bool {
