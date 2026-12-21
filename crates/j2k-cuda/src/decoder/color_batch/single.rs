@@ -4,96 +4,15 @@ use super::{
     cuda_error, decode_cuda_component_subbands_with_resources,
     finish_color_cuda_resident_surface_with_component_work, profile,
     run_component_cleanup_dequant_batches, CudaHtj2kColorDecodePlans, CudaHtj2kProfileReport,
-    CudaSession, Error, FinishColorCudaResidentSurfaceRequest, HostPhaseBudget, J2kDecoder,
-    PixelFormat, Rect, Surface, CUDA_HTJ2K_KERNELS_NOT_READY,
+    CudaSession, Error, FinishColorCudaResidentSurfaceRequest, HostPhaseBudget, PixelFormat,
+    Surface, CUDA_HTJ2K_KERNELS_NOT_READY,
 };
-use j2k_core::Downscale;
 use j2k_cuda_j2k_engine::J2kCudaEngine;
 
-pub(in crate::decoder) fn decode_color_cuda_resident_surface_with_profile(
-    decoder: &mut J2kDecoder<'_>,
+pub(in crate::decoder) fn decode_color_cuda_resident_surface_with_plans_profile(
     session: &mut CudaSession,
     fmt: PixelFormat,
-    wall_started: Option<profile::ProfileInstant>,
-    collect_stage_timings: bool,
-) -> Result<(Surface, CudaHtj2kProfileReport), Error> {
-    let color = decoder.build_cuda_htj2k_color_plans_with_profile(fmt)?;
-    decode_color_cuda_resident_surface_with_plans_profile(
-        session,
-        fmt,
-        color,
-        wall_started,
-        collect_stage_timings,
-    )
-}
-
-#[cfg(feature = "cuda-runtime")]
-pub(in crate::decoder) fn decode_color_cuda_resident_scaled_surface(
-    decoder: &mut J2kDecoder<'_>,
-    session: &mut CudaSession,
-    fmt: PixelFormat,
-    scale: Downscale,
-) -> Result<Surface, Error> {
-    let collect_stage_timings = profile::profile_stages_enabled();
-    let wall_started = profile::profile_now(collect_stage_timings);
-    let color = decoder.build_cuda_htj2k_color_scaled_plans_with_profile(fmt, scale)?;
-    decode_color_cuda_resident_surface_with_plans_profile(
-        session,
-        fmt,
-        color,
-        wall_started,
-        collect_stage_timings,
-    )
-    .map(|(surface, _report)| surface)
-}
-
-#[cfg(feature = "cuda-runtime")]
-pub(in crate::decoder) fn decode_color_cuda_resident_region_surface(
-    decoder: &mut J2kDecoder<'_>,
-    session: &mut CudaSession,
-    fmt: PixelFormat,
-    roi: Rect,
-) -> Result<Surface, Error> {
-    let collect_stage_timings = profile::profile_stages_enabled();
-    let wall_started = profile::profile_now(collect_stage_timings);
-    let color = decoder.build_cuda_htj2k_color_region_plans_with_profile(fmt, roi)?;
-    decode_color_cuda_resident_surface_with_plans_profile(
-        session,
-        fmt,
-        color,
-        wall_started,
-        collect_stage_timings,
-    )
-    .map(|(surface, _report)| surface)
-}
-
-#[cfg(feature = "cuda-runtime")]
-pub(in crate::decoder) fn decode_color_cuda_resident_region_scaled_surface(
-    decoder: &mut J2kDecoder<'_>,
-    session: &mut CudaSession,
-    fmt: PixelFormat,
-    scaled_roi: Rect,
-    scale: Downscale,
-) -> Result<Surface, Error> {
-    let collect_stage_timings = profile::profile_stages_enabled();
-    let wall_started = profile::profile_now(collect_stage_timings);
-    let color =
-        decoder.build_cuda_htj2k_color_region_scaled_plans_with_profile(fmt, scaled_roi, scale)?;
-    decode_color_cuda_resident_surface_with_plans_profile(
-        session,
-        fmt,
-        color,
-        wall_started,
-        collect_stage_timings,
-    )
-    .map(|(surface, _report)| surface)
-}
-
-#[cfg(feature = "cuda-runtime")]
-fn decode_color_cuda_resident_surface_with_plans_profile(
-    session: &mut CudaSession,
-    fmt: PixelFormat,
-    mut color: CudaHtj2kColorDecodePlans,
+    color: &mut CudaHtj2kColorDecodePlans,
     wall_started: Option<profile::ProfileInstant>,
     collect_stage_timings: bool,
 ) -> Result<(Surface, CudaHtj2kProfileReport), Error> {

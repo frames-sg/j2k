@@ -102,10 +102,10 @@ reviews:
   j2k-native:
     removed_fingerprint: "none"
     added_fingerprint: "fnv1a64:7b8e61d65f23599d"
-    hidden_count: 659
-    hidden_fingerprint: "fnv1a64:affd4aa7aa246234"
+    hidden_count: 661
+    hidden_fingerprint: "fnv1a64:6b0ca7926435507a"
     rationale: "Compared the complete ordinary API inventory against v0.14.0. Adds partial-codestream decoding: DecodeSettings::partial_codestream (recorded in the break ledger for struct literals), DecodeSettings::with_partial_codestream, Image::codestream_completeness with CodestreamCompleteness, and IncompleteCodestream on the existing non-exhaustive DecodingError and DecodeErrorClass enums. With the setting off, decoding is unchanged. Adds EncodeOptions::max_host_allocation_bytes (also recorded for struct literals); None keeps the previous 512 MiB per-phase cap. Adds output_sampling to the non-exhaustive J2kCodestreamReferenceGrid so callers can distinguish a shared component grid from the image area. No existing item is removed or changed."
-    hidden_rationale: "Adds Image::reversible_transforms_fit_f32, which lets sibling GPU adapters reject streams whose header does not bound reversible transforms in f32. Adds Image::image_area_size and Image::output_sampling so the facade can preserve the full reference-grid area while sizing shared-sampling output on the component grid. No hidden item is removed or changed. The facade borrows validated SIZ and COD fields through Image::codestream_header and copies retained file metadata under the operation budget with Image::jp2_file_metadata."
+    hidden_rationale: "Adds Image::reversible_transforms_fit_f32, which lets sibling GPU adapters reject streams whose header does not bound reversible transforms in f32. Adds Image::image_area_size and Image::output_sampling so the facade can preserve the full reference-grid area while sizing shared-sampling output on the component grid. No hidden item is removed or changed. The facade borrows validated SIZ and COD fields through Image::codestream_header and copies retained file metadata under the operation budget with Image::jp2_file_metadata. The bindings read main COD defaults from Image::coding_style without walking the same header again. CUDA and Metal use idwt_required_regions for the same per-level wavelet support and band order."
   j2k-jpeg:
     removed_fingerprint: "none"
     added_fingerprint: "fnv1a64:6366475daaaf3f93"
@@ -130,10 +130,10 @@ reviews:
   j2k:
     removed_fingerprint: "none"
     added_fingerprint: "fnv1a64:9e22d4161cba5ccf"
-    hidden_count: 152
-    hidden_fingerprint: "fnv1a64:00097838546f697d"
+    hidden_count: 160
+    hidden_fingerprint: "fnv1a64:26661ef575d10d13"
     rationale: "Compared the complete ordinary API inventory against v0.14.0. Adds partial-codestream decoding: DecodeSettings::with_partial_codestream and DecodeSettings::is_partial_codestream (the struct's fields stay private), J2kDecoder::codestream_completeness with J2kCodestreamCompleteness, and IncompleteCodestream on the existing non-exhaustive J2kError. Default settings are unchanged. Adds max_host_allocation_bytes and its builder to the existing non-exhaustive J2kLosslessEncodeOptions; None keeps the previous 512 MiB per-phase CPU cap. Adds output_sampling to the non-exhaustive J2kReferenceGrid so full, region, reduced, row and batch callers can size the component grid when every component shares one sampling. No existing item is removed or changed."
-    hidden_rationale: "CUDA uses DevicePlanSource to borrow the strict image and decoder context at the requested resolution. The adapter receives shared plan types. Metal borrows the same source to validate output and build sampled, classic and HT plans without exposing a native image. Its output check borrows the RGB profile and uses the CPU decoder’s sRGB equivalence test."
+    hidden_rationale: "CUDA uses DevicePlanSource to borrow the strict image and decoder context at the requested resolution. The adapter receives shared plan types. Metal borrows the same source to validate output and build sampled, classic and HT plans without exposing a native image. Its output check borrows the RGB profile and uses the CPU decoder’s sRGB equivalence test. The front ends share input signature recognition. Python inspects the validated image and tile-specific reduction limit together."
   j2k-transcode:
     removed_fingerprint: "none"
     added_fingerprint: "none"

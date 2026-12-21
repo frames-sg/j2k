@@ -13,6 +13,36 @@ use j2k_core::{
     Colorspace, CompressedPayloadKind, CompressedTransferSyntax, Info, TileLayout, Unsupported,
 };
 
+/// Identify the input family without decoding. A prefix routes a truncated
+/// file to the right parser but does not pass the C adapter's signature check.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageSignature {
+    Jpeg,
+    Jpeg2000,
+    Jpeg2000Prefix,
+    Unknown,
+}
+
+impl ImageSignature {
+    #[must_use]
+    pub fn detect(input: &[u8]) -> Self {
+        if input.starts_with(&[0xff, 0xd8]) {
+            Self::Jpeg
+        } else if codestream::looks_like_codestream(input)
+            || (boxes::looks_like_jp2(input) && input.get(8..12) == Some(&[13, 10, 135, 10]))
+        {
+            Self::Jpeg2000
+        } else if boxes::looks_like_jp2(input) || input.starts_with(&[0xff, 0x4f]) {
+            Self::Jpeg2000Prefix
+        } else {
+            Self::Unknown
+        }
+    }
+}
+
+pub(crate) use codestream::coding_style;
+
 pub(crate) fn parse_info(input: &[u8]) -> Result<Info, J2kError> {
     let image = inspect_image(input, DecodeSettings::strict(), None)?;
     Ok(image.header.info(image.file_metadata.as_ref()))

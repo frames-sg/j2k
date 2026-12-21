@@ -18,8 +18,7 @@ use crate::decoder::PreparedInputGeometry;
 pub(super) struct PreparedGrayscaleBatch {
     pub(super) plans: Vec<CudaHtj2kDecodePlan>,
     pub(super) reports: Vec<CudaHtj2kProfileReport>,
-    /// Per-input payloads, uploaded back to back in this order. Plan block
-    /// offsets already address that combined layout.
+    /// Upload parts in block-offset order. Repeated full images use a single part.
     pub(super) payload_parts: Vec<Vec<u8>>,
     pub(super) output_indices: Vec<usize>,
     pub(super) output_dimensions: Vec<(u32, u32)>,
@@ -113,8 +112,17 @@ pub(super) fn prepare_grayscale_batch_with_cap<'a>(
         source_indices: initial_budget.try_vec_with_capacity(plan_capacity)?,
     };
     let mut payload_base = 0_u64;
+    // Only the same borrowed full input may share a plan. Prepared
+    // operations can select different regions of one codestream.
+    let repeated = inputs.len() > 1
+        && inputs.iter().all(|input| {
+            input.geometry.is_none()
+                && input.referenced_plan.is_none()
+                && input.referenced_classic_plan.is_none()
+                && core::ptr::eq(input.bytes, inputs[0].bytes)
+        });
     plan_in_waves(
-        inputs,
+        if repeated { &inputs[..1] } else { inputs },
         host_cap,
         &mut initial_budget,
         |input: &GrayscaleBatchInput<'a>, context: &mut NativeDecoderContext<'a>, worker_cap| {
@@ -131,6 +139,18 @@ pub(super) fn prepare_grayscale_batch_with_cap<'a>(
             )
         },
     )?;
+    if repeated {
+        for (i, input) in inputs.iter().enumerate().skip(1) {
+            let plan = prepared.plans[0].repeat_layout(&mut initial_budget)?;
+            prepared.plans.push(plan);
+            prepared.reports.push(prepared.reports[0].for_reuse(0));
+            prepared.output_indices.push(i);
+            prepared.source_indices.push(input.source_index);
+            prepared
+                .output_dimensions
+                .push(prepared.output_dimensions[0]);
+        }
+    }
     let plan_wall_us = profile::elapsed_us(plan_started);
     share_plan_wall_time(&mut prepared.reports, plan_wall_us, |report| report);
     Ok(prepared)

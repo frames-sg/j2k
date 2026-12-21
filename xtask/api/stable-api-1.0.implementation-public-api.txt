@@ -15,6 +15,7 @@ Target: `aarch64-apple-darwin`.
 
 ```text
 impl j2k::DevicePlanSource<'_, '_>
+impl j2k::ImageSignature
 impl j2k::J2kProgressionOrder
 impl j2k::PreparedDeviceOperation
 impl j2k::PreparedDeviceOperationGroup
@@ -38,6 +39,7 @@ pub const fn j2k::PreparedDeviceOperation::reduction_levels(&self) -> u8
 pub const fn j2k::PreparedDeviceOperation::source_region(&self) -> j2k_core::types::Rect
 pub const fn j2k::PreparedDeviceOperation::used_lenient_metadata_recovery(&self) -> bool
 pub const fn j2k::PreparedDeviceOperationGroup::info(&self) -> &j2k::BatchGroupInfo
+pub enum j2k::ImageSignature
 pub fn j2k::BatchGroupInfo::classify_native_output(&j2k::J2kSupportInfo, (u32, u32), j2k::BatchDecodeOptions) -> core::result::Result<Self, j2k::BatchItemError>
 pub fn j2k::DevicePlanSource<'_, '_>::color(&mut self, core::option::Option<j2k_core::types::Rect>) -> core::result::Result<j2k_types::decode_plan::J2kDirectColorPlan, j2k::NativeBackendError>
 pub fn j2k::DevicePlanSource<'_, '_>::dimensions(&self) -> (u32, u32)
@@ -54,6 +56,7 @@ pub fn j2k::DevicePlanSource<'_, '_>::tile_rects(&self) -> core::result::Result<
 pub fn j2k::DevicePlanSource<'_, '_>::transforms_fit_f32(&self) -> core::result::Result<bool, j2k::NativeBackendError>
 pub fn j2k::DevicePlanSource<'_, '_>::uses_ht_blocks(&self) -> bool
 pub fn j2k::DevicePlanSource<'_, '_>::validate_samples(&self) -> core::result::Result<(), j2k::NativeBackendError>
+pub fn j2k::ImageSignature::detect(&[u8]) -> Self
 pub fn j2k::J2kCodec::decode_tile(&mut Self::Context, &mut Self::Pool, &[u8], &mut [u8], usize, j2k_core::pixel::PixelFormat) -> core::result::Result<j2k_core::types::DecodeOutcome<Self::Warning>, Self::Error>
 pub fn j2k::J2kCodec::decode_tile_region(&mut Self::Context, &mut Self::Pool, &[u8], &mut [u8], usize, j2k_core::pixel::PixelFormat, j2k_core::types::Rect) -> core::result::Result<j2k_core::types::DecodeOutcome<Self::Warning>, Self::Error>
 pub fn j2k::J2kCodec::decode_tile_region_scaled(&mut Self::Context, &mut Self::Pool, j2k_core::pixel::PixelFormat, j2k_core::batch::TileRegionScaledDecodeJob<'_, '_>) -> core::result::Result<j2k_core::types::DecodeOutcome<Self::Warning>, Self::Error>
@@ -70,6 +73,7 @@ pub fn j2k::J2kDecoder<'a>::decode_rows<R: j2k_core::row_sink::RowSink<u8>>(&mut
 pub fn j2k::J2kDecoder<'a>::decode_scaled_into(&mut self, &mut Self::Pool, &mut [u8], usize, j2k_core::pixel::PixelFormat, j2k_core::scale::Downscale) -> core::result::Result<j2k_core::types::DecodeOutcome<Self::Warning>, Self::Error>
 pub fn j2k::J2kDecoder<'a>::from_view(Self::View) -> core::result::Result<Self, Self::Error>
 pub fn j2k::J2kDecoder<'a>::inspect(&'a [u8]) -> core::result::Result<j2k_core::types::Info, Self::Error>
+pub fn j2k::J2kDecoder<'a>::inspect_with_tile_headers(&'a [u8]) -> core::result::Result<(j2k::J2kSupportInfo, j2k::J2kReferenceGrid, j2k::J2kCodingStyle, u8), j2k::J2kError>
 pub fn j2k::J2kDecoder<'a>::parse(&'a [u8]) -> core::result::Result<Self::View, Self::Error>
 pub fn j2k::J2kDecoder<'a>::set_full_decode_planes_budget(&mut self, usize)
 pub fn j2k::J2kError::is_buffer_error(&self) -> bool
@@ -94,6 +98,10 @@ pub fn j2k::decode_tile_scaled_into_in_context(&[u8], &mut j2k::J2kContext, &mut
 pub fn j2k::encode_j2k_lossless_resident_with_accelerator(j2k_types::resident::J2kResidentEncodeInput, &j2k::J2kLosslessEncodeOptions, j2k_core::backend::BackendKind, &mut impl j2k_types::dispatch::accelerator::J2kEncodeStageAccelerator) -> core::result::Result<j2k::EncodedJ2k, j2k::J2kError>
 pub fn j2k::is_srgb_equivalent_icc_profile(&[u8]) -> bool
 pub fn j2k::prepare_device_operations(&[j2k::PreparedImageOperation<'_>], j2k::BatchDecodeOptions) -> core::result::Result<j2k::PreparedDeviceOperations, j2k_core::batch::BatchInfrastructureError>
+pub j2k::ImageSignature::Jpeg
+pub j2k::ImageSignature::Jpeg2000
+pub j2k::ImageSignature::Jpeg2000Prefix
+pub j2k::ImageSignature::Unknown
 pub struct j2k::DevicePlanSource<'s, 'a>
 pub struct j2k::PreparedDeviceOperation
 pub struct j2k::PreparedDeviceOperationGroup
@@ -2635,6 +2643,7 @@ pub fn j2k_native::HtCodeBlockDecoder::decode_sub_band_with_midpoint(&mut self, 
 pub fn j2k_native::HtCodeBlockEncodeWorkspace::try_new() -> j2k_native::EncodeResult<Self>
 pub fn j2k_native::HtSigPropBenchmarkState::output_len(&self) -> usize
 pub fn j2k_native::Image<'_>::codestream_header(&self) -> j2k_native::ParsedCodestreamHeader<'_>
+pub fn j2k_native::Image<'_>::coding_style(&self) -> j2k_native::J2kCodestreamCodingStyle
 pub fn j2k_native::Image<'_>::decoded_samples_equal(&self, &j2k_native::Image<'_>) -> j2k_native::Result<bool>
 pub fn j2k_native::Image<'_>::decoded_samples_equal_with_retained_bytes(&self, &j2k_native::Image<'_>, &alloc::vec::Vec<u8>) -> j2k_native::Result<bool>
 pub fn j2k_native::Image<'_>::jp2_file_metadata(&self, &j2k_native::DecodeOperationControl) -> j2k_native::Result<core::option::Option<(j2k_native::Jp2FileKind, j2k_native::Jp2FileMetadata)>>
@@ -2801,6 +2810,7 @@ pub fn j2k_native::htj2k_required_magnitude_bound(u64, bool, u8) -> u8
 pub fn j2k_native::idwt_band_index(u32, u32, bool) -> u32
 pub fn j2k_native::idwt_required_input_window_for_rects(j2k_native::J2kRequiredBandRegion, j2k_types::decode_plan::J2kRect, j2k_types::decode_plan::J2kRect, bool, bool) -> j2k_native::J2kRequiredBandRegion
 pub fn j2k_native::idwt_required_input_windows(&j2k_types::decode_plan::J2kDirectIdwtStep, j2k_native::J2kRequiredBandRegion) -> j2k_native::J2kIdwtRequiredInputWindows
+pub fn j2k_native::idwt_required_regions(&j2k_types::decode_plan::J2kDirectIdwtStep, j2k_native::J2kRequiredBandRegion) -> (j2k_native::J2kRequiredBandRegion, [(j2k_types::decode_plan::J2kDirectBandId, j2k_native::J2kRequiredBandRegion); 4])
 pub fn j2k_native::inspect_jp2_container(&[u8]) -> j2k_native::Result<j2k_native::Jp2Container<'_>>
 pub fn j2k_native::inspect_jp2_container_with_operation_control<'a>(&'a [u8], &j2k_native::DecodeSettings, &j2k_native::DecodeOperationControl) -> j2k_native::Result<j2k_native::Jp2Container<'a>>
 pub fn j2k_native::inspect_jp2_container_with_settings<'a>(&'a [u8], &j2k_native::DecodeSettings) -> j2k_native::Result<j2k_native::Jp2Container<'a>>

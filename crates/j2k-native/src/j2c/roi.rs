@@ -5,7 +5,7 @@ use super::codestream::{ComponentInfo, Header, SizeData, WaveletTransform};
 use super::decode::{DecodeAllocationBudget, DecompositionStorage, OutputRegion};
 use super::rect::IntRect;
 use super::tile::{ComponentTile, ResolutionTile, Tile};
-use crate::{idwt_required_input_window_for_rects, J2kRequiredBandRegion, Result};
+use crate::{direct_roi::absolute_idwt_windows, J2kRequiredBandRegion, Result};
 use core::mem::size_of;
 
 /// Whether a reference-grid tile can contribute to a decoded output region.
@@ -207,45 +207,24 @@ impl RoiPlan {
         let lh = &storage.sub_bands[decomposition.sub_bands[1]];
         let hh = &storage.sub_bands[decomposition.sub_bands[2]];
 
-        let ll_window = int_rect_from_required_region(idwt_required_input_window_for_rects(
+        let windows = absolute_idwt_windows(
             required_region_from_int_rect(output_window),
             decomposition.rect.into(),
-            low_band_rect(decomposition.rect).into(),
-            true,
-            true,
-        ));
-        self.add_sub_band_window(
-            decomposition.sub_bands[0],
-            int_rect_from_required_region(idwt_required_input_window_for_rects(
-                required_region_from_int_rect(output_window),
-                decomposition.rect.into(),
+            [
+                low_band_rect(decomposition.rect).into(),
                 hl.rect.into(),
-                false,
-                true,
-            )),
-        );
-        self.add_sub_band_window(
-            decomposition.sub_bands[1],
-            int_rect_from_required_region(idwt_required_input_window_for_rects(
-                required_region_from_int_rect(output_window),
-                decomposition.rect.into(),
                 lh.rect.into(),
-                true,
-                false,
-            )),
-        );
-        self.add_sub_band_window(
-            decomposition.sub_bands[2],
-            int_rect_from_required_region(idwt_required_input_window_for_rects(
-                required_region_from_int_rect(output_window),
-                decomposition.rect.into(),
                 hh.rect.into(),
-                false,
-                false,
-            )),
+            ],
         );
-
-        ll_window
+        for (index, window) in decomposition
+            .sub_bands
+            .iter()
+            .zip([windows.hl, windows.lh, windows.hh])
+        {
+            self.add_sub_band_window(*index, int_rect_from_required_region(window));
+        }
+        int_rect_from_required_region(windows.ll)
     }
 }
 

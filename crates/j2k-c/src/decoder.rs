@@ -728,8 +728,7 @@ fn inspect_grid(input: &[u8], settings: DecodeSettings) -> Result<J2kReferenceGr
 
 /// JP2/JPH signature box, or the SOC and SIZ markers that open a raw codestream.
 fn is_jpeg2000(input: &[u8]) -> bool {
-    const JP2_SIGNATURE: [u8; 12] = [0, 0, 0, 12, b'j', b'P', b' ', b' ', 0x0D, 0x0A, 0x87, 0x0A];
-    input.starts_with(&JP2_SIGNATURE) || input.starts_with(&[0xFF, 0x4F, 0xFF, 0x51])
+    j2k::ImageSignature::detect(input) == j2k::ImageSignature::Jpeg2000
 }
 
 fn decode_request(options: J2kCDecodeOptions) -> Result<DecodeRequest> {

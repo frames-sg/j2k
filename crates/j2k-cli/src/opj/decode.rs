@@ -105,12 +105,10 @@ pub(crate) fn decode(
     notes: &mut Vec<String>,
 ) -> Result<DecodedImage, String> {
     let header = |error: J2kError| format!("failed to read the header: {error}");
-    check_components(
-        &J2kDecoder::inspect_support(bytes)
-            .map_err(header)?
-            .components,
-    )?;
-    let mut decoder = J2kDecoder::new(bytes).map_err(header)?;
+    let view = j2k::J2kView::parse(bytes).map_err(header)?;
+    let support = view.support_info().ok_or("missing component metadata")?;
+    check_components(&support.components)?;
+    let mut decoder = J2kDecoder::from_view(view).map_err(header)?;
     let max_reduction = decoder
         .max_reduction_levels()
         .map_err(|error| format!("failed to read the tile headers: {error}"))?;

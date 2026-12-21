@@ -53,6 +53,10 @@ impl<'a> J2kDecoder<'a> {
         request: DeviceDecodeRequest,
         plan: DeviceDecodePlan,
     ) -> Result<(Vec<u8>, (u32, u32)), Error> {
+        #[cfg(feature = "cuda-runtime")]
+        {
+            self.cached_plan = None;
+        }
         let dims = plan.output_dims();
         let (mut out, stride) = allocate_cpu_surface(dims, fmt)?;
         match request {
@@ -433,10 +437,16 @@ impl<'a> CpuBackedImageDecode<'a> for J2kDecoder<'a> {
             payload_kind,
             differing_sampling,
             pool: CpuJ2kScratchPool::new(),
+            #[cfg(feature = "cuda-runtime")]
+            cached_plan: None,
         })
     }
 
     fn cpu_decoder_mut(&mut self) -> &mut Self::Cpu {
+        #[cfg(feature = "cuda-runtime")]
+        {
+            self.cached_plan = None;
+        }
         &mut self.inner
     }
 

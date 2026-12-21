@@ -157,44 +157,84 @@ pub fn idwt_required_input_windows(
             hh: empty,
         };
     }
+    map_idwt_bands(
+        [idwt.ll, idwt.hl, idwt.lh, idwt.hh],
+        |band, low_x, low_y| {
+            idwt_input_required_region(
+                output_region,
+                idwt.rect.x0,
+                idwt.rect.y0,
+                low_x,
+                low_y,
+                band.width(),
+                band.height(),
+            )
+        },
+    )
+}
+
+/// JPEG 2000 bands always use LL, HL, LH, HH order. The native decoder
+/// keeps absolute coordinates while device plans index from each band origin.
+fn map_idwt_bands(
+    [ll, hl, lh, hh]: [J2kRect; 4],
+    window: impl Fn(J2kRect, bool, bool) -> J2kRequiredBandRegion,
+) -> J2kIdwtRequiredInputWindows {
     J2kIdwtRequiredInputWindows {
-        ll: idwt_input_required_region(
-            output_region,
-            idwt.rect.x0,
-            idwt.rect.y0,
-            true,
-            true,
-            idwt.ll.width(),
-            idwt.ll.height(),
-        ),
-        hl: idwt_input_required_region(
-            output_region,
-            idwt.rect.x0,
-            idwt.rect.y0,
-            false,
-            true,
-            idwt.hl.width(),
-            idwt.hl.height(),
-        ),
-        lh: idwt_input_required_region(
-            output_region,
-            idwt.rect.x0,
-            idwt.rect.y0,
-            true,
-            false,
-            idwt.lh.width(),
-            idwt.lh.height(),
-        ),
-        hh: idwt_input_required_region(
-            output_region,
-            idwt.rect.x0,
-            idwt.rect.y0,
-            false,
-            false,
-            idwt.hh.width(),
-            idwt.hh.height(),
-        ),
+        ll: window(ll, true, true),
+        hl: window(hl, false, true),
+        lh: window(lh, true, false),
+        hh: window(hh, false, false),
     }
+}
+
+pub(crate) fn absolute_idwt_windows(
+    output: J2kRequiredBandRegion,
+    rect: J2kRect,
+    bands: [J2kRect; 4],
+) -> J2kIdwtRequiredInputWindows {
+    map_idwt_bands(bands, |band, low_x, low_y| {
+        idwt_required_input_window_for_rects(output, rect, band, low_x, low_y)
+    })
+}
+
+impl J2kIdwtRequiredInputWindows {
+    fn with_ids(
+        self,
+        step: &J2kDirectIdwtStep,
+    ) -> [(crate::J2kDirectBandId, J2kRequiredBandRegion); 4] {
+        [
+            (step.ll_band_id, self.ll),
+            (step.hl_band_id, self.hl),
+            (step.lh_band_id, self.lh),
+            (step.hh_band_id, self.hh),
+        ]
+    }
+}
+
+/// Expand one requested device output and map the four inputs onto its plan.
+/// Empty bands must stay empty when propagating a crop to coarser levels.
+#[doc(hidden)]
+#[must_use]
+pub fn idwt_required_regions(
+    step: &J2kDirectIdwtStep,
+    output: J2kRequiredBandRegion,
+) -> (
+    J2kRequiredBandRegion,
+    [(crate::J2kDirectBandId, J2kRequiredBandRegion); 4],
+) {
+    let expanded = if output.width() == 0 || output.height() == 0 {
+        J2kRequiredBandRegion::full(0, 0)
+    } else {
+        output.expanded_within_band(
+            idwt_required_output_margin(step.transform),
+            step.rect.width(),
+            step.rect.height(),
+        )
+    };
+    (
+        expanded,
+        idwt_required_input_windows(step, expanded).with_ids(step),
+    )
 }
 
 /// Compute one absolute sub-band window for native ROI planning.

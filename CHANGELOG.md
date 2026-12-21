@@ -157,6 +157,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- Python inspection and the OpenJPEG-compatible CLI reuse the parsed JPEG
+  2000 header. The C region API keeps its sRGB decoder through planning and
+  output validation so the same operation opens the image once.
+
 - Lossless JPEG cropping reuses the parsed decoder for the requested
   coefficient window.
 
@@ -519,6 +523,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   offsets, as some encoders write them, and reports what it accepted.
 
 ### GPU
+
+- CUDA keeps one matching host decode plan of up to 16 MiB per decoder.
+  Repeated full-image inputs that borrow the same bytes share a compressed
+  payload within each planned batch group. Outputs remain independent.
 
 - Metal can decode three-channel ICC profiles equivalent to sRGB into
   RGB8 and RGBA8 without changing the samples. This includes automatic

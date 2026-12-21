@@ -6,10 +6,10 @@ use super::abi::{
 };
 use super::direct_prepare::{prepare_classic_sub_band_groups, prepare_ht_sub_band_groups};
 use super::{
-    idwt_required_input_windows, idwt_required_output_margin, DirectBandSlice, DirectTier1Mode,
-    Error, J2kDirectBandId, J2kDirectIdwtStep, J2kDirectStoreStep, J2kRequiredBandRegion,
-    PreparedDirectGrayscalePlan, PreparedDirectGrayscaleStep, PreparedDirectIdwt,
-    PreparedHtPayloadSource, PreparedHtSubBand, Rect,
+    idwt_required_regions, DirectBandSlice, DirectTier1Mode, Error, J2kDirectBandId,
+    J2kDirectStoreStep, J2kRequiredBandRegion, PreparedDirectGrayscalePlan,
+    PreparedDirectGrayscaleStep, PreparedDirectIdwt, PreparedHtPayloadSource, PreparedHtSubBand,
+    Rect,
 };
 
 #[cfg(target_os = "macos")]
@@ -179,13 +179,11 @@ pub(super) fn prune_prepared_direct_grayscale_plan_to_store_windows(
             let Some(output_region) = required_region(&required, idwt.step.output_band_id) else {
                 continue;
             };
-            let expanded = output_region.expanded_within_band(
-                idwt_required_output_margin(idwt.step.transform),
-                idwt.step.rect.width(),
-                idwt.step.rect.height(),
-            );
+            let (expanded, inputs) = idwt_required_regions(&idwt.step, output_region);
             set_required_region(&mut idwt_outputs, idwt.step.output_band_id, expanded)?;
-            add_idwt_input_required_regions(&mut required, &idwt.step, expanded)?;
+            for (band, input) in inputs {
+                add_required_region(&mut required, band, input)?;
+            }
         }
     }
 
@@ -462,19 +460,6 @@ fn set_required_region(
     )?;
     regions.push((band_id, region));
     Ok(())
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn add_idwt_input_required_regions(
-    required: &mut BandRequiredRegions,
-    idwt: &J2kDirectIdwtStep,
-    output_region: BandRequiredRegion,
-) -> Result<(), Error> {
-    let windows = idwt_required_input_windows(idwt, output_region);
-    add_required_region(required, idwt.ll_band_id, windows.ll)?;
-    add_required_region(required, idwt.hl_band_id, windows.hl)?;
-    add_required_region(required, idwt.lh_band_id, windows.lh)?;
-    add_required_region(required, idwt.hh_band_id, windows.hh)
 }
 
 #[cfg(target_os = "macos")]

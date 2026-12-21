@@ -33,7 +33,7 @@ fn value_error(error: impl std::fmt::Display) -> PyErr {
 
 /// JPEG streams start with the SOI marker; everything else is treated as JPEG 2000.
 fn is_jpeg(bytes: &[u8]) -> bool {
-    bytes.starts_with(&[0xff, 0xd8])
+    j2k::ImageSignature::detect(bytes) == j2k::ImageSignature::Jpeg
 }
 
 // Codec allocations are budgeted by the engine. Adapter metadata also uses
@@ -89,13 +89,7 @@ fn inspect<'py>(py: Python<'py>, data: &Bound<'_, PyAny>) -> PyResult<Bound<'py,
     let input = input::EncodedInput::extract(data)?;
     let bytes = input.as_bytes();
     let (support, grid, style, max_reduction) = py
-        .detach(|| {
-            let support = j2k::J2kDecoder::inspect_support(bytes)?;
-            let grid = j2k::J2kDecoder::inspect_reference_grid(bytes)?;
-            let style = j2k::J2kDecoder::inspect_coding_style(bytes)?;
-            let max_reduction = j2k::J2kDecoder::new(bytes)?.max_reduction_levels()?;
-            Ok::<_, j2k::J2kError>((support, grid, style, max_reduction))
-        })
+        .detach(|| j2k::J2kDecoder::inspect_with_tile_headers(bytes))
         .map_err(value_error)?;
     let out = PyDict::new(py);
     out.set_item("width", support.info.dimensions.0)?;

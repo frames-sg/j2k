@@ -100,8 +100,9 @@ pub(super) fn prepare_color_cuda_resident_batch_with_cap<'a>(
     let mut payloads = budget.try_vec_with_capacity(inputs.len())?;
     let plan_started = profile::profile_now(true);
     let mut payload_base = 0_u64;
+    let repeated = inputs.len() > 1 && crate::routing::inputs_repeat_one_slice(inputs);
     plan_in_waves(
-        inputs,
+        if repeated { &inputs[..1] } else { inputs },
         host_cap,
         &mut budget,
         |input: &&'a [u8], context: &mut NativeDecoderContext<'a>, worker_cap| {
@@ -130,6 +131,28 @@ pub(super) fn prepare_color_cuda_resident_batch_with_cap<'a>(
             Ok(())
         },
     )?;
+    if repeated {
+        for _ in 1..inputs.len() {
+            let first = &colors[0];
+            let mut components = budget.try_vec_with_capacity(first.components.len())?;
+            for component in &first.components {
+                components.push(component.repeat_layout(&mut budget)?);
+            }
+            colors.push(CudaHtj2kColorDecodePlans {
+                output_index: first.output_index,
+                dimensions: first.dimensions,
+                mct_dimensions: first.mct_dimensions,
+                bit_depths: first.bit_depths,
+                mct: first.mct,
+                transform: first.transform,
+                components,
+                payload: Vec::new(),
+                report: first.report.for_reuse(0),
+            });
+            // An empty owned part adds no bytes to the combined upload.
+            payloads.push(PreparedColorPayload::Owned);
+        }
+    }
     let plan_wall_us = profile::elapsed_us(plan_started);
     share_plan_wall_time(&mut colors, plan_wall_us, |color| &mut color.report);
     Ok(PreparedColorCudaResidentBatch { colors, payloads })
@@ -492,6 +515,29 @@ mod tests {
     fn block_bytes(payload: &[u8], offset: u64, len: u32) -> &[u8] {
         let start = usize::try_from(offset).expect("offset fits usize");
         &payload[start..start + len as usize]
+    }
+
+    #[test]
+    fn repeated_color_slices_upload_the_compressed_payload_once() {
+        let bytes = profile_fixture(64, 64);
+        let one = prepare_color_cuda_resident_batch(&[&bytes], PixelFormat::Rgb8).unwrap();
+        let batch =
+            prepare_color_cuda_resident_batch(&[bytes.as_slice(); 3], PixelFormat::Rgb8).unwrap();
+        assert_eq!(batch.colors.len(), 3);
+        let parts = batch.payload_parts_with_live_bytes(0).unwrap();
+        assert_eq!(
+            parts.iter().map(|p| p.len()).sum::<usize>(),
+            one.payload_parts_with_live_bytes(0)
+                .unwrap()
+                .iter()
+                .map(|p| p.len())
+                .sum::<usize>()
+        );
+        for color in &batch.colors[1..] {
+            for (plan, first) in color.components.iter().zip(&batch.colors[0].components) {
+                assert_eq!(plan.code_blocks(), first.code_blocks());
+            }
+        }
     }
 
     #[test]

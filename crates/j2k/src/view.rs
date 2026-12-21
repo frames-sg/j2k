@@ -197,6 +197,25 @@ impl<'a> J2kDecoder<'a> {
         }
     }
 
+    /// Read header metadata and the tile-specific reduction limit in one open.
+    /// The support data stays charged while the tile headers are inspected.
+    #[doc(hidden)]
+    pub fn inspect_with_tile_headers(
+        input: &'a [u8],
+    ) -> Result<(J2kSupportInfo, J2kReferenceGrid, J2kCodingStyle, u8), J2kError> {
+        let image = backend_image(input, DecodeSettings::strict(), None)?;
+        let parsed = crate::parse::image_info_from_parsed(&image, None)?;
+        let grid = J2kReferenceGrid::of_native(&image, parsed.info.dimensions);
+        let style = crate::parse::coding_style(image.coding_style())?;
+        let control = j2k_native::DecodeOperationControl::default()
+            .beside_retained_bytes(parsed.allocated_bytes()?)
+            .map_err(J2kError::from_native_decode_error)?;
+        let max_reduction = image
+            .max_reduction_levels_with_operation_control(&control)
+            .map_err(J2kError::from_native_decode_error)?;
+        Ok((parsed.into_support_info(), grid, style, max_reduction))
+    }
+
     /// Inspect full JPEG 2000 / HTJ2K support metadata without decoding pixels.
     ///
     /// # Errors

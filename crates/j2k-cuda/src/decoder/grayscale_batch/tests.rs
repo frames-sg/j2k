@@ -45,11 +45,30 @@ fn grayscale_kernel_failure_maps_to_responsible_source_index() {
 }
 
 #[test]
+fn repeated_grayscale_slices_upload_the_compressed_payload_once() {
+    let encoded = gray8_fixture();
+    let input = GrayscaleBatchInput::full(&encoded);
+    let batch =
+        prepare_grayscale_batch(&[input; 3], PixelFormat::Gray8, DecodeSettings::strict()).unwrap();
+    assert_eq!(batch.output_indices, [0, 1, 2]);
+    assert_eq!(batch.plans.len(), 3);
+    assert_eq!(batch.payload_parts.len(), 1);
+    let one =
+        prepare_grayscale_batch(&[input], PixelFormat::Gray8, DecodeSettings::strict()).unwrap();
+    assert_eq!(batch.payload_parts, one.payload_parts);
+    for plan in &batch.plans[1..] {
+        assert_eq!(plan.code_blocks(), batch.plans[0].code_blocks());
+    }
+}
+
+#[test]
 fn grayscale_batch_rebases_two_plans_into_one_upload_layout() {
     let encoded = gray8_fixture();
+    // Equal bytes in independent owners still use distinct offsets.
+    let separate = encoded.clone();
     let prepared = prepare_grayscale_batch(
         &[
-            GrayscaleBatchInput::full(encoded.as_slice()),
+            GrayscaleBatchInput::full(separate.as_slice()),
             GrayscaleBatchInput::full(encoded.as_slice()),
         ],
         PixelFormat::Gray8,

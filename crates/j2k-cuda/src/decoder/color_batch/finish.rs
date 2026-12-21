@@ -20,7 +20,7 @@ pub(super) fn finish_color_cuda_resident_surface_with_component_work(
         context,
         pool,
         fmt,
-        mut color,
+        color,
         mut component_work,
         wall_started,
         collect_stage_timings,
@@ -33,7 +33,7 @@ pub(super) fn finish_color_cuda_resident_surface_with_component_work(
             HostPhaseBudget::with_live_bytes("j2k CUDA color completion graph", live_bytes)?
         }
         None => host_owners::color_work_budget(
-            &color,
+            color,
             &component_work,
             "j2k CUDA color completion graph",
         )?,
@@ -41,7 +41,7 @@ pub(super) fn finish_color_cuda_resident_surface_with_component_work(
     let pending_idwt_batch = if run_idwt {
         run_pending_color_idwt(
             context,
-            &color,
+            color,
             &mut component_work,
             pool,
             collect_stage_timings,
@@ -51,7 +51,7 @@ pub(super) fn finish_color_cuda_resident_surface_with_component_work(
         None
     };
     let completion_result = (|| {
-        let prepared = finish_color_components(component_work, &mut color)?;
+        let prepared = finish_color_components(component_work, color)?;
         let inputs = ColorStoreInputs {
             context,
             buffers: [
@@ -119,7 +119,7 @@ pub(super) struct FinishColorCudaResidentSurfaceRequest<'a> {
     pub(super) context: &'a j2k_cuda_runtime::CudaContext,
     pub(super) pool: &'a CudaBufferPool,
     pub(super) fmt: PixelFormat,
-    pub(super) color: CudaHtj2kColorDecodePlans,
+    pub(super) color: &'a mut CudaHtj2kColorDecodePlans,
     pub(super) component_work: Vec<CudaComponentDecodeWork>,
     pub(super) wall_started: Option<profile::ProfileInstant>,
     pub(super) collect_stage_timings: bool,

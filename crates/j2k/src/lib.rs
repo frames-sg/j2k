@@ -132,6 +132,8 @@ pub use recode::{
 
 pub use wrap::{wrap_j2k_codestream, J2kFileBoxMetadata, J2kFileColorSpec, J2kFileWrapOptions};
 
+#[doc(hidden)]
+pub use parse::ImageSignature;
 pub use parse::{extract_j2k_codestream_payload, J2kCodestreamPayload};
 
 pub use j2k_core::{

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use j2k_native::{
-    idwt_required_input_windows, idwt_required_output_margin, J2kDirectGrayscalePlan,
-    J2kDirectGrayscaleStep, J2kDirectIdwtStep, J2kRequiredBandRegion as RequiredBandRegion,
+    idwt_required_regions, J2kDirectGrayscalePlan, J2kDirectGrayscaleStep,
+    J2kRequiredBandRegion as RequiredBandRegion,
 };
 
 use super::{
@@ -88,14 +88,12 @@ pub(super) fn required_regions_for_direct_plan_with_budget(
         let Some(output_region) = required.get(idwt.output_band_id).copied() else {
             continue;
         };
-        let expanded = output_region.expanded_within_band(
-            idwt_required_output_margin(idwt.transform),
-            idwt.rect.width(),
-            idwt.rect.height(),
-        );
+        let (expanded, inputs) = idwt_required_regions(idwt, output_region);
         try_vec_reserve(&mut required.idwt_windows, 1, REQUIRED_REGIONS)?;
         required.idwt_windows.push((idwt.output_band_id, expanded));
-        add_idwt_input_required_regions(&mut required, idwt, expanded)?;
+        for (band, input) in inputs {
+            add_required_region(&mut required, band, input)?;
+        }
     }
     Ok(required)
 }
@@ -131,18 +129,6 @@ fn add_required_region(
         }
     }
     Ok(())
-}
-
-fn add_idwt_input_required_regions(
-    required: &mut RequiredBandRegions,
-    idwt: &J2kDirectIdwtStep,
-    output_region: RequiredBandRegion,
-) -> Result<(), Error> {
-    let windows = idwt_required_input_windows(idwt, output_region);
-    add_required_region(required, idwt.ll_band_id, windows.ll)?;
-    add_required_region(required, idwt.hl_band_id, windows.hl)?;
-    add_required_region(required, idwt.lh_band_id, windows.lh)?;
-    add_required_region(required, idwt.hh_band_id, windows.hh)
 }
 
 #[cfg(test)]

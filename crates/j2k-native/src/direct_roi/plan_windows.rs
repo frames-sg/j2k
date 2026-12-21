@@ -15,9 +15,7 @@ mod tests;
 
 use alloc::vec::Vec;
 
-use super::{
-    idwt_required_input_window_for_rects, idwt_required_output_margin, J2kRequiredBandRegion,
-};
+use super::{absolute_idwt_windows, idwt_required_output_margin, J2kRequiredBandRegion};
 use crate::{
     try_reserve_decode_elements, DecodingError, HtOwnedCodeBlockBatchJob, HtOwnedSubBandPlan,
     J2kDirectBandId, J2kDirectColorPlan, J2kDirectGrayscalePlan, J2kDirectGrayscaleStep,
@@ -428,14 +426,8 @@ fn band_windows(
             continue;
         };
         push_rect(&mut rects, idwt.output_band_id, window.to_rect(), budget)?;
-        for (band_id, band_rect, low_x, low_y) in [
-            (idwt.ll_band_id, idwt.ll, true, true),
-            (idwt.hl_band_id, idwt.hl, false, true),
-            (idwt.lh_band_id, idwt.lh, true, false),
-            (idwt.hh_band_id, idwt.hh, false, false),
-        ] {
-            let input =
-                idwt_required_input_window_for_rects(window, idwt.rect, band_rect, low_x, low_y);
+        let inputs = absolute_idwt_windows(window, idwt.rect, [idwt.ll, idwt.hl, idwt.lh, idwt.hh]);
+        for (band_id, input) in inputs.with_ids(idwt) {
             if input.width() > 0 && input.height() > 0 {
                 add_required(&mut required, band_id, input, budget)?;
             }
