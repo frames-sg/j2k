@@ -36,7 +36,11 @@ pub(crate) fn decode_region_scaled_grayscale_batch_direct_to_device_routed(
         let mut plans =
             budget.try_vec(requests.len(), "J2K Metal region-scaled grayscale plans")?;
         for (input, roi, scale) in requests {
-            let plan = build_region_scaled_direct_gray_plan(input.as_ref(), *roi, *scale)?;
+            let plan = build_region_scaled_direct_gray_plan(
+                crate::decoder::RegionSource::Bytes(input.as_ref()),
+                *roi,
+                *scale,
+            )?;
             plans.push(Arc::new(plan));
         }
         crate::engine::execute_prepared_direct_grayscale_plan_batch(&plans, fmt)
@@ -79,7 +83,7 @@ pub(crate) fn decode_region_scaled_color_batch_direct_to_device_routed(
         );
         let plans = if let Some((input, roi, scale)) = repeated_region_scaled_request(requests) {
             let plan = build_region_scaled_direct_color_plan_cached_with_cache(
-                input.as_ref(),
+                crate::decoder::RegionSource::Bytes(input.as_ref()),
                 fmt,
                 roi,
                 scale,
@@ -96,7 +100,7 @@ pub(crate) fn decode_region_scaled_color_batch_direct_to_device_routed(
         } else {
             try_resolve_plans_in_order(requests, |(input, roi, scale)| {
                 build_region_scaled_direct_color_plan_cached_with_cache(
-                    input.as_ref(),
+                    crate::decoder::RegionSource::Bytes(input.as_ref()),
                     fmt,
                     *roi,
                     *scale,
@@ -154,8 +158,13 @@ pub(crate) fn decode_repeated_region_scaled_color_batch_direct_to_device_routed(
             RegionScaledColorPlanCache::Global,
             RegionScaledColorPlanCache::Session,
         );
-        let plan =
-            build_region_scaled_direct_color_plan_cached_with_cache(input, fmt, roi, scale, cache)?;
+        let plan = build_region_scaled_direct_color_plan_cached_with_cache(
+            crate::decoder::RegionSource::Bytes(input),
+            fmt,
+            roi,
+            scale,
+            cache,
+        )?;
         let mut budget = crate::batch_allocation::BatchMetadataBudget::new(
             "J2K Metal repeated region-scaled color batch plan",
         );

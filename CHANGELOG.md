@@ -524,6 +524,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### GPU
 
+- Metal reuses the reference grid and matching parsed image when planning
+  a crop. Changing resolution replaces the separately held image.
+
 - CUDA keeps one matching host decode plan of up to 16 MiB per decoder.
   Repeated full-image inputs that borrow the same bytes share a compressed
   payload within each planned batch group. Outputs remain independent.

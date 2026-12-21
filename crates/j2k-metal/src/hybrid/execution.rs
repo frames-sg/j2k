@@ -13,7 +13,7 @@ use super::planning::{
 use crate::{Error, Surface};
 
 pub(crate) fn decode_region_scaled_direct_to_surface(
-    input: &[u8],
+    input: crate::decoder::RegionSource<'_, '_>,
     fmt: PixelFormat,
     roi: Rect,
     scale: Downscale,
@@ -24,7 +24,7 @@ pub(crate) fn decode_region_scaled_direct_to_surface(
     execute_region_scaled_direct_plan(prepared, fmt)
 }
 pub(crate) fn decode_region_scaled_direct_to_surface_with_session(
-    input: &[u8],
+    input: crate::decoder::RegionSource<'_, '_>,
     fmt: PixelFormat,
     roi: Rect,
     scale: Downscale,

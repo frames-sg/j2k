@@ -165,7 +165,7 @@ pub(crate) fn reduced_image_and_region(
     Ok((image, region))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) fn decode_region_scaled_to_surface(
     bytes: &[u8],
     fmt: PixelFormat,
@@ -175,17 +175,4 @@ pub(crate) fn decode_region_scaled_to_surface(
     let (image, region) = reduced_image_and_region(bytes, roi, scale)?;
     let mut context = NativeDecoderContext::default();
     decode_image_region_to_surface(&image, &mut context, fmt, region)
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn decode_region_scaled_to_surface_with_device(
-    bytes: &[u8],
-    fmt: PixelFormat,
-    roi: j2k_core::Rect,
-    scale: j2k_core::Downscale,
-    device: &Device,
-) -> Result<Surface, Error> {
-    with_runtime_for_device(device, |_| {
-        decode_region_scaled_to_surface(bytes, fmt, roi, scale)
-    })
 }

@@ -117,15 +117,28 @@ macro_rules! define_ensure_prepared_direct_plan {
 #[cfg(target_os = "macos")]
 pub(super) fn strict_image<'s, 'a>(
     bytes: &'a [u8],
-    fallback: &'s mut Option<NativeImage<'a>>,
+    fallback: &'s mut Option<(j2k_core::Downscale, NativeImage<'a>)>,
 ) -> Result<&'s NativeImage<'a>, Error> {
-    if fallback.is_none() {
-        *fallback = Some(
-            NativeImage::new(bytes, &NativeDecodeSettings::default())
-                .map_err(native_decode_error)?,
-        );
+    strict_image_at_scale(bytes, fallback, j2k_core::Downscale::None)
+}
+
+/// Keep at most one separately parsed image. A different reduction must
+/// release the old owner before opening a new one.
+#[cfg(target_os = "macos")]
+pub(super) fn strict_image_at_scale<'s, 'a>(
+    bytes: &'a [u8],
+    fallback: &'s mut Option<(j2k_core::Downscale, NativeImage<'a>)>,
+    scale: j2k_core::Downscale,
+) -> Result<&'s NativeImage<'a>, Error> {
+    if fallback.as_ref().is_none_or(|(level, _)| *level != scale) {
+        *fallback = None;
+        let levels = u8::try_from(scale.denominator().trailing_zeros()).unwrap_or(u8::MAX);
+        let image =
+            NativeImage::new_with_reduction(bytes, &NativeDecodeSettings::default(), levels)
+                .map_err(native_decode_error)?;
+        *fallback = Some((scale, image));
     }
-    fallback.as_ref().ok_or_else(|| {
+    fallback.as_ref().map(|(_, image)| image).ok_or_else(|| {
         Error::Decode(adapter_backend_error(
             "native image cache missing".to_string(),
         ))
@@ -886,12 +899,7 @@ fn build_prepared_direct_gray_plan<'a>(
             Err(error) => return Err(native_decode_error(error)),
         }
     }
-    let plan = match source {
-        PlanSource::Shared { source, .. } => plan_result(source.grayscale(None))?,
-        PlanSource::Separate(image, context) => {
-            image.build_direct_grayscale_plan_with_context(context)
-        }
-    };
+    let plan = source.grayscale(None)?;
     match plan {
         Ok(plan) => crate::engine::prepare_direct_grayscale_plan(&plan).map(Some),
         Err(error) if direct::is_unsupported_direct_plan_error(&error) => Ok(None),
@@ -931,10 +939,7 @@ fn build_prepared_direct_color_plan<'a>(
             Err(error) => return Err(native_decode_error(error)),
         }
     }
-    let plan = match source {
-        PlanSource::Shared { source, .. } => plan_result(source.color(None))?,
-        PlanSource::Separate(image, context) => image.build_direct_color_plan_with_context(context),
-    };
+    let plan = source.color(None)?;
     match plan {
         Ok(plan) => crate::engine::prepare_direct_color_plan(&plan).map(Some),
         Err(error) if direct::is_unsupported_direct_plan_error(&error) => Ok(None),

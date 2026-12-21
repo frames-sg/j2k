@@ -23,7 +23,7 @@ pub struct J2kDecoder<'a> {
     pub(crate) inner: CpuDecoder<'a>,
     pub(super) pool: CpuJ2kScratchPool,
     #[cfg(target_os = "macos")]
-    pub(super) strict_fallback: Option<NativeImage<'a>>,
+    pub(super) strict_fallback: Option<(j2k_core::Downscale, NativeImage<'a>)>,
     #[cfg(target_os = "macos")]
     pub(super) routing_info: Option<(
         j2k_core::CompressedTransferSyntax,
