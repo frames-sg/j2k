@@ -33,7 +33,8 @@ impl<'a> JpegView<'a> {
     ///
     /// Returns an error when the aggregate host budget is exceeded or the JPEG
     /// header is malformed or unsupported.
-    pub(crate) fn parse_with_external_live(
+    #[doc(hidden)]
+    pub fn parse_with_external_live(
         input: &'a [u8],
         external_live_bytes: usize,
     ) -> Result<Self, JpegError> {
@@ -84,6 +85,12 @@ impl<'a> JpegView<'a> {
     #[must_use]
     pub fn bytes(&self) -> &'a [u8] {
         self.bytes
+    }
+
+    /// Heap allocations retained alongside other admitted headers in a batch.
+    #[doc(hidden)]
+    pub fn retained_header_bytes(&self) -> Result<usize, JpegError> {
+        self.header.retained_allocation_bytes()
     }
 
     pub(crate) fn parsed_header(&self) -> &ParsedHeader {

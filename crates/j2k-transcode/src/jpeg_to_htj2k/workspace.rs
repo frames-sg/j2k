@@ -1,43 +1,45 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use j2k_jpeg::{Decoder, Info, JpegError, SofKind};
+use super::DctExtractOptions;
+use j2k_jpeg::{Info, JpegError, JpegView, SofKind};
 
 use super::{JpegToHtj2kCoefficientPath, JpegToHtj2kError, JpegToHtj2kOptions};
 use crate::allocation::{
     checked_add_allocation_bytes, checked_allocation_bytes, ensure_allocation_bytes,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct JpegTranscodeWorkspace {
-    peak_bytes: usize,
+#[derive(Debug)]
+pub(super) struct JpegTranscodeWorkspace<'a> {
+    pub(super) view: JpegView<'a>,
+    pub(super) header_bytes: usize,
+    pub(super) peak_bytes: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct JpegWorkspaceGeometry {
-    total_blocks: usize,
     total_samples: usize,
     max_component_blocks: usize,
     max_component_samples: usize,
 }
 
-impl JpegTranscodeWorkspace {
-    pub(super) const fn peak_bytes(self) -> usize {
+impl JpegTranscodeWorkspace<'_> {
+    pub(super) const fn peak_bytes(&self) -> usize {
         self.peak_bytes
     }
 }
 
-pub(super) fn validate_jpeg_transcode_workspace(
-    bytes: &[u8],
+pub(super) fn validate_jpeg_transcode_workspace<'a>(
+    bytes: &'a [u8],
     options: &JpegToHtj2kOptions,
-) -> Result<JpegTranscodeWorkspace, JpegToHtj2kError> {
-    let info = Decoder::inspect(bytes)?;
-    workspace_from_info(&info, options)
+) -> Result<JpegTranscodeWorkspace<'a>, JpegToHtj2kError> {
+    plan_jpeg(JpegView::parse(bytes)?, options)
 }
 
-fn workspace_from_info(
-    info: &Info,
+pub(super) fn plan_jpeg<'a>(
+    view: JpegView<'a>,
     options: &JpegToHtj2kOptions,
-) -> Result<JpegTranscodeWorkspace, JpegToHtj2kError> {
+) -> Result<JpegTranscodeWorkspace<'a>, JpegToHtj2kError> {
+    let info = view.info();
     // A lossless frame has no DCT blocks, and its MCU grid counts samples.
     // Reject it as extraction does, before estimating anything from it.
     if info.sof_kind == SofKind::Lossless {
@@ -47,25 +49,21 @@ fn workspace_from_info(
         .into());
     }
     let JpegWorkspaceGeometry {
-        total_blocks,
         total_samples,
         max_component_blocks,
         max_component_samples,
     } = workspace_geometry(info)?;
 
-    // Transcode extraction retains only the dequantized i16 plane. Progressive
-    // extraction also owns an i32 accumulator while assembling that plane.
-    let progressive = matches!(
-        info.sof_kind,
-        SofKind::Progressive8 | SofKind::Progressive12
-    );
-    let retained_dct_bytes = checked_allocation_bytes::<[i16; 64]>(total_blocks)?;
-    let extraction_peak_bytes = if progressive {
-        let i32_bytes = checked_allocation_bytes::<[i32; 64]>(total_blocks)?;
-        checked_add_allocation_bytes(i32_bytes, retained_dct_bytes)?
-    } else {
-        retained_dct_bytes
-    };
+    // The JPEG decoder owns DCT geometry, restart-index storage and the
+    // progressive/split scan accumulator. Keep its result metadata live too.
+    let dct = view
+        .estimate_dct_blocks(DctExtractOptions::dequantized_only())
+        .map_err(|error| match error {
+            JpegError::MemoryCapExceeded { requested, cap } => {
+                JpegToHtj2kError::MemoryCapExceeded { requested, cap }
+            }
+            other => other.into(),
+        })?;
 
     // Precomputed native-encoder bands retain one f32 coefficient per logical
     // sample. Validation additionally retains actual and expected i32 vectors.
@@ -73,7 +71,7 @@ fn workspace_from_info(
     let validation_pair_bytes =
         checked_allocation_bytes::<i32>(total_samples.checked_mul(2).ok_or_else(cap_overflow)?)?;
     let mut persistent_transform_bytes =
-        checked_add_allocation_bytes(retained_dct_bytes, precomputed_bytes)?;
+        checked_add_allocation_bytes(dct.retained_bytes, precomputed_bytes)?;
     if options.validate_against_float_reference {
         persistent_transform_bytes =
             checked_add_allocation_bytes(persistent_transform_bytes, validation_pair_bytes)?;
@@ -125,9 +123,15 @@ fn workspace_from_info(
 
     let transform_peak_bytes =
         checked_add_allocation_bytes(persistent_transform_bytes, transient_bytes)?;
-    let peak_bytes = extraction_peak_bytes.max(transform_peak_bytes);
+    let header_bytes = view.retained_header_bytes()?;
+    let peak_bytes =
+        checked_add_allocation_bytes(header_bytes, dct.peak_bytes)?.max(transform_peak_bytes);
     ensure_allocation_bytes(peak_bytes)?;
-    Ok(JpegTranscodeWorkspace { peak_bytes })
+    Ok(JpegTranscodeWorkspace {
+        view,
+        header_bytes,
+        peak_bytes,
+    })
 }
 
 fn workspace_geometry(info: &Info) -> Result<JpegWorkspaceGeometry, JpegToHtj2kError> {
@@ -146,7 +150,6 @@ fn workspace_geometry(info: &Info) -> Result<JpegWorkspaceGeometry, JpegToHtj2kE
         JpegToHtj2kError::Validation("JPEG MCU rows do not fit the host address space")
     })?;
 
-    let mut total_blocks = 0usize;
     let mut total_samples = 0usize;
     let mut max_component_blocks = 0usize;
     let mut max_component_samples = 0usize;
@@ -171,9 +174,6 @@ fn workspace_geometry(info: &Info) -> Result<JpegWorkspaceGeometry, JpegToHtj2kE
             .checked_mul(component_height)
             .ok_or_else(cap_overflow)?;
 
-        total_blocks = total_blocks
-            .checked_add(block_count)
-            .ok_or_else(cap_overflow)?;
         total_samples = total_samples
             .checked_add(sample_count)
             .ok_or_else(cap_overflow)?;
@@ -182,7 +182,6 @@ fn workspace_geometry(info: &Info) -> Result<JpegWorkspaceGeometry, JpegToHtj2kE
     }
 
     Ok(JpegWorkspaceGeometry {
-        total_blocks,
         total_samples,
         max_component_blocks,
         max_component_samples,

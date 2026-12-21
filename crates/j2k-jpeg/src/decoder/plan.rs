@@ -58,14 +58,7 @@ impl Decoder<'_> {
             retained_parsed_bytes,
             ctx.retained_allocation_bytes(),
         )?;
-        // Progressive frames and split (multi-scan) sequential frames both
-        // decode through whole-image coefficients.
-        let (plan, progressive_plan, lossless_plan) = if matches!(
-            info.sof_kind,
-            SofKind::Progressive8 | SofKind::Progressive12
-        ) || (info.sof_kind != SofKind::Lossless
-            && !header.progressive_scans.is_empty())
-        {
+        let (plan, progressive_plan, lossless_plan) = if header.needs_dct_accumulator() {
             let progressive_plan =
                 Self::build_progressive_plan(&header, &info, ctx, &mut construction)?;
             let plan = Self::build_progressive_host_output_plan(

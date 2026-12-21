@@ -13,9 +13,7 @@ use j2k::{
     PreencodedHtj2k97Component, PreencodedHtj2k97Image, PrequantizedHtj2k97Component,
     PrequantizedHtj2k97Image,
 };
-use j2k_jpeg::transcode::{
-    extract_dct_blocks, idct_islow_block, DctExtractOptions, JpegDctComponent, JpegDctImage,
-};
+use j2k_jpeg::transcode::{idct_islow_block, DctExtractOptions, JpegDctComponent, JpegDctImage};
 use j2k_native::{
     encode_precomputed_htj2k_53_with_accelerator_and_max_host_bytes,
     encode_precomputed_htj2k_97_batch_owned_with_accelerator_and_max_host_bytes,
@@ -170,8 +168,10 @@ impl JpegToHtj2kTranscoder {
         transform_accelerator: &mut A,
         encode_accelerator: &mut E,
     ) -> Result<EncodedTranscode, JpegToHtj2kError> {
+        check_accelerator_precision(options, transform_accelerator)?;
+        validate_transcode_options(options)?;
         jpeg_to_htj2k_with_scratch(
-            bytes,
+            validate_jpeg_transcode_workspace(bytes, options)?,
             options,
             &mut self.scratch,
             transform_accelerator,

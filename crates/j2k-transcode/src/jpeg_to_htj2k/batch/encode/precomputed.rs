@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use super::super::super::canonical97::canonical_prequantized_route;
 use super::super::{
     encode_precomputed_htj2k_97_batch_owned_with_accelerator_and_max_host_bytes,
     encoded_transcode_retained_bytes, error_metrics_i32_with_live_budget, map_encode_error,
@@ -15,7 +16,7 @@ pub(super) fn can_encode_float97_precomputed_tiles_batch(
     prepared_tiles: &[Float97BatchTile],
     options: &JpegToHtj2kOptions,
 ) -> bool {
-    options.encode_options.num_layers == 1
+    canonical_prequantized_route(&options.encode_options)
         && prepared_tiles.iter().all(|tile| {
             tile.precomputed_components.iter().all(Option::is_some)
                 && tile.preencoded_compact_payload.is_empty()

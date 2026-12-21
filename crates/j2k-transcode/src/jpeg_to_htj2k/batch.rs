@@ -84,11 +84,11 @@ enum BatchExecutionRoute {
     Individual,
 }
 
-fn validate_batch_route(
-    tiles: &[JpegTileBatchInput<'_>],
+fn validate_batch_route<'a>(
+    tiles: &[JpegTileBatchInput<'a>],
     options: &JpegToHtj2kOptions,
     accelerator: &impl DctToWaveletStageAccelerator,
-) -> Result<BatchExecutionRoute, JpegToHtj2kError> {
+) -> Result<(BatchExecutionRoute, Vec<workspace::AdmittedTile<'a>>), JpegToHtj2kError> {
     validate_transcode_options(options)?;
     check_accelerator_precision(options, accelerator)?;
     let (route, workspace_kind) = match options.coefficient_path {
@@ -112,8 +112,10 @@ fn validate_batch_route(
             BatchWorkspaceKind::Individual,
         ),
     };
-    validate_batch_workspace(tiles, options, workspace_kind)?;
-    Ok(route)
+    Ok((
+        route,
+        validate_batch_workspace(tiles, options, workspace_kind)?,
+    ))
 }
 
 pub(super) fn jpeg_tile_batch_to_htj2k_with_scratch<
@@ -126,11 +128,12 @@ pub(super) fn jpeg_tile_batch_to_htj2k_with_scratch<
     accelerator: &mut A,
     encode_accelerator: &mut E,
 ) -> Result<EncodedTranscodeBatch, JpegToHtj2kError> {
-    match validate_batch_route(tiles, options, accelerator)? {
+    let (route, admitted) = validate_batch_route(tiles, options, accelerator)?;
+    match route {
         BatchExecutionRoute::Integer53 => {}
         BatchExecutionRoute::AcceleratedFloat97 => {
             return jpeg_float97_tile_batch_to_htj2k_with_scratch(
-                tiles,
+                admitted,
                 options,
                 scratch,
                 accelerator,
@@ -139,7 +142,7 @@ pub(super) fn jpeg_tile_batch_to_htj2k_with_scratch<
         }
         BatchExecutionRoute::Individual => {
             return transcode_tile_batch_individually(
-                tiles,
+                admitted,
                 options,
                 scratch,
                 accelerator,
@@ -150,13 +153,13 @@ pub(super) fn jpeg_tile_batch_to_htj2k_with_scratch<
 
     let extract_start = Instant::now();
     let mut prepared_results = try_vec_with_capacity(tiles.len())?;
-    tiles
-        .par_iter()
+    admitted
+        .into_par_iter()
         .enumerate()
         .map(|(tile_index, tile)| {
             (
                 tile_index,
-                prepare_integer_batch_tile(tile_index, tile.bytes, options),
+                tile.and_then(|source| prepare_integer_batch_tile(tile_index, source, options)),
             )
         })
         .collect_into_vec(&mut prepared_results);
@@ -230,28 +233,29 @@ pub(super) fn jpeg_float97_tile_batch_to_htj2k_with_scratch<
     A: DctToWaveletStageAccelerator,
     E: J2kEncodeStageAccelerator,
 >(
-    tiles: &[JpegTileBatchInput<'_>],
+    admitted: Vec<workspace::AdmittedTile<'_>>,
     options: &JpegToHtj2kOptions,
     scratch: &mut JpegToHtj2kScratch,
     accelerator: &mut A,
     encode_accelerator: &mut E,
 ) -> Result<EncodedTranscodeBatch, JpegToHtj2kError> {
+    let tile_count = admitted.len();
     let extract_start = Instant::now();
-    let mut prepared_results = try_vec_with_capacity(tiles.len())?;
-    tiles
-        .par_iter()
+    let mut prepared_results = try_vec_with_capacity(tile_count)?;
+    admitted
+        .into_par_iter()
         .enumerate()
         .map(|(tile_index, tile)| {
             (
                 tile_index,
-                prepare_float97_batch_tile(tile_index, tile.bytes, options),
+                tile.and_then(|source| prepare_float97_batch_tile(tile_index, source, options)),
             )
         })
         .collect_into_vec(&mut prepared_results);
     validate_float97_prepared_collection(&prepared_results, prepared_results.capacity(), scratch)?;
     let extract_us = extract_start.elapsed().as_micros();
-    let mut tile_results = BatchResultSlots::try_new(tiles.len())?;
-    let mut prepared_tiles = try_vec_with_capacity(tiles.len())?;
+    let mut tile_results = BatchResultSlots::try_new(tile_count)?;
+    let mut prepared_tiles = try_vec_with_capacity(tile_count)?;
     for (tile_index, result) in prepared_results {
         match result {
             Ok(prepared) => prepared_tiles.push(prepared),
@@ -299,7 +303,7 @@ pub(super) fn jpeg_float97_tile_batch_to_htj2k_with_scratch<
     Ok(batch_output(
         output_tiles,
         BatchTranscodeReport {
-            tile_count: tiles.len(),
+            tile_count,
             successful_tiles: 0,
             failed_tiles: 0,
             transformed_components: dwt97_batch_jobs,

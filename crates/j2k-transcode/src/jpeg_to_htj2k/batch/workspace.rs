@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::super::workspace::JpegTranscodeWorkspace;
+use super::super::workspace::{plan_jpeg, JpegTranscodeWorkspace};
 use super::{
-    validate_jpeg_transcode_workspace, EncodedTranscode, Float97BatchTile,
-    Float97PrecomputedBatchRecord, IntegerBatchTile, JpegTileBatchInput, JpegToHtj2kError,
-    JpegToHtj2kOptions, PrecomputedHtj2k97Image,
+    EncodedTranscode, Float97BatchTile, Float97PrecomputedBatchRecord, IntegerBatchTile,
+    JpegTileBatchInput, JpegToHtj2kError, JpegToHtj2kOptions, PrecomputedHtj2k97Image,
 };
 use crate::allocation::{checked_add_allocation_bytes, checked_allocation_bytes};
 
@@ -20,18 +19,46 @@ pub(super) enum BatchWorkspaceKind {
     Individual,
 }
 
-pub(super) fn validate_batch_workspace(
-    tiles: &[JpegTileBatchInput<'_>],
+pub(super) type AdmittedTile<'a> = Result<JpegTranscodeWorkspace<'a>, JpegToHtj2kError>;
+
+/// Read every header before any coefficient allocation. Charge the live views
+/// beside the batch and pass each view to its worker exactly once.
+pub(super) fn validate_batch_workspace<'a>(
+    tiles: &[JpegTileBatchInput<'a>],
     options: &JpegToHtj2kOptions,
     kind: BatchWorkspaceKind,
-) -> Result<(), JpegToHtj2kError> {
-    let valid_tile_peaks = tiles.iter().filter_map(|tile| {
-        validate_jpeg_transcode_workspace(tile.bytes, options)
-            .ok()
-            .map(JpegTranscodeWorkspace::peak_bytes)
-    });
-    batch_workspace_bytes(tiles.len(), kind, valid_tile_peaks)?;
-    Ok(())
+) -> Result<Vec<AdmittedTile<'a>>, JpegToHtj2kError> {
+    let fixed = fixed_metadata_peak(tiles.len(), kind)?;
+    checked_add_allocation_bytes(
+        fixed,
+        checked_allocation_bytes::<AdmittedTile<'_>>(tiles.len())?,
+    )?;
+    let mut inputs = crate::allocation::try_vec_with_capacity(tiles.len())?;
+    let mut live = checked_add_allocation_bytes(
+        fixed,
+        checked_allocation_bytes::<AdmittedTile<'_>>(inputs.capacity())?,
+    )?;
+    for tile in tiles {
+        let input = j2k_jpeg::JpegView::parse_with_external_live(tile.bytes, live)
+            .map_err(JpegToHtj2kError::from)
+            .and_then(|view| plan_jpeg(view, options));
+        if let Ok(plan) = &input {
+            live = checked_add_allocation_bytes(live, plan.header_bytes)?;
+        }
+        inputs.push(input);
+    }
+    let peak = batch_workspace_bytes(
+        tiles.len(),
+        kind,
+        inputs
+            .iter()
+            .filter_map(|r| r.as_ref().ok().map(JpegTranscodeWorkspace::peak_bytes)),
+    )?;
+    checked_add_allocation_bytes(
+        peak,
+        checked_allocation_bytes::<AdmittedTile<'_>>(inputs.capacity())?,
+    )?;
+    Ok(inputs)
 }
 
 fn batch_workspace_bytes(

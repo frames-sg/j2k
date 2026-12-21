@@ -4,7 +4,7 @@
 //! fragment `$OUT_DIR/jpeg_codec_math.metal`, which leads the shader source,
 //! so the shaders carry no hand-copied value: the IDCT constants of
 //! `jpeg::idct`, the forward DCT basis of `jpeg::fdct` and the colour
-//! conversion constants of `jpeg::ycbcr`.
+//! conversion constants of `jpeg::ycbcr`, plus the JPEG zigzag order.
 
 use std::env;
 use std::error::Error;
@@ -12,7 +12,7 @@ use std::fmt::{Display, Write as _};
 use std::fs;
 use std::path::PathBuf;
 
-use j2k_codec_math::jpeg::{fdct, idct, ycbcr};
+use j2k_codec_math::jpeg::{fdct, idct, ycbcr, ZIGZAG};
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo::rerun-if-changed=build.rs");
@@ -21,6 +21,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     render_idct(&mut source)?;
     render_fdct(&mut source)?;
     render_ycbcr(&mut source)?;
+    render_array(&mut source, "ushort", "ZIGZAG", &ZIGZAG)?;
     let out_dir = env::var_os("OUT_DIR").ok_or("Cargo did not provide OUT_DIR")?;
     fs::write(PathBuf::from(out_dir).join("jpeg_codec_math.metal"), source)?;
     Ok(())

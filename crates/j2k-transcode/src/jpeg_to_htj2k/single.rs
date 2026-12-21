@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use super::workspace::JpegTranscodeWorkspace;
 use std::time::Instant;
 
 use super::{
-    check_accelerator_precision, component_sampling_for_jpeg, decomposition_levels_for_components,
-    encode_component_batch, encoded_transcode_retained_bytes, extract_dct_blocks,
-    precomputed_batch_retained_bytes, transcode_component_batch, transcode_path_name,
-    try_vec_with_capacity, validate_jpeg_transcode_workspace, validate_transcode_options,
-    validation_metrics_retained_bytes, ComponentBatchRequest, ComponentTranscodeBatch,
-    DctExtractOptions, DctToWaveletStageAccelerator, EncodedTranscode, HostLiveBudget,
-    J2kEncodeStageAccelerator, JpegDctImage, JpegToHtj2kError, JpegToHtj2kOptions,
-    JpegToHtj2kScratch, TranscodeComponentReport, TranscodeReport, TranscodeTimingReport,
+    component_sampling_for_jpeg, decomposition_levels_for_components, encode_component_batch,
+    encoded_transcode_retained_bytes, precomputed_batch_retained_bytes, transcode_component_batch,
+    transcode_path_name, try_vec_with_capacity, validation_metrics_retained_bytes,
+    ComponentBatchRequest, ComponentTranscodeBatch, DctExtractOptions,
+    DctToWaveletStageAccelerator, EncodedTranscode, HostLiveBudget, J2kEncodeStageAccelerator,
+    JpegDctImage, JpegToHtj2kError, JpegToHtj2kOptions, JpegToHtj2kScratch,
+    TranscodeComponentReport, TranscodeReport, TranscodeTimingReport,
     TranscodeValidationClassification, TranscodeValidationMetrics,
 };
 
@@ -81,13 +81,12 @@ fn finish_single_transcode(
 }
 
 fn prepare_single_transcode(
-    bytes: &[u8],
+    source: JpegTranscodeWorkspace<'_>,
     options: &JpegToHtj2kOptions,
     scratch: &JpegToHtj2kScratch,
     external_live_bytes: usize,
 ) -> Result<(PreparedJpegTranscode, HostLiveBudget), JpegToHtj2kError> {
-    validate_transcode_options(options)?;
-    let prepared = prepare_jpeg_transcode(bytes, options, |workspace_bytes| {
+    let prepared = prepare_jpeg_transcode(source, options, |workspace_bytes| {
         let mut admission_budget = HostLiveBudget::process_cap();
         admission_budget.add_bytes(external_live_bytes)?;
         admission_budget.add_bytes(scratch.retained_bytes()?)?;
@@ -106,15 +105,16 @@ fn prepare_single_transcode(
 /// Shared JPEG facts before single-image or grouped transform preparation.
 /// Caller admission runs after workspace validation, before DCT allocation.
 pub(super) fn prepare_jpeg_transcode(
-    bytes: &[u8],
+    source: JpegTranscodeWorkspace<'_>,
     options: &JpegToHtj2kOptions,
     admit_workspace: impl FnOnce(usize) -> Result<(), JpegToHtj2kError>,
 ) -> Result<PreparedJpegTranscode, JpegToHtj2kError> {
-    let workspace = validate_jpeg_transcode_workspace(bytes, options)?;
-    admit_workspace(workspace.peak_bytes())?;
+    admit_workspace(source.peak_bytes())?;
 
     let extract_start = Instant::now();
-    let jpeg = extract_dct_blocks(bytes, DctExtractOptions::dequantized_only())?;
+    let jpeg = source
+        .view
+        .into_dct_blocks(DctExtractOptions::dequantized_only())?;
     let extract_us = extract_start.elapsed().as_micros();
     if jpeg.components.is_empty() || jpeg.components.len() > 4 {
         return Err(JpegToHtj2kError::Unsupported(
@@ -162,14 +162,13 @@ pub(super) fn jpeg_to_htj2k_with_scratch<
     A: DctToWaveletStageAccelerator,
     E: J2kEncodeStageAccelerator,
 >(
-    bytes: &[u8],
+    source: JpegTranscodeWorkspace<'_>,
     options: &JpegToHtj2kOptions,
     scratch: &mut JpegToHtj2kScratch,
     accelerator: &mut A,
     encode_accelerator: &mut E,
     external_live_bytes: usize,
 ) -> Result<EncodedTranscode, JpegToHtj2kError> {
-    check_accelerator_precision(options, accelerator)?;
     let (
         PreparedJpegTranscode {
             jpeg,
@@ -180,7 +179,7 @@ pub(super) fn jpeg_to_htj2k_with_scratch<
             extract_us,
         },
         retained_pipeline,
-    ) = prepare_single_transcode(bytes, options, scratch, external_live_bytes)?;
+    ) = prepare_single_transcode(source, options, scratch, external_live_bytes)?;
     let mut timings = TranscodeTimingReport {
         tile_count: 1,
         ..TranscodeTimingReport::default()
@@ -275,6 +274,7 @@ mod preparation_tests {
         batch_component_groups, float97_batch_component_groups, prepare_float97_batch_tile,
         prepare_integer_batch_tile,
     };
+    use super::super::validate_jpeg_transcode_workspace as admit;
     use super::*;
     use j2k_test_support::{
         progressive_8x8_jpeg, JPEG_BASELINE_420_16X16, JPEG_BASELINE_444_8X8, JPEG_GRAYSCALE_8X8,
@@ -291,15 +291,23 @@ mod preparation_tests {
         ] {
             let mut options = JpegToHtj2kOptions::lossless_53();
             options.encode_options.num_decomposition_levels = 3;
-            let (single, _) =
-                prepare_single_transcode(bytes, &options, &JpegToHtj2kScratch::default(), 0)
-                    .expect("single preparation");
-            let integer =
-                prepare_integer_batch_tile(0, bytes, &options).expect("integer batch preparation");
+            let (single, _) = prepare_single_transcode(
+                admit(bytes, &options).unwrap(),
+                &options,
+                &JpegToHtj2kScratch::default(),
+                0,
+            )
+            .expect("single preparation");
+            let integer = prepare_integer_batch_tile(0, admit(bytes, &options).unwrap(), &options)
+                .expect("integer batch preparation");
             let mut float_options = JpegToHtj2kOptions::lossy_97();
             float_options.encode_options.num_decomposition_levels = 3;
-            let float = prepare_float97_batch_tile(0, bytes, &float_options)
-                .expect("float batch preparation");
+            let float = prepare_float97_batch_tile(
+                0,
+                admit(bytes, &float_options).unwrap(),
+                &float_options,
+            )
+            .expect("float batch preparation");
             for (jpeg, sampling, levels, unit, reports) in [
                 (
                     &integer.jpeg,
@@ -353,19 +361,22 @@ mod preparation_tests {
         let scratch = JpegToHtj2kScratch::default();
         let cap = j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;
         let malformed = [0_u8];
-        let single = prepare_single_transcode(&malformed, &options, &scratch, cap)
+        let single = admit(&malformed, &options)
+            .and_then(|s| prepare_single_transcode(s, &options, &scratch, cap))
             .err()
             .expect("invalid JPEG precedes external admission");
-        let integer = prepare_integer_batch_tile(0, &malformed, &options)
+        let integer = admit(&malformed, &options)
+            .and_then(|s| prepare_integer_batch_tile(0, s, &options))
             .err()
             .expect("invalid integer input");
-        let float = prepare_float97_batch_tile(0, &malformed, &options)
+        let float = admit(&malformed, &options)
+            .and_then(|s| prepare_float97_batch_tile(0, s, &options))
             .err()
             .expect("invalid float input");
         assert_eq!(single.to_string(), integer.to_string());
         assert_eq!(single.to_string(), float.to_string());
         assert!(matches!(
-            prepare_single_transcode(JPEG_GRAYSCALE_8X8, &options, &scratch, cap),
+            prepare_single_transcode(admit(JPEG_GRAYSCALE_8X8, &options).unwrap(), &options, &scratch, cap),
             Err(JpegToHtj2kError::MemoryCapExceeded { requested, cap: limit })
                 if requested > cap && limit == cap
         ));

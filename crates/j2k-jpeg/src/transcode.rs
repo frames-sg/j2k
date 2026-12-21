@@ -163,10 +163,6 @@ impl DctExtractOptions {
 ///
 /// An empty `windows` slice means the whole image. Progressive and multi-scan
 /// streams include their required whole-image 32-bit accumulation plane.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the estimate mirrors baseline, fallback, and progressive allocation phases explicitly"
-)]
 pub fn estimate_dct_windows(
     bytes: &[u8],
     windows: &[McuRect],
@@ -174,14 +170,36 @@ pub fn estimate_dct_windows(
 ) -> Result<DctWorkingSetEstimate, JpegError> {
     validate_extract_options(options)?;
     let decoder = Decoder::new(bytes)?;
-    validate_extract_color_space(decoder.info().color_space)?;
-    let grid = dct_grid(&decoder)?;
+    estimate_prepared(&decoder, windows, options)
+}
+
+fn estimate_prepared(
+    decoder: &Decoder<'_>,
+    windows: &[McuRect],
+    options: DctExtractOptions,
+) -> Result<DctWorkingSetEstimate, JpegError> {
+    estimate_from_header(
+        decoder.info(),
+        decoder.progressive_plan.is_some(),
+        windows,
+        options,
+    )
+}
+
+fn estimate_from_header(
+    info: &crate::Info,
+    progressive: bool,
+    windows: &[McuRect],
+    options: DctExtractOptions,
+) -> Result<DctWorkingSetEstimate, JpegError> {
+    validate_extract_color_space(info.color_space)?;
+    let grid = dct_grid(info)?;
     for &window in windows {
         validate_mcu_window(window, grid.columns, grid.rows)?;
     }
     let output_blocks = if windows.is_empty() {
         coefficient_blocks_for_window(
-            &decoder,
+            info,
             McuRect {
                 x: 0,
                 y: 0,
@@ -192,7 +210,7 @@ pub fn estimate_dct_windows(
     } else {
         windows.iter().try_fold(0usize, |total, &window| {
             total
-                .checked_add(coefficient_blocks_for_window(&decoder, window)?)
+                .checked_add(coefficient_blocks_for_window(info, window)?)
                 .ok_or(JpegError::MemoryCapExceeded {
                     requested: usize::MAX,
                     cap: j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
@@ -201,41 +219,27 @@ pub fn estimate_dct_windows(
     };
     let output_planes = usize::from(options.retain_quantized_blocks)
         + usize::from(options.retain_dequantized_blocks);
-    let coefficient_retained_bytes =
-        checked_allocation_bytes::<[i16; 64]>(output_blocks.checked_mul(output_planes).ok_or(
-            JpegError::MemoryCapExceeded {
-                requested: usize::MAX,
-                cap: j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
-            },
-        )?)?;
-    let result_count = windows.len().max(1);
-    let component_count = decoder.info().sampling.len();
-    let result_metadata = checked_add_allocation_bytes(
-        checked_allocation_bytes::<JpegDctImage>(result_count)?,
-        checked_allocation_bytes::<JpegDctComponent>(
-            result_count
-                .checked_mul(component_count)
-                .ok_or(JpegError::MemoryCapExceeded {
-                    requested: usize::MAX,
-                    cap: j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
-                })?,
-        )?,
+    let component_count = info.sampling.len();
+    let output_bytes = dct_result_bytes(
+        output_blocks,
+        output_planes,
+        windows.len().max(1),
+        component_count,
     )?;
-    let progressive = decoder.progressive_plan.is_some();
     // Progressive and split scans have separate restart intervals.
     let restart_bytes = if progressive {
         0
     } else {
-        restart_index_allocation_bytes(decoder.info(), decoder.plan.restart_interval)?
+        restart_index_allocation_bytes(info, info.restart_interval)?
     };
     let retained_bytes = checked_add_allocation_bytes(
-        checked_add_allocation_bytes(coefficient_retained_bytes, result_metadata)?,
+        output_bytes,
         if windows.is_empty() { restart_bytes } else { 0 },
     )?;
     // The streamed baseline route never holds whole-image coefficients, so
     // their size must not decide its admission.
     let streamed = !windows.is_empty()
-        && decoder.info().sof_kind == SofKind::Baseline8
+        && info.sof_kind == SofKind::Baseline8
         && !progressive
         && options == DctExtractOptions::quantized_only();
     let peak_bytes = if streamed {
@@ -255,30 +259,21 @@ pub fn estimate_dct_windows(
         )?;
         checked_add_allocation_bytes(retained_bytes, temporary_metadata)?
     } else {
-        let full_blocks = coefficient_blocks_for_window(
-            &decoder,
-            McuRect {
-                x: 0,
-                y: 0,
-                width: grid.columns,
-                height: grid.rows,
-            },
-        )?;
-        let full_output_bytes =
-            checked_allocation_bytes::<[i16; 64]>(full_blocks.checked_mul(output_planes).ok_or(
-                JpegError::MemoryCapExceeded {
-                    requested: usize::MAX,
-                    cap: j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
+        let (full_blocks, full_retained) = if windows.is_empty() {
+            (output_blocks, retained_bytes)
+        } else {
+            let blocks = coefficient_blocks_for_window(
+                info,
+                McuRect {
+                    x: 0,
+                    y: 0,
+                    width: grid.columns,
+                    height: grid.rows,
                 },
-            )?)?;
-        let full_metadata = checked_add_allocation_bytes(
-            checked_allocation_bytes::<JpegDctImage>(1)?,
-            checked_allocation_bytes::<JpegDctComponent>(component_count)?,
-        )?;
-        let full_retained = checked_add_allocation_bytes(
-            checked_add_allocation_bytes(full_output_bytes, full_metadata)?,
-            restart_bytes,
-        )?;
+            )?;
+            let full = dct_result_bytes(blocks, output_planes, 1, component_count)?;
+            (blocks, checked_add_allocation_bytes(full, restart_bytes)?)
+        };
         let progressive_accumulation = if progressive {
             checked_add_allocation_bytes(
                 checked_allocation_bytes::<[i32; 64]>(full_blocks)?,
@@ -301,13 +296,35 @@ pub fn estimate_dct_windows(
     })
 }
 
-fn coefficient_blocks_for_window(
-    decoder: &Decoder<'_>,
-    window: McuRect,
+fn dct_result_bytes(
+    output_blocks: usize,
+    output_planes: usize,
+    result_count: usize,
+    component_count: usize,
 ) -> Result<usize, JpegError> {
-    decoder
-        .info()
-        .sampling
+    let coefficient_retained_bytes =
+        checked_allocation_bytes::<[i16; 64]>(output_blocks.checked_mul(output_planes).ok_or(
+            JpegError::MemoryCapExceeded {
+                requested: usize::MAX,
+                cap: j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
+            },
+        )?)?;
+    let result_metadata = checked_add_allocation_bytes(
+        checked_allocation_bytes::<JpegDctImage>(result_count)?,
+        checked_allocation_bytes::<JpegDctComponent>(
+            result_count
+                .checked_mul(component_count)
+                .ok_or(JpegError::MemoryCapExceeded {
+                    requested: usize::MAX,
+                    cap: j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
+                })?,
+        )?,
+    )?;
+    checked_add_allocation_bytes(coefficient_retained_bytes, result_metadata)
+}
+
+fn coefficient_blocks_for_window(info: &crate::Info, window: McuRect) -> Result<usize, JpegError> {
+    info.sampling
         .components()
         .iter()
         .try_fold(0usize, |total, &(h, v)| {
@@ -406,9 +423,39 @@ pub fn extract_dct_blocks(
     options: DctExtractOptions,
 ) -> Result<JpegDctImage, JpegError> {
     validate_extract_options(options)?;
-    let decoder = Decoder::new(bytes)?;
+    extract_from_decoder(&Decoder::new(bytes)?, options)
+}
+
+impl crate::JpegView<'_> {
+    /// Estimate whole-frame DCT extraction before building entropy tables.
+    #[doc(hidden)]
+    pub fn estimate_dct_blocks(
+        &self,
+        options: DctExtractOptions,
+    ) -> Result<DctWorkingSetEstimate, JpegError> {
+        validate_extract_options(options)?;
+        estimate_from_header(
+            self.info(),
+            self.parsed_header().needs_dct_accumulator(),
+            &[],
+            options,
+        )
+    }
+
+    /// Coefficients from this view without another header walk.
+    #[doc(hidden)]
+    pub fn into_dct_blocks(self, options: DctExtractOptions) -> Result<JpegDctImage, JpegError> {
+        validate_extract_options(options)?;
+        extract_from_decoder(&Decoder::from_view(self)?, options)
+    }
+}
+
+fn extract_from_decoder(
+    decoder: &Decoder<'_>,
+    options: DctExtractOptions,
+) -> Result<JpegDctImage, JpegError> {
     validate_extract_color_space(decoder.info().color_space)?;
-    dct_grid(&decoder)?;
+    dct_grid(decoder.info())?;
 
     let workspace_cap = decoder.decode_workspace_cap()?;
     // Only a single sequential scan can have a frame-wide restart index.
@@ -443,7 +490,7 @@ pub fn extract_dct_blocks(
             decoder.validate_completed_warnings(warnings)?;
             (
                 JpegDctCodingMode::BaselineSequential,
-                build_sequential_components(&decoder, decoded_blocks, workspace_cap)?,
+                build_sequential_components(decoder, decoded_blocks, workspace_cap)?,
             )
         }
         // Progressive and split (multi-scan) baseline frames carry
@@ -469,7 +516,7 @@ pub fn extract_dct_blocks(
             (
                 coding_mode,
                 build_progressive_components(
-                    &decoder,
+                    decoder,
                     decoded_blocks,
                     options.retain_quantized_blocks,
                     options.retain_dequantized_blocks,
@@ -520,25 +567,29 @@ pub fn extract_dct_windows(
     options: DctExtractOptions,
 ) -> Result<Vec<JpegDctImage>, JpegError> {
     validate_extract_options(options)?;
+    let decoder = Decoder::new(bytes)?;
     if windows.is_empty() {
-        let decoder = Decoder::new(bytes)?;
         validate_extract_color_space(decoder.info().color_space)?;
-        dct_grid(&decoder)?;
+        dct_grid(decoder.info())?;
         return Ok(Vec::new());
     }
-    let estimate = estimate_dct_windows(bytes, windows, options)?;
-    let decoder = Decoder::new(bytes)?;
-    validate_extract_color_space(decoder.info().color_space)?;
-    let grid = dct_grid(&decoder)?;
+    let estimate = estimate_prepared(&decoder, windows, options)?;
+    extract_estimated_windows(decoder, windows, options, estimate)
+}
+
+fn extract_estimated_windows(
+    decoder: Decoder<'_>,
+    windows: &[McuRect],
+    options: DctExtractOptions,
+    estimate: DctWorkingSetEstimate,
+) -> Result<Vec<JpegDctImage>, JpegError> {
+    let grid = decoder.info().mcu_geometry;
     let workspace_cap = decoder.decode_workspace_cap()?;
     if estimate.peak_bytes > workspace_cap {
         return Err(JpegError::MemoryCapExceeded {
             requested: estimate.peak_bytes,
             cap: workspace_cap,
         });
-    }
-    for &window in windows {
-        validate_mcu_window(window, grid.columns, grid.rows)?;
     }
     if decoder.info().sof_kind == SofKind::Baseline8
         && decoder.progressive_plan.is_none()
@@ -554,8 +605,8 @@ pub fn extract_dct_windows(
         return Ok(out);
     }
 
+    let full = extract_from_decoder(&decoder, options)?;
     drop(decoder);
-    let full = extract_dct_blocks(bytes, options)?;
     let mut live_bytes = full.retained_bytes()?;
     let mut out = Vec::new();
     try_reserve_for_len_with_live_budget(&mut out, windows.len(), &mut live_bytes, workspace_cap)?;
@@ -614,7 +665,7 @@ pub fn lossless_crop(
             height: source.1,
         })?
         .min(source.1);
-    let grid = dct_grid(&decoder)?;
+    let grid = dct_grid(decoder.info())?;
     let x0 = rect.x - rect.x % grid.width;
     let y0 = rect.y - rect.y % grid.height;
     let window = McuRect {
@@ -623,9 +674,8 @@ pub fn lossless_crop(
         width: (x_end - x0).div_ceil(grid.width),
         height: (y_end - y0).div_ceil(grid.height),
     };
-    drop(decoder);
-
-    let estimate = estimate_dct_windows(bytes, &[window], DctExtractOptions::quantized_only())?;
+    let extract = DctExtractOptions::quantized_only();
+    let estimate = estimate_prepared(&decoder, &[window], extract)?;
     if estimate.peak_bytes > options.max_working_bytes {
         return Err(JpegError::MemoryCapExceeded {
             requested: estimate.peak_bytes,
@@ -633,7 +683,7 @@ pub fn lossless_crop(
         }
         .into());
     }
-    let mut extracted = extract_dct_windows(bytes, &[window], DctExtractOptions::quantized_only())?
+    let mut extracted = extract_estimated_windows(decoder, &[window], extract, estimate)?
         .pop()
         .ok_or(JpegError::InternalInvariant {
             reason: "lossless crop extraction returned no window",
@@ -666,8 +716,7 @@ pub fn lossless_crop(
             .saturating_mul(u32::from(component.v_samp))
             .div_ceil(u32::from(max_v));
     }
-    let sof = source_sof_info(bytes)?;
-    let app_segments = source_color_app_segments(bytes)?;
+    let (sof, app_segments) = source_frame_metadata(bytes)?;
     let data = encode_baseline_dct_image_with_options(
         &extracted,
         BaselineDctEncodeOptions {
@@ -688,24 +737,16 @@ pub fn lossless_crop(
     })
 }
 
-fn source_sof_info(bytes: &[u8]) -> Result<crate::JpegSofInfo, JpegError> {
-    for segment in crate::iter_segments(bytes) {
-        let segment = segment?;
-        if crate::is_sof_marker(segment.marker) {
-            return crate::parse_sof_info(segment.marker, segment.payload);
-        }
-    }
-    Err(JpegError::MissingMarker {
-        marker: MarkerKind::Sof,
-    })
-}
-
-fn source_color_app_segments(bytes: &[u8]) -> Result<Vec<u8>, JpegError> {
+fn source_frame_metadata(bytes: &[u8]) -> Result<(crate::JpegSofInfo, Vec<u8>), JpegError> {
+    let mut sof = None;
     let mut out = Vec::new();
     for segment in crate::iter_segments(bytes) {
         let segment = segment?;
         if segment.marker == 0xda {
             break;
+        }
+        if crate::is_sof_marker(segment.marker) && sof.is_none() {
+            sof = Some(crate::parse_sof_info(segment.marker, segment.payload)?);
         }
         let is_color = (segment.marker == 0xe0 && segment.payload.starts_with(b"JFIF\0"))
             || (segment.marker == 0xee && segment.payload.starts_with(b"Adobe"));
@@ -738,7 +779,12 @@ fn source_color_app_segments(bytes: &[u8]) -> Result<Vec<u8>, JpegError> {
             .map_err(|_| JpegError::HostAllocationFailed { bytes: required })?;
         out.extend_from_slice(marker);
     }
-    Ok(out)
+    Ok((
+        sof.ok_or(JpegError::MissingMarker {
+            marker: MarkerKind::Sof,
+        })?,
+        out,
+    ))
 }
 
 fn validate_extract_color_space(color_space: ColorSpace) -> Result<(), JpegError> {
@@ -749,9 +795,9 @@ fn validate_extract_color_space(color_space: ColorSpace) -> Result<(), JpegError
 }
 
 /// Only DCT frames use a grid of 8x8 blocks. A lossless frame counts samples.
-fn dct_grid(decoder: &Decoder<'_>) -> Result<McuGeometry, JpegError> {
-    match decoder.info().sof_kind {
-        SofKind::Baseline8 | SofKind::Progressive8 => Ok(decoder.info().mcu_geometry),
+fn dct_grid(info: &crate::Info) -> Result<McuGeometry, JpegError> {
+    match info.sof_kind {
+        SofKind::Baseline8 | SofKind::Progressive8 => Ok(info.mcu_geometry),
         sof => Err(JpegError::NotImplemented { sof }),
     }
 }
@@ -796,7 +842,7 @@ fn extract_sequential_quantized_windows(
 ) -> Result<Vec<JpegDctImage>, JpegError> {
     let total_blocks = windows.iter().try_fold(0usize, |total, &window| {
         total
-            .checked_add(coefficient_blocks_for_window(decoder, window)?)
+            .checked_add(coefficient_blocks_for_window(decoder.info(), window)?)
             .ok_or(JpegError::MemoryCapExceeded {
                 requested: usize::MAX,
                 cap: workspace_cap,

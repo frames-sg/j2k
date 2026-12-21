@@ -3,8 +3,8 @@
 use super::{
     batch_output, encoded_transcode_retained_bytes, jpeg_to_htj2k_with_scratch,
     BatchTranscodeReport, DctToWaveletStageAccelerator, EncodedTranscode, EncodedTranscodeBatch,
-    HostLiveBudget, Instant, J2kEncodeStageAccelerator, JpegTileBatchInput, JpegToHtj2kError,
-    JpegToHtj2kOptions, JpegToHtj2kScratch, TranscodeTimingReport,
+    HostLiveBudget, Instant, J2kEncodeStageAccelerator, JpegToHtj2kError, JpegToHtj2kOptions,
+    JpegToHtj2kScratch, TranscodeTimingReport,
 };
 use crate::allocation::try_vec_with_capacity;
 
@@ -12,28 +12,41 @@ pub(super) fn transcode_tile_batch_individually<
     A: DctToWaveletStageAccelerator,
     E: J2kEncodeStageAccelerator,
 >(
-    tiles: &[JpegTileBatchInput<'_>],
+    tiles: Vec<super::workspace::AdmittedTile<'_>>,
     options: &JpegToHtj2kOptions,
     scratch: &mut JpegToHtj2kScratch,
     accelerator: &mut A,
     encode_accelerator: &mut E,
 ) -> Result<EncodedTranscodeBatch, JpegToHtj2kError> {
     let start = Instant::now();
-    let mut output_tiles = try_vec_with_capacity(tiles.len())?;
+    let tile_count = tiles.len();
+    let mut output_tiles = try_vec_with_capacity(tile_count)?;
+    let mut headers = super::super::HostLiveBudget::process_cap();
+    headers.add_capacity::<super::workspace::AdmittedTile<'_>>(tiles.capacity())?;
+    for plan in tiles.iter().flatten() {
+        headers.add_bytes(plan.header_bytes)?;
+    }
+    let mut remaining = headers.live_bytes();
     let mut completed_outputs = 0usize;
     for tile in tiles {
         let mut external = HostLiveBudget::process_cap();
         external
             .add_capacity::<Result<EncodedTranscode, JpegToHtj2kError>>(output_tiles.capacity())?;
         external.add_bytes(completed_outputs)?;
-        let encoded = jpeg_to_htj2k_with_scratch(
-            tile.bytes,
-            options,
-            scratch,
-            accelerator,
-            encode_accelerator,
-            external.live_bytes(),
-        );
+        if let Ok(input) = &tile {
+            remaining -= input.header_bytes;
+        }
+        external.add_bytes(remaining)?;
+        let encoded = tile.and_then(|source| {
+            jpeg_to_htj2k_with_scratch(
+                source,
+                options,
+                scratch,
+                accelerator,
+                encode_accelerator,
+                external.live_bytes(),
+            )
+        });
         if let Ok(encoded) = encoded.as_ref() {
             completed_outputs = completed_outputs
                 .checked_add(encoded_transcode_retained_bytes(encoded)?)
@@ -55,7 +68,7 @@ pub(super) fn transcode_tile_batch_individually<
     Ok(batch_output(
         output_tiles,
         BatchTranscodeReport {
-            tile_count: tiles.len(),
+            tile_count,
             successful_tiles: 0,
             failed_tiles: 0,
             transformed_components: timings.component_count,
