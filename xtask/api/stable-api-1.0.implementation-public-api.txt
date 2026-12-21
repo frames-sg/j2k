@@ -2546,6 +2546,7 @@ impl j2k_native::J2kDirectCpuScratch
 impl j2k_native::J2kDirectDecodedComponents<'_>
 impl j2k_native::J2kRequiredBandRegion
 impl j2k_native::Jp2ChannelDefinition
+impl j2k_native::ParsedCodestreamHeader<'_>
 impl j2k_native::PreparedRegionDecoder<'_, '_, '_>
 impl j2k_native::Reversible53CoefficientImage
 impl j2k_native::packet_math::HtSegmentLengthError
@@ -2609,8 +2610,10 @@ pub fn j2k_native::HtCodeBlockDecoder::decode_sub_band(&mut self, j2k_native::Ht
 pub fn j2k_native::HtCodeBlockDecoder::decode_sub_band_with_midpoint(&mut self, j2k_native::HtSubBandDecodeJob<'_>, &mut [f32], bool) -> j2k_native::Result<bool>
 pub fn j2k_native::HtCodeBlockEncodeWorkspace::try_new() -> j2k_native::EncodeResult<Self>
 pub fn j2k_native::HtSigPropBenchmarkState::output_len(&self) -> usize
+pub fn j2k_native::Image<'_>::codestream_header(&self) -> j2k_native::ParsedCodestreamHeader<'_>
 pub fn j2k_native::Image<'_>::decoded_samples_equal(&self, &j2k_native::Image<'_>) -> j2k_native::Result<bool>
 pub fn j2k_native::Image<'_>::decoded_samples_equal_with_retained_bytes(&self, &j2k_native::Image<'_>, &alloc::vec::Vec<u8>) -> j2k_native::Result<bool>
+pub fn j2k_native::Image<'_>::jp2_file_metadata(&self, &j2k_native::DecodeOperationControl) -> j2k_native::Result<core::option::Option<(j2k_native::Jp2FileKind, j2k_native::Jp2FileMetadata)>>
 pub fn j2k_native::Image<'_>::validate_region_bitmap_layout_with_operation_control(&self, usize, &j2k_native::DecodeOperationControl) -> j2k_native::Result<()>
 pub fn j2k_native::Image<'a>::alpha_is_premultiplied(&self) -> j2k_native::Result<bool>
 pub fn j2k_native::Image<'a>::build_component_grid_color_plan_with_context(&self, &mut j2k_native::DecoderContext<'a>) -> j2k_native::Result<(j2k_types::decode_plan::J2kDirectColorPlan, [(u8, u8); 3])>
@@ -2686,6 +2689,8 @@ pub fn j2k_native::J2kRequiredBandRegion::union(self, Self) -> Self
 pub fn j2k_native::J2kRequiredBandRegion::width(self) -> u32
 pub fn j2k_native::NativeComponentPlane::allocated_bytes(&self) -> usize
 pub fn j2k_native::NativeComponentPlane::into_parts(self) -> j2k_native::NativeComponentPlaneParts
+pub fn j2k_native::ParsedCodestreamHeader<'_>::components(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = j2k_native::J2kCodestreamComponentHeader> + '_
+pub fn j2k_native::ParsedCodestreamHeader<'_>::tile_count(&self) -> (u32, u32)
 pub fn j2k_native::PreparedRegionDecoder<'_, '_, '_>::decode_region_components(&mut self, (u32, u32, u32, u32)) -> j2k_native::Result<j2k_native::DecodedComponents<'_>>
 pub fn j2k_native::PreparedRegionDecoder<'_, '_, '_>::decode_region_components_for_integer_output(&mut self, (u32, u32, u32, u32)) -> j2k_native::Result<j2k_native::DecodedComponents<'_>>
 pub fn j2k_native::ResidentHtj2kEncodeError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -3003,6 +3008,10 @@ pub j2k_native::NativeComponentPlaneParts::data: alloc::vec::Vec<u8>
 pub j2k_native::NativeComponentPlaneParts::dimensions: (u32, u32)
 pub j2k_native::NativeComponentPlaneParts::sampling: (u8, u8)
 pub j2k_native::NativeComponentPlaneParts::signed: bool
+pub j2k_native::ParsedCodestreamHeader::has_mct: bool
+pub j2k_native::ParsedCodestreamHeader::high_throughput: bool
+pub j2k_native::ParsedCodestreamHeader::resolution_levels: u8
+pub j2k_native::ParsedCodestreamHeader::reversible: bool
 pub j2k_native::RegionRowsBlocker::ChannelDefinitions
 pub j2k_native::RegionRowsBlocker::ColorConversion
 pub j2k_native::RegionRowsBlocker::ComponentCount
@@ -3080,6 +3089,7 @@ pub struct j2k_native::Jp2ImageHeaderMetadata
 pub struct j2k_native::Jp2PaletteColumn
 pub struct j2k_native::Jp2PaletteMetadata
 pub struct j2k_native::NativeComponentPlaneParts
+pub struct j2k_native::ParsedCodestreamHeader<'a>
 pub struct j2k_native::PreparedRegionDecoder<'image, 'context, 'a>
 pub trait j2k_native::ComponentRowSink
 pub trait j2k_native::HtCodeBlockDecoder

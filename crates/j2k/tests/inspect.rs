@@ -287,13 +287,22 @@ fn inspect_raw_codestream_rejects_excessive_tile_count() {
 
 #[test]
 fn inspect_spec_valid_component_count_above_u8_is_reported_exactly() {
-    let bytes = codestream_with_component_count(256);
-    let info = J2kDecoder::inspect(&bytes).expect("component count is inspectable");
-    let support_info = J2kDecoder::inspect_support(&bytes).expect("support info");
+    let limit = j2k_types::MAX_JPEG2000_PART1_COMPONENTS;
+    for count in [256, limit] {
+        let bytes = codestream_with_component_count(count);
+        let info = J2kDecoder::inspect(&bytes).expect("component count is inspectable");
+        let support = J2kDecoder::inspect_support(&bytes).expect("support info");
+        assert_eq!(info, support.info);
+        assert_eq!(info.components, count);
+        assert_eq!(support.component_count(), count);
+        assert_eq!(support.components.len(), usize::from(count));
+    }
 
-    assert_eq!(info.components, 256);
-    assert_eq!(support_info.component_count(), 256);
-    assert_eq!(support_info.components.len(), 256);
+    let excess = codestream_with_component_count(limit + 1);
+    assert!(matches!(
+        J2kDecoder::inspect(&excess),
+        Err(J2kError::InvalidSiz { .. })
+    ));
 }
 
 #[test]
@@ -306,7 +315,7 @@ fn inspect_reports_legal_38_bit_component_metadata() {
     let support_info = J2kDecoder::inspect_support(&bytes).expect("38-bit support info");
 
     assert_eq!(info.bit_depth, 38);
-    assert_eq!(support_info.info.bit_depth, 38);
+    assert_eq!(info, support_info.info);
     assert_eq!(support_info.components[0].bit_depth, 38);
     assert!(!support_info.components[0].signed);
     assert_eq!(support_info.components[1].bit_depth, 38);
@@ -417,11 +426,21 @@ fn extract_codestream_payload_rejects_truncated_extended_box_header() {
 
 #[test]
 fn view_and_decoder_share_inspect_info() {
-    let bytes = ht_jph();
-    let view = J2kView::parse(&bytes).expect("view");
-    let dec = J2kDecoder::from_view(view).expect("decoder");
-    assert_eq!(dec.info().dimensions, (2, 2));
-    assert_eq!(dec.info().components, 1);
+    for bytes in [
+        classic_lossless_codestream(),
+        ht_codestream(),
+        classic_lossless_jp2(),
+        ht_jph(),
+    ] {
+        let view = J2kView::parse(&bytes).expect("view");
+        let support = J2kDecoder::inspect_support(&bytes).expect("support");
+        assert_eq!(view.support_info(), Some(&support));
+        assert_eq!(view.info(), &J2kDecoder::inspect(&bytes).unwrap());
+        let dec = J2kDecoder::from_view(view).expect("decoder");
+        assert_eq!(dec.info(), &support.info);
+        assert_eq!(dec.info().dimensions, (2, 2));
+        assert_eq!(dec.info().components, 1);
+    }
 }
 
 #[test]
@@ -508,7 +527,9 @@ fn jp2_with_codestream_before_header_is_rejected() {
 
 #[test]
 fn inspect_ht_codestream_reports_core_info() {
-    let info = J2kDecoder::inspect(&ht_codestream()).expect("ht inspect");
+    let bytes = ht_codestream();
+    let info = J2kDecoder::inspect(&bytes).expect("ht inspect");
+    assert_eq!(info, J2kDecoder::inspect_support(&bytes).unwrap().info);
     assert_eq!(info.dimensions, (2, 2));
     assert_eq!(info.components, 1);
     assert_eq!(info.bit_depth, 8);

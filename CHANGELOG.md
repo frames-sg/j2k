@@ -153,6 +153,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- Opening a JPEG 2000 or HTJ2K image reuses its parsed header. A metadata
+  query with `J2kDecoder::inspect` skips a copy of the component list.
+- In lenient mode, `J2kView::parse_with_control` now reports a working-memory
+  limit when recovered file metadata exceeds the budget.
+
 - When a marker segment is shorter than its length field,
   `J2kDecoder::inspect` now returns `J2kError::CodestreamHeader` with the
   byte offset of the field. It previously reported an invalid JP2 box

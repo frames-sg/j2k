@@ -207,6 +207,8 @@ pub use direct_roi::{
     window_referenced_htj2k_plan_to_stores_with_retained_baseline, J2kIdwtRequiredInputWindows,
     J2kRequiredBandRegion,
 };
+#[doc(hidden)]
+pub use inspect::ParsedCodestreamHeader;
 pub use inspect::{
     inspect_htj2k_capabilities, inspect_j2k_codestream_header, inspect_j2k_coding_style,
     inspect_j2k_reference_grid, looks_like_j2k_codestream, J2kCodestreamCodingStyle,

@@ -9,15 +9,12 @@ use crate::{
         J2kDecodeOutcome, J2kDecodedComponents, J2kDecodedNativeComponents, NativeRoute,
         PlanesBudget, RouteRequest,
     },
-    parse::{parse_image_info, parse_image_info_with_settings, parse_info},
+    parse::{parse_image_info, parse_info},
     scratch::J2kScratchPool,
     CpuDecodeParallelism, DecodeSettings, J2kCodingStyle, J2kError, J2kReferenceGrid,
     J2kSupportInfo,
 };
-use j2k_core::{
-    CompressedPayloadKind, CompressedTransferSyntax, Downscale, Info, PassthroughCandidate,
-    PixelFormat, Rect,
-};
+use j2k_core::{Downscale, Info, PassthroughCandidate, PixelFormat, Rect};
 
 mod completeness;
 mod control;
@@ -39,12 +36,10 @@ mod traits;
 /// later without copying compressed tile bytes.
 pub struct J2kView<'a> {
     bytes: &'a [u8],
-    info: Info,
     reference_grid: J2kReferenceGrid,
-    support_info: Option<J2kSupportInfo>,
-    image: Option<Image<'a>>,
+    support_info: J2kSupportInfo,
+    image: Image<'a>,
     settings: DecodeSettings,
-    passthrough: Option<(CompressedTransferSyntax, CompressedPayloadKind)>,
 }
 
 impl<'a> J2kView<'a> {
@@ -103,51 +98,20 @@ impl<'a> J2kView<'a> {
                 crate::backend::image_for_operation(input, settings, 0, 0, Some(control))?
             }
         };
-        let parsed = match control {
-            None => parse_image_info_with_settings(input, settings),
-            Some(control) => {
-                crate::parse::parse_image_info_with_control(input, settings, control, 0)
-            }
-        };
-        // The settings' recoveries apply to this parse as to the image's, so
-        // a recovered file has the metadata its decodes use. Its bytes are
-        // not a passthrough candidate: they hold what was recovered from.
-        let (info, support_info, passthrough) = match parsed {
-            Ok(parsed) => {
-                let support_info = parsed.into_support_info();
-                // A partial codestream may be cut off, so its bytes are never
-                // copied as a complete one.
-                let passthrough = (!image.used_lenient_metadata_recovery()
-                    && !settings.is_partial_codestream())
-                .then_some((support_info.transfer_syntax, support_info.payload_kind));
-                (support_info.info.clone(), Some(support_info), passthrough)
-            }
-            // A control's own stop is never a reason to fall back.
-            Err(error)
-                if !matches!(error, J2kError::Cancelled)
-                    && should_fallback_to_backend_after_parse_error(
-                        &error,
-                        image.used_lenient_metadata_recovery(),
-                    ) =>
-            {
-                (inspect_info_from_image(&image), None, None)
-            }
-            Err(error) => return Err(error),
-        };
+        let support_info =
+            crate::parse::image_info_from_parsed(&image, control)?.into_support_info();
         Ok(Self {
             bytes: input,
-            reference_grid: J2kReferenceGrid::of_native(&image, info.dimensions),
-            info,
+            reference_grid: J2kReferenceGrid::of_native(&image, support_info.info.dimensions),
             support_info,
-            image: Some(image),
+            image,
             settings,
-            passthrough,
         })
     }
 
     /// Header-derived image metadata.
     pub fn info(&self) -> &Info {
-        &self.info
+        &self.support_info.info
     }
 
     /// Where the image and its tiles lie on the JPEG 2000 reference grid.
@@ -156,10 +120,9 @@ impl<'a> J2kView<'a> {
         self.reference_grid
     }
 
-    /// Full JPEG 2000 / HTJ2K support metadata when header parsing classified
-    /// the payload without falling back to backend-only inspection.
+    /// Full JPEG 2000 / HTJ2K metadata from the validated main header and file boxes.
     pub fn support_info(&self) -> Option<&J2kSupportInfo> {
-        self.support_info.as_ref()
+        Some(&self.support_info)
     }
 
     /// Original compressed bytes backing this view.
@@ -170,9 +133,16 @@ impl<'a> J2kView<'a> {
     /// Return a byte-preserving passthrough candidate when the native parser
     /// classified the compressed syntax and payload shape.
     pub fn passthrough_candidate(&self) -> Option<PassthroughCandidate<'a>> {
-        self.passthrough.map(|(transfer_syntax, payload_kind)| {
-            PassthroughCandidate::new(self.bytes, transfer_syntax, payload_kind, self.info.clone())
-        })
+        // Never pass through recovered metadata or an incomplete input.
+        if self.image.used_lenient_metadata_recovery() || self.settings.is_partial_codestream() {
+            return None;
+        }
+        Some(PassthroughCandidate::new(
+            self.bytes,
+            self.support_info.transfer_syntax,
+            self.support_info.payload_kind,
+            self.support_info.info.clone(),
+        ))
     }
 }
 
@@ -323,9 +293,9 @@ impl<'a> J2kDecoder<'a> {
     pub fn from_view(view: J2kView<'a>) -> Result<Self, J2kError> {
         Ok(Self {
             bytes: view.bytes,
-            info: view.info,
+            info: view.support_info.info,
             reference_grid: view.reference_grid,
-            image: view.image,
+            image: Some(view.image),
             image_reduction_levels: 0,
             source_max_reduction_levels: None,
             preparation_cache_limit_bytes: j2k_native::DEFAULT_MAX_DECODE_BYTES,
@@ -1093,13 +1063,6 @@ fn should_retry_with_backend(error: &J2kError) -> bool {
             ..
         }
     )
-}
-
-fn should_fallback_to_backend_after_parse_error(
-    error: &J2kError,
-    used_lenient_metadata_recovery: bool,
-) -> bool {
-    should_retry_with_backend(error) || used_lenient_metadata_recovery
 }
 
 #[cfg(test)]

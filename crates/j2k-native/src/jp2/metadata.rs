@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Native and public JP2/JPH metadata models and move-only conversions.
+//! Native and public JP2/JPH metadata models and conversions.
 
 use alloc::vec::Vec;
 
@@ -15,12 +15,16 @@ use super::pclr::PaletteBox;
 
 #[derive(Debug, Default)]
 pub(crate) struct ImageBoxes {
+    /// Original file type for an opened container. A raw image has synthetic boxes.
+    pub(crate) file_kind: Option<super::Jp2FileKind>,
     pub(crate) image_header: Option<ImageHeaderBox>,
     pub(crate) bits_per_component: Vec<ComponentDescriptor>,
     pub(crate) color_specifications: Vec<ColorSpecificationBox>,
     pub(crate) channel_definition: Option<ChannelDefinitionBox>,
     pub(crate) palette: Option<PaletteBox>,
     pub(crate) component_mapping: Option<ComponentMappingBox>,
+    /// The decoder synthesized this mapping for a palette without a CMAP box.
+    pub(crate) implicit_mapping: bool,
 }
 
 impl ImageBoxes {
@@ -312,6 +316,113 @@ pub(crate) struct DecodedImage<'components, 'boxes> {
     /// will synthesize the necessary boxes.
     pub(crate) boxes: &'boxes ImageBoxes,
 }
+
+impl crate::Image<'_> {
+    /// Copy the file metadata retained by this image without reading the
+    /// container again. Raw codestreams have no file metadata.
+    ///
+    /// # Errors
+    /// Returns cancellation or an allocation error if the image and its
+    /// exported metadata do not fit the operation's working allowance.
+    #[doc(hidden)]
+    pub fn jp2_file_metadata(
+        &self,
+        control: &crate::DecodeOperationControl,
+    ) -> Result<Option<(super::Jp2FileKind, Jp2FileMetadata)>> {
+        control.check()?;
+        let Some(kind) = self.boxes.file_kind else {
+            return Ok(None);
+        };
+        let live = control.baseline(self.retained_planning_bytes()?)?;
+        let mut budget = allocation::Jp2AllocationBudget::from_live_bytes(live)?;
+        let metadata = self.boxes.copy_file_metadata(control, &mut budget)?;
+        control.check()?;
+        Ok(Some((kind, metadata)))
+    }
+}
+
+impl ImageBoxes {
+    fn copy_file_metadata(
+        &self,
+        control: &crate::DecodeOperationControl,
+        budget: &mut allocation::Jp2AllocationBudget,
+    ) -> Result<Jp2FileMetadata> {
+        let mut bits_per_component =
+            budget.try_vec(self.bits_per_component.len(), "public JP2 BPCC metadata")?;
+        bits_per_component.extend(
+            self.bits_per_component
+                .iter()
+                .copied()
+                .map(public_component_metadata),
+        );
+
+        let mut color_specs =
+            budget.try_vec(self.color_specifications.len(), "public JP2 COLR metadata")?;
+        for spec in &self.color_specifications {
+            control.check()?;
+            color_specs.push(match &spec.color_space {
+                NativeColorSpace::Enumerated(_) => Jp2ColorSpec::Enumerated {
+                    value: spec.enumerated_value.unwrap_or(0),
+                },
+                NativeColorSpace::Icc(profile) => Jp2ColorSpec::IccProfile {
+                    profile: budget.try_copy_bytes(profile, "public JP2 ICC profile")?,
+                },
+                NativeColorSpace::Unknown => Jp2ColorSpec::Unknown {
+                    method: spec.method,
+                },
+            });
+        }
+
+        let palette = if let Some(source) = &self.palette {
+            let mut columns = budget.try_vec(source.columns.len(), "public JP2 palette columns")?;
+            columns.extend(source.columns.iter().map(|column| Jp2PaletteColumn {
+                bit_depth: column.bit_depth,
+                signed: column.signed,
+            }));
+            let mut entries = budget.try_vec(source.entries.len(), "public JP2 palette rows")?;
+            for row in &source.entries {
+                control.check()?;
+                let mut copied = budget.try_vec(row.len(), "public JP2 palette entries")?;
+                copied.extend_from_slice(row);
+                entries.push(copied);
+            }
+            Some(Jp2PaletteMetadata { columns, entries })
+        } else {
+            None
+        };
+
+        // Report only the boxes present in the file, including an explicit
+        // mapping that happens to match the decoder's default.
+        let mapping = self
+            .component_mapping
+            .as_ref()
+            .filter(|_| !self.implicit_mapping);
+        let mut component_mappings = Vec::new();
+        if let Some(mapping) = mapping {
+            component_mappings =
+                budget.try_vec(mapping.entries.len(), "public JP2 component mappings")?;
+            component_mappings.extend(mapping.entries.iter().map(public_component_mapping));
+        }
+        let mut channel_definitions = Vec::new();
+        if let Some(definition) = &self.channel_definition {
+            let channels = &definition.channel_definitions;
+            channel_definitions =
+                budget.try_vec(channels.len(), "public JP2 channel definitions")?;
+            channel_definitions.extend(channels.iter().map(public_channel_definition));
+        }
+        Ok(Jp2FileMetadata {
+            bits_per_component,
+            color_specs,
+            palette,
+            component_mappings,
+            channel_definitions,
+            has_palette: self.palette.is_some(),
+            has_component_mapping: mapping.is_some(),
+            has_channel_definition: self.channel_definition.is_some(),
+        })
+    }
+}
+
 pub(super) fn public_image_header(header: ImageHeaderBox) -> Jp2ImageHeaderMetadata {
     Jp2ImageHeaderMetadata {
         width: header.width,
@@ -328,11 +439,13 @@ pub(super) fn public_metadata_from_boxes(boxes: ImageBoxes) -> Result<Jp2FileMet
     let has_channel_definition = boxes.channel_definition.is_some();
     let ImageBoxes {
         image_header: _,
+        file_kind: _,
         bits_per_component,
         color_specifications,
         channel_definition,
         palette,
         component_mapping,
+        implicit_mapping: _,
     } = boxes;
 
     Ok(Jp2FileMetadata {

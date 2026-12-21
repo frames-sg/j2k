@@ -2,8 +2,7 @@
 
 use super::{
     allocation::{capacity_bytes, checked_add_bytes, ParseAllocationBudget},
-    codestream::parse_codestream,
-    ParsedImageInfo,
+    codestream::{inspect_codestream, InspectedImage},
 };
 use crate::{
     J2kChannelAssociation, J2kChannelDefinition, J2kChannelType, J2kColorSpec, J2kComponentInfo,
@@ -44,11 +43,11 @@ pub(crate) fn extract_jp2_codestream_payload(
 /// Parse `input` as a JP2/JPH file with the container recoveries
 /// `settings` allows a decode, so that the metadata returned is the
 /// metadata that decode uses.
-pub(crate) fn parse_jp2(
+pub(super) fn parse_jp2(
     input: &[u8],
     settings: crate::DecodeSettings,
     control: Option<(&crate::J2kDecodeControl, usize)>,
-) -> Result<ParsedImageInfo, J2kError> {
+) -> Result<InspectedImage, J2kError> {
     let native_settings = settings.to_native(None);
     let container = match control {
         None => inspect_jp2_container_with_settings(input, &native_settings),
@@ -76,32 +75,31 @@ pub(crate) fn parse_jp2(
             "JPEG 2000 inspection metadata",
         )?;
     }
-    let parsed = parse_codestream(container.codestream, metadata_bytes)?;
+    let mut parsed = inspect_codestream(container.codestream, metadata_bytes)?;
 
-    validate_ihdr_matches_codestream(image_header, &parsed.siz)?;
-    validate_component_metadata(image_header, &file_metadata, &parsed.siz)?;
-    if payload_kind == CompressedPayloadKind::JphFile && !parsed.cod.high_throughput {
+    validate_ihdr_matches_codestream(image_header, parsed.header.dimensions)?;
+    validate_component_metadata(image_header, &file_metadata, parsed.components())?;
+    validate_file_kind(payload_kind, parsed.header.high_throughput)?;
+    parsed.file_metadata = Some(file_metadata);
+    Ok(parsed)
+}
+
+pub(super) fn validate_file_kind(
+    payload_kind: CompressedPayloadKind,
+    high_throughput: bool,
+) -> Result<(), J2kError> {
+    if payload_kind != super::file_kind_for_codestream(high_throughput) {
         return Err(J2kError::InvalidBox {
             offset: 0,
-            what: "JPH file type requires an HTJ2K codestream",
-        });
-    }
-    if payload_kind == CompressedPayloadKind::Jp2File && parsed.cod.high_throughput {
-        return Err(J2kError::InvalidBox {
-            offset: 0,
-            what: "JP2 file type must not wrap an HTJ2K codestream; use JPH",
+            what: if high_throughput {
+                "JP2 file type must not wrap an HTJ2K codestream; use JPH"
+            } else {
+                "JPH file type requires an HTJ2K codestream"
+            },
         });
     }
 
-    let colorspace = primary_colorspace_from_file_metadata(&file_metadata);
-    let (info, transfer_syntax, components) = parsed.into_parts(colorspace);
-    Ok(ParsedImageInfo {
-        info,
-        transfer_syntax,
-        payload_kind,
-        components,
-        file_metadata: Some(file_metadata),
-    })
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -113,7 +111,7 @@ struct Jp2ImageHeader {
     bits_per_component: Option<J2kComponentInfo>,
 }
 
-fn payload_kind_from_native(file_kind: Jp2FileKind) -> CompressedPayloadKind {
+pub(super) fn payload_kind_from_native(file_kind: Jp2FileKind) -> CompressedPayloadKind {
     match file_kind {
         Jp2FileKind::Jp2 => CompressedPayloadKind::Jp2File,
         Jp2FileKind::Jph => CompressedPayloadKind::JphFile,
@@ -133,8 +131,16 @@ fn image_header_from_native(header: Jp2ImageHeaderMetadata) -> Jp2ImageHeader {
 fn file_metadata_from_native(
     metadata: Jp2FileMetadata,
 ) -> Result<(J2kFileMetadata, usize), J2kError> {
-    let mut budget =
-        ParseAllocationBudget::from_live_bytes(native_metadata_allocated_bytes(&metadata)?)?;
+    file_metadata_beside(metadata, 0)
+}
+
+pub(super) fn file_metadata_beside(
+    metadata: Jp2FileMetadata,
+    retained: usize,
+) -> Result<(J2kFileMetadata, usize), J2kError> {
+    let mut live = native_metadata_allocated_bytes(&metadata)?;
+    checked_add_bytes(&mut live, retained, "JPEG 2000 inspection metadata")?;
+    let mut budget = ParseAllocationBudget::from_live_bytes(live)?;
     let Jp2FileMetadata {
         bits_per_component,
         color_specs,
@@ -157,7 +163,7 @@ fn file_metadata_from_native(
         has_channel_definition,
     };
     let allocated_bytes = metadata_allocated_bytes(&metadata)?;
-    if allocated_bytes != budget.live_bytes() {
+    if budget.live_bytes().checked_sub(retained) != Some(allocated_bytes) {
         return Err(J2kError::InternalInvariant {
             what: "JP2 facade metadata allocation accounting mismatch",
         });
@@ -405,7 +411,9 @@ pub(super) fn metadata_allocated_bytes(metadata: &J2kFileMetadata) -> Result<usi
     Ok(bytes)
 }
 
-fn primary_colorspace_from_file_metadata(metadata: &J2kFileMetadata) -> Option<Colorspace> {
+pub(super) fn primary_colorspace_from_file_metadata(
+    metadata: &J2kFileMetadata,
+) -> Option<Colorspace> {
     metadata
         .color_specs
         .first()
@@ -422,9 +430,9 @@ fn primary_colorspace_from_file_metadata(metadata: &J2kFileMetadata) -> Option<C
 
 fn validate_ihdr_matches_codestream(
     ihdr: Jp2ImageHeader,
-    siz: &super::ParsedSiz,
+    dimensions: (u32, u32),
 ) -> Result<(), J2kError> {
-    if (ihdr.width, ihdr.height) != siz.dimensions {
+    if (ihdr.width, ihdr.height) != dimensions {
         return Err(J2kError::InvalidBox {
             offset: ihdr.offset,
             what: "ihdr dimensions must match codestream image dimensions",
@@ -436,9 +444,9 @@ fn validate_ihdr_matches_codestream(
 fn validate_component_metadata(
     ihdr: Jp2ImageHeader,
     metadata: &J2kFileMetadata,
-    siz: &super::ParsedSiz,
+    components: impl ExactSizeIterator<Item = J2kComponentInfo>,
 ) -> Result<(), J2kError> {
-    let codestream_count = siz.component_info.len();
+    let codestream_count = components.len();
     if codestream_count != usize::from(ihdr.components) {
         return Err(J2kError::InvalidBox {
             offset: ihdr.offset,
@@ -453,8 +461,8 @@ fn validate_component_metadata(
                 what: "bpcc must not be present when ihdr bpc is explicit",
             });
         }
-        for component in &siz.component_info {
-            if !same_component_precision(*component, descriptor) {
+        for component in components {
+            if !same_component_precision(component, descriptor) {
                 return Err(J2kError::InvalidBox {
                     offset: ihdr.offset,
                     what: "ihdr bpc must match codestream component precision",
@@ -468,8 +476,8 @@ fn validate_component_metadata(
                 what: "bpcc component count must match ihdr component count",
             });
         }
-        for (component, descriptor) in siz.component_info.iter().zip(&metadata.bits_per_component) {
-            if !same_component_precision(*component, *descriptor) {
+        for (component, descriptor) in components.zip(&metadata.bits_per_component) {
+            if !same_component_precision(component, *descriptor) {
                 return Err(J2kError::InvalidBox {
                     offset: ihdr.offset,
                     what: "bpcc entries must match codestream component precision",

@@ -2,20 +2,33 @@
 
 use super::{
     allocation::{capacity_bytes, checked_add_bytes, ParseAllocationBudget},
-    ParsedCod, ParsedSiz,
+    CodestreamHeader, ParsedImageInfo,
 };
-use crate::J2kComponentInfo;
-use crate::J2kError;
+use crate::{J2kComponentInfo, J2kError, J2kFileMetadata};
 use j2k_core::{InputError, TileLayout, Unsupported};
 use j2k_native::{
     inspect_j2k_codestream_header, looks_like_j2k_codestream, J2kCodestreamComponentHeader,
     J2kCodestreamHeaderError, J2kCodestreamHeaderMetadata,
 };
 
-#[derive(Debug)]
-pub(crate) struct CodestreamInfo {
-    pub(crate) siz: ParsedSiz,
-    pub(crate) cod: ParsedCod,
+/// Standalone inspection keeps the native descriptors until a caller asks
+/// for owned support metadata. A summary only borrows them for validation.
+pub(super) struct InspectedImage {
+    pub(super) header: CodestreamHeader,
+    pub(super) file_metadata: Option<J2kFileMetadata>,
+    components: Vec<J2kCodestreamComponentHeader>,
+    budget: ParseAllocationBudget,
+}
+
+impl InspectedImage {
+    pub(super) fn components(&self) -> impl ExactSizeIterator<Item = J2kComponentInfo> + '_ {
+        self.components.iter().copied().map(component_info)
+    }
+
+    pub(super) fn into_parsed(mut self) -> Result<ParsedImageInfo, J2kError> {
+        let components = collect_components(self.components.into_iter(), &mut self.budget)?;
+        Ok(self.header.into_parsed(components, self.file_metadata))
+    }
 }
 
 pub(crate) fn looks_like_codestream(input: &[u8]) -> bool {
@@ -59,24 +72,27 @@ pub(crate) fn parse_coding_style(input: &[u8]) -> Result<crate::J2kCodingStyle, 
     })
 }
 
-pub(crate) fn parse_codestream(
+impl From<&J2kCodestreamHeaderMetadata> for CodestreamHeader {
+    fn from(header: &J2kCodestreamHeaderMetadata) -> Self {
+        Self {
+            dimensions: header.dimensions,
+            components: header.components,
+            bit_depth: header.bit_depth,
+            tile_layout: tile_layout(header.tile_size, header.tile_count),
+            resolution_levels: header.resolution_levels,
+            has_mct: header.has_mct,
+            reversible: header.reversible,
+            high_throughput: header.high_throughput,
+        }
+    }
+}
+
+pub(super) fn inspect_codestream(
     input: &[u8],
     retained_bytes: usize,
-) -> Result<CodestreamInfo, J2kError> {
-    let header = inspect_j2k_codestream_header(input).map_err(map_header_error)?;
-    let J2kCodestreamHeaderMetadata {
-        dimensions,
-        components,
-        bit_depth,
-        tile_size,
-        tile_count,
-        component_info,
-        resolution_levels,
-        has_mct,
-        reversible,
-        high_throughput,
-    } = header;
-    let source_capacity = component_info.capacity();
+) -> Result<InspectedImage, J2kError> {
+    let metadata = inspect_j2k_codestream_header(input).map_err(map_header_error)?;
+    let source_capacity = metadata.component_info.capacity();
     let source_bytes = capacity_bytes::<J2kCodestreamComponentHeader>(
         source_capacity,
         "native codestream component metadata",
@@ -87,39 +103,82 @@ pub(crate) fn parse_codestream(
         source_bytes,
         "JPEG 2000 inspection metadata",
     )?;
-    let mut budget = ParseAllocationBudget::from_live_bytes(live_bytes)?;
-    let mut facade_components =
-        budget.try_vec(component_info.len(), "codestream component metadata")?;
-    for component in component_info {
-        facade_components.push(J2kComponentInfo {
-            bit_depth: component.bit_depth,
-            signed: component.signed,
-            x_rsiz: component.x_rsiz,
-            y_rsiz: component.y_rsiz,
-        });
-    }
-    budget.release_capacity::<J2kCodestreamComponentHeader>(source_capacity)?;
-
-    Ok(CodestreamInfo {
-        siz: ParsedSiz {
-            dimensions,
-            components,
-            bit_depth,
-            tile_layout: TileLayout {
-                tile_width: tile_size.0,
-                tile_height: tile_size.1,
-                tiles_x: tile_count.0,
-                tiles_y: tile_count.1,
-            },
-            component_info: facade_components,
-        },
-        cod: ParsedCod {
-            resolution_levels,
-            has_mct,
-            reversible,
-            high_throughput,
-        },
+    Ok(InspectedImage {
+        header: CodestreamHeader::from(&metadata),
+        components: metadata.component_info,
+        file_metadata: None,
+        budget: ParseAllocationBudget::from_live_bytes(live_bytes)?,
     })
+}
+
+/// A view already owns a validated image. Copy the SIZ descriptors directly
+/// into the result, charging only that array beside the retained image.
+pub(super) fn from_image(
+    image: &j2k_native::Image<'_>,
+    retained_bytes: usize,
+    file_metadata: Option<(j2k_core::CompressedPayloadKind, J2kFileMetadata)>,
+) -> Result<ParsedImageInfo, J2kError> {
+    let header = image.codestream_header();
+    // The native file check also considers component overrides. Preserve the
+    // inspector's check against the main COD and CAP before offering passthrough.
+    let file_metadata = match file_metadata {
+        Some((kind, file)) => {
+            super::boxes::validate_file_kind(kind, header.high_throughput)?;
+            Some(file)
+        }
+        None => None,
+    };
+    let mut budget = ParseAllocationBudget::from_live_bytes(retained_bytes)?;
+    let component_info = collect_components(header.components(), &mut budget)?;
+    let components = u16::try_from(component_info.len()).map_err(|_| J2kError::InvalidSiz {
+        what: "component count exceeds JPEG 2000 limit",
+    })?;
+    let bit_depth = component_info
+        .iter()
+        .map(|c| c.bit_depth)
+        .max()
+        .unwrap_or(0);
+    let header = CodestreamHeader {
+        dimensions: image.image_area_size(),
+        components,
+        bit_depth,
+        tile_layout: tile_layout(image.tile_grid().1, header.tile_count()),
+        resolution_levels: header.resolution_levels,
+        has_mct: header.has_mct,
+        reversible: header.reversible,
+        high_throughput: header.high_throughput,
+    };
+    Ok(header.into_parsed(component_info, file_metadata))
+}
+
+fn tile_layout(
+    (tile_width, tile_height): (u32, u32),
+    (tiles_x, tiles_y): (u32, u32),
+) -> TileLayout {
+    TileLayout {
+        tile_width,
+        tile_height,
+        tiles_x,
+        tiles_y,
+    }
+}
+
+fn collect_components(
+    source: impl ExactSizeIterator<Item = J2kCodestreamComponentHeader>,
+    budget: &mut ParseAllocationBudget,
+) -> Result<Vec<J2kComponentInfo>, J2kError> {
+    let mut components = budget.try_vec(source.len(), "codestream component metadata")?;
+    components.extend(source.map(component_info));
+    Ok(components)
+}
+
+fn component_info(component: J2kCodestreamComponentHeader) -> J2kComponentInfo {
+    J2kComponentInfo {
+        bit_depth: component.bit_depth,
+        signed: component.signed,
+        x_rsiz: component.x_rsiz,
+        y_rsiz: component.y_rsiz,
+    }
 }
 
 fn map_header_error(error: J2kCodestreamHeaderError) -> J2kError {

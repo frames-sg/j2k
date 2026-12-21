@@ -5,7 +5,7 @@ mod boxes;
 mod codestream;
 
 use self::boxes::{extract_jp2_codestream_payload, parse_jp2};
-use self::codestream::{parse_codestream, CodestreamInfo};
+use self::codestream::{inspect_codestream, InspectedImage};
 use crate::{
     DecodeSettings, J2kComponentInfo, J2kDecodeControl, J2kError, J2kFileMetadata, J2kSupportInfo,
 };
@@ -14,7 +14,8 @@ use j2k_core::{
 };
 
 pub(crate) fn parse_info(input: &[u8]) -> Result<Info, J2kError> {
-    Ok(parse_image_info(input)?.info)
+    let image = inspect_image(input, DecodeSettings::strict(), None)?;
+    Ok(image.header.info(image.file_metadata.as_ref()))
 }
 
 pub(crate) fn parse_image_info(input: &[u8]) -> Result<ParsedImageInfo, J2kError> {
@@ -28,7 +29,7 @@ pub(crate) fn parse_image_info_with_settings(
     input: &[u8],
     settings: DecodeSettings,
 ) -> Result<ParsedImageInfo, J2kError> {
-    parse_image_info_with(input, settings, None)
+    inspect_image(input, settings, None)?.into_parsed()
 }
 
 /// [`parse_image_info_with_settings`] within one operation's working
@@ -41,35 +42,75 @@ pub(crate) fn parse_image_info_with_control(
     control: &J2kDecodeControl,
     live_bytes: usize,
 ) -> Result<ParsedImageInfo, J2kError> {
+    with_inspection_control(control, || {
+        inspect_image(input, settings, Some((control, live_bytes)))?.into_parsed()
+    })
+}
+
+/// The native image has already checked the boxes against the codestream.
+/// Export only the metadata the view owns, beside the retained decoder state.
+pub(crate) fn image_info_from_parsed(
+    image: &j2k_native::Image<'_>,
+    control: Option<&J2kDecodeControl>,
+) -> Result<ParsedImageInfo, J2kError> {
+    let collect = || {
+        let native = control.map_or_else(
+            j2k_native::DecodeOperationControl::default,
+            J2kDecodeControl::to_native,
+        );
+        let mut live = image
+            .retained_allocation_bytes()
+            .and_then(|bytes| native.baseline(bytes))
+            .map_err(J2kError::from_native_decode_error)?;
+        let file_metadata = image
+            .jp2_file_metadata(&native)
+            .map_err(J2kError::from_native_decode_error)?
+            .map(|(kind, metadata)| {
+                let (file, bytes) = boxes::file_metadata_beside(metadata, live)?;
+                allocation::checked_add_bytes(&mut live, bytes, "JPEG 2000 inspection metadata")?;
+                Ok::<_, J2kError>((boxes::payload_kind_from_native(kind), file))
+            })
+            .transpose()?;
+        codestream::from_image(image, live, file_metadata)
+    };
+    match control {
+        Some(control) => with_inspection_control(control, collect),
+        None => collect(),
+    }
+}
+
+fn with_inspection_control(
+    control: &J2kDecodeControl,
+    inspect: impl FnOnce() -> Result<ParsedImageInfo, J2kError>,
+) -> Result<ParsedImageInfo, J2kError> {
     control.check_cancelled()?;
-    let parsed =
-        parse_image_info_with(input, settings, Some((control, live_bytes))).map_err(|error| {
-            match error {
-                // Facade inspection charges the same default ceiling the working
-                // allowance lowers; report it as that operation's resource limit.
-                J2kError::Buffer(j2k_core::BufferError::AllocationTooLarge {
-                    requested,
-                    cap: j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
+    let parsed = inspect().map_err(|error| {
+        match error {
+            // Facade inspection charges the same default ceiling the working
+            // allowance lowers; report it as that operation's resource limit.
+            J2kError::Buffer(j2k_core::BufferError::AllocationTooLarge {
+                requested,
+                cap: j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
+                what,
+            }) if control.working_baseline() != 0 => {
+                control.native_error(j2k_native::DecodeError::AllocationTooLarge {
                     what,
-                }) if control.working_baseline() != 0 => {
-                    control.native_error(j2k_native::DecodeError::AllocationTooLarge {
-                        what,
-                        requested,
-                        cap: j2k_native::DEFAULT_MAX_DECODE_BYTES,
-                    })
-                }
-                error => control.normalize_error(error),
+                    requested,
+                    cap: j2k_native::DEFAULT_MAX_DECODE_BYTES,
+                })
             }
-        })?;
+            error => control.normalize_error(error),
+        }
+    })?;
     control.check_cancelled()?;
     Ok(parsed)
 }
 
-fn parse_image_info_with(
+fn inspect_image(
     input: &[u8],
     settings: DecodeSettings,
     control: Option<(&J2kDecodeControl, usize)>,
-) -> Result<ParsedImageInfo, J2kError> {
+) -> Result<InspectedImage, J2kError> {
     if boxes::looks_like_jp2(input) {
         return parse_jp2(input, settings, control);
     }
@@ -77,15 +118,7 @@ fn parse_image_info_with(
         let live_bytes = control.map_or(0, |(control, live_bytes)| {
             control.working_baseline().saturating_add(live_bytes)
         });
-        let parsed = parse_codestream(input, live_bytes)?;
-        let (info, transfer_syntax, components) = parsed.into_parts(None);
-        return Ok(ParsedImageInfo {
-            info,
-            transfer_syntax,
-            payload_kind: CompressedPayloadKind::Jpeg2000Codestream,
-            components,
-            file_metadata: None,
-        });
+        return inspect_codestream(input, live_bytes);
     }
     Err(J2kError::Unsupported(Unsupported {
         what: "input is not a JP2 container or raw JPEG 2000 codestream",
@@ -196,6 +229,18 @@ impl ParsedImageInfo {
     }
 }
 
+/// The JP2-family file a codestream belongs in: JPH when it is HTJ2K, as
+/// [`j2k_native::J2kCodestreamHeaderMetadata::high_throughput`] reports it,
+/// JP2 otherwise. Native decoding applies the same rule to the files it
+/// opens.
+const fn file_kind_for_codestream(high_throughput: bool) -> CompressedPayloadKind {
+    if high_throughput {
+        CompressedPayloadKind::JphFile
+    } else {
+        CompressedPayloadKind::Jp2File
+    }
+}
+
 fn infer_colorspace(components: u16, has_mct: bool, reversible: bool) -> Colorspace {
     match (components, has_mct, reversible) {
         (1, _, _) => Colorspace::SGray,
@@ -207,53 +252,58 @@ fn infer_colorspace(components: u16, has_mct: bool, reversible: bool) -> Colorsp
 }
 
 #[derive(Debug)]
-struct ParsedSiz {
+struct CodestreamHeader {
     dimensions: (u32, u32),
     components: u16,
     bit_depth: u8,
     tile_layout: TileLayout,
-    component_info: Vec<J2kComponentInfo>,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct ParsedCod {
     resolution_levels: u8,
     has_mct: bool,
     reversible: bool,
     high_throughput: bool,
 }
 
-impl CodestreamInfo {
-    fn into_parts(
-        self,
-        colorspace: Option<Colorspace>,
-    ) -> (Info, CompressedTransferSyntax, Vec<J2kComponentInfo>) {
-        let Self { siz, cod } = self;
-        let ParsedSiz {
-            dimensions,
-            components,
-            bit_depth,
-            tile_layout,
-            component_info,
-        } = siz;
-        let info = Info {
-            dimensions,
-            components,
-            colorspace: colorspace
-                .unwrap_or_else(|| infer_colorspace(components, cod.has_mct, cod.reversible)),
-            bit_depth,
-            tile_layout: Some(tile_layout),
+impl CodestreamHeader {
+    fn info(&self, file_metadata: Option<&J2kFileMetadata>) -> Info {
+        let colorspace = file_metadata.and_then(boxes::primary_colorspace_from_file_metadata);
+        Info {
+            dimensions: self.dimensions,
+            components: self.components,
+            colorspace: colorspace.unwrap_or_else(|| {
+                infer_colorspace(self.components, self.has_mct, self.reversible)
+            }),
+            bit_depth: self.bit_depth,
+            tile_layout: Some(self.tile_layout),
             coded_unit_layout: None,
             restart_interval: None,
-            resolution_levels: cod.resolution_levels,
+            resolution_levels: self.resolution_levels,
+        }
+    }
+
+    fn into_parsed(
+        self,
+        components: Vec<J2kComponentInfo>,
+        file_metadata: Option<J2kFileMetadata>,
+    ) -> ParsedImageInfo {
+        // Both inspection and decoding have checked the file brand against the header.
+        let payload_kind = if file_metadata.is_some() {
+            file_kind_for_codestream(self.high_throughput)
+        } else {
+            CompressedPayloadKind::Jpeg2000Codestream
         };
-        let transfer_syntax = match (cod.high_throughput, cod.reversible) {
+        let transfer_syntax = match (self.high_throughput, self.reversible) {
             (false, true) => CompressedTransferSyntax::Jpeg2000Lossless,
             (false, false) => CompressedTransferSyntax::Jpeg2000Lossy,
             (true, true) => CompressedTransferSyntax::HtJpeg2000Lossless,
             (true, false) => CompressedTransferSyntax::HtJpeg2000Lossy,
         };
-        (info, transfer_syntax, component_info)
+        ParsedImageInfo {
+            info: self.info(file_metadata.as_ref()),
+            transfer_syntax,
+            payload_kind,
+            components,
+            file_metadata,
+        }
     }
 }
 
