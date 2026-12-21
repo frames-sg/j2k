@@ -33,6 +33,17 @@ pub use plan::{
 mod srgb8;
 mod traits;
 
+fn open_image<'a>(
+    input: &'a [u8],
+    settings: DecodeSettings,
+    control: Option<&J2kDecodeControl>,
+) -> Result<Image<'a>, J2kError> {
+    match control {
+        None => backend_image(input, settings, None),
+        Some(control) => crate::backend::image_for_operation(input, settings, 0, 0, Some(control)),
+    }
+}
+
 /// Borrowed parse result for a JP2 or raw JPEG 2000 / HTJ2K codestream.
 ///
 /// Use this when a caller wants to inspect metadata once and build a decoder
@@ -95,12 +106,7 @@ impl<'a> J2kView<'a> {
         settings: DecodeSettings,
         control: Option<&J2kDecodeControl>,
     ) -> Result<Self, J2kError> {
-        let image = match control {
-            None => backend_image(input, settings, None)?,
-            Some(control) => {
-                crate::backend::image_for_operation(input, settings, 0, 0, Some(control))?
-            }
-        };
+        let image = open_image(input, settings, control)?;
         let support_info =
             crate::parse::image_info_from_parsed(&image, control)?.into_support_info();
         Ok(Self {
@@ -156,8 +162,7 @@ impl<'a> J2kView<'a> {
 pub struct J2kDecoder<'a> {
     bytes: &'a [u8],
     info: Info,
-    // Classification needs the file metadata while the view owns it. Keep
-    // only the layout or the refusal, without retaining a second ICC profile.
+    // Retain just the original layout or its refusal across changes of scale.
     native_output: Result<crate::BatchGroupInfo, crate::BatchItemError>,
     reference_grid: J2kReferenceGrid,
     image: Option<Image<'a>>,
@@ -279,7 +284,7 @@ impl<'a> J2kDecoder<'a> {
     /// # Errors
     /// Returns [`J2kError`] for unsupported or malformed input.
     pub fn new(input: &'a [u8]) -> Result<Self, J2kError> {
-        Self::from_view(J2kView::parse(input)?)
+        Self::new_with_settings(input, DecodeSettings::default())
     }
 
     /// Create a decoder with a per-image validation policy.
@@ -291,7 +296,7 @@ impl<'a> J2kDecoder<'a> {
     /// # Errors
     /// Returns [`J2kError`] for unsupported or malformed input.
     pub fn new_with_settings(input: &'a [u8], settings: DecodeSettings) -> Result<Self, J2kError> {
-        Self::from_view(J2kView::parse_with_settings(input, settings)?)
+        Self::open(input, settings, None)
     }
 
     /// Create a decoder with a per-image validation policy, parsing it under
@@ -308,7 +313,7 @@ impl<'a> J2kDecoder<'a> {
         settings: DecodeSettings,
         control: &J2kDecodeControl,
     ) -> Result<Self, J2kError> {
-        Self::from_view(J2kView::parse_with_control(input, settings, control)?)
+        Self::open(input, settings, Some(control))
     }
 
     /// Create a decoder from a previously parsed [`J2kView`].
@@ -316,27 +321,60 @@ impl<'a> J2kDecoder<'a> {
     /// # Errors
     /// Returns [`J2kError`] if the parsed view cannot be promoted to a decoder.
     pub fn from_view(view: J2kView<'a>) -> Result<Self, J2kError> {
-        Ok(Self {
-            bytes: view.bytes,
-            native_output: crate::BatchGroupInfo::classify_native_output(
-                &view.support_info,
-                view.support_info.info.dimensions,
-                crate::BatchDecodeOptions {
-                    settings: view.settings,
-                    ..crate::BatchDecodeOptions::default()
-                },
-            ),
-            info: view.support_info.info,
-            reference_grid: view.reference_grid,
-            image: Some(view.image),
+        let output = crate::BatchGroupInfo::classify_native_output(
+            &view.support_info,
+            view.support_info.info.dimensions,
+            crate::BatchDecodeOptions {
+                settings: view.settings,
+                ..crate::BatchDecodeOptions::default()
+            },
+        );
+        Ok(Self::from_parts(
+            view.bytes,
+            view.settings,
+            view.image,
+            view.support_info.info,
+            output,
+            view.reference_grid,
+        ))
+    }
+
+    fn open(
+        input: &'a [u8],
+        settings: DecodeSettings,
+        control: Option<&J2kDecodeControl>,
+    ) -> Result<Self, J2kError> {
+        let image = open_image(input, settings, control)?;
+        let (info, output) = crate::parse::decoder_info(&image, settings)?;
+        if let Some(control) = control {
+            control.check_cancelled()?;
+        }
+        let grid = J2kReferenceGrid::of_native(&image, info.dimensions);
+        Ok(Self::from_parts(input, settings, image, info, output, grid))
+    }
+
+    fn from_parts(
+        bytes: &'a [u8],
+        settings: DecodeSettings,
+        image: Image<'a>,
+        info: Info,
+        native_output: Result<crate::BatchGroupInfo, crate::BatchItemError>,
+        reference_grid: J2kReferenceGrid,
+    ) -> Self {
+        Self {
+            bytes,
+            native_output,
+            info,
+            reference_grid,
+            image: Some(image),
             image_reduction_levels: 0,
             source_max_reduction_levels: None,
             preparation_cache_limit_bytes: j2k_native::DEFAULT_MAX_DECODE_BYTES,
             preparation_cache_stats: j2k_core::CacheStats::default(),
-            settings: view.settings,
+            settings,
             native_context: j2k_native::DecoderContext::default(),
             full_decode_planes_budget: None,
-        })
+        }
     }
 
     /// Header-derived image metadata.

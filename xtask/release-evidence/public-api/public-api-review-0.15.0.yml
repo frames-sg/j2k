@@ -102,10 +102,10 @@ reviews:
   j2k-native:
     removed_fingerprint: "none"
     added_fingerprint: "fnv1a64:7b8e61d65f23599d"
-    hidden_count: 661
-    hidden_fingerprint: "fnv1a64:6b0ca7926435507a"
+    hidden_count: 667
+    hidden_fingerprint: "fnv1a64:710d204a921ccf69"
     rationale: "Compared the complete ordinary API inventory against v0.14.0. Adds partial-codestream decoding: DecodeSettings::partial_codestream (recorded in the break ledger for struct literals), DecodeSettings::with_partial_codestream, Image::codestream_completeness with CodestreamCompleteness, and IncompleteCodestream on the existing non-exhaustive DecodingError and DecodeErrorClass enums. With the setting off, decoding is unchanged. Adds EncodeOptions::max_host_allocation_bytes (also recorded for struct literals); None keeps the previous 512 MiB per-phase cap. Adds output_sampling to the non-exhaustive J2kCodestreamReferenceGrid so callers can distinguish a shared component grid from the image area. No existing item is removed or changed."
-    hidden_rationale: "Adds Image::reversible_transforms_fit_f32, which lets sibling GPU adapters reject streams whose header does not bound reversible transforms in f32. Adds Image::image_area_size and Image::output_sampling so the facade can preserve the full reference-grid area while sizing shared-sampling output on the component grid. No hidden item is removed or changed. The facade borrows validated SIZ and COD fields through Image::codestream_header and copies retained file metadata under the operation budget with Image::jp2_file_metadata. The bindings read main COD defaults from Image::coding_style without walking the same header again. CUDA and Metal use idwt_required_regions for the same per-level wavelet support and band order."
+    hidden_rationale: "Adds Image::reversible_transforms_fit_f32, which lets sibling GPU adapters reject streams whose header does not bound reversible transforms in f32. Adds Image::image_area_size and Image::output_sampling so the facade can preserve the full reference-grid area while sizing shared-sampling output on the component grid. No hidden item is removed or changed. The facade borrows validated SIZ and COD fields through Image::codestream_header and copies retained file metadata under the operation budget with Image::jp2_file_metadata. The bindings read main COD defaults from Image::coding_style without walking the same header again. CUDA and Metal use idwt_required_regions for the same per-level wavelet support and band order. Jp2OutputMetadata borrows the file layout while constructing a decoder."
   j2k-jpeg:
     removed_fingerprint: "none"
     added_fingerprint: "fnv1a64:6366475daaaf3f93"

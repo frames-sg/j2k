@@ -448,23 +448,79 @@ pub(in crate::owned_batch) fn batch_group_info(
     dimensions: (u32, u32),
     options: BatchDecodeOptions,
 ) -> Result<BatchGroupInfo, BatchItemError> {
-    let Some(first) = support.components.first().copied() else {
+    let file = support.file_metadata.as_ref().map(|metadata| {
+        let mapped = metadata.has_palette
+            || metadata.has_component_mapping
+            || metadata.palette.is_some()
+            || !metadata.component_mappings.is_empty()
+            || metadata.has_icc_profile();
+        file_channels(mapped, metadata.channel_definitions.iter().copied())
+    });
+    group_for_layout(
+        &support.info,
+        support.transfer_syntax,
+        support.payload_kind,
+        support.components.iter().copied(),
+        file,
+        dimensions,
+        options,
+    )
+}
+
+impl BatchGroupInfo {
+    pub(crate) fn for_decoder(
+        info: &j2k_core::Info,
+        syntax: CompressedTransferSyntax,
+        kind: j2k_core::CompressedPayloadKind,
+        components: impl Iterator<Item = crate::J2kComponentInfo>,
+        file: Option<j2k_native::Jp2OutputMetadata<'_>>,
+        settings: crate::DecodeSettings,
+    ) -> Result<Self, BatchItemError> {
+        let file = file.map(|metadata| {
+            file_channels(
+                metadata.has_mapping_or_profile(),
+                metadata
+                    .channel_definitions()
+                    .map(crate::parse::channel_definition_from_native),
+            )
+        });
+        group_for_layout(
+            info,
+            syntax,
+            kind,
+            components,
+            file,
+            info.dimensions,
+            BatchDecodeOptions {
+                settings,
+                ..BatchDecodeOptions::default()
+            },
+        )
+    }
+}
+
+fn group_for_layout(
+    info: &j2k_core::Info,
+    transfer_syntax: CompressedTransferSyntax,
+    payload_kind: j2k_core::CompressedPayloadKind,
+    mut components: impl Iterator<Item = crate::J2kComponentInfo>,
+    file: Option<FileChannels>,
+    dimensions: (u32, u32),
+    options: BatchDecodeOptions,
+) -> Result<BatchGroupInfo, BatchItemError> {
+    let Some(first) = components.next() else {
         return Err(nonrepresentable(
             NonRepresentableReason::UnsupportedComponentCount,
         ));
     };
-    if support
-        .components
-        .iter()
-        .any(|component| component.bit_depth != first.bit_depth)
-    {
-        return Err(nonrepresentable(NonRepresentableReason::MixedPrecision));
+    let mut mixed_signedness = false;
+    for component in components {
+        if component.bit_depth != first.bit_depth {
+            return Err(nonrepresentable(NonRepresentableReason::MixedPrecision));
+        }
+        mixed_signedness |= component.signed != first.signed;
     }
-    if support
-        .components
-        .iter()
-        .any(|component| component.signed != first.signed)
-    {
+    if mixed_signedness {
         return Err(nonrepresentable(NonRepresentableReason::MixedSignedness));
     }
     // When components use different sampling, decode replicates the
@@ -479,7 +535,7 @@ pub(in crate::owned_batch) fn batch_group_info(
         ));
     }
 
-    let (color, alpha) = representable_batch_color(support, options.settings)?;
+    let (color, alpha) = representable_batch_color(info, file, options.settings)?;
     let sample_type = if first.signed {
         NativeSampleType::I16
     } else if first.bit_depth <= 8 {
@@ -487,7 +543,7 @@ pub(in crate::owned_batch) fn batch_group_info(
     } else {
         NativeSampleType::U16
     };
-    let (route, transform) = match support.transfer_syntax {
+    let (route, transform) = match transfer_syntax {
         CompressedTransferSyntax::Jpeg2000Lossless => (
             BatchCodecRoute::Classic,
             BatchWaveletTransform::Reversible53,
@@ -514,11 +570,11 @@ pub(in crate::owned_batch) fn batch_group_info(
         signed: first.signed,
         sample_type,
         layout: options.layout,
-        colorspace: support.info.colorspace,
+        colorspace: info.colorspace,
         route,
         transform,
-        transfer_syntax: support.transfer_syntax,
-        payload_kind: support.payload_kind,
+        transfer_syntax,
+        payload_kind,
     })
 }
 
@@ -560,77 +616,85 @@ pub(in crate::owned_batch) fn reconcile_codec_plan_metadata(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum FileChannels {
+    Mapped,
+    Implicit,
+    Rgb,
+    Rgba(BatchAlpha),
+    Other,
+}
+
+fn file_channels(
+    mapped: bool,
+    mut definitions: impl ExactSizeIterator<Item = crate::J2kChannelDefinition> + DoubleEndedIterator,
+) -> FileChannels {
+    if mapped {
+        return FileChannels::Mapped;
+    }
+    let alpha = match definitions.len() {
+        0 => return FileChannels::Implicit,
+        3 => None,
+        4 => definitions.next_back(),
+        _ => return FileChannels::Other,
+    };
+    if !definitions.enumerate().all(|(index, definition)| {
+        definition.channel_index == u16::try_from(index).unwrap_or(u16::MAX)
+            && definition.channel_type == crate::J2kChannelType::Color
+            && definition.association
+                == crate::J2kChannelAssociation::Color {
+                    index: u16::try_from(index + 1).unwrap_or(u16::MAX),
+                }
+    }) {
+        return FileChannels::Other;
+    }
+    let Some(alpha) = alpha else {
+        return FileChannels::Rgb;
+    };
+    if alpha.channel_index != 3 || alpha.association != crate::J2kChannelAssociation::WholeImage {
+        return FileChannels::Other;
+    }
+    match alpha.channel_type {
+        crate::J2kChannelType::Opacity => FileChannels::Rgba(BatchAlpha::Straight),
+        crate::J2kChannelType::PremultipliedOpacity => {
+            FileChannels::Rgba(BatchAlpha::Premultiplied)
+        }
+        _ => FileChannels::Other,
+    }
+}
+
 fn representable_batch_color(
-    support: &J2kSupportInfo,
+    info: &j2k_core::Info,
+    file: Option<FileChannels>,
     settings: crate::DecodeSettings,
 ) -> Result<(BatchColor, BatchAlpha), BatchItemError> {
-    let file_metadata = support.file_metadata.as_ref();
-    if file_metadata.is_some_and(|metadata| {
-        metadata.has_palette
-            || metadata.has_component_mapping
-            || metadata.palette.is_some()
-            || !metadata.component_mappings.is_empty()
-            || metadata.has_icc_profile()
-    }) || support.info.colorspace == Colorspace::IccTagged
-    {
+    if matches!(file, Some(FileChannels::Mapped)) || info.colorspace == Colorspace::IccTagged {
         return Err(nonrepresentable(NonRepresentableReason::UnsupportedColor));
     }
 
-    match (support.component_count(), support.info.colorspace) {
+    match (info.components, info.colorspace) {
         (1, Colorspace::Grayscale | Colorspace::SGray) => Ok((BatchColor::Gray, BatchAlpha::None)),
         (3, Colorspace::Rgb | Colorspace::SRgb | Colorspace::Rct | Colorspace::Ict)
-            if file_metadata.is_none_or(|metadata| {
-                metadata.channel_definitions.is_empty()
-                    || has_identity_rgb_channel_definitions(&metadata.channel_definitions)
-            }) =>
+            if matches!(
+                file,
+                None | Some(FileChannels::Implicit | FileChannels::Rgb)
+            ) =>
         {
             Ok((BatchColor::Rgb, BatchAlpha::None))
         }
-        // A lenient decode takes a fourth component without channel
-        // definitions as straight alpha, as `j2k_native` infers it.
-        (4, Colorspace::Rgb | Colorspace::SRgb | Colorspace::Rct | Colorspace::Ict)
-            if settings.lenient_tolerance_enabled()
-                && file_metadata
-                    .is_some_and(|metadata| metadata.channel_definitions.is_empty()) =>
-        {
-            Ok((BatchColor::Rgba, BatchAlpha::Straight))
-        }
-        (4, Colorspace::Rgb | Colorspace::SRgb | Colorspace::Rct | Colorspace::Ict) => {
-            file_metadata
-                .and_then(|metadata| identity_rgba_alpha(&metadata.channel_definitions))
-                .map(|alpha| (BatchColor::Rgba, alpha))
-                .ok_or_else(|| nonrepresentable(NonRepresentableReason::UnsupportedColor))
-        }
+        (4, Colorspace::Rgb | Colorspace::SRgb | Colorspace::Rct | Colorspace::Ict) => match file {
+            Some(FileChannels::Rgba(alpha)) => Ok((BatchColor::Rgba, alpha)),
+            // A lenient decoder infers straight alpha only for a file without CDEF.
+            Some(FileChannels::Implicit) if settings.lenient_tolerance_enabled() => {
+                Ok((BatchColor::Rgba, BatchAlpha::Straight))
+            }
+            _ => Err(nonrepresentable(NonRepresentableReason::UnsupportedColor)),
+        },
         (1 | 3 | 4, _) => Err(nonrepresentable(NonRepresentableReason::UnsupportedColor)),
         _ => Err(nonrepresentable(
             NonRepresentableReason::UnsupportedComponentCount,
         )),
     }
-}
-
-fn has_identity_rgb_channel_definitions(definitions: &[crate::J2kChannelDefinition]) -> bool {
-    definitions.len() == 3
-        && definitions.iter().enumerate().all(|(index, definition)| {
-            definition.channel_index == u16::try_from(index).unwrap_or(u16::MAX)
-                && definition.channel_type == crate::J2kChannelType::Color
-                && definition.association
-                    == crate::J2kChannelAssociation::Color {
-                        index: u16::try_from(index + 1).unwrap_or(u16::MAX),
-                    }
-        })
-}
-
-fn identity_rgba_alpha(definitions: &[crate::J2kChannelDefinition]) -> Option<BatchAlpha> {
-    let (alpha, rgb) = definitions.split_last()?;
-    let alpha_interpretation = match alpha.channel_type {
-        crate::J2kChannelType::Opacity => BatchAlpha::Straight,
-        crate::J2kChannelType::PremultipliedOpacity => BatchAlpha::Premultiplied,
-        _ => return None,
-    };
-    (has_identity_rgb_channel_definitions(rgb)
-        && alpha.channel_index == 3
-        && alpha.association == crate::J2kChannelAssociation::WholeImage)
-        .then_some(alpha_interpretation)
 }
 
 fn nonrepresentable(reason: NonRepresentableReason) -> BatchItemError {

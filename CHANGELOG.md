@@ -157,6 +157,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- Opening a decoder reads component and colour metadata directly from the
+  parsed image. It no longer copies ICC profiles or palettes into a temporary
+  inspection result.
+
 - Python inspection and the OpenJPEG-compatible CLI reuse the parsed JPEG
   2000 header. The C region API keeps its sRGB decoder through planning and
   output validation so the same operation opens the image once.

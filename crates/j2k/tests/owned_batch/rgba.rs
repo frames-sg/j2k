@@ -146,6 +146,13 @@ fn prepare_preserves_and_groups_straight_and_premultiplied_alpha_separately() {
     assert_eq!(prepared.groups()[0].info().alpha, BatchAlpha::Straight);
     assert_eq!(prepared.groups()[1].source_indices(), &[1]);
     assert_eq!(prepared.groups()[1].info().alpha, BatchAlpha::Premultiplied);
+    for group in prepared.groups() {
+        let mut decoder = j2k::J2kDecoder::new(group.images()[0].bytes()).unwrap();
+        let plan = decoder
+            .native_region_decode_plan(Rect::full(group.info().dimensions), 0)
+            .unwrap();
+        assert_eq!(&plan.samples, group.info());
+    }
 }
 
 #[test]

@@ -27,6 +27,55 @@ pub(crate) struct ImageBoxes {
     pub(crate) implicit_mapping: bool,
 }
 
+/// Borrowed box fields needed to classify a decoder's output layout.
+#[doc(hidden)]
+pub struct Jp2OutputMetadata<'a>(&'a ImageBoxes);
+
+impl crate::Image<'_> {
+    /// File brand and layout metadata, excluding a raw image's synthetic boxes.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn jp2_output_metadata(&self) -> Option<(super::Jp2FileKind, Jp2OutputMetadata<'_>)> {
+        self.boxes
+            .file_kind
+            .map(|kind| (kind, Jp2OutputMetadata(&self.boxes)))
+    }
+}
+
+impl Jp2OutputMetadata<'_> {
+    /// Each COLR box in file order, with its value if it uses an enumeration.
+    pub fn color_specifications(&self) -> impl Iterator<Item = Option<u32>> + '_ {
+        self.0
+            .color_specifications
+            .iter()
+            .map(|spec| spec.enumerated_value)
+    }
+
+    /// Whether output needs palette, component mapping or ICC handling.
+    #[must_use]
+    pub fn has_mapping_or_profile(&self) -> bool {
+        self.0.palette.is_some()
+            || self.0.component_mapping.is_some()
+            || self
+                .0
+                .color_specifications
+                .iter()
+                .any(|spec| matches!(spec.color_space, NativeColorSpace::Icc(_)))
+    }
+
+    /// Channel definitions in file order, without copying the CDEF box.
+    pub fn channel_definitions(
+        &self,
+    ) -> impl ExactSizeIterator<Item = Jp2ChannelDefinition> + DoubleEndedIterator + '_ {
+        self.0
+            .channel_definition
+            .as_ref()
+            .map_or(&[][..], |c| c.channel_definitions.as_slice())
+            .iter()
+            .map(public_channel_definition)
+    }
+}
+
 impl ImageBoxes {
     pub(crate) fn try_with_synthetic_color_specification(
         header: &crate::j2c::Header<'_>,

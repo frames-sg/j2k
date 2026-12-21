@@ -2,6 +2,7 @@
 
 mod allocation;
 mod boxes;
+pub(crate) use boxes::channel_definition_from_native;
 mod codestream;
 
 use self::boxes::{extract_jp2_codestream_payload, parse_jp2};
@@ -79,6 +80,38 @@ pub(crate) fn parse_batch_image(
         Some(control) => with_inspection_control(control, inspect),
         None => inspect(),
     }
+}
+
+/// Build just the summary and layout a decoder retains. Only a view needs
+/// to materialize owned component descriptors, palettes and ICC profiles.
+pub(crate) fn decoder_info(
+    image: &j2k_native::Image<'_>,
+    settings: DecodeSettings,
+) -> Result<(Info, Result<crate::BatchGroupInfo, crate::BatchItemError>), J2kError> {
+    let native = image.codestream_header();
+    let components = || native.components().map(codestream::component_info);
+    let header = codestream::image_header(image, &native, components())?;
+    let mut color = None;
+    let mut kind = CompressedPayloadKind::Jpeg2000Codestream;
+    let file = image.jp2_output_metadata();
+    if let Some((brand, layout)) = &file {
+        kind = boxes::payload_kind_from_native(*brand);
+        boxes::validate_file_kind(kind, header.high_throughput)?;
+        color = layout
+            .color_specifications()
+            .next()
+            .map(boxes::color_spec_space);
+    }
+    let info = header.info_with_color(color);
+    let output = crate::BatchGroupInfo::for_decoder(
+        &info,
+        header.transfer_syntax(),
+        kind,
+        components(),
+        file.map(|(_, file)| file),
+        settings,
+    );
+    Ok((info, output))
 }
 
 /// The native image has already checked the boxes against the codestream.
@@ -299,7 +332,10 @@ struct CodestreamHeader {
 
 impl CodestreamHeader {
     fn info(&self, file_metadata: Option<&J2kFileMetadata>) -> Info {
-        let colorspace = file_metadata.and_then(boxes::primary_colorspace_from_file_metadata);
+        self.info_with_color(file_metadata.and_then(boxes::primary_colorspace_from_file_metadata))
+    }
+
+    fn info_with_color(&self, colorspace: Option<Colorspace>) -> Info {
         Info {
             dimensions: self.dimensions,
             components: self.components,
@@ -314,6 +350,15 @@ impl CodestreamHeader {
         }
     }
 
+    fn transfer_syntax(&self) -> CompressedTransferSyntax {
+        match (self.high_throughput, self.reversible) {
+            (false, true) => CompressedTransferSyntax::Jpeg2000Lossless,
+            (false, false) => CompressedTransferSyntax::Jpeg2000Lossy,
+            (true, true) => CompressedTransferSyntax::HtJpeg2000Lossless,
+            (true, false) => CompressedTransferSyntax::HtJpeg2000Lossy,
+        }
+    }
+
     fn into_parsed(
         self,
         components: Vec<J2kComponentInfo>,
@@ -325,15 +370,9 @@ impl CodestreamHeader {
         } else {
             CompressedPayloadKind::Jpeg2000Codestream
         };
-        let transfer_syntax = match (self.high_throughput, self.reversible) {
-            (false, true) => CompressedTransferSyntax::Jpeg2000Lossless,
-            (false, false) => CompressedTransferSyntax::Jpeg2000Lossy,
-            (true, true) => CompressedTransferSyntax::HtJpeg2000Lossless,
-            (true, false) => CompressedTransferSyntax::HtJpeg2000Lossy,
-        };
         ParsedImageInfo {
             info: self.info(file_metadata.as_ref()),
-            transfer_syntax,
+            transfer_syntax: self.transfer_syntax(),
             payload_kind,
             components,
             file_metadata,

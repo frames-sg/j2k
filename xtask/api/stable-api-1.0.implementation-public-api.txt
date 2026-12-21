@@ -2578,6 +2578,7 @@ impl j2k_native::J2kDirectCpuScratch
 impl j2k_native::J2kDirectDecodedComponents<'_>
 impl j2k_native::J2kRequiredBandRegion
 impl j2k_native::Jp2ChannelDefinition
+impl j2k_native::Jp2OutputMetadata<'_>
 impl j2k_native::ParsedCodestreamHeader<'_>
 impl j2k_native::PreparedRegionDecoder<'_, '_, '_>
 impl j2k_native::Reversible53CoefficientImage
@@ -2647,6 +2648,7 @@ pub fn j2k_native::Image<'_>::coding_style(&self) -> j2k_native::J2kCodestreamCo
 pub fn j2k_native::Image<'_>::decoded_samples_equal(&self, &j2k_native::Image<'_>) -> j2k_native::Result<bool>
 pub fn j2k_native::Image<'_>::decoded_samples_equal_with_retained_bytes(&self, &j2k_native::Image<'_>, &alloc::vec::Vec<u8>) -> j2k_native::Result<bool>
 pub fn j2k_native::Image<'_>::jp2_file_metadata(&self, &j2k_native::DecodeOperationControl) -> j2k_native::Result<core::option::Option<(j2k_native::Jp2FileKind, j2k_native::Jp2FileMetadata)>>
+pub fn j2k_native::Image<'_>::jp2_output_metadata(&self) -> core::option::Option<(j2k_native::Jp2FileKind, j2k_native::Jp2OutputMetadata<'_>)>
 pub fn j2k_native::Image<'_>::validate_region_bitmap_layout_with_operation_control(&self, usize, &j2k_native::DecodeOperationControl) -> j2k_native::Result<()>
 pub fn j2k_native::Image<'a>::alpha_is_premultiplied(&self) -> j2k_native::Result<bool>
 pub fn j2k_native::Image<'a>::build_component_grid_color_plan_with_context(&self, &mut j2k_native::DecoderContext<'a>) -> j2k_native::Result<(j2k_types::decode_plan::J2kDirectColorPlan, [(u8, u8); 3])>
@@ -2720,6 +2722,9 @@ pub fn j2k_native::J2kRequiredBandRegion::intersects(self, u32, u32, u32, u32) -
 pub fn j2k_native::J2kRequiredBandRegion::new(u32, u32, u32, u32) -> core::option::Option<Self>
 pub fn j2k_native::J2kRequiredBandRegion::union(self, Self) -> Self
 pub fn j2k_native::J2kRequiredBandRegion::width(self) -> u32
+pub fn j2k_native::Jp2OutputMetadata<'_>::channel_definitions(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = j2k_native::Jp2ChannelDefinition> + core::iter::traits::double_ended::DoubleEndedIterator + '_
+pub fn j2k_native::Jp2OutputMetadata<'_>::color_specifications(&self) -> impl core::iter::traits::iterator::Iterator<Item = core::option::Option<u32>> + '_
+pub fn j2k_native::Jp2OutputMetadata<'_>::has_mapping_or_profile(&self) -> bool
 pub fn j2k_native::NativeComponentPlane::allocated_bytes(&self) -> usize
 pub fn j2k_native::NativeComponentPlane::into_parts(self) -> j2k_native::NativeComponentPlaneParts
 pub fn j2k_native::ParsedCodestreamHeader<'_>::components(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = j2k_native::J2kCodestreamComponentHeader> + '_
@@ -3120,6 +3125,7 @@ pub struct j2k_native::Jp2ComponentMetadata
 pub struct j2k_native::Jp2Container<'a>
 pub struct j2k_native::Jp2FileMetadata
 pub struct j2k_native::Jp2ImageHeaderMetadata
+pub struct j2k_native::Jp2OutputMetadata<'a>(_)
 pub struct j2k_native::Jp2PaletteColumn
 pub struct j2k_native::Jp2PaletteMetadata
 pub struct j2k_native::NativeComponentPlaneParts
