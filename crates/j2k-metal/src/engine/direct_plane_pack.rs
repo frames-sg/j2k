@@ -61,18 +61,20 @@ impl PlaneStage {
     pub(super) fn from_planes(
         device: &Device,
         decoded: &NativeDecodedComponents<'_>,
-        roi: Option<Rect>,
+        verified: Option<crate::decoder::Srgb8Output>,
     ) -> Result<Self, Error> {
-        let full_dims = decoded.dimensions();
-        let roi = roi.unwrap_or(Rect {
-            x: 0,
-            y: 0,
-            w: full_dims.0,
-            h: full_dims.1,
-        });
-        let dims = (roi.w, roi.h);
+        let dims = decoded.dimensions();
+        let roi = Rect::full(dims);
         let plane_count = decoded.planes().len();
-        let color_space = supported_plane_color_space(decoded.color_space())?;
+        let color_space = match (verified, decoded.color_space()) {
+            (
+                Some(_),
+                NativeColorSpace::Icc {
+                    num_channels: 3, ..
+                },
+            ) => NativeColorSpace::RGB,
+            (_, color) => supported_plane_color_space(color)?,
+        };
         if plane_count == 0 || plane_count > 4 {
             return Err(Error::MetalKernel {
                 message: format!("unsupported J2K plane count {plane_count}"),
@@ -91,7 +93,7 @@ impl PlaneStage {
                 "J2K MetalDirect plane upload size overflow",
             )?;
             let mut buffer = new_shared_buffer(device, len_bytes)?;
-            copy_plane_samples(&mut buffer, plane.samples(), full_dims.0 as usize, roi)?;
+            copy_plane_samples(&mut buffer, plane.samples(), dims.0 as usize, roi)?;
             planes[index] = Some(buffer);
         }
 

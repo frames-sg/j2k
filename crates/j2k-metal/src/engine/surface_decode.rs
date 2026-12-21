@@ -63,6 +63,27 @@ pub(crate) fn decode_image_region_to_surface<'a>(
     fmt: PixelFormat,
     roi: Rect,
 ) -> Result<Surface, Error> {
+    decode_region(image, context, fmt, roi, None)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn decode_tagged_rgb_region<'a>(
+    image: &NativeImage<'a>,
+    context: &mut NativeDecoderContext<'a>,
+    roi: Rect,
+    output: crate::decoder::Srgb8Output,
+) -> Result<Surface, Error> {
+    decode_region(image, context, output.format(), roi, Some(output))
+}
+
+#[cfg(target_os = "macos")]
+fn decode_region<'a>(
+    image: &NativeImage<'a>,
+    context: &mut NativeDecoderContext<'a>,
+    fmt: PixelFormat,
+    roi: Rect,
+    srgb: Option<crate::decoder::Srgb8Output>,
+) -> Result<Surface, Error> {
     require_exact_device_transforms(image)?;
     with_runtime(|runtime| {
         let mut code_block_decoder = MetalCodeBlockDecoder::default();
@@ -73,7 +94,11 @@ pub(crate) fn decode_image_region_to_surface<'a>(
                 &mut code_block_decoder,
             )
             .map_err(native_decode_error)?;
-        let stage = select_plane_stage(runtime, image, &decoded, &mut code_block_decoder)?;
+        let stage = if let Some(output) = srgb {
+            PlaneStage::from_planes(&runtime.device, &decoded, Some(output))?
+        } else {
+            select_plane_stage(runtime, image, &decoded, &mut code_block_decoder)?
+        };
         stage.finish_with_runtime(runtime, fmt)
     })
 }

@@ -138,6 +138,83 @@ fn non_srgb_rgb_profile_is_rejected_before_metal_work() {
     assert_rejected_like_cpu(&bytes, &formats, "ROMM RGB");
 }
 
+#[test]
+fn srgb_profile_keeps_rgb_samples_on_metal() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let profile = moxcms::ColorProfile::new_srgb().encode().unwrap();
+    let session = MetalBackendSession::system_default().unwrap();
+    for side in [32_u32, 1024] {
+        let pixels: Vec<_> = (0..side * side * 3)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
+        let stream = j2k_native::encode_htj2k(
+            &pixels,
+            side,
+            side,
+            3,
+            8,
+            false,
+            &j2k_native::EncodeOptions {
+                reversible: true,
+                num_decomposition_levels: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let file = j2k::wrap_j2k_codestream(
+            &stream,
+            j2k::J2kFileWrapOptions::jph().with_color(j2k::J2kFileColorSpec::IccProfile(&profile)),
+        )
+        .unwrap();
+        let mut metal = J2kDecoder::new(&file).unwrap();
+        let mut cpu = CpuDecoder::new(&file).unwrap();
+        let mut pool = J2kScratchPool::new();
+        for fmt in [PixelFormat::Rgb8, PixelFormat::Rgba8] {
+            for mut request in requests(fmt) {
+                if side == 1024 {
+                    if fmt != PixelFormat::Rgb8
+                        || !matches!(request.op, super::super::MetalDecodeOp::Full)
+                    {
+                        continue;
+                    }
+                    request.backend = BackendRequest::Auto;
+                }
+                let plan = j2k::DeviceDecodePlan::for_reference_grid(
+                    cpu.reference_grid(),
+                    request.op.device_request(),
+                )
+                .unwrap();
+                let (w, h) = plan.output_dims();
+                let stride = w as usize * fmt.bytes_per_pixel();
+                let mut expected = vec![0; stride * h as usize];
+                match request.op {
+                    super::super::MetalDecodeOp::Full => {
+                        cpu.decode_into(&mut expected, stride, fmt).unwrap()
+                    }
+                    super::super::MetalDecodeOp::Region(roi) => cpu
+                        .decode_region_into(&mut pool, &mut expected, stride, fmt, roi)
+                        .unwrap(),
+                    super::super::MetalDecodeOp::Scaled(scale) => cpu
+                        .decode_scaled_into(&mut pool, &mut expected, stride, fmt, scale)
+                        .unwrap(),
+                    super::super::MetalDecodeOp::RegionScaled { .. } => {
+                        unreachable!("not requested")
+                    }
+                };
+                let surface = metal
+                    .decode_request_to_device_with_session(request, &session)
+                    .unwrap();
+                assert_eq!(surface.backend_kind(), BackendKind::Metal);
+                let mut actual = vec![0; expected.len()];
+                surface.download_into(&mut actual, stride).unwrap();
+                assert_eq!(actual, expected, "{request:?}");
+            }
+        }
+    }
+}
+
 /// Three lossless components of 12, 10 and 12 bits. The component encoder
 /// writes one tile only, so a tiled image is a 12-bit one whose SIZ marker
 /// says its second component has 10 bits.

@@ -2726,6 +2726,7 @@ dependencies = [
  "j2k-profile",
  "j2k-test-support",
  "j2k-types",
+ "moxcms",
  "objc2",
  "objc2-foundation",
  "objc2-metal",

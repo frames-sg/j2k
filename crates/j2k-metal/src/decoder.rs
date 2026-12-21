@@ -36,7 +36,7 @@ pub(crate) use direct_paths::{
     decode_full_grayscale_batch_direct_to_device_routed, is_direct_runtime_fallback_error,
 };
 #[cfg(target_os = "macos")]
-pub(crate) use routes::output_layout_is_rejected;
+pub(crate) use routes::{output_layout_is_rejected, Srgb8Output};
 #[cfg(target_os = "macos")]
 pub(crate) use tiled::{
     add_dispatches, decode_tiled_batch_image, tile_group_budget, working_bytes_per_pixel,

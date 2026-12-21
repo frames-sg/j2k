@@ -25,10 +25,12 @@ pub(super) fn parse(
         1 => {
             let enumerated = reader.read_u32().ok_or(FormatError::InvalidBox)?;
             enumerated_value = Some(enumerated);
-            ColorSpace::Enumerated(
-                EnumeratedColorspace::from_raw(enumerated, &mut reader)
-                    .ok_or(FormatError::InvalidBox)?,
-            )
+            let color = EnumeratedColorspace::from_raw(enumerated, &mut reader)
+                .ok_or(FormatError::InvalidBox)?;
+            if boxes.color_specifications.is_empty() && color == EnumeratedColorspace::Unsupported {
+                return Err(FormatError::Unsupported.into());
+            }
+            ColorSpace::Enumerated(color)
         }
         2 => {
             let profile_data = budget.try_copy_bytes(
@@ -73,27 +75,16 @@ pub(crate) enum ColorSpace {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EnumeratedColorspace {
-    BiLevel1,
-    YCbCr1,
-    YCbCr2,
-    YCbCr3,
-    PhotoYcc,
-    Cmy,
+    /// A known enumeration that the decoder cannot apply. The raw number is
+    /// still retained for metadata in secondary COLR boxes.
+    Unsupported,
     Cmyk,
-    Ycck,
     CieLab(CieLab),
-    BiLevel2,
     Srgb,
     Greyscale,
     Sycc,
-    CieJab,
     EsRgb,
     RommRgb,
-    YPbPr112560,
-    YPbPr125050,
-    EsYcc,
-    ScRgb,
-    ScRgbGray,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,14 +100,8 @@ pub(crate) struct CieLab {
 impl EnumeratedColorspace {
     fn from_raw(value: u32, reader: &mut BitReader<'_>) -> Option<Self> {
         match value {
-            0 => Some(Self::BiLevel1),
-            1 => Some(Self::YCbCr1),
-            3 => Some(Self::YCbCr2),
-            4 => Some(Self::YCbCr3),
-            9 => Some(Self::PhotoYcc),
-            11 => Some(Self::Cmy),
+            0 | 1 | 3 | 4 | 9 | 11 | 13 | 15 | 19 | 22..=26 => Some(Self::Unsupported),
             12 => Some(Self::Cmyk),
-            13 => Some(Self::Ycck),
             14 => {
                 // M.11.7.4.1 EP field format for the CIELab colourspace
                 let rl = reader.read_u32();
@@ -137,18 +122,11 @@ impl EnumeratedColorspace {
                     ob,
                 }))
             }
-            15 => Some(Self::BiLevel2),
             16 => Some(Self::Srgb),
             17 => Some(Self::Greyscale),
             18 => Some(Self::Sycc),
-            19 => Some(Self::CieJab),
             20 => Some(Self::EsRgb),
             21 => Some(Self::RommRgb),
-            22 => Some(Self::YPbPr112560),
-            23 => Some(Self::YPbPr125050),
-            24 => Some(Self::EsYcc),
-            25 => Some(Self::ScRgb),
-            26 => Some(Self::ScRgbGray),
             _ => None,
         }
     }

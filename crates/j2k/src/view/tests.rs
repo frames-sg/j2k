@@ -68,6 +68,9 @@ fn device_planning_reuses_only_complete_strict_images_at_the_requested_scale() {
 fn fresh_native_context_preserves_configured_parallelism() {
     let mut decoder = J2kDecoder {
         bytes: &[],
+        native_output: Err(crate::BatchItemError::NonRepresentableBatchOutput {
+            reason: crate::NonRepresentableReason::UnsupportedColor,
+        }),
         info: Info {
             dimensions: (1, 1),
             components: 1,

@@ -93,6 +93,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Batch decoding
 
+- Batch preparation now accepts partial JP2 and JPH codestream boxes when
+  partial decoding is enabled. It validates tile transforms while building
+  the plan under the caller’s memory and cancellation limits.
+
 - CPU batch decodes (`decode_tiles_into` and the region and scaled
   variants, `CpuBatchDecoder`, and `JpegBatchSession`) now hand out images
   to workers as they finish earlier ones instead of splitting the batch into
@@ -152,6 +156,14 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   returns an unsupported error.
 
 ### Decoding
+
+- JP2 and JPH inspection now rejects unsupported primary enumerated colour
+  spaces that the decoder rejects. Secondary colour boxes remain available
+  as metadata.
+
+- Native region planning now reuses the pixel layout from open, avoiding a
+  second copy of ICC metadata outside the working-memory limit. An empty
+  wavelet level no longer causes a panic in debug builds.
 
 - Opening a JPEG 2000 or HTJ2K image reuses its parsed header. A metadata
   query with `J2kDecoder::inspect` skips a copy of the component list.
@@ -497,6 +509,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   offsets, as some encoders write them, and reports what it accepted.
 
 ### GPU
+
+- Metal can decode three-channel ICC profiles equivalent to sRGB into
+  RGB8 and RGBA8 without changing the samples. This includes automatic
+  selection of Metal for eligible JPH images.
 
 - Metal reuses the decoder's parsed image for compatible full-resolution
   plans, including tiled images. Automatic routing uses the same header.
