@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Every CPU integer output of irreversible (9/7) data follows one rounding
-//! contract: the centered sample is rounded ties-to-even before the unsigned
-//! level shift is added, as the full decode and `OpenJPEG` do. Region, row, and
-//! batch decodes must therefore equal the matching crop of the full decode,
-//! including samples whose shifted value is an exact tie.
+//! Every CPU integer output of irreversible (9/7) data, and of 5/3 data with
+//! scalar quantization, follows one rounding contract: the centered sample is
+//! rounded ties-to-even before the unsigned level shift is added, as the full
+//! decode and `OpenJPEG` do. Region, row, and batch decodes must therefore
+//! equal the matching crop of the full decode, including samples whose
+//! shifted value is an exact tie.
 
 use std::sync::Arc;
 
@@ -148,12 +149,6 @@ fn mismatch_summary(label: &str, expected: &[u8], actual: &[u8]) -> Option<Strin
 
 #[test]
 fn irreversible_region_row_and_batch_outputs_match_the_full_decode() {
-    let roi = Rect {
-        x: 1,
-        y: 1,
-        w: SIZE - 1,
-        h: SIZE - 1,
-    };
     let mut failures = Vec::new();
     for case in CASES {
         let bytes = lossy_fixture(case);
@@ -161,65 +156,105 @@ fn irreversible_region_row_and_batch_outputs_match_the_full_decode() {
             shifted_tie_count(&bytes) > 0,
             "{case:?}: fixture has no shifted ties, so it cannot detect the rounding order"
         );
-        let (fmt, channels) = format_for(case);
-        let width = SIZE as usize;
-
-        let mut decoder = J2kDecoder::new(&bytes).expect("decoder");
-        let mut full: Vec<u8> = std::iter::repeat_n(0, width * width * channels).collect();
-        decoder
-            .decode_into(&mut full, width * channels, fmt)
-            .expect("full decode");
-        let expected_region = crop_interleaved_bytes(
-            &full,
-            width,
-            channels,
-            PixelRect {
-                x: roi.x,
-                y: roi.y,
-                w: roi.w,
-                h: roi.h,
-            },
-        );
-
-        let mut region: Vec<u8> = std::iter::repeat_n(0, expected_region.len()).collect();
-        // Exercise the unchanged facade through cold, preparation, and warm
-        // region calls, retaining its Image while request scratch is released.
-        for _ in 0..3 {
-            decoder
-                .decode_region_into(
-                    &mut J2kScratchPool::new(),
-                    &mut region,
-                    roi.w as usize * channels,
-                    fmt,
-                    roi,
-                )
-                .expect("region decode");
-            assert_eq!(region, expected_region);
-        }
-
-        let mut rows = CollectRows::default();
-        <J2kDecoder<'_> as ImageDecodeRows<'_, u8>>::decode_rows(&mut decoder, &mut rows)
-            .expect("row decode");
-
-        let checks = [
-            ("region", &expected_region, region),
-            ("rows", &full, rows.0),
-            ("batch full", &full, batch_u8(&bytes, DecodeRequest::Full)),
-            (
-                "batch region",
-                &expected_region,
-                batch_u8(&bytes, DecodeRequest::Region { roi }),
-            ),
-        ];
-        for (label, expected, actual) in checks {
-            failures.extend(mismatch_summary(
-                &format!("{case:?} {label}"),
-                expected,
-                &actual,
-            ));
-        }
+        failures.extend(route_mismatches(&format!("{case:?}"), &bytes, case));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `bytes`, a 9/7 codestream, with its COD marker relabelled to the 5/3
+/// filter. Its scalar step sizes then dequantize the 5/3 coefficients to
+/// fractions, as in T.803 codestreams that pair the 5/3 filter with scalar
+/// quantization.
+fn relabelled_53(mut bytes: Vec<u8>) -> Vec<u8> {
+    let cod = bytes
+        .windows(2)
+        .position(|window| window == [0xFF, 0x52])
+        .expect("COD marker");
+    // The marker, Lcod, Scod, SGcod and the SPcod bytes before the
+    // transform (T.800 A.6.1).
+    let transform = cod + 13;
+    assert_eq!(bytes[transform], 0, "the fixture codes 9/7");
+    bytes[transform] = 1;
+    bytes
+}
+
+/// The 5/3 filter with scalar quantization has fractional samples, so its
+/// integer output follows the 9/7 contract on every route.
+#[test]
+fn quantized_53_region_row_and_batch_outputs_match_the_full_decode() {
+    let mut failures = Vec::new();
+    for case in CASES {
+        let bytes = relabelled_53(lossy_fixture(case));
+        failures.extend(route_mismatches(&format!("5/3 {case:?}"), &bytes, case));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// How the region, row and batch decodes of `bytes` differ from the crop of
+/// its full decode they must equal.
+fn route_mismatches(label: &str, bytes: &[u8], case: LossyCase) -> Vec<String> {
+    let roi = Rect {
+        x: 1,
+        y: 1,
+        w: SIZE - 1,
+        h: SIZE - 1,
+    };
+    let (fmt, channels) = format_for(case);
+    let width = SIZE as usize;
+
+    let mut decoder = J2kDecoder::new(bytes).expect("decoder");
+    let mut full: Vec<u8> = std::iter::repeat_n(0, width * width * channels).collect();
+    decoder
+        .decode_into(&mut full, width * channels, fmt)
+        .expect("full decode");
+    let expected_region = crop_interleaved_bytes(
+        &full,
+        width,
+        channels,
+        PixelRect {
+            x: roi.x,
+            y: roi.y,
+            w: roi.w,
+            h: roi.h,
+        },
+    );
+
+    let mut region: Vec<u8> = std::iter::repeat_n(0, expected_region.len()).collect();
+    // Exercise the unchanged facade through cold, preparation, and warm
+    // region calls, retaining its Image while request scratch is released.
+    for _ in 0..3 {
+        decoder
+            .decode_region_into(
+                &mut J2kScratchPool::new(),
+                &mut region,
+                roi.w as usize * channels,
+                fmt,
+                roi,
+            )
+            .expect("region decode");
+        assert_eq!(region, expected_region, "{label}");
+    }
+
+    let mut rows = CollectRows::default();
+    <J2kDecoder<'_> as ImageDecodeRows<'_, u8>>::decode_rows(&mut decoder, &mut rows)
+        .expect("row decode");
+
+    let checks = [
+        ("region", &expected_region, region),
+        ("rows", &full, rows.0),
+        ("batch full", &full, batch_u8(bytes, DecodeRequest::Full)),
+        (
+            "batch region",
+            &expected_region,
+            batch_u8(bytes, DecodeRequest::Region { roi }),
+        ),
+    ];
+    checks
+        .into_iter()
+        .filter_map(|(route, expected, actual)| {
+            mismatch_summary(&format!("{label} {route}"), expected, &actual)
+        })
+        .collect()
 }
 
 /// `bytes`, a single-tile 9/7 codestream, with its main-header COD naming the
