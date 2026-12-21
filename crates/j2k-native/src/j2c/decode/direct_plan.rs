@@ -83,12 +83,12 @@ impl ClassicPayloadCollector<'_> {
 
 /// Check the tile headers already parsed for the plan, including
 /// overrides in tile-parts, without parsing the codestream a second time.
-fn parse_plan_tiles<'a>(
+fn parse_plan_tiles<'s, 'a>(
     reader: &mut BitReader<'a>,
-    header: &Header<'a>,
+    header: &'s Header<'a>,
     retained_image_bytes: usize,
-) -> Result<tile::ParsedTiles<'a>> {
-    let tiles = tile::parse(reader, header, retained_image_bytes)?;
+) -> Result<tile::PlanTiles<'s, 'a>> {
+    let tiles = tile::for_plan(reader, header, retained_image_bytes)?;
     if !tiles
         .iter()
         .all(crate::j2c::reversible_range::tile_transforms_proven_f32_exact)

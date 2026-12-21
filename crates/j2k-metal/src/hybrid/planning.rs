@@ -4,8 +4,8 @@
 
 use std::{sync::Arc, time::Instant};
 
+use crate::decoder::RegionSource;
 use j2k_core::{Downscale, PixelFormat, Rect};
-use j2k_native::DecoderContext as NativeDecoderContext;
 
 use super::cache::RegionScaledColorPlanCache;
 use super::profile::emit_region_scaled_color_plan_build_timings;
@@ -23,7 +23,7 @@ pub(super) enum PreparedRegionScaledDirectPlan {
 }
 
 pub(super) fn build_region_scaled_direct_plan(
-    input: &[u8],
+    input: RegionSource<'_, '_>,
     fmt: PixelFormat,
     roi: Rect,
     scale: Downscale,
@@ -38,7 +38,7 @@ pub(super) fn build_region_scaled_direct_plan(
 }
 
 pub(super) fn build_region_scaled_direct_plan_with_session(
-    input: &[u8],
+    input: RegionSource<'_, '_>,
     fmt: PixelFormat,
     roi: Rect,
     scale: Downscale,
@@ -54,7 +54,7 @@ pub(super) fn build_region_scaled_direct_plan_with_session(
 }
 
 fn build_region_scaled_direct_plan_with_cache(
-    input: &[u8],
+    input: RegionSource<'_, '_>,
     fmt: PixelFormat,
     roi: Rect,
     scale: Downscale,
@@ -92,7 +92,7 @@ pub(crate) fn benchmark_region_scaled_direct_plan_prepare(
     roi: Rect,
     scale: Downscale,
 ) -> Result<(), Error> {
-    if build_region_scaled_direct_plan(input, fmt, roi, scale)?.is_some() {
+    if build_region_scaled_direct_plan(RegionSource::Bytes(input), fmt, roi, scale)?.is_some() {
         Ok(())
     } else {
         Err(Error::capability_rejected(j2k_core::CapabilityRejection::unsupported_operation("J2K MetalDirect ROI+scaled plan preparation is unsupported for this benchmark input")))
@@ -100,21 +100,14 @@ pub(crate) fn benchmark_region_scaled_direct_plan_prepare(
 }
 
 pub(super) fn build_region_scaled_direct_gray_plan(
-    input: &[u8],
+    input: RegionSource<'_, '_>,
     roi: Rect,
     scale: Downscale,
 ) -> Result<crate::engine::PreparedDirectGrayscalePlan, Error> {
-    let (image, output_region) = crate::engine::reduced_image_and_region(input, roi, scale)?;
-    let mut context = NativeDecoderContext::default();
-    let plan = match image.build_direct_grayscale_plan_region_with_context(
-        &mut context,
-        (
-            output_region.x,
-            output_region.y,
-            output_region.w,
-            output_region.h,
-        ),
-    ) {
+    let (result, output_region) = input.build(roi, scale, |source, output| {
+        Ok((source.grayscale(Some(output))?, output))
+    })?;
+    let plan = match result {
         Ok(plan) => plan,
         Err(error) if direct::is_unsupported_direct_plan_error(&error) => {
             return Err(Error::MetalDirectFallback {
@@ -135,7 +128,7 @@ pub(super) fn build_region_scaled_direct_gray_plan(
 }
 
 fn build_region_scaled_direct_color_plan(
-    input: &[u8],
+    input: RegionSource<'_, '_>,
     roi: Rect,
     scale: Downscale,
 ) -> Result<crate::engine::PreparedDirectColorPlan, Error> {
@@ -145,21 +138,21 @@ fn build_region_scaled_direct_color_plan(
     let profile_stages = crate::engine::metal_profile_stages_enabled();
     let total_started = profile_stages.then(Instant::now);
     let native_image_started = profile_stages.then(Instant::now);
-    let (image, output_region) = crate::engine::reduced_image_and_region(input, roi, scale)?;
-    let native_image_us = native_image_started
-        .map(elapsed_since_us)
-        .unwrap_or_default();
-    let direct_plan_started = profile_stages.then(Instant::now);
-    let mut context = NativeDecoderContext::default();
-    let plan = match image.build_direct_color_plan_region_with_context(
-        &mut context,
-        (
-            output_region.x,
-            output_region.y,
-            output_region.w,
-            output_region.h,
-        ),
-    ) {
+    let (result, output_region, native_image_us, direct_plan_us) =
+        input.build(roi, scale, |source, output| {
+            let native_image_us = native_image_started
+                .map(elapsed_since_us)
+                .unwrap_or_default();
+            let start = profile_stages.then(Instant::now);
+            let result = source.color(Some(output))?;
+            Ok((
+                result,
+                output,
+                native_image_us,
+                start.map(elapsed_since_us).unwrap_or_default(),
+            ))
+        })?;
+    let plan = match result {
         Ok(plan) => plan,
         Err(error) if direct::is_unsupported_direct_plan_error(&error) => {
             return Err(Error::capability_rejected(
@@ -170,9 +163,6 @@ fn build_region_scaled_direct_color_plan(
         }
         Err(error) => return Err(native_decode_error(error)),
     };
-    let direct_plan_us = direct_plan_started
-        .map(elapsed_since_us)
-        .unwrap_or_default();
     let prepare_started = profile_stages.then(Instant::now);
     let mut prepared = crate::engine::prepare_direct_color_plan(&plan)?;
     let prepare_us = prepare_started.map(elapsed_since_us).unwrap_or_default();
@@ -192,13 +182,13 @@ fn build_region_scaled_direct_color_plan(
 }
 
 pub(super) fn build_region_scaled_direct_color_plan_cached_with_cache(
-    input: &[u8],
+    input: RegionSource<'_, '_>,
     fmt: PixelFormat,
     roi: Rect,
     scale: Downscale,
     cache: RegionScaledColorPlanCache<'_>,
 ) -> Result<Arc<crate::engine::PreparedDirectColorPlan>, Error> {
-    let cache_key = PreparedPlanCacheKey::region_scaled_color(input, fmt, roi, scale);
+    let cache_key = PreparedPlanCacheKey::region_scaled_color(input.bytes(), fmt, roi, scale);
     if let Some(plan) = cache.get(cache_key)? {
         return Ok(plan);
     }

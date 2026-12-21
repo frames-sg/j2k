@@ -157,6 +157,14 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- Full-image decoding can reuse the tile headers read to choose its output
+  path. Metal can also share the headers across adjacent tile groups. The
+  decoder releases the metadata at the end of the operation.
+
+- Opening a decoder reads component and colour metadata directly from the
+  parsed image. It no longer copies ICC profiles or palettes into a temporary
+  inspection result.
+
 - Python inspection and the OpenJPEG-compatible CLI reuse the parsed JPEG
   2000 header. The C region API keeps its sRGB decoder through planning and
   output validation so the same operation opens the image once.
@@ -523,6 +531,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   offsets, as some encoders write them, and reports what it accepted.
 
 ### GPU
+
+- Metal reuses the reference grid and matching parsed image when planning
+  a crop. Changing resolution replaces the separately held image.
 
 - CUDA keeps one matching host decode plan of up to 16 MiB per decoder.
   Repeated full-image inputs that borrow the same bytes share a compressed

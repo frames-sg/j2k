@@ -765,6 +765,16 @@ impl<'a> Image<'a> {
         retained_capacity: usize,
         control: &crate::DecodeOperationControl,
     ) -> Result<Option<usize>> {
+        self.planes_floor(budget, retained_capacity, control, &mut None)
+    }
+
+    pub(super) fn planes_floor(
+        &self,
+        budget: usize,
+        retained_capacity: usize,
+        control: &crate::DecodeOperationControl,
+        save: &mut Option<j2c::ParsedTiles<'a>>,
+    ) -> Result<Option<usize>> {
         control.check()?;
         if !self.region_decode_streams_rows() {
             return Ok(None);
@@ -784,6 +794,7 @@ impl<'a> Image<'a> {
             budget,
             planning_extra,
             control,
+            save,
         )
     }
 

@@ -9,6 +9,8 @@ mod destination;
 mod direct_paths;
 #[cfg(target_os = "macos")]
 mod plan_source;
+#[cfg(target_os = "macos")]
+pub(crate) use plan_source::RegionSource;
 mod request;
 mod routes;
 mod surface;

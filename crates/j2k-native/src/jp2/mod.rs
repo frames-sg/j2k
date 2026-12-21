@@ -22,7 +22,7 @@ pub(crate) use self::metadata::{ComponentDescriptor, DecodedImage, ImageBoxes, I
 pub use self::metadata::{
     Jp2ChannelAssociation, Jp2ChannelDefinition, Jp2ChannelType, Jp2ColorSpec, Jp2ComponentMapping,
     Jp2ComponentMappingType, Jp2ComponentMetadata, Jp2FileMetadata, Jp2ImageHeaderMetadata,
-    Jp2PaletteColumn, Jp2PaletteMetadata,
+    Jp2OutputMetadata, Jp2PaletteColumn, Jp2PaletteMetadata,
 };
 
 #[cfg(test)]

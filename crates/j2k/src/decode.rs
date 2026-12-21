@@ -26,8 +26,8 @@ use output::{
     write_u16_output_rows, write_u8_output, U16RowSink, U8RowSink,
 };
 pub(crate) use route::{
-    full_image_route, full_image_route_beside, output_streams_rows, FullImageRoute, PlanesBudget,
-    RouteRequest,
+    full_image_execution_route, full_image_route, full_image_route_beside, output_streams_rows,
+    FullImageRoute, PlanesBudget, RouteRequest,
 };
 pub use settings::DecodeSettings;
 #[doc(hidden)]

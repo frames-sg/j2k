@@ -47,9 +47,9 @@ use std::sync::Arc;
 use objc2_metal::MTLDevice as _;
 
 use super::plan_source::PlanSource;
+use j2k_core::Downscale;
 use j2k_core::PixelFormat;
 use j2k_metal_support::MetalImageDestination;
-use j2k_native::Image as NativeImage;
 
 pub(crate) use self::batch::{
     add_dispatches, decode_tiled_batch_image, BatchTiledImage, BatchTiledTarget,
@@ -62,7 +62,6 @@ use self::plan::{build_prepared_tiled_color_plan, build_prepared_tiled_gray_plan
 use super::direct_paths::{is_direct_runtime_fallback_error, referenced_payload_copy_is_bounded};
 use super::J2kDecoder;
 use crate::engine::{PreparedDirectColorPlan, PreparedDirectGrayscalePlan};
-use crate::error::native_decode_error;
 use crate::{Error, MetalBackendSession, Surface};
 
 /// Device bytes per sample and component that a group's Tier-1 coefficients
@@ -293,12 +292,11 @@ impl TiledGroupPlan {
     }
 }
 
-/// What a tiled decode writes: `region` of the image at `reduction`
-/// resolution levels, in `fmt`.
+/// The region of the scaled image to write in the requested format.
 #[derive(Clone, Copy)]
 pub(super) struct TiledRequest {
     pub(super) fmt: PixelFormat,
-    pub(super) reduction: u8,
+    pub(super) scale: Downscale,
     /// The output rectangle on the reduced image, or `None` for all of it.
     pub(super) region: Option<j2k_core::Rect>,
 }
@@ -307,7 +305,7 @@ impl TiledRequest {
     pub(super) const fn full(fmt: PixelFormat) -> Self {
         Self {
             fmt,
-            reduction: 0,
+            scale: Downscale::None,
             region: None,
         }
     }
@@ -494,26 +492,13 @@ impl J2kDecoder<'_> {
         if !self.is_multi_tile() {
             return Ok(TiledDecode::Declined);
         }
-        let reduced = match request.reduction {
-            0 => None,
-            levels => Some(
-                NativeImage::new_with_reduction(
-                    self.bytes,
-                    &j2k_native::DecodeSettings::default(),
-                    levels,
-                )
-                .map_err(native_decode_error)?,
-            ),
-        };
-        let image = match &reduced {
-            Some(image) => PlanSource::Separate(image, &mut self.native_context),
-            None => PlanSource::full(
-                &mut self.inner,
-                self.bytes,
-                &mut self.strict_fallback,
-                &mut self.native_context,
-            )?,
-        };
+        let image = PlanSource::at_scale(
+            &mut self.inner,
+            self.bytes,
+            &mut self.strict_fallback,
+            &mut self.native_context,
+            request.scale,
+        )?;
         let (width, height) = image.dimensions();
         let full = (0, 0, width, height);
         let region = request
@@ -545,7 +530,7 @@ impl J2kDecoder<'_> {
         let mut prepared = None;
         if let [whole] = groups.as_slice() {
             // The decoder keeps the plan of a whole full-resolution image.
-            let cache = (region == full && reduced.is_none())
+            let cache = (region == full && request.scale == Downscale::None)
                 .then_some((&mut self.tiled_plans, device.registryID()));
             let direct = destination.is_none() && plan_fmt == request.fmt;
             match decode_sole_group(&mut planner, cache, &grid, whole, budget, plan_fmt, direct)? {

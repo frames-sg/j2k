@@ -220,9 +220,9 @@ pub struct Image<'a> {
     pub(crate) codestream: &'a [u8],
     /// The header of the J2C codestream.
     pub(crate) header: Header<'a>,
-    /// The main header owns fixed allocations once parsing and reduction finish.
-    /// File boxes, colour profiles and the packet cache are charged separately.
-    header_bytes: usize,
+    /// The main header and original file boxes are fixed after parsing.
+    /// Charge the resolved colour profile and operation state separately.
+    container_bytes: usize,
     /// The JP2 boxes of the image. In the case of a raw codestream, we
     /// will synthesize the necessary boxes.
     pub(crate) boxes: ImageBoxes,
@@ -360,14 +360,14 @@ impl<'a> Image<'a> {
                     ignored_components,
                 },
         } = properties;
-        let header_bytes = j2c::codestream::allocation::retained_header_bytes(&header)?;
-        let metadata_bytes = retained_metadata_bytes(header_bytes, &boxes, &color_space)?;
+        let container_bytes = retained_container_metadata_bytes(&header, &boxes)?;
+        let metadata_bytes = retained_metadata_bytes(container_bytes, &color_space)?;
         allocation::combine_retained_bytes(retained_baseline_bytes, metadata_bytes)?;
         Ok(Self {
             encoded_input: source.encoded_input,
             codestream: source.codestream,
             header,
-            header_bytes,
+            container_bytes,
             boxes,
             settings,
             used_lenient_metadata_recovery,
@@ -381,7 +381,11 @@ impl<'a> Image<'a> {
     }
 
     fn retained_header_metadata_bytes(&self) -> Result<usize> {
-        retained_metadata_bytes(self.header_bytes, &self.boxes, &self.color_space)
+        let bytes = retained_metadata_bytes(self.container_bytes, &self.color_space)?;
+        match &self.header.planning_tiles {
+            Some(tiles) => allocation::combine_retained_bytes(bytes, tile_graph_bytes(tiles)?),
+            None => Ok(bytes),
+        }
     }
 
     pub(crate) fn retained_metadata_bytes(&self) -> Result<usize> {
@@ -1862,5 +1866,93 @@ impl<'a> Image<'a> {
             (width, height),
             retained_session_bytes,
         )
+    }
+}
+
+fn tile_graph_bytes(tiles: &j2c::ParsedTiles<'_>) -> Result<usize> {
+    allocation::combine_retained_bytes(core::mem::size_of_val(tiles), tiles.metadata_owner_bytes())
+}
+
+/// A single operation that can share parsed tile headers while borrowing
+/// the original input. Dropping the operation releases the tile metadata.
+#[doc(hidden)]
+pub struct TileOperation<'s, 'a>(&'s mut Image<'a>);
+
+impl<'a> core::ops::Deref for TileOperation<'_, 'a> {
+    type Target = Image<'a>;
+    fn deref(&self) -> &Self::Target {
+        self.0
+    }
+}
+impl Drop for TileOperation<'_, '_> {
+    fn drop(&mut self) {
+        self.0.header.planning_tiles = None;
+    }
+}
+
+impl<'a> Image<'a> {
+    /// Scope any tile metadata retained across planning calls to this borrow.
+    #[doc(hidden)]
+    pub fn tile_operation(&mut self) -> TileOperation<'_, 'a> {
+        TileOperation(self)
+    }
+}
+
+impl<'a> TileOperation<'_, 'a> {
+    /// Read the tile headers once for a sequence of direct region plans.
+    ///
+    /// # Errors
+    /// Returns tile parsing, cancellation and working-memory errors.
+    pub fn prepare_groups(&mut self, context: &mut DecoderContext<'a>) -> Result<()> {
+        let control = context.operation_control();
+        if self.header.planning_tiles.is_some() {
+            let live = control.baseline(self.retained_planning_bytes()?)?;
+            allocation::combine_retained_bytes(live, context.retained_allocation_bytes()?)?;
+            return Ok(());
+        }
+        let tiles = self.with_packet_cache_retry(|| {
+            let live = context
+                .operation_control()
+                .baseline(self.retained_planning_bytes()?)?;
+            let live = allocation::combine_retained_bytes(
+                live,
+                core::mem::size_of::<j2c::ParsedTiles<'_>>(),
+            )?;
+            j2c::prepare_region_tiles(self.codestream, &self.header, live, context)
+        })?;
+        self.0.header.planning_tiles = Some(alloc::boxed::Box::new(tiles));
+        Ok(())
+    }
+
+    /// Preserve any tile graph the workspace check actually needed.
+    ///
+    /// # Errors
+    /// Returns the same errors as the standalone decode floor query.
+    pub fn plan_full_decode(
+        &mut self,
+        budget: usize,
+        retained: usize,
+        control: &crate::DecodeOperationControl,
+    ) -> Result<Option<usize>> {
+        #[cfg(feature = "std")]
+        if self.packet_cache.retained_bytes() != 0 {
+            // A directory supplies per-packet state to the decoder's own graph.
+            return self.full_decode_planes_floor_with_operation_control(budget, retained, control);
+        }
+        let mut owner = None;
+        let floor = self.0.planes_floor(budget, retained, control, &mut owner)?;
+        if let Some(tiles) = owner {
+            // Storing the graph is optional. The small outer owner must
+            // also fit beside the buffers the operation already holds.
+            if allocation::combine_retained_bytes(
+                tiles.structural_workspace_bytes(),
+                core::mem::size_of_val(&tiles),
+            )
+            .is_ok()
+            {
+                self.0.header.planning_tiles = Some(alloc::boxed::Box::new(tiles));
+            }
+        }
+        Ok(floor)
     }
 }

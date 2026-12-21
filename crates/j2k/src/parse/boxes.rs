@@ -269,7 +269,9 @@ fn component_mappings_from_native(
     Ok(facade)
 }
 
-fn channel_definition_from_native(definition: NativeChannelDefinition) -> J2kChannelDefinition {
+pub(crate) fn channel_definition_from_native(
+    definition: NativeChannelDefinition,
+) -> J2kChannelDefinition {
     J2kChannelDefinition {
         channel_index: definition.channel_index,
         channel_type: match definition.channel_type {
@@ -415,18 +417,21 @@ pub(super) fn metadata_allocated_bytes(metadata: &J2kFileMetadata) -> Result<usi
 pub(super) fn primary_colorspace_from_file_metadata(
     metadata: &J2kFileMetadata,
 ) -> Option<Colorspace> {
-    metadata
-        .color_specs
-        .first()
-        .map(|color_spec| match color_spec {
-            J2kColorSpec::Enumerated { value: 16 } => Colorspace::SRgb,
-            J2kColorSpec::Enumerated { value: 17 } => Colorspace::SGray,
-            J2kColorSpec::Enumerated { value: 18 } => Colorspace::YCbCr,
-            J2kColorSpec::Enumerated { .. } | J2kColorSpec::IccProfile { .. } => {
-                Colorspace::IccTagged
-            }
-            J2kColorSpec::Unknown { .. } => Colorspace::IccTagged,
+    metadata.color_specs.first().map(|spec| {
+        color_spec_space(match spec {
+            J2kColorSpec::Enumerated { value } => Some(*value),
+            J2kColorSpec::IccProfile { .. } | J2kColorSpec::Unknown { .. } => None,
         })
+    })
+}
+
+pub(super) fn color_spec_space(value: Option<u32>) -> Colorspace {
+    match value {
+        Some(16) => Colorspace::SRgb,
+        Some(17) => Colorspace::SGray,
+        Some(18) => Colorspace::YCbCr,
+        _ => Colorspace::IccTagged,
+    }
 }
 
 fn validate_ihdr_matches_codestream(

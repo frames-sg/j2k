@@ -325,11 +325,18 @@ fn icc_conversion_under_a_working_limit_stays_within_it() {
 }
 
 #[test]
-fn planning_native_regions_does_not_copy_an_unsupported_profile() {
+fn opening_and_planning_native_regions_avoid_a_temporary_profile_copy() {
     let _serial = SERIAL.lock().expect("serial allocation measurement");
     let profile = srgb_profile_with_amplifying_text(4000, 1, false);
     let file = tagged(&[19; 17 * 13 * 3], 17, 13, 3, &profile);
+    j2k_alloc_probe::reset_peak();
     let mut decoder = J2kDecoder::new(&file).unwrap();
+    let transient = j2k_alloc_probe::peak_bytes().saturating_sub(j2k_alloc_probe::live_bytes());
+    assert!(
+        transient < profile.len(),
+        "opening used {transient} temporary bytes beside a {}-byte profile",
+        profile.len()
+    );
     let roi = j2k_core::Rect::full((17, 13));
     let mut control = J2kDecodeControl::default();
     let limit = 16 * 1024;

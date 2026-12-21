@@ -141,25 +141,32 @@ pub(super) fn from_image(
     };
     let mut budget = ParseAllocationBudget::from_live_bytes(retained_bytes)?;
     let component_info = collect_components(header.components(), &mut budget)?;
-    let components = u16::try_from(component_info.len()).map_err(|_| J2kError::InvalidSiz {
+    let header = image_header(image, &header, component_info.iter().copied())?;
+    Ok(header.into_parsed(component_info, file_metadata))
+}
+
+pub(super) fn image_header(
+    image: &j2k_native::Image<'_>,
+    header: &j2k_native::ParsedCodestreamHeader<'_>,
+    components: impl ExactSizeIterator<Item = J2kComponentInfo>,
+) -> Result<CodestreamHeader, J2kError> {
+    let count = u16::try_from(components.len()).map_err(|_| J2kError::InvalidSiz {
         what: "component count exceeds JPEG 2000 limit",
     })?;
-    let bit_depth = component_info
-        .iter()
-        .map(|c| c.bit_depth)
+    let bit_depth = components
+        .map(|component| component.bit_depth)
         .max()
         .unwrap_or(0);
-    let header = CodestreamHeader {
+    Ok(CodestreamHeader {
         dimensions: image.image_area_size(),
-        components,
+        components: count,
         bit_depth,
         tile_layout: tile_layout(image.tile_grid().1, header.tile_count()),
         resolution_levels: header.resolution_levels,
         has_mct: header.has_mct,
         reversible: header.reversible,
         high_throughput: header.high_throughput,
-    };
-    Ok(header.into_parsed(component_info, file_metadata))
+    })
 }
 
 fn tile_layout(
@@ -183,7 +190,7 @@ fn collect_components(
     Ok(components)
 }
 
-fn component_info(component: J2kCodestreamComponentHeader) -> J2kComponentInfo {
+pub(super) fn component_info(component: J2kCodestreamComponentHeader) -> J2kComponentInfo {
     J2kComponentInfo {
         bit_depth: component.bit_depth,
         signed: component.signed,

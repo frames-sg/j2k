@@ -5,14 +5,14 @@
 use super::J2kDecoder;
 use crate::{DecodeSettings, NativeBackendError};
 use j2k_core::{Downscale, Rect};
-use j2k_native::{ColorSpace, DecoderContext, Image};
+use j2k_native::{ColorSpace, DecoderContext, TileOperation};
 use j2k_types::{J2kDirectColorPlan, J2kDirectGrayscalePlan, J2kReferencedHtj2kPlan};
 
 /// A short-lived borrow of the image backing a strict decoder. Adapters
 /// receive shared plan types and never own the private codec state.
 #[doc(hidden)]
 pub struct DevicePlanSource<'s, 'a> {
-    image: &'s Image<'a>,
+    image: TileOperation<'s, 'a>,
     context: &'s mut DecoderContext<'a>,
 }
 
@@ -27,7 +27,7 @@ impl<'a> J2kDecoder<'a> {
             return None;
         }
         Some(DevicePlanSource {
-            image: self.image.as_ref()?,
+            image: self.image.as_mut()?.tile_operation(),
             context: &mut self.native_context,
         })
     }
@@ -109,6 +109,11 @@ impl DevicePlanSource<'_, '_> {
         &mut self,
         region: (u32, u32, u32, u32),
     ) -> Result<j2k_types::J2kReferencedClassicPlan, NativeBackendError> {
+        if self.image.tile_count() > 1 {
+            self.image
+                .prepare_groups(self.context)
+                .map_err(NativeBackendError::decode)?;
+        }
         self.image
             .build_referenced_classic_plan_region_with_context(self.context, region)
             .map_err(NativeBackendError::decode)
@@ -158,6 +163,11 @@ impl DevicePlanSource<'_, '_> {
         &mut self,
         region: (u32, u32, u32, u32),
     ) -> Result<J2kReferencedHtj2kPlan, NativeBackendError> {
+        if self.image.tile_count() > 1 {
+            self.image
+                .prepare_groups(self.context)
+                .map_err(NativeBackendError::decode)?;
+        }
         self.image
             .build_referenced_htj2k_plan_region_with_context(self.context, region)
             .map_err(NativeBackendError::decode)

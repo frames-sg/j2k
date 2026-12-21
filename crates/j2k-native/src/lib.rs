@@ -224,7 +224,7 @@ pub use jp2::{
     inspect_jp2_container_with_operation_control, inspect_jp2_container_with_settings,
     Jp2ChannelAssociation, Jp2ChannelDefinition, Jp2ChannelType, Jp2ColorSpec, Jp2ComponentMapping,
     Jp2ComponentMappingType, Jp2ComponentMetadata, Jp2Container, Jp2FileKind, Jp2FileMetadata,
-    Jp2ImageHeaderMetadata, Jp2PaletteColumn, Jp2PaletteMetadata,
+    Jp2ImageHeaderMetadata, Jp2OutputMetadata, Jp2PaletteColumn, Jp2PaletteMetadata,
 };
 #[doc(hidden)]
 pub use math::{
@@ -502,6 +502,8 @@ pub(crate) const CODESTREAM_MAGIC: &[u8] = b"\xFF\x4F\xFF\x51";
 mod image;
 #[doc(hidden)]
 pub use image::RegionRowsBlocker;
+#[doc(hidden)]
+pub use image::TileOperation;
 pub use image::{DecodeSettings, Image, PreparedRegionDecoder};
 
 #[cfg(test)]

@@ -54,13 +54,13 @@ fn jph_region_and_scaled_requests_use_prepared_direct_plans() {
     let session = MetalBackendSession::new(device);
     let mut plan_builds = Vec::new();
 
-    for (cpu_request, metal_request) in requests {
+    let mut metal_decoder = J2kDecoder::new(&jph).expect("Metal decoder");
+    for (cpu_request, metal_request) in requests.into_iter().chain(requests) {
         hybrid::reset_region_scaled_color_plan_builds_for_test();
         let mut cpu_decoder = J2kDecoder::new(&jph).expect("CPU decoder");
         let cpu = cpu_decoder
             .decode_request_to_device_with_session(cpu_request, &session)
             .expect("CPU reference decode");
-        let mut metal_decoder = J2kDecoder::new(&jph).expect("Metal decoder");
         let metal = metal_decoder
             .decode_request_to_device_with_session(metal_request, &session)
             .expect("Metal decode");
@@ -72,5 +72,5 @@ fn jph_region_and_scaled_requests_use_prepared_direct_plans() {
         plan_builds.push(hybrid::region_scaled_color_plan_builds_for_test());
     }
 
-    assert_eq!(plan_builds, [1, 1]);
+    assert_eq!(plan_builds, [1, 1, 0, 0]);
 }

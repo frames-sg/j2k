@@ -120,7 +120,7 @@ fn explicit_session_gray_region_scaled_plans_use_session_runtime() {
         "single grayscale plan",
         || {
             decode_region_scaled_direct_to_surface_with_session(
-                gray.as_ref(),
+                crate::decoder::RegionSource::Bytes(gray.as_ref()),
                 PixelFormat::Gray8,
                 roi,
                 Downscale::Half,
@@ -165,7 +165,7 @@ fn explicit_session_color_region_scaled_plans_use_session_runtime() {
         "single color plan",
         || {
             decode_region_scaled_direct_to_surface_with_session(
-                color.as_ref(),
+                crate::decoder::RegionSource::Bytes(color.as_ref()),
                 PixelFormat::Rgb8,
                 roi,
                 Downscale::Half,

@@ -46,13 +46,14 @@ use crate::reader::BitReader;
 /// `retained_image_bytes` is what the image holds while it decodes, the
 /// tile parse's baseline. Errors are the tile parse's, which the planes
 /// decode reports too.
-pub(crate) fn full_decode_planes_floor(
-    data: &[u8],
-    header: &Header<'_>,
+pub(crate) fn full_decode_planes_floor<'a>(
+    data: &'a [u8],
+    header: &Header<'a>,
     retained_image_bytes: usize,
     budget: usize,
     planning_extra_bytes: usize,
     control: &crate::DecodeOperationControl,
+    save: &mut Option<tile::ParsedTiles<'a>>,
 ) -> Result<Option<usize>> {
     control.check()?;
     let planes = planes_bytes(header)?;
@@ -63,7 +64,12 @@ pub(crate) fn full_decode_planes_floor(
     let planning_bytes = retained_image_bytes
         .checked_add(planning_extra_bytes)
         .ok_or(ValidationError::ImageTooLarge)?;
-    let tiles = tile::parse(&mut reader, header, planning_bytes)?;
+    // Keep the parsed graph for the execution that immediately follows.
+    // A standalone planning query drops the owner upon return.
+    let tiles = match header.planning_tiles.as_deref() {
+        Some(tiles) => tiles,
+        None => save.insert(tile::parse(&mut reader, header, planning_bytes)?),
+    };
     control.check()?;
     if tiles.is_empty() {
         return Ok(None);
@@ -78,13 +84,12 @@ pub(crate) fn full_decode_planes_floor(
         tile_floor = tile_floor.max(tile_workspace_floor(tile, skipped));
     }
     Ok(Some(
-        tiles
-            .structural_workspace_bytes()
-            // These owners are live during metadata parsing, but reusable
-            // context storage can supply the execution's planned planes.
-            // Keep the original execution estimate and route decision.
-            .checked_sub(planning_extra_bytes)
-            .ok_or(ValidationError::ImageTooLarge)?
+        retained_image_bytes
+            .saturating_add(if header.planning_tiles.is_some() {
+                0
+            } else {
+                tiles.metadata_owner_bytes()
+            })
             .saturating_add(planes)
             .saturating_add(tile_floor),
     ))

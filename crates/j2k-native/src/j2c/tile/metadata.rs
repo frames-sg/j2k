@@ -596,6 +596,7 @@ mod tests {
             plm_packet_lengths: Vec::new(),
             ppm_packets: Vec::new(),
             skipped_resolution_levels: 0,
+            planning_tiles: None,
             declares_part15: false,
             strict: false,
             partial: false,

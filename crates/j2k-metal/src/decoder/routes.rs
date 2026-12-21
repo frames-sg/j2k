@@ -69,25 +69,44 @@ impl J2kDecoder<'_> {
         if !self.is_multi_tile() {
             return Ok(None);
         }
+        let region = self.output_region(roi, scale)?;
+        self.decode_tiled_direct_to_surface(
+            super::tiled::TiledRequest {
+                fmt,
+                scale,
+                region: Some(region),
+            },
+            session,
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn output_region(&self, roi: Rect, scale: Downscale) -> Result<Rect, Error> {
         let device_request = if scale == Downscale::None {
             j2k::DeviceDecodeRequest::Region { roi }
         } else {
             j2k::DeviceDecodeRequest::RegionScaled { roi, scale }
         };
-        let region =
+        Ok(
             DeviceDecodePlan::for_reference_grid(self.inner.reference_grid(), device_request)?
-                .output_rect();
-        let Ok(reduction) = u8::try_from(scale.denominator().trailing_zeros()) else {
-            return Ok(None);
-        };
-        self.decode_tiled_direct_to_surface(
-            super::tiled::TiledRequest {
-                fmt,
-                reduction,
-                region: Some(region),
-            },
-            session,
+                .output_rect(),
         )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn region_with_hooks(
+        &mut self,
+        fmt: PixelFormat,
+        roi: Rect,
+        scale: Downscale,
+    ) -> Result<Surface, Error> {
+        let output = self.output_region(roi, scale)?;
+        let image = super::direct_paths::strict_image_at_scale(
+            self.bytes,
+            &mut self.strict_fallback,
+            scale,
+        )?;
+        crate::engine::decode_image_region_to_surface(image, &mut self.native_context, fmt, output)
     }
 
     #[cfg(target_os = "macos")]
@@ -102,12 +121,15 @@ impl J2kDecoder<'_> {
         {
             return Ok(surface);
         }
-        if let Some(surface) =
-            crate::hybrid::decode_region_scaled_direct_to_surface(self.bytes, fmt, roi, scale)?
-        {
+        if let Some(surface) = crate::hybrid::decode_region_scaled_direct_to_surface(
+            super::RegionSource::Decoder(self),
+            fmt,
+            roi,
+            scale,
+        )? {
             return Ok(surface);
         }
-        crate::engine::decode_region_scaled_to_surface(self.bytes, fmt, roi, scale)
+        self.region_with_hooks(fmt, roi, scale)
     }
 
     #[cfg(target_os = "macos")]
@@ -124,18 +146,16 @@ impl J2kDecoder<'_> {
             return Ok(surface);
         }
         if let Some(surface) = crate::hybrid::decode_region_scaled_direct_to_surface_with_session(
-            self.bytes, fmt, roi, scale, session,
+            super::RegionSource::Decoder(self),
+            fmt,
+            roi,
+            scale,
+            session,
         )? {
             return Ok(surface);
         }
         crate::engine::with_runtime_for_session(session, |_| {
-            crate::engine::decode_region_scaled_to_surface_with_device(
-                self.bytes,
-                fmt,
-                roi,
-                scale,
-                session.device_handle(),
-            )
+            self.region_with_hooks(fmt, roi, scale)
         })
     }
 
@@ -148,20 +168,11 @@ impl J2kDecoder<'_> {
         output: Srgb8Output,
         session: Option<&MetalBackendSession>,
     ) -> Result<Surface, Error> {
-        let reduced;
-        let image = if plan.scale() == Downscale::None {
-            super::direct_paths::strict_image(self.bytes, &mut self.strict_fallback)?
-        } else {
-            let levels =
-                u8::try_from(plan.scale().denominator().trailing_zeros()).unwrap_or(u8::MAX);
-            reduced = j2k_native::Image::new_with_reduction(
-                self.bytes,
-                &j2k_native::DecodeSettings::default(),
-                levels,
-            )
-            .map_err(crate::error::native_decode_error)?;
-            &reduced
-        };
+        let image = super::direct_paths::strict_image_at_scale(
+            self.bytes,
+            &mut self.strict_fallback,
+            plan.scale(),
+        )?;
         let mut decode = || {
             crate::engine::decode_tagged_rgb_region(
                 image,

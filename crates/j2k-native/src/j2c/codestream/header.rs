@@ -275,6 +275,7 @@ impl<'a> MainHeaderSegments<'a> {
         )?;
 
         let header = Header {
+            planning_tiles: None,
             declares_part15: capabilities.high_throughput(),
             size_data,
             global_coding_style: cod,
