@@ -147,6 +147,16 @@ pub fn idwt_required_input_windows(
     idwt: &J2kDirectIdwtStep,
     output_region: J2kRequiredBandRegion,
 ) -> J2kIdwtRequiredInputWindows {
+    // With an odd image origin, a coarse level can have no samples on one axis.
+    if output_region.width() == 0 || output_region.height() == 0 {
+        let empty = J2kRequiredBandRegion::full(0, 0);
+        return J2kIdwtRequiredInputWindows {
+            ll: empty,
+            hl: empty,
+            lh: empty,
+            hh: empty,
+        };
+    }
     J2kIdwtRequiredInputWindows {
         ll: idwt_input_required_region(
             output_region,
@@ -301,6 +311,25 @@ mod tests {
             idwt_required_output_margin(J2kWaveletTransform::Irreversible97),
             4
         );
+    }
+
+    #[test]
+    fn empty_coarser_output_needs_no_input_samples() {
+        let step = idwt_step(j2k_rect(5, 3, 7, 11));
+        let empty = J2kRequiredBandRegion::full(0, 0);
+        for output in [
+            J2kRequiredBandRegion::full(0, 8),
+            J2kRequiredBandRegion::full(2, 0),
+            J2kRequiredBandRegion {
+                x0: 1,
+                x1: 1,
+                y0: 2,
+                y1: 5,
+            },
+        ] {
+            let windows = idwt_required_input_windows(&step, output);
+            assert_eq!([windows.ll, windows.hl, windows.lh, windows.hh], [empty; 4]);
+        }
     }
 
     #[test]

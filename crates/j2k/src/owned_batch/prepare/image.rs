@@ -3,13 +3,11 @@
 //! Per-image metadata validation and retained native plan construction.
 
 use super::super::{
-    extract_j2k_codestream_payload, parse_image_info_with_settings, Arc, BatchAlpha,
-    BatchCodecRoute, BatchColor, BatchDecodeOptions, BatchErrorStage, BatchExecutionShape,
-    BatchGroupInfo, BatchItemError, BatchWaveletTransform, BatchWorker, Colorspace,
-    CompressedTransferSyntax, CpuExecution, DeviceDecodePlan, EncodedImage, J2kCodestreamRange,
-    J2kError, J2kSupportInfo, NativeSampleType, NonRepresentableReason, PreparationDepth,
-    PrepareImageResult, PreparedClassicPlan, PreparedCodecPlan, PreparedHtj2kPlan, PreparedImage,
-    PreparedImageInner,
+    Arc, BatchAlpha, BatchCodecRoute, BatchColor, BatchDecodeOptions, BatchErrorStage,
+    BatchExecutionShape, BatchGroupInfo, BatchItemError, BatchWaveletTransform, BatchWorker,
+    Colorspace, CompressedTransferSyntax, CpuExecution, DeviceDecodePlan, EncodedImage, J2kError,
+    J2kSupportInfo, NativeSampleType, NonRepresentableReason, PreparationDepth, PrepareImageResult,
+    PreparedClassicPlan, PreparedCodecPlan, PreparedHtj2kPlan, PreparedImage, PreparedImageInner,
 };
 use crate::J2kDecodeControl;
 
@@ -27,16 +25,9 @@ pub(super) fn prepare_image(
 ) -> PrepareImageResult {
     // Parse with the caller's settings, as the native image below parses:
     // a lenient batch then plans from the metadata its decode recovers.
-    let parsed = match control {
-        None => parse_image_info_with_settings(&input.bytes, options.settings),
-        Some(control) => crate::parse::parse_image_info_with_control(
-            &input.bytes,
-            options.settings,
-            control,
-            live_bytes,
-        ),
-    }
-    .map_err(prepare_error)?;
+    let (parsed, codestream_range) =
+        crate::parse::parse_batch_image(&input.bytes, options.settings, control, live_bytes)
+            .map_err(prepare_error)?;
     let support = parsed.into_support_info();
     let plan = DeviceDecodePlan::for_image(support.info.dimensions, input.request.device_request())
         .map_err(|source| BatchItemError::Codec {
@@ -46,17 +37,8 @@ pub(super) fn prepare_image(
     // Classified now, before the native image is parsed; the dimensions are
     // set below, on the grid the decode writes.
     let mut info = batch_group_info(&support, plan.output_dims(), options)?;
-    let codestream =
-        extract_j2k_codestream_payload(&input.bytes).map_err(|source| BatchItemError::Codec {
-            stage: BatchErrorStage::Prepare,
-            source: Arc::new(source),
-        })?;
-    let codestream_range = J2kCodestreamRange {
-        offset: codestream.codestream_offset(),
-        length: codestream.codestream().len(),
-    };
-    // Check the main-header ladder here; plan construction below also checks
-    // tile overrides. Neither failure can be repaired by a fallback decode.
+    // Check the main-header ladder here. Plan construction checks tile
+    // overrides and transform exactness on the same parsed tile headers.
     let native_image = native_image_at_scale(&input, options, plan.scale(), control, live_bytes)
         .map_err(prepare_error)?;
     // Size reduced outputs on the reference grid, now that the image's origin
@@ -290,15 +272,6 @@ pub(super) fn batch_execution_shape(
     }
 }
 
-/// Whether a prepared plan's `f32` reversible transforms are exact for
-/// `image` whatever its code blocks hold. The image decoder checks the
-/// others' decoded coefficients and switches to integers where they need
-/// it; plans don't, so those images decode without one. An error is left
-/// to the plan builder to report.
-fn plan_transforms_are_exact(image: &j2k_native::Image<'_>) -> bool {
-    image.reversible_transforms_fit_f32().unwrap_or(true)
-}
-
 fn exceeds_tile_resolution_ladder(error: &j2k_native::DecodeError) -> bool {
     // This describes an invalid request, not a limitation of the optimized plan.
     matches!(
@@ -322,7 +295,6 @@ pub(in crate::owned_batch) fn prepare_classic_offset_plan(
             info.color,
             BatchColor::Gray | BatchColor::Rgb | BatchColor::Rgba
         )
-        || !plan_transforms_are_exact(image)
     {
         return Ok(None);
     }
@@ -364,7 +336,6 @@ pub(in crate::owned_batch) fn prepare_htj2k_offset_plan(
             info.color,
             BatchColor::Gray | BatchColor::Rgb | BatchColor::Rgba
         )
-        || !plan_transforms_are_exact(image)
     {
         return Ok(None);
     }

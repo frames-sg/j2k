@@ -14,6 +14,7 @@ use j2k_native::{
 /// Standalone inspection keeps the native descriptors until a caller asks
 /// for owned support metadata. A summary only borrows them for validation.
 pub(super) struct InspectedImage {
+    pub(super) codestream_range: crate::J2kCodestreamRange,
     pub(super) header: CodestreamHeader,
     pub(super) file_metadata: Option<J2kFileMetadata>,
     components: Vec<J2kCodestreamComponentHeader>,
@@ -104,6 +105,10 @@ pub(super) fn inspect_codestream(
         "JPEG 2000 inspection metadata",
     )?;
     Ok(InspectedImage {
+        codestream_range: crate::J2kCodestreamRange {
+            offset: 0,
+            length: input.len(),
+        },
         header: CodestreamHeader::from(&metadata),
         components: metadata.component_info,
         file_metadata: None,

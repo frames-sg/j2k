@@ -32,19 +32,23 @@ pub(crate) fn parse_image_info_with_settings(
     inspect_image(input, settings, None)?.into_parsed()
 }
 
-/// [`parse_image_info_with_settings`] within one operation's working
-/// allowance beside `live_bytes` it already holds, stopping at container
-/// checkpoints when it is cancelled. Inspection allocations beyond the
-/// allowance report the operation's cap.
-pub(crate) fn parse_image_info_with_control(
+/// Keep the byte range from the container parse that applied the caller's
+/// settings, including a partial final codestream box.
+pub(crate) fn parse_batch_image(
     input: &[u8],
     settings: DecodeSettings,
-    control: &J2kDecodeControl,
+    control: Option<&J2kDecodeControl>,
     live_bytes: usize,
-) -> Result<ParsedImageInfo, J2kError> {
-    with_inspection_control(control, || {
-        inspect_image(input, settings, Some((control, live_bytes)))?.into_parsed()
-    })
+) -> Result<(ParsedImageInfo, crate::J2kCodestreamRange), J2kError> {
+    let inspect = || {
+        let image = inspect_image(input, settings, control.map(|c| (c, live_bytes)))?;
+        let range = image.codestream_range;
+        Ok((image.into_parsed()?, range))
+    };
+    match control {
+        Some(control) => with_inspection_control(control, inspect),
+        None => inspect(),
+    }
 }
 
 /// The native image has already checked the boxes against the codestream.
@@ -79,10 +83,10 @@ pub(crate) fn image_info_from_parsed(
     }
 }
 
-fn with_inspection_control(
+fn with_inspection_control<T>(
     control: &J2kDecodeControl,
-    inspect: impl FnOnce() -> Result<ParsedImageInfo, J2kError>,
-) -> Result<ParsedImageInfo, J2kError> {
+    inspect: impl FnOnce() -> Result<T, J2kError>,
+) -> Result<T, J2kError> {
     control.check_cancelled()?;
     let parsed = inspect().map_err(|error| {
         match error {

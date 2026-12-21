@@ -10,7 +10,7 @@ use crate::{
         region_decode_uses_rows, resolve_u8_color_space, rows_stream_whole, srgb8_output_layout,
         FullImageRoute, RouteRequest,
     },
-    BatchAlpha, BatchDecodeOptions, BatchGroupInfo, BatchItemError, J2kError, J2kReferenceGrid,
+    BatchAlpha, BatchGroupInfo, BatchItemError, J2kError, J2kReferenceGrid,
 };
 use j2k_core::{Downscale, PixelFormat, Rect, Unsupported};
 use j2k_native::RegionRowsBlocker;
@@ -250,14 +250,11 @@ impl J2kDecoder<'_> {
         control: &crate::J2kDecodeControl,
     ) -> Result<J2kNativeRegionDecodePlan, J2kError> {
         control.check_cancelled()?;
-        let support = Self::inspect_support_with_settings(self.bytes, self.settings)?;
-        let options = BatchDecodeOptions {
-            settings: self.settings,
-            ..BatchDecodeOptions::default()
-        };
-        let mut samples =
-            BatchGroupInfo::classify_native_output(&support, self.info.dimensions, options)
-                .map_err(|error| native_output_error(&error))?;
+        let mut samples = self
+            .native_output
+            .as_ref()
+            .map_err(native_output_error)?
+            .clone();
         let format = native_planning_format(&samples).ok_or(Unsupported {
             what: "unsupported native output layout",
         })?;

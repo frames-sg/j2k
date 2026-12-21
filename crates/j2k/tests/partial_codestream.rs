@@ -514,3 +514,40 @@ fn every_full_resolution_decode_refuses_missing_packets() {
         references[usize::from(reduction)]
     );
 }
+
+#[test]
+fn partial_batch_preparation_preserves_the_available_codestream_range() {
+    use j2k::{prepare_batch, BatchDecodeOptions, EncodedImage};
+    use std::sync::Arc;
+
+    for (mode, wrap) in [
+        (J2kBlockCodingMode::Classic, J2kFileWrapOptions::jp2()),
+        (
+            J2kBlockCodingMode::HighThroughput,
+            J2kFileWrapOptions::jph(),
+        ),
+    ] {
+        let stream = encode(&gray12(), &options(mode, J2kProgressionOrder::Rpcl));
+        let file = wrap_j2k_codestream(&stream, wrap).expect("wrapped image");
+        let cut = Arc::<[u8]>::from(&file[..file.len() - 3]);
+        let mut batch = BatchDecodeOptions::default();
+        batch.settings = DecodeSettings::strict().with_partial_codestream(true);
+        let prepared = prepare_batch(
+            vec![EncodedImage::operation_source(Arc::clone(&cut))],
+            batch,
+        )
+        .unwrap();
+        assert_eq!(prepared.errors(), []);
+        let range = prepared.groups()[0].images()[0].codestream_range();
+        assert_eq!(
+            &cut[range.offset..range.offset + range.length],
+            &stream[..stream.len() - 3]
+        );
+        let strict = prepare_batch(
+            vec![EncodedImage::operation_source(cut)],
+            BatchDecodeOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(strict.errors().len(), 1);
+    }
+}

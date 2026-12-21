@@ -80,6 +80,7 @@ pub(super) fn parse_jp2(
     validate_ihdr_matches_codestream(image_header, parsed.header.dimensions)?;
     validate_component_metadata(image_header, &file_metadata, parsed.components())?;
     validate_file_kind(payload_kind, parsed.header.high_throughput)?;
+    parsed.codestream_range.offset = container.codestream_offset;
     parsed.file_metadata = Some(file_metadata);
     Ok(parsed)
 }

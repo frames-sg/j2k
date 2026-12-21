@@ -156,6 +156,9 @@ impl<'a> J2kView<'a> {
 pub struct J2kDecoder<'a> {
     bytes: &'a [u8],
     info: Info,
+    // Classification needs the file metadata while the view owns it. Keep
+    // only the layout or the refusal, without retaining a second ICC profile.
+    native_output: Result<crate::BatchGroupInfo, crate::BatchItemError>,
     reference_grid: J2kReferenceGrid,
     image: Option<Image<'a>>,
     image_reduction_levels: u8,
@@ -296,6 +299,14 @@ impl<'a> J2kDecoder<'a> {
     pub fn from_view(view: J2kView<'a>) -> Result<Self, J2kError> {
         Ok(Self {
             bytes: view.bytes,
+            native_output: crate::BatchGroupInfo::classify_native_output(
+                &view.support_info,
+                view.support_info.info.dimensions,
+                crate::BatchDecodeOptions {
+                    settings: view.settings,
+                    ..crate::BatchDecodeOptions::default()
+                },
+            ),
             info: view.support_info.info,
             reference_grid: view.reference_grid,
             image: Some(view.image),

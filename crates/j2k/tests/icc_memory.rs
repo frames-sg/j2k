@@ -323,3 +323,25 @@ fn icc_conversion_under_a_working_limit_stays_within_it() {
         "{limited:?}"
     );
 }
+
+#[test]
+fn planning_native_regions_does_not_copy_an_unsupported_profile() {
+    let _serial = SERIAL.lock().expect("serial allocation measurement");
+    let profile = srgb_profile_with_amplifying_text(4000, 1, false);
+    let file = tagged(&[19; 17 * 13 * 3], 17, 13, 3, &profile);
+    let mut decoder = J2kDecoder::new(&file).unwrap();
+    let roi = j2k_core::Rect::full((17, 13));
+    let mut control = J2kDecodeControl::default();
+    let limit = 16 * 1024;
+    control.max_working_memory_bytes = NonZeroUsize::new(limit);
+    assert!(profile.len() > limit);
+    for _ in 0..2 {
+        let (result, peak) =
+            peak_during(|| decoder.native_region_decode_plan_with_control(roi, 0, &control));
+        assert!(matches!(result, Err(J2kError::Unsupported(_))));
+        assert!(
+            peak <= limit,
+            "native region planning allocated {peak} bytes"
+        );
+    }
+}
