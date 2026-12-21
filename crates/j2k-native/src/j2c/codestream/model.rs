@@ -213,6 +213,16 @@ pub(crate) struct ProgressionChange {
 }
 
 impl ProgressionOrder {
+    pub(crate) const fn code(self) -> u8 {
+        match self {
+            Self::LayerResolutionComponentPosition => 0,
+            Self::ResolutionLayerComponentPosition => 1,
+            Self::ResolutionPositionComponentLayer => 2,
+            Self::PositionComponentResolutionLayer => 3,
+            Self::ComponentPositionResolutionLayer => 4,
+        }
+    }
+
     pub(super) fn from_u8(value: u8) -> Result<Self> {
         match value {
             0 => Ok(Self::LayerResolutionComponentPosition),

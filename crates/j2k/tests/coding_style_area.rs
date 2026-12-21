@@ -32,6 +32,18 @@ fn coding_style_reports_main_cod_defaults_for_codestreams_and_files() {
     let file = wrap_jp2_codestream(&codestream, 40, 24, 1, 8, 17);
     for (shape, bytes) in [("codestream", &codestream), ("JP2", &file)] {
         let style = J2kDecoder::inspect_coding_style(bytes).expect("coding style");
+        let (support, grid, inspected_style, limit) =
+            J2kDecoder::inspect_with_tile_headers(bytes).unwrap();
+        assert_eq!(inspected_style, style);
+        assert_eq!(support, J2kDecoder::inspect_support(bytes).unwrap());
+        assert_eq!(grid, J2kDecoder::inspect_reference_grid(bytes).unwrap());
+        assert_eq!(
+            limit,
+            J2kDecoder::new(bytes)
+                .unwrap()
+                .max_reduction_levels()
+                .unwrap()
+        );
         assert_eq!(
             style.progression_order,
             J2kProgressionOrder::Rpcl,

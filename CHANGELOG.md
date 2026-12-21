@@ -157,6 +157,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- Python inspection and the OpenJPEG-compatible CLI reuse the parsed JPEG
+  2000 header. The C region API keeps its sRGB decoder through planning and
+  output validation so the same operation opens the image once.
+
 - Lossless JPEG cropping reuses the parsed decoder for the requested
   coefficient window.
 

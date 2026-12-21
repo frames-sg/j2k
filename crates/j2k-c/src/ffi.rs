@@ -195,8 +195,9 @@ pub unsafe extern "C" fn j2k_decoder_decode_region_into(
             check_bytes(output, output_len)?;
             with_decoder(decoder, |state| {
                 let request = operation_request(options, state.image_size())?;
-                let plan = state.plan_operation(&request)?;
-                let required = state.operation_output_span(&request, plan.output, stride)?;
+                let input = std::sync::Arc::clone(&state.bytes);
+                let prepared = state.prepare_region(&request, &input)?;
+                let required = state.operation_output_span(&request, prepared.0.output, stride)?;
                 if output_len < required {
                     return Err(Error::new(
                         J2K_BUFFER_TOO_SMALL,
@@ -205,7 +206,7 @@ pub unsafe extern "C" fn j2k_decoder_decode_region_into(
                 }
                 let info = state.decode_operation(
                     &request,
-                    plan,
+                    prepared,
                     slice::from_raw_parts_mut(output, required),
                     stride,
                 )?;

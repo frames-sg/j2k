@@ -183,11 +183,9 @@ enum InspectFormat {
 }
 
 fn detect_inspect_format(bytes: &[u8]) -> InspectFormat {
-    if bytes.starts_with(&[0, 0, 0, 12, b'j', b'P', b' ', b' ']) || bytes.starts_with(&[0xFF, 0x4F])
-    {
-        InspectFormat::J2k
-    } else {
-        InspectFormat::Jpeg
+    match j2k::ImageSignature::detect(bytes) {
+        j2k::ImageSignature::Jpeg2000 | j2k::ImageSignature::Jpeg2000Prefix => InspectFormat::J2k,
+        j2k::ImageSignature::Jpeg | j2k::ImageSignature::Unknown => InspectFormat::Jpeg,
     }
 }
 

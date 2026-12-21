@@ -419,6 +419,23 @@ impl ParsedCodestreamHeader<'_> {
 }
 
 impl crate::Image<'_> {
+    /// Main COD values from an already parsed image, before tile overrides.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn coding_style(&self) -> J2kCodestreamCodingStyle {
+        let cod = &self.header.global_coding_style;
+        let parameters = &cod.component_parameters.parameters;
+        J2kCodestreamCodingStyle {
+            progression_order: cod.progression_order.code(),
+            quality_layers: u16::from(cod.num_layers),
+            decomposition_levels: parameters.num_decomposition_levels,
+            code_block_size: (
+                1 << parameters.code_block_width,
+                1 << parameters.code_block_height,
+            ),
+        }
+    }
+
     /// Borrow the validated main header without reading the input or
     /// allocating another array of component descriptors.
     #[doc(hidden)]

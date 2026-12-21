@@ -186,9 +186,11 @@ impl Decoder {
     }
 
     /// The explicit sRGB output of `request` and the source's largest reduction.
-    fn plan_srgb8_operation(&mut self, request: &OperationRequest) -> Result<(J2kCOutputInfo, u8)> {
-        let mut decoder =
-            J2kDecoder::new_with_control(&self.bytes, self.settings, &request.control)?;
+    fn plan_srgb8_operation(
+        &self,
+        request: &OperationRequest,
+        decoder: &mut J2kDecoder<'_>,
+    ) -> Result<(J2kCOutputInfo, u8)> {
         let (plan, max_reduction) = in_pool(self.pool.as_ref(), || {
             let plan = decoder.srgb8_region_decode_plan_with_control(
                 request.roi,
@@ -225,6 +227,17 @@ impl Decoder {
     }
 
     pub(crate) fn plan_operation(&mut self, request: &OperationRequest) -> Result<J2kCRegionPlan> {
+        let input = std::sync::Arc::clone(&self.bytes);
+        self.prepare_region(request, &input).map(|(plan, _)| plan)
+    }
+
+    /// The decoder stays local to the call, borrowing the handle's input until
+    /// the caller has validated the output span and finished writing.
+    pub(crate) fn prepare_region<'a>(
+        &mut self,
+        request: &OperationRequest,
+        input: &'a [u8],
+    ) -> Result<(J2kCRegionPlan, Option<J2kDecoder<'a>>)> {
         request.check_cancelled()?;
         let covered = self
             .reference_grid()
@@ -241,13 +254,20 @@ impl Decoder {
         let minimum_bytes = u64::from(covered.w) * u64::from(covered.h);
         self.check_output_limit(minimum_bytes)?;
         request.check_output(minimum_bytes)?;
-        let (output, max_reduction, route) = if request.interpretation == J2K_INTERPRETATION_NATIVE
+        let (output, max_reduction, route, codec) = if request.interpretation
+            == J2K_INTERPRETATION_NATIVE
         {
             let (output, max_reduction) = self.plan_native_operation(request)?;
-            (output, max_reduction, J2K_ROUTE_NATIVE_CPU)
+            (output, max_reduction, J2K_ROUTE_NATIVE_CPU, None)
         } else {
-            let (output, max_reduction) = self.plan_srgb8_operation(request)?;
-            (output, max_reduction, J2K_ROUTE_REGION_PLANES)
+            let mut decoder = J2kDecoder::new_with_control(input, self.settings, &request.control)?;
+            let (output, max_reduction) = self.plan_srgb8_operation(request, &mut decoder)?;
+            (
+                output,
+                max_reduction,
+                J2K_ROUTE_REGION_PLANES,
+                Some(decoder),
+            )
         };
         self.check_output_limit(output.buffer_bytes)?;
         request.check_output(output.buffer_bytes)?;
@@ -260,18 +280,21 @@ impl Decoder {
                 "owned output alone exceeds the operation working bound",
             ));
         }
-        Ok(J2kCRegionPlan {
-            output,
-            source_x: request.roi.x,
-            source_y: request.roi.y,
-            source_width: request.roi.w,
-            source_height: request.roi.h,
-            reduction: u32::from(request.levels),
-            max_reduction: u32::from(max_reduction),
-            interpretation: request.interpretation,
-            route,
-            ..Default::default()
-        })
+        Ok((
+            J2kCRegionPlan {
+                output,
+                source_x: request.roi.x,
+                source_y: request.roi.y,
+                source_width: request.roi.w,
+                source_height: request.roi.h,
+                reduction: u32::from(request.levels),
+                max_reduction: u32::from(max_reduction),
+                interpretation: request.interpretation,
+                route,
+                ..Default::default()
+            },
+            codec,
+        ))
     }
 
     pub(crate) fn operation_output_span(
@@ -288,14 +311,13 @@ impl Decoder {
     pub(crate) fn decode_operation(
         &mut self,
         request: &OperationRequest,
-        plan: J2kCRegionPlan,
+        prepared: (J2kCRegionPlan, Option<J2kDecoder<'_>>),
         output: &mut [u8],
         stride: usize,
     ) -> Result<J2kCOutputInfo> {
         request.check_cancelled()?;
-        if request.interpretation == J2K_INTERPRETATION_SRGB8 {
-            let mut codec =
-                J2kDecoder::new_with_control(&self.bytes, self.settings, &request.control)?;
+        let (plan, codec) = prepared;
+        if let Some(mut codec) = codec {
             let decoded = in_pool(self.pool.as_ref(), || {
                 codec.decode_region_srgb8_at_reduction_with_control(
                     request.roi,

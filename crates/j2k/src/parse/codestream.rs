@@ -53,6 +53,12 @@ pub(crate) fn parse_reference_grid(input: &[u8]) -> Result<crate::J2kReferenceGr
 /// marker.
 pub(crate) fn parse_coding_style(input: &[u8]) -> Result<crate::J2kCodingStyle, J2kError> {
     let style = j2k_native::inspect_j2k_coding_style(input).map_err(map_header_error)?;
+    coding_style(style)
+}
+
+pub(crate) fn coding_style(
+    style: j2k_native::J2kCodestreamCodingStyle,
+) -> Result<crate::J2kCodingStyle, J2kError> {
     let progression_order = match style.progression_order {
         0 => crate::J2kProgressionOrder::Lrcp,
         1 => crate::J2kProgressionOrder::Rlcp,
