@@ -44,6 +44,7 @@ fn device_planning_reuses_only_complete_strict_images_at_the_requested_scale() {
         .cached_device_source(Downscale::None)
         .expect("full image");
     assert_eq!(source.grayscale(None).unwrap().dimensions, (8, 8));
+    drop(source);
     decoder.ensure_image_at_reduction(1).unwrap();
     assert!(decoder.cached_device_source(Downscale::None).is_none());
     assert_eq!(

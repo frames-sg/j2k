@@ -94,31 +94,72 @@ pub(crate) fn full_image_route_beside(
     retained_capacity: usize,
     control: &j2k_native::DecodeOperationControl,
 ) -> FullImageRoute {
-    let Some(pack_floor) = pack_floor(image, request.fmt) else {
+    let Some(policy) = PlanesPolicy::for_request(image, request) else {
         return FullImageRoute::Planes;
     };
-    let planes_budget = match request.budget {
-        PlanesBudget::Default => j2k_native::DEFAULT_MAX_DECODE_BYTES,
-        PlanesBudget::Fixed(bytes) => bytes,
+    let floor = image.full_decode_planes_floor_with_operation_control(
+        policy.limit(),
+        retained_capacity,
+        control,
+    );
+    policy.route(image, request, floor)
+}
+
+/// Unlike an independent plan query, an immediate decode can consume the
+/// tile headers inspected while choosing its execution route.
+pub(crate) fn full_image_execution_route(
+    image: &mut j2k_native::TileOperation<'_, '_>,
+    request: RouteRequest,
+    retained_capacity: usize,
+    control: &j2k_native::DecodeOperationControl,
+) -> FullImageRoute {
+    let Some(policy) = PlanesPolicy::for_request(image, request) else {
+        return FullImageRoute::Planes;
     };
-    // A budget of zero skips the planner's header-only shortcut, so the
-    // floor is known whenever the region decode would stream; the shortcut
-    // saves the tile parse when only the budget can choose streaming.
-    let streams = if request.budget == PlanesBudget::Default && streams_by_default(image, request) {
-        matches!(
-            image.full_decode_planes_floor_with_operation_control(0, retained_capacity, control),
-            Ok(Some(_))
-        )
-    } else {
-        matches!(
-            image.full_decode_planes_floor_with_operation_control(planes_budget, retained_capacity, control),
-            Ok(Some(floor)) if floor.max(pack_floor) > planes_budget
-        )
-    };
-    if streams {
-        streamed_route(image, request)
-    } else {
-        FullImageRoute::Planes
+    let floor = image.plan_full_decode(policy.limit(), retained_capacity, control);
+    policy.route(image, request, floor)
+}
+
+struct PlanesPolicy {
+    pack: usize,
+    budget: usize,
+    prefer_rows: bool,
+}
+
+impl PlanesPolicy {
+    fn for_request(image: &Image<'_>, request: RouteRequest) -> Option<Self> {
+        Some(Self {
+            pack: pack_floor(image, request.fmt)?,
+            budget: match request.budget {
+                PlanesBudget::Default => j2k_native::DEFAULT_MAX_DECODE_BYTES,
+                PlanesBudget::Fixed(bytes) => bytes,
+            },
+            prefer_rows: request.budget == PlanesBudget::Default
+                && streams_by_default(image, request),
+        })
+    }
+
+    // A zero limit skips the main-header shortcut when the row route is preferred.
+    fn limit(&self) -> usize {
+        if self.prefer_rows {
+            0
+        } else {
+            self.budget
+        }
+    }
+
+    fn route(
+        self,
+        image: &Image<'_>,
+        request: RouteRequest,
+        floor: j2k_native::Result<Option<usize>>,
+    ) -> FullImageRoute {
+        if matches!(floor, Ok(Some(bytes)) if self.prefer_rows || bytes.max(self.pack) > self.budget)
+        {
+            streamed_route(image, request)
+        } else {
+            FullImageRoute::Planes
+        }
     }
 }
 

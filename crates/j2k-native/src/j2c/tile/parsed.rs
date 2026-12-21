@@ -7,6 +7,7 @@ use core::ops::Deref;
 
 use super::Tile;
 
+#[derive(Debug)]
 pub(crate) struct ParsedTiles<'a> {
     tiles: Vec<Tile<'a>>,
     structural_workspace_bytes: usize,

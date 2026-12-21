@@ -502,6 +502,8 @@ pub(crate) const CODESTREAM_MAGIC: &[u8] = b"\xFF\x4F\xFF\x51";
 mod image;
 #[doc(hidden)]
 pub use image::RegionRowsBlocker;
+#[doc(hidden)]
+pub use image::TileOperation;
 pub use image::{DecodeSettings, Image, PreparedRegionDecoder};
 
 #[cfg(test)]

@@ -14,7 +14,10 @@ pub(crate) enum PlanSource<'s, 'a> {
         context: &'s mut DecoderContext<'a>,
         scale: Downscale,
     },
-    Separate(&'s Image<'a>, &'s mut DecoderContext<'a>),
+    Separate(
+        j2k_native::TileOperation<'s, 'a>,
+        &'s mut DecoderContext<'a>,
+    ),
 }
 
 /// Preserve native decline and exactness classifications at the adapter boundary.
@@ -62,7 +65,7 @@ impl<'s, 'a> PlanSource<'s, 'a> {
                 scale,
             }),
             None => Ok(Self::Separate(
-                super::direct_paths::strict_image_at_scale(bytes, hooks, scale)?,
+                super::direct_paths::strict_image_at_scale(bytes, hooks, scale)?.tile_operation(),
                 context,
             )),
         }
@@ -139,6 +142,11 @@ impl<'s, 'a> PlanSource<'s, 'a> {
         match self {
             Self::Shared { source, .. } => plan_result(source.referenced_classic(region)),
             Self::Separate(image, ctx) => {
+                if image.tile_count() > 1 {
+                    image
+                        .prepare_groups(ctx)
+                        .map_err(crate::error::native_decode_error)?;
+                }
                 Ok(image.build_referenced_classic_plan_region_with_context(ctx, region))
             }
         }
@@ -174,6 +182,11 @@ impl<'s, 'a> PlanSource<'s, 'a> {
         match self {
             Self::Shared { source, .. } => plan_result(source.referenced_ht(region)),
             Self::Separate(image, ctx) => {
+                if image.tile_count() > 1 {
+                    image
+                        .prepare_groups(ctx)
+                        .map_err(crate::error::native_decode_error)?;
+                }
                 Ok(image.build_referenced_htj2k_plan_region_with_context(ctx, region))
             }
         }
@@ -214,11 +227,10 @@ impl<'a> RegionSource<'_, 'a> {
                 f(&mut source, rect)
             }
             Self::Bytes(bytes) => {
-                let (image, rect) = crate::engine::reduced_image_and_region(bytes, roi, scale)?;
-                f(
-                    &mut PlanSource::Separate(&image, &mut DecoderContext::default()),
-                    rect,
-                )
+                let (mut image, rect) = crate::engine::reduced_image_and_region(bytes, roi, scale)?;
+                let mut context = DecoderContext::default();
+                let mut source = PlanSource::Separate(image.tile_operation(), &mut context);
+                f(&mut source, rect)
             }
         }
     }

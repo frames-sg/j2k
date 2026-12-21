@@ -119,7 +119,7 @@ pub(super) fn strict_image<'s, 'a>(
     bytes: &'a [u8],
     fallback: &'s mut Option<(j2k_core::Downscale, NativeImage<'a>)>,
 ) -> Result<&'s NativeImage<'a>, Error> {
-    strict_image_at_scale(bytes, fallback, j2k_core::Downscale::None)
+    strict_image_at_scale(bytes, fallback, j2k_core::Downscale::None).map(|image| &*image)
 }
 
 /// Keep at most one separately parsed image. A different reduction must
@@ -129,7 +129,7 @@ pub(super) fn strict_image_at_scale<'s, 'a>(
     bytes: &'a [u8],
     fallback: &'s mut Option<(j2k_core::Downscale, NativeImage<'a>)>,
     scale: j2k_core::Downscale,
-) -> Result<&'s NativeImage<'a>, Error> {
+) -> Result<&'s mut NativeImage<'a>, Error> {
     if fallback.as_ref().is_none_or(|(level, _)| *level != scale) {
         *fallback = None;
         let levels = u8::try_from(scale.denominator().trailing_zeros()).unwrap_or(u8::MAX);
@@ -138,7 +138,7 @@ pub(super) fn strict_image_at_scale<'s, 'a>(
                 .map_err(native_decode_error)?;
         *fallback = Some((scale, image));
     }
-    fallback.as_ref().map(|(_, image)| image).ok_or_else(|| {
+    fallback.as_mut().map(|(_, image)| image).ok_or_else(|| {
         Error::Decode(adapter_backend_error(
             "native image cache missing".to_string(),
         ))

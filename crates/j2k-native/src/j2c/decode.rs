@@ -260,6 +260,21 @@ fn decode<'a>(
     let total_start = profile::profile_now(profile_enabled);
     let mut profile_timings = DecodeProfileTimings::default();
     let stage_start = profile::profile_now(profile_enabled);
+    if let Some(tiles) = &header.planning_tiles {
+        ctx.operation_control().check()?;
+        return decode_parsed_tiles(
+            header,
+            tiles,
+            reused_baseline.parser_live,
+            reused_baseline,
+            ctx,
+            ht_decoder,
+            row_sink,
+            profile_enabled,
+            profile_timings,
+            total_start,
+        );
+    }
     let mut reader = BitReader::with_cancellation(data, ctx.operation_control().cancellation());
     let mut parsed_tiles = tile::parse(&mut reader, header, reused_baseline.parser_live);
     if reused_baseline.scratch_capacity == 0

@@ -435,3 +435,78 @@ fn fused_gray8_matches_staged_decode_with_reused_context() {
         );
     });
 }
+
+#[test]
+fn one_tile_walk_for_route_and_full_decode() {
+    let (pixels, bytes) = gray_fixture();
+    let mut image = Image::new(&bytes, &DecodeSettings::strict()).unwrap();
+    let mut ctx = DecoderContext::default();
+    crate::j2c::reset_tile_parse_calls();
+    let start = image.retained_allocation_bytes().unwrap();
+    let mut operation = image.tile_operation();
+    let floor = operation
+        .plan_full_decode(0, 0, &crate::DecodeOperationControl::default())
+        .unwrap();
+    assert!(operation.retained_allocation_bytes().unwrap() > start);
+    assert!(floor.is_some());
+    let decoded = operation.decode_with_context(&mut ctx).unwrap();
+    drop(operation);
+    assert_eq!(image.retained_allocation_bytes().unwrap(), start);
+    assert_eq!(decoded.data, pixels);
+    assert_eq!(crate::j2c::tile_parse_calls(), 1);
+}
+
+#[test]
+fn one_tile_walk_for_adjacent_referenced_windows() {
+    let pixels: Vec<_> = (0..64 * 32)
+        .map(|n| u8::try_from(n % 251).unwrap())
+        .collect();
+    let bytes = encode_htj2k(
+        &pixels,
+        64,
+        32,
+        1,
+        8,
+        false,
+        &EncodeOptions {
+            tile_size: Some((32, 32)),
+            num_decomposition_levels: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut image = Image::new(&bytes, &DecodeSettings::strict()).unwrap();
+    let mut ctx = DecoderContext::default();
+    crate::j2c::reset_tile_parse_calls();
+    let before = image.retained_allocation_bytes().unwrap();
+    let mut operation = image.tile_operation();
+    for x in [0, 32] {
+        operation.prepare_groups(&mut ctx).unwrap();
+        let plan = operation
+            .build_referenced_htj2k_plan_region_with_context(&mut ctx, (x, 0, 32, 32))
+            .unwrap();
+        assert_eq!(plan.tiles().len(), 1);
+    }
+    assert_eq!(crate::j2c::tile_parse_calls(), 1);
+    let limited = crate::DecodeOperationControl::new(Some(before), None);
+    let result = ctx.with_operation_control(limited, |context| operation.prepare_groups(context));
+    assert!(matches!(
+        result.unwrap_err().classify(),
+        crate::DecodeErrorClass::ResourceLimit { .. }
+    ));
+    let cancelled = crate::DecodeOperationControl::new(
+        None,
+        Some(alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(
+            true,
+        ))),
+    );
+    let result = ctx.with_operation_control(cancelled, |context| operation.prepare_groups(context));
+    assert!(matches!(
+        result,
+        Err(crate::DecodeError::Decoding(
+            crate::DecodingError::Cancelled
+        ))
+    ));
+    drop(operation);
+    assert_eq!(image.retained_allocation_bytes().unwrap(), before);
+}

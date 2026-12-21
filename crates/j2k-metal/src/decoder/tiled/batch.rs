@@ -73,7 +73,7 @@ pub(crate) fn decode_tiled_batch_image(
     target: &BatchTiledTarget<'_>,
 ) -> Result<MetalDecodeDispatchReport, Error> {
     let bytes: &[u8] = image.bytes;
-    let native = match image.reduction {
+    let mut native = match image.reduction {
         0 => NativeImage::new(bytes, &image.settings),
         levels => NativeImage::new_with_reduction(bytes, &image.settings, levels),
     }
@@ -86,7 +86,7 @@ pub(crate) fn decode_tiled_batch_image(
         image.region.h,
     );
     let mut context = NativeDecoderContext::default();
-    let source = super::PlanSource::Separate(&native, &mut context);
+    let source = super::PlanSource::Separate(native.tile_operation(), &mut context);
     let tiles = region_tiles(&source, full, region)?;
     if tiles.is_empty() {
         return Err(accounting_error(

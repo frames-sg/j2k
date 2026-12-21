@@ -296,6 +296,44 @@ impl Tile<'_> {
     }
 }
 
+/// A plan may borrow the tile graph retained by this operation. Its
+/// allocation is then already included in the caller's live baseline.
+pub(crate) enum PlanTiles<'s, 'a> {
+    Borrowed(&'s ParsedTiles<'a>, usize),
+    Parsed(ParsedTiles<'a>),
+}
+
+impl<'a> core::ops::Deref for PlanTiles<'_, 'a> {
+    type Target = ParsedTiles<'a>;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(tiles, _) => tiles,
+            Self::Parsed(tiles) => tiles,
+        }
+    }
+}
+
+impl PlanTiles<'_, '_> {
+    pub(crate) fn structural_workspace_bytes(&self) -> usize {
+        match self {
+            Self::Borrowed(_, live) => *live,
+            Self::Parsed(tiles) => tiles.structural_workspace_bytes(),
+        }
+    }
+}
+
+pub(crate) fn for_plan<'s, 'a>(
+    reader: &mut BitReader<'a>,
+    header: &'s Header<'a>,
+    live: usize,
+) -> Result<PlanTiles<'s, 'a>> {
+    reader.check_cancelled()?;
+    match &header.planning_tiles {
+        Some(tiles) => Ok(PlanTiles::Borrowed(tiles, live)),
+        None => parse(reader, header, live).map(PlanTiles::Parsed),
+    }
+}
+
 /// Create the tiles and parse their constituent tile parts.
 pub(crate) fn parse<'a>(
     reader: &mut BitReader<'a>,
@@ -1163,6 +1201,7 @@ mod tests {
             plm_packet_lengths: vec![],
             ppm_packets: vec![],
             skipped_resolution_levels: 0,
+            planning_tiles: None,
             declares_part15: false,
             strict: false,
             partial: false,

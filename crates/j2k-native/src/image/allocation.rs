@@ -98,11 +98,10 @@ impl DecodeOwnerBudget {
 }
 
 pub(super) fn retained_metadata_bytes(
-    header_bytes: usize,
-    boxes: &ImageBoxes,
+    container_bytes: usize,
     color_space: &ColorSpace,
 ) -> Result<usize> {
-    let mut bytes = combine_retained_bytes(header_bytes, boxes.allocated_bytes()?)?;
+    let mut bytes = container_bytes;
     if let ColorSpace::Icc { profile, .. } = color_space {
         include_retained_bytes(&mut bytes, profile.capacity())?;
     }

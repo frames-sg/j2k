@@ -10,6 +10,8 @@ pub(crate) use size::{ComponentSizeInfo, SizeData};
 
 #[derive(Debug)]
 pub(crate) struct Header<'a> {
+    /// Temporary owner shared by a single planning and execution operation.
+    pub(crate) planning_tiles: Option<alloc::boxed::Box<super::super::ParsedTiles<'a>>>,
     pub(crate) size_data: SizeData,
     pub(crate) global_coding_style: CodingStyleDefault,
     pub(crate) component_infos: Vec<ComponentInfo>,

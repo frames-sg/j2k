@@ -696,7 +696,7 @@ impl<'a> J2kDecoder<'a> {
         let dimensions = self.full_image_dimensions()?;
         validate_buffer(dimensions, out.len(), stride, fmt)?;
         let budget = self.full_decode_planes_budget();
-        let (Some(image), native_context) = (self.image.as_ref(), &mut self.native_context) else {
+        let (Some(image), native_context) = (self.image.as_mut(), &mut self.native_context) else {
             return Err(J2kError::internal_backend("internal image cache missing"));
         };
         let request = RouteRequest {
@@ -711,8 +711,9 @@ impl<'a> J2kDecoder<'a> {
             .to_native()
             .beside_retained_bytes(retained_capacity)
             .map_err(|error| control.native_error(error))?;
-        let route = crate::decode::full_image_route_beside(
-            image,
+        let mut operation = image.tile_operation();
+        let route = crate::decode::full_image_execution_route(
+            &mut operation,
             request,
             native_context
                 .retained_allocation_bytes()
@@ -721,9 +722,10 @@ impl<'a> J2kDecoder<'a> {
         );
         let decoded = native_context
             .with_operation_control(native_control, |context| {
-                decode_full_image_on_route(image, context, out, stride, request, &route)
+                decode_full_image_on_route(&operation, context, out, stride, request, &route)
             })
             .map_err(|error| control.normalize_error(error));
+        drop(operation);
         let warnings = decode_warnings_for_image(image);
         if route.streams() {
             // As after a region decode, release the decode buffers rather
