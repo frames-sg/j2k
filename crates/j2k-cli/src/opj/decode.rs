@@ -38,7 +38,9 @@ impl From<AllocationError> for String {
     }
 }
 
-/// Reserve a header-sized sample buffer without aborting on allocation failure.
+/// An empty vector with room for `len` values. Sample buffers are sized from
+/// the image header, so they are reserved fallibly: a size this host can't
+/// allocate is an error rather than an abort. No size limit is applied.
 pub(super) fn try_vec<T>(len: usize) -> Result<Vec<T>, AllocationError> {
     let mut values = Vec::new();
     values.try_reserve_exact(len).map_err(|_| AllocationError {
@@ -47,8 +49,9 @@ pub(super) fn try_vec<T>(len: usize) -> Result<Vec<T>, AllocationError> {
     Ok(values)
 }
 
-/// Ask the allocator for zeroed storage so we avoid writing the whole
-/// buffer before the decoder accepts the request.
+/// `len` zero bytes, fallibly, zeroed by the allocator. Fresh memory comes
+/// zeroed from the system untouched, so a header-sized buffer costs nothing
+/// until the decoder writes it, and nothing at all if the decode is refused.
 fn try_zeroed_bytes(len: usize) -> Result<Vec<u8>, AllocationError> {
     bytemuck::allocation::try_zeroed_vec(len).map_err(|()| AllocationError { bytes: len })
 }
@@ -611,6 +614,67 @@ mod tests {
             let error = source_region(grid, Some(bad), &mut notes).expect_err(needle);
             assert!(error.contains(needle), "{error}");
         }
+    }
+
+    /// A one-pixel 8-bit gray codestream whose SIZ declares `side` x `side`
+    /// pixels in one tile.
+    fn forged_size(side: u32) -> Vec<u8> {
+        let samples = j2k::J2kLosslessSamples::new(&[7], 1, 1, 1, 8, false).expect("samples");
+        let mut codestream =
+            j2k::encode_j2k_lossless(samples, &j2k::J2kLosslessEncodeOptions::default())
+                .expect("encode")
+                .codestream;
+        // SOC, then SIZ: marker, Lsiz, Rsiz, Xsiz, Ysiz, XOsiz, YOsiz, XTsiz, YTsiz.
+        assert_eq!(codestream[..4], [0xFF, 0x4F, 0xFF, 0x51]);
+        for offset in [8, 12, 24, 28] {
+            codestream[offset..offset + 4].copy_from_slice(&side.to_be_bytes());
+        }
+        codestream
+    }
+
+    #[test]
+    fn sample_buffers_too_large_for_the_host_are_errors() {
+        // One element past `isize::MAX` bytes, on any pointer width.
+        let elements = isize::MAX.unsigned_abs() / 4 + 1;
+        let error = super::try_vec::<i32>(elements).expect_err("over isize::MAX bytes");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "could not allocate {} bytes for the image samples",
+                elements * 4
+            )
+        );
+        let error = super::try_zeroed_bytes(isize::MAX.unsigned_abs() + 1)
+            .expect_err("over isize::MAX bytes");
+        assert_eq!(
+            error,
+            super::AllocationError {
+                bytes: isize::MAX.unsigned_abs() + 1
+            }
+        );
+        assert_eq!(super::try_zeroed_bytes(3), Ok(vec![0; 3]));
+        let error = super::try_collect(std::iter::repeat_n(0_u16, usize::MAX)).expect_err("2^65");
+        assert_eq!(
+            String::from(error),
+            format!(
+                "could not allocate {} bytes for the image samples",
+                usize::MAX
+            )
+        );
+        assert_eq!(super::try_collect([1, 2].into_iter()), Ok(vec![1, 2]));
+    }
+
+    // On 32-bit targets the plan's own `isize::MAX` bound refuses this size
+    // before anything is allocated.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn output_no_host_can_allocate_is_an_error_not_an_abort() {
+        // 2^31 x 2^31 one-byte samples: 2^62 bytes, within the plan's
+        // `isize::MAX` bound but beyond any host's address space.
+        let bytes = forged_size(1 << 31);
+        let mut notes = Vec::new();
+        let error = super::decode(&bytes, None, 0, &mut notes).expect_err("2^62-byte output");
+        assert!(error.contains("could not allocate"), "{error}");
     }
 
     #[test]

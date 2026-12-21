@@ -5,15 +5,15 @@
 use alloc::sync::{Arc, Weak};
 use j2k_core::{BatchInfrastructureError, CacheStats, Rect, Unsupported};
 
+use super::batch_preparation_error as preparation_error;
 use super::prepare::image::{
     batch_group_info, choose_cpu_execution, prepare_classic_offset_plan, prepare_htj2k_offset_plan,
     reconcile_codec_plan_metadata,
 };
 use super::{
-    decode_cpu_group, BatchCodecRoute, BatchDecodeOptions, BatchErrorStage, BatchGroupInfo,
-    BatchItemError, CpuBatchDecodeResult, CpuBatchDecoder, CpuExecution, IndexedBatchError,
-    PreparedBatchGroupRef, PreparedClassicPlan, PreparedCodecPlan, PreparedHtj2kPlan,
-    PreparedImage, PreparedImageInner,
+    decode_cpu_group, BatchCodecRoute, BatchDecodeOptions, BatchGroupInfo, BatchItemError,
+    CpuBatchDecodeResult, CpuBatchDecoder, CpuExecution, IndexedBatchError, PreparedBatchGroupRef,
+    PreparedClassicPlan, PreparedCodecPlan, PreparedHtj2kPlan, PreparedImage, PreparedImageInner,
 };
 use crate::batch::allocation::try_vec_with_capacity;
 use crate::{J2kDecodeControl, J2kError};
@@ -277,13 +277,6 @@ fn joins_operation_group(group_info: &BatchGroupInfo, len: usize, info: &BatchGr
     group_info == info
         && per_image.saturating_mul(len.saturating_add(1))
             <= j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES
-}
-
-fn preparation_error(source: J2kError) -> BatchItemError {
-    BatchItemError::Codec {
-        stage: BatchErrorStage::Prepare,
-        source: Arc::new(source),
-    }
 }
 
 fn unsupported(what: &'static str) -> BatchItemError {
@@ -580,6 +573,7 @@ impl CpuBatchDecoder {
                 preparation.region_streams_rows,
                 self.options
                     .planned_decode_bound(j2k_native::DEFAULT_MAX_DECODE_BYTES),
+                operation.control.is_none(),
             );
             if let Some(source) = super::prepare::cpu_preflight_error(execution, &preparation.info)
             {

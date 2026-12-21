@@ -5,10 +5,8 @@ use super::super::{
     DirectComponentBandScratch, DirectComponentPlane, DirectCpuBand, J2kDirectCpuScratch, Result,
     Vec,
 };
-use super::view::{
-    referenced_band_target, referenced_component_band_count, referenced_component_plane_len,
-    validate_referenced_shape, ReferencedPlanView,
-};
+use super::view::{validate_referenced_shape, NativeScratchLayout, ReferencedScratchLayout};
+use crate::direct_cpu::plan_view::ReferencedPlanView;
 
 pub(super) fn normalize_referenced_scratch(
     plan: ReferencedPlanView<'_>,
@@ -16,12 +14,15 @@ pub(super) fn normalize_referenced_scratch(
     retain_classic_workspace: bool,
     retain_ht_workspace: bool,
     retain_classic_task_workspaces: bool,
+    native_gray: Option<NativeScratchLayout>,
     scratch: &mut J2kDirectCpuScratch,
 ) -> Result<()> {
     validate_referenced_shape(plan)?;
-    let component_count = plan.component_count();
+    let layout = ReferencedScratchLayout::new(plan, native_gray.as_ref());
+    let component_count = layout.component_count();
+    let plane_count = layout.plane_count();
     normalize_outer_owner(&mut scratch.component_band_sets, component_count);
-    normalize_outer_owner(&mut scratch.component_planes, component_count);
+    normalize_outer_owner(&mut scratch.component_planes, plane_count);
     fill_without_allocation(
         &mut scratch.component_band_sets,
         component_count,
@@ -29,20 +30,28 @@ pub(super) fn normalize_referenced_scratch(
     );
     fill_without_allocation(
         &mut scratch.component_planes,
-        component_count,
+        plane_count,
         DirectComponentPlane::default,
     );
 
     for component_index in 0..component_count {
-        let band_count = referenced_component_band_count(plan, component_index)?;
+        let band_count = layout.band_count(component_index)?;
         if let Some(component) = scratch.component_band_sets.get_mut(component_index) {
+            if layout.is_native() && component.bands.capacity() > band_count.saturating_mul(2) {
+                component.bands = Vec::new();
+            }
             normalize_outer_owner(&mut component.bands, band_count);
             fill_without_allocation(&mut component.bands, band_count, DirectCpuBand::empty);
             for band_index in 0..band_count {
-                let target_len = referenced_band_target(plan, component_index, band_index)?;
+                let target_len = layout.band_samples(component_index, band_index)?;
                 if let Some(band) = component.bands.get_mut(band_index) {
-                    band.coefficients.clear();
-                    if band.coefficients.capacity() < target_len {
+                    if !layout.is_pyramid_scratch(band_index, band_count) {
+                        band.coefficients.clear();
+                    }
+                    if band.coefficients.capacity() < target_len
+                        || (layout.is_native()
+                            && band.coefficients.capacity() > target_len.saturating_mul(2))
+                    {
                         band.coefficients = Vec::new();
                     }
                 }
@@ -50,10 +59,24 @@ pub(super) fn normalize_referenced_scratch(
             component.active_len = 0;
         }
 
-        let plane_len = referenced_component_plane_len(plan, component_index)?;
+        let plane_len = layout.plane_samples(component_index)?;
         if let Some(plane) = scratch.component_planes.get_mut(component_index) {
-            plane.samples.clear();
-            if plane.samples.capacity() < plane_len {
+            if !layout.is_native() {
+                plane.samples.clear();
+            }
+            if plane.samples.capacity() < plane_len
+                || (layout.is_native() && plane.samples.capacity() > plane_len.saturating_mul(2))
+            {
+                plane.samples = Vec::new();
+            }
+        }
+    }
+    for plane_index in component_count..plane_count {
+        let plane_len = layout.plane_samples(plane_index)?;
+        if let Some(plane) = scratch.component_planes.get_mut(plane_index) {
+            if plane.samples.capacity() < plane_len
+                || plane.samples.capacity() > plane_len.saturating_mul(2)
+            {
                 plane.samples = Vec::new();
             }
         }
@@ -82,37 +105,63 @@ pub(super) fn reserve_referenced_scratch(
     retained_classic_workspace_dimensions: Option<(u32, u32)>,
     retained_ht_workspace_dimensions: Option<(u32, u32)>,
     classic_tasks: Option<ClassicTaskShape>,
+    native_gray: Option<NativeScratchLayout>,
     scratch: &mut J2kDirectCpuScratch,
 ) -> Result<()> {
-    let component_count = plan.component_count();
+    let layout = ReferencedScratchLayout::new(plan, native_gray.as_ref());
+    let component_count = layout.component_count();
+    let plane_count = layout.plane_count();
     try_reserve_decode_elements(&mut scratch.component_band_sets, component_count)?;
-    try_reserve_decode_elements(&mut scratch.component_planes, component_count)?;
+    try_reserve_decode_elements(&mut scratch.component_planes, plane_count)?;
     while scratch.component_band_sets.len() < component_count {
         scratch
             .component_band_sets
             .push(DirectComponentBandScratch::default());
     }
-    while scratch.component_planes.len() < component_count {
+    while scratch.component_planes.len() < plane_count {
         scratch
             .component_planes
             .push(DirectComponentPlane::default());
     }
     for component_index in 0..component_count {
-        let band_count = referenced_component_band_count(plan, component_index)?;
+        let band_count = layout.band_count(component_index)?;
         let component = &mut scratch.component_band_sets[component_index];
         try_reserve_decode_elements(&mut component.bands, band_count)?;
         while component.bands.len() < band_count {
             component.bands.push(DirectCpuBand::empty());
         }
         for band_index in 0..band_count {
+            let target = layout.band_samples(component_index, band_index)?;
+            if layout.is_pyramid_scratch(band_index, band_count) {
+                crate::try_resize_decode_elements(
+                    &mut component.bands[band_index].coefficients,
+                    target,
+                    0.0,
+                )?;
+            } else {
+                try_reserve_decode_elements(&mut component.bands[band_index].coefficients, target)?;
+            }
+        }
+        let plane_target = layout.plane_samples(component_index)?;
+        if layout.is_windowed() {
+            crate::try_resize_decode_elements(
+                &mut scratch.component_planes[component_index].samples,
+                plane_target,
+                0.0,
+            )?;
+        } else {
             try_reserve_decode_elements(
-                &mut component.bands[band_index].coefficients,
-                referenced_band_target(plan, component_index, band_index)?,
+                &mut scratch.component_planes[component_index].samples,
+                plane_target,
             )?;
         }
-        try_reserve_decode_elements(
-            &mut scratch.component_planes[component_index].samples,
-            referenced_component_plane_len(plan, component_index)?,
+    }
+    for plane_index in component_count..plane_count {
+        let target = layout.plane_samples(plane_index)?;
+        crate::try_resize_decode_elements(
+            &mut scratch.component_planes[plane_index].samples,
+            target,
+            0.0,
         )?;
     }
     try_reserve_decode_elements(&mut scratch.compressed_payload, compressed_payload_bytes)?;

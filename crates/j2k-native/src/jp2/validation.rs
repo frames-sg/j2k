@@ -7,18 +7,13 @@ use crate::error::{bail, FormatError, Result};
 use super::container::Jp2FileKind;
 use super::{ComponentDescriptor, ImageBoxes};
 
+/// A JPH file holds an HTJ2K codestream and a JP2 file a Part 1 one, as
+/// [`crate::j2c::codestream::MainHeaderSegments::is_htj2k`] tells them apart.
 pub(super) fn validate_codestream_file_kind(
     file_kind: Jp2FileKind,
     header: &crate::j2c::Header<'_>,
 ) -> Result<()> {
-    // HTDECLARED permits a codestream with only classic code blocks.
-    let high_throughput = header.declares_part15
-        || header.component_infos.iter().any(|component| {
-            component
-                .code_block_style()
-                .uses_high_throughput_block_coding()
-        });
-    match (file_kind, high_throughput) {
+    match (file_kind, header.htj2k) {
         (Jp2FileKind::Jph, false) | (Jp2FileKind::Jp2, true) => {
             bail!(FormatError::InvalidFileType);
         }

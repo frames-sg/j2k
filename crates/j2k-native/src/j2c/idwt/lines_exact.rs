@@ -110,9 +110,7 @@ pub(super) fn convert_ring(ring: &mut [f32]) {
 }
 
 /// The `i32` samples an integer level keeps in its ring row `row`.
-pub(super) fn integers(row: &[f32]) -> &[i32] {
-    bytemuck::cast_slice(row)
-}
+pub(super) use crate::math::stored_i32_bits as integers;
 
 /// `integers`, rounded once to `f32` into `out`: exact up to 2^24, where an
 /// integer output clamps what lies past it.

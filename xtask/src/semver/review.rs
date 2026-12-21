@@ -65,6 +65,14 @@ pub(super) fn load_review_config() -> Result<ReviewConfig, String> {
 }
 
 pub(super) fn parse_review_config(value: &serde_yaml_ng::Value) -> Result<ReviewConfig, String> {
+    parse_review_config_for_baseline(value, SEMVER_BASELINE_TAG, SEMVER_BASELINE_VERSION)
+}
+
+pub(super) fn parse_review_config_for_baseline(
+    value: &serde_yaml_ng::Value,
+    baseline_tag: &str,
+    baseline_version: &str,
+) -> Result<ReviewConfig, String> {
     let root = value
         .as_mapping()
         .ok_or_else(|| "API review config root must be a mapping".to_string())?;
@@ -83,8 +91,8 @@ pub(super) fn parse_review_config(value: &serde_yaml_ng::Value) -> Result<Review
     if required_u64(root, "version")? != 3 {
         return Err("API review config version must be 3".to_string());
     }
-    require_exact(root, "baseline_tag", SEMVER_BASELINE_TAG)?;
-    require_exact(root, "baseline_version", SEMVER_BASELINE_VERSION)?;
+    require_exact(root, "baseline_tag", baseline_tag)?;
+    require_exact(root, "baseline_version", baseline_version)?;
     let candidate_version = required_string(root, "candidate_version")?.to_string();
     let break_values = required_value(root, "break_ledger")?
         .as_sequence()

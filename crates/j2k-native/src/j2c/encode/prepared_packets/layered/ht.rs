@@ -6,9 +6,9 @@ use super::super::super::allocation::checked_add_bytes;
 use super::super::super::tier1_allocation::Tier1PhaseTracker;
 use super::super::super::{
     bitplane_encode, ht_segment_count, ht_segment_rate, ht_unbudgeted_segment_layers_accounted,
-    HtSegmentAssignmentCandidate, HtSegmentLocation, J2kEncodeStageAccelerator,
-    LayeredPreparedBlock, LayeredPreparedPacket, LayeredPreparedSubband,
-    NativeEncodePipelineResult, NativeEncodeSession, PreparedEncodeSubband, Vec,
+    J2kEncodeStageAccelerator, LayeredPreparedBlock, LayeredPreparedPacket, LayeredPreparedSubband,
+    NativeEncodePipelineResult, NativeEncodeSession, PreparedEncodeSubband,
+    SegmentAssignmentCandidate, SegmentLocation, Vec,
 };
 use super::ownership::{checked_sum, layered_block_build_owner_bytes};
 use super::state::LayeredRateControlState;
@@ -192,15 +192,13 @@ fn ht_segment_layers(
         "HT segment-layer metadata",
     )?;
     for segment_idx in 0..segment_count {
-        rate_control
-            .ht_candidates
-            .push(HtSegmentAssignmentCandidate {
-                block_index: rate_control.ht_block_index,
-                segment_index: segment_idx,
-                rate: ht_segment_rate(encoded, segment_idx)?,
-                distortion_delta: encoded.ht_distortion_deltas[segment_idx],
-            });
-        rate_control.ht_locations.push(HtSegmentLocation {
+        rate_control.ht_candidates.push(SegmentAssignmentCandidate {
+            block_index: rate_control.ht_block_index,
+            segment_index: segment_idx,
+            rate: ht_segment_rate(encoded, segment_idx)?,
+            distortion_delta: encoded.ht_distortion_deltas[segment_idx],
+        });
+        rate_control.ht_locations.push(SegmentLocation {
             packet_idx: context.packet_idx,
             subband_idx: context.subband_idx,
             block_idx: context.layered_block_idx,

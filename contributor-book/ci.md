@@ -49,8 +49,8 @@ The planner classifies each changed path:
 `scripts/tests/test_ci_plan.py` has examples of each case.
 
 The `python-bindings.yml` workflow also runs on pull requests that touch the
-Python crate or the crates it builds on. It builds and tests CPU wheels on
-Ubuntu and CPU/MPS wheels on macOS.
+Python crate, the crates used by the portable wheels, or their shared test
+fixtures. It builds and tests CPU wheels on Ubuntu and CPU/MPS wheels on macOS.
 
 ## GPU validation
 

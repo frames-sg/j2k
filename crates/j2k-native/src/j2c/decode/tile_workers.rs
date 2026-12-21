@@ -248,7 +248,7 @@ fn plan_jobs<'p>(
         let slices = (rect.height() as usize).checked_mul(header.component_infos.len())?;
         let mut rows = Vec::new();
         budget.reserve_new(&mut rows, slices).ok()?;
-        push_reserved(&mut jobs, TileRows { index, rect, rows })?;
+        push_preallocated(&mut jobs, TileRows { index, rect, rows })?;
         let tile_samples = u64::from(tile.rect.width()) * u64::from(tile.rect.height());
         largest_tile = largest_tile.max(usize::try_from(tile_samples).ok()?);
     }
@@ -289,21 +289,12 @@ fn split_rows<'p>(plane: &'p mut [f32], width: usize, jobs: &mut [TileRows<'p>])
                 let (x0, x1) = (job.rect.x0 as usize, job.rect.x1 as usize);
                 let (_, rest) = line.split_at_mut_checked(x0.checked_sub(column)?)?;
                 let (segment, rest) = rest.split_at_mut_checked(x1 - x0)?;
-                push_reserved(&mut job.rows, segment)?;
+                push_preallocated(&mut job.rows, segment)?;
                 (line, column) = (rest, x1);
             }
         }
         start += len;
     }
-    Some(())
-}
-
-/// Push into capacity reserved, and budgeted, up front.
-fn push_reserved<T>(values: &mut Vec<T>, value: T) -> Option<()> {
-    if values.len() == values.capacity() {
-        return None;
-    }
-    values.push(value);
     Some(())
 }
 
@@ -721,7 +712,7 @@ fn plan_region_jobs<'l>(
         budget
             .reserve_new(&mut lines, rect.height() as usize)
             .ok()?;
-        push_reserved(
+        push_preallocated(
             &mut jobs,
             RegionJob {
                 index,
@@ -798,7 +789,7 @@ fn split_lines<'l>(out: &'l mut [u8], line_bytes: usize, jobs: &mut [RegionJob<'
                 let x1 = (job.lines.rect.x1 as usize).checked_mul(3)?;
                 let (_, rest) = line.split_at_mut_checked(x0.checked_sub(column)?)?;
                 let (segment, rest) = rest.split_at_mut_checked(x1 - x0)?;
-                push_reserved(&mut job.lines.lines, segment)?;
+                push_preallocated(&mut job.lines.lines, segment)?;
                 (line, column) = (rest, x1);
             }
         }
@@ -806,3 +797,4 @@ fn split_lines<'l>(out: &'l mut [u8], line_bytes: usize, jobs: &mut [RegionJob<'
     }
     Some(())
 }
+use crate::j2c::allocation::push_preallocated;

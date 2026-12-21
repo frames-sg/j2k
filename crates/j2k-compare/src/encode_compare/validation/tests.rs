@@ -16,8 +16,8 @@ use j2k_test_support::wrap_jp2_codestream;
 #[cfg(unix)]
 use super::validate_case_encoder;
 use super::{
-    cod_profile, codestream_segment_payload, decode_encoded_output, parse_cod_profile,
-    validate_cod_profile, validate_encoded_profile, validate_header_profile, CodProfile,
+    cod_profile, codestream_segment_payload, decode_encoded_output, validate_cod_profile,
+    validate_encoded_profile, validate_header_profile, CodProfile,
 };
 #[cfg(unix)]
 use crate::encode_compare::EncoderTool;
@@ -161,16 +161,37 @@ fn cod_profile_contract_reports_each_non_classic_option() {
     }
 }
 
+/// SOC, the SIZ of a 16x16 single-tile gray image, `segments`, then SOT.
+fn main_header(segments: &[&[u8]]) -> Vec<u8> {
+    let mut bytes = vec![0xFF, 0x4F, 0xFF, 0x51, 0x00, 0x29, 0x00, 0x00];
+    for value in [16_u32, 16, 0, 0, 16, 16, 0, 0] {
+        bytes.extend(value.to_be_bytes());
+    }
+    bytes.extend([0x00, 0x01, 0x07, 0x01, 0x01]);
+    for segment in segments {
+        bytes.extend_from_slice(segment);
+    }
+    bytes.extend([0xFF, 0x90, 0x00, 0x0A, 0, 0, 0, 0, 0, 0, 0, 1]);
+    bytes
+}
+
+/// A reversible LRCP COD with 64x64 code-blocks.
+fn cod_segment(scod: u8, levels: u8) -> Vec<u8> {
+    vec![0xFF, 0x52, 0x00, 0x0C, scod, 0, 0, 1, 0, levels, 4, 4, 0, 1]
+}
+
 #[test]
 fn codestream_parser_handles_known_unknown_and_malformed_segments() {
-    let codestream = [
-        0xFF, 0x4F, 0xFF, 0x51, 0x00, 0x04, 0xAA, 0xBB, 0xFF, 0x52, 0x00, 0x0C, 0, 0, 0, 0, 0, 2,
-        4, 4, 0, 1,
-    ];
+    let comment = [0xFF, 0x64, 0x00, 0x04, 0xAA, 0xBB];
+    let codestream = main_header(&[&comment, &cod_segment(0, 2)]);
     let profile = cod_profile(&codestream).expect("parse COD after generic segment");
     assert_eq!(profile.progression_order, 0);
     assert_eq!(profile.decomposition_levels, 2);
     assert_eq!(profile.transform, 1);
+    assert_eq!(
+        (profile.code_block_width_exp, profile.code_block_height_exp),
+        (4, 4)
+    );
 
     let mut offset = 2;
     assert_eq!(
@@ -180,38 +201,55 @@ fn codestream_parser_handles_known_unknown_and_malformed_segments() {
     assert_eq!(offset, 6);
 
     for (bytes, expected) in [
-        (&[0x00, 0x00][..], "missing SOC marker"),
-        (&[0xFF, 0x4F, 0x00, 0x51][..], "invalid codestream marker"),
-        (&[0xFF, 0x4F, 0xFF, 0x90][..], "missing COD marker"),
         (
-            &[0xFF, 0x4F, 0xFF, 0x51][..],
-            "truncated marker segment segment length",
+            &[0x00, 0x00][..],
+            "invalid codestream marker FF00 at offset 0",
         ),
         (
+            &[0xFF, 0x4F, 0x00, 0x51][..],
+            "missing required codestream marker SIZ",
+        ),
+        (
+            &[0xFF, 0x4F, 0xFF, 0x90][..],
+            "missing required codestream marker SIZ",
+        ),
+        (&[0xFF, 0x4F, 0xFF, 0x51][..], "truncated SIZ at offset 4"),
+        (
             &[0xFF, 0x4F, 0xFF, 0x51, 0, 1][..],
-            "invalid marker segment segment length",
+            "invalid SIZ segment: SIZ segment is malformed",
         ),
         (
             &[0xFF, 0x4F, 0xFF, 0x51, 0, 5, 1][..],
-            "truncated marker segment",
+            "truncated SIZ at offset 4",
         ),
         (
             &[0xFF, 0x4F, 0xFF, 0x52, 0, 3, 0][..],
-            "COD payload is shorter",
+            "missing required codestream marker SIZ",
         ),
     ] {
         let error = cod_profile(bytes).err().expect("malformed codestream");
-        assert!(error.contains(expected), "unexpected error: {error}");
+        assert_eq!(error, format!("inspect codestream header: {expected}"));
     }
 
     let mut overflow_offset = usize::MAX;
     let error = codestream_segment_payload(&[], &mut overflow_offset, "fixture")
         .expect_err("length offset overflow");
     assert!(error.contains("length offset overflow"));
-    assert!(parse_cod_profile(&[0; 9])
-        .err()
-        .expect("short COD payload error")
-        .contains("shorter"));
+}
+
+#[test]
+fn cod_profile_reads_the_cod_the_decoder_uses() {
+    // The last main-header COD replaces earlier ones.
+    let codestream = main_header(&[&cod_segment(0, 2), &cod_segment(0x02, 5)]);
+    let profile = cod_profile(&codestream).expect("two CODs");
+    assert_eq!(profile.decomposition_levels, 5);
+    assert_eq!(profile.scod, 0x02);
+
+    // FF30 to FF3F are markers without a segment.
+    let codestream = main_header(&[&[0xFF, 0x30], &cod_segment(0, 2)]);
+    let profile = cod_profile(&codestream).expect("FF30 before COD");
+    assert_eq!(profile.decomposition_levels, 2);
+    assert_eq!(profile.scod, 0);
 }
 
 fn encoded_fixture(case: &ImageCase) -> Vec<u8> {

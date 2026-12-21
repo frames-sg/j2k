@@ -19,63 +19,38 @@ static KAKADU_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 static OPENJPH_EXPAND_PROGRAM: OnceLock<Option<PathBuf>> = OnceLock::new();
 static KAKADU_EXPAND_PROGRAM: OnceLock<Option<PathBuf>> = OnceLock::new();
 
+#[derive(Clone, Copy)]
+enum ExpandTool {
+    OpenJph,
+    Kakadu,
+}
+
 pub(super) fn decode_openjph_once(case: &FixtureCase, input: &[u8]) -> Result<Vec<u8>, String> {
-    let Some(program) = openjph_expand_program() else {
-        return Err("ojph_expand is unavailable".to_string());
-    };
-    let temp_dir = openjph_temp_dir()?;
-    let token = OPENJPH_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let input_path = temp_dir.join(format!(
-        "{}_{}_input.{}",
-        std::process::id(),
-        token,
-        openjph_input_extension(case.container)
-    ));
-    let output_path = temp_dir.join(format!(
-        "{}_{}_output.{}",
-        std::process::id(),
-        token,
-        openjph_output_extension(case.format)
-    ));
-    let result = (|| {
-        fs::write(&input_path, input).map_err(|error| {
-            format!(
-                "write OpenJPH staged input {}: {error}",
-                input_path.display()
-            )
-        })?;
-        let mut command = Command::new(program);
-        command
-            .arg("-i")
-            .arg(&input_path)
-            .arg("-o")
-            .arg(&output_path);
-        if case.operation.scale() != Downscale::None {
-            let reduce = reduce_factor(case.operation.scale())?;
-            command.arg("-skip_res").arg(format!("{reduce},{reduce}"));
-        }
-        let output = command
-            .output()
-            .map_err(|error| format!("start ojph_expand: {error}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "ojph_expand exited with {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        read_cli_pnm_output("OpenJPH", &output_path, case.format)
-    })();
-    cleanup_cli_staging(&input_path, &output_path, result.is_ok())?;
-    result
+    decode_cli_once(ExpandTool::OpenJph, case, input)
 }
 
 pub(super) fn decode_kakadu_once(case: &FixtureCase, input: &[u8]) -> Result<Vec<u8>, String> {
-    let Some(program) = kakadu_expand_program() else {
-        return Err("kdu_expand is unavailable".to_string());
+    decode_cli_once(ExpandTool::Kakadu, case, input)
+}
+
+fn decode_cli_once(tool: ExpandTool, case: &FixtureCase, input: &[u8]) -> Result<Vec<u8>, String> {
+    let (display, command_name, path, counter) = match tool {
+        ExpandTool::OpenJph => (
+            "OpenJPH",
+            "ojph_expand",
+            openjph_expand_program(),
+            &OPENJPH_TEMP_COUNTER,
+        ),
+        ExpandTool::Kakadu => (
+            "Kakadu",
+            "kdu_expand",
+            kakadu_expand_program(),
+            &KAKADU_TEMP_COUNTER,
+        ),
     };
-    let temp_dir = kakadu_temp_dir()?;
-    let token = KAKADU_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let program = path.ok_or_else(|| format!("{command_name} is unavailable"))?;
+    let temp_dir = cli_temp_dir(tool)?;
+    let token = counter.fetch_add(1, Ordering::Relaxed);
     let input_path = temp_dir.join(format!(
         "{}_{}_input.{}",
         std::process::id(),
@@ -91,7 +66,7 @@ pub(super) fn decode_kakadu_once(case: &FixtureCase, input: &[u8]) -> Result<Vec
     let result = (|| {
         fs::write(&input_path, input).map_err(|error| {
             format!(
-                "write Kakadu staged input {}: {error}",
+                "write {display} staged input {}: {error}",
                 input_path.display()
             )
         })?;
@@ -102,21 +77,23 @@ pub(super) fn decode_kakadu_once(case: &FixtureCase, input: &[u8]) -> Result<Vec
             .arg("-o")
             .arg(&output_path);
         if case.operation.scale() != Downscale::None {
-            command
-                .arg("-reduce")
-                .arg(reduce_factor(case.operation.scale())?.to_string());
+            let levels = reduce_factor(case.operation.scale())?;
+            match tool {
+                ExpandTool::OpenJph => command.arg("-skip_res").arg(format!("{levels},{levels}")),
+                ExpandTool::Kakadu => command.arg("-reduce").arg(levels.to_string()),
+            };
         }
         let output = command
             .output()
-            .map_err(|error| format!("start kdu_expand: {error}"))?;
+            .map_err(|error| format!("start {command_name}: {error}"))?;
         if !output.status.success() {
             return Err(format!(
-                "kdu_expand exited with {}: {}",
+                "{command_name} exited with {}: {}",
                 output.status,
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
         }
-        read_cli_pnm_output("Kakadu", &output_path, case.format)
+        read_cli_pnm_output(display, &output_path, case.format)
     })();
     cleanup_cli_staging(&input_path, &output_path, result.is_ok())?;
     result
@@ -160,20 +137,14 @@ pub(super) fn kakadu_version_label() -> &'static str {
     }
 }
 
-fn openjph_temp_dir() -> Result<PathBuf, String> {
+fn cli_temp_dir(tool: ExpandTool) -> Result<PathBuf, String> {
     let dir = std::env::current_dir()
         .map_err(|error| format!("current_dir: {error}"))?
         .join("target")
-        .join("j2k-openjph-expand");
-    fs::create_dir_all(&dir).map_err(|error| format!("create {}: {error}", dir.display()))?;
-    Ok(dir)
-}
-
-fn kakadu_temp_dir() -> Result<PathBuf, String> {
-    let dir = std::env::current_dir()
-        .map_err(|error| format!("current_dir: {error}"))?
-        .join("target")
-        .join("j2k-kakadu-expand");
+        .join(match tool {
+            ExpandTool::OpenJph => "j2k-openjph-expand",
+            ExpandTool::Kakadu => "j2k-kakadu-expand",
+        });
     fs::create_dir_all(&dir).map_err(|error| format!("create {}: {error}", dir.display()))?;
     Ok(dir)
 }

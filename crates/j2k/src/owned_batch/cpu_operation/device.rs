@@ -19,6 +19,7 @@ use crate::owned_batch::{
     IndexedBatchError, PreparedClassicPlan, PreparedCodecPlan, PreparedHtj2kPlan,
     PreparedImageInner, J2K_BATCH_METADATA_ALLOWANCE_BYTES,
 };
+use crate::view::check_cancellation;
 use crate::{DecodeSettings, J2kCancellationToken, J2kDecodeControl, J2kError, J2kSupportInfo};
 
 /// One exact operation prepared for an accelerator.
@@ -124,14 +125,7 @@ impl PreparedDeviceOperationGroup {
     /// # Errors
     /// Returns [`J2kError::Cancelled`] once the group's token is cancelled.
     pub fn check_cancelled(&self) -> Result<(), J2kError> {
-        if self
-            .cancellation
-            .as_ref()
-            .is_some_and(J2kCancellationToken::is_cancelled)
-        {
-            return Err(J2kError::Cancelled);
-        }
-        Ok(())
+        check_cancellation(self.cancellation.as_ref())
     }
 
     /// Output contract shared by every operation in the group.

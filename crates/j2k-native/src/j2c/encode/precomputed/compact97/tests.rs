@@ -133,8 +133,104 @@ fn compact_request_rejects_every_ignored_output_option() {
     options.roi_component_shifts.push(0);
     assert!(validate_compact_request(&image, &options).is_err());
     options.roi_component_shifts.clear();
-    options.component_sampling = Some(vec![(1, 1)]);
+    // Sampling may restate the compact image's own SIZ sampling, and nothing else.
+    options.component_sampling = Some(vec![(2, 2)]);
+    assert_eq!(
+        compact_request(&image, &options),
+        Err(EncodeError::InvalidInput {
+            what: "component sampling differs from the coefficient image's sampling",
+        })
+    );
+    options.component_sampling = Some(vec![(1, 1), (1, 1)]);
     assert!(validate_compact_request(&image, &options).is_err());
+    options.component_sampling = Some(vec![(1, 1)]);
+    assert_eq!(compact_request(&image, &options), Ok(()));
+}
+
+fn compact_request(
+    image: &PreencodedHtj2k97CompactImage,
+    options: &EncodeOptions,
+) -> Result<(), EncodeError> {
+    validate_compact_request(image, options).map_err(NativeEncodePipelineError::into_encode_error)
+}
+
+/// The compact route accepts exactly what the packet-input routes accept,
+/// less packet markers and tile-part limits.
+#[test]
+fn compact_request_accepts_the_packet_input_options_without_markers() {
+    let image = basic_compact_request_image();
+    let sampling = || image.components.iter().map(|c| (c.x_rsiz, c.y_rsiz));
+    let mut cases = vec![EncodeOptions::default()];
+    for guard_bits in [0, 2, 7, 8] {
+        cases.push(EncodeOptions {
+            guard_bits,
+            ..EncodeOptions::default()
+        });
+    }
+    for (num_layers, targets) in [(0, vec![]), (2, vec![]), (1, vec![9]), (1, vec![1, 2])] {
+        cases.push(EncodeOptions {
+            num_layers,
+            quality_layer_byte_targets: targets,
+            ..EncodeOptions::default()
+        });
+    }
+    for tile_size in [Some((0, 0)), Some((1, 1)), Some((64, 64))] {
+        cases.push(EncodeOptions {
+            tile_size,
+            ..EncodeOptions::default()
+        });
+    }
+    for component_sampling in [Some(vec![(1, 1)]), Some(vec![(2, 1)]), Some(vec![])] {
+        cases.push(EncodeOptions {
+            component_sampling,
+            ..EncodeOptions::default()
+        });
+    }
+    let marker_cases: [fn(&mut EncodeOptions); 9] = [
+        |o| o.write_tlm = true,
+        |o| o.write_plt = true,
+        |o| o.write_plm = true,
+        |o| o.write_ppm = true,
+        |o| o.write_ppt = true,
+        |o| o.write_sop = true,
+        |o| o.write_eph = true,
+        |o| o.tile_part_packet_limit = Some(0),
+        |o| o.tile_part_packet_limit = Some(1),
+    ];
+    for set in marker_cases {
+        let mut options = EncodeOptions::default();
+        set(&mut options);
+        cases.push(options);
+    }
+    cases.push(EncodeOptions {
+        write_ppm: true,
+        write_ppt: true,
+        ..EncodeOptions::default()
+    });
+
+    for options in cases {
+        let packet = validate_legacy_packet_options(&options, sampling())
+            .map_err(NativeEncodePipelineError::into_encode_error);
+        let compact = compact_request(&image, &options);
+        let marker_or_tile_part = options.write_plt
+            || options.write_plm
+            || options.write_ppm
+            || options.write_ppt
+            || options.write_sop
+            || options.write_eph
+            || options.tile_part_packet_limit.is_some();
+        match packet {
+            Err(error) => assert_eq!(compact, Err(error), "{options:?}"),
+            Ok(()) if marker_or_tile_part => assert_eq!(
+                compact,
+                Err(EncodeError::Unsupported {
+                    what: "compact preencoded HTJ2K encode does not support packet marker or tile-part options",
+                }),
+                "{options:?}"
+            ),
+            Ok(()) => assert_eq!(compact, Ok(()), "{options:?}"),
+        }
+    }
 }
 
 #[test]
@@ -151,7 +247,7 @@ fn compact_marker_field_validation_rejects_option_overflow() {
     );
 
     let excessive_guard_bits = EncodeOptions {
-        guard_bits: MAX_QUANTIZATION_GUARD_BITS + 1,
+        guard_bits: j2k_types::MAX_QUANTIZATION_GUARD_BITS + 1,
         ..EncodeOptions::default()
     };
     assert!(

@@ -1,16 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use crate::direct_cpu::plan_view::ReferencedPlanView;
 use crate::error::{bail, DecodingError, Result};
-use crate::{J2kDirectGrayscalePlan, J2kWaveletTransform};
 
 use super::super::{resize_and_zero, J2kDirectCpuScratch, StagedDirectRoute, StagedDirectState};
-use super::{finish::finish_tile_components, prepare::prepare_entropy_bands};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum EntropyRoute {
-    Classic,
-    Htj2k,
-}
+use super::prepare::prepare_entropy_bands;
+use crate::direct_cpu::referenced::finish_tile_components;
 
 pub(super) fn begin_staged_image(
     scratch: &mut J2kDirectCpuScratch,
@@ -54,11 +49,11 @@ pub(super) fn begin_staged_image(
 
 pub(super) fn prepare_staged_tile(
     scratch: &mut J2kDirectCpuScratch,
-    route: StagedDirectRoute,
+    plan: ReferencedPlanView<'_>,
     tile_index: usize,
-    components: &[J2kDirectGrayscalePlan],
-    entropy_route: EntropyRoute,
 ) -> Result<()> {
+    let components = plan.tile_components(tile_index)?;
+    let route = plan.staged_route();
     let Some(state) = scratch.staged_state else {
         bail!(DecodingError::CodeBlockDecodeFailure);
     };
@@ -70,7 +65,7 @@ pub(super) fn prepare_staged_tile(
         scratch.staged_state = None;
         bail!(DecodingError::CodeBlockDecodeFailure);
     }
-    if let Err(error) = prepare_entropy_bands(components, entropy_route, scratch) {
+    if let Err(error) = prepare_entropy_bands(components, route, scratch) {
         scratch.staged_state = None;
         return Err(error);
     }
@@ -82,13 +77,14 @@ pub(super) fn prepare_staged_tile(
 
 pub(super) fn finish_staged_tile(
     scratch: &mut J2kDirectCpuScratch,
-    route: StagedDirectRoute,
+    plan: ReferencedPlanView<'_>,
     tile_index: usize,
-    components: &[J2kDirectGrayscalePlan],
-    color_transform: Option<([u8; 3], bool, J2kWaveletTransform)>,
-    destination: crate::J2kRect,
     signed: bool,
 ) -> Result<()> {
+    let components = plan.tile_components(tile_index)?;
+    let color_transform = plan.tile_color_transform(tile_index)?;
+    let destination = plan.tile(tile_index)?.destination_rect();
+    let route = plan.staged_route();
     validate_active_tile(scratch, route, tile_index)?;
     if let Err(error) =
         finish_tile_components(components, color_transform, destination, signed, scratch)

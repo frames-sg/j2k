@@ -4,6 +4,9 @@
 
 use super::super::coefficient_view::validate_tier1_code_block_geometry;
 use super::writers::{MEL_SIZE, MS_SIZE, VLC_SIZE};
+use crate::j2c::encode::allocation::{
+    checked_add_bytes as checked_add, checked_mul_bytes as checked_mul,
+};
 use crate::{EncodeError, EncodeResult, DEFAULT_MAX_CODEC_BYTES};
 
 mod refinement;
@@ -83,16 +86,6 @@ pub(crate) fn ht_worker_allocation(
         });
     }
     Ok(allocation)
-}
-
-fn checked_add(left: usize, right: usize, what: &'static str) -> EncodeResult<usize> {
-    left.checked_add(right)
-        .ok_or(EncodeError::ArithmeticOverflow { what })
-}
-
-fn checked_mul(left: usize, right: usize, what: &'static str) -> EncodeResult<usize> {
-    left.checked_mul(right)
-        .ok_or(EncodeError::ArithmeticOverflow { what })
 }
 
 #[cfg(test)]

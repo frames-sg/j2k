@@ -16,22 +16,20 @@ pub(in crate::j2c::encode::tier1_driver) fn validate_ht_batch_outputs(
     jobs: &[J2kHtCodeBlockEncodeJob<'_>],
 ) -> NativeEncodePipelineResult<()> {
     const OPERATION: &str = "HT Tier-1 code-block batch encode";
-    if encoded.len() != jobs.len() {
-        return Err(accelerator_error(
-            OPERATION,
-            "accelerated HT code-block batch length mismatch",
-        ));
-    }
-    for (block, job) in encoded.iter().zip(jobs) {
-        validate_accelerated_ht_job_output(
-            block,
-            job.coefficients,
-            job.total_bitplanes,
-            job.target_coding_passes,
-        )
-        .map_err(|detail| accelerator_error(OPERATION, detail))?;
-    }
-    Ok(())
+    validate_batch_outputs(
+        encoded,
+        jobs,
+        OPERATION,
+        "accelerated HT code-block batch length mismatch",
+        |block, job| {
+            validate_accelerated_ht_job_output(
+                block,
+                job.coefficients,
+                job.total_bitplanes,
+                job.target_coding_passes,
+            )
+        },
+    )
 }
 
 pub(in crate::j2c::encode::tier1_driver) fn validate_classic_batch_outputs(
@@ -39,20 +37,34 @@ pub(in crate::j2c::encode::tier1_driver) fn validate_classic_batch_outputs(
     jobs: &[J2kTier1CodeBlockEncodeJob<'_>],
 ) -> NativeEncodePipelineResult<()> {
     const OPERATION: &str = "classic Tier-1 code-block batch encode";
+    validate_batch_outputs(
+        encoded,
+        jobs,
+        OPERATION,
+        "accelerated classic code-block batch length mismatch",
+        |block, job| {
+            validate_accelerated_classic_code_block(
+                block,
+                job.coefficients,
+                job.total_bitplanes,
+                job.style,
+            )
+        },
+    )
+}
+
+fn validate_batch_outputs<E, J>(
+    encoded: &[E],
+    jobs: &[J],
+    operation: &'static str,
+    length_mismatch: &'static str,
+    validate: impl Fn(&E, &J) -> Result<(), &'static str>,
+) -> NativeEncodePipelineResult<()> {
     if encoded.len() != jobs.len() {
-        return Err(accelerator_error(
-            OPERATION,
-            "accelerated classic code-block batch length mismatch",
-        ));
+        return Err(accelerator_error(operation, length_mismatch));
     }
     for (block, job) in encoded.iter().zip(jobs) {
-        validate_accelerated_classic_code_block(
-            block,
-            job.coefficients,
-            job.total_bitplanes,
-            job.style,
-        )
-        .map_err(|detail| accelerator_error(OPERATION, detail))?;
+        validate(block, job).map_err(|detail| accelerator_error(operation, detail))?;
     }
     Ok(())
 }
@@ -62,14 +74,20 @@ pub(in crate::j2c::encode::tier1_driver) fn validated_ht_output(
     job: &J2kHtCodeBlockEncodeJob<'_>,
 ) -> NativeEncodePipelineResult<bitplane_encode::EncodedCodeBlock> {
     const OPERATION: &str = "HT Tier-1 code-block encode";
-    validate_accelerated_ht_job_output(
-        &encoded,
-        job.coefficients,
-        job.total_bitplanes,
-        job.target_coding_passes,
+    validated_output(
+        encoded,
+        job,
+        OPERATION,
+        |block, job| {
+            validate_accelerated_ht_job_output(
+                block,
+                job.coefficients,
+                job.total_bitplanes,
+                job.target_coding_passes,
+            )
+        },
+        super::ht_encoded_code_block_from_accelerator,
     )
-    .map_err(|detail| accelerator_error(OPERATION, detail))?;
-    Ok(super::ht_encoded_code_block_from_accelerator(encoded))
 }
 
 pub(in crate::j2c::encode::tier1_driver) fn validated_classic_output(
@@ -77,14 +95,31 @@ pub(in crate::j2c::encode::tier1_driver) fn validated_classic_output(
     job: &J2kTier1CodeBlockEncodeJob<'_>,
 ) -> NativeEncodePipelineResult<bitplane_encode::EncodedCodeBlock> {
     const OPERATION: &str = "classic Tier-1 code-block encode";
-    validate_accelerated_classic_code_block(
-        &encoded,
-        job.coefficients,
-        job.total_bitplanes,
-        job.style,
+    validated_output(
+        encoded,
+        job,
+        OPERATION,
+        |block, job| {
+            validate_accelerated_classic_code_block(
+                block,
+                job.coefficients,
+                job.total_bitplanes,
+                job.style,
+            )
+        },
+        super::encoded_code_block_from_accelerator,
     )
-    .map_err(|detail| accelerator_error(OPERATION, detail))?;
-    Ok(super::encoded_code_block_from_accelerator(encoded))
+}
+
+fn validated_output<E, J>(
+    encoded: E,
+    job: &J,
+    operation: &'static str,
+    validate: impl FnOnce(&E, &J) -> Result<(), &'static str>,
+    convert: impl FnOnce(E) -> bitplane_encode::EncodedCodeBlock,
+) -> NativeEncodePipelineResult<bitplane_encode::EncodedCodeBlock> {
+    validate(&encoded, job).map_err(|detail| accelerator_error(operation, detail))?;
+    Ok(convert(encoded))
 }
 
 fn accelerator_error(operation: &'static str, detail: &'static str) -> NativeEncodePipelineError {

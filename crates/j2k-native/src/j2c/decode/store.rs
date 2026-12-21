@@ -648,6 +648,7 @@ pub(super) fn fused_last_level(
     tile_ctx: &TileDecodeContext,
     storage: &DecompositionStorage<'_>,
     hooked: bool,
+    parallel: bool,
 ) -> Option<LastLevel> {
     #[cfg(test)]
     if tile_ctx.staged_rgb8_pack {
@@ -667,17 +668,27 @@ pub(super) fn fused_last_level(
     {
         return None;
     }
-    if tile_ctx.defer_gray_last_level
+    if tile_ctx.defer_native_last_level
         && !tile.mct
         && header.component_infos.len() == 1
         && tile_ctx.channel_data.len() == 1
     {
         return fused_gray_last_level(tile, header, tile_ctx, storage);
     }
-    if !tile_ctx.defer_mct
-        || !tile.mct
+    let native_rgb = tile_ctx.defer_native_last_level;
+    if (!native_rgb && (!tile_ctx.defer_mct || !tile.mct))
         || header.component_infos.len() != 3
         || tile_ctx.channel_data.len() != 3
+    {
+        return None;
+    }
+    let first = &header.component_infos[0];
+    if native_rgb
+        && (header.size_data.num_x_tiles() != 1
+            || header.size_data.num_y_tiles() != 1
+            || first.wavelet_transform() != WaveletTransform::Reversible53
+            || !(1..=16).contains(&first.size_info.precision)
+            || (first.size_info.signed && first.size_info.precision <= 8))
     {
         return None;
     }
@@ -702,7 +713,9 @@ pub(super) fn fused_last_level(
             Some(samples) if idx == 2 => samples,
             _ => channel.container.truncated().len(),
         };
-        if size.precision != 8
+        if (native_rgb
+            && (size.precision, size.signed) != (first.size_info.precision, first.size_info.signed))
+            || (!native_rgb && size.precision != 8)
             || (size.horizontal_resolution, size.vertical_resolution) != (1, 1)
             || info.wavelet_transform() != transform
             || tile.component_infos.get(idx)?.wavelet_transform() != transform
@@ -720,7 +733,7 @@ pub(super) fn fused_last_level(
         }
         level = Some(candidate);
     }
-    level
+    level.filter(|last| !native_rgb || last.native_rgb_scratch_fits(parallel))
 }
 
 /// Store the finest high bands in their component plane. Component zero's

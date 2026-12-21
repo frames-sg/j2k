@@ -11,6 +11,7 @@
 #![deny(missing_docs)]
 extern crate alloc;
 
+mod allocation;
 mod backend;
 mod batch;
 mod decode;

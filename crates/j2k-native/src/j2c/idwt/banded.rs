@@ -34,13 +34,22 @@ use super::try_grow_level_buffer;
 use super::vertical::irreversible_row_scale;
 #[cfg(feature = "parallel")]
 use crate::error::{bail, DecodingError};
-use crate::math::{self, dispatch, f32x8, Level, Simd, SIMD_WIDTH};
+use crate::math::{
+    self, dispatch, f32x8, simd_lift_mirror, simd_lift_predict, simd_lift_update, Level, Simd,
+    SIMD_WIDTH,
+};
 use crate::{checked_decode_usize_product2, Result, ValidationError};
 use j2k_codec_math::dwt;
 
 mod last_level;
 
-pub(crate) use last_level::{pack_last_level, pack_last_level_gray, GrayRowEmitter, LastLevel};
+#[cfg(feature = "parallel")]
+pub(crate) use last_level::native_pack_uses_pool;
+pub(crate) use last_level::{
+    can_pack_direct_gray_step, direct_gray_pack_scratch_elements, pack_last_level,
+    pack_last_level_gray, pack_single_decomposition_gray, retained_rgb_pack_scratch,
+    GrayRowEmitter, LastLevel, RgbOutputLevel,
+};
 
 /// Halo rows needed on each side of a band: one per vertical lifting step.
 const HALO_ROWS_53: usize = 2;
@@ -570,36 +579,43 @@ pub(super) fn filter_2d_banded_pair(
     storage: &DecompositionStorage<'_>,
     final_shift: crate::j2c::mct::SampleShift,
 ) -> Result<IDWTTempOutput> {
-    let band = |decomposition: &Decomposition, index: usize| {
-        &storage.coefficients[storage.sub_bands[decomposition.sub_bands[index]]
-            .coefficients
-            .clone()]
-    };
-    let high_pass = super::OPENJPEG_NORMALIZED_HIGH_PASS_F32;
-    let inner_level = Level2d::new(
-        inner.rect,
-        [
-            input.coefficients,
-            band(inner, 0),
-            band(inner, 1),
-            band(inner, 2),
-        ],
-        transform,
-        high_pass,
-    );
-    let outer_level = Level2d::new(
-        outer.rect,
-        [&[], band(outer, 0), band(outer, 1), band(outer, 2)],
-        transform,
-        high_pass,
-    );
-    filter_levels_pair(
-        [inner_level, outer_level],
+    let levels = [inner, outer].map(|level| {
+        (
+            level.rect,
+            level
+                .sub_bands
+                .map(|idx| &storage.coefficients[storage.sub_bands[idx].coefficients.clone()]),
+        )
+    });
+    filter_2d_banded_pair_from_bands(
+        input.coefficients,
+        levels,
         target,
         band_scratch,
+        transform,
         final_shift,
     )?;
     Ok(IDWTTempOutput { rect: outer.rect })
+}
+
+#[cfg(feature = "parallel")]
+pub(super) fn filter_2d_banded_pair_from_bands(
+    ll: &[f32],
+    [inner, outer]: [(IntRect, [&[f32]; 3]); 2],
+    target: &mut [f32],
+    band_scratch: &mut Vec<f32>,
+    transform: WaveletTransform,
+    final_shift: crate::j2c::mct::SampleShift,
+) -> Result<()> {
+    let levels = [(inner, ll), (outer, &[][..])].map(|((rect, [hl, lh, hh]), low)| {
+        Level2d::new(
+            rect,
+            [low, hl, lh, hh],
+            transform,
+            super::OPENJPEG_NORMALIZED_HIGH_PASS_F32,
+        )
+    });
+    filter_levels_pair(levels, target, band_scratch, final_shift)
 }
 
 /// [`filter_2d_banded_pair`] of `outer`, whose LL band `inner` reconstructs.
@@ -2108,7 +2124,10 @@ fn window_pairs_97(high_len: usize) -> usize {
 /// (at least two) first lifts the two blocks before it as far as their
 /// outputs need. Each sample sees the operations of the multi-pass steps in
 /// [`synthesize_row`].
-// Clippy skips `inline_always` on a body that opens with items.
+#[expect(
+    clippy::inline_always,
+    reason = "inlined into each SIMD dispatch target"
+)]
 #[inline(always)]
 fn lift_row_97_window<S: Simd>(
     simd: S,
@@ -2119,25 +2138,6 @@ fn lift_row_97_window<S: Simd>(
     high_pass: f32,
     row_scale: f32,
 ) {
-    // Low sample `k` lies between high samples `k - 1` and `k`; high sample
-    // `k` between low samples `k` and `k + 1`. Functions rather than
-    // closures, as for [`scaled_blocks`].
-    #[expect(
-        clippy::inline_always,
-        reason = "inlined into each SIMD dispatch target"
-    )]
-    #[inline(always)]
-    fn update<S: Simd>(previous: f32x8<S>, high: f32x8<S>, low: f32x8<S>, c: f32x8<S>) -> f32x8<S> {
-        (previous.slide::<7>(high) + high).mul_add(c, low)
-    }
-    #[expect(
-        clippy::inline_always,
-        reason = "inlined into each SIMD dispatch target"
-    )]
-    #[inline(always)]
-    fn predict<S: Simd>(low: f32x8<S>, next: f32x8<S>, high: f32x8<S>, c: f32x8<S>) -> f32x8<S> {
-        (low + low.slide::<1>(next)).mul_add(c, high)
-    }
     // Splatted one by one: an array `map` closure is outlined, without the
     // dispatch's target features.
     let kappa = f32x8::splat(simd, dwt::DWT97_KAPPA_F32);
@@ -2153,34 +2153,24 @@ fn lift_row_97_window<S: Simd>(
     // samples, its once lifted high samples, the next block's once lifted
     // low samples and the next block's scaled high samples.
     let (mut low2, mut high1, mut next_low1, mut next_high0) = if first_block == 0 {
-        // T.800 F.3.7: high sample -1 mirrors high sample 0, which a block
-        // rotated by one lane holds in its last lane.
-        #[expect(
-            clippy::inline_always,
-            reason = "inlined into each SIMD dispatch target"
-        )]
-        #[inline(always)]
-        fn mirror<S: Simd>(high: f32x8<S>) -> f32x8<S> {
-            high.slide::<1>(high)
-        }
         let (low0, high0) = scaled_blocks(simd, bands, scales, 0);
         let (next_low0, next_high0) = scaled_blocks(simd, bands, scales, 1);
-        let low1 = update(mirror(high0), high0, low0, delta);
-        let next_low1 = update(high0, next_high0, next_low0, delta);
-        let high1 = predict(low1, next_low1, high0, gamma);
-        let low2 = update(mirror(high1), high1, low1, beta);
+        let low1 = simd_lift_update(simd_lift_mirror(high0), high0, low0, delta);
+        let next_low1 = simd_lift_update(high0, next_high0, next_low0, delta);
+        let high1 = simd_lift_predict(low1, next_low1, high0, gamma);
+        let low2 = simd_lift_update(simd_lift_mirror(high1), high1, low1, beta);
         (low2, high1, next_low1, next_high0)
     } else {
         let (_, before_high0) = scaled_blocks(simd, bands, scales, first_block - 2);
         let (previous_low0, previous_high0) = scaled_blocks(simd, bands, scales, first_block - 1);
         let (low0, high0) = scaled_blocks(simd, bands, scales, first_block);
         let (next_low0, next_high0) = scaled_blocks(simd, bands, scales, first_block + 1);
-        let previous_low1 = update(before_high0, previous_high0, previous_low0, delta);
-        let low1 = update(previous_high0, high0, low0, delta);
-        let next_low1 = update(high0, next_high0, next_low0, delta);
-        let previous_high1 = predict(previous_low1, low1, previous_high0, gamma);
-        let high1 = predict(low1, next_low1, high0, gamma);
-        let low2 = update(previous_high1, high1, low1, beta);
+        let previous_low1 = simd_lift_update(before_high0, previous_high0, previous_low0, delta);
+        let low1 = simd_lift_update(previous_high0, high0, low0, delta);
+        let next_low1 = simd_lift_update(high0, next_high0, next_low0, delta);
+        let previous_high1 = simd_lift_predict(previous_low1, low1, previous_high0, gamma);
+        let high1 = simd_lift_predict(low1, next_low1, high0, gamma);
+        let low2 = simd_lift_update(previous_high1, high1, low1, beta);
         (low2, high1, next_low1, next_high0)
     };
     for (index, out) in row
@@ -2190,10 +2180,10 @@ fn lift_row_97_window<S: Simd>(
         .enumerate()
     {
         let (block_low0, block_high0) = scaled_blocks(simd, bands, scales, first_block + index + 2);
-        let block_low1 = update(next_high0, block_high0, block_low0, delta);
-        let next_high1 = predict(next_low1, block_low1, next_high0, gamma);
-        let next_low2 = update(high1, next_high1, next_low1, beta);
-        let high2 = predict(low2, next_low2, high1, alpha);
+        let block_low1 = simd_lift_update(next_high0, block_high0, block_low0, delta);
+        let next_high1 = simd_lift_predict(next_low1, block_low1, next_high0, gamma);
+        let next_low2 = simd_lift_update(high1, next_high1, next_low1, beta);
+        let high2 = simd_lift_predict(low2, next_low2, high1, alpha);
         let (first, second) = out.split_at_mut(SIMD_WIDTH);
         (low2.zip_low(high2) * row_scale).store(first);
         (low2.zip_high(high2) * row_scale).store(second);

@@ -871,3 +871,106 @@ fn region_and_scaled_batches_match_single_decodes_on_every_worker_shape() {
         }
     }
 }
+
+/// A reversible HTJ2K RGB stream whose samples are `precision` bits deep,
+/// coded with the exponents of 16-bit samples, so that every coefficient and
+/// transform value stays within `f32`'s exact range.
+fn deep_rgb_htj2k(precision: u8) -> Vec<u8> {
+    let (width, height) = (64_u32, 64_u32);
+    let pixels: Vec<u8> = (0..height)
+        .flat_map(|y| {
+            (0..width).flat_map(move |x| {
+                // Around half scale, where a level shift of 2^27 is rounded
+                // to a multiple of 16 in `f32`.
+                let sample = 32_760 + (x * 3 + y * 5) % 17;
+                let sample = u16::try_from(sample).expect("16-bit");
+                [sample, sample.wrapping_add(1), sample.wrapping_sub(1)]
+                    .into_iter()
+                    .flat_map(u16::to_le_bytes)
+            })
+        })
+        .collect();
+    let options = EncodeOptions {
+        reversible: true,
+        use_mct: true,
+        num_decomposition_levels: 3,
+        ..EncodeOptions::default()
+    };
+    let mut bytes =
+        encode_htj2k(&pixels, width, height, 3, 16, false, &options).expect("encode RGB16");
+    for component in 0..3 {
+        bytes = j2k_test_support::with_component_precision(&bytes, component, precision);
+    }
+    bytes
+}
+
+/// The batch's reduced-region RGB route plans no stream above 20 bits,
+/// whose level shift `f32` may not hold, and decodes it as the
+/// single-image decoder does: to the same bytes at 21 to 24 bits, and to
+/// the same refusal above 24, where that decoder takes no 8-bit output.
+#[test]
+fn region_scaled_rgb_batch_of_deep_samples_matches_the_single_image_decode() {
+    let roi = Rect {
+        x: 6,
+        y: 10,
+        w: 40,
+        h: 34,
+    };
+    for precision in [21, 24, 28] {
+        let bytes = deep_rgb_htj2k(precision);
+        for fmt in [PixelFormat::Rgb8, PixelFormat::Rgba8] {
+            let label = format!("{precision}-bit {fmt:?}");
+            let out = roi.scaled_covering(Downscale::Half);
+            let stride = out.w as usize * fmt.bytes_per_pixel();
+            let mut expected = vec![0_u8; stride * out.h as usize];
+            let single = J2kDecoder::new(&bytes)
+                .expect("decoder")
+                .decode_region_scaled_into(
+                    &mut j2k::J2kScratchPool::new(),
+                    &mut expected,
+                    stride,
+                    fmt,
+                    roi,
+                    Downscale::Half,
+                )
+                .map(drop)
+                .map_err(|error| error.to_string());
+            let mut first = vec![0_u8; expected.len()];
+            let mut second = vec![0_u8; expected.len()];
+            let mut jobs = [
+                TileRegionScaledDecodeJob {
+                    input: &bytes,
+                    out: &mut first,
+                    stride,
+                    roi,
+                    scale: Downscale::Half,
+                },
+                TileRegionScaledDecodeJob {
+                    input: &bytes,
+                    out: &mut second,
+                    stride,
+                    roi,
+                    scale: Downscale::Half,
+                },
+            ];
+            let batch =
+                decode_tiles_region_scaled_into(&mut jobs, fmt, TileBatchOptions::default())
+                    .map(drop)
+                    .map_err(|error| error.to_string());
+            match (&single, &batch) {
+                (Ok(()), Ok(())) => {
+                    assert!(first == expected, "{label}: first job");
+                    assert!(second == expected, "{label}: second job");
+                }
+                (Err(single), Err(batch)) => {
+                    assert!(precision > 24, "{label}: {single}");
+                    assert!(
+                        batch.contains(single.as_str()),
+                        "{label}: {batch} / {single}"
+                    );
+                }
+                _ => panic!("{label}: single-image {single:?}, batch {batch:?}"),
+            }
+        }
+    }
+}

@@ -38,6 +38,45 @@ pub(super) fn decode_prepared_plan_samples<T: Copy>(
     Ok(true)
 }
 
+pub(super) fn decode_prepared_native_output(
+    image: &CpuPreparedImage,
+    info: &BatchGroupInfo,
+    worker: &mut BatchWorker,
+    output: &mut [u8],
+) -> Result<bool, J2kError> {
+    if image.control().is_some() || !info.supports_prepared_native_output() {
+        return Ok(false);
+    }
+    let planar = info.layout == j2k_core::BatchLayout::Nchw;
+    let used = match image.codec_plan() {
+        PreparedCodecPlan::Htj2k(plan) => worker.execute_prepared_htj2k_native(
+            plan.cpu_plan(),
+            image.bytes(),
+            info.signed,
+            planar,
+            output,
+        ),
+        PreparedCodecPlan::Classic(plan) => worker.execute_prepared_classic_native(
+            plan.cpu_plan(),
+            image.bytes(),
+            info.signed,
+            planar,
+            output,
+        ),
+        PreparedCodecPlan::MetadataOnly => return Ok(false),
+    }
+    .map_err(J2kError::from_native_decode_error)?;
+    if used {
+        let output_rect = image.output_rect();
+        if (output_rect.w, output_rect.h) != info.dimensions {
+            return Err(J2kError::internal_backend(
+                "prepared native output metadata changed during decode",
+            ));
+        }
+    }
+    Ok(used)
+}
+
 pub(super) fn prepare_staged_image(
     image: &CpuPreparedImage,
     route: BatchCodecRoute,

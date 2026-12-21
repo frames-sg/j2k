@@ -2,13 +2,13 @@
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use j2k_core::BatchInfrastructureError;
 
 use super::{
-    run_dynamic, run_dynamic_with_recovery, BatchPools, BatchThreads, SharedPool, WorkerThreads,
+    run_dynamic, run_dynamic_with_recovery, BatchPools, BatchThreads, WorkerThreads,
     MAX_BATCH_POOLS,
 };
 use crate::CpuDecodeParallelism;
@@ -393,33 +393,7 @@ fn admission_workers_decode_in_parallel_only_on_the_shared_pool() {
 /// Pools of their own for one test, so leases of concurrent tests don't
 /// change what it sees.
 fn test_pools() -> &'static BatchPools {
-    Box::leak(Box::new(BatchPools::new()))
-}
-
-#[test]
-fn concurrent_checkouts_never_build_more_than_the_limit() {
-    let pools = test_pools();
-    let barrier = std::sync::Barrier::new(12);
-    let leases = std::thread::scope(|scope| {
-        let handles = (0..12)
-            .map(|_| {
-                scope.spawn(|| {
-                    barrier.wait();
-                    pools.checkout()
-                })
-            })
-            .collect::<Vec<_>>();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().expect("checkout thread"))
-            .collect::<Vec<_>>()
-    });
-    let granted = leases.iter().filter(|lease| lease.is_some()).count();
-    assert_eq!(granted, MAX_BATCH_POOLS);
-    assert_eq!(pools.live(), MAX_BATCH_POOLS);
-    drop(leases);
-    assert_eq!(pools.live(), MAX_BATCH_POOLS, "returned pools stay built");
-    assert!(pools.checkout().is_some(), "an idle pool is leased again");
+    Box::leak(Box::new(BatchPools::new("j2k-test-batch", MAX_BATCH_POOLS)))
 }
 
 #[test]
@@ -456,37 +430,4 @@ fn a_fifth_concurrent_batch_runs_on_spawned_threads() {
         assert_eq!(results, (1..=10).map(Some).collect::<Vec<_>>());
     }
     drop(held);
-}
-
-#[test]
-fn pid_change_bookkeeping_discards_stale_pools_and_leases() {
-    // Synthetic process IDs exercise bookkeeping only. They do not model
-    // fork synchronization or show that forking during codec work is safe.
-    let pools = test_pools();
-    let parent = pools.checkout_for(1).expect("parent pool");
-    drop(parent);
-    // A stale lease must not re-enter the replacement process's pool set.
-    let held_at_fork = pools.checkout_for(1).expect("idle parent pool");
-    let child = pools.checkout_for(2).expect("child pool");
-    assert_eq!(pools.live(), 1, "the parent's pools no longer count");
-    drop(held_at_fork);
-    drop(child);
-    let _again = pools.checkout_for(2).expect("child pool again");
-    assert_eq!(pools.live(), 1, "the parent's lease was not taken back");
-
-    let shared = Box::leak(Box::new(SharedPool::new()));
-    let parent_shared = shared.get_for(1).expect("parent shared pool");
-    assert!(Arc::ptr_eq(
-        &shared.get_for(1).expect("same pool"),
-        &parent_shared
-    ));
-    let child_shared = shared.get_for(2).expect("child shared pool");
-    assert!(
-        !Arc::ptr_eq(&child_shared, &parent_shared),
-        "the child builds its own shared pool"
-    );
-    assert!(Arc::ptr_eq(
-        &shared.get_for(2).expect("child pool again"),
-        &child_shared
-    ));
 }

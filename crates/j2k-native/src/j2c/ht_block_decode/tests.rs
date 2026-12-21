@@ -27,6 +27,36 @@ use super::{
 use crate::error::{DecodeError, DecodingError};
 use crate::j2c::ht_block_encode::encode_code_block;
 
+fn assert_direct_roundtrip(
+    original: &[i32],
+    total_bitplanes: u8,
+) -> crate::j2c::bitplane_encode::EncodedCodeBlock {
+    let encoded = encode_code_block(original, 4, 4, total_bitplanes).expect("encode HT block");
+    let mut decoded = vec![0u32; original.len()];
+    let mut scratch = HtBlockDecodeScratch::default();
+    prepare_scratch(&mut scratch, 4, 4).expect("prepare HT scratch");
+    let decoded_ok = decode_impl::<PHASE_LIMIT_MAGREF, _>(
+        &encoded.data,
+        &[],
+        &mut decoded,
+        u32::from(encoded.num_zero_bitplanes),
+        u32::from(encoded.num_coding_passes),
+        4,
+        4,
+        4,
+        false,
+        &mut scratch,
+        &mut NoHtDecodeStats,
+    );
+    assert!(decoded_ok.is_some(), "encoded={:02x?}", encoded.data);
+    let decoded_i32: Vec<i32> = decoded
+        .into_iter()
+        .map(|value| coefficient_to_i32(value, total_bitplanes))
+        .collect();
+    assert_eq!(decoded_i32, original, "encoded={:02x?}", encoded.data);
+    encoded
+}
+
 #[test]
 fn sigprop_reader_discards_stuffed_msb_even_when_overlap_sets_it() {
     let mut reader = ForwardBitReader::<0>::new(&[0xFF, 0x80, 0x00, 0x00, 0x00]);
@@ -63,66 +93,16 @@ fn irreversible_coefficient_preserves_the_ht_midpoint_fraction() {
 fn test_direct_ht_block_roundtrip_varied_4x4() {
     let original: Vec<i32> = (0..16).map(|i| (i * 3) - 20).collect();
     let total_bitplanes = 6u8;
-    let encoded = encode_code_block(&original, 4, 4, total_bitplanes).expect("encode HT block");
+    let encoded = assert_direct_roundtrip(&original, total_bitplanes);
     assert_eq!(encoded.num_coding_passes, 1);
-
-    let mut decoded = vec![0u32; original.len()];
-    let mut scratch = HtBlockDecodeScratch::default();
-    prepare_scratch(&mut scratch, 4, 4).expect("prepare HT scratch");
-    let mut observer = NoHtDecodeStats;
-    let decoded_ok = decode_impl::<PHASE_LIMIT_MAGREF, _>(
-        &encoded.data,
-        &[],
-        &mut decoded,
-        u32::from(encoded.num_zero_bitplanes),
-        u32::from(encoded.num_coding_passes),
-        4,
-        4,
-        4,
-        false,
-        &mut scratch,
-        &mut observer,
-    );
-    assert!(decoded_ok.is_some(), "encoded={:02x?}", encoded.data);
-
-    let decoded_i32: Vec<i32> = decoded
-        .into_iter()
-        .map(|value| coefficient_to_i32(value, total_bitplanes))
-        .collect();
-    assert_eq!(decoded_i32, original, "encoded={:02x?}", encoded.data);
 }
 
 #[test]
 fn test_direct_ht_block_roundtrip_positive_varied_4x4() {
     let original: Vec<i32> = (0..16).map(|i| i * 3).collect();
     let total_bitplanes = 6u8;
-    let encoded = encode_code_block(&original, 4, 4, total_bitplanes).expect("encode HT block");
+    let encoded = assert_direct_roundtrip(&original, total_bitplanes);
     assert_eq!(encoded.num_coding_passes, 1);
-
-    let mut decoded = vec![0u32; original.len()];
-    let mut scratch = HtBlockDecodeScratch::default();
-    prepare_scratch(&mut scratch, 4, 4).expect("prepare HT scratch");
-    let mut observer = NoHtDecodeStats;
-    let decoded_ok = decode_impl::<PHASE_LIMIT_MAGREF, _>(
-        &encoded.data,
-        &[],
-        &mut decoded,
-        u32::from(encoded.num_zero_bitplanes),
-        u32::from(encoded.num_coding_passes),
-        4,
-        4,
-        4,
-        false,
-        &mut scratch,
-        &mut observer,
-    );
-    assert!(decoded_ok.is_some(), "encoded={:02x?}", encoded.data);
-
-    let decoded_i32: Vec<i32> = decoded
-        .into_iter()
-        .map(|value| coefficient_to_i32(value, total_bitplanes))
-        .collect();
-    assert_eq!(decoded_i32, original, "encoded={:02x?}", encoded.data);
 }
 
 #[test]
@@ -146,34 +126,9 @@ fn direct_ht_block_roundtrip_31_bit_cleanup_path() {
         i32::MAX,
     ];
     let total_bitplanes = 31u8;
-    let encoded = encode_code_block(&original, 4, 4, total_bitplanes).expect("encode HT31 block");
+    let encoded = assert_direct_roundtrip(&original, total_bitplanes);
     assert_eq!(encoded.num_coding_passes, 1);
     assert_eq!(encoded.num_zero_bitplanes, 30);
-
-    let mut decoded = vec![0u32; original.len()];
-    let mut scratch = HtBlockDecodeScratch::default();
-    prepare_scratch(&mut scratch, 4, 4).expect("prepare HT scratch");
-    let mut observer = NoHtDecodeStats;
-    let decoded_ok = decode_impl::<PHASE_LIMIT_MAGREF, _>(
-        &encoded.data,
-        &[],
-        &mut decoded,
-        u32::from(encoded.num_zero_bitplanes),
-        u32::from(encoded.num_coding_passes),
-        4,
-        4,
-        4,
-        false,
-        &mut scratch,
-        &mut observer,
-    );
-    assert!(decoded_ok.is_some(), "encoded={:02x?}", encoded.data);
-
-    let decoded_i32: Vec<i32> = decoded
-        .into_iter()
-        .map(|value| coefficient_to_i32(value, total_bitplanes))
-        .collect();
-    assert_eq!(decoded_i32, original, "encoded={:02x?}", encoded.data);
 }
 
 #[test]

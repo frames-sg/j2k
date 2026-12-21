@@ -220,7 +220,7 @@ fn checked_decode_area(roi: j2k_core::Rect) -> Result<[i32; 4], String> {
 fn codec_format(bytes: &[u8]) -> Result<OPJ_CODEC_FORMAT, String> {
     if bytes.starts_with(&[0, 0, 0, 12, b'j', b'P', b' ', b' ']) {
         Ok(OPJ_CODEC_FORMAT::OPJ_CODEC_JP2)
-    } else if bytes.starts_with(&[0xFF, 0x4F]) {
+    } else if j2k_native::looks_like_j2k_codestream(bytes) {
         Ok(OPJ_CODEC_FORMAT::OPJ_CODEC_J2K)
     } else {
         Err("openjpeg: unsupported container, expected JP2 or raw J2K".to_string())

@@ -4,7 +4,8 @@
 
 use super::pending::{PendingClassicBlock, PendingHtBlock};
 use super::{
-    BlockPlacement, ClassicJobParameters, DecodeAllocationBudget, DecompositionStorage, SubBand,
+    charge_actual_workspace, BlockPlacement, ClassicJobParameters, DecodeAllocationBudget,
+    DecompositionStorage, SubBand,
 };
 use crate::error::{DecodingError, Result, ValidationError};
 use crate::j2c::bitplane::classic_decode_workspace_bytes;
@@ -64,8 +65,10 @@ pub(super) fn decode_classic_sub_band_blocks_parallel<'a>(
     #[cfg(test)] coefficient_stats: &mut super::super::ParallelCoefficientStats,
     budget: &mut DecodeAllocationBudget,
 ) -> Result<Vec<DecodedBlock<'a>>> {
-    let (mut decoded_blocks, total_coefficients) = prepare_classic_outputs(
-        pending_blocks,
+    let (mut decoded_blocks, total_coefficients) = prepare_block_outputs(
+        pending_blocks
+            .iter()
+            .map(|block| (block.placement, block.width, block.height)),
         sub_band,
         coefficient_slab,
         structural_workspace_bytes,
@@ -132,22 +135,18 @@ pub(super) fn decode_classic_sub_band_blocks_parallel<'a>(
     Ok(decoded_blocks)
 }
 
-fn prepare_classic_outputs<'a>(
-    pending_blocks: &[PendingClassicBlock],
+fn prepare_block_outputs<'a>(
+    placements: impl ExactSizeIterator<Item = (BlockPlacement, u32, u32)>,
     sub_band: &SubBand,
     coefficient_slab: &mut Vec<f32>,
     structural_workspace_bytes: &mut usize,
     #[cfg(test)] coefficient_stats: &mut super::super::ParallelCoefficientStats,
     budget: &mut DecodeAllocationBudget,
 ) -> Result<(Vec<DecodedBlock<'a>>, usize)> {
-    let total_coefficients = validate_pending_blocks(
-        pending_blocks
-            .iter()
-            .map(|pending| (pending.placement, pending.width, pending.height)),
-        sub_band,
-    )?;
+    let count = placements.len();
+    let total_coefficients = validate_pending_blocks(placements, sub_band)?;
     let decoded_blocks = reserve_decoded_block_descriptors(
-        pending_blocks.len(),
+        count,
         coefficient_slab,
         structural_workspace_bytes,
         #[cfg(test)]
@@ -266,8 +265,10 @@ pub(super) fn decode_ht_sub_band_blocks_parallel<'a>(
     #[cfg(test)] coefficient_stats: &mut super::super::ParallelCoefficientStats,
     budget: &mut DecodeAllocationBudget,
 ) -> Result<Vec<DecodedBlock<'a>>> {
-    let (mut decoded_blocks, total_coefficients) = prepare_ht_outputs(
-        pending_blocks,
+    let (mut decoded_blocks, total_coefficients) = prepare_block_outputs(
+        pending_blocks
+            .iter()
+            .map(|block| (block.placement, block.width, block.height)),
         sub_band,
         coefficient_slab,
         structural_workspace_bytes,
@@ -342,39 +343,6 @@ pub(super) fn decode_ht_sub_band_blocks_parallel<'a>(
             Ok(())
         })?;
     Ok(decoded_blocks)
-}
-
-fn prepare_ht_outputs<'a>(
-    pending_blocks: &[PendingHtBlock],
-    sub_band: &SubBand,
-    coefficient_slab: &mut Vec<f32>,
-    structural_workspace_bytes: &mut usize,
-    #[cfg(test)] coefficient_stats: &mut super::super::ParallelCoefficientStats,
-    budget: &mut DecodeAllocationBudget,
-) -> Result<(Vec<DecodedBlock<'a>>, usize)> {
-    let total_coefficients = validate_pending_blocks(
-        pending_blocks
-            .iter()
-            .map(|pending| (pending.placement, pending.width, pending.height)),
-        sub_band,
-    )?;
-    let decoded_blocks = reserve_decoded_block_descriptors(
-        pending_blocks.len(),
-        coefficient_slab,
-        structural_workspace_bytes,
-        #[cfg(test)]
-        coefficient_stats,
-        budget,
-    )?;
-    prepare_coefficient_slab(
-        coefficient_slab,
-        total_coefficients,
-        structural_workspace_bytes,
-        #[cfg(test)]
-        coefficient_stats,
-        budget,
-    )?;
-    Ok((decoded_blocks, total_coefficients))
 }
 
 fn prepare_ht_task_workspaces_with_coefficients(
@@ -522,18 +490,6 @@ fn release_ht_task_bank(
     *structural_workspace_bytes = structural;
     *budget = adjusted;
     Ok(())
-}
-
-fn charge_actual_workspace(
-    budget: &mut DecodeAllocationBudget,
-    planned: usize,
-    actual: usize,
-) -> Result<()> {
-    if actual > planned {
-        budget.include_bytes(actual - planned)
-    } else {
-        budget.release_bytes(planned - actual)
-    }
 }
 
 fn updated_structural_bytes(

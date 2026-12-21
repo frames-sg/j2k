@@ -13,37 +13,21 @@ use super::{
     PrequantizedHtj2k97Resolution, QuantStepSize,
 };
 
-pub(in crate::j2c::encode) fn validate_precomputed_dwt_geometry(
-    image: &PrecomputedHtj2k53Image,
-) -> Result<(), &'static str> {
-    for component in &image.components {
-        let component_width = image.width.div_ceil(u32::from(component.x_rsiz));
-        let component_height = image.height.div_ceil(u32::from(component.y_rsiz));
-        validate_precomputed_component_dwt_geometry(
-            &component.dwt,
-            component_width,
-            component_height,
-        )?;
-    }
-
-    Ok(())
+macro_rules! validate_precomputed_dwt_image {
+    ($name:ident, $image:ty) => {
+        pub(in crate::j2c::encode) fn $name(image: &$image) -> Result<(), &'static str> {
+            for component in &image.components {
+                let width = image.width.div_ceil(u32::from(component.x_rsiz));
+                let height = image.height.div_ceil(u32::from(component.y_rsiz));
+                validate_precomputed_component_dwt_geometry(&component.dwt, width, height)?;
+            }
+            Ok(())
+        }
+    };
 }
 
-pub(in crate::j2c::encode) fn validate_precomputed_dwt97_geometry(
-    image: &PrecomputedHtj2k97Image,
-) -> Result<(), &'static str> {
-    for component in &image.components {
-        let component_width = image.width.div_ceil(u32::from(component.x_rsiz));
-        let component_height = image.height.div_ceil(u32::from(component.y_rsiz));
-        validate_precomputed_component_dwt_geometry(
-            &component.dwt,
-            component_width,
-            component_height,
-        )?;
-    }
-
-    Ok(())
-}
+validate_precomputed_dwt_image!(validate_precomputed_dwt_geometry, PrecomputedHtj2k53Image);
+validate_precomputed_dwt_image!(validate_precomputed_dwt97_geometry, PrecomputedHtj2k97Image);
 
 pub(in crate::j2c::encode) fn validate_precomputed_component_dwt_geometry(
     dwt: &impl PrecomputedDwtGeometryView,
@@ -116,71 +100,44 @@ pub(in crate::j2c::encode) trait PrecomputedDwtGeometryView {
     }
 }
 
-impl PrecomputedDwtGeometryView for J2kForwardDwt53Output {
-    fn ll_len(&self) -> usize {
-        self.ll.len()
-    }
+macro_rules! impl_dwt_geometry_view {
+    ($ty:ty) => {
+        impl PrecomputedDwtGeometryView for $ty {
+            fn ll_len(&self) -> usize {
+                self.ll.len()
+            }
 
-    fn ll_width(&self) -> u32 {
-        self.ll_width
-    }
+            fn ll_width(&self) -> u32 {
+                self.ll_width
+            }
 
-    fn ll_height(&self) -> u32 {
-        self.ll_height
-    }
+            fn ll_height(&self) -> u32 {
+                self.ll_height
+            }
 
-    fn level_count(&self) -> usize {
-        self.levels.len()
-    }
+            fn level_count(&self) -> usize {
+                self.levels.len()
+            }
 
-    fn level_geometry(&self, index: usize) -> PrecomputedDwtLevelGeometry {
-        let level = &self.levels[index];
-        PrecomputedDwtLevelGeometry {
-            width: level.width,
-            height: level.height,
-            low_width: level.low_width,
-            low_height: level.low_height,
-            high_width: level.high_width,
-            high_height: level.high_height,
-            hl_len: level.hl.len(),
-            lh_len: level.lh.len(),
-            hh_len: level.hh.len(),
+            fn level_geometry(&self, index: usize) -> PrecomputedDwtLevelGeometry {
+                let level = &self.levels[index];
+                PrecomputedDwtLevelGeometry {
+                    width: level.width,
+                    height: level.height,
+                    low_width: level.low_width,
+                    low_height: level.low_height,
+                    high_width: level.high_width,
+                    high_height: level.high_height,
+                    hl_len: level.hl.len(),
+                    lh_len: level.lh.len(),
+                    hh_len: level.hh.len(),
+                }
+            }
         }
-    }
+    };
 }
-
-impl PrecomputedDwtGeometryView for J2kForwardDwt97Output {
-    fn ll_len(&self) -> usize {
-        self.ll.len()
-    }
-
-    fn ll_width(&self) -> u32 {
-        self.ll_width
-    }
-
-    fn ll_height(&self) -> u32 {
-        self.ll_height
-    }
-
-    fn level_count(&self) -> usize {
-        self.levels.len()
-    }
-
-    fn level_geometry(&self, index: usize) -> PrecomputedDwtLevelGeometry {
-        let level = &self.levels[index];
-        PrecomputedDwtLevelGeometry {
-            width: level.width,
-            height: level.height,
-            low_width: level.low_width,
-            low_height: level.low_height,
-            high_width: level.high_width,
-            high_height: level.high_height,
-            hl_len: level.hl.len(),
-            lh_len: level.lh.len(),
-            hh_len: level.hh.len(),
-        }
-    }
-}
+impl_dwt_geometry_view!(J2kForwardDwt53Output);
+impl_dwt_geometry_view!(J2kForwardDwt97Output);
 
 pub(in crate::j2c::encode) fn uniform_level_count<T>(
     components: &[T],
@@ -269,30 +226,15 @@ pub(in crate::j2c::encode) fn validate_prequantized_htj2k97_image(
     step_sizes: &[QuantStepSize],
 ) -> Result<(), &'static str> {
     for component in &image.components {
-        if component.resolutions.is_empty() {
-            return Err("prequantized components must contain at least one resolution");
-        }
-        validate_prequantized_resolution(
-            &component.resolutions[0],
-            &[J2kSubBandType::LowLow],
-            guard_bits,
-            &step_sizes[0..1],
+        validate_resolution_levels(
+            &component.resolutions,
+            step_sizes,
+            "prequantized components must contain at least one resolution",
+            |resolution, bands, steps| {
+                validate_prequantized_resolution(resolution, bands, guard_bits, steps)
+            },
         )?;
-        for (level_index, resolution) in component.resolutions.iter().enumerate().skip(1) {
-            let step_base = 1 + (level_index - 1) * 3;
-            validate_prequantized_resolution(
-                resolution,
-                &[
-                    J2kSubBandType::HighLow,
-                    J2kSubBandType::LowHigh,
-                    J2kSubBandType::HighHigh,
-                ],
-                guard_bits,
-                &step_sizes[step_base..step_base + 3],
-            )?;
-        }
     }
-
     Ok(())
 }
 
@@ -302,30 +244,15 @@ pub(in crate::j2c::encode) fn validate_preencoded_htj2k97_image(
     step_sizes: &[QuantStepSize],
 ) -> Result<(), &'static str> {
     for component in &image.components {
-        if component.resolutions.is_empty() {
-            return Err("preencoded components must contain at least one resolution");
-        }
-        validate_preencoded_resolution(
-            &component.resolutions[0],
-            &[J2kSubBandType::LowLow],
-            guard_bits,
-            &step_sizes[0..1],
+        validate_resolution_levels(
+            &component.resolutions,
+            step_sizes,
+            "preencoded components must contain at least one resolution",
+            |resolution, bands, steps| {
+                validate_preencoded_resolution(resolution, bands, guard_bits, steps)
+            },
         )?;
-        for (level_index, resolution) in component.resolutions.iter().enumerate().skip(1) {
-            let step_base = 1 + (level_index - 1) * 3;
-            validate_preencoded_resolution(
-                resolution,
-                &[
-                    J2kSubBandType::HighLow,
-                    J2kSubBandType::LowHigh,
-                    J2kSubBandType::HighHigh,
-                ],
-                guard_bits,
-                &step_sizes[step_base..step_base + 3],
-            )?;
-        }
     }
-
     Ok(())
 }
 
@@ -335,32 +262,41 @@ pub(in crate::j2c::encode) fn validate_preencoded_compact_htj2k97_image(
     step_sizes: &[QuantStepSize],
 ) -> Result<(), &'static str> {
     for component in &image.components {
-        if component.resolutions.is_empty() {
-            return Err("preencoded components must contain at least one resolution");
-        }
-        validate_preencoded_compact_resolution(
-            &component.resolutions[0],
-            &[J2kSubBandType::LowLow],
-            guard_bits,
-            &step_sizes[0..1],
-            image.payload.len(),
+        validate_resolution_levels(
+            &component.resolutions,
+            step_sizes,
+            "preencoded components must contain at least one resolution",
+            |resolution, bands, steps| {
+                validate_preencoded_compact_resolution(
+                    resolution,
+                    bands,
+                    guard_bits,
+                    steps,
+                    image.payload.len(),
+                )
+            },
         )?;
-        for (level_index, resolution) in component.resolutions.iter().enumerate().skip(1) {
-            let step_base = 1 + (level_index - 1) * 3;
-            validate_preencoded_compact_resolution(
-                resolution,
-                &[
-                    J2kSubBandType::HighLow,
-                    J2kSubBandType::LowHigh,
-                    J2kSubBandType::HighHigh,
-                ],
-                guard_bits,
-                &step_sizes[step_base..step_base + 3],
-                image.payload.len(),
-            )?;
-        }
     }
+    Ok(())
+}
 
+fn validate_resolution_levels<R>(
+    resolutions: &[R],
+    steps: &[QuantStepSize],
+    empty: &'static str,
+    validate: impl Fn(&R, &[J2kSubBandType], &[QuantStepSize]) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    let (low, detail) = resolutions.split_first().ok_or(empty)?;
+    validate(low, &[J2kSubBandType::LowLow], &steps[..1])?;
+    let bands = [
+        J2kSubBandType::HighLow,
+        J2kSubBandType::LowHigh,
+        J2kSubBandType::HighHigh,
+    ];
+    for (level, resolution) in detail.iter().enumerate() {
+        let first = 1 + level * 3;
+        validate(resolution, &bands, &steps[first..first + 3])?;
+    }
     Ok(())
 }
 
@@ -414,54 +350,50 @@ pub(in crate::j2c::encode) fn validate_prequantized_resolution(
     Ok(())
 }
 
+fn validate_preencoded_block_grid(
+    columns: u32,
+    rows: u32,
+    count: usize,
+    bitplanes: u8,
+    guard_bits: u8,
+    step_size: QuantStepSize,
+) -> Result<(), &'static str> {
+    let expected_blocks = columns
+        .checked_mul(rows)
+        .ok_or("preencoded code-block count overflow")?;
+    if expected_blocks == 0 {
+        if bitplanes != 0 || count != 0 {
+            return Err("empty preencoded subbands must not contain code-block data");
+        }
+        return Ok(());
+    }
+    let exponent =
+        u8::try_from(step_size.exponent).map_err(|_| "preencoded step-size exponent exceeds u8")?;
+    let expected_total_bitplanes = guard_bits.saturating_add(exponent).saturating_sub(1);
+    if bitplanes != expected_total_bitplanes {
+        return Err("preencoded subband bitplane count mismatch");
+    }
+    if usize::try_from(expected_blocks).map_err(|_| "preencoded code-block count overflow")?
+        != count
+    {
+        return Err("preencoded code-block count mismatch");
+    }
+    Ok(())
+}
+
 pub(in crate::j2c::encode) fn validate_preencoded_resolution(
     resolution: &PreencodedHtj2k97Resolution,
     expected_subbands: &[J2kSubBandType],
     guard_bits: u8,
     step_sizes: &[QuantStepSize],
 ) -> Result<(), &'static str> {
-    if resolution.subbands.len() != expected_subbands.len() {
-        return Err("preencoded resolution subband count mismatch");
-    }
-    for ((subband, expected_subband), step_size) in resolution
-        .subbands
-        .iter()
-        .zip(expected_subbands)
-        .zip(step_sizes)
-    {
-        if subband.sub_band_type != *expected_subband {
-            return Err("preencoded resolution subband order mismatch");
-        }
-        let expected_blocks = subband
-            .num_cbs_x
-            .checked_mul(subband.num_cbs_y)
-            .ok_or("preencoded code-block count overflow")?;
-        if expected_blocks == 0 {
-            if subband.total_bitplanes != 0 || !subband.code_blocks.is_empty() {
-                return Err("empty preencoded subbands must not contain code-block data");
-            }
-            continue;
-        }
-        let exponent = u8::try_from(step_size.exponent)
-            .map_err(|_| "preencoded step-size exponent exceeds u8")?;
-        let expected_total_bitplanes = guard_bits.saturating_add(exponent).saturating_sub(1);
-        if subband.total_bitplanes != expected_total_bitplanes {
-            return Err("preencoded subband bitplane count mismatch");
-        }
-        if usize::try_from(expected_blocks).map_err(|_| "preencoded code-block count overflow")?
-            != subband.code_blocks.len()
-        {
-            return Err("preencoded code-block count mismatch");
-        }
-        for block in &subband.code_blocks {
-            if block.width == 0 || block.height == 0 {
-                return Err("preencoded code-block dimensions must be non-zero");
-            }
-            validate_preencoded_code_block_payload(&block.encoded, subband.total_bitplanes)?;
-        }
-    }
-
-    Ok(())
+    validate_preencoded_subbands(
+        &resolution.subbands,
+        expected_subbands,
+        guard_bits,
+        step_sizes,
+        None,
+    )
 }
 
 pub(in crate::j2c::encode) fn validate_preencoded_compact_resolution(
@@ -471,51 +403,121 @@ pub(in crate::j2c::encode) fn validate_preencoded_compact_resolution(
     step_sizes: &[QuantStepSize],
     payload_len: usize,
 ) -> Result<(), &'static str> {
-    if resolution.subbands.len() != expected_subbands.len() {
+    validate_preencoded_subbands(
+        &resolution.subbands,
+        expected_subbands,
+        guard_bits,
+        step_sizes,
+        Some(payload_len),
+    )
+}
+
+trait PreencodedBlockView {
+    fn dimensions(&self) -> (u32, u32);
+    fn validate_payload(
+        &self,
+        payload_len: Option<usize>,
+        total_bitplanes: u8,
+    ) -> Result<(), &'static str>;
+}
+
+impl PreencodedBlockView for super::PreencodedHtj2k97CodeBlock {
+    fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+    fn validate_payload(
+        &self,
+        _payload_len: Option<usize>,
+        bitplanes: u8,
+    ) -> Result<(), &'static str> {
+        validate_preencoded_code_block_payload(&self.encoded, bitplanes)
+    }
+}
+
+impl PreencodedBlockView for PreencodedHtj2k97CompactCodeBlock {
+    fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+    fn validate_payload(
+        &self,
+        payload_len: Option<usize>,
+        bitplanes: u8,
+    ) -> Result<(), &'static str> {
+        validate_preencoded_compact_code_block_payload(
+            self,
+            payload_len.ok_or("compact payload length is missing")?,
+            bitplanes,
+        )
+    }
+}
+
+trait PreencodedSubbandView {
+    type Block: PreencodedBlockView;
+    fn kind(&self) -> J2kSubBandType;
+    fn grid(&self) -> (u32, u32);
+    fn bitplanes(&self) -> u8;
+    fn blocks(&self) -> &[Self::Block];
+}
+
+macro_rules! impl_preencoded_subband_view {
+    ($subband:ty, $block:ty) => {
+        impl PreencodedSubbandView for $subband {
+            type Block = $block;
+            fn kind(&self) -> J2kSubBandType {
+                self.sub_band_type
+            }
+            fn grid(&self) -> (u32, u32) {
+                (self.num_cbs_x, self.num_cbs_y)
+            }
+            fn bitplanes(&self) -> u8 {
+                self.total_bitplanes
+            }
+            fn blocks(&self) -> &[Self::Block] {
+                &self.code_blocks
+            }
+        }
+    };
+}
+impl_preencoded_subband_view!(
+    super::PreencodedHtj2k97Subband,
+    super::PreencodedHtj2k97CodeBlock
+);
+impl_preencoded_subband_view!(
+    super::PreencodedHtj2k97CompactSubband,
+    PreencodedHtj2k97CompactCodeBlock
+);
+
+fn validate_preencoded_subbands<S: PreencodedSubbandView>(
+    subbands: &[S],
+    expected: &[J2kSubBandType],
+    guard_bits: u8,
+    step_sizes: &[QuantStepSize],
+    payload_len: Option<usize>,
+) -> Result<(), &'static str> {
+    if subbands.len() != expected.len() {
         return Err("preencoded resolution subband count mismatch");
     }
-    for ((subband, expected_subband), step_size) in resolution
-        .subbands
-        .iter()
-        .zip(expected_subbands)
-        .zip(step_sizes)
-    {
-        if subband.sub_band_type != *expected_subband {
+    for ((subband, expected), step_size) in subbands.iter().zip(expected).zip(step_sizes) {
+        if subband.kind() != *expected {
             return Err("preencoded resolution subband order mismatch");
         }
-        let expected_blocks = subband
-            .num_cbs_x
-            .checked_mul(subband.num_cbs_y)
-            .ok_or("preencoded code-block count overflow")?;
-        if expected_blocks == 0 {
-            if subband.total_bitplanes != 0 || !subband.code_blocks.is_empty() {
-                return Err("empty preencoded subbands must not contain code-block data");
-            }
-            continue;
-        }
-        let exponent = u8::try_from(step_size.exponent)
-            .map_err(|_| "preencoded step-size exponent exceeds u8")?;
-        let expected_total_bitplanes = guard_bits.saturating_add(exponent).saturating_sub(1);
-        if subband.total_bitplanes != expected_total_bitplanes {
-            return Err("preencoded subband bitplane count mismatch");
-        }
-        if usize::try_from(expected_blocks).map_err(|_| "preencoded code-block count overflow")?
-            != subband.code_blocks.len()
-        {
-            return Err("preencoded code-block count mismatch");
-        }
-        for block in &subband.code_blocks {
-            if block.width == 0 || block.height == 0 {
+        let (columns, rows) = subband.grid();
+        validate_preencoded_block_grid(
+            columns,
+            rows,
+            subband.blocks().len(),
+            subband.bitplanes(),
+            guard_bits,
+            *step_size,
+        )?;
+        for block in subband.blocks() {
+            let (width, height) = block.dimensions();
+            if width == 0 || height == 0 {
                 return Err("preencoded code-block dimensions must be non-zero");
             }
-            validate_preencoded_compact_code_block_payload(
-                block,
-                payload_len,
-                subband.total_bitplanes,
-            )?;
+            block.validate_payload(payload_len, subband.bitplanes())?;
         }
     }
-
     Ok(())
 }
 

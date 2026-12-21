@@ -7,18 +7,12 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::fmt;
 
+use crate::error::{DecodeError, DecodingError, MarkerError, TileError, ValidationError};
 use crate::j2c::capabilities::{CapabilityMarkerError, CapabilityMarkerState, Htj2kCapabilities};
-use crate::j2c::codestream;
-use crate::{MAX_J2K_SPEC_COMPONENTS, MAX_J2K_TILE_COUNT};
-
-const MARKER_SOC: u8 = 0x4F;
-const MARKER_CAP: u8 = 0x50;
-const MARKER_SIZ: u8 = 0x51;
-const MARKER_COD: u8 = 0x52;
-const MARKER_CPF: u8 = 0x59;
-const MARKER_SOT: u8 = 0x90;
-const MARKER_SOD: u8 = 0x93;
-const MARKER_EOC: u8 = 0xD9;
+use crate::j2c::codestream::{
+    self, markers, MainHeaderPosition, MainHeaderSegments, MainHeaderUse, SegmentFailure,
+};
+use crate::reader::BitReader;
 
 /// Parsed JPEG 2000 codestream metadata from the main header.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,11 +31,16 @@ pub struct J2kCodestreamHeaderMetadata {
     pub component_info: Vec<J2kCodestreamComponentHeader>,
     /// Number of resolution levels from COD.
     pub resolution_levels: u8,
-    /// Whether COD enables a multi-component transform.
+    /// Whether COD enables the multi-component transform: its `SGcod` MCT
+    /// value is 1. Decoding applies no transform for the reserved values.
     pub has_mct: bool,
-    /// Whether COD selects the reversible 5/3 transform.
+    /// Whether every component uses the reversible 5/3 transform, as COD or
+    /// the component's main-header COC selects.
     pub reversible: bool,
-    /// Whether the codestream advertises high-throughput block coding.
+    /// Whether the codestream is HTJ2K (ITU-T T.814): its main header
+    /// declares Part 15 in CAP (`Pcap15`), or its COD or one of its COCs
+    /// selects HT block coding. Decoding takes a JPH file to need this and a
+    /// JP2 file to need it false.
     pub high_throughput: bool,
 }
 
@@ -69,18 +68,23 @@ pub enum J2kCodestreamHeaderError {
         /// Available byte count.
         have: usize,
     },
-    /// Input ended while reading a marker or marker segment.
+    /// Input ended before a marker, before a segment's length field, or
+    /// before the end that length declares.
     TruncatedAt {
-        /// Byte offset where the truncated segment begins.
+        /// Byte offset of the missing marker, or of the segment's length
+        /// field.
         offset: usize,
-        /// Segment being read.
+        /// Segment being read, or `"marker"`.
         segment: &'static str,
     },
-    /// A codestream marker did not start with `0xFF`.
+    /// The input does not start with SOC, a byte where a marker should
+    /// start is not `0xFF`, or the main header holds a marker it may not: a
+    /// second SOC or SIZ, PLT, PPT, SOP or EPH, or a code that is not a
+    /// marker (`0xFF00` to `0xFF2F`, `0xFFFF`).
     InvalidMarker {
-        /// Byte offset of the invalid marker.
+        /// Byte offset of the marker, or of the byte found instead of `0xFF`.
         offset: usize,
-        /// Byte found where the marker code was expected.
+        /// The marker's code, or the byte found instead of `0xFF`.
         marker: u8,
     },
     /// A required codestream marker was absent.
@@ -88,9 +92,14 @@ pub enum J2kCodestreamHeaderError {
         /// Missing marker name.
         marker: &'static str,
     },
-    /// A generic marker segment was malformed.
+    /// A marker segment is malformed, or segments that decoding reads
+    /// together do not agree: QCD or QCC step sizes too few for the levels
+    /// of a component's COD or COC, or PLM or PPM segments that do not make
+    /// the series ITU-T T.800 A.7.2 and A.7.4 describe.
     InvalidSegment {
-        /// Byte offset of the segment length.
+        /// Byte offset of the segment's length field: of the QCD or QCC a
+        /// component's step sizes come from, or of the PLM or PPM segment
+        /// where reading the series stopped.
         offset: usize,
         /// Description of the invalid segment.
         what: &'static str,
@@ -115,14 +124,17 @@ pub enum J2kCodestreamHeaderError {
         /// Description of the invalid CPF segment.
         what: &'static str,
     },
-    /// The header is valid, but outside the public inspection contract.
+    /// The header uses what decoding does not support: a marker outside
+    /// ITU-T T.800 and T.814, such as a Part 2 marker, or explicit ROI
+    /// coding (RGN `Srgn` other than 0).
     Unsupported {
         /// Description of the unsupported feature.
         what: &'static str,
     },
-    /// The host allocator rejected bounded per-component header metadata.
+    /// Header metadata could not be held: the host allocator refused it, or
+    /// it is over decoding's memory limit for main-header metadata.
     HostAllocationFailed {
-        /// Requested metadata byte count.
+        /// Requested metadata byte count, or 0 when it is not known.
         bytes: usize,
     },
 }
@@ -164,13 +176,28 @@ impl core::error::Error for J2kCodestreamHeaderError {}
 
 /// Inspect a raw JPEG 2000 codestream main header without decoding tile data.
 ///
-/// This helper reads SIZ/COD metadata and stops at SOT/SOD/EOC. It intentionally
-/// does not require full decode headers such as QCD, so callers can inspect the
-/// same lightweight codestreams that later decode construction may reject.
+/// The main header, from SOC to the first SOT, is read with the parsers
+/// [`crate::Image::new`] uses with default [`crate::DecodeSettings`], so
+/// inspection rejects the main headers it rejects and reports the values
+/// it uses. Inspection differs from it in these ways only:
+///
+/// - A main header without QCD is accepted; decoding needs QCD. Without
+///   QCD, the step sizes of the components are not checked.
+/// - Inspection reads POC, PLM and PPM segments as decoding does, but builds
+///   neither decoding's indexes of their contents nor its per-component
+///   table, and keeps no header. Decoding counts those, and the header it
+///   keeps, against its memory limit for main-header metadata (512 MiB), so
+///   a header near that limit can inspect but fail to open. Inspection
+///   holds the per-component values and a small entry for each PLM and PPM
+///   segment, of which there are at most 256 each.
+/// - Tile-part headers, which can change a tile's coding styles and which
+///   decoding also reads and checks, are not read.
 ///
 /// # Errors
 ///
-/// Returns an error when required markers are missing, truncated, or inconsistent.
+/// Returns an error when the input is not a codestream main header that
+/// decoding accepts, apart from the differences above. Each
+/// [`J2kCodestreamHeaderError`] variant says which faults it reports.
 pub fn inspect_j2k_codestream_header(
     input: &[u8],
 ) -> Result<J2kCodestreamHeaderMetadata, J2kCodestreamHeaderError> {
@@ -185,12 +212,16 @@ pub fn inspect_j2k_codestream_header(
 ///
 /// # Errors
 ///
-/// Returns an error when required main-header markers or CAP/CPF values are
-/// missing, truncated, duplicated, reserved, or internally inconsistent.
+/// Returns the errors of [`inspect_j2k_codestream_header`], which include
+/// [`J2kCodestreamHeaderError::InvalidCap`] and
+/// [`J2kCodestreamHeaderError::InvalidCpf`] for CAP and CPF values that are
+/// duplicated, reserved or inconsistent with each other or with `Rsiz`, and
+/// [`J2kCodestreamHeaderError::HostAllocationFailed`] when the CPF profile
+/// words cannot be copied.
 pub fn inspect_htj2k_capabilities(
     input: &[u8],
 ) -> Result<Option<Htj2kCapabilities>, J2kCodestreamHeaderError> {
-    inspect_main_header(input).map(|inspected| inspected.htj2k)
+    inspect_main_header(input)?.htj2k()
 }
 
 /// Inspect where the image and its tiles lie on the reference grid (SIZ
@@ -237,30 +268,13 @@ pub struct J2kCodestreamReferenceGrid {
 ///
 /// # Errors
 ///
-/// Returns the errors of [`inspect_j2k_codestream_header`], or
+/// Returns the errors of [`inspect_j2k_codestream_header`], which include
 /// [`J2kCodestreamHeaderError::InvalidCod`] when the progression order or the
 /// code-block size is outside ITU-T T.800 Tables A.16 and A.18.
 pub fn inspect_j2k_coding_style(
     input: &[u8],
 ) -> Result<J2kCodestreamCodingStyle, J2kCodestreamHeaderError> {
-    let cod = inspect_main_header(input)?.cod;
-    if cod.progression_order > MAX_PROGRESSION_ORDER {
-        return Err(J2kCodestreamHeaderError::InvalidCod {
-            what: "progression order is outside Table A.16",
-        });
-    }
-    let (width_exponent, height_exponent) = cod.code_block_exponents;
-    if !crate::j2c::codestream::code_block_exponents_are_valid(width_exponent, height_exponent) {
-        return Err(J2kCodestreamHeaderError::InvalidCod {
-            what: "code-block size is outside Table A.18",
-        });
-    }
-    Ok(J2kCodestreamCodingStyle {
-        progression_order: cod.progression_order,
-        quality_layers: u16::from(cod.quality_layers),
-        decomposition_levels: cod.resolution_levels.saturating_sub(1),
-        code_block_size: (1 << width_exponent, 1 << height_exponent),
-    })
+    inspect_main_header(input).map(|inspected| inspected.coding_style)
 }
 
 /// Coding-style defaults from a codestream's main-header COD marker.
@@ -278,111 +292,176 @@ pub struct J2kCodestreamCodingStyle {
     pub code_block_size: (u32, u32),
 }
 
-/// Largest progression-order value in ITU-T T.800 Table A.16 (CPRL).
-const MAX_PROGRESSION_ORDER: u8 = 4;
-
-struct InspectedMainHeader {
+/// What inspection reads from a main header.
+struct InspectedMainHeader<'a> {
     metadata: J2kCodestreamHeaderMetadata,
-    htj2k: Option<Htj2kCapabilities>,
     reference_grid: J2kCodestreamReferenceGrid,
-    cod: ParsedCod,
+    coding_style: J2kCodestreamCodingStyle,
+    capabilities: CapabilityMarkerState<'a>,
+    /// The main COD's layer count and HT and mixed code-block style bits.
+    cod_defaults: (u8, bool, bool),
 }
 
-fn inspect_main_header(input: &[u8]) -> Result<InspectedMainHeader, J2kCodestreamHeaderError> {
+impl InspectedMainHeader<'_> {
+    fn htj2k(&self) -> Result<Option<Htj2kCapabilities>, J2kCodestreamHeaderError> {
+        let (quality_layers, ht, mixed) = self.cod_defaults;
+        self.capabilities
+            .to_public(quality_layers, ht, mixed)
+            .map_err(map_capability_error)
+    }
+}
+
+/// Read the main header of `input` with the decoder's own walk and marker
+/// parsers, so that inspection rejects what decoding rejects there and
+/// reports the values decoding uses; see [`inspect_j2k_codestream_header`]
+/// for the differences.
+fn inspect_main_header(input: &[u8]) -> Result<InspectedMainHeader<'_>, J2kCodestreamHeaderError> {
     if !looks_like_j2k_codestream(input) {
         return Err(signature_error(input));
     }
 
-    let mut offset = 2usize;
-    let mut siz = None;
-    let mut cod = None;
-    let mut capabilities = CapabilityMarkerState::default();
-    let mut terminated = false;
+    let mut reader = BitReader::new(input);
+    reader
+        .skip_bytes(2)
+        .ok_or(J2kCodestreamHeaderError::TooShort {
+            need: 2,
+            have: input.len(),
+        })?;
+    let mut position = MainHeaderPosition::default();
+    let mut segments = codestream::read_main_header_segments(
+        &mut reader,
+        0,
+        &mut position,
+        MainHeaderUse::Inspect,
+    )
+    .map_err(|error| walk_error(error, input, position))?;
+    check_segments(&mut segments, &reader)?;
+    summarize(segments)
+}
 
-    while offset < input.len() {
-        let marker = read_marker(input, &mut offset)?;
-        match marker {
-            MARKER_SOT | MARKER_SOD | MARKER_EOC => {
-                terminated = true;
-                break;
-            }
-            MARKER_SIZ => {
-                let payload = read_segment_payload(input, &mut offset, "SIZ")?;
-                siz = Some(parse_siz(payload)?);
-            }
-            MARKER_COD => {
-                let payload = read_segment_payload(input, &mut offset, "COD")?;
-                cod = Some(parse_cod(payload)?);
-            }
-            MARKER_CAP => {
-                let payload = read_segment_payload(input, &mut offset, "CAP")?;
-                capabilities
-                    .record_cap(payload)
-                    .map_err(map_capability_error)?;
-            }
-            MARKER_CPF => {
-                let payload = read_segment_payload(input, &mut offset, "CPF")?;
-                capabilities
-                    .record_cpf(payload)
-                    .map_err(map_capability_error)?;
-            }
-            0x30..=0x3F => {}
-            _ => {
-                let _ = read_segment_payload(input, &mut offset, "segment")?;
-            }
+fn signature_error(input: &[u8]) -> J2kCodestreamHeaderError {
+    match input {
+        [] | [_] => J2kCodestreamHeaderError::TooShort {
+            need: 2,
+            have: input.len(),
+        },
+        [0xff, markers::SOC, ..] => {
+            J2kCodestreamHeaderError::MissingRequiredMarker { marker: "SIZ" }
         }
+        [0xff, marker, ..] | [marker, ..] => J2kCodestreamHeaderError::InvalidMarker {
+            offset: 0,
+            marker: *marker,
+        },
     }
+}
 
-    if !terminated {
-        return Err(J2kCodestreamHeaderError::TruncatedAt {
-            offset,
-            segment: "main header terminator",
-        });
+/// The checks decoding makes once its walk has read the main header, in its
+/// order, but for requiring QCD: COD, Rsiz against CAP, the PLM and PPM
+/// segments, then each component's step sizes.
+fn check_segments(
+    segments: &mut MainHeaderSegments<'_>,
+    tile_parts: &BitReader<'_>,
+) -> Result<(), J2kCodestreamHeaderError> {
+    if segments.cod.is_none() {
+        return Err(J2kCodestreamHeaderError::MissingRequiredMarker { marker: "COD" });
     }
-
-    let siz = siz.ok_or(J2kCodestreamHeaderError::MissingRequiredMarker { marker: "SIZ" })?;
-    capabilities
-        .validate_rsiz(siz.rsiz)
+    segments
+        .capabilities
+        .validate_rsiz(segments.size_data.decoder_capabilities)
         .map_err(map_capability_error)?;
-    let high_throughput_cap = capabilities.high_throughput();
-    let cod = cod
-        .ok_or(J2kCodestreamHeaderError::MissingRequiredMarker { marker: "COD" })?
-        .with_high_throughput_cap(high_throughput_cap);
-    let htj2k = capabilities
-        .to_public(
-            cod.quality_layers,
-            cod.default_ht_block_coding,
-            cod.default_mixed_block_coding,
+    segments.check_plm(tile_parts).map_err(|failure| {
+        series_error(
+            failure,
+            "PLM segments do not list whole packet lengths for each tile-part",
         )
-        .map_err(map_capability_error)?;
+    })?;
+    segments.check_ppm().map_err(|failure| {
+        series_error(
+            failure,
+            "PPM segments are out of sequence, or a packet header runs past them",
+        )
+    })?;
+    segments.check_step_sizes().map_err(|(offset, error)| {
+        resource_error(error).unwrap_or(J2kCodestreamHeaderError::InvalidSegment {
+            offset,
+            what: "QCD or QCC lacks step sizes for the decomposition levels",
+        })
+    })
+}
 
+fn summarize(
+    segments: MainHeaderSegments<'_>,
+) -> Result<InspectedMainHeader<'_>, J2kCodestreamHeaderError> {
+    let Some(cod) = segments.cod.as_ref() else {
+        return Err(J2kCodestreamHeaderError::MissingRequiredMarker { marker: "COD" });
+    };
+    let parameters = &cod.component_parameters.parameters;
+    let high_throughput = segments.is_htj2k();
+    let reversible = segments
+        .component_coding_parameters()
+        .is_some_and(codestream::every_component_is_reversible);
+    let cod_defaults = (
+        cod.num_layers,
+        parameters
+            .code_block_style
+            .uses_high_throughput_block_coding(),
+        parameters.code_block_style.allows_mixed_block_coding(),
+    );
+    let coding_style = J2kCodestreamCodingStyle {
+        progression_order: cod.progression_order.code(),
+        quality_layers: u16::from(cod.num_layers),
+        decomposition_levels: parameters.num_decomposition_levels,
+        code_block_size: (
+            1 << parameters.code_block_width,
+            1 << parameters.code_block_height,
+        ),
+    };
+    let resolution_levels = parameters.num_resolution_levels;
+    let has_mct = cod.mct;
+
+    let size = &segments.size_data;
+    let component_info = component_headers(&size.component_sizes)?;
+    let component_len = component_info.len();
+    let dimensions = (size.reference_image_width(), size.reference_image_height());
+    let tile_size = (size.tile_width, size.tile_height);
+    let metadata = J2kCodestreamHeaderMetadata {
+        dimensions,
+        components: u16::try_from(component_len).map_err(|_| {
+            J2kCodestreamHeaderError::InvalidSiz {
+                what: "component count exceeds JPEG 2000 limit",
+            }
+        })?,
+        bit_depth: component_info
+            .iter()
+            .map(|component| component.bit_depth)
+            .max()
+            .unwrap_or(0),
+        tile_size,
+        tile_count: (size.num_x_tiles(), size.num_y_tiles()),
+        component_info,
+        resolution_levels,
+        has_mct,
+        reversible,
+        high_throughput,
+    };
     let reference_grid = J2kCodestreamReferenceGrid {
-        image_origin: siz.image_origin,
-        image_size: siz.dimensions,
-        tile_origin: siz.tile_origin,
-        tile_size: siz.tile_size,
+        image_origin: (size.image_area_x_offset, size.image_area_y_offset),
+        image_size: dimensions,
+        tile_origin: (size.tile_x_offset, size.tile_y_offset),
+        tile_size,
         output_sampling: crate::image::shared_sampling(
-            siz.component_info
+            metadata
+                .component_info
                 .iter()
                 .map(|component| (component.x_rsiz, component.y_rsiz)),
         ),
     };
     Ok(InspectedMainHeader {
-        cod,
+        metadata,
         reference_grid,
-        metadata: J2kCodestreamHeaderMetadata {
-            dimensions: siz.dimensions,
-            components: siz.components,
-            bit_depth: siz.bit_depth,
-            tile_size: siz.tile_size,
-            tile_count: siz.tile_count,
-            component_info: siz.component_info,
-            resolution_levels: cod.resolution_levels,
-            has_mct: cod.has_mct,
-            reversible: cod.reversible,
-            high_throughput: cod.high_throughput,
-        },
-        htj2k,
+        coding_style,
+        capabilities: segments.capabilities,
+        cod_defaults,
     })
 }
 
@@ -395,9 +474,9 @@ pub struct ParsedCodestreamHeader<'a> {
     pub resolution_levels: u8,
     /// Multi-component transform selected by COD.
     pub has_mct: bool,
-    /// Whether COD selects the reversible 5/3 transform.
+    /// Whether all effective component wavelets are reversible.
     pub reversible: bool,
-    /// Part 15 declaration or high-throughput block coding in COD.
+    /// Part 15 declaration or high-throughput block coding.
     pub high_throughput: bool,
 }
 
@@ -447,11 +526,32 @@ impl crate::Image<'_> {
             size: &header.size_data,
             resolution_levels: cod.component_parameters.parameters.num_resolution_levels,
             has_mct: cod.mct,
-            reversible: cod.component_parameters.parameters.transformation
-                == codestream::WaveletTransform::Reversible53,
-            high_throughput: header.declares_part15 || self.uses_high_throughput_block_coding(),
+            reversible: codestream::every_component_is_reversible(
+                header
+                    .component_infos
+                    .iter()
+                    .map(|component| &component.coding_style.parameters),
+            ),
+            high_throughput: header.htj2k,
         }
     }
+}
+
+fn component_headers(
+    components: &[crate::j2c::codestream::ComponentSizeInfo],
+) -> Result<Vec<J2kCodestreamComponentHeader>, J2kCodestreamHeaderError> {
+    let component_bytes = components
+        .len()
+        .checked_mul(core::mem::size_of::<J2kCodestreamComponentHeader>())
+        .ok_or(J2kCodestreamHeaderError::HostAllocationFailed { bytes: usize::MAX })?;
+    let mut headers = Vec::new();
+    headers.try_reserve_exact(components.len()).map_err(|_| {
+        J2kCodestreamHeaderError::HostAllocationFailed {
+            bytes: component_bytes,
+        }
+    })?;
+    headers.extend(components.iter().copied().map(component_header));
+    Ok(headers)
 }
 
 fn component_header(component: codestream::ComponentSizeInfo) -> J2kCodestreamComponentHeader {
@@ -473,300 +573,164 @@ fn map_capability_error(error: CapabilityMarkerError) -> J2kCodestreamHeaderErro
     }
 }
 
-fn signature_error(input: &[u8]) -> J2kCodestreamHeaderError {
-    match input {
-        [] | [_] => J2kCodestreamHeaderError::TooShort {
-            need: 2,
-            have: input.len(),
+/// The inspection error for a main header the decoder's walk rejected at
+/// `position`.
+fn walk_error(
+    error: DecodeError,
+    input: &[u8],
+    position: MainHeaderPosition,
+) -> J2kCodestreamHeaderError {
+    let offset = position.marker_offset;
+    if let DecodeError::Marker(MarkerError::Expected(marker) | MarkerError::Missing(marker)) = error
+    {
+        return J2kCodestreamHeaderError::MissingRequiredMarker { marker };
+    }
+    if let Some(error) = resource_error(error) {
+        return error;
+    }
+    let Some(marker) = position.marker else {
+        // No marker starts where the walk needs one.
+        return match input.get(offset) {
+            Some(&byte) if byte != 0xFF => J2kCodestreamHeaderError::InvalidMarker {
+                offset,
+                marker: byte,
+            },
+            _ => J2kCodestreamHeaderError::TruncatedAt {
+                offset,
+                segment: "marker",
+            },
+        };
+    };
+    match error {
+        DecodeError::Marker(MarkerError::Unsupported) => {
+            return unexpected_marker_error(marker, offset);
+        }
+        DecodeError::Decoding(DecodingError::UnsupportedFeature(what)) => {
+            return J2kCodestreamHeaderError::Unsupported { what };
+        }
+        _ => {}
+    }
+
+    let segment = markers::to_string(marker);
+    let length_offset = offset + 2;
+    if segment_runs_past(input, length_offset) {
+        return J2kCodestreamHeaderError::TruncatedAt {
+            offset: length_offset,
+            segment,
+        };
+    }
+    match (marker, error) {
+        (markers::SIZ, error) => J2kCodestreamHeaderError::InvalidSiz {
+            what: siz_error(error),
         },
-        [0xff, MARKER_SOC, ..] => J2kCodestreamHeaderError::MissingRequiredMarker { marker: "SIZ" },
-        [_, marker, ..] => J2kCodestreamHeaderError::InvalidMarker {
-            offset: 0,
-            marker: *marker,
+        (markers::COD, _) => J2kCodestreamHeaderError::InvalidCod {
+            what: "COD segment is outside ITU-T T.800 Tables A.12 to A.21",
+        },
+        (markers::CAP, DecodeError::Marker(MarkerError::ParseFailure(what))) if what != "CAP" => {
+            J2kCodestreamHeaderError::InvalidCap { what }
+        }
+        (markers::CPF, DecodeError::Marker(MarkerError::ParseFailure(what))) if what != "CPF" => {
+            J2kCodestreamHeaderError::InvalidCpf { what }
+        }
+        _ => J2kCodestreamHeaderError::InvalidSegment {
+            offset: length_offset,
+            what: "marker segment is malformed",
         },
     }
 }
 
-/// Return whether the input starts with the raw JPEG 2000 signature,
-/// SOC followed immediately by SIZ.
+/// Whether the input ends before the length field at `length_offset`, or
+/// before the end that length declares.
+fn segment_runs_past(input: &[u8], length_offset: usize) -> bool {
+    input
+        .get(length_offset..length_offset + 2)
+        .is_none_or(|length| {
+            length_offset + usize::from(u16::from_be_bytes([length[0], length[1]])) > input.len()
+        })
+}
+
+/// The inspection error for a main header holding `marker`, at `offset`,
+/// which the decoder's walk does not take there.
+fn unexpected_marker_error(marker: u8, offset: usize) -> J2kCodestreamHeaderError {
+    match marker {
+        // The tile-part data starts without a tile-part header.
+        markers::SOD | markers::EOC => {
+            J2kCodestreamHeaderError::MissingRequiredMarker { marker: "SOT" }
+        }
+        // Markers ITU-T T.800 defines but does not allow in a main header,
+        // and codes that are not markers (T.800 A.1).
+        markers::SOC
+        | markers::SIZ
+        | markers::PLT
+        | markers::PPT
+        | markers::SOP
+        | markers::EPH
+        | 0x00..=0x2F
+        | 0xFF => J2kCodestreamHeaderError::InvalidMarker { offset, marker },
+        _ => J2kCodestreamHeaderError::Unsupported {
+            what: "main header holds a marker outside ITU-T T.800 and T.814",
+        },
+    }
+}
+
+fn siz_error(error: DecodeError) -> &'static str {
+    match error {
+        DecodeError::Validation(ValidationError::InvalidDimensions) => {
+            "image or tile geometry is outside the reference grid"
+        }
+        DecodeError::Tile(TileError::InvalidOffsets) => {
+            "tile origin is inconsistent with the image origin"
+        }
+        DecodeError::Validation(ValidationError::InvalidComponentMetadata) => {
+            "component count, precision or sampling is invalid"
+        }
+        DecodeError::Validation(ValidationError::TooManyChannels) => {
+            "component count exceeds JPEG 2000 limit"
+        }
+        DecodeError::Validation(ValidationError::TooManyTiles) => "image has too many tiles",
+        _ => "SIZ segment is malformed",
+    }
+}
+
+/// The inspection error for PLM or PPM segments that do not make a series
+/// decoding reads: `what`, at the segment where the reading stopped.
+fn series_error(failure: SegmentFailure, what: &'static str) -> J2kCodestreamHeaderError {
+    resource_error(failure.error).unwrap_or(J2kCodestreamHeaderError::InvalidSegment {
+        offset: failure.length_offset,
+        what,
+    })
+}
+
+/// The inspection error for a decoder memory limit or allocation failure.
+fn resource_error(error: DecodeError) -> Option<J2kCodestreamHeaderError> {
+    match error {
+        DecodeError::AllocationTooLarge { requested, .. } => {
+            Some(J2kCodestreamHeaderError::HostAllocationFailed { bytes: requested })
+        }
+        DecodeError::HostAllocationFailed { bytes, .. } => {
+            Some(J2kCodestreamHeaderError::HostAllocationFailed { bytes })
+        }
+        // The decoder does not report the size of these.
+        DecodeError::Validation(ValidationError::ImageTooLarge)
+        | DecodeError::Decoding(DecodingError::HostAllocationFailed) => {
+            Some(J2kCodestreamHeaderError::HostAllocationFailed { bytes: 0 })
+        }
+        _ => None,
+    }
+}
+
+/// Return whether bytes start like a raw JPEG 2000 codestream: the SOC
+/// marker followed by SIZ, which ITU-T T.800 A.5 requires right after SOC.
+/// [`crate::Image::new`] takes such input as a codestream.
 #[must_use]
 pub fn looks_like_j2k_codestream(input: &[u8]) -> bool {
     input.starts_with(crate::CODESTREAM_MAGIC)
 }
 
-#[derive(Debug, Clone)]
-struct ParsedSiz {
-    rsiz: u16,
-    image_origin: (u32, u32),
-    tile_origin: (u32, u32),
-    dimensions: (u32, u32),
-    components: u16,
-    bit_depth: u8,
-    tile_size: (u32, u32),
-    tile_count: (u32, u32),
-    component_info: Vec<J2kCodestreamComponentHeader>,
-}
-
-#[derive(Debug, Clone, Copy)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "the flags preserve independent COD and CAP facts for header inspection"
-)]
-struct ParsedCod {
-    resolution_levels: u8,
-    quality_layers: u8,
-    progression_order: u8,
-    /// Code-block width and height exponents (`xcb + 2`, `ycb + 2`), as coded.
-    code_block_exponents: (u16, u16),
-    has_mct: bool,
-    reversible: bool,
-    high_throughput: bool,
-    default_ht_block_coding: bool,
-    default_mixed_block_coding: bool,
-}
-
-impl ParsedCod {
-    const fn with_high_throughput_cap(mut self, high_throughput_cap: bool) -> Self {
-        self.high_throughput |= high_throughput_cap;
-        self
-    }
-}
-
-fn read_marker(input: &[u8], offset: &mut usize) -> Result<u8, J2kCodestreamHeaderError> {
-    if *offset + 2 > input.len() {
-        return Err(J2kCodestreamHeaderError::TruncatedAt {
-            offset: *offset,
-            segment: "marker",
-        });
-    }
-    if input[*offset] != 0xFF {
-        return Err(J2kCodestreamHeaderError::InvalidMarker {
-            offset: *offset,
-            marker: input[*offset],
-        });
-    }
-    let marker = input[*offset + 1];
-    *offset += 2;
-    Ok(marker)
-}
-
-fn read_segment_payload<'a>(
-    input: &'a [u8],
-    offset: &mut usize,
-    segment: &'static str,
-) -> Result<&'a [u8], J2kCodestreamHeaderError> {
-    if *offset + 2 > input.len() {
-        return Err(J2kCodestreamHeaderError::TruncatedAt {
-            offset: *offset,
-            segment,
-        });
-    }
-    let length = u16::from_be_bytes([input[*offset], input[*offset + 1]]) as usize;
-    if length < 2 {
-        return Err(J2kCodestreamHeaderError::InvalidSegment {
-            offset: *offset,
-            what: "segment length smaller than header",
-        });
-    }
-    let start = *offset + 2;
-    let end = *offset + length;
-    if end > input.len() {
-        return Err(J2kCodestreamHeaderError::TruncatedAt {
-            offset: *offset,
-            segment,
-        });
-    }
-    *offset = end;
-    Ok(&input[start..end])
-}
-
-struct SizGeometry {
-    x_size: u32,
-    y_size: u32,
-    x_origin: u32,
-    y_origin: u32,
-    tile_width: u32,
-    tile_height: u32,
-    tile_x_origin: u32,
-    tile_y_origin: u32,
-}
-
-type SizDimensionsAndTileCount = ((u32, u32), (u32, u32));
-
-fn parse_siz(payload: &[u8]) -> Result<ParsedSiz, J2kCodestreamHeaderError> {
-    if payload.len() < 36 {
-        return Err(J2kCodestreamHeaderError::InvalidSiz {
-            what: "payload shorter than fixed SIZ header",
-        });
-    }
-    let geometry = SizGeometry {
-        x_size: read_u32(payload, 2),
-        y_size: read_u32(payload, 6),
-        x_origin: read_u32(payload, 10),
-        y_origin: read_u32(payload, 14),
-        tile_width: read_u32(payload, 18),
-        tile_height: read_u32(payload, 22),
-        tile_x_origin: read_u32(payload, 26),
-        tile_y_origin: read_u32(payload, 30),
-    };
-    let component_count = read_u16(payload, 34);
-
-    let required_len = usize::from(component_count)
-        .checked_mul(3)
-        .and_then(|component_bytes| 36usize.checked_add(component_bytes))
-        .ok_or(J2kCodestreamHeaderError::InvalidSiz {
-            what: "component descriptor length overflows",
-        })?;
-    if payload.len() < required_len {
-        return Err(J2kCodestreamHeaderError::InvalidSiz {
-            what: "component descriptors truncated",
-        });
-    }
-    let ((width, height), (tiles_x, tiles_y)) = validate_siz_geometry(&geometry, component_count)?;
-
-    let mut bit_depth = 0u8;
-    let component_len = usize::from(component_count);
-    let component_bytes = component_len
-        .checked_mul(core::mem::size_of::<J2kCodestreamComponentHeader>())
-        .ok_or(J2kCodestreamHeaderError::HostAllocationFailed { bytes: usize::MAX })?;
-    let mut component_info = Vec::new();
-    component_info
-        .try_reserve_exact(component_len)
-        .map_err(|_| J2kCodestreamHeaderError::HostAllocationFailed {
-            bytes: component_bytes,
-        })?;
-    for idx in 0..component_len {
-        let ssiz = payload[36 + idx * 3];
-        let precision = (ssiz & 0x7F) + 1;
-        let x_rsiz = payload[36 + idx * 3 + 1];
-        let y_rsiz = payload[36 + idx * 3 + 2];
-        if x_rsiz == 0 || y_rsiz == 0 {
-            return Err(J2kCodestreamHeaderError::InvalidSiz {
-                what: "component sampling factors must be non-zero",
-            });
-        }
-        bit_depth = bit_depth.max(precision);
-        component_info.push(J2kCodestreamComponentHeader {
-            bit_depth: precision,
-            signed: ssiz & 0x80 != 0,
-            x_rsiz,
-            y_rsiz,
-        });
-    }
-
-    Ok(ParsedSiz {
-        rsiz: read_u16(payload, 0),
-        image_origin: (geometry.x_origin, geometry.y_origin),
-        tile_origin: (geometry.tile_x_origin, geometry.tile_y_origin),
-        dimensions: (width, height),
-        components: component_count,
-        bit_depth,
-        tile_size: (geometry.tile_width, geometry.tile_height),
-        tile_count: (tiles_x, tiles_y),
-        component_info,
-    })
-}
-
-fn validate_siz_geometry(
-    geometry: &SizGeometry,
-    component_count: u16,
-) -> Result<SizDimensionsAndTileCount, J2kCodestreamHeaderError> {
-    if component_count == 0 {
-        return Err(J2kCodestreamHeaderError::InvalidSiz {
-            what: "component count must be non-zero",
-        });
-    }
-    if component_count > MAX_J2K_SPEC_COMPONENTS {
-        return Err(J2kCodestreamHeaderError::InvalidSiz {
-            what: "component count exceeds JPEG 2000 limit",
-        });
-    }
-    if geometry.x_size <= geometry.x_origin || geometry.y_size <= geometry.y_origin {
-        return Err(J2kCodestreamHeaderError::InvalidSiz {
-            what: "image origin must be smaller than image size",
-        });
-    }
-    if geometry.tile_width == 0 || geometry.tile_height == 0 {
-        return Err(J2kCodestreamHeaderError::InvalidSiz {
-            what: "tile size must be non-zero",
-        });
-    }
-    if geometry.tile_x_origin >= geometry.x_size || geometry.tile_y_origin >= geometry.y_size {
-        return Err(J2kCodestreamHeaderError::InvalidSiz {
-            what: "tile origin must be within image bounds",
-        });
-    }
-    if geometry.tile_x_origin > geometry.x_origin || geometry.tile_y_origin > geometry.y_origin {
-        return Err(J2kCodestreamHeaderError::InvalidSiz {
-            what: "tile origin must not exceed image origin",
-        });
-    }
-    if u64::from(geometry.tile_x_origin) + u64::from(geometry.tile_width)
-        <= u64::from(geometry.x_origin)
-        || u64::from(geometry.tile_y_origin) + u64::from(geometry.tile_height)
-            <= u64::from(geometry.y_origin)
-    {
-        return Err(J2kCodestreamHeaderError::InvalidSiz {
-            what: "first tile must overlap image area",
-        });
-    }
-
-    let width = geometry.x_size - geometry.x_origin;
-    let height = geometry.y_size - geometry.y_origin;
-    let tiles_x = (geometry.x_size - geometry.tile_x_origin).div_ceil(geometry.tile_width);
-    let tiles_y = (geometry.y_size - geometry.tile_y_origin).div_ceil(geometry.tile_height);
-    let tile_count = u64::from(tiles_x) * u64::from(tiles_y);
-    if tile_count > MAX_J2K_TILE_COUNT {
-        return Err(J2kCodestreamHeaderError::InvalidSiz {
-            what: "image has too many tiles",
-        });
-    }
-    Ok(((width, height), (tiles_x, tiles_y)))
-}
-
-fn parse_cod(payload: &[u8]) -> Result<ParsedCod, J2kCodestreamHeaderError> {
-    if payload.len() < 10 {
-        return Err(J2kCodestreamHeaderError::InvalidCod {
-            what: "payload shorter than fixed COD header",
-        });
-    }
-    let default_ht_block_coding = payload[8] & 0x40 != 0;
-    let default_mixed_block_coding = payload[8] & 0x80 != 0;
-    let quality_layers = read_u16(payload, 2);
-    if quality_layers == 0 || quality_layers > u16::from(crate::j2c::codestream::MAX_LAYER_COUNT) {
-        return Err(J2kCodestreamHeaderError::InvalidCod {
-            what: "quality-layer count is outside the supported range",
-        });
-    }
-    Ok(ParsedCod {
-        resolution_levels: payload[5].saturating_add(1),
-        quality_layers: u8::try_from(quality_layers).map_err(|_| {
-            J2kCodestreamHeaderError::InvalidCod {
-                what: "quality-layer count does not fit the inspection model",
-            }
-        })?,
-        progression_order: payload[1],
-        code_block_exponents: (u16::from(payload[6]) + 2, u16::from(payload[7]) + 2),
-        has_mct: payload[4] != 0,
-        reversible: payload[9] == 1,
-        high_throughput: default_ht_block_coding,
-        default_ht_block_coding,
-        default_mixed_block_coding,
-    })
-}
-
-fn read_u16(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_be_bytes([bytes[offset], bytes[offset + 1]])
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_be_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-    ])
-}
+#[cfg(test)]
+mod agreement_tests;
+#[cfg(test)]
+mod error_tests;
 
 #[cfg(test)]
 mod tests {
@@ -847,8 +811,9 @@ mod tests {
         let err = inspect_j2k_coding_style(&bytes).expect_err("oversized code-block");
         assert!(matches!(err, J2kCodestreamHeaderError::InvalidCod { .. }));
 
-        // The lighter header inspection keeps accepting what it accepted.
-        assert!(inspect_j2k_codestream_header(&bytes).is_ok());
+        // Header inspection rejects what the decoder rejects.
+        let err = inspect_j2k_codestream_header(&bytes).expect_err("oversized code-block");
+        assert!(matches!(err, J2kCodestreamHeaderError::InvalidCod { .. }));
     }
 
     #[test]

@@ -21,6 +21,7 @@
 //! integers before it would pass the `f32` range.
 
 use alloc::vec::Vec;
+use core::mem::size_of;
 
 use super::super::codestream::WaveletTransform;
 use super::super::decode::{DecodeAllocationBudget, DecompositionStorage};
@@ -68,14 +69,14 @@ pub(crate) fn ring_samples(
 }
 
 /// Samples the ring of a level with this window holds.
-fn level_ring_samples(window: IntRect, transform: WaveletTransform) -> Result<usize> {
+pub(crate) fn level_ring_samples(window: IntRect, transform: WaveletTransform) -> Result<usize> {
     (window.width() as usize)
         .checked_mul(ring_rows(transform))
         .ok_or(ValidationError::ImageTooLarge.into())
 }
 
 /// Scratch for the horizontal synthesis of a row of the widest level.
-fn synthesis_scratch_samples(widest: usize) -> Result<usize> {
+pub(crate) fn synthesis_scratch_samples(widest: usize) -> Result<usize> {
     horizontal_scratch_elements(widest)
 }
 
@@ -84,6 +85,13 @@ fn synthesis_scratch_samples(widest: usize) -> Result<usize> {
 /// rows rounded to `f32`.
 pub(crate) fn checked_row_samples(windows: &[IntRect]) -> usize {
     windows.last().map_or(0, |window| window.width() as usize)
+}
+
+/// Requested bytes for the per-level descriptors one reconstruction owns.
+pub(crate) fn reconstruction_metadata_bytes(levels: usize) -> Result<usize> {
+    levels
+        .checked_mul(size_of::<LevelRows<'static>>())
+        .ok_or(ValidationError::ImageTooLarge.into())
 }
 
 /// Where the streamed IDWT reads the rows of a component's stored sub-bands.
@@ -353,6 +361,15 @@ pub(crate) struct LineReconstruction<'r> {
 }
 
 impl<'r> LineReconstruction<'r> {
+    /// Actual allocator-reported bytes retained by this reconstruction's
+    /// per-level descriptors.
+    pub(crate) fn metadata_bytes(&self) -> Result<usize> {
+        self.levels
+            .capacity()
+            .checked_mul(size_of::<LevelRows<'static>>())
+            .ok_or(ValidationError::ImageTooLarge.into())
+    }
+
     /// Plan the reconstruction of the levels with IDWT windows `windows`
     /// from the ROI plan and their decompositions' `sub_bands`, in `f32`
     /// throughout, with `ring` holding at least [`ring_samples`] of them.

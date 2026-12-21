@@ -4,15 +4,15 @@
 
 use super::cpu_fast::classic_staging_fits;
 use super::cpu_materialize::{
-    convert_u16, convert_u8, decode_image_i16, decode_image_u16, decode_image_u8,
-    decode_lone_gray_u8, ensure_batch_output_within_cap, round_signed, try_zeroed_vec,
+    convert_u8, decode_image_16, decode_image_u8, decode_planned_u8,
+    ensure_batch_output_within_cap, try_zeroed_vec, BatchSample16,
 };
 use super::cpu_staged_execute::run_staged_typed_group;
 use super::{
     decode_warnings_for_recovery, retained_inner_parallelism, retained_worker_count,
     run_retained_chunks, Arc, BatchCodecRoute, BatchColor, BatchDecodeOptions, BatchErrorStage,
     BatchGroupInfo, BatchInfrastructureError, BatchItemError, BatchWorker, CpuBatchGroup,
-    CpuBatchSamples, CpuDecodeParallelism, CpuGroupFastWorkspace, CpuPreparedImage,
+    CpuBatchSamples, CpuDecodeParallelism, CpuExecution, CpuGroupFastWorkspace, CpuPreparedImage,
     CpuStagedWorkspace, IndexedBatchError, J2kError, NativeSampleType, NonZeroUsize,
     PreparedBatchGroupRef, TileBatchOptions, Vec,
 };
@@ -172,12 +172,7 @@ pub(super) fn decode_cpu_group(
                 staged_workspace,
                 stream_pool,
                 image_parallelism,
-                // The only image of a Gray8 group is the whole in-flight set.
-                if group.images.len() == 1 && group.info.color == BatchColor::Gray {
-                    decode_lone_gray_u8
-                } else {
-                    decode_image_u8
-                },
+                u8_group_decoder(&group),
                 convert_u8,
                 errors,
             )?;
@@ -200,8 +195,8 @@ pub(super) fn decode_cpu_group(
                 staged_workspace,
                 stream_pool,
                 image_parallelism,
-                decode_image_u16,
-                convert_u16,
+                decode_image_16,
+                u16::from_sample,
                 errors,
             )?;
             (
@@ -223,8 +218,8 @@ pub(super) fn decode_cpu_group(
                 staged_workspace,
                 stream_pool,
                 image_parallelism,
-                decode_image_i16,
-                round_signed,
+                decode_image_16,
+                i16::from_sample,
                 errors,
             )?;
             (
@@ -375,6 +370,24 @@ type CpuDecodeFn<T> = for<'image> fn(
     &mut BatchWorker,
     (&mut [T], usize),
 ) -> Result<(), J2kError>;
+
+/// Resolve `StreamedRowsOrPlan` once the group size is known. A lone Gray8
+/// image uses its admitted plan so code-block rows can run across cores.
+/// Other images with that choice stream first and can retry the admitted
+/// plan on a resource error in [`decode_image_u8`].
+fn u8_group_decoder(group: &PreparedBatchGroupRef<'_>) -> CpuDecodeFn<u8> {
+    if let [image] = group.images {
+        if group.info.color == BatchColor::Gray
+            && matches!(
+                image.cpu_execution(),
+                CpuExecution::StreamedRowsOrPlan { .. }
+            )
+        {
+            return decode_planned_u8;
+        }
+    }
+    decode_image_u8
+}
 
 #[expect(
     clippy::too_many_arguments,

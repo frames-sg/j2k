@@ -76,6 +76,17 @@ impl IntRect {
     }
 }
 
+impl TryFrom<crate::J2kRect> for IntRect {
+    type Error = crate::DecodeError;
+
+    fn try_from(rect: crate::J2kRect) -> crate::Result<Self> {
+        if rect.x1 < rect.x0 || rect.y1 < rect.y0 {
+            return Err(crate::DecodingError::CodeBlockDecodeFailure.into());
+        }
+        Ok(Self::from_ltrb(rect.x0, rect.y0, rect.x1, rect.y1))
+    }
+}
+
 impl From<IntRect> for crate::J2kRect {
     fn from(rect: IntRect) -> Self {
         Self {

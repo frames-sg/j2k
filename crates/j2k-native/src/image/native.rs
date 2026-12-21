@@ -73,25 +73,37 @@ macro_rules! with_native_converter {
 
 mod allocation;
 mod interleave;
+mod rgb;
 mod rows;
 pub(super) use allocation::{try_clone_color_space, NativeOutputBudget};
+pub(crate) use rgb::{direct_rgb_pack_scratch_elements, pack_direct_rgb_native, NativeRgbFormat};
 
-pub(super) struct FusedGrayLastLevel<'a> {
+pub(super) struct FusedNativeLastLevel<'a> {
     pub(super) level: crate::j2c::idwt::LastLevel,
-    pub(super) shift: crate::j2c::mct::SampleShift,
+    pub(super) transform: crate::j2c::mct::NativePackTransform,
     pub(super) ll: &'a [f32],
     pub(super) scratch: [&'a mut [f32]; 2],
+}
+
+#[derive(Clone, Copy)]
+enum GrayNativeLevel<'a> {
+    Packed {
+        level: crate::j2c::idwt::LastLevel,
+        plane: &'a [f32],
+        ll: &'a [f32],
+    },
+    Direct(crate::J2kSingleDecompositionIdwtJob<'a>),
 }
 
 impl Image<'_> {
     pub(super) fn pack_native_component_planes(
         &self,
-        components: &[ComponentData],
+        components: &mut [ComponentData],
         component_owner_capacity: usize,
         dimensions: (u32, u32),
         retained_baseline_bytes: usize,
         parallel: bool,
-        mut fused_gray: Option<FusedGrayLastLevel<'_>>,
+        mut final_level: Option<FusedNativeLastLevel<'_>>,
     ) -> Result<DecodedNativeComponents> {
         // The decode budget holds the `f32` planes the pack reads; the packed
         // planes are the output and have their own allowance.
@@ -133,17 +145,21 @@ impl Image<'_> {
             let plane_dimensions =
                 native_component_plane_dimensions(dimensions, sampling, sample_count)?;
             let capacity = checked_decode_byte_len2(sample_count, bytes_per_sample)?;
-            let fused = (component_idx == 0 && components.len() == 1)
-                .then(|| fused_gray.take())
-                .flatten();
-            let data = Self::pack_native_component_bytes(
-                component,
-                sample_count,
-                capacity,
-                parallel,
-                &mut budget,
-                fused,
-            )?;
+            let data = if final_level.is_some() && components.len() == 3 {
+                let mut bytes = Vec::new();
+                crate::try_zero_fill_decode_elements(&mut bytes, capacity)?;
+                budget.include_capacity_overage::<u8>(capacity, bytes.capacity())?;
+                bytes
+            } else {
+                Self::pack_native_component_bytes(
+                    component,
+                    sample_count,
+                    capacity,
+                    parallel,
+                    &mut budget,
+                    final_level.take(),
+                )?
+            };
             if data.len() != capacity {
                 return Err(DecodingError::CodeBlockDecodeFailure.into());
             }
@@ -158,6 +174,31 @@ impl Image<'_> {
             });
         }
 
+        if let Some(final_level) = final_level {
+            let crate::j2c::mct::NativePackTransform::Rgb { mct } = final_level.transform else {
+                return Err(DecodingError::IncompletePlaneStore.into());
+            };
+            let [r, g, b] = components else {
+                return Err(DecodingError::IncompletePlaneStore.into());
+            };
+            let [ro, go, bo] = planes.as_mut_slice() else {
+                return Err(DecodingError::IncompletePlaneStore.into());
+            };
+            let format = NativeRgbFormat {
+                bit_depth: ro.bit_depth,
+                signed: ro.signed,
+                planar: true,
+                mct,
+            };
+            rgb::pack_native_rgb_components(
+                final_level.level,
+                [&mut r.container, &mut g.container, &mut b.container],
+                final_level.ll,
+                format,
+                [&mut ro.data, &mut go.data, &mut bo.data],
+                parallel,
+            )?;
+        }
         let packed = DecodedNativeComponents {
             dimensions,
             color_space,
@@ -174,22 +215,24 @@ impl Image<'_> {
         capacity: usize,
         parallel: bool,
         budget: &mut NativeOutputBudget,
-        fused_gray: Option<FusedGrayLastLevel<'_>>,
+        fused_gray: Option<FusedNativeLastLevel<'_>>,
     ) -> Result<Vec<u8>> {
         let mut data = Vec::new();
         if let Some(fused) = fused_gray {
-            // The fused level goes onto the pool for the planes the plain pack
-            // would. On a smaller plane, waking the pool costs more than the
-            // level takes.
-            #[cfg(feature = "parallel")]
-            let parallel = parallel && sample_count >= PARALLEL_PACK_SAMPLES;
             crate::try_zero_fill_decode_elements(&mut data, capacity)?;
             budget.include_capacity_overage::<u8>(capacity, data.capacity())?;
-            pack_last_level_gray_native(
-                fused.level,
-                fused.shift,
-                component.container.truncated(),
-                fused.ll,
+            pack_gray_native(
+                GrayNativeLevel::Packed {
+                    level: fused.level,
+                    plane: component.container.truncated(),
+                    ll: fused.ll,
+                },
+                match fused.transform {
+                    crate::j2c::mct::NativePackTransform::Gray(shift) => shift,
+                    crate::j2c::mct::NativePackTransform::Rgb { .. } => {
+                        return Err(DecodingError::IncompletePlaneStore.into())
+                    }
+                },
                 fused.scratch,
                 &mut data,
                 component.bit_depth,
@@ -199,8 +242,7 @@ impl Image<'_> {
             return Ok(data);
         }
         #[cfg(feature = "parallel")]
-        let zeroed_parallel = parallel
-            && sample_count >= PARALLEL_PACK_SAMPLES
+        let zeroed_parallel = crate::j2c::idwt::native_pack_uses_pool(sample_count, parallel)
             && component.integer_container.is_none()
             && (1..=16).contains(&component.bit_depth)
             && crate::fresh_decode_buffers_come_zeroed();
@@ -426,15 +468,51 @@ impl Image<'_> {
     }
 }
 
-/// Planes with at least this many samples pack in parallel. Unit tests lower
-/// it so the parallel packer runs on small fixtures.
-#[cfg(all(feature = "parallel", not(test)))]
-const PARALLEL_PACK_SAMPLES: usize = 1 << 20;
-#[cfg(all(feature = "parallel", test))]
-const PARALLEL_PACK_SAMPLES: usize = 1024;
+/// Pack a retained window's centered samples with the native grayscale row converter.
+pub(crate) fn pack_direct_gray_window_row(
+    output: &mut [u8],
+    output_pixels: usize,
+    first_pixel: usize,
+    row: &mut [f32],
+    bit_depth: u8,
+    signed: bool,
+    addend: f32,
+) -> Result<()> {
+    use crate::j2c::idwt::GrayRowEmitter;
+    if !(1..=16).contains(&bit_depth) || (signed && bit_depth <= 8) {
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
+    }
+    let bytes = usize::from(bit_depth.div_ceil(8));
+    if output.len() != crate::checked_decode_usize_product2(output_pixels, bytes)? {
+        return Err(DecodingError::OutputBufferTooSmall.into());
+    }
+    let end = first_pixel
+        .checked_add(row.len())
+        .filter(|&end| end <= output_pixels)
+        .ok_or(DecodingError::OutputBufferTooSmall)?;
+    let dest = &mut output[first_pixel * bytes..end * bytes];
+    let shift = crate::j2c::mct::SampleShift::new(addend, false);
+    let (min, max) = native_bounds(bit_depth, signed);
+    if bit_depth <= 8 {
+        let emitter = NativeGrayU8Emitter { shift, min, max };
+        dispatch!(Level::new(), simd => emitter.emit(simd,row,dest));
+    } else {
+        let emitter = NativeGrayU16Emitter { shift, min, max };
+        dispatch!(Level::new(), simd => emitter.emit(simd,row,dest));
+    }
+    Ok(())
+}
+
+fn native_bounds(bit_depth: u8, signed: bool) -> (f32, f32) {
+    if signed {
+        crate::math::signed_native_bounds(bit_depth)
+    } else {
+        (0.0, crate::math::unsigned_native_max(bit_depth))
+    }
+}
 
 /// Reconstruct a single-component grayscale image's final IDWT level and pack
-/// each finished row straight into `output` while it stays in the L1/L2 ring.
+/// each finished row straight into `output`.
 #[expect(
     clippy::too_many_arguments,
     reason = "single-component fused last-level reconstruction keeps geometry, buffers, and packer explicit"
@@ -450,68 +528,98 @@ pub(super) fn pack_last_level_gray_native(
     signed: bool,
     parallel: bool,
 ) -> Result<()> {
-    match (bit_depth, signed) {
-        (bit_depth @ 1..=8, true) => {
-            let (min, max) = crate::math::signed_native_bounds(bit_depth);
-            crate::j2c::idwt::pack_last_level_gray(
-                level,
-                plane,
-                ll,
-                scratch,
-                output,
-                1,
-                parallel,
-                &NativeGrayU8Emitter { shift, min, max },
-            )
-        }
-        (bit_depth @ 1..=8, false) => {
-            let max = crate::math::unsigned_native_max(bit_depth);
-            crate::j2c::idwt::pack_last_level_gray(
-                level,
-                plane,
-                ll,
-                scratch,
-                output,
-                1,
-                parallel,
-                &NativeGrayU8Emitter {
-                    shift,
-                    min: 0.0,
-                    max,
-                },
-            )
-        }
-        (bit_depth @ 9..=16, true) => {
-            let (min, max) = crate::math::signed_native_bounds(bit_depth);
-            crate::j2c::idwt::pack_last_level_gray(
-                level,
-                plane,
-                ll,
-                scratch,
-                output,
-                2,
-                parallel,
-                &NativeGrayU16Emitter { shift, min, max },
-            )
-        }
-        (bit_depth @ 9..=16, false) => {
-            let max = crate::math::unsigned_native_max(bit_depth);
-            crate::j2c::idwt::pack_last_level_gray(
-                level,
-                plane,
-                ll,
-                scratch,
-                output,
-                2,
-                parallel,
-                &NativeGrayU16Emitter {
-                    shift,
-                    min: 0.0,
-                    max,
-                },
-            )
-        }
-        _ => Err(DecodingError::CodeBlockDecodeFailure.into()),
+    pack_gray_native(
+        GrayNativeLevel::Packed { level, plane, ll },
+        shift,
+        scratch,
+        output,
+        bit_depth,
+        signed,
+        parallel,
+    )
+}
+
+pub(crate) fn pack_direct_gray_native(
+    job: crate::J2kSingleDecompositionIdwtJob<'_>,
+    shift: crate::j2c::mct::SampleShift,
+    scratch: [&mut [f32]; 2],
+    output: &mut [u8],
+    bit_depth: u8,
+    signed: bool,
+    parallel: bool,
+) -> Result<()> {
+    pack_gray_native(
+        GrayNativeLevel::Direct(job),
+        shift,
+        scratch,
+        output,
+        bit_depth,
+        signed,
+        parallel,
+    )
+}
+
+fn pack_gray_native(
+    level: GrayNativeLevel<'_>,
+    shift: crate::j2c::mct::SampleShift,
+    scratch: [&mut [f32]; 2],
+    output: &mut [u8],
+    bit_depth: u8,
+    signed: bool,
+    parallel: bool,
+) -> Result<()> {
+    if !(1..=16).contains(&bit_depth) {
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
+    }
+    let (min, max) = native_bounds(bit_depth, signed);
+    if bit_depth <= 8 {
+        pack_gray_native_level(
+            level,
+            scratch,
+            output,
+            1,
+            parallel,
+            &NativeGrayU8Emitter { shift, min, max },
+        )
+    } else {
+        pack_gray_native_level(
+            level,
+            scratch,
+            output,
+            2,
+            parallel,
+            &NativeGrayU16Emitter { shift, min, max },
+        )
+    }
+}
+
+fn pack_gray_native_level<E: crate::j2c::idwt::GrayRowEmitter>(
+    input: GrayNativeLevel<'_>,
+    scratch: [&mut [f32]; 2],
+    output: &mut [u8],
+    bytes_per_sample: usize,
+    parallel: bool,
+    emitter: &E,
+) -> Result<()> {
+    match input {
+        GrayNativeLevel::Packed { level, plane, ll } => crate::j2c::idwt::pack_last_level_gray(
+            level,
+            plane,
+            ll,
+            scratch,
+            output,
+            bytes_per_sample,
+            parallel,
+            emitter,
+        ),
+        GrayNativeLevel::Direct(job) => crate::j2c::idwt::pack_single_decomposition_gray(
+            job,
+            scratch,
+            output,
+            bytes_per_sample,
+            parallel,
+            emitter,
+        ),
     }
 }
 
@@ -624,7 +732,7 @@ fn extend_converted<const N: usize>(
 ) {
     const CHUNK: usize = 64;
     #[cfg(feature = "parallel")]
-    if parallel && samples.len() >= PARALLEL_PACK_SAMPLES {
+    if crate::j2c::idwt::native_pack_uses_pool(samples.len(), parallel) {
         // Callers reserve the full output first, so this does not reallocate.
         let start = out.len();
         out.resize(start + samples.len() * N, 0);
@@ -703,6 +811,57 @@ mod tests {
             samples.extend_from_slice(&bytes[..usize::from(bit_depth.div_ceil(8))]);
         }
         samples
+    }
+
+    #[test]
+    fn native_rgb_final_rows_match_encoded_samples_and_staged_planes() {
+        use crate::{CpuDecodeParallelism, DecodeSettings, DecoderContext, EncodeOptions};
+        let (w, h) = (513u32, 513u32);
+        for (signed, mct) in [(false, true), (true, false)] {
+            let source = noisy_gray_samples((w * h * 3) as usize, 12, signed);
+            let encoded = crate::encode_htj2k(
+                &source,
+                w,
+                h,
+                3,
+                12,
+                signed,
+                &EncodeOptions {
+                    reversible: true,
+                    use_mct: mct,
+                    num_decomposition_levels: 3,
+                    ..EncodeOptions::default()
+                },
+            )
+            .unwrap();
+            let image = Image::new(&encoded, &DecodeSettings::default()).unwrap();
+            let decode = |staged| {
+                let mut ctx = DecoderContext::default();
+                ctx.set_cpu_decode_parallelism(CpuDecodeParallelism::Serial);
+                ctx.tile_decode_context.staged_rgb8_pack = staged;
+                let output = image
+                    .decode_native_components_with_context(&mut ctx)
+                    .unwrap();
+                (
+                    output,
+                    ctx.tile_decode_context.debug_counters.idwt_output_samples,
+                )
+            };
+            let (fused, writes) = decode(false);
+            let (staged, staged_writes) = decode(true);
+            assert!(
+                writes < staged_writes,
+                "the final RGB level should write to the output planes"
+            );
+            for (c, (a, b)) in fused.planes().iter().zip(staged.planes()).enumerate() {
+                assert_eq!(a.data(), b.data());
+                assert!(a.data().as_chunks::<2>().0.iter().eq(source
+                    .as_chunks::<6>()
+                    .0
+                    .iter()
+                    .map(|p| &p[c * 2..c * 2 + 2])));
+            }
+        }
     }
 
     /// A single-component decode to native samples leaves its last IDWT level

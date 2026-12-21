@@ -7,6 +7,12 @@ use super::{
     MixedImageBatch, Path,
 };
 
+#[derive(Clone, Copy)]
+enum EncodeInputs<'a> {
+    Single(&'a ImageCase),
+    Mixed(&'a MixedImageBatch),
+}
+
 pub(super) fn measure_case_rows(
     case: &ImageCase,
     tools: &[EncoderTool],
@@ -14,47 +20,13 @@ pub(super) fn measure_case_rows(
     batch_size: usize,
     work_dir: &Path,
 ) -> Result<Vec<String>, String> {
-    let mut rows = Vec::new();
-    let mut states = Vec::new();
-    for tool in tools.iter().filter(|tool| tool.available) {
-        validate_case_encoder(case, tool, work_dir)?;
-        states.push(EncodeMeasurementState {
-            tool,
-            encoded_bytes_per_repeat: None,
-            samples_us: Vec::with_capacity(repeats),
-        });
-    }
-    measure_case_states(case, &mut states, repeats, batch_size, work_dir)?;
-    for tool in tools {
-        if !tool.available {
-            rows.push(skip_row(
-                tool.kind,
-                case,
-                repeats,
-                batch_size,
-                "encoder-tool-unavailable",
-                command_template(tool.kind),
-            ));
-            continue;
-        }
-        let state = states
-            .iter()
-            .find(|state| state.tool.kind == tool.kind)
-            .ok_or_else(|| format!("missing measurement for {}", tool.kind.label()))?;
-        let measurement = measurement(
-            repeats,
-            batch_size,
-            state.samples_us.clone(),
-            state.encoded_bytes_per_repeat,
-        )?;
-        rows.push(measurement_row(
-            tool.kind,
-            case,
-            &measurement,
-            command_template(tool.kind),
-        ));
-    }
-    Ok(rows)
+    measure_rows(
+        EncodeInputs::Single(case),
+        tools,
+        repeats,
+        batch_size,
+        work_dir,
+    )
 }
 
 pub(super) fn measure_mixed_rows(
@@ -64,51 +36,71 @@ pub(super) fn measure_mixed_rows(
     batch_size: usize,
     work_dir: &Path,
 ) -> Result<Vec<String>, String> {
-    let mut rows = Vec::new();
-    let mut states = tools
-        .iter()
-        .filter(|tool| tool.available)
-        .map(|tool| EncodeMeasurementState {
+    measure_rows(
+        EncodeInputs::Mixed(mixed_batch),
+        tools,
+        repeats,
+        batch_size,
+        work_dir,
+    )
+}
+
+fn measure_rows(
+    inputs: EncodeInputs<'_>,
+    tools: &[EncoderTool],
+    repeats: usize,
+    batch_size: usize,
+    work_dir: &Path,
+) -> Result<Vec<String>, String> {
+    let mut states = Vec::new();
+    for tool in tools.iter().filter(|tool| tool.available) {
+        if let EncodeInputs::Single(case) = inputs {
+            validate_case_encoder(case, tool, work_dir)?;
+        }
+        states.push(EncodeMeasurementState {
             tool,
             encoded_bytes_per_repeat: None,
             samples_us: Vec::with_capacity(repeats),
-        })
-        .collect::<Vec<_>>();
-    measure_mixed_states(mixed_batch, &mut states, repeats, batch_size, work_dir)?;
+        });
+    }
+    measure_states(inputs, &mut states, repeats, batch_size, work_dir)?;
+    let mut rows = Vec::new();
     for tool in tools {
+        let template = command_template(tool.kind);
         if !tool.available {
-            rows.push(mixed_skip_row(
-                tool.kind,
-                mixed_batch,
-                repeats,
-                batch_size,
-                "encoder-tool-unavailable",
-                command_template(tool.kind),
-            ));
+            let reason = "encoder-tool-unavailable";
+            rows.push(match inputs {
+                EncodeInputs::Single(case) => {
+                    skip_row(tool.kind, case, repeats, batch_size, reason, template)
+                }
+                EncodeInputs::Mixed(batch) => {
+                    mixed_skip_row(tool.kind, batch, repeats, batch_size, reason, template)
+                }
+            });
             continue;
         }
         let state = states
             .iter()
             .find(|state| state.tool.kind == tool.kind)
             .ok_or_else(|| format!("missing measurement for {}", tool.kind.label()))?;
-        let measurement = measurement(
+        let result = measurement(
             repeats,
             batch_size,
             state.samples_us.clone(),
             state.encoded_bytes_per_repeat,
         )?;
-        rows.push(mixed_measurement_row(
-            tool.kind,
-            mixed_batch,
-            &measurement,
-            command_template(tool.kind),
-        ));
+        rows.push(match inputs {
+            EncodeInputs::Single(case) => measurement_row(tool.kind, case, &result, template),
+            EncodeInputs::Mixed(batch) => {
+                mixed_measurement_row(tool.kind, batch, &result, template)
+            }
+        });
     }
     Ok(rows)
 }
 
-pub(super) fn measure_case_states(
-    case: &ImageCase,
+fn measure_states(
+    inputs: EncodeInputs<'_>,
     states: &mut [EncodeMeasurementState<'_>],
     repeats: usize,
     batch_size: usize,
@@ -117,66 +109,36 @@ pub(super) fn measure_case_states(
     if states.is_empty() {
         return Ok(());
     }
+    let (name, prefix) = match inputs {
+        EncodeInputs::Single(case) => (&case.name, ""),
+        EncodeInputs::Mixed(batch) => (&batch.name, "mixed_"),
+    };
     for repeat in 0..repeats {
         let offset = repeat % states.len();
         for step in 0..states.len() {
             let index = (offset + step) % states.len();
             let state = &mut states[index];
-            let (sample_us, encoded_bytes) = measure_case_encoder_once(
-                case,
+            let (sample_us, encoded_bytes) = measure_encoder_once(
+                inputs,
                 state.tool,
                 batch_size,
                 work_dir,
-                &format!("r{repeat}_e{step}"),
+                &format!("{prefix}r{repeat}_e{step}"),
             )?;
             state.samples_us.push(sample_us);
             record_encoded_bytes(
                 &mut state.encoded_bytes_per_repeat,
                 encoded_bytes,
                 state.tool.kind,
-                &case.name,
+                name,
             )?;
         }
     }
     Ok(())
 }
 
-pub(super) fn measure_mixed_states(
-    mixed_batch: &MixedImageBatch,
-    states: &mut [EncodeMeasurementState<'_>],
-    repeats: usize,
-    batch_size: usize,
-    work_dir: &Path,
-) -> Result<(), String> {
-    if states.is_empty() {
-        return Ok(());
-    }
-    for repeat in 0..repeats {
-        let offset = repeat % states.len();
-        for step in 0..states.len() {
-            let index = (offset + step) % states.len();
-            let state = &mut states[index];
-            let (sample_us, encoded_bytes) = measure_mixed_encoder_once(
-                mixed_batch,
-                state.tool,
-                batch_size,
-                work_dir,
-                &format!("mixed_r{repeat}_e{step}"),
-            )?;
-            state.samples_us.push(sample_us);
-            record_encoded_bytes(
-                &mut state.encoded_bytes_per_repeat,
-                encoded_bytes,
-                state.tool.kind,
-                &mixed_batch.name,
-            )?;
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn measure_case_encoder_once(
-    case: &ImageCase,
+fn measure_encoder_once(
+    inputs: EncodeInputs<'_>,
     tool: &EncoderTool,
     batch_size: usize,
     work_dir: &Path,
@@ -185,26 +147,10 @@ pub(super) fn measure_case_encoder_once(
     let started = Instant::now();
     let mut encoded_bytes = 0_usize;
     for index in 0..batch_size {
-        let output = run_encoder_once(case, tool, work_dir, &format!("{suffix}_b{index}"))?;
-        encoded_bytes = encoded_bytes
-            .checked_add(encoded_file_len(&output)?)
-            .ok_or_else(|| "encoded byte count overflow".to_string())?;
-        std::hint::black_box(&output);
-    }
-    Ok((started.elapsed().as_secs_f64() * 1_000_000.0, encoded_bytes))
-}
-
-pub(super) fn measure_mixed_encoder_once(
-    mixed_batch: &MixedImageBatch,
-    tool: &EncoderTool,
-    batch_size: usize,
-    work_dir: &Path,
-    suffix: &str,
-) -> Result<(f64, usize), String> {
-    let started = Instant::now();
-    let mut encoded_bytes = 0_usize;
-    for index in 0..batch_size {
-        let case = mixed_case_at(mixed_batch, index);
+        let case = match inputs {
+            EncodeInputs::Single(case) => case,
+            EncodeInputs::Mixed(batch) => mixed_case_at(batch, index),
+        };
         let output = run_encoder_once(case, tool, work_dir, &format!("{suffix}_b{index}"))?;
         encoded_bytes = encoded_bytes
             .checked_add(encoded_file_len(&output)?)

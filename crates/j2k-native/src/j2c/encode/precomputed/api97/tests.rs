@@ -355,7 +355,7 @@ fn public_compact_option_errors_keep_invalid_input_precedence() {
             &mut CpuOnlyJ2kEncodeStageAccelerator,
         ),
         Err(EncodeError::Unsupported {
-            what: "compact preencoded HTJ2K encode supports one quality layer",
+            what: "precomputed 9/7 packet input supports one quality layer",
         })
     );
 
@@ -588,4 +588,67 @@ fn public_compact_preencoded_97_keeps_invalid_input_category() {
             what: "invalid dimensions",
         })
     );
+}
+
+/// Every coefficient-input route treats a caller's `component_sampling` the
+/// same way: equal to the image's sampling is accepted, anything else is
+/// invalid input. None of them overwrites or ignores it.
+#[test]
+fn every_coefficient_route_checks_requested_sampling_against_the_image() {
+    const DIFFERS: &str = "component sampling differs from the coefficient image's sampling";
+    for (requested, accepted) in [
+        (None, true),
+        (Some(vec![(1, 1)]), true),
+        (Some(vec![(2, 2)]), false),
+        (Some(vec![(1, 1), (1, 1)]), false),
+        (Some(vec![]), false),
+    ] {
+        let options = EncodeOptions {
+            component_sampling: requested.clone(),
+            ..options()
+        };
+        let routes = [
+            (
+                "precomputed",
+                encode_precomputed_htj2k_97(&precomputed_image(), &options).map(drop),
+            ),
+            (
+                "precomputed batch",
+                super::super::encode_precomputed_htj2k_97_batch_with_accelerator(
+                    &[precomputed_image()],
+                    &options,
+                    &mut CpuOnlyJ2kEncodeStageAccelerator,
+                )
+                .map(drop),
+            ),
+            (
+                "prequantized",
+                encode_prequantized_htj2k_97(&prequantized_image(&options), &options).map(drop),
+            ),
+            (
+                "preencoded",
+                encode_preencoded_htj2k_97(&preencoded_image(&options), &options).map(drop),
+            ),
+            (
+                "compact",
+                encode_preencoded_htj2k_97_compact_owned_with_accelerator(
+                    compact_preencoded_image(&options),
+                    &options,
+                    &mut CpuOnlyJ2kEncodeStageAccelerator,
+                )
+                .map(drop),
+            ),
+        ];
+        for (route, outcome) in routes {
+            if accepted {
+                assert_eq!(outcome, Ok(()), "{route}: {requested:?}");
+            } else {
+                assert_eq!(
+                    outcome,
+                    Err(EncodeError::InvalidInput { what: DIFFERS }),
+                    "{route}: {requested:?}"
+                );
+            }
+        }
+    }
 }

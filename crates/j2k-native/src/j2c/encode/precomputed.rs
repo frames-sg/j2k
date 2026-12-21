@@ -46,6 +46,7 @@ use self::options::{
     apply_required_ht_magnitude_bound, try_precomputed_options, PrecomputedOptionMode,
 };
 mod api97;
+pub(super) use self::api97::validate_common_image;
 pub use self::api97::{
     encode_precomputed_htj2k_97, encode_precomputed_htj2k_97_with_accelerator,
     encode_preencoded_htj2k_97, encode_preencoded_htj2k_97_compact_owned_with_accelerator,
@@ -69,6 +70,38 @@ pub use self::limits::{
     encode_preencoded_htj2k_97_owned_with_accelerator_and_max_host_bytes_and_required_magnitude_bound,
     encode_prequantized_htj2k_97_with_accelerator_and_max_host_bytes,
 };
+
+#[cfg(test)]
+pub(super) fn test_precomputed_53_image() -> PrecomputedHtj2k53Image {
+    PrecomputedHtj2k53Image {
+        width: 1,
+        height: 1,
+        bit_depth: 8,
+        signed: false,
+        components: alloc::vec![PrecomputedHtj2k53Component {
+            x_rsiz: 1,
+            y_rsiz: 1,
+            dwt: J2kForwardDwt53Output {
+                ll: alloc::vec![1.0],
+                ll_width: 1,
+                ll_height: 1,
+                levels: Vec::new(),
+            },
+        }],
+    }
+}
+
+#[cfg(test)]
+pub(super) fn test_precomputed_53_options() -> EncodeOptions {
+    EncodeOptions {
+        num_decomposition_levels: 0,
+        reversible: true,
+        use_ht_block_coding: true,
+        code_block_width_exp: 2,
+        code_block_height_exp: 2,
+        ..EncodeOptions::default()
+    }
+}
 mod packets;
 #[cfg(test)]
 pub(in crate::j2c::encode) use self::packets::prepared_subband_from_preencoded_owned_for_test as prepared_subband_from_preencoded_owned_for_tests;

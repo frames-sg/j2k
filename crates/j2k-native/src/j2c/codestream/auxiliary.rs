@@ -26,6 +26,7 @@ pub(super) fn tlm_marker(reader: &mut BitReader<'_>) -> Option<()> {
 
 /// PPM marker (A.7.4).
 pub(super) fn ppm_marker<'a>(reader: &mut BitReader<'a>) -> Result<PpmMarkerData<'a>> {
+    let length_offset = reader.offset();
     let segment_len = reader
         .read_u16()
         .and_then(|length| length.checked_sub(2))
@@ -39,6 +40,7 @@ pub(super) fn ppm_marker<'a>(reader: &mut BitReader<'a>) -> Result<PpmMarkerData
         .ok_or(MarkerError::ParseFailure("PPM"))?;
 
     Ok(PpmMarkerData {
+        length_offset,
         sequence_idx,
         data: &ppm_data[1..],
     })

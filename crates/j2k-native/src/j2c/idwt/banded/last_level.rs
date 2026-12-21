@@ -22,7 +22,10 @@ use super::{
 };
 use crate::error::{bail, DecodingError};
 use crate::math::{dispatch, Level, Simd};
-use crate::{try_resize_decode_elements, Result, ValidationError};
+use crate::{
+    try_resize_decode_elements, J2kDirectIdwtStep, J2kRect, J2kSingleDecompositionIdwtJob,
+    J2kWaveletTransform, Result, ValidationError,
+};
 
 /// A last level whose high bands remain in their component plane. The
 /// first LL stays in the IDWT output; each later LL occupies the previous
@@ -72,9 +75,19 @@ impl LastLevel {
     }
 
     fn level<'a>(&self, plane: &'a [f32], ll: &'a [f32]) -> Option<Level2d<'a>> {
+        self.level_after_prefix(plane, 0, ll)
+    }
+
+    fn level_after_prefix<'a>(
+        &self,
+        plane: &'a [f32],
+        prefix: usize,
+        ll: &'a [f32],
+    ) -> Option<Level2d<'a>> {
         let packed = packed_band_rects(self.rect);
         let mut bands = [ll.get(..band_len(packed[0])?)?; 4];
         for ((band, rect), offset) in bands[1..].iter_mut().zip(&packed[1..]).zip(self.offsets) {
+            let offset = offset.checked_sub(prefix)?;
             *band = plane.get(offset..offset.checked_add(band_len(*rect)?)?)?;
         }
         Some(Level2d::new(
@@ -89,7 +102,6 @@ impl LastLevel {
 /// Arrivals each component takes in turn on one thread, and on the pool,
 /// whose workers share the cache.
 const SERIAL_BATCH_ROWS: usize = 16;
-#[cfg(feature = "parallel")]
 const PARALLEL_BATCH_ROWS: usize = 8;
 
 /// Samples between ring rows beyond the row itself: rows a power-of-two
@@ -158,31 +170,168 @@ pub(crate) fn pack_last_level(
         bail!(DecodingError::CodeBlockDecodeFailure);
     };
     let levels = [r, g, b];
-    let (width, height) = (r.width, r.height);
-    let row_bytes = 3 * width;
-    if output.len() != row_bytes * height {
+    let pixels = crate::checked_decode_usize_product2(r.width, r.height)?;
+    if output.len() != crate::checked_decode_usize_product2(pixels, 3)? {
         bail!(DecodingError::OutputBufferTooSmall);
     }
+    pack_rgb_levels(
+        &levels,
+        scratch,
+        parallel,
+        |pixels| output.chunks_mut(3 * pixels),
+        |rows, strip, pixels| emit(rows, &mut strip[3 * pixels.start..3 * pixels.end]),
+    )
+}
+
+impl LastLevel {
+    /// The third plane's LL prefix is dead at final packing: component zero's LL
+    /// is separate, and each subsequent LL is in the preceding plane.
+    pub(crate) fn native_rgb_scratch_fits(self, parallel: bool) -> bool {
+        let Some(capacity) = band_len(self.ll_rect()) else {
+            return false;
+        };
+        let (w, h) = (self.rect.width() as usize, self.rect.height() as usize);
+        [false, parallel]
+            .iter()
+            .all(|&parallel| rgb_pack_scratch(w, h, parallel).is_ok_and(|size| size <= capacity))
+    }
+
+    pub(crate) fn native_rgb_level<'a>(
+        self,
+        [r, g, b]: [&'a mut [f32]; 3],
+        first_ll: &'a [f32],
+        parallel: bool,
+    ) -> Result<RgbOutputLevel<'a>> {
+        let prefix = band_len(self.ll_rect()).ok_or(ValidationError::ImageTooLarge)?;
+        let (scratch, b) = b
+            .split_at_mut_checked(prefix)
+            .ok_or(DecodingError::IncompletePlaneStore)?;
+        let levels = [
+            self.level(r, first_ll),
+            self.level(g, r),
+            self.level_after_prefix(b, prefix, g),
+        ];
+        RgbOutputLevel::new(&levels, scratch, parallel)
+    }
+}
+
+/// Number of floats reserved for the final-level RGB row rings and their horizontal scratch.
+pub(crate) fn retained_rgb_pack_scratch(
+    steps: &[J2kDirectIdwtStep; 3],
+    parallel: bool,
+) -> Result<usize> {
+    let rect = IntRect::try_from(steps[0].rect)?;
+    let bands = packed_band_rects(rect).map(J2kRect::from);
+    if !use_banded(rect.width() as usize, rect.height() as usize)
+        || steps.iter().any(|step| {
+            step.rect != steps[0].rect
+                || step.transform != J2kWaveletTransform::Reversible53
+                || [step.ll, step.hl, step.lh, step.hh] != bands
+        })
+    {
+        bail!(DecodingError::CodeBlockDecodeFailure);
+    }
+    rgb_pack_scratch(rect.width() as usize, rect.height() as usize, parallel)
+}
+
+fn rgb_pack_scratch(width: usize, height: usize, parallel: bool) -> Result<usize> {
+    match parallel_strip_layout(width, height, parallel)? {
+        Some(shape) => worker_scratch_elements(width, PARALLEL_BATCH_ROWS, false)?
+            .checked_mul(shape.concurrent_strips)
+            .ok_or_else(|| ValidationError::ImageTooLarge.into()),
+        None => worker_scratch_elements(width, SERIAL_BATCH_ROWS, true),
+    }
+}
+
+/// Three packed component levels and the already-admitted scratch for their row rings.
+pub(crate) struct RgbOutputLevel<'a> {
+    levels: [Level2d<'a>; 3],
+    scratch: &'a mut [f32],
+    parallel: bool,
+}
+
+impl<'a> RgbOutputLevel<'a> {
+    fn new(
+        levels: &[Option<Level2d<'a>>; 3],
+        scratch: &'a mut [f32],
+        parallel: bool,
+    ) -> Result<Self> {
+        let [Some(r), Some(g), Some(b)] = *levels else {
+            bail!(DecodingError::CodeBlockDecodeFailure);
+        };
+        if scratch.len() < rgb_pack_scratch(r.width, r.height, parallel)? {
+            bail!(DecodingError::HostAllocationFailed);
+        }
+        Ok(Self {
+            levels: [r, g, b],
+            scratch,
+            parallel,
+        })
+    }
+
+    pub(crate) fn referenced(
+        jobs: &[J2kSingleDecompositionIdwtJob<'a>; 3],
+        scratch: &'a mut [f32],
+        parallel: bool,
+    ) -> Result<Self> {
+        if jobs.iter().any(|job| job.rect != jobs[0].rect) {
+            bail!(DecodingError::CodeBlockDecodeFailure);
+        }
+        Self::new(&jobs.map(direct_gray_level), scratch, parallel)
+    }
+
+    pub(crate) fn pixels(&self) -> Result<usize> {
+        let first = self.levels[0];
+        crate::checked_decode_usize_product2(first.width, first.height)
+    }
+
+    pub(crate) fn pack<P: Send, I: Iterator<Item = P> + Send>(
+        self,
+        strips: impl FnOnce(usize) -> I,
+        emit: impl Fn([&mut [f32]; 3], &mut P, Range<usize>) + Sync,
+    ) -> Result<()> {
+        pack_rgb_levels(
+            &self.levels,
+            [self.scratch, &mut []],
+            self.parallel,
+            strips,
+            emit,
+        )
+    }
+}
+
+fn pack_rgb_levels<P: Send, I: Iterator<Item = P> + Send>(
+    levels: &[Level2d<'_>; 3],
+    scratch: [&mut [f32]; 2],
+    parallel: bool,
+    strips: impl FnOnce(usize) -> I,
+    emit: impl Fn([&mut [f32]; 3], &mut P, Range<usize>) + Sync,
+) -> Result<()> {
+    let (width, height) = (levels[0].width, levels[0].height);
     let Some(layout) = parallel_strip_layout(width, height, parallel)? else {
-        let batch = SERIAL_BATCH_ROWS;
-        let mut scratch = Vec::new();
-        try_resize_decode_elements(
-            &mut scratch,
-            worker_scratch_elements(width, batch, true)?,
-            0.0,
-        )?;
+        let required = worker_scratch_elements(width, SERIAL_BATCH_ROWS, true)?;
+        let mut owned = Vec::new();
+        let scratch = if let Some(buf) = scratch[0].get_mut(..required) {
+            buf
+        } else {
+            try_resize_decode_elements(&mut owned, required, 0.0)?;
+            &mut owned
+        };
+        let pixels = crate::checked_decode_usize_product2(width, height)?;
+        let mut output = strips(pixels)
+            .next()
+            .ok_or(DecodingError::OutputBufferTooSmall)?;
         dispatch!(Level::new(), simd => stream_rows(
-            simd, &levels, 0, batch, true, output, &mut scratch, &emit,
+            simd, levels, 0..height, SERIAL_BATCH_ROWS, true, &mut output, scratch, &emit,
         ));
         return Ok(());
     };
     #[cfg(feature = "parallel")]
     {
-        let strip_bytes = layout.strip_len / width * row_bytes;
-        let workers = layout.concurrent_strips;
         let per_worker = worker_scratch_elements(width, PARALLEL_BATCH_ROWS, false)?;
         let complete = dispatch!(Level::new(), simd => run_strips(
-            simd, &levels, output, strip_bytes, workers, per_worker, scratch, &emit,
+            simd, levels, strips(layout.strip_len), layout.strip_len / width,
+            layout.concurrent_strips, per_worker, scratch, &emit,
         ));
         if !complete {
             bail!(DecodingError::HostAllocationFailed);
@@ -193,7 +342,7 @@ pub(crate) fn pack_last_level(
     Ok(())
 }
 
-/// Stream strips of `strip_bytes` of `output` on `workers` workers, each
+/// Stream disjoint output strips on `workers` workers, each
 /// with its own scratch. Returns `false` when a worker could not allocate it.
 #[cfg(feature = "parallel")]
 #[inline(always)]
@@ -201,24 +350,23 @@ pub(crate) fn pack_last_level(
     clippy::too_many_arguments,
     reason = "the strip driver keeps geometry and reused scratch explicit"
 )]
-fn run_strips<S: Simd>(
+fn run_strips<S: Simd, P: Send>(
     simd: S,
     levels: &[Level2d<'_>; 3],
-    output: &mut [u8],
-    strip_bytes: usize,
+    output: impl Iterator<Item = P> + Send,
+    strip_rows: usize,
     workers: usize,
     per_worker: usize,
     scratch: [&mut [f32]; 2],
-    emit: &(impl Fn([&mut [f32]; 3], &mut [u8]) + Sync),
+    emit: &(impl Fn([&mut [f32]; 3], &mut P, Range<usize>) + Sync),
 ) -> bool {
     use core::sync::atomic::{AtomicBool, Ordering};
     use rayon::prelude::*;
     use std::sync::Mutex;
 
-    let row_bytes = 3 * levels[0].width;
     // As in `super::run_strips`, each worker takes the next strip when it
     // finishes the last.
-    let strips = Mutex::new(output.chunks_mut(strip_bytes).enumerate());
+    let strips = Mutex::new(output.enumerate());
     let next = || strips.lock().ok().and_then(|mut strips| strips.next());
     // Coarse reconstruction has finished. Its initialized scratch can
     // serve pack workers without changing the context's retained capacity.
@@ -245,15 +393,15 @@ fn run_strips<S: Simd>(
         simd.vectorize(
             #[inline(always)]
             || {
-                while let Some((strip, output)) = next() {
-                    let first_row = strip * strip_bytes / row_bytes;
+                while let Some((strip, mut output)) = next() {
+                    let first_row = strip * strip_rows;
                     stream_rows(
                         simd,
                         levels,
-                        first_row,
+                        first_row..(first_row + strip_rows).min(levels[0].height),
                         PARALLEL_BATCH_ROWS,
                         false,
-                        output,
+                        &mut output,
                         scratch,
                         emit,
                     );
@@ -261,15 +409,15 @@ fn run_strips<S: Simd>(
             },
         );
         #[cfg(not(feature = "simd"))]
-        while let Some((strip, output)) = next() {
-            let first_row = strip * strip_bytes / row_bytes;
+        while let Some((strip, mut output)) = next() {
+            let first_row = strip * strip_rows;
             stream_rows(
                 simd,
                 levels,
-                first_row,
+                first_row..(first_row + strip_rows).min(levels[0].height),
                 PARALLEL_BATCH_ROWS,
                 false,
-                output,
+                &mut output,
                 scratch,
                 emit,
             );
@@ -300,20 +448,19 @@ fn run_strips<S: Simd>(
     reason = "the row stream keeps its geometry, batch, strip choice, and reused scratch explicit"
 )]
 #[inline(always)]
-fn stream_rows<S: Simd>(
+fn stream_rows<S: Simd, P>(
     simd: S,
     levels: &[Level2d<'_>; 3],
-    first_row: usize,
+    output_rows: Range<usize>,
     batch: usize,
     split: bool,
-    output: &mut [u8],
+    output: &mut P,
     scratch: &mut [f32],
-    emit: &impl Fn([&mut [f32]; 3], &mut [u8]),
+    emit: &impl Fn([&mut [f32]; 3], &mut P, Range<usize>),
 ) {
     let width = levels[0].width;
     let height = levels[0].height;
-    let row_bytes = 3 * width;
-    let end = first_row + output.len() / row_bytes;
+    let (first_row, end) = (output_rows.start, output_rows.end);
     let (_, count) = vertical_steps(levels[0].lifting());
     let lo = first_row.saturating_sub(count);
     let hi = (end + count).min(height);
@@ -340,8 +487,8 @@ fn stream_rows<S: Simd>(
             let samples = rings
                 .each_mut()
                 .map(|ring| &mut ring[start..][..columns.len()]);
-            let output = &mut output[(row - first_row) * row_bytes..][..row_bytes];
-            emit(samples, &mut output[3 * columns.start..3 * columns.end]);
+            let first = (row - first_row) * width + columns.start;
+            emit(samples, output, first..first + columns.len());
         }
     };
     let mut emitted = first_row;
@@ -432,6 +579,120 @@ pub(crate) fn pack_last_level_gray<E: GrayRowEmitter>(
     let Some(level) = level.level(plane, ll) else {
         bail!(DecodingError::CodeBlockDecodeFailure);
     };
+    pack_gray_level(
+        level,
+        scratch,
+        output,
+        bytes_per_sample,
+        parallel,
+        true,
+        emitter,
+    )
+}
+
+/// Waking the pool pays off for sufficiently large native sample buffers.
+/// Tests lower the threshold so small fixtures exercise the parallel packer.
+pub(crate) const fn native_pack_uses_pool(samples: usize, parallel: bool) -> bool {
+    let threshold = if cfg!(test) { 1024 } else { 1 << 20 };
+    parallel && samples >= threshold
+}
+
+fn gray_pack_strip_layout(
+    width: usize,
+    height: usize,
+    parallel: bool,
+) -> Result<Option<super::ParallelStripLayout>> {
+    let samples = crate::checked_decode_usize_product2(width, height)?;
+    parallel_strip_layout(width, height, native_pack_uses_pool(samples, parallel))
+}
+
+/// Whether a retained direct-plan level can use the production grayscale
+/// row packer with its retained strip scratch.
+pub(crate) fn can_pack_direct_gray_step(step: &J2kDirectIdwtStep) -> bool {
+    direct_gray_pack_scratch_elements(step, false).is_ok()
+}
+
+pub(crate) fn direct_gray_pack_scratch_elements(
+    step: &J2kDirectIdwtStep,
+    parallel: bool,
+) -> Result<usize> {
+    if step.transform != J2kWaveletTransform::Reversible53 {
+        bail!(DecodingError::CodeBlockDecodeFailure);
+    }
+    let rect = IntRect::try_from(step.rect)?;
+    if !use_banded(rect.width() as usize, rect.height() as usize)
+        || [step.ll, step.hl, step.lh, step.hh] != packed_band_rects(rect).map(J2kRect::from)
+    {
+        bail!(DecodingError::CodeBlockDecodeFailure);
+    }
+    let width = rect.width() as usize;
+    let height = rect.height() as usize;
+    let required = match gray_pack_strip_layout(width, height, parallel)? {
+        Some(layout) => worker_scratch_elements_gray(width, PARALLEL_BATCH_ROWS, false)?
+            .checked_mul(layout.concurrent_strips)
+            .ok_or(ValidationError::ImageTooLarge)?,
+        None => worker_scratch_elements_gray(width, 8, false)?,
+    };
+    Ok(required)
+}
+
+/// Reconstruct a retained direct-plan level through the same last-level row
+/// scheduler and emitter as ordinary native grayscale decode. `scratch[0]`
+/// must be the pre-reserved full-plane owner; no allocation fallback is used.
+pub(crate) fn pack_single_decomposition_gray<E: GrayRowEmitter>(
+    job: J2kSingleDecompositionIdwtJob<'_>,
+    scratch: [&mut [f32]; 2],
+    output: &mut [u8],
+    bytes_per_sample: usize,
+    parallel: bool,
+    emitter: &E,
+) -> Result<()> {
+    let Some(level) = direct_gray_level(job) else {
+        bail!(DecodingError::CodeBlockDecodeFailure);
+    };
+    pack_gray_level(
+        level,
+        scratch,
+        output,
+        bytes_per_sample,
+        parallel,
+        false,
+        emitter,
+    )
+}
+
+fn direct_gray_level(job: J2kSingleDecompositionIdwtJob<'_>) -> Option<Level2d<'_>> {
+    if job.transform != J2kWaveletTransform::Reversible53 {
+        return None;
+    }
+    let rect = IntRect::try_from(job.rect).ok()?;
+    if !use_banded(rect.width() as usize, rect.height() as usize) {
+        return None;
+    }
+    let bands = [job.ll, job.hl, job.lh, job.hh];
+    let packed = packed_band_rects(rect);
+    for (band, expected) in bands.iter().zip(packed) {
+        if band.rect != expected.into() || band.coefficients.len() != band_len(expected)? {
+            return None;
+        }
+    }
+    Some(Level2d::new(
+        rect,
+        bands.map(|band| band.coefficients),
+        WaveletTransform::Reversible53,
+        super::super::OPENJPEG_NORMALIZED_HIGH_PASS_F32,
+    ))
+}
+
+fn pack_gray_level<E: GrayRowEmitter>(
+    level: Level2d<'_>,
+    scratch: [&mut [f32]; 2],
+    output: &mut [u8],
+    bytes_per_sample: usize,
+    parallel: bool,
+    allow_owned_scratch: bool,
+    emitter: &E,
+) -> Result<()> {
     let (width, height) = (level.width, level.height);
     let row_bytes = bytes_per_sample
         .checked_mul(width)
@@ -439,19 +700,23 @@ pub(crate) fn pack_last_level_gray<E: GrayRowEmitter>(
     if output.len() != row_bytes * height {
         bail!(DecodingError::OutputBufferTooSmall);
     }
-    let Some(layout) = parallel_strip_layout(width, height, parallel)? else {
+    let Some(layout) = gray_pack_strip_layout(width, height, parallel)? else {
         // A single-component ring of 8 arrivals + halo is ~220 KiB at 4K wide
         // (well inside L2), so streaming whole rows avoids column-strip
         // re-synthesis and strided page faults into the output buffer.
         let batch = 8;
+        let required = worker_scratch_elements_gray(width, batch, false)?;
         let mut owned = Vec::new();
-        try_resize_decode_elements(
-            &mut owned,
-            worker_scratch_elements_gray(width, batch, false)?,
-            0.0,
-        )?;
+        let worker_scratch = if let Some(preallocated) = scratch[0].get_mut(..required) {
+            preallocated
+        } else if allow_owned_scratch {
+            try_resize_decode_elements(&mut owned, required, 0.0)?;
+            &mut owned
+        } else {
+            bail!(DecodingError::HostAllocationFailed);
+        };
         dispatch!(Level::new(), simd => stream_rows_gray(
-            simd, level, 0, batch, false, bytes_per_sample, output, &mut owned, emitter,
+            simd, level, 0, batch, false, bytes_per_sample, output, worker_scratch, emitter,
         ));
         return Ok(());
     };
@@ -461,7 +726,8 @@ pub(crate) fn pack_last_level_gray<E: GrayRowEmitter>(
         let workers = layout.concurrent_strips;
         let per_worker = worker_scratch_elements_gray(width, PARALLEL_BATCH_ROWS, false)?;
         let complete = dispatch!(Level::new(), simd => run_strips_gray(
-            simd, level, bytes_per_sample, output, strip_bytes, workers, per_worker, scratch, emitter,
+            simd, level, bytes_per_sample, output, strip_bytes, workers, per_worker, scratch,
+            allow_owned_scratch, emitter,
         ));
         if !complete {
             bail!(DecodingError::HostAllocationFailed);
@@ -486,6 +752,7 @@ fn run_strips_gray<S: Simd, E: GrayRowEmitter>(
     workers: usize,
     per_worker: usize,
     scratch: [&mut [f32]; 2],
+    allow_owned_scratch: bool,
     emitter: &E,
 ) -> bool {
     use core::sync::atomic::{AtomicBool, Ordering};
@@ -506,12 +773,15 @@ fn run_strips_gray<S: Simd, E: GrayRowEmitter>(
         let mut owned = Vec::new();
         let scratch = if let Some(scratch) = spare.lock().ok().and_then(|mut spare| spare.next()) {
             scratch
-        } else {
+        } else if allow_owned_scratch {
             if try_resize_decode_elements(&mut owned, per_worker, 0.0).is_err() {
                 failed.store(true, Ordering::Relaxed);
                 return;
             }
             &mut owned
+        } else {
+            failed.store(true, Ordering::Relaxed);
+            return;
         };
         #[cfg(feature = "simd")]
         simd.vectorize(

@@ -3,7 +3,7 @@
 //! Capacity accounting at packetization accelerator ownership boundaries.
 
 use super::PacketizedTileData;
-use crate::j2c::encode::allocation::{checked_add_bytes, checked_element_bytes};
+use crate::j2c::encode::allocation::{checked_add_bytes, checked_add_capacity as add_capacity};
 use crate::{EncodeResult, J2kPacketizationResolution, J2kPacketizationSubband};
 
 pub(crate) fn packet_metadata_retained_bytes(
@@ -49,8 +49,4 @@ pub(crate) fn packetized_tile_retained_bytes(tile: &PacketizedTileData) -> Encod
         bytes = checked_add_bytes(bytes, header.capacity(), "packet header output payloads")?;
     }
     Ok(bytes)
-}
-
-fn add_capacity<T>(bytes: usize, capacity: usize, what: &'static str) -> EncodeResult<usize> {
-    checked_add_bytes(bytes, checked_element_bytes::<T>(capacity, what)?, what)
 }

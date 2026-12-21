@@ -86,7 +86,7 @@ fn interleave_converted<const N: usize>(
     out.resize(start + planes[0].len() * pixel_bytes, 0);
     let destination = &mut out[start..];
     #[cfg(feature = "parallel")]
-    if parallel && planes[0].len() >= super::PARALLEL_PACK_SAMPLES {
+    if crate::j2c::idwt::native_pack_uses_pool(planes[0].len(), parallel) {
         use rayon::prelude::*;
         destination
             .par_chunks_mut(pixel_bytes * BLOCK_PIXELS)
@@ -118,7 +118,7 @@ fn interleave_converted<const N: usize>(
     reason = "inlined into each SIMD dispatch target"
 )]
 #[inline(always)]
-fn interleave_block<S: Simd, const N: usize>(
+pub(super) fn interleave_block<S: Simd, const N: usize>(
     _simd: S,
     destination: &mut [u8],
     planes: &[&[f32]],

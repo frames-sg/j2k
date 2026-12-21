@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use j2k::{
-    wrap_j2k_codestream, J2kChannelAssociation, J2kChannelDefinition, J2kChannelType,
-    J2kFileBoxMetadata, J2kFileColorSpec, J2kFileWrapOptions,
-};
+use j2k::{wrap_j2k_codestream, J2kFileColorSpec, J2kFileWrapOptions};
 use j2k_core::Colorspace;
 use j2k_native::{encode, encode_htj2k, EncodeOptions};
-use j2k_test_support::Htj2kRgbaAlpha;
+pub(super) use j2k_test_support::rgba::{wrap_rgba_jp2, wrap_rgba_jph};
 
 pub(super) fn htj2k_gray8_fixture(width: u32, height: u32) -> Vec<u8> {
     htj2k_gray8_fixture_with_levels(width, height, 1)
@@ -160,59 +157,6 @@ pub(super) fn four_component_fixture() -> Vec<u8> {
     .expect("encode four-component image")
 }
 
-fn rgba_channel_definitions(alpha_type: J2kChannelType) -> [J2kChannelDefinition; 4] {
-    [
-        J2kChannelDefinition {
-            channel_index: 0,
-            channel_type: J2kChannelType::Color,
-            association: J2kChannelAssociation::Color { index: 1 },
-        },
-        J2kChannelDefinition {
-            channel_index: 1,
-            channel_type: J2kChannelType::Color,
-            association: J2kChannelAssociation::Color { index: 2 },
-        },
-        J2kChannelDefinition {
-            channel_index: 2,
-            channel_type: J2kChannelType::Color,
-            association: J2kChannelAssociation::Color { index: 3 },
-        },
-        J2kChannelDefinition {
-            channel_index: 3,
-            channel_type: alpha_type,
-            association: J2kChannelAssociation::WholeImage,
-        },
-    ]
-}
-
-pub(super) fn wrap_rgba_jph(codestream: &[u8], alpha: Htj2kRgbaAlpha) -> Vec<u8> {
-    wrap_rgba(codestream, alpha, J2kFileWrapOptions::jph())
-}
-
-/// Wrap a classic four-component codestream as JP2 with explicit alpha.
-pub(super) fn wrap_rgba_jp2(codestream: &[u8], alpha: Htj2kRgbaAlpha) -> Vec<u8> {
-    wrap_rgba(codestream, alpha, J2kFileWrapOptions::jp2())
-}
-
-fn wrap_rgba(codestream: &[u8], alpha: Htj2kRgbaAlpha, options: J2kFileWrapOptions) -> Vec<u8> {
-    let alpha_type = match alpha {
-        Htj2kRgbaAlpha::Straight => J2kChannelType::Opacity,
-        Htj2kRgbaAlpha::Premultiplied => J2kChannelType::PremultipliedOpacity,
-    };
-    let channel_definitions = rgba_channel_definitions(alpha_type);
-    wrap_j2k_codestream(
-        codestream,
-        options
-            .with_color(J2kFileColorSpec::Enumerated(Colorspace::SRgb))
-            .with_metadata(J2kFileBoxMetadata {
-                palette: None,
-                component_mappings: &[],
-                channel_definitions: &channel_definitions,
-            }),
-    )
-    .expect("wrap explicit RGBA image")
-}
-
 pub(super) fn signed_gray16_fixture(samples: &[i16], width: u32, height: u32) -> Vec<u8> {
     let bytes = samples
         .iter()
@@ -304,19 +248,5 @@ pub(super) fn htj2k_native_fixture_with_levels(
 /// by `raise`, as the 16-bit T.803 `file7` streams code theirs: the header
 /// then no longer bounds the reversible transforms within what `f32` holds.
 pub(super) fn with_raised_qcd_exponents(codestream: &[u8], raise: u8) -> Vec<u8> {
-    let mut bytes = codestream.to_vec();
-    let mut at = 2;
-    loop {
-        let marker = u16::from_be_bytes([bytes[at], bytes[at + 1]]);
-        assert_ne!(marker, 0xFF90, "a QCD in the main header");
-        let length = usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
-        if marker == 0xFF5C {
-            assert_eq!(bytes[at + 4] & 0x1F, 0, "no quantization");
-            for exponent in &mut bytes[at + 5..at + 2 + length] {
-                *exponent += raise << 3;
-            }
-            return bytes;
-        }
-        at += 2 + length;
-    }
+    j2k_test_support::with_qcd_exponents(codestream, |_, exponent| exponent + raise)
 }

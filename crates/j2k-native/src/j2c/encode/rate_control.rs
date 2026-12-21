@@ -9,10 +9,7 @@ mod assignment;
 pub(super) use assignment::{
     assign_classic_segment_layers_by_slope, assign_ht_segment_layers_by_budget,
 };
-pub(super) use assignment::{
-    assign_classic_segment_layers_by_slope_accounted, assign_ht_segment_layers_by_budget_accounted,
-    enforce_classic_segment_layer_monotonicity, enforce_ht_segment_layer_monotonicity,
-};
+pub(super) use assignment::{assign_segment_layers, enforce_segment_layer_monotonicity};
 mod contributions;
 #[cfg(test)]
 pub(super) use contributions::ht_layer_contributions;
@@ -54,7 +51,7 @@ pub(super) enum LayeredPreparedBlock {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct ClassicSegmentAssignmentCandidate {
+pub(super) struct SegmentAssignmentCandidate {
     pub(super) block_index: usize,
     pub(super) segment_index: usize,
     pub(super) rate: u64,
@@ -66,27 +63,7 @@ pub(super) struct ClassicSegmentAssignmentCandidate {
     clippy::struct_field_names,
     reason = "the repeated _idx suffix distinguishes every nested packet location coordinate"
 )]
-pub(super) struct ClassicSegmentLocation {
-    pub(super) packet_idx: usize,
-    pub(super) subband_idx: usize,
-    pub(super) block_idx: usize,
-    pub(super) segment_idx: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct HtSegmentAssignmentCandidate {
-    pub(super) block_index: usize,
-    pub(super) segment_index: usize,
-    pub(super) rate: u64,
-    pub(super) distortion_delta: f64,
-}
-
-#[derive(Debug, Clone, Copy)]
-#[expect(
-    clippy::struct_field_names,
-    reason = "the repeated _idx suffix distinguishes every nested packet location coordinate"
-)]
-pub(super) struct HtSegmentLocation {
+pub(super) struct SegmentLocation {
     pub(super) packet_idx: usize,
     pub(super) subband_idx: usize,
     pub(super) block_idx: usize,
@@ -110,9 +87,8 @@ impl ClassicLayerBudgetAllocator {
         if cumulative_targets.len() != layer_count {
             return Err("quality layer byte target count must match quality layer count");
         }
-        if cumulative_targets.windows(2).any(|pair| pair[0] > pair[1]) {
-            return Err("quality layer byte targets must be cumulative and monotonic");
-        }
+        crate::encode_rules::validate_quality_layer_targets(cumulative_targets)
+            .map_err(crate::encode_rules::EncodeRuleError::reason)?;
         let mut targets = Vec::new();
         targets
             .try_reserve_exact(cumulative_targets.len())

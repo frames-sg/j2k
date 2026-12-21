@@ -159,10 +159,10 @@ fn reversible_filter_53r_i64(scanline: &mut [i64], width: usize, x0: usize) {
     let first_even = x0 % 2;
     let first_odd = 1 - first_even;
 
-    filter_step_horizontal_i64(scanline, width, first_even, |s, left, right| {
+    filter_step_horizontal(scanline, width, first_even, |s, left, right| {
         s - floor_div_i64(left + right + 2, 4)
     });
-    filter_step_horizontal_i64(scanline, width, first_odd, |s, left, right| {
+    filter_step_horizontal(scanline, width, first_odd, |s, left, right| {
         s + floor_div_i64(left + right, 2)
     });
 }
@@ -249,36 +249,11 @@ pub(crate) fn test_irreversible_filter_97i(scanline: &mut [f32], width: usize, x
     reason = "the horizontal lifting primitive is intentionally inlined with its filter operation specialized"
 )]
 #[inline(always)]
-fn filter_step_horizontal(
-    scanline: &mut [f32],
+fn filter_step_horizontal<T: Copy>(
+    scanline: &mut [T],
     width: usize,
     first: usize,
-    f: impl Fn(f32, f32, f32) -> f32,
-) {
-    if first == 0 {
-        let left = periodic_symmetric_extension_left(0, 1);
-        let right = periodic_symmetric_extension_right(0, 1, width);
-        scanline[0] = f(scanline[0], scanline[left], scanline[right]);
-    }
-
-    let middle_start = if first == 0 { 2 } else { 1 };
-    for i in (middle_start..width - 1).step_by(2) {
-        scanline[i] = f(scanline[i], scanline[i - 1], scanline[i + 1]);
-    }
-
-    if width > 1 && (width - 1) % 2 == first {
-        let i = width - 1;
-        let left = periodic_symmetric_extension_left(i, 1);
-        let right = periodic_symmetric_extension_right(i, 1, width);
-        scanline[i] = f(scanline[i], scanline[left], scanline[right]);
-    }
-}
-
-fn filter_step_horizontal_i64(
-    scanline: &mut [i64],
-    width: usize,
-    first: usize,
-    f: impl Fn(i64, i64, i64) -> i64,
+    f: impl Fn(T, T, T) -> T,
 ) {
     if first == 0 {
         let left = periodic_symmetric_extension_left(0, 1);

@@ -87,6 +87,28 @@ pub enum HostPhaseError {
     },
 }
 
+impl HostPhaseError {
+    /// Map the two stable host-phase failure classes into an adapter error.
+    #[doc(hidden)]
+    pub fn map<T>(
+        self,
+        allocation_failed: impl FnOnce(usize, &'static str) -> T,
+        limit_exceeded: impl FnOnce(usize, usize, &'static str) -> T,
+    ) -> T {
+        match self {
+            Self::AllocationFailed {
+                requested_bytes,
+                what,
+            } => allocation_failed(requested_bytes, what),
+            Self::LimitExceeded {
+                requested_bytes,
+                cap_bytes,
+                what,
+            } => limit_exceeded(requested_bytes, cap_bytes, what),
+        }
+    }
+}
+
 /// Codec-neutral owner of one simultaneously-live host allocation budget.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

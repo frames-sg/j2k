@@ -7,7 +7,9 @@
 use crate::error::{DecodingError, Result, ValidationError};
 use crate::{HtOwnedCodeBlockBatchJob, J2kOwnedCodeBlockBatchJob};
 
-use super::super::DirectWorkspaceBudget;
+use super::super::{
+    checked_sub_band_job_output_range, DirectWorkspaceBudget, SubBandJobOutputRange,
+};
 
 /// Output placement of one owned code-block job inside its sub-band.
 pub(in crate::direct_cpu) trait CodeBlockRowGeometry: Sync {
@@ -15,6 +17,7 @@ pub(in crate::direct_cpu) trait CodeBlockRowGeometry: Sync {
     fn output_y(&self) -> u32;
     fn width(&self) -> u32;
     fn height(&self) -> u32;
+    fn output_stride(&self) -> usize;
 }
 
 impl CodeBlockRowGeometry for HtOwnedCodeBlockBatchJob {
@@ -29,6 +32,9 @@ impl CodeBlockRowGeometry for HtOwnedCodeBlockBatchJob {
     }
     fn height(&self) -> u32 {
         self.height
+    }
+    fn output_stride(&self) -> usize {
+        self.output_stride
     }
 }
 
@@ -45,6 +51,9 @@ impl CodeBlockRowGeometry for J2kOwnedCodeBlockBatchJob {
     fn height(&self) -> u32 {
         self.height
     }
+    fn output_stride(&self) -> usize {
+        self.output_stride
+    }
 }
 
 /// One code block of a parallel sub-band decode with its payload `D` and
@@ -53,13 +62,12 @@ impl CodeBlockRowGeometry for J2kOwnedCodeBlockBatchJob {
 pub(in crate::direct_cpu) struct RowJob<'p, J, D> {
     pub(in crate::direct_cpu) job: &'p J,
     pub(in crate::direct_cpu) data: D,
-    pub(in crate::direct_cpu) start: usize,
-    pub(in crate::direct_cpu) end: usize,
+    start: usize,
+    end: usize,
 }
 
 /// A row of code blocks: its output rows, its jobs, and its first sample.
-pub(in crate::direct_cpu) type CodeBlockRow<'o, 'j, 'p, J, D> =
-    (&'o mut [f32], &'j [RowJob<'p, J, D>], usize);
+type CodeBlockRow<'o, 'j, 'p, J, D> = (&'o mut [f32], &'j [RowJob<'p, J, D>], usize);
 
 /// Bytes owned together while one sub-band is dispatched in parallel, with
 /// `W` the pooled per-task workspace handle. Planning and execution share
@@ -85,9 +93,100 @@ pub(in crate::direct_cpu) fn row_dispatch_transient_bytes<J, D, W>(
         .ok_or_else(|| ValidationError::ImageTooLarge.into())
 }
 
+/// Codec-specific payload access for a parallel row attempt.
+pub(in crate::direct_cpu) trait RowPayloads {
+    type Job: CodeBlockRowGeometry;
+    type Data: Sync;
+
+    fn position(&self) -> usize;
+    fn rewind(&mut self, checkpoint: usize);
+    /// Check codec-specific job constraints before considering a serial retry.
+    fn validate_job(_job: &Self::Job) -> Result<()> {
+        Ok(())
+    }
+    /// Borrow the next payload, or decline if the serial reader must assemble it.
+    fn next_for_row(&mut self, job: &Self::Job) -> Result<Option<Self::Data>>;
+}
+
+/// Try disjoint row decoding. Ineligibility leaves the output and the payload
+/// position untouched for serial decoding. Validation and decode errors propagate.
+pub(in crate::direct_cpu) fn try_decode_rows<P: RowPayloads, W: Send>(
+    jobs: &[P::Job],
+    dimensions: (u32, u32),
+    output: &mut [f32],
+    payloads: &mut P,
+    (main, tasks): (W, impl ExactSizeIterator<Item = W>),
+    budget: DirectWorkspaceBudget,
+    decode: impl Fn(&RowJob<'_, P::Job, P::Data>, &mut [f32], &mut W) -> Result<()> + Sync,
+) -> Result<bool> {
+    if tasks.len() == 0 {
+        return Ok(false);
+    }
+    let checkpoint = payloads.position();
+    let width = usize::try_from(dimensions.0).map_err(|_| DecodingError::CodeBlockDecodeFailure)?;
+    if let Some(mut entries) =
+        collect_row_jobs::<P, W>(jobs, dimensions, width, output.len(), payloads, budget)?
+    {
+        entries.sort_unstable_by_key(|entry| (entry.job.output_y(), entry.job.output_x()));
+        let capacity = entries.capacity();
+        if let Some(rows) = carve_rows::<_, _, W>(&entries, output, width, capacity, budget)? {
+            decode_rows(rows, capacity, main, tasks, budget, decode)?;
+            return Ok(true);
+        }
+    }
+    payloads.rewind(checkpoint);
+    Ok(false)
+}
+
+type PayloadRowJob<'p, P> = RowJob<'p, <P as RowPayloads>::Job, <P as RowPayloads>::Data>;
+
+fn collect_row_jobs<'p, P: RowPayloads, W>(
+    jobs: &'p [P::Job],
+    (plan_width, plan_height): (u32, u32),
+    sub_band_width: usize,
+    output_len: usize,
+    payloads: &mut P,
+    budget: DirectWorkspaceBudget,
+) -> Result<Option<alloc::vec::Vec<PayloadRowJob<'p, P>>>> {
+    let mut entries = alloc::vec::Vec::new();
+    crate::try_reserve_decode_elements(&mut entries, jobs.len())?;
+    budget.validate_workspace(row_dispatch_transient_bytes::<P::Job, P::Data, W>(
+        entries.capacity(),
+        0,
+        0,
+    )?)?;
+    for job in jobs {
+        P::validate_job(job)?;
+        let range = checked_sub_band_job_output_range(&SubBandJobOutputRange {
+            output_x: job.output_x(),
+            output_y: job.output_y(),
+            output_stride: job.output_stride(),
+            width: job.width(),
+            height: job.height(),
+            sub_band_width,
+            plan_width,
+            plan_height,
+            output_len,
+        })?;
+        if job.output_stride() != sub_band_width {
+            return Ok(None);
+        }
+        let Some(data) = payloads.next_for_row(job)? else {
+            return Ok(None);
+        };
+        entries.push(RowJob {
+            job,
+            data,
+            start: range.start,
+            end: range.end,
+        });
+    }
+    Ok(Some(entries))
+}
+
 /// Split `output` into one slice per row of code blocks, or `None` when the
 /// jobs, sorted by position, do not form disjoint rows of equal-height blocks.
-pub(in crate::direct_cpu) fn carve_rows<'o, 'j, 'p, J: CodeBlockRowGeometry, D, W>(
+fn carve_rows<'o, 'j, 'p, J: CodeBlockRowGeometry, D, W>(
     entries: &'j [RowJob<'p, J, D>],
     output: &'o mut [f32],
     sub_band_width: usize,
@@ -135,7 +234,7 @@ pub(in crate::direct_cpu) fn carve_rows<'o, 'j, 'p, J: CodeBlockRowGeometry, D, 
 
 /// Decode rows of code blocks on the Rayon pool, each with a pooled task
 /// workspace taken from `main` and `tasks`.
-pub(in crate::direct_cpu) fn decode_rows<J, D, W, F>(
+fn decode_rows<J, D, W, F>(
     rows: alloc::vec::Vec<CodeBlockRow<'_, '_, '_, J, D>>,
     entry_capacity: usize,
     main: W,

@@ -254,19 +254,59 @@ pub(super) fn decode_magnitude_sign_first_row_from_cleanup(
     height: u32,
     stride: u32,
 ) -> Option<()> {
+    decode_magnitude_sign_row_inner::<true>(
+        magsgn,
+        cleanup,
+        decoded_data,
+        v_n_scratch,
+        missing_msbs,
+        width,
+        height,
+        0,
+        stride,
+        0,
+    )
+}
+
+#[expect(
+    clippy::inline_always,
+    clippy::too_many_arguments,
+    reason = "this stable row hot path mirrors the cleanup scan state without packaging transient cursors"
+)]
+#[inline(always)]
+fn decode_magnitude_sign_row_inner<const FIRST: bool>(
+    magsgn: &mut FlatBitReader<'_>,
+    cleanup: &[u16],
+    decoded_data: &mut [u32],
+    v_n_scratch: &mut [u32],
+    missing_msbs: u32,
+    width: u32,
+    height: u32,
+    y: u32,
+    stride: u32,
+    sstr: usize,
+) -> Option<()> {
     let p = 30 - missing_msbs;
     let mmsbp2 = missing_msbs + 2;
+    let row_base = if FIRST { 0 } else { (y >> 1) as usize * sstr };
     let stride = stride as usize;
-    let second_row_present = height > 1;
+    let second_row_present = y + 1 < height;
     let mut prev_v_n = 0u32;
     let mut x = 0u32;
-    let mut sp = 0usize;
+    let mut sp = row_base;
     let mut vp = 0usize;
-    let mut dp = 0usize;
+    let mut dp = y as usize * stride;
 
     while x < width {
         let inf = u32::from(cleanup[sp]);
-        let uq = u32::from(cleanup[sp + 1]);
+        let mut uq = u32::from(cleanup[sp + 1]);
+        if !FIRST {
+            let mut gamma = inf & 0xF0;
+            gamma &= gamma.wrapping_sub(0x10);
+            let mut emax = v_n_scratch[vp] | v_n_scratch[vp + 1];
+            emax = (emax | 2).ilog2();
+            uq += if gamma != 0 { emax } else { 1 };
+        }
         decode_magnitude_sign_pair_from_cleanup(
             magsgn,
             decoded_data,
@@ -308,49 +348,18 @@ pub(super) fn decode_magnitude_sign_row_from_cleanup(
     stride: u32,
     sstr: usize,
 ) -> Option<()> {
-    let p = 30 - missing_msbs;
-    let mmsbp2 = missing_msbs + 2;
-    let row_base = (y >> 1) as usize * sstr;
-    let stride = stride as usize;
-    let mut sp = row_base;
-    let mut vp = 0usize;
-    let mut dp = y as usize * stride;
-    let mut prev_v_n = 0u32;
-    let mut x = 0u32;
-    let second_row_present = y + 1 < height;
-
-    while x < width {
-        let inf = u32::from(cleanup[sp]);
-        let u_q = u32::from(cleanup[sp + 1]);
-        let mut gamma = inf & 0xF0;
-        gamma &= gamma.wrapping_sub(0x10);
-        let mut emax = v_n_scratch[vp] | v_n_scratch[vp + 1];
-        emax = (emax | 2).ilog2();
-        let kappa = if gamma != 0 { emax } else { 1 };
-        let uq = u_q + kappa;
-
-        decode_magnitude_sign_pair_from_cleanup(
-            magsgn,
-            decoded_data,
-            v_n_scratch,
-            inf,
-            uq,
-            mmsbp2,
-            p,
-            width,
-            stride,
-            second_row_present,
-            &mut x,
-            &mut dp,
-            &mut vp,
-            &mut prev_v_n,
-        )?;
-        sp += 2;
-    }
-
-    v_n_scratch[vp] = prev_v_n;
-
-    Some(())
+    decode_magnitude_sign_row_inner::<false>(
+        magsgn,
+        cleanup,
+        decoded_data,
+        v_n_scratch,
+        missing_msbs,
+        width,
+        height,
+        y,
+        stride,
+        sstr,
+    )
 }
 
 #[inline(never)]
@@ -474,16 +483,19 @@ pub(super) fn decode_cleanup_and_magnitude_sign_to_f32<const IRREVERSIBLE_MIDPOI
     magsgn_buffer: &mut Vec<u8>,
     vlc_buffer: &mut Vec<u8>,
 ) -> Option<()> {
-    if !supports_cleanup_to_f32(missing_msbs, width) {
-        return None;
-    }
-    prepare_cleanup_scratch(width, height, sstr, scratch, v_n_scratch)?;
-
-    let consumable = (width as usize)
-        .checked_mul(height as usize)?
-        .checked_mul(4)?;
-    let flat = unstuff_magsgn(&coded_data[..lcup - scup], magsgn_buffer, consumable)?;
-    let flat_vlc = unstuff_vlc(coded_data, lcup, scup, vlc_buffer)?;
+    let DirectCleanupBits { magsgn, vlc } = prepare_direct_cleanup_bits(
+        coded_data,
+        lcup,
+        scup,
+        missing_msbs,
+        width,
+        height,
+        sstr,
+        scratch,
+        v_n_scratch,
+        magsgn_buffer,
+        vlc_buffer,
+    )?;
     let output = simd::FinalOutput::<IRREVERSIBLE_MIDPOINT> {
         coefficient_shift: 31 - u32::from(coded_bitplanes),
         midpoint_scale: crate::math::pow2i(-(31_i32 - i32::from(coded_bitplanes))),
@@ -495,8 +507,8 @@ pub(super) fn decode_cleanup_and_magnitude_sign_to_f32<const IRREVERSIBLE_MIDPOI
         coded_data,
         lcup,
         scup,
-        flat,
-        flat_vlc,
+        magsgn,
+        vlc,
         scratch,
         decoded_data,
         v_n_scratch,
@@ -533,24 +545,27 @@ pub(super) fn decode_cleanup_and_magnitude_sign_direct(
     magsgn_buffer: &mut Vec<u8>,
     vlc_buffer: &mut Vec<u8>,
 ) -> Option<()> {
-    if !supports_cleanup_to_f32(missing_msbs, width) {
-        return None;
-    }
-    prepare_cleanup_scratch(width, height, sstr, scratch, v_n_scratch)?;
-
-    let consumable = (width as usize)
-        .checked_mul(height as usize)?
-        .checked_mul(4)?;
-    let flat = unstuff_magsgn(&coded_data[..lcup - scup], magsgn_buffer, consumable)?;
-    let flat_vlc = unstuff_vlc(coded_data, lcup, scup, vlc_buffer)?;
+    let DirectCleanupBits { magsgn, vlc } = prepare_direct_cleanup_bits(
+        coded_data,
+        lcup,
+        scup,
+        missing_msbs,
+        width,
+        height,
+        sstr,
+        scratch,
+        v_n_scratch,
+        magsgn_buffer,
+        vlc_buffer,
+    )?;
 
     dispatch!(Level::new(), simd => simd::decode_cleanup_and_magnitude_sign_direct_rows(
         simd,
         coded_data,
         lcup,
         scup,
-        flat,
-        flat_vlc,
+        magsgn,
+        vlc,
         scratch,
         decoded_data,
         v_n_scratch,
@@ -561,4 +576,41 @@ pub(super) fn decode_cleanup_and_magnitude_sign_direct(
         sstr,
         simd::SignMagnitude,
     ))
+}
+
+#[cfg(feature = "simd")]
+struct DirectCleanupBits<'m, 'v> {
+    magsgn: &'m [u8],
+    vlc: &'v [u8],
+}
+
+#[cfg(feature = "simd")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the shared direct-cleanup preflight keeps its two output buffers and scratch explicit"
+)]
+fn prepare_direct_cleanup_bits<'m, 'v>(
+    coded_data: &[u8],
+    lcup: usize,
+    scup: usize,
+    missing_msbs: u32,
+    width: u32,
+    height: u32,
+    sstr: usize,
+    scratch: &mut [u16],
+    v_n_scratch: &mut [u32],
+    magsgn_buffer: &'m mut Vec<u8>,
+    vlc_buffer: &'v mut Vec<u8>,
+) -> Option<DirectCleanupBits<'m, 'v>> {
+    if !supports_cleanup_to_f32(missing_msbs, width) {
+        return None;
+    }
+    prepare_cleanup_scratch(width, height, sstr, scratch, v_n_scratch)?;
+    let consumable = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    Some(DirectCleanupBits {
+        magsgn: unstuff_magsgn(&coded_data[..lcup - scup], magsgn_buffer, consumable)?,
+        vlc: unstuff_vlc(coded_data, lcup, scup, vlc_buffer)?,
+    })
 }

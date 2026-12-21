@@ -30,6 +30,7 @@ pub(crate) struct BatchWorker {
     preparation_calls: u64,
     preparation_worker_reuses: u64,
     prepared_plan_decode_calls: u64,
+    native_output_plan_decode_calls: u64,
     allocation_budget: Option<Arc<BatchAllocationBudget>>,
     /// Parallelism one owned-batch image decode may use; set per submission
     /// by the retained scheduler.
@@ -65,6 +66,7 @@ impl BatchWorker {
             preparation_calls: 0,
             preparation_worker_reuses: 0,
             prepared_plan_decode_calls: 0,
+            native_output_plan_decode_calls: 0,
             allocation_budget,
             owned_inner_parallelism: CpuDecodeParallelism::Serial,
             inner_parallel_allowed: true,

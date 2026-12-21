@@ -4,7 +4,9 @@
 
 use alloc::vec::Vec;
 
-use super::super::super::allocation::{checked_add_bytes, checked_element_bytes};
+use super::super::super::allocation::{
+    checked_add_bytes, checked_add_capacity as add_capacity, checked_element_bytes,
+};
 use super::super::super::DwtDecomposition;
 use super::super::accelerator::PreparedComponentTransforms;
 use super::super::coefficient_source::OwnedDwtComponent;
@@ -106,10 +108,6 @@ pub(in crate::j2c::encode::single_tile) fn prepared_transforms_retained_bytes(
         &prepared.decompositions,
         prepared.decompositions.capacity(),
     )
-}
-
-fn add_capacity<T>(bytes: usize, capacity: usize, what: &'static str) -> EncodeResult<usize> {
-    checked_add_bytes(bytes, checked_element_bytes::<T>(capacity, what)?, what)
 }
 
 #[cfg(test)]

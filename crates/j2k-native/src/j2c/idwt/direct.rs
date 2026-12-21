@@ -138,23 +138,277 @@ pub(crate) fn apply_codestream_single_decomposition_idwt_job(
     apply_single_decomposition_idwt_job_with_normalization(job, target, true, parallel)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct CodestreamPyramidLevel<'a> {
+    pub(crate) rect: J2kRect,
+    pub(crate) high: [J2kIdwtBand<'a>; 3],
+}
+
+impl CodestreamPyramidLevel<'static> {
+    pub(crate) const EMPTY: Self = Self {
+        rect: J2kRect {
+            x0: 0,
+            y0: 0,
+            x1: 0,
+            y1: 0,
+        },
+        high: [J2kIdwtBand {
+            rect: J2kRect {
+                x0: 0,
+                y0: 0,
+                x1: 0,
+                y1: 0,
+            },
+            coefficients: &[],
+        }; 3],
+    };
+}
+
+/// Scratch needed when the last two reversible levels can share one pool dispatch.
+pub(crate) fn gray_pyramid_pair_scratch_elements(
+    inner: J2kRect,
+    outer: J2kRect,
+    parallel: bool,
+) -> Result<Option<usize>> {
+    if !parallel {
+        return Ok(None);
+    }
+    super::banded::planned_pair_band_scratch_elements(
+        inner.try_into()?,
+        outer.try_into()?,
+        WaveletTransform::Reversible53,
+    )
+}
+
+/// Reconstruct the levels below a grayscale image's fused output stage.
+/// Both native tiles and retained plans supply packed detail bands. The last
+/// write goes to `output`; previous levels alternate between the two vectors.
+pub(crate) fn apply_codestream_pyramid(
+    initial_ll: J2kIdwtBand<'_>,
+    levels: &[CodestreamPyramidLevel<'_>],
+    output: &mut Vec<f32>,
+    scratch: &mut Vec<f32>,
+    band_scratch: &mut Vec<f32>,
+    parallel: bool,
+    check: impl FnMut() -> Result<()>,
+) -> Result<(J2kRect, usize)> {
+    reconstruct_pyramid(
+        initial_ll,
+        levels,
+        PyramidTarget::Vector(output),
+        scratch,
+        band_scratch,
+        parallel,
+        check,
+    )
+}
+
+/// Later color components can use the consumed coefficient prefix of the previous
+/// plane as their output while component zero's reconstructed LL stays in its vector.
+pub(super) enum PyramidTarget<'a> {
+    Vector(&'a mut Vec<f32>),
+    Prefix(&'a mut [f32]),
+}
+
+impl PyramidTarget<'_> {
+    fn writable(&mut self, len: usize) -> Result<&mut [f32]> {
+        match self {
+            Self::Vector(v) => {
+                super::try_grow_level_buffer(v, len)?;
+                Ok(&mut v[..len])
+            }
+            Self::Prefix(slice) => slice
+                .get_mut(..len)
+                .ok_or_else(|| DecodingError::OutputBufferTooSmall.into()),
+        }
+    }
+    fn samples(&self, len: usize) -> &[f32] {
+        match self {
+            Self::Vector(v) => &v[..len],
+            Self::Prefix(slice) => &slice[..len],
+        }
+    }
+    fn finish(&mut self, len: usize) {
+        if let Self::Vector(v) = self {
+            v.truncate(len);
+        }
+    }
+}
+
+pub(super) fn reconstruct_pyramid(
+    initial_ll: J2kIdwtBand<'_>,
+    levels: &[CodestreamPyramidLevel<'_>],
+    mut output: PyramidTarget<'_>,
+    scratch: &mut Vec<f32>,
+    band_scratch: &mut Vec<f32>,
+    parallel: bool,
+    mut check: impl FnMut() -> Result<()>,
+) -> Result<(J2kRect, usize)> {
+    validate_direct_band(initial_ll)?;
+    let Some((last, prior)) = levels.split_last() else {
+        let count = band_area(initial_ll.rect)?;
+        output
+            .writable(count)?
+            .copy_from_slice(&initial_ll.coefficients[..count]);
+        output.finish(count);
+        return Ok((initial_ll.rect, count));
+    };
+    let pair = match prior.split_last() {
+        Some((inner, preceding)) if parallel => {
+            let low_rect = preceding.last().map_or(initial_ll.rect, |level| level.rect);
+            inner.has_packed_inputs(low_rect)
+                && last.has_packed_inputs(inner.rect)
+                && gray_pyramid_pair_scratch_elements(inner.rect, last.rect, parallel)?.is_some()
+        }
+        _ => false,
+    };
+    let writes = levels.len() - usize::from(pair);
+    let scratch = PyramidTarget::Vector(scratch);
+    let (mut dest, mut previous) = if writes.is_multiple_of(2) {
+        (scratch, output)
+    } else {
+        (output, scratch)
+    };
+    let mut rect = initial_ll.rect;
+    let mut count = band_area(rect)?;
+    let mut written = 0usize;
+    for (index, level) in levels[..writes].iter().enumerate() {
+        check()?;
+        let ll = if index == 0 {
+            initial_ll
+        } else {
+            J2kIdwtBand {
+                rect,
+                coefficients: previous.samples(count),
+            }
+        };
+        #[cfg(feature = "parallel")]
+        if pair && index + 1 == writes {
+            count = band_area(last.rect)?;
+            apply_pyramid_pair(ll, [*level, *last], dest.writable(count)?, band_scratch)?;
+            dest.finish(count);
+            return Ok((last.rect, written.saturating_add(count)));
+        }
+        rect = level.rect;
+        count = band_area(rect)?;
+        apply_pyramid_level(*level, ll, dest.writable(count)?, band_scratch, parallel)?;
+        written = written.saturating_add(count);
+        (dest, previous) = (previous, dest);
+    }
+    previous.finish(count);
+    Ok((rect, written))
+}
+
+impl<'a> CodestreamPyramidLevel<'a> {
+    #[cfg(feature = "parallel")]
+    fn packed_highs(self) -> Result<(IntRect, [&'a [f32]; 3])> {
+        Ok((
+            self.rect.try_into()?,
+            self.high.map(|band| band.coefficients),
+        ))
+    }
+
+    /// The paired kernel reads packed bands directly. A windowed band uses
+    /// the single-level kernel, which maps samples through its own rectangle.
+    fn has_packed_inputs(&self, ll: J2kRect) -> bool {
+        let Ok(rect) = IntRect::try_from(self.rect) else {
+            return false;
+        };
+        let [low, hl, lh, hh] = packed_band_rects(rect);
+        ll == low.into()
+            && self
+                .high
+                .iter()
+                .zip([hl, lh, hh])
+                .all(|(band, rect)| band.rect == rect.into() && validate_direct_band(*band).is_ok())
+    }
+}
+
+fn band_area(rect: J2kRect) -> Result<usize> {
+    checked_decode_usize_product2(rect.width() as usize, rect.height() as usize)
+}
+
+#[cfg(feature = "parallel")]
+fn apply_pyramid_pair(
+    ll: J2kIdwtBand<'_>,
+    levels: [CodestreamPyramidLevel<'_>; 2],
+    target: &mut [f32],
+    band_scratch: &mut Vec<f32>,
+) -> Result<()> {
+    super::banded::filter_2d_banded_pair_from_bands(
+        ll.coefficients,
+        [levels[0].packed_highs()?, levels[1].packed_highs()?],
+        target,
+        band_scratch,
+        WaveletTransform::Reversible53,
+        crate::j2c::mct::SampleShift::Copy,
+    )
+}
+
+fn apply_pyramid_level(
+    level: CodestreamPyramidLevel<'_>,
+    ll: J2kIdwtBand<'_>,
+    target: &mut [f32],
+    band_scratch: &mut Vec<f32>,
+    parallel: bool,
+) -> Result<()> {
+    let job = J2kSingleDecompositionIdwtJob {
+        rect: level.rect,
+        transform: J2kWaveletTransform::Reversible53,
+        ll,
+        hl: level.high[0],
+        lh: level.high[1],
+        hh: level.high[2],
+    };
+    let rect = validated_job_rect(&job)?;
+    apply_single_decomposition_idwt_job_with_scratch(
+        job,
+        rect,
+        target,
+        band_scratch,
+        true,
+        parallel,
+    )
+}
+
 fn apply_single_decomposition_idwt_job_with_normalization(
     job: J2kSingleDecompositionIdwtJob<'_>,
     target: &mut Vec<f32>,
     openjpeg_codestream: bool,
     parallel: bool,
 ) -> Result<()> {
-    let rect = int_rect_from_public(job.rect);
-    validate_direct_band(job.ll)?;
-    validate_direct_band(job.hl)?;
-    validate_direct_band(job.lh)?;
-    validate_direct_band(job.hh)?;
+    let rect = validated_job_rect(&job)?;
+    let mut band_scratch = Vec::new();
+    let count = band_area(job.rect)?;
+    super::try_grow_level_buffer(target, count)?;
+    apply_single_decomposition_idwt_job_with_scratch(
+        job,
+        rect,
+        &mut target[..count],
+        &mut band_scratch,
+        openjpeg_codestream,
+        parallel,
+    )?;
+    target.truncate(count);
+    Ok(())
+}
 
-    target.clear();
-    let required_len =
-        checked_decode_usize_product2(rect.width() as usize, rect.height() as usize)?;
-    try_resize_decode_elements(target, required_len, 0.0)?;
+fn validated_job_rect(job: &J2kSingleDecompositionIdwtJob<'_>) -> Result<IntRect> {
+    let rect = IntRect::try_from(job.rect)?;
+    for band in [job.ll, job.hl, job.lh, job.hh] {
+        validate_direct_band(band)?;
+    }
+    Ok(rect)
+}
 
+fn apply_single_decomposition_idwt_job_with_scratch(
+    job: J2kSingleDecompositionIdwtJob<'_>,
+    rect: IntRect,
+    target: &mut [f32],
+    band_scratch: &mut Vec<f32>,
+    openjpeg_codestream: bool,
+    parallel: bool,
+) -> Result<()> {
     let transform = WaveletTransform::from(job.transform);
     if use_banded(rect.width() as usize, rect.height() as usize) {
         let bands = [job.ll, job.hl, job.lh, job.hh];
@@ -162,7 +416,7 @@ fn apply_single_decomposition_idwt_job_with_normalization(
         if bands
             .iter()
             .zip(packed)
-            .all(|(band, packed)| int_rect_from_public(band.rect) == packed)
+            .all(|(band, packed)| band.rect == packed.into())
         {
             // Every band is exactly the packed sub-band of this level, so
             // the windowed interleave below reads the same samples the
@@ -172,12 +426,11 @@ fn apply_single_decomposition_idwt_job_with_normalization(
             } else {
                 j2k_codec_math::dwt::DWT97_INV_KAPPA_F32
             };
-            let mut band_scratch = Vec::new();
             return filter_2d_banded_from_bands(
                 rect,
                 bands.map(|band| band.coefficients),
                 target,
-                &mut band_scratch,
+                band_scratch,
                 transform,
                 high_pass,
                 parallel,
@@ -185,10 +438,10 @@ fn apply_single_decomposition_idwt_job_with_normalization(
         }
     }
     interleave_samples_roi(
-        direct_coefficient_source(job.ll),
-        direct_coefficient_source(job.hl),
-        direct_coefficient_source(job.lh),
-        direct_coefficient_source(job.hh),
+        direct_coefficient_source(job.ll)?,
+        direct_coefficient_source(job.hl)?,
+        direct_coefficient_source(job.lh)?,
+        direct_coefficient_source(job.hh)?,
         target,
         rect,
     );
@@ -205,7 +458,7 @@ fn apply_single_decomposition_idwt_job_with_normalization(
 }
 
 fn validate_direct_band(band: J2kIdwtBand<'_>) -> Result<()> {
-    let rect = int_rect_from_public(band.rect);
+    let rect = IntRect::try_from(band.rect)?;
     let required_len = rect
         .width()
         .checked_mul(rect.height())
@@ -217,13 +470,13 @@ fn validate_direct_band(band: J2kIdwtBand<'_>) -> Result<()> {
     Ok(())
 }
 
-fn direct_coefficient_source(band: J2kIdwtBand<'_>) -> CoefficientSource<'_> {
-    let rect = int_rect_from_public(band.rect);
-    CoefficientSource::new(band.coefficients, rect, rect.width())
-}
-
-fn int_rect_from_public(rect: J2kRect) -> IntRect {
-    IntRect::from_ltrb(rect.x0, rect.y0, rect.x1, rect.y1)
+fn direct_coefficient_source(band: J2kIdwtBand<'_>) -> Result<CoefficientSource<'_>> {
+    let rect = IntRect::try_from(band.rect)?;
+    Ok(CoefficientSource::new(
+        band.coefficients,
+        rect,
+        rect.width(),
+    ))
 }
 
 fn single_decomposition_job<'a>(

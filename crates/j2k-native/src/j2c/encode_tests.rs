@@ -15,9 +15,8 @@ use super::{
     ht_layer_contributions, ht_target_coding_passes_for_options, prepare_subband,
     prepared_subband_from_preencoded_owned, public_sub_band_type, quantize,
     validate_packet_header_marker_payloads, validate_precomputed_dwt97_geometry,
-    validate_precomputed_dwt_geometry, BlockCodingMode, ClassicSegmentAssignmentCandidate,
-    CpuOnlyJ2kEncodeStageAccelerator, EncodeOptions, EncodedHtJ2kCodeBlock,
-    HtSegmentAssignmentCandidate, J2kEncodeStageAccelerator, J2kForwardDwt53Level,
+    validate_precomputed_dwt_geometry, BlockCodingMode, CpuOnlyJ2kEncodeStageAccelerator,
+    EncodeOptions, EncodedHtJ2kCodeBlock, J2kEncodeStageAccelerator, J2kForwardDwt53Level,
     J2kForwardDwt53Output, J2kForwardDwt97Level, J2kForwardDwt97Output, J2kSubBandType,
     PrecomputedHtj2k53Component, PrecomputedHtj2k53Image, PrecomputedHtj2k97Component,
     PrecomputedHtj2k97Image, PreencodedHtj2k97CodeBlock, PreencodedHtj2k97CompactCodeBlock,
@@ -26,7 +25,7 @@ use super::{
     PreencodedHtj2k97Component, PreencodedHtj2k97Image, PreencodedHtj2k97Resolution,
     PreencodedHtj2k97Subband, PreparedCodeBlockCoefficients, PrequantizedHtj2k97Component,
     PrequantizedHtj2k97Image, PrequantizedHtj2k97Resolution, PrequantizedHtj2k97Subband,
-    QuantStepSize, SubBandType, HT_CPU_PARALLEL_FALLBACK_MIN_JOBS,
+    QuantStepSize, SegmentAssignmentCandidate, SubBandType, HT_CPU_PARALLEL_FALLBACK_MIN_JOBS,
 };
 use crate::{DecodeSettings, EncodeError, Image, PrequantizedHtj2k97CodeBlock};
 use alloc::{vec, vec::Vec};
@@ -2464,19 +2463,19 @@ fn native_htj2k_roundtrips_four_component_lossless() {
 #[test]
 fn classic_pcrd_assigns_limited_budget_by_distortion_slope() {
     let candidates = vec![
-        ClassicSegmentAssignmentCandidate {
+        SegmentAssignmentCandidate {
             block_index: 0,
             segment_index: 0,
             rate: 500,
             distortion_delta: 500.0,
         },
-        ClassicSegmentAssignmentCandidate {
+        SegmentAssignmentCandidate {
             block_index: 1,
             segment_index: 0,
             rate: 700,
             distortion_delta: 7_000.0,
         },
-        ClassicSegmentAssignmentCandidate {
+        SegmentAssignmentCandidate {
             block_index: 2,
             segment_index: 0,
             rate: 600,
@@ -2496,7 +2495,7 @@ fn classic_pcrd_assigns_limited_budget_by_distortion_slope() {
 
 #[test]
 fn classic_pcrd_allows_byte_target_tolerance_for_first_legal_truncation() {
-    let candidates = vec![ClassicSegmentAssignmentCandidate {
+    let candidates = vec![SegmentAssignmentCandidate {
         block_index: 0,
         segment_index: 0,
         rate: 300,
@@ -2512,19 +2511,19 @@ fn classic_pcrd_allows_byte_target_tolerance_for_first_legal_truncation() {
 #[test]
 fn classic_pcrd_does_not_spend_budget_on_non_prefix_segments() {
     let candidates = vec![
-        ClassicSegmentAssignmentCandidate {
+        SegmentAssignmentCandidate {
             block_index: 0,
             segment_index: 0,
             rate: 1_000,
             distortion_delta: 1_000.0,
         },
-        ClassicSegmentAssignmentCandidate {
+        SegmentAssignmentCandidate {
             block_index: 0,
             segment_index: 1,
             rate: 500,
             distortion_delta: 10_000.0,
         },
-        ClassicSegmentAssignmentCandidate {
+        SegmentAssignmentCandidate {
             block_index: 1,
             segment_index: 0,
             rate: 300,
@@ -2545,19 +2544,19 @@ fn classic_pcrd_does_not_spend_budget_on_non_prefix_segments() {
 #[test]
 fn ht_layer_assignment_uses_segment_budget_before_block_index() {
     let candidates = vec![
-        HtSegmentAssignmentCandidate {
+        SegmentAssignmentCandidate {
             block_index: 0,
             segment_index: 0,
             rate: 900,
             distortion_delta: 900.0,
         },
-        HtSegmentAssignmentCandidate {
+        SegmentAssignmentCandidate {
             block_index: 1,
             segment_index: 0,
             rate: 200,
             distortion_delta: 2_000.0,
         },
-        HtSegmentAssignmentCandidate {
+        SegmentAssignmentCandidate {
             block_index: 2,
             segment_index: 0,
             rate: 200,
@@ -2578,13 +2577,13 @@ fn ht_layer_assignment_uses_segment_budget_before_block_index() {
 #[test]
 fn ht_layer_assignment_keeps_refinement_after_cleanup() {
     let candidates = vec![
-        HtSegmentAssignmentCandidate {
+        SegmentAssignmentCandidate {
             block_index: 0,
             segment_index: 0,
             rate: 200,
             distortion_delta: 2_000.0,
         },
-        HtSegmentAssignmentCandidate {
+        SegmentAssignmentCandidate {
             block_index: 0,
             segment_index: 1,
             rate: 50,
@@ -2605,13 +2604,13 @@ fn ht_layer_assignment_keeps_refinement_after_cleanup() {
 #[test]
 fn ht_layer_assignment_uses_pass_slopes_without_breaking_dependencies() {
     let candidates = vec![
-        HtSegmentAssignmentCandidate {
+        SegmentAssignmentCandidate {
             block_index: 0,
             segment_index: 0,
             rate: 700,
             distortion_delta: 2_000.0,
         },
-        HtSegmentAssignmentCandidate {
+        SegmentAssignmentCandidate {
             block_index: 0,
             segment_index: 1,
             rate: 100,
@@ -2632,13 +2631,13 @@ fn ht_layer_assignment_uses_pass_slopes_without_breaking_dependencies() {
 #[test]
 fn ht_layer_assignment_prefers_the_highest_legal_slope() {
     let candidates = vec![
-        HtSegmentAssignmentCandidate {
+        SegmentAssignmentCandidate {
             block_index: 0,
             segment_index: 0,
             rate: 700,
             distortion_delta: 20.0,
         },
-        HtSegmentAssignmentCandidate {
+        SegmentAssignmentCandidate {
             block_index: 1,
             segment_index: 0,
             rate: 700,

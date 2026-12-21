@@ -12,6 +12,7 @@ use super::{
     Result, SubBand, SubBandDecodeParameters, Tile, ValidationError, Vec,
 };
 use crate::j2c::rect::IntRect;
+use crate::j2c::reversible_range;
 use crate::j2c::roi::tile_intersects_output_region;
 use crate::{
     HtCodeBlockPayloadRanges, J2kClassicCodeBlockPayload, J2kCodestreamRange, J2kDirectRgbaPlan,
@@ -29,15 +30,8 @@ pub(super) use self::classic::{
 };
 mod color;
 pub(crate) use self::color::{build_component_grid_color_plan, build_direct_color_plan};
-mod referenced_color;
-pub(crate) use self::referenced_color::{
-    build_referenced_classic_color_plan, build_referenced_classic_rgba_plan,
-    build_referenced_htj2k_color_plan, build_referenced_htj2k_rgba_plan,
-};
-mod referenced_grayscale;
-pub(crate) use self::referenced_grayscale::{
-    build_referenced_classic_grayscale_plan, build_referenced_htj2k_grayscale_plan,
-};
+mod referenced;
+pub(crate) use referenced::{ReferencedLayout, ReferencedPlanInput};
 mod storage;
 use self::storage::build_component_plan_from_storage;
 use self::storage::sub_band::{strip_classic_payload_owners, validate_ht_payload_records};
@@ -81,23 +75,17 @@ impl ClassicPayloadCollector<'_> {
     }
 }
 
-/// Check the tile headers already parsed for the plan, including
-/// overrides in tile-parts, without parsing the codestream a second time.
-fn parse_plan_tiles<'s, 'a>(
-    reader: &mut BitReader<'a>,
-    header: &'s Header<'a>,
-    retained_image_bytes: usize,
-) -> Result<tile::PlanTiles<'s, 'a>> {
-    let tiles = tile::for_plan(reader, header, retained_image_bytes)?;
-    if !tiles
-        .iter()
-        .all(crate::j2c::reversible_range::tile_transforms_proven_f32_exact)
-    {
+/// Refuses a stream any of whose tiles the image decoder doesn't prove exact
+/// in `f32`. Every plan builder calls it on the tiles it parses, before its
+/// own checks, so that a stream no plan may take is refused as such whatever
+/// its tile and component layout, rather than for that layout.
+fn require_f32_exact_transforms(tiles: &[Tile<'_>]) -> Result<()> {
+    if !reversible_range::tiles_transforms_proven_f32_exact(tiles) {
         bail!(DecodingError::UnsupportedFeature(
-            crate::j2c::PLAN_TRANSFORMS_NOT_EXACT
+            reversible_range::PLAN_TRANSFORMS_NOT_EXACT
         ));
     }
-    Ok(tiles)
+    Ok(())
 }
 
 fn build_and_parse_direct_tile_metadata<'a>(
@@ -107,6 +95,16 @@ fn build_and_parse_direct_tile_metadata<'a>(
     storage: &mut DecompositionStorage<'a>,
     decode_region: Option<super::OutputRegion>,
 ) -> Result<()> {
+    // Every plan's tiles pass here. Plans run the reversible transforms in
+    // `f32` with no check of the decoded coefficients, so they take only
+    // tiles whose `f32` transforms the image decoder proves exact; it takes
+    // the others with its data check or with integers. The builders check
+    // every tile they parse first (`require_f32_exact_transforms`).
+    if !reversible_range::tile_transforms_proven_f32_exact(tile) {
+        bail!(DecodingError::UnsupportedFeature(
+            reversible_range::PLAN_TRANSFORMS_NOT_EXACT
+        ));
+    }
     let selection = match decode_region {
         Some(output_region) => build::select_region_precincts(
             tile,
@@ -176,7 +174,8 @@ fn build_direct_grayscale_plan_inner<'a>(
     classic_payloads: Option<&mut ClassicPayloadCollector<'_>>,
 ) -> Result<J2kDirectGrayscalePlan> {
     let mut reader = BitReader::with_cancellation(data, ctx.operation_control().cancellation());
-    let tiles = parse_plan_tiles(&mut reader, header, retained_image_bytes)?;
+    let tiles = tile::for_plan(&mut reader, header, retained_image_bytes)?;
+    require_f32_exact_transforms(&tiles)?;
 
     if tiles.len() != 1 {
         bail!(DecodingError::DirectPlanUnsupported(

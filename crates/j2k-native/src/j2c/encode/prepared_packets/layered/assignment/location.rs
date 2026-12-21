@@ -3,64 +3,50 @@
 //! Checked lookup of layered packet segment-assignment destinations.
 
 use super::super::super::super::{
-    ClassicSegmentLocation, HtSegmentLocation, LayeredPreparedBlock, LayeredPreparedPacket,
-    NativeEncodePipelineError, NativeEncodePipelineResult,
+    LayeredPreparedBlock, LayeredPreparedPacket, NativeEncodePipelineError,
+    NativeEncodePipelineResult, SegmentLocation,
 };
 
-pub(super) fn classic_segment_layer_mut<'a>(
-    layered_packets: &'a mut [LayeredPreparedPacket],
-    location: &ClassicSegmentLocation,
+pub(super) fn segment_layer_mut<'a>(
+    packets: &'a mut [LayeredPreparedPacket],
+    location: &SegmentLocation,
+    mode: super::BlockCodingMode,
 ) -> NativeEncodePipelineResult<&'a mut usize> {
-    let block = layered_packets
+    use super::BlockCodingMode::{Classic, HighThroughput};
+    macro_rules! mismatch {
+        ($index:literal) => {
+            NativeEncodePipelineError::internal_invariant(match mode {
+                Classic => concat!("classic PCRD ", $index, " index mismatch"),
+                HighThroughput => concat!("HTJ2K ", $index, " index mismatch"),
+            })
+        };
+    }
+    let block = packets
         .get_mut(location.packet_idx)
-        .ok_or_else(|| {
-            NativeEncodePipelineError::internal_invariant("classic PCRD packet index mismatch")
-        })?
+        .ok_or_else(|| mismatch!("packet"))?
         .subbands
         .get_mut(location.subband_idx)
-        .ok_or_else(|| {
-            NativeEncodePipelineError::internal_invariant("classic PCRD subband index mismatch")
-        })?
+        .ok_or_else(|| mismatch!("subband"))?
         .blocks
         .get_mut(location.block_idx)
-        .ok_or_else(|| {
-            NativeEncodePipelineError::internal_invariant("classic PCRD block index mismatch")
-        })?;
-    let LayeredPreparedBlock::Classic { segment_layers, .. } = block else {
-        return Err(NativeEncodePipelineError::internal_invariant(
-            "classic PCRD assignment referenced HT block",
-        ));
+        .ok_or_else(|| mismatch!("block"))?;
+    let layers = match (mode, block) {
+        (Classic, LayeredPreparedBlock::Classic { segment_layers, .. })
+        | (HighThroughput, LayeredPreparedBlock::HighThroughput { segment_layers, .. }) => {
+            segment_layers
+        }
+        (Classic, _) => {
+            return Err(NativeEncodePipelineError::internal_invariant(
+                "classic PCRD assignment referenced HT block",
+            ))
+        }
+        (HighThroughput, _) => {
+            return Err(NativeEncodePipelineError::internal_invariant(
+                "HTJ2K segment assignment referenced classic block",
+            ))
+        }
     };
-    segment_layers.get_mut(location.segment_idx).ok_or_else(|| {
-        NativeEncodePipelineError::internal_invariant("classic PCRD segment index mismatch")
-    })
-}
-
-pub(super) fn ht_segment_layer_mut<'a>(
-    layered_packets: &'a mut [LayeredPreparedPacket],
-    location: &HtSegmentLocation,
-) -> NativeEncodePipelineResult<&'a mut usize> {
-    let block = layered_packets
-        .get_mut(location.packet_idx)
-        .ok_or_else(|| {
-            NativeEncodePipelineError::internal_invariant("HTJ2K packet index mismatch")
-        })?
-        .subbands
-        .get_mut(location.subband_idx)
-        .ok_or_else(|| {
-            NativeEncodePipelineError::internal_invariant("HTJ2K subband index mismatch")
-        })?
-        .blocks
-        .get_mut(location.block_idx)
-        .ok_or_else(|| {
-            NativeEncodePipelineError::internal_invariant("HTJ2K block index mismatch")
-        })?;
-    let LayeredPreparedBlock::HighThroughput { segment_layers, .. } = block else {
-        return Err(NativeEncodePipelineError::internal_invariant(
-            "HTJ2K segment assignment referenced classic block",
-        ));
-    };
-    segment_layers.get_mut(location.segment_idx).ok_or_else(|| {
-        NativeEncodePipelineError::internal_invariant("HTJ2K segment index mismatch")
-    })
+    layers
+        .get_mut(location.segment_idx)
+        .ok_or_else(|| mismatch!("segment"))
 }

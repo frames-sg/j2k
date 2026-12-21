@@ -185,17 +185,43 @@ pub(super) struct CodProfile {
     pub(super) decomposition_levels: u8,
     pub(super) code_block_width_exp: u8,
     pub(super) code_block_height_exp: u8,
+    /// 0x40, the HT code-block style bit, when native inspection reports the
+    /// codestream as HTJ2K; 0 otherwise.
     pub(super) code_block_style: u8,
+    /// 1 when every component uses the reversible 5/3 wavelet, else 0.
     pub(super) transform: u8,
 }
 
+/// The coding style the decoder uses for `codestream`: everything but
+/// `Scod` from the native inspection of its main header, which reads it as
+/// the decoder does.
 pub(super) fn cod_profile(codestream: &[u8]) -> Result<CodProfile, String> {
-    // The comparison tool diagnoses malformed markers after SOC itself.
-    // Checking for SIZ here would misreport them as a missing SOC.
-    if !codestream.starts_with(&[0xff, 0x4f]) {
-        return Err("codestream is missing SOC marker".to_string());
-    }
+    let header = j2k_native::inspect_j2k_codestream_header(codestream)
+        .map_err(|error| format!("inspect codestream header: {error}"))?;
+    let style = j2k_native::inspect_j2k_coding_style(codestream)
+        .map_err(|error| format!("inspect COD: {error}"))?;
+    let stored_exponent = |size: u32| {
+        u8::try_from(size.trailing_zeros().saturating_sub(2))
+            .map_err(|_| "code-block size out of range".to_string())
+    };
+    Ok(CodProfile {
+        scod: main_header_scod(codestream)?,
+        progression_order: style.progression_order,
+        decomposition_levels: style.decomposition_levels,
+        code_block_width_exp: stored_exponent(style.code_block_size.0)?,
+        code_block_height_exp: stored_exponent(style.code_block_size.1)?,
+        code_block_style: if header.high_throughput { 0x40 } else { 0 },
+        transform: u8::from(header.reversible),
+    })
+}
+
+/// `Scod` of the main-header COD the decoder uses: the last one before the
+/// first SOT. FF30 to FF3F have no segment (ITU-T T.800 A.1.4). Native
+/// inspection reports every other COD field; precincts, SOP and EPH are not
+/// in its public results.
+fn main_header_scod(codestream: &[u8]) -> Result<u8, String> {
     let mut offset = 2_usize;
+    let mut scod = None;
     while offset
         .checked_add(2)
         .is_some_and(|end| end <= codestream.len())
@@ -206,17 +232,22 @@ pub(super) fn cod_profile(codestream: &[u8]) -> Result<CodProfile, String> {
         let marker = codestream[offset + 1];
         offset += 2;
         match marker {
+            0x30..=0x3F => {}
+            0x90 => return scod.ok_or_else(|| "codestream is missing COD marker".to_string()),
             0x52 => {
                 let payload = codestream_segment_payload(codestream, &mut offset, "COD")?;
-                return parse_cod_profile(payload);
+                scod = Some(
+                    *payload
+                        .first()
+                        .ok_or_else(|| "COD payload is empty".to_string())?,
+                );
             }
-            0x90 | 0x93 | 0xD9 => break,
             _ => {
                 let _ = codestream_segment_payload(codestream, &mut offset, "marker segment")?;
             }
         }
     }
-    Err("codestream is missing COD marker".to_string())
+    Err("codestream main header has no SOT marker".to_string())
 }
 
 pub(super) fn codestream_segment_payload<'a>(
@@ -243,21 +274,6 @@ pub(super) fn codestream_segment_payload<'a>(
     }
     *offset = segment_end;
     Ok(&codestream[payload_start..segment_end])
-}
-
-pub(super) fn parse_cod_profile(payload: &[u8]) -> Result<CodProfile, String> {
-    if payload.len() < 10 {
-        return Err("COD payload is shorter than the fixed profile fields".to_string());
-    }
-    Ok(CodProfile {
-        scod: payload[0],
-        progression_order: payload[1],
-        decomposition_levels: payload[5],
-        code_block_width_exp: payload[6],
-        code_block_height_exp: payload[7],
-        code_block_style: payload[8],
-        transform: payload[9],
-    })
 }
 
 pub(super) fn decode_encoded_output(path: &Path, case: &ImageCase) -> Result<Vec<u8>, String> {

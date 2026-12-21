@@ -34,6 +34,27 @@ pub(crate) const fn ceil_log2_u32(value: u32) -> u8 {
     }
 }
 
+#[expect(
+    clippy::inline_always,
+    reason = "shared integer division primitive is used in reversible transform hot loops"
+)]
+#[inline(always)]
+pub(crate) fn floor_div_i64(numerator: i64, denominator: i64) -> i64 {
+    debug_assert!(denominator > 0);
+    let quotient = numerator / denominator;
+    let remainder = numerator % denominator;
+    if remainder != 0 && remainder < 0 {
+        quotient - 1
+    } else {
+        quotient
+    }
+}
+
+/// Read `f32` storage whose bits retain signed 32-bit integers.
+pub(crate) fn stored_i32_bits(row: &[f32]) -> &[i32] {
+    bytemuck::cast_slice(row)
+}
+
 #[cfg(feature = "simd")]
 mod inner {
     use super::SIMD_WIDTH;
@@ -915,6 +936,43 @@ pub(crate) use inner::{dispatch, f32x8, Level, ScalarSimd, Simd};
 #[cfg(feature = "simd")]
 pub(crate) use inner::{dispatch, f32x8, Level, Simd};
 
+#[expect(
+    clippy::inline_always,
+    reason = "inlined into each SIMD dispatch target"
+)]
+#[inline(always)]
+pub(crate) fn simd_lift_predict<S: Simd>(
+    low: f32x8<S>,
+    next: f32x8<S>,
+    high: f32x8<S>,
+    coefficient: f32x8<S>,
+) -> f32x8<S> {
+    (low + low.slide::<1>(next)).mul_add(coefficient, high)
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "inlined into each SIMD dispatch target"
+)]
+#[inline(always)]
+pub(crate) fn simd_lift_update<S: Simd>(
+    previous: f32x8<S>,
+    high: f32x8<S>,
+    low: f32x8<S>,
+    coefficient: f32x8<S>,
+) -> f32x8<S> {
+    (previous.slide::<7>(high) + high).mul_add(coefficient, low)
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "inlined into each SIMD dispatch target"
+)]
+#[inline(always)]
+pub(crate) fn simd_lift_mirror<S: Simd>(high: f32x8<S>) -> f32x8<S> {
+    high.slide::<1>(high)
+}
+
 /// Runs `f` inside a `dispatch!`, for crates above this one that convert
 /// decoded samples: the loops `f` runs, and the rounding in them, compile at
 /// the CPU's widest SIMD level instead of calling the C library per sample
@@ -1028,7 +1086,7 @@ pub(crate) struct SimdBuffer<const N: usize> {
     original_len: usize,
 }
 
-crate::move_only::assert_move_only!(SimdBuffer<8>);
+j2k_types::assert_move_only!(SimdBuffer<8>);
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SimdBufferAllocationError;

@@ -50,17 +50,39 @@ pub(super) fn validate_single_layer_packet_input(
     Ok(())
 }
 
-pub(super) fn try_precomputed_options(
+/// The option checks every coefficient-input route shares, for the options the
+/// coefficient image already decides.
+///
+/// Its metadata carries no component quantization profile. A caller's
+/// `component_sampling` may restate the image's own SIZ sampling, which is
+/// accepted; any other value is invalid input. No route ignores it.
+pub(super) fn validate_coefficient_input_options(
     options: &EncodeOptions,
-    sampling: impl ExactSizeIterator<Item = (u8, u8)>,
-    mode: PrecomputedOptionMode,
-    tracker: &mut ConstructionTracker<'_, '_>,
-) -> NativeEncodePipelineResult<EncodeOptions> {
+    image_sampling: impl ExactSizeIterator<Item = (u8, u8)>,
+) -> NativeEncodePipelineResult<()> {
     if options.irreversible_quantization_profile.is_some() {
         return Err(NativeEncodePipelineError::unsupported(
             "component quantization profiles are not supported for precomputed coefficient input",
         ));
     }
+    if let Some(requested) = options.component_sampling.as_deref() {
+        if requested.len() != image_sampling.len() || !requested.iter().copied().eq(image_sampling)
+        {
+            return Err(NativeEncodePipelineError::invalid_input(
+                "component sampling differs from the coefficient image's sampling",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn try_precomputed_options(
+    options: &EncodeOptions,
+    sampling: impl ExactSizeIterator<Item = (u8, u8)> + Clone,
+    mode: PrecomputedOptionMode,
+    tracker: &mut ConstructionTracker<'_, '_>,
+) -> NativeEncodePipelineResult<EncodeOptions> {
+    validate_coefficient_input_options(options, sampling.clone())?;
     let sampling_count = sampling.len();
     let quality_layer_byte_targets = tracker.try_copy_slice(
         &options.quality_layer_byte_targets,

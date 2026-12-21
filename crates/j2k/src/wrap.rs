@@ -5,8 +5,9 @@ use alloc::vec::Vec;
 use j2k_core::{Colorspace, CompressedPayloadKind, CompressedTransferSyntax, Unsupported};
 
 use crate::{
-    parse::parse_image_info, J2kChannelDefinition, J2kColorSpec, J2kComponentMapping, J2kError,
-    J2kFileMetadata, J2kPaletteMetadata,
+    parse::{file_kind_for_codestream, parse_image_info},
+    J2kChannelDefinition, J2kColorSpec, J2kComponentMapping, J2kError, J2kFileMetadata,
+    J2kPaletteMetadata,
 };
 
 mod allocation;
@@ -269,18 +270,17 @@ fn validate_wrapper_kind(
         transfer_syntax,
         CompressedTransferSyntax::HtJpeg2000Lossless | CompressedTransferSyntax::HtJpeg2000Lossy
     );
-    match (payload_kind, htj2k) {
-        (CompressedPayloadKind::Jp2File, false) | (CompressedPayloadKind::JphFile, true) => Ok(()),
-        (CompressedPayloadKind::Jp2File, true) => Err(J2kError::Unsupported(Unsupported {
-            what: "HTJ2K codestreams should be wrapped as JPH files",
-        })),
-        (CompressedPayloadKind::JphFile, false) => Err(J2kError::Unsupported(Unsupported {
-            what: "JPH wrapping requires an HTJ2K codestream",
-        })),
-        _ => Err(J2kError::Unsupported(Unsupported {
-            what: "JP2/JPH wrapping requires Jp2File or JphFile output",
-        })),
-    }
+    let what = match payload_kind {
+        CompressedPayloadKind::Jp2File | CompressedPayloadKind::JphFile
+            if payload_kind == file_kind_for_codestream(htj2k) =>
+        {
+            return Ok(());
+        }
+        CompressedPayloadKind::Jp2File => "HTJ2K codestreams should be wrapped as JPH files",
+        CompressedPayloadKind::JphFile => "JPH wrapping requires an HTJ2K codestream",
+        _ => "JP2/JPH wrapping requires Jp2File or JphFile output",
+    };
+    Err(J2kError::Unsupported(Unsupported { what }))
 }
 
 fn file_color_spec_from_inspected_colr(color_spec: &J2kColorSpec) -> Option<J2kFileColorSpec<'_>> {

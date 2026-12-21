@@ -25,12 +25,12 @@ use compatibility::{semver_check_args, semver_check_release_type};
 
 const CARGO_SEMVER_CHECKS_VERSION: &str = "0.51.0";
 const SEMVER_TOOLCHAIN: &str = "1.99.0";
-const SEMVER_BASELINE_VERSION: &str = "0.14.0";
-const SEMVER_BASELINE_TAG: &str = "v0.14.0";
-const SEMVER_BASELINE_COMMIT: &str = "958fa93ff743714435dcfc0416c80210e1fb38d0";
+const SEMVER_BASELINE_VERSION: &str = "0.15.0";
+const SEMVER_BASELINE_TAG: &str = "v0.15.0";
+const SEMVER_BASELINE_COMMIT: &str = "0fc969a179140c70fab74c23bb1a49108327892d";
 const API_DIFF_REPORT: &str =
-    "xtask/release-evidence/public-api/reviewed-public-api-diff-0.15.0.md";
-const API_REVIEW_CONFIG: &str = "xtask/release-evidence/public-api/public-api-review-0.15.0.yml";
+    "xtask/release-evidence/public-api/reviewed-public-api-diff-0.15.1.md";
+const API_REVIEW_CONFIG: &str = "xtask/release-evidence/public-api/public-api-review-0.15.1.yml";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct BaselineTransition<'a> {
@@ -46,6 +46,7 @@ const SEMVER_BASELINE_PACKAGES: &[&str] = &[
     "j2k-core",
     "j2k-codec-math",
     "j2k-jpeg",
+    "j2k-jpegls",
     "j2k-tilecodec",
     "j2k-jpeg-metal",
     "j2k-metal",
@@ -68,7 +69,7 @@ const SEMVER_BASELINE_PACKAGES: &[&str] = &[
     "j2k-mpsgraph-support",
 ];
 
-const SEMVER_NEW_PACKAGES: &[&str] = &["j2k-jpegls"];
+const SEMVER_NEW_PACKAGES: &[&str] = &[];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 struct Version {

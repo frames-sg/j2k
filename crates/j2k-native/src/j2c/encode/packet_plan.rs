@@ -21,26 +21,30 @@ use progression::sort_packet_descriptors_for_tile;
 pub(super) fn count_code_blocks(
     resolution_packets: &[ResolutionPacket],
 ) -> Result<u32, &'static str> {
-    let count = resolution_packets
-        .iter()
-        .flat_map(|resolution| resolution.subbands.iter())
-        .try_fold(0usize, |acc, subband| {
-            acc.checked_add(subband.code_blocks.len())
-                .ok_or("packetization code-block count overflow")
-        })?;
-    u32::try_from(count).map_err(|_| "packetization code-block count exceeds u32")
+    checked_code_block_count(
+        resolution_packets
+            .iter()
+            .flat_map(|resolution| resolution.subbands.iter())
+            .map(|subband| subband.code_blocks.len()),
+    )
 }
 
 pub(super) fn count_compact_code_blocks(
     resolution_packets: &[PreparedCompactResolutionPacket<'_>],
 ) -> Result<u32, &'static str> {
-    let count = resolution_packets
-        .iter()
-        .flat_map(|resolution| resolution.subbands.iter())
-        .try_fold(0usize, |acc, subband| {
-            acc.checked_add(subband.code_blocks.len())
-                .ok_or("packetization code-block count overflow")
-        })?;
+    checked_code_block_count(
+        resolution_packets
+            .iter()
+            .flat_map(|resolution| resolution.subbands.iter())
+            .map(|subband| subband.code_blocks.len()),
+    )
+}
+
+fn checked_code_block_count(mut counts: impl Iterator<Item = usize>) -> Result<u32, &'static str> {
+    let count = counts.try_fold(0usize, |acc, count| {
+        acc.checked_add(count)
+            .ok_or("packetization code-block count overflow")
+    })?;
     u32::try_from(count).map_err(|_| "packetization code-block count exceeds u32")
 }
 

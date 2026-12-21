@@ -10,8 +10,8 @@ use alloc::vec::Vec;
 
 use super::super::arithmetic_encoder::{ArithmeticEncoder, ArithmeticEncoderContext};
 use super::super::bitplane::flags::{
-    set_significant, sign_coding_label, zero_coding_label, zero_coding_table, MU_THIS, PI_ALL,
-    PI_THIS, SIGMA_NEIGHBOURS, SIGMA_THIS,
+    propagation_rows, set_significant, sign_coding_label, uncoded_rows, zero_coding_label,
+    zero_coding_table, MU_THIS, PI_ALL, PI_THIS, ROW_BITS, SIGMA_NEIGHBOURS, SIGMA_THIS,
 };
 use super::super::build::SubBandType;
 use super::super::codestream::CodeBlockStyle;
@@ -19,27 +19,6 @@ use super::super::coefficient_view::{CoefficientBlockView, SignedCoefficient};
 use super::super::encode::allocation::try_reserve_untracked;
 use super::{code_passes, CodedBlock, CodingPass};
 use crate::EncodeResult;
-
-/// Bit 0 of each of the stripe's four row windows.
-const ROW_BITS: u32 = 1 | 1 << 3 | 1 << 6 | 1 << 9;
-
-/// Rows neither significant nor coded in this bitplane's significance pass,
-/// as `ROW_BITS`.
-#[expect(clippy::inline_always, reason = "Tier-1 coefficient-loop hot path")]
-#[inline(always)]
-fn uncoded_rows(own: u32) -> u32 {
-    !(own >> SIGMA_THIS.trailing_zeros() | own >> PI_THIS.trailing_zeros()) & ROW_BITS
-}
-
-/// Uncoded rows with a significant neighbour: the significance propagation
-/// candidates.
-#[expect(clippy::inline_always, reason = "Tier-1 coefficient-loop hot path")]
-#[inline(always)]
-fn propagation_rows(own: u32) -> u32 {
-    let any_in_row = own | own >> 1 | own >> 2;
-    let neighbors = any_in_row | any_in_row >> 6 | own >> 3 | own >> 5;
-    neighbors & uncoded_rows(own)
-}
 
 /// Sample words keep the magnitude below the sign in bit 31.
 pub(super) const MAX_BITPLANES: u8 = 31;

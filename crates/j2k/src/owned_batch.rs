@@ -37,6 +37,13 @@ pub use self::errors::{
     BatchErrorStage, BatchItemError, IndexedBatchError, NonRepresentableReason,
 };
 
+fn batch_preparation_error(source: J2kError) -> BatchItemError {
+    BatchItemError::Codec {
+        stage: BatchErrorStage::Prepare,
+        source: Arc::new(source),
+    }
+}
+
 mod prepared;
 pub use self::prepared::{BatchDecoder, PreparedBatch, PreparedBatchGroup, PreparedImage};
 use self::prepared::{
@@ -50,9 +57,9 @@ pub use self::prepared_plan::{
 };
 mod cpu_prepared;
 use self::cpu_prepared::{
-    decode_prepared_plan_samples, execute_staged_entropy_job, finish_staged_plan_samples,
-    finish_staged_tile, prepare_staged_entropy_worker, prepare_staged_image, prepare_staged_tile,
-    staged_tile_count,
+    decode_prepared_native_output, decode_prepared_plan_samples, execute_staged_entropy_job,
+    finish_staged_plan_samples, finish_staged_tile, prepare_staged_entropy_worker,
+    prepare_staged_image, prepare_staged_tile, staged_tile_count,
 };
 mod cpu_fast;
 use self::cpu_fast::CpuGroupFastWorkspace;

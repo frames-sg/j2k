@@ -7,15 +7,8 @@ use super::readers::{read_u32_pair, ForwardBitReader};
 #[cfg(feature = "simd")]
 use crate::math::{dispatch, Level};
 
-/// The samples each newly significant sample of a 4x4 group makes a `SigProp`
-/// candidate, as bits `4 * column + row`: itself, the sample below it, and
-/// the three nearest of the next column. The reference for
-/// [`SIGPROP_COLUMN`], and the order the encoder visits.
 #[cfg(test)]
-pub(super) const SIGPROP_SPREAD_MASKS: [u32; 16] = [
-    0x33, 0x76, 0xEC, 0xC8, 0x330, 0x760, 0xEC0, 0xC80, 0x3300, 0x7600, 0xEC00, 0xC800, 0x33000,
-    0x76000, 0xEC000, 0xC8000,
-];
+pub(super) use j2k_codec_math::htj2k::SIGPROP_SPREAD_MASKS;
 
 /// `SigProp` decoding of one four-sample column of a stripe, indexed by
 /// `bits | insignificant << 4 | candidates << 8`: the next four refinement

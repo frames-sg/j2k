@@ -383,37 +383,69 @@ fn encode_ht_serial(
     tracker: &mut Tier1PhaseTracker<'_, '_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
 ) -> NativeEncodePipelineResult<()> {
-    let mut packet_payload_bytes = 0usize;
-    let mut job_index = 0usize;
     let mut workspace = None;
-    for (subband, precinct) in prepared_subbands.iter().zip(precincts) {
-        for _block in &subband.code_blocks {
-            let job = jobs.get(job_index).ok_or_else(|| {
-                NativeEncodePipelineError::internal_invariant("HT Tier-1 job count mismatch")
-            })?;
+    encode_serial_jobs(
+        jobs,
+        prepared_subbands,
+        precincts,
+        fixed,
+        tracker,
+        |job, tracker, fixed, packet_payload_bytes| {
             let wave_fixed = [fixed[0], fixed[1], fixed[2], fixed[3], packet_payload_bytes];
             check_ht_wave(core::slice::from_ref(job), tracker, &wave_fixed, 1)?;
-            let encoded = encode_ht_code_block_typed(job, accelerator, &mut workspace)?;
-            packet_payload_bytes = checked_add_bytes(
-                packet_payload_bytes,
-                encoded.data.capacity(),
-                "HT Tier-1 packet payload",
-            )?;
-            tracker.check(
-                fixed.into_iter().chain([packet_payload_bytes]),
-                "serial HT Tier-1 packet output",
-            )?;
+            encode_ht_code_block_typed(job, accelerator, &mut workspace)
+        },
+        SerialTier1Labels {
+            mismatch: "HT Tier-1 job count mismatch",
+            payload: "HT Tier-1 packet payload",
+            output: "serial HT Tier-1 packet output",
+            index: "HT Tier-1 job index",
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+struct SerialTier1Labels {
+    mismatch: &'static str,
+    payload: &'static str,
+    output: &'static str,
+    index: &'static str,
+}
+
+fn encode_serial_jobs<J>(
+    jobs: &[J],
+    prepared_subbands: &[PreparedEncodeSubband],
+    precincts: &mut [SubbandPrecinct],
+    fixed: [usize; 4],
+    tracker: &mut Tier1PhaseTracker<'_, '_>,
+    mut encode: impl FnMut(
+        &J,
+        &mut Tier1PhaseTracker<'_, '_>,
+        [usize; 4],
+        usize,
+    ) -> NativeEncodePipelineResult<bitplane_encode::EncodedCodeBlock>,
+    labels: SerialTier1Labels,
+) -> NativeEncodePipelineResult<()> {
+    let mut payload_bytes = 0usize;
+    let mut job_index = 0usize;
+    for (subband, precinct) in prepared_subbands.iter().zip(precincts) {
+        for _block in &subband.code_blocks {
+            let job = jobs
+                .get(job_index)
+                .ok_or_else(|| NativeEncodePipelineError::internal_invariant(labels.mismatch))?;
+            let encoded = encode(job, tracker, fixed, payload_bytes)?;
+            payload_bytes =
+                checked_add_bytes(payload_bytes, encoded.data.capacity(), labels.payload)?;
+            tracker.check(fixed.into_iter().chain([payload_bytes]), labels.output)?;
             push_packet_block(precinct, encoded, subband.block_coding_mode)?;
             job_index = job_index
                 .checked_add(1)
-                .ok_or(crate::EncodeError::ArithmeticOverflow {
-                    what: "HT Tier-1 job index",
-                })?;
+                .ok_or(crate::EncodeError::ArithmeticOverflow { what: labels.index })?;
         }
     }
     if job_index != jobs.len() {
         return Err(NativeEncodePipelineError::internal_invariant(
-            "HT Tier-1 job count mismatch",
+            labels.mismatch,
         ));
     }
     Ok(())
@@ -509,45 +541,30 @@ fn encode_classic_serial(
     tracker: &mut Tier1PhaseTracker<'_, '_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
 ) -> NativeEncodePipelineResult<()> {
-    let mut packet_payload_bytes = 0usize;
-    let mut job_index = 0usize;
-    for (subband, precinct) in prepared_subbands.iter().zip(precincts) {
-        for _block in &subband.code_blocks {
-            let job = jobs.get(job_index).ok_or_else(|| {
-                NativeEncodePipelineError::internal_invariant("classic Tier-1 job count mismatch")
-            })?;
+    encode_serial_jobs(
+        jobs,
+        prepared_subbands,
+        precincts,
+        fixed,
+        tracker,
+        |job, tracker, fixed, packet_payload_bytes| {
             let wave_fixed = [fixed[0], fixed[1], fixed[2], fixed[3], packet_payload_bytes];
             check_classic_wave(core::slice::from_ref(job), tracker, &wave_fixed, 1)?;
-            let encoded = encode_tier1_code_block_accounted(
+            encode_tier1_code_block_accounted(
                 job,
                 accelerator,
                 tracker,
                 fixed,
                 packet_payload_bytes,
-            )?;
-            packet_payload_bytes = checked_add_bytes(
-                packet_payload_bytes,
-                encoded.data.capacity(),
-                "classic Tier-1 packet payload",
-            )?;
-            tracker.check(
-                fixed.into_iter().chain([packet_payload_bytes]),
-                "serial classic Tier-1 packet output",
-            )?;
-            push_packet_block(precinct, encoded, subband.block_coding_mode)?;
-            job_index = job_index
-                .checked_add(1)
-                .ok_or(crate::EncodeError::ArithmeticOverflow {
-                    what: "classic Tier-1 job index",
-                })?;
-        }
-    }
-    if job_index != jobs.len() {
-        return Err(NativeEncodePipelineError::internal_invariant(
-            "classic Tier-1 job count mismatch",
-        ));
-    }
-    Ok(())
+            )
+        },
+        SerialTier1Labels {
+            mismatch: "classic Tier-1 job count mismatch",
+            payload: "classic Tier-1 packet payload",
+            output: "serial classic Tier-1 packet output",
+            index: "classic Tier-1 job index",
+        },
+    )
 }
 
 fn classic_requires_direct_i64(prepared_subbands: &[PreparedEncodeSubband]) -> bool {

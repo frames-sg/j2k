@@ -8,11 +8,11 @@ use super::{
     TileDecodeContext,
 };
 use crate::error::{DecodingError, ValidationError};
+use crate::j2c::allocation::include_elements;
 use crate::j2c::bitplane::classic_decode_workspace_bytes;
 use crate::j2c::build::CodeBlockCoding;
 use crate::j2c::ht_block_decode::ht_decode_workspace_bytes;
 use crate::try_resize_decode_elements;
-use core::mem::size_of;
 use core::ops::Range;
 
 pub(super) struct Tier1WorkspaceAccounting {
@@ -273,16 +273,6 @@ fn observe_sub_band(
             }
         }
     }
-    Ok(())
-}
-
-fn include_elements<T>(bytes: &mut usize, count: usize) -> Result<()> {
-    let additional = count
-        .checked_mul(size_of::<T>())
-        .ok_or(ValidationError::ImageTooLarge)?;
-    *bytes = bytes
-        .checked_add(additional)
-        .ok_or(ValidationError::ImageTooLarge)?;
     Ok(())
 }
 

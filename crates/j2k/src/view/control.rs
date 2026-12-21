@@ -45,6 +45,15 @@ impl J2kCancellationToken {
     }
 }
 
+pub(crate) fn check_cancellation(
+    cancellation: Option<&J2kCancellationToken>,
+) -> Result<(), J2kError> {
+    if cancellation.is_some_and(J2kCancellationToken::is_cancelled) {
+        return Err(J2kError::Cancelled);
+    }
+    Ok(())
+}
+
 /// Resource limits and cancellation for one decode operation.
 ///
 /// These controls are independent of reusable preparation and of the existing
@@ -103,14 +112,7 @@ impl J2kDecodeControl {
         )
     }
     pub(crate) fn check_cancelled(&self) -> Result<(), J2kError> {
-        if self
-            .cancellation
-            .as_ref()
-            .is_some_and(J2kCancellationToken::is_cancelled)
-        {
-            return Err(J2kError::Cancelled);
-        }
-        Ok(())
+        check_cancellation(self.cancellation.as_ref())
     }
 
     pub(crate) fn check_output(&self, bytes: usize) -> Result<(), J2kError> {

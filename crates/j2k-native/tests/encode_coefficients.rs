@@ -1,10 +1,10 @@
 use j2k_native::{
     encode, encode_component_planes_53, encode_precomputed_htj2k_53, encode_precomputed_htj2k_97,
     encode_precomputed_j2k_53, DecodeSettings, DecoderContext, EncodeComponentPlane, EncodeError,
-    EncodeOptions, Image, J2kForwardDwt53Level, J2kForwardDwt53Output, J2kForwardDwt97Level,
-    J2kForwardDwt97Output, PrecomputedHtj2k53Component, PrecomputedHtj2k53Image,
+    EncodeOptions, Image, PrecomputedHtj2k53Component, PrecomputedHtj2k53Image,
     PrecomputedHtj2k97Component, PrecomputedHtj2k97Image,
 };
+use j2k_test_support::coefficient_fixtures::{zero_dwt53, zero_dwt97};
 
 #[test]
 fn native_encode_rejects_dimension_overflow_before_length_check() {
@@ -550,54 +550,6 @@ fn precomputed_lossy_options() -> EncodeOptions {
         use_mct: false,
         validate_high_throughput_codestream: false,
         ..EncodeOptions::default()
-    }
-}
-
-fn zero_dwt53(width: u32, height: u32) -> J2kForwardDwt53Output {
-    let low_width = width.div_ceil(2);
-    let low_height = height.div_ceil(2);
-    let high_width = width / 2;
-    let high_height = height / 2;
-
-    J2kForwardDwt53Output {
-        ll: vec![0.0; (low_width * low_height) as usize],
-        ll_width: low_width,
-        ll_height: low_height,
-        levels: vec![J2kForwardDwt53Level {
-            hl: vec![0.0; (high_width * low_height) as usize],
-            lh: vec![0.0; (low_width * high_height) as usize],
-            hh: vec![0.0; (high_width * high_height) as usize],
-            width,
-            height,
-            low_width,
-            low_height,
-            high_width,
-            high_height,
-        }],
-    }
-}
-
-fn zero_dwt97(width: u32, height: u32) -> J2kForwardDwt97Output {
-    let low_width = width.div_ceil(2);
-    let low_height = height.div_ceil(2);
-    let high_width = width / 2;
-    let high_height = height / 2;
-
-    J2kForwardDwt97Output {
-        ll: vec![0.0; (low_width * low_height) as usize],
-        ll_width: low_width,
-        ll_height: low_height,
-        levels: vec![J2kForwardDwt97Level {
-            hl: vec![0.0; (high_width * low_height) as usize],
-            lh: vec![0.0; (low_width * high_height) as usize],
-            hh: vec![0.0; (high_width * high_height) as usize],
-            width,
-            height,
-            low_width,
-            low_height,
-            high_width,
-            high_height,
-        }],
     }
 }
 

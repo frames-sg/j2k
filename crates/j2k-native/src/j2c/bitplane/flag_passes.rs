@@ -10,33 +10,11 @@
 use super::super::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext};
 use super::bypass::RawBits;
 use super::flags::{
-    set_significant, sign_coding_label, zero_coding_label, zero_coding_table, MU_THIS, PI_ALL,
-    PI_THIS, SIGMA_NEIGHBOURS, SIGMA_THIS,
+    propagation_rows, set_significant, sign_coding_label, stripe_start, uncoded_rows,
+    zero_coding_label, zero_coding_table, MU_THIS, PI_ALL, PI_THIS, ROW_BITS, SIGMA_NEIGHBOURS,
+    SIGMA_THIS,
 };
 use super::state::{BitPlaneDecodeContext, Coefficient};
-
-/// Bit `3 * row` for each of a column's four rows, the shift that aligns the
-/// row's window with bit 0. Passes visit a column's rows as a set of these
-/// bits, lowest first, instead of branching on each row.
-const ROW_BITS: u32 = 0x249;
-
-/// Rows neither significant nor coded in this bitplane's significance
-/// propagation pass, as `ROW_BITS`.
-#[expect(clippy::inline_always, reason = "Tier-1 coefficient-loop hot path")]
-#[inline(always)]
-fn uncoded_rows(own: u32) -> u32 {
-    !(own >> SIGMA_THIS.trailing_zeros() | own >> PI_THIS.trailing_zeros()) & ROW_BITS
-}
-
-/// Uncoded rows with a significant neighbor, as `ROW_BITS`.
-#[expect(clippy::inline_always, reason = "Tier-1 coefficient-loop hot path")]
-#[inline(always)]
-fn propagation_rows(own: u32) -> u32 {
-    // Bit 3k: any significance in window row k (row k - 1 of the stripe).
-    let any_in_row = own | own >> 1 | own >> 2;
-    let neighbors = any_in_row | any_in_row >> 6 | own >> 3 | own >> 5;
-    neighbors & uncoded_rows(own)
-}
 
 /// Register copies of everything a pass touches. The MQ decoder is a local
 /// copy and the arrays are plain slices, so neither the MQ registers nor the
@@ -71,17 +49,6 @@ impl<'c, 'd> Scan<'c, 'd> {
 
     fn finish(self, decoder: &mut ArithmeticDecoder<'d>) {
         *decoder = self.decoder;
-    }
-
-    /// Flag and top-row coefficient indices of column 0 in `stripe`, and the
-    /// `ROW_BITS` of the rows the stripe holds.
-    fn stripe_start(&self, stripe: usize) -> (usize, usize, u32) {
-        let rows = (self.height - 4 * stripe).min(4);
-        (
-            (stripe + 1) * self.stride + 1,
-            (4 * stripe + 1) * self.stride + 1,
-            ROW_BITS & ((1 << (3 * rows)) - 1),
-        )
     }
 
     #[expect(clippy::inline_always, reason = "per-symbol MQ decode")]
@@ -153,7 +120,7 @@ pub(super) fn significance_propagation_pass_flags(
 ) {
     let mut scan = Scan::new(ctx, decoder);
     for stripe in 0..scan.height.div_ceil(4) {
-        let (flag_row, top_row, rows) = scan.stripe_start(stripe);
+        let (flag_row, top_row, rows) = stripe_start(scan.height, scan.stride, stripe);
         for x in 0..scan.width {
             let flag_index = flag_row + x;
             let mut own = scan.flags[flag_index];
@@ -191,7 +158,7 @@ pub(super) fn magnitude_refinement_pass_flags(
 ) {
     let mut scan = Scan::new(ctx, decoder);
     for stripe in 0..scan.height.div_ceil(4) {
-        let (flag_row, top_row, rows) = scan.stripe_start(stripe);
+        let (flag_row, top_row, rows) = stripe_start(scan.height, scan.stride, stripe);
         for x in 0..scan.width {
             let flag_index = flag_row + x;
             let mut own = scan.flags[flag_index];
@@ -242,7 +209,7 @@ pub(super) fn cleanup_pass_flags(
     let mut run_length = scan.contexts[17];
     let mut uniform = scan.contexts[18];
     for stripe in 0..scan.height.div_ceil(4) {
-        let (flag_row, top_row, rows) = scan.stripe_start(stripe);
+        let (flag_row, top_row, rows) = stripe_start(scan.height, scan.stride, stripe);
         let mut x = 0;
         while x < scan.width {
             let flag_index = flag_row + x;
@@ -323,15 +290,6 @@ impl<'c, 'r, 'd> RawScan<'c, 'r, 'd> {
         }
     }
 
-    fn stripe_start(&self, stripe: usize) -> (usize, usize, u32) {
-        let rows = (self.height - 4 * stripe).min(4);
-        (
-            (stripe + 1) * self.stride + 1,
-            (4 * stripe + 1) * self.stride + 1,
-            ROW_BITS & ((1 << (3 * rows)) - 1),
-        )
-    }
-
     #[expect(clippy::inline_always, reason = "Tier-1 coefficient-loop hot path")]
     #[inline(always)]
     fn become_significant(
@@ -374,7 +332,7 @@ pub(super) fn significance_propagation_pass_raw(
 ) -> Option<()> {
     let mut scan = RawScan::new(ctx, bits);
     for stripe in 0..scan.height.div_ceil(4) {
-        let (flag_row, top_row, rows) = scan.stripe_start(stripe);
+        let (flag_row, top_row, rows) = stripe_start(scan.height, scan.stride, stripe);
         for x in 0..scan.width {
             let flag_index = flag_row + x;
             let mut own = scan.flags[flag_index];
@@ -405,7 +363,7 @@ pub(super) fn magnitude_refinement_pass_raw(
 ) -> Option<()> {
     let scan = RawScan::new(ctx, bits);
     for stripe in 0..scan.height.div_ceil(4) {
-        let (flag_row, top_row, rows) = scan.stripe_start(stripe);
+        let (flag_row, top_row, rows) = stripe_start(scan.height, scan.stride, stripe);
         for x in 0..scan.width {
             let flag_index = flag_row + x;
             let mut own = scan.flags[flag_index];
@@ -437,7 +395,7 @@ pub(super) fn cleanup_pass_raw(
 ) -> Option<()> {
     let mut scan = RawScan::new(ctx, bits);
     for stripe in 0..scan.height.div_ceil(4) {
-        let (flag_row, top_row, rows) = scan.stripe_start(stripe);
+        let (flag_row, top_row, rows) = stripe_start(scan.height, scan.stride, stripe);
         for x in 0..scan.width {
             let flag_index = flag_row + x;
             let top = top_row + x;

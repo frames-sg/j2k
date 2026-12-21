@@ -14,6 +14,19 @@ use super::{
 
 use core::ops::Range;
 
+#[cfg(feature = "parallel")]
+fn charge_actual_workspace(
+    budget: &mut DecodeAllocationBudget,
+    planned: usize,
+    actual: usize,
+) -> Result<()> {
+    if actual > planned {
+        budget.include_bytes(actual - planned)
+    } else {
+        budget.release_bytes(planned - actual)
+    }
+}
+
 mod classic;
 mod ht;
 #[cfg(feature = "parallel")]

@@ -24,13 +24,13 @@ name = "j2k_metal"
 path = "src/lib.rs"
 
 [dependencies]
-j2k-codec-math = { path = "../j2k-codec-math", version = "=0.15.0" }
-j2k-core = { path = "../j2k-core", version = "=0.15.0" }
-j2k = { path = "../j2k", version = "=0.15.0" }
-j2k-native = { path = "../j2k-native", version = "=0.15.0" }
-j2k-metal-support = { path = "../j2k-metal-support", version = "=0.15.0" }
-j2k-profile = { path = "../j2k-profile", version = "=0.15.0" }
-j2k-types = { path = "../j2k-types", version = "=0.15.0" }
+j2k-codec-math = { path = "../j2k-codec-math", version = "=0.15.1" }
+j2k-core = { path = "../j2k-core", version = "=0.15.1" }
+j2k = { path = "../j2k", version = "=0.15.1" }
+j2k-native = { path = "../j2k-native", version = "=0.15.1" }
+j2k-metal-support = { path = "../j2k-metal-support", version = "=0.15.1" }
+j2k-profile = { path = "../j2k-profile", version = "=0.15.1" }
+j2k-types = { path = "../j2k-types", version = "=0.15.1" }
 # Batch sessions use Rayon on every target to tell whether a waiting thread
 # belongs to a Rayon pool.
 rayon = { workspace = true }
@@ -45,7 +45,7 @@ objc2-metal = { workspace = true }
 moxcms = { workspace = true }
 criterion = { workspace = true }
 rayon = { workspace = true }
-j2k-test-support = { path = "../j2k-test-support", features = ["j2k-native-fixtures"] }
+j2k-test-support = { path = "../j2k-test-support", features = ["j2k-reference"] }
 
 [build-dependencies]
 cc = { workspace = true }

@@ -329,14 +329,10 @@ fn progression_iterator_for_order<'a>(
 ) -> Result<ProgressionOrderIterator<'a>> {
     let iterator = match progression_order {
         super::codestream::ProgressionOrder::LayerResolutionComponentPosition => {
-            ProgressionOrderIterator::Lrcp(layer_resolution_component_position_progression(
-                iter_input,
-            ))
+            ProgressionOrderIterator::Lrcp(LayerResolutionProgression::new(iter_input))
         }
         super::codestream::ProgressionOrder::ResolutionLayerComponentPosition => {
-            ProgressionOrderIterator::Rlcp(resolution_layer_component_position_progression(
-                iter_input,
-            ))
+            ProgressionOrderIterator::Rlcp(LayerResolutionProgression::new(iter_input))
         }
         super::codestream::ProgressionOrder::ResolutionPositionComponentLayer => {
             ProgressionOrderIterator::Position(resolution_position_component_layer_progression(
@@ -360,14 +356,9 @@ fn progression_iterator_for_order<'a>(
     Ok(iterator)
 }
 
-/// B.12.1.1 Layer-resolution level-component-position progression.
-fn layer_resolution_component_position_progression(
-    input: IteratorInput<'_>,
-) -> LayerResolutionComponentPosition<'_> {
-    LayerResolutionComponentPosition::new(input)
-}
-
-struct LayerResolutionComponentPosition<'a> {
+/// LRCP and RLCP visit precincts and components in the same order.
+/// Only the outer layer and resolution loops are interchanged.
+struct LayerResolutionProgression<'a, const LAYER_FIRST: bool> {
     input: IteratorInput<'a>,
     layer: u8,
     resolution: u8,
@@ -376,7 +367,7 @@ struct LayerResolutionComponentPosition<'a> {
     precinct: u64,
 }
 
-impl<'a> LayerResolutionComponentPosition<'a> {
+impl<'a, const LAYER_FIRST: bool> LayerResolutionProgression<'a, LAYER_FIRST> {
     fn new(input: IteratorInput<'a>) -> Self {
         let layer = input.min_layer();
         let resolution = input.min_resolution();
@@ -391,113 +382,27 @@ impl<'a> LayerResolutionComponentPosition<'a> {
             precinct: 0,
         }
     }
-}
 
-impl Iterator for LayerResolutionComponentPosition<'_> {
-    type Item = ProgressionData;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.layer == self.input.max_layer()
-            || self.resolution == self.input.total_max_resolution()
-        {
-            return None;
-        }
-
-        if self
-            .resolution_tile
-            .as_ref()
-            .is_none_or(|tile| self.precinct == tile.num_precincts())
-        {
-            loop {
-                self.precinct = 0;
-                self.component_idx += 1;
-
-                if self.component_idx == self.input.max_comp() {
-                    self.component_idx = self.input.min_comp();
-
-                    self.resolution += 1;
-
-                    if self.resolution == self.input.total_max_resolution() {
-                        self.resolution = self.input.min_resolution();
-                        self.layer += 1;
-
-                        if self.layer == self.input.max_layer() {
-                            return None;
-                        }
-                    }
-                }
-
-                // If the given resolution level doesn't exist for the current
-                // component, continue.
-                if self.resolution >= self.input.max_resolution(self.component_idx) {
-                    continue;
-                }
-
-                let tile = ResolutionTile::new(
-                    ComponentTile::new(
-                        self.input.tile,
-                        &self.input.tile.component_infos[self.component_idx as usize],
-                    ),
-                    self.resolution,
-                );
-                let has_precincts = tile.num_precincts() != 0;
-                self.resolution_tile = Some(tile);
-
-                // Only yield if the resolution tile has precincts, otherwise
-                // we need to keep advancing.
-                if has_precincts {
-                    break;
-                }
+    fn advance_layer_resolution(&mut self) -> bool {
+        if LAYER_FIRST {
+            self.resolution += 1;
+            if self.resolution == self.input.total_max_resolution() {
+                self.resolution = self.input.min_resolution();
+                self.layer += 1;
             }
-        }
-
-        let data = ProgressionData {
-            layer_num: self.layer,
-            resolution: self.resolution,
-            component: self.component_idx,
-            precinct: self.precinct,
-        };
-
-        self.precinct += 1;
-
-        Some(data)
-    }
-}
-
-/// B.12.1.2 Resolution level-layer-component-position progression.
-fn resolution_layer_component_position_progression(
-    input: IteratorInput<'_>,
-) -> ResolutionLayerComponentPosition<'_> {
-    ResolutionLayerComponentPosition::new(input)
-}
-
-struct ResolutionLayerComponentPosition<'a> {
-    input: IteratorInput<'a>,
-    layer: u8,
-    resolution: u8,
-    component_idx: u16,
-    resolution_tile: Option<ResolutionTile<'a>>,
-    precinct: u64,
-}
-
-impl<'a> ResolutionLayerComponentPosition<'a> {
-    fn new(input: IteratorInput<'a>) -> Self {
-        let layer = input.min_layer();
-        let resolution = input.min_resolution();
-        let component_idx = input.min_comp();
-        let resolution_tile = first_resolution_tile(&input);
-        Self {
-            input,
-            layer,
-            resolution,
-            component_idx,
-            resolution_tile,
-            precinct: 0,
+            self.layer != self.input.max_layer()
+        } else {
+            self.layer += 1;
+            if self.layer == self.input.max_layer() {
+                self.layer = self.input.min_layer();
+                self.resolution += 1;
+            }
+            self.resolution != self.input.total_max_resolution()
         }
     }
 }
 
-impl Iterator for ResolutionLayerComponentPosition<'_> {
+impl<const LAYER_FIRST: bool> Iterator for LayerResolutionProgression<'_, LAYER_FIRST> {
     type Item = ProgressionData;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -518,15 +423,9 @@ impl Iterator for ResolutionLayerComponentPosition<'_> {
 
                 if self.component_idx == self.input.max_comp() {
                     self.component_idx = self.input.min_comp();
-                    self.layer += 1;
 
-                    if self.layer == self.input.max_layer() {
-                        self.layer = self.input.min_layer();
-                        self.resolution += 1;
-
-                        if self.resolution == self.input.total_max_resolution() {
-                            return None;
-                        }
+                    if !self.advance_layer_resolution() {
+                        return None;
                     }
                 }
 
@@ -568,8 +467,8 @@ impl Iterator for ResolutionLayerComponentPosition<'_> {
 }
 
 enum ProgressionOrderIterator<'a> {
-    Lrcp(LayerResolutionComponentPosition<'a>),
-    Rlcp(ResolutionLayerComponentPosition<'a>),
+    Lrcp(LayerResolutionProgression<'a, true>),
+    Rlcp(LayerResolutionProgression<'a, false>),
     Position(PositionProgression),
 }
 

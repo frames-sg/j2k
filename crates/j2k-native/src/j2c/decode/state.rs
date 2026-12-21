@@ -462,7 +462,7 @@ pub(crate) struct TileDecodeContext {
     pub(crate) defer_mct: bool,
     /// Whether a single-component grayscale decode may leave its final IDWT
     /// level to the caller's native sample pack.
-    pub(crate) defer_gray_last_level: bool,
+    pub(crate) defer_native_last_level: bool,
     /// Whether this context's decodes share their pool with other images
     /// decoding at the same time (see `DecoderContext::set_shared_pool`).
     pub(crate) shared_pool: bool,
@@ -470,7 +470,7 @@ pub(crate) struct TileDecodeContext {
     pub(crate) deferred_mct: Option<mct::DeferredMct>,
     /// The final IDWT level and shift a single-component grayscale decode left
     /// to the caller's native sample pack.
-    pub(crate) deferred_gray_last_level: Option<(idwt::LastLevel, mct::SampleShift)>,
+    pub(crate) deferred_native_last_level: Option<(idwt::LastLevel, mct::NativePackTransform)>,
     /// Tiles whose inverse RCT runs in integers: their samples' bounds
     /// don't show the `f32` transform exact (see `reversible_exact`).
     pub(crate) exact_rct_tiles: Vec<super::reversible_exact::ExactRctTile>,
@@ -519,7 +519,7 @@ impl TileDecodeContext {
         let output_region = self.output_region;
         let round_irreversible_output = self.round_irreversible_output;
         let defer_mct = self.defer_mct;
-        let defer_gray_last_level = self.defer_gray_last_level;
+        let defer_native_last_level = self.defer_native_last_level;
         let line_region_idwt_permitted = self.line_region_idwt_permitted;
         #[cfg(all(test, feature = "parallel"))]
         let force_per_sub_band = self.force_per_sub_band;
@@ -546,7 +546,7 @@ impl TileDecodeContext {
         self.output_region = output_region;
         self.round_irreversible_output = round_irreversible_output;
         self.defer_mct = defer_mct;
-        self.defer_gray_last_level = defer_gray_last_level;
+        self.defer_native_last_level = defer_native_last_level;
         self.line_region_idwt_permitted = line_region_idwt_permitted;
         #[cfg(all(test, feature = "parallel"))]
         {

@@ -8,13 +8,24 @@ mod allocation;
 mod collection;
 mod gpu_job_chunk;
 
+#[cfg(feature = "batch-runtime")]
+mod runtime;
+#[cfg(feature = "batch-runtime")]
+#[doc(hidden)]
+pub use runtime::{
+    batch_pool_threads, DynamicBatchClaim, DynamicBatchJobs, RetainedBatchPoolLease,
+    RetainedBatchPools,
+};
+
 #[doc(hidden)]
 pub use allocation::{
-    checked_batch_count_product, checked_batch_count_sum, try_batch_reserve_for_push,
-    try_batch_reserve_to, BatchAllocationBudget, BatchAllocationRequest,
+    checked_batch_count_product, checked_batch_count_sum, checked_batch_size_product,
+    checked_batch_size_sum, try_batch_reserve_for_push, try_batch_reserve_to,
+    BatchAllocationBudget, BatchAllocationRequest,
 };
 pub use collection::{
     try_collect_indexed_batch_results, try_collect_ordered_batch_results_with_limits,
+    validate_ordered_result_count,
 };
 #[doc(hidden)]
 pub use gpu_job_chunk::{

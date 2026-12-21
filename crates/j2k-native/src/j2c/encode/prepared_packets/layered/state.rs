@@ -4,22 +4,21 @@
 
 use super::super::super::allocation::checked_element_bytes;
 use super::super::super::{
-    bitplane_encode, ClassicSegmentAssignmentCandidate, ClassicSegmentLocation,
-    HtSegmentAssignmentCandidate, HtSegmentLocation, NativeEncodePipelineError,
-    NativeEncodePipelineResult, Vec,
+    bitplane_encode, NativeEncodePipelineError, NativeEncodePipelineResult,
+    SegmentAssignmentCandidate, SegmentLocation, Vec,
 };
 use super::ownership::checked_sum;
 
 #[derive(Default)]
 pub(super) struct LayeredRateControlState {
-    pub(super) classic_candidates: Vec<ClassicSegmentAssignmentCandidate>,
+    pub(super) classic_candidates: Vec<SegmentAssignmentCandidate>,
     pub(super) classic_candidate_bytes: usize,
-    pub(super) classic_locations: Vec<ClassicSegmentLocation>,
+    pub(super) classic_locations: Vec<SegmentLocation>,
     pub(super) classic_location_bytes: usize,
     pub(super) classic_block_index: usize,
-    pub(super) ht_candidates: Vec<HtSegmentAssignmentCandidate>,
+    pub(super) ht_candidates: Vec<SegmentAssignmentCandidate>,
     pub(super) ht_candidate_bytes: usize,
-    pub(super) ht_locations: Vec<HtSegmentLocation>,
+    pub(super) ht_locations: Vec<SegmentLocation>,
     pub(super) ht_location_bytes: usize,
     pub(super) ht_block_index: usize,
     selected_ht_candidates: Vec<bitplane_encode::EncodedCodeBlock>,

@@ -12,6 +12,7 @@ use core::mem::size_of;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use super::NativeEncodePipelineResult;
 use crate::{EncodeError, EncodeResult, DEFAULT_MAX_CODEC_BYTES};
 
 const SEALED_BIT: usize = 1usize << (usize::BITS - 1);
@@ -473,8 +474,52 @@ pub(crate) fn checked_element_bytes<T>(count: usize, what: &'static str) -> Enco
     checked_mul_bytes(count, size_of::<T>(), what)
 }
 
+pub(crate) fn checked_add_capacity<T>(
+    bytes: usize,
+    capacity: usize,
+    what: &'static str,
+) -> EncodeResult<usize> {
+    checked_add_bytes(bytes, checked_element_bytes::<T>(capacity, what)?, what)
+}
+
 pub(crate) fn host_allocation_failed(what: &'static str, bytes: usize) -> EncodeError {
     EncodeError::HostAllocationFailed { what, bytes }
+}
+
+pub(super) trait EncodeVecTracker {
+    fn before_vec(
+        &self,
+        requested_bytes: usize,
+        what: &'static str,
+    ) -> NativeEncodePipelineResult<()>;
+
+    fn retain_vec(
+        &mut self,
+        actual_bytes: usize,
+        what: &'static str,
+    ) -> NativeEncodePipelineResult<()>;
+
+    fn try_vec<T>(&mut self, count: usize, what: &'static str) -> NativeEncodePipelineResult<Vec<T>>
+    where
+        Self: Sized,
+    {
+        try_tracked_vec(self, count, what)
+    }
+}
+
+pub(super) fn try_tracked_vec<T>(
+    tracker: &mut impl EncodeVecTracker,
+    count: usize,
+    what: &'static str,
+) -> NativeEncodePipelineResult<Vec<T>> {
+    let requested = checked_element_bytes::<T>(count, what)?;
+    tracker.before_vec(requested, what)?;
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(count)
+        .map_err(|_| host_allocation_failed(what, requested))?;
+    tracker.retain_vec(checked_element_bytes::<T>(values.capacity(), what)?, what)?;
+    Ok(values)
 }
 
 /// Allocate an untracked vector fallibly after its caller has charged the

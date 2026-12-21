@@ -54,13 +54,17 @@ bits, in both encode and decode.
   most 31.
 - Lossless encode above 20 bits and lossy encode above 24 bits run on the CPU
   only. Nothing above 16 bits decodes on a GPU.
-- For lossless JPEG 2000, CUDA and Metal check the range of intermediate
-  wavelet and color transform values. A 32-bit float represents every
-  integer up to 2^24 in magnitude. Guard bits, quantization exponents,
-  region-of-interest shifts and the number of wavelet levels can push
-  the bound above that limit even for 16-bit samples. An explicit CUDA
-  or Metal request then returns an unsupported-bit-depth error. `Auto`
-  uses the CPU.
+- A lossless (5/3) stream whose header lets the wavelet or color transform
+  reach values above 2^24 doesn't decode on a GPU either, since the GPU
+  transforms can't hold them exactly. The header decides this, not the
+  image: sample precision, guard bits, quantization exponents, a
+  region-of-interest shift, and the number of wavelet levels all raise the
+  bound. This library's encoder stays within it at 12 bits or fewer with one
+  or two guard bits, and at 16 bits with its default settings. A 16-bit
+  stream can exceed it with more guard bits, with widened exponents (as in
+  the T.803 `file7` set), with a region of interest, or with seven or more
+  wavelet levels for RGB. An explicit Metal or CUDA request returns an error
+  for such a stream, and `Auto` decodes it on the CPU.
 - `J2kDecoder::decode_components` and its region forms return `f32` planes
   and stop at 24 bits. `decode_native_components` returns deeper samples, as
   does `decode_native` in `j2k-native`.

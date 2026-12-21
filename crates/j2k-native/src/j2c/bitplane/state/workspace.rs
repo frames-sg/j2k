@@ -7,8 +7,7 @@ use super::{
     COEFFICIENTS_PADDING,
 };
 use crate::error::{Result, ValidationError};
-use crate::{checked_decode_usize_product2, try_resize_decode_elements, DEFAULT_MAX_DECODE_BYTES};
-use core::mem::size_of;
+use crate::{checked_decode_usize_product2, include_decode_elements, try_resize_decode_elements};
 
 #[derive(Clone, Copy)]
 struct ClassicWorkspaceLayout {
@@ -57,26 +56,13 @@ fn workspace_layout(width: u32, height: u32) -> Result<ClassicWorkspaceLayout> {
 pub(crate) fn classic_decode_workspace_bytes(width: u32, height: u32) -> Result<usize> {
     let layout = workspace_layout(width, height)?;
     let mut bytes = 0usize;
-    include_elements::<Coefficient>(&mut bytes, layout.coefficient_count)?;
-    include_elements::<NeighborSignificances>(&mut bytes, layout.coefficient_count)?;
-    include_elements::<CoefficientState>(&mut bytes, layout.coefficient_count)?;
-    include_elements::<u8>(&mut bytes, layout.scan_units)?;
-    include_elements::<u8>(&mut bytes, layout.scan_units)?;
-    include_elements::<u32>(&mut bytes, layout.flag_words)?;
+    include_decode_elements::<Coefficient>(&mut bytes, layout.coefficient_count)?;
+    include_decode_elements::<NeighborSignificances>(&mut bytes, layout.coefficient_count)?;
+    include_decode_elements::<CoefficientState>(&mut bytes, layout.coefficient_count)?;
+    include_decode_elements::<u8>(&mut bytes, layout.scan_units)?;
+    include_decode_elements::<u8>(&mut bytes, layout.scan_units)?;
+    include_decode_elements::<u32>(&mut bytes, layout.flag_words)?;
     Ok(bytes)
-}
-
-fn include_elements<T>(bytes: &mut usize, count: usize) -> Result<()> {
-    let additional = count
-        .checked_mul(size_of::<T>())
-        .ok_or(ValidationError::ImageTooLarge)?;
-    *bytes = bytes
-        .checked_add(additional)
-        .ok_or(ValidationError::ImageTooLarge)?;
-    if *bytes > DEFAULT_MAX_DECODE_BYTES {
-        return Err(ValidationError::ImageTooLarge.into());
-    }
-    Ok(())
 }
 
 pub(super) fn reset_decode_buffers(

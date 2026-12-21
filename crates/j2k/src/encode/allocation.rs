@@ -3,10 +3,10 @@
 //! Fallible, capped host owners created by facade encode adapters.
 
 use alloc::vec::Vec;
-use core::mem::size_of;
 
 use j2k_core::{try_host_vec_with_capacity, BufferError, DEFAULT_MAX_HOST_ALLOCATION_BYTES};
 
+use crate::allocation::element_bytes;
 use crate::J2kError;
 
 pub(super) fn try_vec<T>(count: usize, what: &'static str) -> Result<Vec<T>, J2kError> {
@@ -70,12 +70,6 @@ fn try_vec_with_cap<T>(count: usize, what: &'static str, cap: usize) -> Result<V
     let actual = element_bytes::<T>(values.capacity(), what)?;
     ensure_within_cap(actual, cap, what)?;
     Ok(values)
-}
-
-fn element_bytes<T>(count: usize, what: &'static str) -> Result<usize, J2kError> {
-    count
-        .checked_mul(size_of::<T>())
-        .ok_or(J2kError::Buffer(BufferError::SizeOverflow { what }))
 }
 
 const fn ensure_within_cap(

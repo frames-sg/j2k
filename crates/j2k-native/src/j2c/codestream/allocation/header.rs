@@ -6,6 +6,7 @@ use super::super::{
     ComponentInfo, ComponentSizeInfo, Header, PpmPacket, ProgressionChange, StepSize,
 };
 use crate::error::{Result, ValidationError};
+use crate::j2c::allocation::include_elements;
 use crate::DEFAULT_MAX_DECODE_BYTES;
 use core::mem::size_of;
 
@@ -43,14 +44,4 @@ pub(crate) fn retained_header_bytes(header: &Header<'_>) -> Result<usize> {
         return Err(ValidationError::ImageTooLarge.into());
     }
     Ok(bytes)
-}
-
-fn include_elements<T>(bytes: &mut usize, count: usize) -> Result<()> {
-    let additional = count
-        .checked_mul(size_of::<T>())
-        .ok_or(ValidationError::ImageTooLarge)?;
-    *bytes = bytes
-        .checked_add(additional)
-        .ok_or(ValidationError::ImageTooLarge)?;
-    Ok(())
 }

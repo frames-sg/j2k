@@ -75,7 +75,7 @@ pub(super) fn header() -> Header<'static> {
         ppm_packets: Vec::new(),
         skipped_resolution_levels: 0,
         planning_tiles: None,
-        declares_part15: false,
+        htj2k: false,
         strict: true,
         partial: false,
     }

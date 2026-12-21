@@ -52,10 +52,7 @@ pub(crate) const CRG: u8 = 0x63;
 /// Comment - 'COM'.
 pub(crate) const COM: u8 = 0x64;
 
-#[expect(
-    dead_code,
-    reason = "not all marker codes are used in every decoding path yet"
-)]
+/// The name of `marker`, or `"UNKNOWN"`.
 pub(crate) fn to_string(marker: u8) -> &'static str {
     match marker {
         // Delimiting markers.

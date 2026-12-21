@@ -148,8 +148,9 @@ pub(crate) mod log;
 mod direct_cpu;
 mod direct_plan;
 mod direct_roi;
+#[doc(hidden)]
+pub mod encode_rules;
 pub(crate) mod math;
-mod move_only;
 #[doc(hidden)]
 pub mod packet_math;
 pub(crate) mod profile;
@@ -177,15 +178,17 @@ pub use color::{DecodedComponentsParts, DecodedNativeComponentsParts};
 #[doc(hidden)]
 pub use direct_cpu::{
     execute_direct_color_plan_rgb8_into, execute_direct_color_plan_rgba8_into,
-    execute_referenced_classic_entropy_job, execute_referenced_classic_plan,
-    execute_referenced_classic_plan_from_payloads, execute_referenced_htj2k_entropy_job,
+    execute_referenced_classic_entropy_job, execute_referenced_classic_native,
+    execute_referenced_classic_plan, execute_referenced_classic_plan_from_payloads,
+    execute_referenced_htj2k_entropy_job, execute_referenced_htj2k_native,
     execute_referenced_htj2k_plan, execute_referenced_htj2k_plan_from_payloads,
     finish_referenced_classic_staged, finish_referenced_classic_tile_staged,
     finish_referenced_htj2k_staged, finish_referenced_htj2k_tile_staged,
     prepare_referenced_classic_entropy_workspace, prepare_referenced_classic_staged,
     prepare_referenced_classic_tile_staged, prepare_referenced_htj2k_entropy_workspace,
     prepare_referenced_htj2k_staged, prepare_referenced_htj2k_tile_staged,
-    referenced_classic_plan_execution_bytes, referenced_htj2k_plan_execution_bytes,
+    referenced_classic_native_output_execution_bytes, referenced_classic_plan_execution_bytes,
+    referenced_htj2k_native_output_execution_bytes, referenced_htj2k_plan_execution_bytes,
     J2kDirectCodeBlockIndex, J2kDirectCpuEntropyWorkspace, J2kDirectCpuScratch,
     J2kDirectDecodedComponents, J2kDirectDecodedPlane,
 };
@@ -335,6 +338,18 @@ pub(crate) fn checked_decode_usize_product2(left: usize, right: usize) -> Result
 }
 
 #[inline]
+pub(crate) fn include_decode_elements<T>(bytes: &mut usize, count: usize) -> Result<()> {
+    let additional = count
+        .checked_mul(core::mem::size_of::<T>())
+        .ok_or(ValidationError::ImageTooLarge)?;
+    *bytes = bytes
+        .checked_add(additional)
+        .ok_or(ValidationError::ImageTooLarge)?;
+    checked_decode_byte_cap(*bytes)?;
+    Ok(())
+}
+
+#[inline]
 fn checked_decode_byte_cap(len: usize) -> Result<usize> {
     if len > DEFAULT_MAX_DECODE_BYTES {
         bail!(ValidationError::ImageTooLarge);
@@ -351,18 +366,6 @@ pub(crate) fn checked_decode_byte_len2(left: usize, right: usize) -> Result<usiz
 pub(crate) fn checked_decode_byte_len3(first: usize, second: usize, third: usize) -> Result<usize> {
     let partial = checked_decode_usize_product2(first, second)?;
     checked_decode_byte_cap(checked_decode_usize_product2(partial, third)?)
-}
-
-#[inline]
-pub(crate) fn checked_decode_byte_len4(
-    first: usize,
-    second: usize,
-    third: usize,
-    fourth: usize,
-) -> Result<usize> {
-    let partial = checked_decode_usize_product2(first, second)?;
-    let partial = checked_decode_usize_product2(partial, third)?;
-    checked_decode_byte_cap(checked_decode_usize_product2(partial, fourth)?)
 }
 
 #[inline]
@@ -505,6 +508,19 @@ pub use image::RegionRowsBlocker;
 #[doc(hidden)]
 pub use image::TileOperation;
 pub use image::{DecodeSettings, Image, PreparedRegionDecoder};
+
+/// Whether parsed input proves every reversible transform exactly representable in `f32`.
+///
+/// Malformed input returns `true` so backend routing leaves parse failures to the
+/// selected decode path instead of replacing them with a capability rejection.
+#[doc(hidden)]
+#[must_use]
+pub fn input_transforms_proven_exact(bytes: &[u8]) -> bool {
+    Image::new(bytes, &DecodeSettings::default())
+        .ok()
+        .and_then(|image| image.reversible_transforms_fit_f32().ok())
+        .unwrap_or(true)
+}
 
 #[cfg(test)]
 mod tests;

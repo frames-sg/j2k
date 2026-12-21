@@ -4,9 +4,7 @@
 
 use alloc::vec::Vec;
 
-use crate::j2c::encode::allocation::{
-    checked_add_bytes, checked_element_bytes, host_allocation_failed,
-};
+use crate::j2c::encode::allocation::{checked_add_bytes, EncodeVecTracker};
 use crate::j2c::encode::{
     quantize, EncodeComponentSampleInfo, EncodeOptions, NativeEncodePipelineResult,
     NativeEncodeSession, QuantStepSize,
@@ -57,14 +55,7 @@ impl<'session, 'input> PlanConstruction<'session, 'input> {
         count: usize,
         what: &'static str,
     ) -> NativeEncodePipelineResult<Vec<T>> {
-        let requested = checked_element_bytes::<T>(count, what)?;
-        self.before(requested, what)?;
-        let mut values = Vec::new();
-        values
-            .try_reserve_exact(count)
-            .map_err(|_| host_allocation_failed(what, requested))?;
-        self.retain(checked_element_bytes::<T>(values.capacity(), what)?, what)?;
-        Ok(values)
+        EncodeVecTracker::try_vec(self, count, what)
     }
 
     pub(super) fn try_copy_slice<T: Copy>(
@@ -192,5 +183,23 @@ impl<'session, 'input> PlanConstruction<'session, 'input> {
             components.push(self.try_quantization(steps, "single-tile component quantization")?);
         }
         Ok(components)
+    }
+}
+
+impl EncodeVecTracker for PlanConstruction<'_, '_> {
+    fn before_vec(
+        &self,
+        requested_bytes: usize,
+        what: &'static str,
+    ) -> NativeEncodePipelineResult<()> {
+        self.before(requested_bytes, what)
+    }
+
+    fn retain_vec(
+        &mut self,
+        actual_bytes: usize,
+        what: &'static str,
+    ) -> NativeEncodePipelineResult<()> {
+        self.retain(actual_bytes, what)
     }
 }

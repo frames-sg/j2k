@@ -1,47 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use alloc::vec;
-
 use super::*;
-use crate::{
-    CpuOnlyJ2kEncodeStageAccelerator, EncodeError, J2kForwardDwt53Output,
-    PrecomputedHtj2k53Component,
-};
-
-fn image() -> PrecomputedHtj2k53Image {
-    PrecomputedHtj2k53Image {
-        width: 1,
-        height: 1,
-        bit_depth: 8,
-        signed: false,
-        components: vec![PrecomputedHtj2k53Component {
-            x_rsiz: 1,
-            y_rsiz: 1,
-            dwt: J2kForwardDwt53Output {
-                ll: vec![1.0],
-                ll_width: 1,
-                ll_height: 1,
-                levels: Vec::new(),
-            },
-        }],
-    }
-}
-
-fn options() -> EncodeOptions {
-    EncodeOptions {
-        num_decomposition_levels: 0,
-        reversible: true,
-        use_ht_block_coding: true,
-        code_block_width_exp: 2,
-        code_block_height_exp: 2,
-        ..EncodeOptions::default()
-    }
-}
+use crate::{CpuOnlyJ2kEncodeStageAccelerator, EncodeError};
 
 fn encode_at_cap(cap: usize) -> crate::EncodeResult<Vec<u8>> {
     encode_precomputed_htj2k_53_with_accelerator_and_max_host_bytes(
-        &image(),
-        &options(),
+        &super::super::test_precomputed_53_image(),
+        &super::super::test_precomputed_53_options(),
         &mut CpuOnlyJ2kEncodeStageAccelerator,
         cap,
     )
@@ -69,7 +34,11 @@ fn lowered_public_cap_accepts_measured_exact_peak_and_rejects_one_less() {
     ));
     assert_eq!(
         exact,
-        crate::encode_precomputed_htj2k_53(&image(), &options()).expect("default-cap encode")
+        crate::encode_precomputed_htj2k_53(
+            &super::super::test_precomputed_53_image(),
+            &super::super::test_precomputed_53_options()
+        )
+        .expect("default-cap encode")
     );
 }
 

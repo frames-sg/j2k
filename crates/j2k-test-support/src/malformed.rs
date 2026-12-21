@@ -36,6 +36,12 @@
 //!   host memory growth after the GPU call and after the CPU comparison, so
 //!   a process crash or a large allocation names its case.
 
+#[cfg(feature = "j2k-reference")]
+pub mod j2k_reference;
+#[cfg(feature = "jpeg-reference")]
+pub mod jpeg_reference;
+pub mod reference;
+
 mod harness;
 mod j2k;
 mod jpeg;

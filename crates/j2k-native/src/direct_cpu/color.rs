@@ -1,5 +1,5 @@
 use super::{
-    bail, dispatch, execute_component_plan, prepare_direct_scratch, DecodingError,
+    bail, dispatch, execute_owned_component, prepare_direct_scratch, DecodingError,
     DirectComponentPlane, J2kDirectColorPlan, J2kDirectCpuScratch, J2kRect, J2kWaveletTransform,
     Level, Result,
 };
@@ -83,7 +83,7 @@ fn execute_direct_color_plan_u8_into(
     for (component_index, component_plan) in plan.component_plans.iter().enumerate() {
         let band_scratch = &mut scratch.component_band_sets[component_index];
         let plane = &mut scratch.component_planes[component_index];
-        execute_component_plan(
+        execute_owned_component(
             component_plan,
             band_scratch,
             plane,

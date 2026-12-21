@@ -2,6 +2,7 @@
 
 use alloc::vec::Vec;
 
+pub(crate) use super::rect::IntRect;
 use crate::{try_zero_fill_decode_elements, Result};
 
 mod banded;
@@ -16,14 +17,22 @@ mod model;
 mod orchestrate;
 mod roi;
 mod vertical;
+pub(crate) mod window;
 
+#[cfg(feature = "parallel")]
+pub(crate) use banded::native_pack_uses_pool;
 pub(crate) use banded::{
-    banded_scratch_elements_for_execution, pack_last_level, pack_last_level_gray, GrayRowEmitter,
-    LastLevel,
+    banded_scratch_elements_for_execution, can_pack_direct_gray_step,
+    direct_gray_pack_scratch_elements, pack_last_level, pack_last_level_gray,
+    pack_single_decomposition_gray, retained_rgb_pack_scratch, GrayRowEmitter, LastLevel,
+    RgbOutputLevel,
 };
 pub(in crate::j2c) use banded::{lift_rows, scale_samples};
-pub(crate) use direct::apply_codestream_single_decomposition_idwt_job;
-pub(crate) use direct::apply_single_decomposition_idwt_job;
+pub(crate) use direct::{
+    apply_codestream_pyramid, apply_codestream_single_decomposition_idwt_job,
+    apply_single_decomposition_idwt_job, gray_pyramid_pair_scratch_elements,
+    CodestreamPyramidLevel,
+};
 #[cfg(test)]
 pub(crate) use horizontal::test_irreversible_filter_97i;
 pub(crate) use lines::{LineReconstruction, StreamedRow, SubBandRows};

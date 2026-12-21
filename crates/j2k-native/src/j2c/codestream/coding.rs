@@ -13,21 +13,13 @@ use crate::try_reserve_decode_elements;
 /// Quality layers a decode accepts. Table A.14 allows 65,535; layer records
 /// count against the decode's memory budget, and layer indices are `u8`.
 /// JJ2000 files stored in DICOM have 33.
-pub(crate) const MAX_LAYER_COUNT: u8 = u8::MAX;
+const MAX_LAYER_COUNT: u8 = u8::MAX;
 const MAX_RESOLUTION_COUNT: u8 = 32;
 const MAX_PRECINCT_EXPONENT: u8 = 31;
 /// Code-block width and height exponents are at most 10, and their sum is at
 /// most 12 (Table A.18).
 const MAX_CODE_BLOCK_EXPONENT: u8 = 10;
 const MAX_CODE_BLOCK_AREA_EXPONENT: u8 = 12;
-
-/// Whether code-block width and height exponents (`xcb + 2`, `ycb + 2`) lie
-/// within Table A.18, as COD and COC parsing requires.
-pub(crate) fn code_block_exponents_are_valid(width: u16, height: u16) -> bool {
-    width <= u16::from(MAX_CODE_BLOCK_EXPONENT)
-        && height <= u16::from(MAX_CODE_BLOCK_EXPONENT)
-        && width + height <= u16::from(MAX_CODE_BLOCK_AREA_EXPONENT)
-}
 
 #[expect(
     clippy::trivially_copy_pass_by_ref,

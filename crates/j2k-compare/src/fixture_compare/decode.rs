@@ -281,48 +281,9 @@ pub(super) fn decode_external_batch(
     batch_inputs: &BatchInputs,
     workers: Option<NonZeroUsize>,
 ) -> Result<Vec<u8>, String> {
-    let batch_size = batch_inputs.len();
-    let worker_count = tile_batch_worker_count(
-        batch_size,
-        TileBatchOptions { workers },
-        std::thread::available_parallelism().map_or(1, NonZeroUsize::get),
-    );
-    let chunk_size = batch_size.div_ceil(worker_count);
-    let chunks = (0..batch_size)
-        .collect::<Vec<_>>()
-        .chunks(chunk_size)
-        .map(<[_]>::to_vec)
-        .collect::<Vec<_>>();
-
-    let outputs = std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(chunks.len());
-        for chunk in chunks {
-            handles.push(scope.spawn(move || {
-                chunk
-                    .iter()
-                    .map(|index| {
-                        decode_external_once(
-                            benchmark_mode,
-                            case,
-                            decoder,
-                            batch_inputs.input(*index),
-                        )
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-            }));
-        }
-
-        let mut outputs = Vec::with_capacity(batch_size);
-        for handle in handles {
-            match handle.join() {
-                Ok(Ok(mut chunk_outputs)) => outputs.append(&mut chunk_outputs),
-                Ok(Err(error)) => return Err(error),
-                Err(payload) => std::panic::resume_unwind(payload),
-            }
-        }
-        Ok(outputs)
-    })?;
-    Ok(flatten_outputs(outputs))
+    decode_external_jobs(batch_inputs.len(), workers, |index| {
+        decode_external_once(benchmark_mode, case, decoder, batch_inputs.input(index))
+    })
 }
 
 pub(super) fn decode_external_mixed_batch(
@@ -332,36 +293,35 @@ pub(super) fn decode_external_mixed_batch(
     batch_size: usize,
     workers: Option<NonZeroUsize>,
 ) -> Result<Vec<u8>, String> {
+    decode_external_jobs(batch_size, workers, |index| {
+        let case = mixed_case_at(mixed_batch, index);
+        decode_external_once(benchmark_mode, case, decoder, case.bytes.as_slice())
+    })
+}
+
+fn decode_external_jobs(
+    batch_size: usize,
+    workers: Option<NonZeroUsize>,
+    decode: impl Fn(usize) -> Result<Vec<u8>, String> + Sync,
+) -> Result<Vec<u8>, String> {
     let worker_count = tile_batch_worker_count(
         batch_size,
         TileBatchOptions { workers },
         std::thread::available_parallelism().map_or(1, NonZeroUsize::get),
     );
     let chunk_size = batch_size.div_ceil(worker_count);
-    let chunks = (0..batch_size)
-        .collect::<Vec<_>>()
-        .chunks(chunk_size)
-        .map(<[_]>::to_vec)
-        .collect::<Vec<_>>();
-
     let outputs = std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(chunks.len());
-        for chunk in chunks {
-            handles.push(scope.spawn(move || {
-                chunk
-                    .iter()
-                    .map(|index| {
-                        let case = mixed_case_at(mixed_batch, *index);
-                        decode_external_once(benchmark_mode, case, decoder, case.bytes.as_slice())
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-            }));
+        let decode = &decode;
+        let mut handles = Vec::with_capacity(worker_count);
+        for start in (0..batch_size).step_by(chunk_size) {
+            let end = start.saturating_add(chunk_size).min(batch_size);
+            handles
+                .push(scope.spawn(move || (start..end).map(decode).collect::<Result<Vec<_>, _>>()));
         }
-
         let mut outputs = Vec::with_capacity(batch_size);
         for handle in handles {
             match handle.join() {
-                Ok(Ok(mut chunk_outputs)) => outputs.append(&mut chunk_outputs),
+                Ok(Ok(mut chunk)) => outputs.append(&mut chunk),
                 Ok(Err(error)) => return Err(error),
                 Err(payload) => std::panic::resume_unwind(payload),
             }

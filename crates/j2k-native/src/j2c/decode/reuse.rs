@@ -298,7 +298,7 @@ impl TileDecodeContext {
             && header.size_data.num_x_tiles() == 1
             && header.size_data.num_y_tiles() == 1
             && ((self.defer_mct && initial_tile.mct && initial_tile.component_infos.len() == 3)
-                || (self.defer_gray_last_level
+                || (self.defer_native_last_level
                     && !initial_tile.mct
                     && initial_tile.component_infos.len() == 1));
 
