@@ -216,6 +216,14 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 - TIFF JPEG tile preparation rejects a second start-of-image marker and header
   markers that the decoder rejects.
 
+- **Output change:** images that pair the 5/3 wavelet with scalar quantization
+  decode to the same samples whether you decode the whole image, a region, rows
+  or a batch. Some samples differed by a few code values. Lossless images are
+  unchanged.
+
+- An HTJ2K image with coded data in a band that has no bitplanes is now an error
+  on one thread too. It was already an error on several threads and on GPUs.
+
 ### Encoding
 
 - JPEG-to-HTJ2K transcoding reuses admitted headers during extraction.
@@ -254,6 +262,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 - `j2k-codec-math` exposes the JPEG Annex K quantization tables and the HTJ2K
   significance-propagation masks.
+
+- Lossless component-plane encoding accepts planes that all share one sampling
+  other than 1x1. It failed its own round-trip check.
 
 ### GPU
 
