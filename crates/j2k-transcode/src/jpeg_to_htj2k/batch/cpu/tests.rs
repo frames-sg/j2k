@@ -3,12 +3,31 @@
 use super::*;
 use j2k_test_support::JPEG_GRAYSCALE_8X8;
 
+fn workspace_for_quota(bytes: usize) -> JpegTranscodeWorkspace<'static> {
+    let mut plan =
+        validate_jpeg_transcode_workspace(JPEG_GRAYSCALE_8X8, &JpegToHtj2kOptions::lossless_53())
+            .unwrap();
+    plan.peak_bytes = bytes;
+    plan
+}
+
+fn admitted_bytes(inputs: &[JpegTileBatchInput<'_>], options: &JpegToHtj2kOptions) -> usize {
+    let (_, plans) =
+        validate_batch_route(inputs, options, &CpuOnlyDctToWaveletStageAccelerator).unwrap();
+    plans.capacity() * size_of::<super::super::workspace::AdmittedTile<'_>>()
+        + plans
+            .iter()
+            .flatten()
+            .map(|p| p.header_bytes)
+            .sum::<usize>()
+}
+
 #[test]
 fn concurrent_reservations_never_spend_retained_or_invalid_tile_bytes() {
     let plans = || {
         [
             TilePlan {
-                workspace: Ok(80),
+                workspace: Ok(workspace_for_quota(80)),
                 quota: 0,
             },
             TilePlan {
@@ -16,7 +35,7 @@ fn concurrent_reservations_never_spend_retained_or_invalid_tile_bytes() {
                 quota: 0,
             },
             TilePlan {
-                workspace: Ok(40),
+                workspace: Ok(workspace_for_quota(40)),
                 quota: 0,
             },
         ]
@@ -48,11 +67,12 @@ fn cpu_batch_reserves_all_fixed_owners_before_starting_tiles() {
         bytes: JPEG_GRAYSCALE_8X8,
     }; 2];
     let retained_scratch = 127;
+    let options = JpegToHtj2kOptions::lossless_53();
     let metadata = 2 * size_of::<TileOutcome>()
         + 2 * size_of::<WaveOutcome>()
         + 2 * size_of::<TilePlan>()
-        + retained_scratch;
-    let options = JpegToHtj2kOptions::lossless_53();
+        + retained_scratch
+        + admitted_bytes(&inputs, &options);
     assert!(matches!(
         transcode_cpu_tiles(&inputs, &options, retained_scratch, metadata - 1, 2),
         Err(JpegToHtj2kError::MemoryCapExceeded { requested, cap })
@@ -94,6 +114,7 @@ fn restricted_cpu_batch_keeps_input_order_and_recovers_quota_failures() {
             .peak_bytes();
         let metadata =
             3 * (size_of::<TileOutcome>() + size_of::<WaveOutcome>() + size_of::<TilePlan>());
+        let metadata = metadata + admitted_bytes(&inputs, &options);
         let invalid_error = validate_jpeg_transcode_workspace(inputs[1].bytes, &options)
             .unwrap_err()
             .to_string();
@@ -104,7 +125,7 @@ fn restricted_cpu_batch_keeps_input_order_and_recovers_quota_failures() {
             let cap = metadata + available;
             let mut plans = [
                 TilePlan {
-                    workspace: Ok(workspace),
+                    workspace: Ok(workspace_for_quota(workspace)),
                     quota: 0,
                 },
                 TilePlan {
@@ -112,13 +133,17 @@ fn restricted_cpu_batch_keeps_input_order_and_recovers_quota_failures() {
                     quota: 0,
                 },
                 TilePlan {
-                    workspace: Ok(workspace),
+                    workspace: Ok(workspace_for_quota(workspace)),
                     quota: 0,
                 },
             ];
             let quota_failed = assign_wave_quotas(&mut plans, cap - metadata)
                 && matches!(
-                    transcode_cpu_tile(JPEG_GRAYSCALE_8X8, &options, plans[0].quota),
+                    transcode_cpu_tile(
+                        validate_jpeg_transcode_workspace(JPEG_GRAYSCALE_8X8, &options).unwrap(),
+                        &options,
+                        plans[0].quota
+                    ),
                     Err(JpegToHtj2kError::MemoryCapExceeded { .. })
                 );
             let batch = transcode_cpu_tiles(&inputs, &options, 0, cap, 3)

@@ -109,10 +109,10 @@ reviews:
   j2k-jpeg:
     removed_fingerprint: "none"
     added_fingerprint: "fnv1a64:6366475daaaf3f93"
-    hidden_count: 741
-    hidden_fingerprint: "fnv1a64:9c4f483f023bb400"
+    hidden_count: 746
+    hidden_fingerprint: "fnv1a64:a30ba212f937ad2f"
     rationale: "Adds Warning::ExtraneousData { bytes, marker } to the existing non-exhaustive Warning enum for data other than fill bytes, or a marker other than EOI, after a scan's last MCU. Strict decoding returns RecoveryRequired with it and lenient decoding reports it. No existing item is removed or changed."
-    hidden_rationale: "Adds JpegFastPacketState::MalformedEntropy, which retains the typed packet error when malformed entropy prevents packet construction; JpegFastPacketState::NeedsRecovery { packet, warning }, which retains a packet whose scan end needs lenient recovery; JpegCachedPlan::packet_for_decoder, which returns that packet only when the decoder policy accepts the warning; and decode_device_dct_request_into, which decodes the exact MCU rows a device request reads. JpegFastPacketState was exhaustive in v0.14.0, so its two new variants are recorded in the break ledger for downstream exhaustive matches. No hidden item is removed or changed."
+    hidden_rationale: "Adds JpegFastPacketState::MalformedEntropy, which retains the typed packet error when malformed entropy prevents packet construction; JpegFastPacketState::NeedsRecovery { packet, warning }, which retains a packet whose scan end needs lenient recovery; JpegCachedPlan::packet_for_decoder, which returns that packet only when the decoder policy accepts the warning; and decode_device_dct_request_into, which decodes the exact MCU rows a device request reads. JpegFastPacketState was exhaustive in v0.14.0, so its two new variants are recorded in the break ledger for downstream exhaustive matches. No hidden item is removed or changed. The transcoder passes admitted JPEG views into coefficient extraction and charges retained headers and the same DCT working set as the JPEG decoder."
   j2k-jpegls:
     removed_fingerprint: "none"
     added_fingerprint: "fnv1a64:83129ef62c1e7b4c"

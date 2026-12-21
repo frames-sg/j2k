@@ -435,6 +435,7 @@ impl j2k_core::scratch::ScratchPool for j2k_jpeg::ScratchPool
 impl j2k_core::traits::ImageCodec for j2k_jpeg::Decoder<'_>
 impl j2k_core::traits::ImageCodec for j2k_jpeg::JpegCodec
 impl j2k_core::traits::TileBatchDecode for j2k_jpeg::JpegCodec
+impl j2k_jpeg::JpegView<'_>
 impl j2k_jpeg::adapter::FastPacketError
 impl j2k_jpeg::adapter::JpegCachedPlan
 impl j2k_jpeg::adapter::JpegDeviceDctComponentLayout
@@ -522,6 +523,10 @@ pub fn j2k_jpeg::JpegCodec::decode_tile_region(&mut Self::Context, &mut Self::Po
 pub fn j2k_jpeg::JpegCodec::decode_tile_region_scaled(&mut Self::Context, &mut Self::Pool, j2k_core::pixel::PixelFormat, j2k_core::batch::TileRegionScaledDecodeJob<'_, '_>) -> core::result::Result<j2k_core::types::DecodeOutcome<Self::Warning>, Self::Error>
 pub fn j2k_jpeg::JpegCodec::decode_tile_scaled(&mut Self::Context, &mut Self::Pool, &[u8], &mut [u8], usize, j2k_core::pixel::PixelFormat, j2k_core::scale::Downscale) -> core::result::Result<j2k_core::types::DecodeOutcome<Self::Warning>, Self::Error>
 pub fn j2k_jpeg::JpegError::is_buffer_error(&self) -> bool
+pub fn j2k_jpeg::JpegView<'_>::estimate_dct_blocks(&self, j2k_jpeg::transcode::DctExtractOptions) -> core::result::Result<j2k_jpeg::transcode::DctWorkingSetEstimate, j2k_jpeg::JpegError>
+pub fn j2k_jpeg::JpegView<'_>::into_dct_blocks(self, j2k_jpeg::transcode::DctExtractOptions) -> core::result::Result<j2k_jpeg::transcode::JpegDctImage, j2k_jpeg::JpegError>
+pub fn j2k_jpeg::JpegView<'a>::parse_with_external_live(&'a [u8], usize) -> core::result::Result<Self, j2k_jpeg::JpegError>
+pub fn j2k_jpeg::JpegView<'a>::retained_header_bytes(&self) -> core::result::Result<usize, j2k_jpeg::JpegError>
 pub fn j2k_jpeg::ScratchPool::bytes_allocated(&self) -> usize
 pub fn j2k_jpeg::ScratchPool::reset(&mut self)
 pub fn j2k_jpeg::adapter::FastPacketError::is_buffer_error(&self) -> bool

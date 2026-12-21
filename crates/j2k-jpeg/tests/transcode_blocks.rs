@@ -293,6 +293,22 @@ fn dequantized_only_extraction_omits_quantized_blocks() {
 }
 
 #[test]
+fn header_admission_matches_extraction_for_sequential_and_progressive_scans() {
+    for bytes in [
+        fixtures::baseline_422_16x8_jpeg(),
+        fixtures::progressive_8x8_jpeg(),
+    ] {
+        let options = DctExtractOptions::dequantized_only();
+        let view = j2k_jpeg::JpegView::parse(&bytes).unwrap();
+        let estimate = view.estimate_dct_blocks(options).unwrap();
+        assert_eq!(estimate, options.estimate(&bytes).unwrap());
+        let image = view.into_dct_blocks(options).unwrap();
+        assert!(image.retained_bytes().unwrap() <= estimate.retained_bytes);
+        assert!(estimate.retained_bytes <= estimate.peak_bytes);
+    }
+}
+
+#[test]
 fn quantized_only_extraction_omits_dequantized_blocks() {
     for bytes in [
         fixtures::baseline_422_16x8_jpeg(),

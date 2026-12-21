@@ -58,6 +58,14 @@ pub(crate) struct ParsedHeader {
 }
 
 impl ParsedHeader {
+    /// Progressive and split sequential scans accumulate a whole-image DCT grid.
+    pub(crate) fn needs_dct_accumulator(&self) -> bool {
+        matches!(
+            self.sof_kind,
+            SofKind::Progressive8 | SofKind::Progressive12
+        ) || (self.sof_kind != SofKind::Lossless && !self.progressive_scans.is_empty())
+    }
+
     pub(crate) fn color_space(&self) -> ColorSpace {
         color_space_for_frame(
             self.component_ids.as_slice(),

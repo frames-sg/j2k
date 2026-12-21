@@ -78,7 +78,7 @@ pub(in super::super) struct BatchComponentRef {
 
 pub(in super::super) fn prepare_integer_batch_tile(
     tile_index: usize,
-    bytes: &[u8],
+    source: super::super::workspace::JpegTranscodeWorkspace<'_>,
     options: &JpegToHtj2kOptions,
 ) -> Result<IntegerBatchTile, JpegToHtj2kError> {
     let PreparedJpegTranscode {
@@ -88,7 +88,7 @@ pub(in super::super) fn prepare_integer_batch_tile(
         all_unit_sampled,
         component_reports,
         extract_us,
-    } = prepare_jpeg_transcode(bytes, options, |_| Ok(()))?;
+    } = prepare_jpeg_transcode(source, options, |_| Ok(()))?;
     let timings = TranscodeTimingReport {
         jpeg_dct_extract_us: extract_us,
         tile_count: 1,
@@ -114,7 +114,7 @@ pub(in super::super) fn prepare_integer_batch_tile(
 
 pub(in super::super) fn prepare_float97_batch_tile(
     tile_index: usize,
-    bytes: &[u8],
+    source: super::super::workspace::JpegTranscodeWorkspace<'_>,
     options: &JpegToHtj2kOptions,
 ) -> Result<Float97BatchTile, JpegToHtj2kError> {
     let PreparedJpegTranscode {
@@ -124,7 +124,7 @@ pub(in super::super) fn prepare_float97_batch_tile(
         all_unit_sampled,
         component_reports,
         extract_us,
-    } = prepare_jpeg_transcode(bytes, options, |_| Ok(()))?;
+    } = prepare_jpeg_transcode(source, options, |_| Ok(()))?;
     let timings = TranscodeTimingReport {
         jpeg_dct_extract_us: extract_us,
         tile_count: 1,

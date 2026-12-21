@@ -16,8 +16,8 @@ use crate::CpuOnlyDctToWaveletStageAccelerator;
 
 type TileOutcome = Result<EncodedTranscode, JpegToHtj2kError>;
 
-struct TilePlan {
-    workspace: Result<usize, JpegToHtj2kError>,
+struct TilePlan<'a> {
+    workspace: super::workspace::AdmittedTile<'a>,
     quota: usize,
 }
 
@@ -42,9 +42,6 @@ pub(in super::super) fn jpeg_cpu_tile_batch_to_htj2k_with_scratch(
             &mut CpuOnlyJ2kEncodeStageAccelerator,
         );
     }
-    // Preserve the existing all-tile admission policy even though waves can
-    // reuse workspace. Invalid headers remain errors in their input slots.
-    validate_batch_route(tiles, options, &transform)?;
     transcode_cpu_tiles(
         tiles,
         options,
@@ -65,9 +62,19 @@ fn transcode_cpu_tiles(
     max_host_bytes: usize,
     workers: usize,
 ) -> Result<EncodedTranscodeBatch, JpegToHtj2kError> {
+    // Admit the entire batch once, even though worker waves reuse scratch.
+    // Keep every parsed view paired with its input slot, including errors.
+    let (_, admitted) = validate_batch_route(tiles, options, &CpuOnlyDctToWaveletStageAccelerator)?;
+    let mut headers = HostLiveBudget::with_cap(max_host_bytes);
+    headers.add_capacity::<super::workspace::AdmittedTile<'_>>(admitted.capacity())?;
+    for plan in admitted.iter().flatten() {
+        headers.add_bytes(plan.header_bytes)?;
+    }
+    let mut admitted = admitted.into_iter();
     let wave_width = tiles.len().min(workers).max(1);
     let mut admission = HostLiveBudget::with_cap(max_host_bytes);
     admission.add_bytes(retained_scratch_bytes)?;
+    admission.add_bytes(headers.live_bytes())?;
     admission.add_capacity::<TileOutcome>(tiles.len())?;
     admission.add_capacity::<WaveOutcome>(wave_width)?;
     admission.add_capacity::<TilePlan>(wave_width)?;
@@ -75,6 +82,7 @@ fn transcode_cpu_tiles(
     let mut wave_results = try_vec_with_capacity::<WaveOutcome>(wave_width)?;
     let mut retained = HostLiveBudget::with_cap(max_host_bytes);
     retained.add_bytes(retained_scratch_bytes)?;
+    retained.add_bytes(headers.live_bytes())?;
     retained.add_capacity::<TileOutcome>(output.capacity())?;
     retained.add_capacity::<WaveOutcome>(wave_results.capacity())?;
 
@@ -84,16 +92,15 @@ fn transcode_cpu_tiles(
         let mut plans = try_vec_with_capacity::<TilePlan>(wave.len())?;
         let mut wave_budget = retained;
         wave_budget.add_capacity::<TilePlan>(plans.capacity())?;
-        for tile in wave {
+        for workspace in admitted.by_ref().take(wave.len()) {
             plans.push(TilePlan {
-                workspace: validate_jpeg_transcode_workspace(tile.bytes, options)
-                    .map(JpegTranscodeWorkspace::peak_bytes),
+                workspace,
                 quota: 0,
             });
         }
 
         if !assign_wave_quotas(&mut plans, wave_budget.remaining_bytes()?) {
-            transcode_serial_wave(wave, options, plans, &mut retained, &mut output)?;
+            transcode_serial_wave(options, plans, &mut retained, &mut output)?;
             continue;
         }
 
@@ -102,15 +109,13 @@ fn transcode_cpu_tiles(
         let reserved_capacity = wave_results.capacity();
         plans
             .into_par_iter()
-            .zip(wave.par_iter())
-            .map(|(plan, input)| {
-                if let Err(error) = plan.workspace {
-                    WaveOutcome {
-                        tile: Some(Err(error)),
-                        quota_exhausted: false,
-                    }
-                } else {
-                    let tile = transcode_cpu_tile(input.bytes, options, plan.quota);
+            .map(|plan| match plan.workspace {
+                Err(error) => WaveOutcome {
+                    tile: Some(Err(error)),
+                    quota_exhausted: false,
+                },
+                Ok(source) => {
+                    let tile = transcode_cpu_tile(source, options, plan.quota);
                     let quota_exhausted =
                         matches!(tile, Err(JpegToHtj2kError::MemoryCapExceeded { .. }));
                     WaveOutcome {
@@ -153,12 +158,12 @@ fn transcode_cpu_tiles(
     ))
 }
 
-fn assign_wave_quotas(plans: &mut [TilePlan], available_bytes: usize) -> bool {
+fn assign_wave_quotas(plans: &mut [TilePlan<'_>], available_bytes: usize) -> bool {
     let mut workspace = HostLiveBudget::with_cap(available_bytes);
     let mut valid_tiles = 0;
     for plan in plans.iter() {
-        if let Ok(bytes) = plan.workspace {
-            if workspace.add_bytes(bytes).is_err() {
+        if let Ok(source) = &plan.workspace {
+            if workspace.add_bytes(source.peak_bytes()).is_err() {
                 return false;
             }
             valid_tiles += 1;
@@ -166,14 +171,18 @@ fn assign_wave_quotas(plans: &mut [TilePlan], available_bytes: usize) -> bool {
     }
     let share = (available_bytes - workspace.live_bytes()) / valid_tiles.max(1);
     for plan in plans {
-        if let Ok(bytes) = plan.workspace {
-            plan.quota = bytes + share;
+        if let Ok(source) = &plan.workspace {
+            plan.quota = source.peak_bytes() + share;
         }
     }
     true
 }
 
-fn transcode_cpu_tile(bytes: &[u8], options: &JpegToHtj2kOptions, quota: usize) -> TileOutcome {
+fn transcode_cpu_tile(
+    source: JpegTranscodeWorkspace<'_>,
+    options: &JpegToHtj2kOptions,
+    quota: usize,
+) -> TileOutcome {
     let external = j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES
         .checked_sub(quota)
         .ok_or(JpegToHtj2kError::MemoryCapExceeded {
@@ -183,7 +192,7 @@ fn transcode_cpu_tile(bytes: &[u8], options: &JpegToHtj2kOptions, quota: usize) 
     // A fresh scratch owner dies with the task, so retained buffers from an
     // earlier/larger tile cannot escape the current reservation.
     jpeg_to_htj2k_with_scratch(
-        bytes,
+        source,
         options,
         &mut JpegToHtj2kScratch::default(),
         &mut CpuOnlyDctToWaveletStageAccelerator,
@@ -193,20 +202,20 @@ fn transcode_cpu_tile(bytes: &[u8], options: &JpegToHtj2kOptions, quota: usize) 
 }
 
 fn transcode_serial_wave(
-    wave: &[JpegTileBatchInput<'_>],
     options: &JpegToHtj2kOptions,
-    plans: Vec<TilePlan>,
+    plans: Vec<TilePlan<'_>>,
     retained: &mut HostLiveBudget,
     output: &mut Vec<TileOutcome>,
 ) -> Result<(), JpegToHtj2kError> {
     let plan_bytes = checked_capacity_bytes::<TilePlan>(plans.capacity())?;
-    for (tile, plan) in wave.iter().zip(plans) {
-        let result = if let Err(error) = plan.workspace {
-            Err(error)
-        } else {
-            let mut live = *retained;
-            live.add_bytes(plan_bytes)?;
-            transcode_cpu_tile(tile.bytes, options, live.remaining_bytes()?)
+    for plan in plans {
+        let result = match plan.workspace {
+            Err(error) => Err(error),
+            Ok(source) => {
+                let mut live = *retained;
+                live.add_bytes(plan_bytes)?;
+                transcode_cpu_tile(source, options, live.remaining_bytes()?)
+            }
         };
         retain_tile(result, retained, output)?;
     }
@@ -228,9 +237,13 @@ fn retry_cpu_wave(
         }
     }
     for (input, result) in wave.iter().zip(wave_results.drain(..)) {
-        let tile = match result.tile {
-            Some(error) => error,
-            None => transcode_cpu_tile(input.bytes, options, retained.remaining_bytes()?),
+        let tile = if let Some(error) = result.tile {
+            error
+        } else {
+            // Rebuild a consumed view only after releasing speculative outputs.
+            let quota = retained.remaining_bytes()?;
+            validate_jpeg_transcode_workspace(input.bytes, options)
+                .and_then(|source| transcode_cpu_tile(source, options, quota))
         };
         retain_tile(tile, retained, output)?;
     }

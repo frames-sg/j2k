@@ -157,6 +157,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- Lossless JPEG cropping reuses the parsed decoder for the requested
+  coefficient window.
+
 - JP2 and JPH inspection now rejects unsupported primary enumerated colour
   spaces that the decoder rejects. Secondary colour boxes remain available
   as metadata.
@@ -430,6 +433,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   chosen.
 
 ### Encoding
+
+- JPEG-to-HTJ2K transcoding reuses admitted headers during extraction.
+  Batch memory estimates include retained headers, restart indexes and
+  coefficient metadata.
 
 - Accelerated JPEG-to-HTJ2K batches now accept the same explicit tile
   sizes and single-layer byte targets as single-image transcoding.
