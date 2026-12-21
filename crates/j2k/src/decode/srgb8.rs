@@ -577,7 +577,9 @@ fn parse_restricted_profile(profile: &[u8]) -> Result<ColorProfile, J2kError> {
 /// when both their linear matrix and their transformed ramps stay near sRGB.
 /// Ramp checks alone miss negative crosstalk that clips on primary ramps and
 /// cancels on neutral ramps, while moving mixed colours by many code values.
-pub(in crate::decode) fn is_srgb_equivalent_icc_profile(profile: &[u8]) -> bool {
+#[doc(hidden)]
+#[must_use]
+pub fn is_srgb_equivalent_icc_profile(profile: &[u8]) -> bool {
     let Ok(source) = parse_restricted_profile(profile) else {
         return false;
     };

@@ -46,9 +46,10 @@ use std::sync::Arc;
 
 use objc2_metal::MTLDevice as _;
 
+use super::plan_source::PlanSource;
 use j2k_core::PixelFormat;
 use j2k_metal_support::MetalImageDestination;
-use j2k_native::{DecoderContext as NativeDecoderContext, Image as NativeImage};
+use j2k_native::Image as NativeImage;
 
 pub(crate) use self::batch::{
     add_dispatches, decode_tiled_batch_image, BatchTiledImage, BatchTiledTarget,
@@ -61,7 +62,7 @@ use self::plan::{build_prepared_tiled_color_plan, build_prepared_tiled_gray_plan
 use super::direct_paths::{is_direct_runtime_fallback_error, referenced_payload_copy_is_bounded};
 use super::J2kDecoder;
 use crate::engine::{PreparedDirectColorPlan, PreparedDirectGrayscalePlan};
-use crate::error::{adapter_backend_error, native_decode_error};
+use crate::error::native_decode_error;
 use crate::{Error, MetalBackendSession, Surface};
 
 /// Device bytes per sample and component that a group's Tier-1 coefficients
@@ -347,26 +348,26 @@ pub(crate) fn working_bytes_per_pixel(components: usize, ht: bool, fmt: PixelFor
 /// An estimate of the device bytes per output pixel of a group of `image`'s
 /// tiles decoded into `fmt`, from `coded_bytes` of codestream.
 fn group_bytes_per_pixel(
-    image: &NativeImage<'_>,
+    image: &PlanSource<'_, '_>,
     coded_bytes: usize,
     fmt: PixelFormat,
     color: bool,
 ) -> usize {
     let components = if color { 3 } else { 1 };
-    let samples = (image.width() as usize)
-        .saturating_mul(image.height() as usize)
+    let (width, height) = image.dimensions();
+    let samples = (width as usize)
+        .saturating_mul(height as usize)
         .saturating_mul(components)
         .max(1);
     // Coded bytes are charged at the image's average rate; each group's
     // plan is checked against the budget once it is built.
-    working_bytes_per_pixel(components, image.uses_high_throughput_block_coding(), fmt)
+    working_bytes_per_pixel(components, image.uses_ht_blocks(), fmt)
         + components * coded_bytes.div_ceil(samples)
 }
 
 /// Plans the groups of one tiled decode.
 struct GroupPlanner<'s, 'a> {
-    image: &'s NativeImage<'a>,
-    context: &'s mut NativeDecoderContext<'a>,
+    image: PlanSource<'s, 'a>,
     bytes: &'a [u8],
     session: Option<&'s MetalBackendSession>,
     color: bool,
@@ -393,7 +394,7 @@ impl GroupPlanner<'_, '_> {
             w: rect.2,
             h: rect.3,
         };
-        let (image, context) = (self.image, &mut *self.context);
+        let (image, context) = self.image.for_hooks(self.bytes)?;
         let surface = match self.session {
             Some(session) => crate::engine::with_runtime_for_session(session, |_| {
                 crate::engine::decode_image_region_to_surface(image, context, fmt, roi)
@@ -407,7 +408,7 @@ impl GroupPlanner<'_, '_> {
     /// The prepared plan of `rect`, or `None` when the image can't take
     /// this route.
     fn plan(&mut self, rect: TileRect) -> Result<Option<TiledGroupPlan>, Error> {
-        if self.shared_input.is_none() && self.image.uses_high_throughput_block_coding() {
+        if self.shared_input.is_none() && self.image.uses_ht_blocks() {
             if !referenced_payload_copy_is_bounded(self.bytes.len()) {
                 return Ok(None);
             }
@@ -417,14 +418,13 @@ impl GroupPlanner<'_, '_> {
             rect,
             input: self.shared_input.as_ref(),
         };
-        let (image, context, bytes, prune) =
-            (self.image, &mut *self.context, self.bytes, self.prune);
+        let (image, bytes, prune) = (&mut self.image, self.bytes, self.prune);
         let mut build = || {
             Ok(if self.color {
-                build_prepared_tiled_color_plan(image, context, bytes, scope, prune)?
+                build_prepared_tiled_color_plan(image, bytes, scope, prune)?
                     .map(|plan| TiledGroupPlan::Color(Arc::new(plan)))
             } else {
-                build_prepared_tiled_gray_plan(image, context, bytes, scope, prune)?
+                build_prepared_tiled_gray_plan(image, bytes, scope, prune)?
                     .map(|plan| TiledGroupPlan::Gray(Arc::new(plan)))
             })
         };
@@ -437,12 +437,11 @@ impl GroupPlanner<'_, '_> {
 
 impl J2kDecoder<'_> {
     /// Whether the codestream has more than one tile.
-    pub(super) fn is_multi_tile(&mut self) -> Result<bool, Error> {
-        self.ensure_native_image()?;
-        Ok(self
-            .native_image
-            .as_ref()
-            .is_some_and(|image| image.tile_count() > 1))
+    pub(super) fn is_multi_tile(&self) -> bool {
+        self.inner
+            .info()
+            .tile_layout
+            .is_some_and(|layout| layout.tiles_x > 1 || layout.tiles_y > 1)
     }
 
     /// Decodes `request` of a multi-tile image into a new surface, whole
@@ -492,7 +491,7 @@ impl J2kDecoder<'_> {
             PixelFormat::Rgba8 => (true, PixelFormat::Rgb8),
             _ => return Ok(TiledDecode::Declined),
         };
-        if !self.is_multi_tile()? {
+        if !self.is_multi_tile() {
             return Ok(TiledDecode::Declined);
         }
         let reduced = match request.reduction {
@@ -506,22 +505,27 @@ impl J2kDecoder<'_> {
                 .map_err(native_decode_error)?,
             ),
         };
-        let Some(image) = reduced.as_ref().or(self.native_image.as_ref()) else {
-            return Err(Error::Decode(adapter_backend_error(
-                "native image cache missing".to_string(),
-            )));
+        let image = match &reduced {
+            Some(image) => PlanSource::Separate(image, &mut self.native_context),
+            None => PlanSource::full(
+                &mut self.inner,
+                self.bytes,
+                &mut self.strict_fallback,
+                &mut self.native_context,
+            )?,
         };
-        let full = (0, 0, image.width(), image.height());
+        let (width, height) = image.dimensions();
+        let full = (0, 0, width, height);
         let region = request
             .region
             .map_or(full, |rect| (rect.x, rect.y, rect.w, rect.h));
-        let tiles = region_tiles(image, full, region)?;
+        let tiles = region_tiles(&image, full, region)?;
         if tiles.is_empty() {
             return Ok(TiledDecode::Declined);
         }
         let device = target_device(session, destination)?;
         let budget = tile_group_budget(&device);
-        let per_pixel = group_bytes_per_pixel(image, self.bytes.len(), plan_fmt, color);
+        let per_pixel = group_bytes_per_pixel(&image, self.bytes.len(), plan_fmt, color);
         let grid = TileGrid::new(&tiles)?;
         let cost = |&(_, _, width, height): &TileRect| {
             (width as usize)
@@ -531,7 +535,6 @@ impl J2kDecoder<'_> {
         let mut groups = grid.groups(cost, budget)?;
         let mut planner = GroupPlanner {
             image,
-            context: &mut self.native_context,
             bytes: self.bytes,
             session,
             color,
@@ -593,24 +596,22 @@ enum TiledDecode {
 /// The tiles of `image` (whose rectangle is `full`) inside `region`, each
 /// clipped to it, or none when `region` isn't inside the image.
 fn region_tiles(
-    image: &NativeImage<'_>,
+    image: &PlanSource<'_, '_>,
     full: TileRect,
     region: TileRect,
 ) -> Result<Vec<TileRect>, Error> {
     if clip(region, full) != Some(region) {
         return Ok(Vec::new());
     }
-    let mut tiles = crate::batch_allocation::try_vec(
-        image.tile_count() as usize,
-        "J2K Metal tiled decode tile rectangles",
-    )?;
-    tiles.extend(
-        image
-            .output_tile_rects()
-            .map_err(native_decode_error)?
-            .into_iter()
-            .filter_map(|tile| clip(tile, region)),
-    );
+    let mut tiles = image.tile_rects()?;
+    tiles.retain_mut(|tile| {
+        if let Some(clipped) = clip(*tile, region) {
+            *tile = clipped;
+            true
+        } else {
+            false
+        }
+    });
     Ok(tiles)
 }
 
@@ -700,18 +701,13 @@ fn cached_whole_image_plan(
     } else if let Some(plan) = TiledPlan::for_device(plans.gray.as_ref(), device_registry_id) {
         return Ok(Some(TiledGroupPlan::Gray(plan)));
     }
-    let (image, context, bytes, color) = (
-        planner.image,
-        &mut *planner.context,
-        planner.bytes,
-        planner.color,
-    );
+    let (image, bytes, color) = (&mut planner.image, planner.bytes, planner.color);
     let mut build = || {
         Ok(if color {
-            build_prepared_tiled_color_plan(image, context, bytes, TiledPlanScope::Image, false)?
+            build_prepared_tiled_color_plan(image, bytes, TiledPlanScope::Image, false)?
                 .map(|plan| TiledGroupPlan::Color(Arc::new(plan)))
         } else {
-            build_prepared_tiled_gray_plan(image, context, bytes, TiledPlanScope::Image, false)?
+            build_prepared_tiled_gray_plan(image, bytes, TiledPlanScope::Image, false)?
                 .map(|plan| TiledGroupPlan::Gray(Arc::new(plan)))
         })
     };

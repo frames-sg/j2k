@@ -40,9 +40,15 @@ pub(crate) fn prepare_component_grid_color_plan(
     settings: &DecodeSettings,
 ) -> Result<Option<PreparedDirectColorPlan>, Error> {
     let image = Image::new(input, settings).map_err(crate::error::native_decode_error)?;
-    let (plan, sampling) = match image
-        .build_component_grid_color_plan_with_context(&mut DecoderContext::default())
-    {
+    prepare_sampled_plan(
+        image.build_component_grid_color_plan_with_context(&mut DecoderContext::default()),
+    )
+}
+
+pub(crate) fn prepare_sampled_plan(
+    result: j2k_native::Result<(j2k_native::J2kDirectColorPlan, [(u8, u8); 3])>,
+) -> Result<Option<PreparedDirectColorPlan>, Error> {
+    let (plan, sampling) = match result {
         Ok(planned) => planned,
         Err(error) if crate::direct::is_unsupported_direct_plan_error(&error) => return Ok(None),
         Err(error) => return Err(crate::error::native_decode_error(error)),
@@ -61,7 +67,7 @@ pub(crate) fn prepare_component_grid_color_plan(
 }
 
 pub(crate) fn decode_component_grid_color_batch(
-    inputs: &[impl AsRef<[u8]>],
+    plans: impl ExactSizeIterator<Item = Result<Option<PreparedDirectColorPlan>, Error>>,
     fmt: PixelFormat,
     session: Option<&MetalBackendSession>,
 ) -> Result<Vec<Surface>, Error> {
@@ -74,12 +80,9 @@ pub(crate) fn decode_component_grid_color_batch(
     let execute = |runtime: &MetalRuntime| {
         let mut budget =
             crate::batch_allocation::BatchMetadataBudget::new("sampled color decode plans");
-        let mut sampled = budget.try_vec(inputs.len(), "sampled color plans")?;
-        for input in inputs {
-            let plan =
-                prepare_component_grid_color_plan(input.as_ref(), &DecodeSettings::default())?
-                    .ok_or_else(unsupported)?;
-            sampled.push(Arc::new(plan));
+        let mut sampled = budget.try_vec(plans.len(), "sampled color plans")?;
+        for plan in plans {
+            sampled.push(Arc::new(plan?.ok_or_else(unsupported)?));
         }
         if sampled.is_empty() {
             return Ok(Vec::new());

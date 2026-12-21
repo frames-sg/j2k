@@ -85,14 +85,16 @@ pub(crate) fn decode_tiled_batch_image(
         image.region.w,
         image.region.h,
     );
-    let tiles = region_tiles(&native, full, region)?;
+    let mut context = NativeDecoderContext::default();
+    let source = super::PlanSource::Separate(&native, &mut context);
+    let tiles = region_tiles(&source, full, region)?;
     if tiles.is_empty() {
         return Err(accounting_error(
             "a batch image's output lies outside its tiles",
         ));
     }
     let budget = tile_group_budget(session.device_handle());
-    let per_pixel = group_bytes_per_pixel(&native, bytes.len(), target.fmt, image.color);
+    let per_pixel = group_bytes_per_pixel(&source, bytes.len(), target.fmt, image.color);
     let grid = TileGrid::new(&tiles)?;
     let cost = |&(_, _, width, height): &TileRect| {
         (width as usize)
@@ -100,10 +102,8 @@ pub(crate) fn decode_tiled_batch_image(
             .saturating_mul(per_pixel)
     };
     let mut groups = grid.groups(cost, budget)?;
-    let mut context = NativeDecoderContext::default();
     let mut planner = GroupPlanner {
-        image: &native,
-        context: &mut context,
+        image: source,
         bytes,
         session: Some(session),
         color: image.color,

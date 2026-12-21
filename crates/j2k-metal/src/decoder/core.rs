@@ -23,7 +23,12 @@ pub struct J2kDecoder<'a> {
     pub(crate) inner: CpuDecoder<'a>,
     pub(super) pool: CpuJ2kScratchPool,
     #[cfg(target_os = "macos")]
-    pub(super) native_image: Option<NativeImage<'a>>,
+    pub(super) strict_fallback: Option<NativeImage<'a>>,
+    #[cfg(target_os = "macos")]
+    pub(super) routing_info: Option<(
+        j2k_core::CompressedTransferSyntax,
+        j2k_core::CompressedPayloadKind,
+    )>,
     #[cfg(target_os = "macos")]
     pub(super) native_context: NativeDecoderContext<'a>,
     #[cfg(target_os = "macos")]
@@ -43,39 +48,26 @@ pub struct J2kDecoder<'a> {
 impl<'a> J2kDecoder<'a> {
     /// Parse a J2K or HTJ2K codestream into a decoder.
     pub fn new(input: &'a [u8]) -> Result<Self, Error> {
-        Ok(Self {
-            #[cfg(target_os = "macos")]
-            bytes: input,
-            inner: CpuDecoder::new(input)?,
-            pool: CpuJ2kScratchPool::new(),
-            #[cfg(target_os = "macos")]
-            native_image: None,
-            #[cfg(target_os = "macos")]
-            native_context: NativeDecoderContext::default(),
-            #[cfg(target_os = "macos")]
-            native_prepared_direct_gray_plan: None,
-            #[cfg(target_os = "macos")]
-            native_prepared_direct_gray_device_registry_id: None,
-            #[cfg(target_os = "macos")]
-            native_prepared_direct_color_plan: None,
-            #[cfg(target_os = "macos")]
-            native_prepared_direct_color_device_registry_id: None,
-            #[cfg(target_os = "macos")]
-            tiled_plans: super::tiled::TiledPlans::default(),
-        })
+        Self::from_view(J2kView::parse(input)?)
     }
 
     /// Create a decoder from an already parsed J2K view.
     pub fn from_view(view: J2kView<'a>) -> Result<Self, Error> {
         #[cfg(target_os = "macos")]
         let bytes = view.bytes();
+        #[cfg(target_os = "macos")]
+        let routing_info = view
+            .passthrough_candidate()
+            .map(|candidate| (candidate.transfer_syntax(), candidate.payload_kind()));
         Ok(Self {
             #[cfg(target_os = "macos")]
             bytes,
             inner: CpuDecoder::from_view(view)?,
             pool: CpuJ2kScratchPool::new(),
             #[cfg(target_os = "macos")]
-            native_image: None,
+            strict_fallback: None,
+            #[cfg(target_os = "macos")]
+            routing_info,
             #[cfg(target_os = "macos")]
             native_context: NativeDecoderContext::default(),
             #[cfg(target_os = "macos")]

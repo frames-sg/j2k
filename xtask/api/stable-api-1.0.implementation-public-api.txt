@@ -42,7 +42,18 @@ pub fn j2k::BatchGroupInfo::classify_native_output(&j2k::J2kSupportInfo, (u32, u
 pub fn j2k::DevicePlanSource<'_, '_>::color(&mut self, core::option::Option<j2k_core::types::Rect>) -> core::result::Result<j2k_types::decode_plan::J2kDirectColorPlan, j2k::NativeBackendError>
 pub fn j2k::DevicePlanSource<'_, '_>::dimensions(&self) -> (u32, u32)
 pub fn j2k::DevicePlanSource<'_, '_>::grayscale(&mut self, core::option::Option<j2k_core::types::Rect>) -> core::result::Result<j2k_types::decode_plan::J2kDirectGrayscalePlan, j2k::NativeBackendError>
+pub fn j2k::DevicePlanSource<'_, '_>::has_alpha(&self) -> bool
+pub fn j2k::DevicePlanSource<'_, '_>::is_gray(&self) -> bool
+pub fn j2k::DevicePlanSource<'_, '_>::is_rgb(&self) -> bool
+pub fn j2k::DevicePlanSource<'_, '_>::referenced_classic(&mut self, (u32, u32, u32, u32)) -> core::result::Result<j2k_types::decode_plan::referenced::J2kReferencedClassicPlan, j2k::NativeBackendError>
+pub fn j2k::DevicePlanSource<'_, '_>::referenced_ht(&mut self, (u32, u32, u32, u32)) -> core::result::Result<j2k_types::decode_plan::referenced::J2kReferencedHtj2kPlan, j2k::NativeBackendError>
 pub fn j2k::DevicePlanSource<'_, '_>::retained_bytes(&self) -> core::result::Result<usize, j2k::NativeBackendError>
+pub fn j2k::DevicePlanSource<'_, '_>::rgb_profile(&self) -> core::option::Option<&[u8]>
+pub fn j2k::DevicePlanSource<'_, '_>::sampled_color(&mut self) -> core::result::Result<(j2k_types::decode_plan::J2kDirectColorPlan, [(u8, u8); 3]), j2k::NativeBackendError>
+pub fn j2k::DevicePlanSource<'_, '_>::tile_rects(&self) -> core::result::Result<alloc::vec::Vec<(u32, u32, u32, u32)>, j2k::NativeBackendError>
+pub fn j2k::DevicePlanSource<'_, '_>::transforms_fit_f32(&self) -> core::result::Result<bool, j2k::NativeBackendError>
+pub fn j2k::DevicePlanSource<'_, '_>::uses_ht_blocks(&self) -> bool
+pub fn j2k::DevicePlanSource<'_, '_>::validate_samples(&self) -> core::result::Result<(), j2k::NativeBackendError>
 pub fn j2k::J2kCodec::decode_tile(&mut Self::Context, &mut Self::Pool, &[u8], &mut [u8], usize, j2k_core::pixel::PixelFormat) -> core::result::Result<j2k_core::types::DecodeOutcome<Self::Warning>, Self::Error>
 pub fn j2k::J2kCodec::decode_tile_region(&mut Self::Context, &mut Self::Pool, &[u8], &mut [u8], usize, j2k_core::pixel::PixelFormat, j2k_core::types::Rect) -> core::result::Result<j2k_core::types::DecodeOutcome<Self::Warning>, Self::Error>
 pub fn j2k::J2kCodec::decode_tile_region_scaled(&mut Self::Context, &mut Self::Pool, j2k_core::pixel::PixelFormat, j2k_core::batch::TileRegionScaledDecodeJob<'_, '_>) -> core::result::Result<j2k_core::types::DecodeOutcome<Self::Warning>, Self::Error>
@@ -81,6 +92,7 @@ pub fn j2k::decode_tile_region_into_in_context(&[u8], &mut j2k::J2kContext, &mut
 pub fn j2k::decode_tile_region_scaled_into_in_context(&[u8], &mut j2k::J2kContext, &mut j2k::J2kScratchPool, j2k::TileDecodeOutput<'_>, j2k_core::types::Rect, j2k_core::scale::Downscale) -> core::result::Result<j2k_core::types::DecodeOutcome<j2k::J2kDecodeWarning>, j2k::J2kError>
 pub fn j2k::decode_tile_scaled_into_in_context(&[u8], &mut j2k::J2kContext, &mut j2k::J2kScratchPool, j2k::TileDecodeOutput<'_>, j2k_core::scale::Downscale) -> core::result::Result<j2k_core::types::DecodeOutcome<j2k::J2kDecodeWarning>, j2k::J2kError>
 pub fn j2k::encode_j2k_lossless_resident_with_accelerator(j2k_types::resident::J2kResidentEncodeInput, &j2k::J2kLosslessEncodeOptions, j2k_core::backend::BackendKind, &mut impl j2k_types::dispatch::accelerator::J2kEncodeStageAccelerator) -> core::result::Result<j2k::EncodedJ2k, j2k::J2kError>
+pub fn j2k::is_srgb_equivalent_icc_profile(&[u8]) -> bool
 pub fn j2k::prepare_device_operations(&[j2k::PreparedImageOperation<'_>], j2k::BatchDecodeOptions) -> core::result::Result<j2k::PreparedDeviceOperations, j2k_core::batch::BatchInfrastructureError>
 pub struct j2k::DevicePlanSource<'s, 'a>
 pub struct j2k::PreparedDeviceOperation
