@@ -10,7 +10,7 @@ use super::{
     ResolutionTile, Result, Tile, TileDecodeContext,
 };
 use crate::j2c::build::CoefficientLayout;
-use crate::j2c::idwt::{IdwtPlacement, LastLevel};
+use crate::j2c::idwt::{copy_values_from_bits, values_from_bits, IdwtPlacement, LastLevel};
 use crate::j2c::mct::SampleShift;
 use crate::j2c::rect::IntRect;
 use crate::j2c::roi::{output_grid_offset, output_region_rect};
@@ -206,13 +206,31 @@ pub(super) fn mct_tile_rect(
 /// tile's own components: the level shift and rounding `store` applies, and
 /// with an inverse MCT, the transform of the first three components and the
 /// shift after it, as in [`apply_inverse_mct_per_tile`].
+#[cfg(feature = "parallel")]
 pub(super) fn transform_streamed_rows(
     tile: &Tile<'_>,
     round_irreversible_output: bool,
     rows: &mut [&mut [f32]],
 ) -> Result<()> {
+    transform_streamed_rows_shifted(tile, round_irreversible_output, rows, &[])
+}
+
+/// [`transform_streamed_rows`] for rows of which those `shifted` marks
+/// already hold their level shift, which their IDWT added (see
+/// `LineReconstruction::set_level_shift`): only a tile without an inverse
+/// MCT has them.
+pub(super) fn transform_streamed_rows_shifted(
+    tile: &Tile<'_>,
+    round_irreversible_output: bool,
+    rows: &mut [&mut [f32]],
+    shifted: &[bool],
+) -> Result<()> {
     if !tile.mct {
-        for (row, component_info) in rows.iter_mut().zip(&tile.component_infos) {
+        for (index, (row, component_info)) in rows.iter_mut().zip(&tile.component_infos).enumerate()
+        {
+            if shifted.get(index).copied().unwrap_or(false) {
+                continue;
+            }
             SampleShift::for_transform(
                 component_info.unsigned_level_shift(),
                 component_info.wavelet_transform(),
@@ -221,6 +239,9 @@ pub(super) fn transform_streamed_rows(
             .apply(row);
         }
         return Ok(());
+    }
+    if shifted.contains(&true) {
+        bail!(DecodingError::CodeBlockDecodeFailure);
     }
     let [r, g, b, extra @ ..] = rows else {
         bail!(DecodingError::CodeBlockDecodeFailure);
@@ -340,10 +361,17 @@ pub(super) fn store<'a>(
     backend: &mut Option<&mut dyn HtCodeBlockDecoder>,
     parallel: bool,
 ) -> Result<()> {
+    // Whether an IDWT in `i32` lanes left its samples as bits, which only
+    // this store of its output reads.
+    let mut bits = core::mem::take(&mut tile_ctx.idwt_output.bits);
     if tile_ctx.channel_data[component_idx]
         .integer_container
         .is_some()
     {
+        if bits {
+            // The lanes don't run on the integer path.
+            bail!(DecodingError::CodeBlockDecodeFailure);
+        }
         return store_i64(tile, header, tile_ctx, component_info, component_idx);
     }
 
@@ -367,6 +395,14 @@ pub(super) fn store<'a>(
         component_info.size_info.horizontal_resolution,
         component_info.size_info.vertical_resolution,
     );
+    // The copy of whole rows below turns bits into values as it copies,
+    // with the level shift; every other store takes values.
+    if bits
+        && (tile_ctx.output_region.is_some() || (scale_x, scale_y) != (1, 1) || backend.is_some())
+    {
+        values_from_bits(&mut idwt_output.coefficients, 0.0);
+        bits = false;
+    }
 
     let (image_x_offset, image_y_offset) = output_grid_offset(&header.size_data);
 
@@ -460,30 +496,39 @@ pub(super) fn store<'a>(
                 round_irreversible_output,
             )
         };
+        // An unshifted whole-plane copy is a buffer swap: the IDWT output
+        // becomes the plane, and the plane's allocation the next IDWT output.
+        // Bits become values in place first.
+        if matches!(shift, SampleShift::Copy)
+            && (skip_x, skip_y, output_x, output_y) == (0, 0, 0, 0)
+            && input_width == output_width
+        {
+            if bits {
+                values_from_bits(&mut idwt_output.coefficients, 0.0);
+                bits = false;
+            }
+            if channel_data
+                .container
+                .swap_samples(&mut idwt_output.coefficients)
+            {
+                tile_ctx.stored_plane_samples = tile_ctx
+                    .stored_plane_samples
+                    .saturating_add(channel_data.container.truncated().len());
+                return Ok(());
+            }
+        }
         // Each row returns the samples it wrote, so a reused plane's coverage
         // is counted from what was actually stored.
         let copy_row = |input_row: &[f32], output_row: &mut [f32]| {
             let input_row = &input_row[skip_x..];
             let output_row = &mut output_row[output_x..][..input_row.len()];
-            shift.copy(input_row, output_row);
+            if bits {
+                copy_values_from_bits(input_row, output_row, sign_shift);
+            } else {
+                shift.copy(input_row, output_row);
+            }
             output_row.len()
         };
-        // A whole-plane store with matching geometry and no remaining shift
-        // (including when the final banded IDWT level fused the shift) can
-        // take the IDWT output buffer directly instead of copying it.
-        if matches!(shift, SampleShift::Copy)
-            && (skip_x, skip_y, output_x, output_y) == (0, 0, 0, 0)
-            && input_width == output_width
-            && channel_data
-                .container
-                .swap_samples(&mut idwt_output.coefficients)
-        {
-            tile_ctx.stored_plane_samples = tile_ctx
-                .stored_plane_samples
-                .saturating_add(channel_data.container.truncated().len());
-            return Ok(());
-        }
-
         #[cfg(feature = "parallel")]
         if parallel && input_width * input_rows >= PARALLEL_STORE_SAMPLES {
             use rayon::prelude::*;
@@ -840,6 +885,9 @@ pub(super) fn store_rows(
         stored_plane_samples,
         ..
     } = tile_ctx;
+    // As in `store`: whether the lanes left bits, which the copy turns into
+    // values with the level shift.
+    let bits = core::mem::take(&mut idwt_output.bits);
     let (image_x_offset, image_y_offset) = output_grid_offset(&header.size_data);
     let skip_x = image_x_offset.saturating_sub(idwt_output.rect.x0) as usize;
     let skip_y = image_y_offset.saturating_sub(idwt_output.rect.y0) as usize;
@@ -874,7 +922,11 @@ pub(super) fn store_rows(
         *round_irreversible_output && !tile.mct,
     );
     let copy_row = |output_row: &mut [f32], input_row: &[f32]| {
-        shift.copy(&input_row[skip_x..], output_row);
+        if bits {
+            copy_values_from_bits(&input_row[skip_x..], output_row, sign_shift);
+        } else {
+            shift.copy(&input_row[skip_x..], output_row);
+        }
     };
     let input = &idwt_output.coefficients;
     #[cfg(feature = "parallel")]

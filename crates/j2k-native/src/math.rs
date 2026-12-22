@@ -66,7 +66,7 @@ mod inner {
     #[derive(Copy, Clone)]
     #[repr(C, align(32))]
     pub(crate) struct f32x8<S: Simd> {
-        inner: fearless_simd::f32x8<S>,
+        pub(super) inner: fearless_simd::f32x8<S>,
     }
 
     impl<S: Simd> f32x8<S> {
@@ -336,8 +336,8 @@ mod inner {
     #[derive(Copy, Clone)]
     #[repr(C, align(32))]
     pub(crate) struct f32x8<S: Simd> {
-        val: [f32; SIMD_WIDTH],
-        _marker: PhantomData<S>,
+        pub(super) val: [f32; SIMD_WIDTH],
+        pub(super) _marker: PhantomData<S>,
     }
 
     impl<S: Simd> f32x8<S> {
@@ -972,6 +972,9 @@ pub(crate) fn simd_lift_update<S: Simd>(
 pub(crate) fn simd_lift_mirror<S: Simd>(high: f32x8<S>) -> f32x8<S> {
     high.slide::<1>(high)
 }
+
+mod int_lanes;
+pub(crate) use int_lanes::i32x8;
 
 /// The native SIMD level, the portable fallback and, on x86, each lower
 /// level the CPU supports, so a test can run every dispatched variant.

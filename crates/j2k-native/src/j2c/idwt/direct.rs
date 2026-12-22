@@ -6,8 +6,12 @@ use super::super::build::Decomposition;
 use super::super::codestream::WaveletTransform;
 use super::super::decode::DecompositionStorage;
 use super::super::rect::IntRect;
-use super::banded::{filter_2d_banded, filter_2d_banded_from_bands, packed_band_rects, use_banded};
+use super::banded::{
+    filter_2d_banded, filter_2d_banded_from_bands, filter_2d_banded_lanes, packed_band_rects,
+    use_banded,
+};
 use super::horizontal::{filter_horizontal, filter_horizontal_codestream};
+use super::integer;
 use super::interleave::{interleave_samples, interleave_samples_into};
 use super::model::{CoefficientSource, IDWTInput, IDWTTempOutput};
 use super::roi::interleave_samples_roi;
@@ -82,6 +86,36 @@ pub(super) fn apply_level(
             false,
         ))
     }
+}
+
+/// One 5/3 level in `i32` lanes (see [`super::integer`]) into `target`,
+/// from its LL band `input`, which holds bits when `ll_bits` and decoded
+/// coefficients otherwise. The level is written as bits.
+pub(super) fn apply_level_lanes(
+    input: IDWTInput<'_>,
+    ll_bits: bool,
+    target: &mut Vec<f32>,
+    band_scratch: &mut Vec<f32>,
+    decomposition: &Decomposition,
+    storage: &DecompositionStorage<'_>,
+    parallel: bool,
+) -> Result<IDWTTempOutput> {
+    let rect = decomposition.rect;
+    let (width, height) = (rect.width() as usize, rect.height() as usize);
+    let len = checked_decode_usize_product2(width, height)?;
+    super::try_grow_level_buffer(target, len)?;
+    let band = |index: usize| {
+        &storage.coefficients[storage.sub_bands[decomposition.sub_bands[index]]
+            .coefficients
+            .clone()]
+    };
+    let bands = [input.coefficients, band(0), band(1), band(2)];
+    if use_banded(width, height) {
+        filter_2d_banded_lanes(rect, bands, target, band_scratch, ll_bits, parallel)?;
+    } else {
+        integer::synthesize_level(rect, bands, ll_bits, &mut target[..len]);
+    }
+    Ok(IDWTTempOutput { rect })
 }
 
 /// CPU reconstruction into a previous component's initialized dead prefix.

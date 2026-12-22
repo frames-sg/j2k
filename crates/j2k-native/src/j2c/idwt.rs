@@ -9,6 +9,7 @@ mod banded;
 mod direct;
 mod filter_common;
 mod horizontal;
+mod integer;
 mod interleave;
 mod interleave_i64;
 mod lines;
@@ -35,12 +36,13 @@ pub(crate) use direct::{
 };
 #[cfg(test)]
 pub(crate) use horizontal::test_irreversible_filter_97i;
+pub(crate) use integer::{copy_values_from_bits, values_from_bits};
 pub(crate) use lines::{LineReconstruction, StreamedRow, SubBandRows};
 pub(crate) use lines_exact::{largest_integer_magnitude, largest_magnitude, past_f32};
 #[cfg(all(test, feature = "parallel"))]
 pub(crate) use model::idwt_buffer_size;
 pub(crate) use model::{IDWTOutput, IdwtPlacement};
-pub(crate) use orchestrate::{apply, planned_workspace_elements};
+pub(crate) use orchestrate::{apply, lifts_in_lanes, planned_workspace_elements};
 #[cfg(feature = "parallel")]
 pub(crate) use roi::streamed_batch_rows;
 pub(crate) use roi::{last_level_fits_channels, roi_idwt_peak_elements, ComponentLines, LinePlan};

@@ -535,7 +535,7 @@ fn stream_rows<S: Simd, P>(
                     let ahead = first..(first + WAVEFRONT_ARRIVALS).min(arrivals.end);
                     for arrival in ahead.start..ahead.end.min(hi) {
                         let row = rows.row_mut(arrival);
-                        synthesize_level_columns(
+                        synthesize_level_columns::<_, false>(
                             simd,
                             *level,
                             arrival,
@@ -545,7 +545,7 @@ fn stream_rows<S: Simd, P>(
                             high,
                         );
                     }
-                    lift_arrivals(simd, level.lifting(), ahead, lo..hi, &mut rows);
+                    lift_arrivals::<_, false>(simd, level.lifting(), ahead, lo..hi, &mut rows);
                 }
             }
             emit_rows(rings, index, emitted..unread.max(emitted));
@@ -899,9 +899,17 @@ fn stream_rows_gray<S: Simd, E: GrayRowEmitter>(
                 let ahead = first..(first + WAVEFRONT_ARRIVALS).min(arrivals.end);
                 for arrival in ahead.start..ahead.end.min(hi) {
                     let row = rows.row_mut(arrival);
-                    synthesize_level_columns(simd, level, arrival, row, columns.clone(), low, high);
+                    synthesize_level_columns::<_, false>(
+                        simd,
+                        level,
+                        arrival,
+                        row,
+                        columns.clone(),
+                        low,
+                        high,
+                    );
                 }
-                lift_arrivals(simd, level.lifting(), ahead, lo..hi, &mut rows);
+                lift_arrivals::<_, false>(simd, level.lifting(), ahead, lo..hi, &mut rows);
             }
             for row in row_cursor..unread.max(row_cursor) {
                 let start = row % ring_rows * stride;

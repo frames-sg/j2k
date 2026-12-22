@@ -554,7 +554,7 @@ pub(super) fn decode_tile_rows<'a>(
     let mut tier1_us = 0;
     let mut output_samples = 0usize;
     #[cfg(test)]
-    let mut switches = (0, 0);
+    let mut switches = (0, 0, 0);
     let mut coefficients = core::mem::take(&mut storage.coefficients);
     let slots = split_slots(&rings, &bands, storage, &mut coefficients);
     let source = PayloadSource::new(storage);
@@ -570,9 +570,9 @@ pub(super) fn decode_tile_rows<'a>(
             output_samples = lines.iter().map(LineReconstruction::output_samples).sum();
             #[cfg(test)]
             {
-                switches = lines.iter().fold((0, 0), |(levels, mid), line| {
-                    let (line_levels, line_mid) = line.integer_switches();
-                    (levels + line_levels, mid + line_mid)
+                switches = lines.iter().fold((0, 0, 0), |(levels, mid, lanes), line| {
+                    let (line_levels, line_mid, line_lanes) = line.integer_switches();
+                    (levels + line_levels, mid + line_mid, lanes + line_lanes)
                 });
             }
             written

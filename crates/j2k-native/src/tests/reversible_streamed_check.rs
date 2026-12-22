@@ -20,7 +20,7 @@ use j2k_test_support::{
 
 use super::reversible_data_check::{codestream, crafted_codestream, HEIGHT, WIDTH};
 use crate::j2c::codestream::FORCE_EXACT_INTEGER_DECODE;
-use crate::j2c::keeping_wide_samples;
+use crate::j2c::{keeping_wide_samples, with_integer_lanes};
 use crate::{
     ComponentPlane, ComponentRowSink, CpuDecodeParallelism, DecodeSettings, DecoderContext, Image,
 };
@@ -165,6 +165,7 @@ impl Streamed {
                 } else {
                     0
                 },
+                lanes: counters.lane_line_levels,
             },
             on_route,
         }
@@ -283,6 +284,8 @@ struct Switches {
     rct_tiles: usize,
     rct_rows: usize,
     batched_rct_rows: usize,
+    /// Levels that lifted in `i32` lanes.
+    lanes: usize,
 }
 
 /// Every streamed route decodes `bytes` as the integer path does, over the
@@ -328,6 +331,7 @@ fn assert_regions_match_integer_decode(
             switches.rct_tiles += decoded.switches.rct_tiles;
             switches.rct_rows += decoded.switches.rct_rows;
             switches.batched_rct_rows += decoded.switches.batched_rct_rows;
+            switches.lanes += decoded.switches.lanes;
         }
     }
     switches
@@ -336,8 +340,11 @@ fn assert_regions_match_integer_decode(
 /// The RCT of the samples kept as integers runs in integers too, on the
 /// planes and on rows streamed to a sink, and matches the integer path.
 fn assert_wide_samples_match_integer_decode(bytes: &[u8], label: &str) -> Switches {
-    let switches = keeping_wide_samples(|| {
-        assert_streams_match_integer_decode(bytes, &alloc::format!("{label}, wide"))
+    // The data check keeps the wide samples, which the lanes skip.
+    let switches = with_integer_lanes(false, || {
+        keeping_wide_samples(|| {
+            assert_streams_match_integer_decode(bytes, &alloc::format!("{label}, wide"))
+        })
     });
     assert!(switches.rct_tiles > 0, "{label}: integer RCT tiles");
     assert!(switches.rct_rows > 0, "{label}: integer RCT rows");
@@ -346,63 +353,75 @@ fn assert_wide_samples_match_integer_decode(bytes: &[u8], label: &str) -> Switch
 
 #[test]
 fn streamed_reversible_transforms_past_the_f32_range_decode_like_the_integer_path() {
-    let everywhere = |_, _| true;
-    for high_throughput in [false, true] {
-        let coder = if high_throughput { "HT" } else { "classic" };
-        for (components, mct) in [(1, false), (3, true)] {
-            let source = codestream(
-                (WIDTH, HEIGHT),
-                components,
-                mct,
-                high_throughput,
-                None,
-                everywhere,
-            );
-            let raised = with_qcd_exponents(
-                &source,
-                coarse_bands_raised(4, exponent_of_24_bits(&source)),
-            );
-            let label = alloc::format!("{coder} x{components} coarse bands raised");
-            let switches = assert_streams_match_integer_decode(&raised, &label);
-            assert!(switches.levels > 0, "{label}: {switches:?}");
-            if mct {
-                let wide = assert_wide_samples_match_integer_decode(&raised, &label);
-                // HTJ2K tiles reconstruct each component on its own reader
-                // on the pool.
-                assert!(
-                    !high_throughput || !cfg!(feature = "parallel") || wide.batched_rct_rows > 0,
-                    "{label}: {wide:?}"
-                );
-            }
-
-            // Three guard bits put the coefficients at up to 24 bits, whose
-            // `f32` sums lose their low bit at the first level.
-            for guard_bits in [1, 3] {
-                let crafted = crafted_codestream(high_throughput, components, mct, guard_bits);
-                let label =
-                    alloc::format!("{coder} x{components} crafted, {guard_bits} guard bits");
-                let switches = assert_streams_match_integer_decode(&crafted, &label);
-                assert!(switches.levels > 0, "{label}: {switches:?}");
-                if mct {
-                    assert!(
-                        switches.rct_tiles + switches.rct_rows > 0,
-                        "{label}: {switches:?}"
+    // Each decode runs with the `i32` lanes off and on; the switches
+    // are the data check's, which the lanes skip where they run.
+    for lanes in [false, true] {
+        with_integer_lanes(lanes, || {
+            let everywhere = |_, _| true;
+            for high_throughput in [false, true] {
+                let coder = if high_throughput { "HT" } else { "classic" };
+                for (components, mct) in [(1, false), (3, true)] {
+                    let source = codestream(
+                        (WIDTH, HEIGHT),
+                        components,
+                        mct,
+                        high_throughput,
+                        None,
+                        everywhere,
                     );
+                    let raised = with_qcd_exponents(
+                        &source,
+                        coarse_bands_raised(4, exponent_of_24_bits(&source)),
+                    );
+                    let label = alloc::format!("{coder} x{components} coarse bands raised");
+                    let switches = assert_streams_match_integer_decode(&raised, &label);
+                    assert!(lanes || switches.levels > 0, "{label}: {switches:?}");
+                    if mct {
+                        let wide = assert_wide_samples_match_integer_decode(&raised, &label);
+                        // HTJ2K tiles reconstruct each component on its own reader
+                        // on the pool.
+                        assert!(
+                            lanes
+                                || !high_throughput
+                                || !cfg!(feature = "parallel")
+                                || wide.batched_rct_rows > 0,
+                            "{label}: {wide:?}"
+                        );
+                    }
+
+                    // Three guard bits put the coefficients at up to 24 bits, whose
+                    // `f32` sums lose their low bit at the first level.
+                    for guard_bits in [1, 3] {
+                        let crafted =
+                            crafted_codestream(high_throughput, components, mct, guard_bits);
+                        let label = alloc::format!(
+                            "{coder} x{components} crafted, {guard_bits} guard bits"
+                        );
+                        let switches = assert_streams_match_integer_decode(&crafted, &label);
+                        assert!(lanes || switches.levels > 0, "{label}: {switches:?}");
+                        if mct {
+                            assert!(
+                                lanes || switches.rct_tiles + switches.rct_rows > 0,
+                                "{label}: {switches:?}"
+                            );
+                        }
+                    }
+                }
+                // One component switches to integers, the others stay on `f32`.
+                for mct in [false, true] {
+                    let source =
+                        codestream((WIDTH, HEIGHT), 3, mct, high_throughput, None, everywhere);
+                    let raised = with_component_exponents(
+                        &source,
+                        1,
+                        coarse_bands_raised(4, exponent_of_24_bits(&source)),
+                    );
+                    let label = alloc::format!("{coder} x3 mct {mct} one component raised");
+                    let switches = assert_streams_match_integer_decode(&raised, &label);
+                    assert!(lanes || switches.levels > 0, "{label}: {switches:?}");
                 }
             }
-        }
-        // One component switches to integers, the others stay on `f32`.
-        for mct in [false, true] {
-            let source = codestream((WIDTH, HEIGHT), 3, mct, high_throughput, None, everywhere);
-            let raised = with_component_exponents(
-                &source,
-                1,
-                coarse_bands_raised(4, exponent_of_24_bits(&source)),
-            );
-            let label = alloc::format!("{coder} x3 mct {mct} one component raised");
-            let switches = assert_streams_match_integer_decode(&raised, &label);
-            assert!(switches.levels > 0, "{label}: {switches:?}");
-        }
+        });
     }
 }
 
@@ -411,27 +430,33 @@ fn streamed_reversible_transforms_past_the_f32_range_decode_like_the_integer_pat
 /// row they made.
 #[test]
 fn streamed_levels_switch_to_integers_partway_down_the_image() {
-    for high_throughput in [false, true] {
-        for (components, mct) in [(1, false), (3, true)] {
-            let source = codestream(
-                (WIDTH, HEIGHT),
-                components,
-                mct,
-                high_throughput,
-                None,
-                |_, y| y >= HEIGHT / 2,
-            );
-            let raised = with_qcd_exponents(
-                &source,
-                coarse_bands_raised(4, exponent_of_24_bits(&source)),
-            );
-            let label = alloc::format!(
-                "{} x{components} noisy bottom half",
-                if high_throughput { "HT" } else { "classic" }
-            );
-            let switches = assert_streams_match_integer_decode(&raised, &label);
-            assert!(switches.mid_image > 0, "{label}: {switches:?}");
-        }
+    // Each decode runs with the `i32` lanes off and on; the switches
+    // are the data check's, which the lanes skip where they run.
+    for lanes in [false, true] {
+        with_integer_lanes(lanes, || {
+            for high_throughput in [false, true] {
+                for (components, mct) in [(1, false), (3, true)] {
+                    let source = codestream(
+                        (WIDTH, HEIGHT),
+                        components,
+                        mct,
+                        high_throughput,
+                        None,
+                        |_, y| y >= HEIGHT / 2,
+                    );
+                    let raised = with_qcd_exponents(
+                        &source,
+                        coarse_bands_raised(4, exponent_of_24_bits(&source)),
+                    );
+                    let label = alloc::format!(
+                        "{} x{components} noisy bottom half",
+                        if high_throughput { "HT" } else { "classic" }
+                    );
+                    let switches = assert_streams_match_integer_decode(&raised, &label);
+                    assert!(lanes || switches.mid_image > 0, "{label}: {switches:?}");
+                }
+            }
+        });
     }
 }
 

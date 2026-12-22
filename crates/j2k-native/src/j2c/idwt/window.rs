@@ -332,22 +332,35 @@ pub(crate) struct WindowedLinePlan {
     ll_sub_band: usize,
     transform: WaveletTransform,
     copy: IntRect,
+    /// With the data check (see `decode::reversible_exact`), the levels the
+    /// header proves exact, and the decomposition of the first window.
     checked: Option<(HeaderLevels, usize)>,
+    /// Whether the levels lift in `i32` lanes (see `super::integer`),
+    /// unchecked.
+    lanes: bool,
     direct_band_ids: Option<Vec<J2kDirectBandId>>,
 }
 
 impl WindowedLinePlan {
     /// Own a validated explicit window plan whose band slots are already
-    /// mapped into the caller's [`super::SubBandRows`] implementation.
+    /// mapped into the caller's [`super::SubBandRows`] implementation. Its
+    /// levels run the data check, or lift in `i32` lanes, as `(checked,
+    /// lanes)` say; never both.
     pub(crate) fn new(
         windows: Vec<IntRect>,
         sub_bands: Vec<[usize; 3]>,
         ll_sub_band: usize,
         transform: WaveletTransform,
         copy: IntRect,
-        checked: Option<(&HeaderLevels, usize)>,
+        (checked, lanes): (Option<(&HeaderLevels, usize)>, bool),
     ) -> Result<Self> {
-        Self::validate(&windows, &sub_bands, transform, copy, checked)?;
+        Self::validate(
+            &windows,
+            &sub_bands,
+            transform,
+            copy,
+            (checked.is_some(), lanes),
+        )?;
         Ok(Self {
             windows,
             sub_bands,
@@ -355,6 +368,7 @@ impl WindowedLinePlan {
             transform,
             copy,
             checked: checked.map(|(levels, first)| (*levels, first)),
+            lanes,
             direct_band_ids: None,
         })
     }
@@ -400,7 +414,14 @@ impl WindowedLinePlan {
             sub_bands.push([first, first + 1, first + 2]);
             windows.push(IntRect::try_from(idwt.rect)?);
         }
-        let mut windowed = Self::new(windows, sub_bands, 0, summary.transform, summary.copy, None)?;
+        let mut windowed = Self::new(
+            windows,
+            sub_bands,
+            0,
+            summary.transform,
+            summary.copy,
+            (None, false),
+        )?;
         windowed.direct_band_ids = Some(band_ids);
         Ok(Some((windowed, summary.store)))
     }
@@ -492,10 +513,18 @@ impl WindowedLinePlan {
             self.transform,
             workspace,
             self.copy,
-            self.checked
-                .as_ref()
-                .map(|(levels, first)| (levels, *first)),
+            (
+                self.checked
+                    .as_ref()
+                    .map(|(levels, first)| (levels, *first)),
+                self.lanes,
+            ),
         )
+    }
+
+    /// Whether the reconstruction runs the data check.
+    pub(crate) const fn is_checked(&self) -> bool {
+        self.checked.is_some()
     }
 
     pub(crate) fn output_window(&self) -> IntRect {
@@ -512,12 +541,13 @@ impl WindowedLinePlan {
         sub_bands: &[[usize; 3]],
         transform: WaveletTransform,
         copy: IntRect,
-        checked: Option<(&HeaderLevels, usize)>,
+        (checked, lanes): (bool, bool),
     ) -> Result<()> {
         if windows.is_empty()
             || windows.len() != sub_bands.len()
             || windows.iter().any(IntRect::is_empty)
-            || (checked.is_some() && transform != WaveletTransform::Reversible53)
+            || ((checked || lanes) && transform != WaveletTransform::Reversible53)
+            || (checked && lanes)
         {
             return Err(DecodingError::CodeBlockDecodeFailure.into());
         }

@@ -195,6 +195,53 @@ impl<'a> ComponentPlane<'a> {
     }
 }
 
+/// One component's samples of a rectangle of a region decode, handed to a
+/// [`ComponentRowSink`] as integers (see
+/// [`ComponentRowSink::write_integer_rows`]).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct IntegerComponentRows<'a> {
+    pub(crate) samples: &'a [i32],
+    pub(crate) dimensions: (u32, u32),
+    pub(crate) bit_depth: u8,
+    pub(crate) signed: bool,
+    pub(crate) addend: i32,
+}
+
+impl<'a> IntegerComponentRows<'a> {
+    /// The rectangle's samples in row-major order, without their level
+    /// shift.
+    #[must_use]
+    pub fn samples(&self) -> &'a [i32] {
+        self.samples
+    }
+
+    /// The level shift: each sample plus it is the sample
+    /// [`ComponentRowSink::write_rows`] would receive.
+    #[must_use]
+    pub fn addend(&self) -> i32 {
+        self.addend
+    }
+
+    /// Width and height of the rectangle in samples.
+    #[must_use]
+    pub fn dimensions(&self) -> (u32, u32) {
+        self.dimensions
+    }
+
+    /// Bit depth of the component.
+    #[must_use]
+    pub fn bit_depth(&self) -> u8 {
+        self.bit_depth
+    }
+
+    /// Whether the component's samples are signed.
+    #[must_use]
+    pub fn signed(&self) -> bool {
+        self.signed
+    }
+}
+
 /// Receives a region decode's samples as they are finished, instead of as
 /// whole component planes.
 ///
@@ -227,6 +274,24 @@ pub trait ComponentRowSink {
     /// `false`, decodes the whole region.
     fn stopped(&self) -> bool {
         false
+    }
+
+    /// Whether the sink takes rows as integers through
+    /// [`Self::write_integer_rows`] where a decode has them, which saves
+    /// converting them to `f32`. The default, `false`, always uses
+    /// [`Self::write_rows`].
+    fn takes_integer_rows(&self) -> bool {
+        false
+    }
+
+    /// Receive the samples of one rectangle of the region as integers,
+    /// instead of through [`Self::write_rows`]: each sample plus its
+    /// plane's [`IntegerComponentRows::addend`] is the sample `write_rows`
+    /// would receive, which that holds as the nearest `f32`. A decode calls
+    /// it only when [`Self::takes_integer_rows`] holds, so the default does
+    /// nothing.
+    fn write_integer_rows(&mut self, x: u32, y: u32, planes: &[IntegerComponentRows<'_>]) {
+        let _ = (x, y, planes);
     }
 }
 

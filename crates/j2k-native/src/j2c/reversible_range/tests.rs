@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{lift, rct_fits, sample_bound, F32_EXACT_INTEGER_LIMIT};
+use super::{
+    lift, rct_fits, sample_bound, sample_bound_within, F32_EXACT_INTEGER_LIMIT, I32_LIFTING_LIMIT,
+};
 
 /// The reference 1D inverse 5/3 of T.800 F.3.8 with whole-sample symmetric
 /// extension, of interleaved samples whose first index has parity `start`.
@@ -241,4 +243,33 @@ fn plans_and_the_image_decoder_agree_on_which_headers_prove_f32_exact() {
         taken > 100 && refused > 100,
         "{taken} taken, {refused} refused"
     );
+}
+
+/// Headers whose lifting passes the `f32` range but stays within `i32`,
+/// such as T.803 file7's or one of 24-bit coefficients, lift in `i32`;
+/// samples near 2^30, whose sums of two pass `i32`, don't.
+#[test]
+fn i32_bound_admits_headers_past_the_f32_range() {
+    let bands = |hl: u64, lh: u64, hh: u64| move |_| Ok(Some([hl, lh, hh]));
+    let within_i32 = |low, levels, band: u64| {
+        sample_bound_within(low, levels, bands(band, band, band), I32_LIFTING_LIMIT).expect("bound")
+    };
+    let file7 = |limit| {
+        sample_bound_within(
+            (1 << 18) - 1,
+            5,
+            bands((1 << 19) - 1, (1 << 19) - 1, (1 << 20) - 1),
+            limit,
+        )
+        .expect("bound")
+    };
+    assert_eq!(file7(F32_EXACT_INTEGER_LIMIT), None);
+    assert!(file7(I32_LIFTING_LIMIT).is_some());
+    let wide = within_i32((1 << 24) - 1, 5, (1 << 24) - 1);
+    assert!(wide.is_some_and(|bound| bound > F32_EXACT_INTEGER_LIMIT && bound < 1 << 31));
+    assert!(within_i32(1 << 29, 1, 0).is_some());
+    assert_eq!(within_i32(1 << 30, 1, 0), None);
+    assert_eq!(within_i32(0, 1, 1 << 30), None);
+    // Levels add up: 24-bit bands pass `i32` after enough of them.
+    assert_eq!(within_i32((1 << 24) - 1, 32, (1 << 24) - 1), None);
 }

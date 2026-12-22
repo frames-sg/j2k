@@ -13,7 +13,9 @@ use crate::j2c::decode::{
 use crate::j2c::idwt::{LinePlan, LineReconstruction, SubBandRows};
 use crate::j2c::mct::DeferredMct;
 use crate::j2c::rect::IntRect;
-use crate::{try_zero_fill_decode_elements, ComponentPlane, ComponentRowSink};
+use crate::{
+    try_zero_fill_decode_elements, ComponentPlane, ComponentRowSink, IntegerComponentRows,
+};
 
 #[cfg(feature = "parallel")]
 mod batches;
@@ -46,7 +48,7 @@ pub(in crate::j2c::decode) fn plan_tile_lines(
             component_idx,
             levels?,
             header,
-            (component_info.wavelet_transform(), check.checked.as_ref()),
+            (component_info.wavelet_transform(), &check),
         )? {
             line_plans.push(plan);
         }
@@ -161,6 +163,30 @@ impl RowTarget<'_, '_> {
         match self {
             Self::Sink(sink) => sink.stopped(),
             Self::Lines(_) => false,
+        }
+    }
+
+    /// Whether the target takes rows of component samples as integers.
+    fn takes_integer_rows(&self) -> bool {
+        match self {
+            Self::Sink(sink) => sink.takes_integer_rows(),
+            Self::Lines(_) => false,
+        }
+    }
+
+    /// Hand rows of component samples to the sink as integers.
+    fn write_integer_rows(
+        &mut self,
+        x: u32,
+        y: u32,
+        planes: &[IntegerComponentRows<'_>],
+    ) -> Result<()> {
+        match self {
+            Self::Sink(sink) => {
+                sink.write_integer_rows(x, y, planes);
+                Ok(())
+            }
+            Self::Lines(_) => Err(DecodingError::CodeBlockDecodeFailure.into()),
         }
     }
 }
@@ -295,6 +321,10 @@ impl<'o, 't, 'l> RowOutput<'o, 't, 'l> {
     /// in place and packed into the sink's RGB8 rows when it has them, the
     /// inverse MCT fused into the pack where [`DeferredMct::pack_rgb8_row`]
     /// fuses it, else handed to `write_rows`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the row loop keeps every component's row, the RCT check and both kinds of target in one place"
+    )]
     pub(in crate::j2c::decode) fn write(
         &mut self,
         lines: &mut [LineReconstruction<'_>],
@@ -307,6 +337,17 @@ impl<'o, 't, 'l> RowOutput<'o, 't, 'l> {
         }
         let (tile, round_irreversible_output, mct) =
             (self.tile, self.round_irreversible_output, self.mct);
+        // Rows whose last level lifts in `i32` lanes go to a sink that takes
+        // integers as they are (see `integer_addends`); otherwise each such
+        // row takes its level shift as it becomes values, in the same pass.
+        if let Some(addends) = self.integer_addends(lines) {
+            return self.write_integers(lines, rows, addends);
+        }
+        if !tile.mct {
+            for (line, info) in lines.iter_mut().zip(&tile.component_infos) {
+                line.set_level_shift(info.unsigned_level_shift());
+            }
+        }
         for y in copy.y0..copy.y1 {
             self.control.check()?;
             // Every component's row final before any takes the arrival that
@@ -324,10 +365,12 @@ impl<'o, 't, 'l> RowOutput<'o, 't, 'l> {
             }
             let mut outputs: [&mut [f32]; 4] = Default::default();
             let mut integers: [Option<&[i32]>; 4] = Default::default();
-            for ((line, output), row_integers) in lines
+            let mut shifted = [false; 4];
+            for (((line, output), row_integers), shifted) in lines
                 .iter_mut()
                 .zip(outputs.iter_mut())
                 .zip(integers.iter_mut())
+                .zip(shifted.iter_mut())
             {
                 let row = line
                     .next_row_unread(rows)?
@@ -337,7 +380,9 @@ impl<'o, 't, 'l> RowOutput<'o, 't, 'l> {
                 }
                 *output = row.samples;
                 *row_integers = row.integers;
+                *shifted = row.shifted;
             }
+            let shifted = &shifted[..components];
             let outputs = &mut outputs[..components];
             let exact = self.checked_rct
                 && match &*outputs {
@@ -357,7 +402,12 @@ impl<'o, 't, 'l> RowOutput<'o, 't, 'l> {
                         &integers[..components],
                     )
                 } else {
-                    store::transform_streamed_rows(tile, round_irreversible_output, outputs)
+                    store::transform_streamed_rows_shifted(
+                        tile,
+                        round_irreversible_output,
+                        outputs,
+                        shifted,
+                    )
                 }
             };
             #[cfg(test)]
@@ -394,6 +444,82 @@ impl<'o, 't, 'l> RowOutput<'o, 't, 'l> {
                 copy.x0 - self.region.x0,
                 y - self.region.y0,
                 &component_rows[..components],
+            )?;
+            self.streamed = self.streamed.saturating_add(width * components);
+            if self.target.stopped() {
+                return Err(DecodingError::SinkStopped.into());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl RowOutput<'_, '_, '_> {
+    /// The level shift of each component when the tile's rows go to the
+    /// target as integers: it has no inverse MCT, its target takes integers
+    /// and no RGB8 pack, and every component's last level lifts in `i32`
+    /// lanes, with a level shift `i32` holds.
+    fn integer_addends(&self, lines: &[LineReconstruction<'_>]) -> Option<[i32; 4]> {
+        let rgb8 = self.tile.component_infos.len() == 3
+            && self.depths[..3].iter().all(|(depth, _)| *depth == 8);
+        if self.tile.mct
+            || rgb8
+            || lines.len() > 4
+            || !self.target.takes_integer_rows()
+            || !lines.iter().all(LineReconstruction::last_level_lanes)
+        {
+            return None;
+        }
+        let mut addends = [0; 4];
+        for (addend, info) in addends.iter_mut().zip(&self.tile.component_infos) {
+            *addend = i32::try_from(info.unsigned_level_shift_i64()).ok()?;
+        }
+        Some(addends)
+    }
+
+    /// [`Self::write`] for a tile whose rows go to the target as integers
+    /// (see [`Self::integer_addends`]).
+    fn write_integers(
+        &mut self,
+        lines: &mut [LineReconstruction<'_>],
+        rows: &mut dyn SubBandRows,
+        addends: [i32; 4],
+    ) -> Result<()> {
+        let (copy, components) = (self.copy, lines.len());
+        let width = copy.width() as usize;
+        for line in lines.iter_mut() {
+            if !line.hand_over_bits() {
+                return Err(DecodingError::CodeBlockDecodeFailure.into());
+            }
+        }
+        for y in copy.y0..copy.y1 {
+            self.control.check()?;
+            // As in `write`: every component's row final first.
+            for line in lines.iter_mut() {
+                line.finish_next_row(rows)?;
+            }
+            let mut samples: [&[i32]; 4] = Default::default();
+            for (line, samples) in lines.iter_mut().zip(samples.iter_mut()) {
+                let row = line
+                    .next_row_unread(rows)?
+                    .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+                if row.y != y || row.samples.len() != width || !row.bits {
+                    return Err(DecodingError::CodeBlockDecodeFailure.into());
+                }
+                *samples = bytemuck::cast_slice(row.samples);
+            }
+            let planes: [IntegerComponentRows<'_>; 4] =
+                core::array::from_fn(|index| IntegerComponentRows {
+                    samples: samples[index],
+                    dimensions: (copy.width(), 1),
+                    bit_depth: self.depths[index].0,
+                    signed: self.depths[index].1,
+                    addend: addends[index],
+                });
+            self.target.write_integer_rows(
+                copy.x0 - self.region.x0,
+                y - self.region.y0,
+                &planes[..components],
             )?;
             self.streamed = self.streamed.saturating_add(width * components);
             if self.target.stopped() {

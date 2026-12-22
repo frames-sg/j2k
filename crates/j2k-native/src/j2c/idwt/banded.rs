@@ -28,6 +28,7 @@ use super::filter_common::{
     reversible_53_update,
 };
 use super::horizontal::filter_row_at;
+use super::integer;
 use super::interleave::interleave_row;
 use super::model::{IDWTInput, IDWTTempOutput};
 use super::try_grow_level_buffer;
@@ -260,6 +261,7 @@ struct Level2d<'a> {
     y0: usize,
     transform: WaveletTransform,
     high_pass: f32,
+    arithmetic: Arithmetic,
 }
 
 impl<'a> Level2d<'a> {
@@ -315,7 +317,15 @@ impl<'a> Level2d<'a> {
             y0: v0 as usize,
             transform,
             high_pass,
+            arithmetic: Arithmetic::Float,
         }
+    }
+
+    /// This level lifted in `i32` lanes (see [`super::integer`]), its LL
+    /// band holding bits when `ll_bits`, or else decoded coefficients.
+    pub(super) fn integer(mut self, ll_bits: bool) -> Self {
+        self.arithmetic = Arithmetic::Integer { low_bits: ll_bits };
+        self
     }
 
     fn lifting(&self) -> Lifting {
@@ -323,15 +333,24 @@ impl<'a> Level2d<'a> {
             transform: self.transform,
             y0: self.y0,
             height: self.height,
+            integer: self.arithmetic != Arithmetic::Float,
         }
     }
 
-    fn row_geometry(&self) -> RowGeometry {
+    /// The geometry of row `index`, whose low band is the LL band when
+    /// `even` says it is one of the rows LL and HL fill.
+    fn row_geometry(&self, even: bool) -> RowGeometry {
         RowGeometry {
             width: self.width,
             x0: self.x0,
             transform: self.transform,
             high_pass: self.high_pass,
+            arithmetic: match self.arithmetic {
+                Arithmetic::Integer { low_bits } => Arithmetic::Integer {
+                    low_bits: low_bits && even,
+                },
+                Arithmetic::Float => Arithmetic::Float,
+            },
         }
     }
 
@@ -350,23 +369,37 @@ impl<'a> Level2d<'a> {
 }
 
 /// What the vertical lifting of a level needs from it: its transform, its
-/// first row, whose parity says which rows each step updates, and its height.
+/// first row, whose parity says which rows each step updates, its height,
+/// and whether its 5/3 rows hold `i32` bits (see [`super::integer`]).
 #[derive(Clone, Copy)]
 pub(super) struct Lifting {
     pub(super) transform: WaveletTransform,
     pub(super) y0: usize,
     pub(super) height: usize,
+    pub(super) integer: bool,
+}
+
+/// The arithmetic a row's 5/3 synthesis runs in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Arithmetic {
+    /// `f32` lanes over `f32` samples.
+    Float,
+    /// `i32` lanes (see [`super::integer`]): the row is written as bits from
+    /// a high band of decoded coefficients and a low band of bits when
+    /// `low_bits`, else of decoded coefficients.
+    Integer { low_bits: bool },
 }
 
 /// What the horizontal synthesis of one row needs from its level: the row's
 /// width, its first column, whose parity says whether it starts low-pass, the
-/// transform, and the 9-7I high-pass scale.
+/// transform, the 9-7I high-pass scale, and the arithmetic of a 5/3 row.
 #[derive(Clone, Copy)]
 pub(super) struct RowGeometry {
     pub(super) width: usize,
     pub(super) x0: usize,
     pub(super) transform: WaveletTransform,
     pub(super) high_pass: f32,
+    pub(super) arithmetic: Arithmetic,
 }
 
 #[expect(
@@ -460,17 +493,71 @@ fn filter_2d_banded_from_bands_with_shift(
     parallel: bool,
     final_shift: crate::j2c::mct::SampleShift,
 ) -> Result<()> {
-    let width = rect.width() as usize;
-    let height = rect.height() as usize;
-    let required_len = checked_decode_usize_product2(width, height)?;
     let level = Level2d::new(rect, bands, transform, high_pass);
+    filter_level_banded(level, target, band_scratch, parallel, final_shift)
+}
 
+/// [`filter_2d_banded_from_bands`] of a 5/3 level that lifts in `i32`
+/// lanes (see [`super::integer`]), its LL band holding bits when `ll_bits`
+/// and decoded coefficients otherwise. The level is written as bits.
+pub(super) fn filter_2d_banded_lanes(
+    rect: IntRect,
+    bands: [&[f32]; 4],
+    target: &mut [f32],
+    band_scratch: &mut Vec<f32>,
+    ll_bits: bool,
+    parallel: bool,
+) -> Result<()> {
+    let level = Level2d::new(
+        rect,
+        bands,
+        WaveletTransform::Reversible53,
+        super::OPENJPEG_NORMALIZED_HIGH_PASS_F32,
+    )
+    .integer(ll_bits);
+    // The level stays bits: the store turns them into shifted values.
+    filter_level_banded(
+        level,
+        target,
+        band_scratch,
+        parallel,
+        crate::j2c::mct::SampleShift::Copy,
+    )
+}
+
+/// Stream `level` into `target` on one thread or in strips on the pool.
+fn filter_level_banded(
+    level: Level2d<'_>,
+    target: &mut [f32],
+    band_scratch: &mut Vec<f32>,
+    parallel: bool,
+    final_shift: crate::j2c::mct::SampleShift,
+) -> Result<()> {
+    if level.arithmetic == Arithmetic::Float {
+        stream_level_banded::<false>(level, target, band_scratch, parallel, final_shift)
+    } else {
+        stream_level_banded::<true>(level, target, band_scratch, parallel, final_shift)
+    }
+}
+
+/// [`filter_level_banded`] of a level whose rows lift in `i32` lanes when
+/// `INTEGER`, a compile-time choice so that the `f32` kernels hold none of
+/// the lanes' code.
+fn stream_level_banded<const INTEGER: bool>(
+    level: Level2d<'_>,
+    target: &mut [f32],
+    band_scratch: &mut Vec<f32>,
+    parallel: bool,
+    final_shift: crate::j2c::mct::SampleShift,
+) -> Result<()> {
+    let (width, height) = (level.width, level.height);
+    let required_len = checked_decode_usize_product2(width, height)?;
     let target = &mut target[..required_len];
     let Some(parallel_layout) = parallel_strip_layout(width, height, parallel)? else {
         let scratch_len = horizontal_scratch_elements(width)?;
         try_grow_level_buffer(band_scratch, scratch_len)?;
         dispatch!(Level::new(), simd => {
-            stream_level(
+            stream_level::<_, INTEGER>(
                 simd,
                 level,
                 target,
@@ -499,7 +586,7 @@ fn filter_2d_banded_from_bands_with_shift(
             per_worker,
             #[inline(always)]
             |simd, first_row, output, worker_scratch| {
-                stream_strip(simd, level, first_row, output, worker_scratch);
+                stream_strip::<_, INTEGER>(simd, level, first_row, output, worker_scratch);
                 final_shift.apply(output);
             },
         ));
@@ -618,9 +705,75 @@ pub(super) fn filter_2d_banded_pair_from_bands(
     filter_levels_pair(levels, target, band_scratch, final_shift)
 }
 
+/// [`filter_2d_banded_pair`] of 5/3 levels that lift in `i32` lanes (see
+/// [`super::integer`]), the inner level's LL band holding bits when
+/// `ll_bits` and decoded coefficients otherwise. `outer` is written as
+/// bits.
+#[cfg(feature = "parallel")]
+pub(super) fn filter_2d_banded_pair_lanes(
+    input: IDWTInput<'_>,
+    [inner, outer]: [&Decomposition; 2],
+    target: &mut [f32],
+    band_scratch: &mut Vec<f32>,
+    ll_bits: bool,
+    storage: &DecompositionStorage<'_>,
+) -> Result<IDWTTempOutput> {
+    let band = |decomposition: &Decomposition, index: usize| {
+        &storage.coefficients[storage.sub_bands[decomposition.sub_bands[index]]
+            .coefficients
+            .clone()]
+    };
+    let transform = WaveletTransform::Reversible53;
+    let high_pass = super::OPENJPEG_NORMALIZED_HIGH_PASS_F32;
+    let inner_level = Level2d::new(
+        inner.rect,
+        [
+            input.coefficients,
+            band(inner, 0),
+            band(inner, 1),
+            band(inner, 2),
+        ],
+        transform,
+        high_pass,
+    )
+    .integer(ll_bits);
+    let outer_level = Level2d::new(
+        outer.rect,
+        [&[], band(outer, 0), band(outer, 1), band(outer, 2)],
+        transform,
+        high_pass,
+    )
+    .integer(true);
+    // The pair stays bits: the store turns them into shifted values.
+    filter_levels_pair(
+        [inner_level, outer_level],
+        target,
+        band_scratch,
+        crate::j2c::mct::SampleShift::Copy,
+    )?;
+    Ok(IDWTTempOutput { rect: outer.rect })
+}
+
 /// [`filter_2d_banded_pair`] of `outer`, whose LL band `inner` reconstructs.
 #[cfg(feature = "parallel")]
 fn filter_levels_pair(
+    [inner_level, outer_level]: [Level2d<'_>; 2],
+    target: &mut [f32],
+    band_scratch: &mut Vec<f32>,
+    final_shift: crate::j2c::mct::SampleShift,
+) -> Result<()> {
+    let levels = [inner_level, outer_level];
+    if outer_level.arithmetic == Arithmetic::Float {
+        stream_levels_pair::<false>(levels, target, band_scratch, final_shift)
+    } else {
+        stream_levels_pair::<true>(levels, target, band_scratch, final_shift)
+    }
+}
+
+/// [`filter_levels_pair`] of levels whose rows lift in `i32` lanes when
+/// `INTEGER` (see [`stream_level_banded`]).
+#[cfg(feature = "parallel")]
+fn stream_levels_pair<const INTEGER: bool>(
     [inner_level, outer_level]: [Level2d<'_>; 2],
     target: &mut [f32],
     band_scratch: &mut Vec<f32>,
@@ -646,7 +799,7 @@ fn filter_levels_pair(
         scratch.per_worker,
         #[inline(always)]
         |simd, first_row, output, worker_scratch| {
-            pair_strip(
+            pair_strip::<_, INTEGER>(
                 simd,
                 [inner_level, outer_level],
                 first_row,
@@ -717,7 +870,7 @@ const fn pair_ll_rows(strip_rows: usize, count: usize) -> usize {
     reason = "the strip kernel is specialized at the architecture dispatch boundary"
 )]
 #[inline(always)]
-fn pair_strip<S: Simd>(
+fn pair_strip<S: Simd, const INTEGER: bool>(
     simd: S,
     [inner, outer]: [Level2d<'_>; 2],
     first_row: usize,
@@ -735,8 +888,8 @@ fn pair_strip<S: Simd>(
     // `pair_ll_rows` bounds `end_ll - first_ll` for every strip.
     let (rows, strip_scratch) = worker_scratch.split_at_mut(rows_len);
     let rows = &mut rows[..(end_ll - first_ll) * inner.width];
-    stream_strip(simd, inner, first_ll, rows, strip_scratch);
-    stream_strip(
+    stream_strip::<_, INTEGER>(simd, inner, first_ll, rows, strip_scratch);
+    stream_strip::<_, INTEGER>(
         simd,
         outer.with_ll_rows(rows, first_ll),
         first_row,
@@ -806,7 +959,7 @@ const fn lifting_steps(transform: WaveletTransform) -> usize {
     reason = "specialized with the streaming kernels"
 )]
 #[inline(always)]
-fn synthesize_level_row<S: Simd>(
+fn synthesize_level_row<S: Simd, const INTEGER: bool>(
     simd: S,
     level: Level2d<'_>,
     index: usize,
@@ -814,7 +967,7 @@ fn synthesize_level_row<S: Simd>(
     low: &mut [f32],
     high: &mut [f32],
 ) {
-    synthesize_level_columns(simd, level, index, row, 0..level.width, low, high);
+    synthesize_level_columns::<S, INTEGER>(simd, level, index, row, 0..level.width, low, high);
 }
 
 /// Synthesize level row `index` over `columns` (the whole row, or one of the
@@ -824,7 +977,7 @@ fn synthesize_level_row<S: Simd>(
     reason = "specialized with the streaming kernels"
 )]
 #[inline(always)]
-fn synthesize_level_columns<S: Simd>(
+fn synthesize_level_columns<S: Simd, const INTEGER: bool>(
     simd: S,
     level: Level2d<'_>,
     index: usize,
@@ -839,7 +992,8 @@ fn synthesize_level_columns<S: Simd>(
         let y0_parity = u32::from(!level.y0.is_multiple_of(2));
         irreversible_row_scale(y0_parity, index.is_multiple_of(2), level.high_pass)
     };
-    let source = if index % 2 == level.even.start_row % 2 {
+    let even = index % 2 == level.even.start_row % 2;
+    let source = if even {
         level.even.row(index)
     } else {
         level.odd.row(index)
@@ -847,9 +1001,9 @@ fn synthesize_level_columns<S: Simd>(
     match source {
         Some((low_source, high_source)) => {
             if columns.len() == level.width {
-                synthesize_row(
+                synthesize_row::<S, INTEGER>(
                     simd,
-                    level.row_geometry(),
+                    level.row_geometry(even),
                     low_source,
                     high_source,
                     out,
@@ -893,7 +1047,7 @@ fn synthesize_level_columns<S: Simd>(
     reason = "the streaming kernel is specialized at the architecture dispatch boundary"
 )]
 #[inline(always)]
-fn stream_level<S: Simd>(
+fn stream_level<S: Simd, const INTEGER: bool>(
     simd: S,
     level: Level2d<'_>,
     target: &mut [f32],
@@ -912,9 +1066,16 @@ fn stream_level<S: Simd>(
     for first in (0..height + count).step_by(WAVEFRONT_ARRIVALS) {
         let arrivals = first..(first + WAVEFRONT_ARRIVALS).min(height + count);
         for arrival in arrivals.start..arrivals.end.min(height) {
-            synthesize_level_row(simd, level, arrival, rows.row_mut(arrival), low, high);
+            synthesize_level_row::<S, INTEGER>(
+                simd,
+                level,
+                arrival,
+                rows.row_mut(arrival),
+                low,
+                high,
+            );
         }
-        lift_arrivals(simd, level.lifting(), arrivals, 0..height, &mut rows);
+        lift_arrivals::<S, INTEGER>(simd, level.lifting(), arrivals, 0..height, &mut rows);
     }
 }
 
@@ -930,7 +1091,7 @@ fn stream_level<S: Simd>(
     reason = "the strip kernel is specialized at the architecture dispatch boundary"
 )]
 #[inline(always)]
-fn stream_strip<S: Simd>(
+fn stream_strip<S: Simd, const INTEGER: bool>(
     simd: S,
     level: Level2d<'_>,
     first_row: usize,
@@ -956,9 +1117,16 @@ fn stream_strip<S: Simd>(
     for first in (lo..hi + count).step_by(WAVEFRONT_ARRIVALS) {
         let arrivals = first..(first + WAVEFRONT_ARRIVALS).min(hi + count);
         for arrival in arrivals.start..arrivals.end.min(hi) {
-            synthesize_level_row(simd, level, arrival, rows.row_mut(arrival), low, high);
+            synthesize_level_row::<S, INTEGER>(
+                simd,
+                level,
+                arrival,
+                rows.row_mut(arrival),
+                low,
+                high,
+            );
         }
-        lift_arrivals(simd, level.lifting(), arrivals, lo..hi, &mut rows);
+        lift_arrivals::<S, INTEGER>(simd, level.lifting(), arrivals, lo..hi, &mut rows);
     }
 }
 
@@ -1168,13 +1336,23 @@ pub(super) fn lift_ring_arrivals(
         stride: width,
         slots,
     };
-    dispatch!(Level::new(), simd => lift_arrivals(
-        simd,
-        level,
-        arrivals,
-        0..level.height,
-        &mut rows,
-    ));
+    if level.integer {
+        dispatch!(Level::new(), simd => lift_arrivals::<_, true>(
+            simd,
+            level,
+            arrivals,
+            0..level.height,
+            &mut rows,
+        ));
+    } else {
+        dispatch!(Level::new(), simd => lift_arrivals::<_, false>(
+            simd,
+            level,
+            arrivals,
+            0..level.height,
+            &mut rows,
+        ));
+    }
 }
 
 /// Arrivals [`stream_level`] and [`stream_strip`] synthesize before they run
@@ -1201,7 +1379,7 @@ const SWEEP_WAVEFRONTS: usize = 2;
     reason = "the vertical schedule is specialized with the streaming kernels"
 )]
 #[inline(always)]
-fn lift_arrivals<S: Simd>(
+fn lift_arrivals<S: Simd, const INTEGER: bool>(
     simd: S,
     level: Lifting,
     arrivals: Range<usize>,
@@ -1215,7 +1393,7 @@ fn lift_arrivals<S: Simd>(
     let start = (live.start + count + 1).clamp(arrivals.start, arrivals.end);
     let end = live.end.clamp(start, arrivals.end);
     for arrival in arrivals.start..start {
-        lift_arrival(simd, steps, arrival, level.height, &live, rows);
+        lift_arrival::<S, INTEGER>(simd, steps, arrival, level.height, &live, rows);
     }
     // `start` is at least one; its row above has its parity.
     let mut wavefront = start + usize::from((start + 1) % 2 != steps[0].0);
@@ -1227,6 +1405,9 @@ fn lift_arrivals<S: Simd>(
         };
         let first = wavefront - count - 1;
         let lifted = match (level.transform, wavefronts) {
+            (WaveletTransform::Reversible53, _) if INTEGER && level.integer => {
+                lift_integer_wavefronts(simd, rows, first, wavefronts)
+            }
             (WaveletTransform::Reversible53, 1) => lift_wavefronts::<S, 2, 4>(simd, rows, first),
             (WaveletTransform::Reversible53, _) => {
                 lift_wavefronts::<S, 2, { 2 * SWEEP_WAVEFRONTS + 2 }>(simd, rows, first)
@@ -1238,13 +1419,13 @@ fn lift_arrivals<S: Simd>(
         };
         if !lifted {
             for arrival in (wavefront..wavefront + 2 * wavefronts).step_by(2) {
-                lift_arrival(simd, steps, arrival, level.height, &live, rows);
+                lift_arrival::<S, INTEGER>(simd, steps, arrival, level.height, &live, rows);
             }
         }
         wavefront += 2 * wavefronts;
     }
     for arrival in end..arrivals.end {
-        lift_arrival(simd, steps, arrival, level.height, &live, rows);
+        lift_arrival::<S, INTEGER>(simd, steps, arrival, level.height, &live, rows);
     }
 }
 
@@ -1256,7 +1437,7 @@ fn lift_arrivals<S: Simd>(
     reason = "the vertical schedule is specialized with the streaming kernels"
 )]
 #[inline(always)]
-fn lift_arrival<S: Simd>(
+fn lift_arrival<S: Simd, const INTEGER: bool>(
     simd: S,
     steps: &[(usize, VerticalStep)],
     arrival: usize,
@@ -1277,7 +1458,7 @@ fn lift_arrival<S: Simd>(
             continue;
         }
         let (current, above, below) = rows.three(row, above, below);
-        apply_vertical_step(simd, step, current, above, below);
+        apply_vertical_step::<S, INTEGER>(simd, step, current, above, below);
     }
 }
 
@@ -1350,6 +1531,129 @@ fn lift_wavefronts<S: Simd, const STEPS: usize, const ROWS: usize>(
         );
     }
     true
+}
+
+/// Run `kernel` at `simd`'s level, inlined into it, from a function kept
+/// out of line: the `i32` lanes' kernels live in such functions so that
+/// the `f32` kernels that branch to them compile as they would without
+/// them.
+#[expect(
+    clippy::inline_always,
+    reason = "inlined into the out-of-line function it re-enters the SIMD level for"
+)]
+#[inline(always)]
+fn at_level<S: Simd, R>(simd: S, kernel: impl FnOnce() -> R) -> R {
+    #[cfg(feature = "simd")]
+    return simd.vectorize(kernel);
+    #[cfg(not(feature = "simd"))]
+    {
+        let _ = simd;
+        kernel()
+    }
+}
+
+/// [`lift_wavefronts`] of `wavefronts` wavefronts of a 5/3 level whose rows
+/// hold `i32` bits, out of line (see [`at_level`]).
+#[inline(never)]
+fn lift_integer_wavefronts<S: Simd>(
+    simd: S,
+    rows: &mut impl LevelRows,
+    first: usize,
+    wavefronts: usize,
+) -> bool {
+    at_level(
+        simd,
+        #[inline(always)]
+        || {
+            if wavefronts == 1 {
+                lift_integer_window::<S, 4>(simd, rows, first)
+            } else {
+                lift_integer_window::<S, { 2 * SWEEP_WAVEFRONTS + 2 }>(simd, rows, first)
+            }
+        },
+    )
+}
+
+/// The wavefronts of [`lift_integer_wavefronts`] on a window of `ROWS`
+/// rows from `first`.
+#[expect(
+    clippy::inline_always,
+    reason = "the lifting kernel is specialized inside each SIMD dispatch target"
+)]
+#[inline(always)]
+fn lift_integer_window<S: Simd, const ROWS: usize>(
+    simd: S,
+    rows: &mut impl LevelRows,
+    first: usize,
+) -> bool {
+    let Some(mut window) = rows.window::<ROWS>(first) else {
+        return false;
+    };
+    integer::lift_window::<S, ROWS>(simd, &mut window);
+    true
+}
+
+/// One 5/3 vertical step in `i32` lanes over rows of bits, out of line (see
+/// [`at_level`]).
+#[inline(never)]
+fn lift_integer_rows<S: Simd>(
+    simd: S,
+    high: bool,
+    current: &mut [f32],
+    above: &[f32],
+    below: &[f32],
+) {
+    at_level(
+        simd,
+        #[inline(always)]
+        || integer::lift_rows(simd, high, current, above, below),
+    );
+}
+
+/// The `i32` lanes' [`synthesize_row`], out of line (see [`at_level`]):
+/// one 5/3 row from band rows `first` and `second`, in that order from
+/// column `x0`, the low band holding bits when `low_bits`.
+#[inline(never)]
+fn synthesize_integer_row<S: Simd>(
+    simd: S,
+    (x0, low_bits): (usize, bool),
+    (first, second): (&[f32], &[f32]),
+    row: &mut [f32],
+    low: &mut [f32],
+    high: &mut [f32],
+) {
+    let (low_source, high_source) = if x0.is_multiple_of(2) {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    at_level(
+        simd,
+        #[inline(always)]
+        || {
+            if low_bits {
+                integer::synthesize_row::<S, integer::Bits>(
+                    simd,
+                    x0,
+                    low_source,
+                    high_source,
+                    row,
+                    low,
+                    high,
+                );
+            } else {
+                integer::synthesize_row::<S, integer::Values>(
+                    simd,
+                    x0,
+                    low_source,
+                    high_source,
+                    row,
+                    low,
+                    high,
+                );
+            }
+        },
+    );
 }
 
 /// [`lift_wavefronts`] on rows of equal width, `step(k, current, above,
@@ -1464,7 +1768,7 @@ fn three_rows<T>(
     reason = "the lifting step is specialized with its scalar and SIMD operations; the closures carry #[inline(always)], which function items cannot"
 )]
 #[inline(always)]
-fn apply_vertical_step<S: Simd>(
+fn apply_vertical_step<S: Simd, const INTEGER: bool>(
     simd: S,
     step: VerticalStep,
     current: &mut [f32],
@@ -1472,6 +1776,13 @@ fn apply_vertical_step<S: Simd>(
     below: &[f32],
 ) {
     match step {
+        // A level in `i32` lanes reaches only the `INTEGER` instantiation.
+        VerticalStep::Reversible53Low if INTEGER => {
+            lift_integer_rows(simd, false, current, above, below);
+        }
+        VerticalStep::Reversible53High if INTEGER => {
+            lift_integer_rows(simd, true, current, above, below);
+        }
         VerticalStep::Reversible53Low => {
             lift_rows(
                 simd,
@@ -1625,16 +1936,29 @@ pub(super) fn synthesize_band_row(
     };
     let (low, rest) = scratch.split_at_mut(low_len + 2);
     let high = &mut rest[..high_len + 2];
-    dispatch!(Level::new(), simd => synthesize_row(
-        simd,
-        geometry,
-        first,
-        second,
-        row,
-        low,
-        high,
-        row_scale,
-    ));
+    if geometry.arithmetic == Arithmetic::Float {
+        dispatch!(Level::new(), simd => synthesize_row::<_, false>(
+            simd,
+            geometry,
+            first,
+            second,
+            row,
+            low,
+            high,
+            row_scale,
+        ));
+    } else {
+        dispatch!(Level::new(), simd => synthesize_row::<_, true>(
+            simd,
+            geometry,
+            first,
+            second,
+            row,
+            low,
+            high,
+            row_scale,
+        ));
+    }
 }
 
 /// Horizontal `1D_SR` (F.3.6) of one row from its two band rows, written
@@ -1653,7 +1977,7 @@ pub(super) fn synthesize_band_row(
     reason = "the row synthesis is specialized inside each SIMD dispatch target and keeps its geometry, two sources, output, and exact scratch explicit"
 )]
 #[inline(always)]
-fn synthesize_row<S: Simd>(
+fn synthesize_row<S: Simd, const INTEGER: bool>(
     simd: S,
     level: RowGeometry,
     first: &[f32],
@@ -1664,6 +1988,11 @@ fn synthesize_row<S: Simd>(
     row_scale: f32,
 ) {
     let width = level.width;
+    // A row in `i32` lanes reaches only the `INTEGER` instantiation.
+    if let (true, Arithmetic::Integer { low_bits }) = (INTEGER, level.arithmetic) {
+        synthesize_integer_row(simd, (level.x0, low_bits), (first, second), row, low, high);
+        return;
+    }
     if width < MIN_SIMD_ROW_WIDTH {
         interleave_row(simd, first, second, row);
         filter_row_at(simd, row, width, level.x0, level.transform, level.high_pass);
@@ -2446,7 +2775,7 @@ mod tests {
                                 slots: height,
                             };
                             for arrival in live.start..live.end + count {
-                                dispatch!(Level::new(), simd => lift_arrival(
+                                dispatch!(Level::new(), simd => lift_arrival::<_, false>(
                                     simd,
                                     &steps[..count],
                                     arrival,
@@ -2464,7 +2793,7 @@ mod tests {
                             };
                             for first in (live.start..live.end + count).step_by(batch) {
                                 let arrivals = first..(first + batch).min(live.end + count);
-                                dispatch!(Level::new(), simd => lift_arrivals(
+                                dispatch!(Level::new(), simd => lift_arrivals::<_, false>(
                                     simd,
                                     level.lifting(),
                                     arrivals.clone(),

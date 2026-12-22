@@ -74,7 +74,7 @@ pub(super) fn reconstruct_rows_into(
                 *bits |= 1 << (index % 64);
                 reversible_exact::store_integer_bits(integers, chunk);
             }
-            _ => chunk.copy_from_slice(row.samples),
+            _ => row.copy_values_into(chunk, 0.0),
         }
     }
     if let Some((bound, _)) = held {
