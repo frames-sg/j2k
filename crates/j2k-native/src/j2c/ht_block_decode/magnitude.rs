@@ -24,6 +24,59 @@ pub(super) fn supports_cleanup_to_f32(missing_msbs: u32, width: u32) -> bool {
     width != 0 && width.is_multiple_of(4) && uses_simd_rows(missing_msbs)
 }
 
+/// Whether the direct rows decode a block with this many missing MSBs in
+/// 16-bit lanes: two quads at a time with NEON's 16-bit variable shifts, and
+/// on x86, which would emulate those one lane at a time, four quads at a
+/// time with multiplies in the sample pass of [`TWO_PASS_NARROW_ROWS`].
+#[cfg(feature = "simd")]
+fn uses_narrow_rows(missing_msbs: u32) -> bool {
+    cfg!(any(
+        target_arch = "aarch64",
+        target_arch = "x86",
+        target_arch = "x86_64"
+    )) && missing_msbs <= simd::MAX_NARROW_MISSING_MSBS
+}
+
+/// Whether the direct rows decode a block in 16-bit lanes in two passes,
+/// its symbols and then its samples
+/// ([`simd::decode_cleanup_and_magnitude_sign_two_pass`]): on x86-64, whose
+/// 16 registers cannot hold the VLC, MEL and `MagSgn` readers of the pair
+/// loop at once. A block in 32-bit lanes keeps the pair loop there: its
+/// sample pass would decode only two quads at a time, and on Zen 3 two
+/// passes made such blocks, typical of 16-bit MR images, slower.
+#[cfg(feature = "simd")]
+const TWO_PASS_NARROW_ROWS: bool = cfg!(any(target_arch = "x86", target_arch = "x86_64"));
+
+/// The direct rows for this target on the given arguments, in 16-bit lanes
+/// when `$narrow`: those in two passes on x86 ([`TWO_PASS_NARROW_ROWS`]).
+#[cfg(feature = "simd")]
+macro_rules! direct_rows {
+    ($narrow:expr, $($arg:expr),+ $(,)?) => {
+        match ($narrow, TWO_PASS_NARROW_ROWS) {
+            (true, true) => dispatch!(Level::new(), simd =>
+                simd::decode_cleanup_and_magnitude_sign_two_pass::<_, _, true>(simd, $($arg),+)),
+            (true, false) => dispatch!(Level::new(), simd =>
+                simd::decode_cleanup_and_magnitude_sign_direct_rows::<_, _, true>(
+                    simd, $($arg),+
+                )),
+            (false, _) => dispatch!(Level::new(), simd =>
+                simd::decode_cleanup_and_magnitude_sign_direct_rows::<_, _, false>(
+                    simd, $($arg),+
+                )),
+        }
+    };
+}
+
+/// Words of `v_n` scratch a `width`-wide block's cleanup pass needs: one per
+/// column pair and two more for the stored-row walkers, and the pair state
+/// of the direct rows.
+pub(super) fn v_n_scratch_words(width: u32) -> usize {
+    let v_n_width = width.div_ceil(2) as usize + 2;
+    #[cfg(feature = "simd")]
+    let v_n_width = v_n_width.max(simd::direct_state_words(width));
+    v_n_width
+}
+
 /// Validate cleanup scratch and clear the preceding quad row's magnitudes.
 fn prepare_cleanup_scratch(
     width: u32,
@@ -502,8 +555,8 @@ pub(super) fn decode_cleanup_and_magnitude_sign_to_f32<const IRREVERSIBLE_MIDPOI
         dequantization_step,
     };
 
-    dispatch!(Level::new(), simd => simd::decode_cleanup_and_magnitude_sign_direct_rows(
-        simd,
+    direct_rows!(
+        uses_narrow_rows(missing_msbs) && output.narrow_supported(),
         coded_data,
         lcup,
         scup,
@@ -518,7 +571,7 @@ pub(super) fn decode_cleanup_and_magnitude_sign_to_f32<const IRREVERSIBLE_MIDPOI
         stride,
         sstr,
         output,
-    ))
+    )
 }
 
 /// [`decode_cleanup_and_magnitude_sign_to_f32`] for a block whose refinement
@@ -559,8 +612,8 @@ pub(super) fn decode_cleanup_and_magnitude_sign_direct(
         vlc_buffer,
     )?;
 
-    dispatch!(Level::new(), simd => simd::decode_cleanup_and_magnitude_sign_direct_rows(
-        simd,
+    direct_rows!(
+        uses_narrow_rows(missing_msbs),
         coded_data,
         lcup,
         scup,
@@ -575,7 +628,7 @@ pub(super) fn decode_cleanup_and_magnitude_sign_direct(
         stride,
         sstr,
         simd::SignMagnitude,
-    ))
+    )
 }
 
 #[cfg(feature = "simd")]
