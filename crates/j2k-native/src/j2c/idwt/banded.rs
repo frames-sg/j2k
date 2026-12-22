@@ -708,7 +708,8 @@ pub(super) fn filter_2d_banded_pair_from_bands(
 /// [`filter_2d_banded_pair`] of 5/3 levels that lift in `i32` lanes (see
 /// [`super::integer`]), the inner level's LL band holding bits when
 /// `ll_bits` and decoded coefficients otherwise. `outer` is written as
-/// bits.
+/// values with `final_shift` applied: each worker converts its strip while it
+/// is still in cache, so the store can take the buffer without a pass over it.
 #[cfg(feature = "parallel")]
 pub(super) fn filter_2d_banded_pair_lanes(
     input: IDWTInput<'_>,
@@ -717,6 +718,7 @@ pub(super) fn filter_2d_banded_pair_lanes(
     band_scratch: &mut Vec<f32>,
     ll_bits: bool,
     storage: &DecompositionStorage<'_>,
+    final_shift: crate::j2c::mct::SampleShift,
 ) -> Result<IDWTTempOutput> {
     let band = |decomposition: &Decomposition, index: usize| {
         &storage.coefficients[storage.sub_bands[decomposition.sub_bands[index]]
@@ -744,12 +746,11 @@ pub(super) fn filter_2d_banded_pair_lanes(
         high_pass,
     )
     .integer(true);
-    // The pair stays bits: the store turns them into shifted values.
     filter_levels_pair(
         [inner_level, outer_level],
         target,
         band_scratch,
-        crate::j2c::mct::SampleShift::Copy,
+        final_shift,
     )?;
     Ok(IDWTTempOutput { rect: outer.rect })
 }
@@ -771,7 +772,8 @@ fn filter_levels_pair(
 }
 
 /// [`filter_levels_pair`] of levels whose rows lift in `i32` lanes when
-/// `INTEGER` (see [`stream_level_banded`]).
+/// `INTEGER` (see [`stream_level_banded`]). Either way `target` ends up holding
+/// values with `final_shift` applied.
 #[cfg(feature = "parallel")]
 fn stream_levels_pair<const INTEGER: bool>(
     [inner_level, outer_level]: [Level2d<'_>; 2],
@@ -807,7 +809,11 @@ fn stream_levels_pair<const INTEGER: bool>(
                 worker_scratch,
                 scratch.rows_len,
             );
-            final_shift.apply(output);
+            if INTEGER {
+                super::integer::values_from_bits(output, final_shift.integer_addend());
+            } else {
+                final_shift.apply(output);
+            }
         },
     ));
     Ok(())

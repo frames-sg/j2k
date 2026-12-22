@@ -139,7 +139,13 @@ pub(crate) fn apply(
             // The caller skipped the data check for the lanes.
             bail!(DecodingError::CodeBlockDecodeFailure);
         }
-        return apply_lanes(storage, tile_ctx, (decompositions, ll_sub_band), parallel);
+        return apply_lanes(
+            storage,
+            tile_ctx,
+            (decompositions, ll_sub_band),
+            parallel,
+            final_shift,
+        );
     }
 
     // To explain a bit why we have this scratch buffer and another coefficient
@@ -480,8 +486,9 @@ pub(crate) fn planned_workspace_elements(
 
 /// [`apply`] of a component that lifts in `i32` lanes, whose levels are
 /// `decompositions` above the LL sub-band `ll_sub_band`. Every level keeps
-/// its samples as bits; the store turns the last level's into values as it
-/// copies them, with the level shift.
+/// its samples as bits. The store turns the last level's into values as it
+/// copies them, with the level shift, unless the pool ran the two finest
+/// levels as one pass: its workers then do both with `final_shift`.
 #[expect(
     clippy::too_many_lines,
     reason = "the level loop keeps both ping-pong buffers, band scratch and the pool's level pair in one place, as in `apply`"
@@ -491,7 +498,10 @@ fn apply_lanes(
     tile_ctx: &mut TileDecodeContext,
     (decompositions, ll_sub_band): (&[Decomposition], &SubBand),
     parallel: bool,
+    final_shift: crate::j2c::mct::SampleShift,
 ) -> Result<()> {
+    #[cfg(not(feature = "parallel"))]
+    let _ = final_shift;
     let (scratch_buf, output, band_scratch) = (
         &mut tile_ctx.idwt_scratch_buffer,
         &mut tile_ctx.idwt_output,
@@ -553,7 +563,9 @@ fn apply_lanes(
                 band_scratch,
                 ll_bits,
                 storage,
+                final_shift,
             )?;
+            output.shift_applied = !matches!(final_shift, crate::j2c::mct::SampleShift::Copy);
             let inner_len = checked_decode_usize_product2(
                 decomposition.rect.width() as usize,
                 decomposition.rect.height() as usize,
@@ -627,7 +639,7 @@ fn apply_lanes(
     }
     output.coefficients.truncate(current_len);
     output.rect = temp_output.rect;
-    output.bits = true;
+    output.bits = !pair;
     #[cfg(test)]
     {
         tile_ctx.debug_counters.lane_idwt_components += 1;

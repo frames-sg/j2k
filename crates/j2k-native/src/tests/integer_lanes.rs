@@ -357,3 +357,52 @@ fn lanes_decode_like_the_f32_transforms_at_an_odd_origin() {
         }
     }
 }
+
+/// On the pool, the workers that lift the two finest levels also turn their
+/// strips into shifted values, so the plane takes that buffer as it is. A
+/// second pass over the image to convert and copy it made small images up to
+/// a fifth slower on 18 threads.
+#[cfg(feature = "parallel")]
+#[test]
+fn pooled_lanes_hand_their_output_over_without_a_copy() {
+    let side = 512_u32;
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .expect("decode worker pool");
+    for (bit_depth, signed) in [(8, false), (12, false), (16, false), (12, true), (16, true)] {
+        let mut samples = pixels((side * side) as usize, bit_depth, 7);
+        if signed {
+            // Sign-extend, so that the stored words are valid signed samples.
+            for word in samples.as_chunks_mut::<2>().0 {
+                let shift = 16 - u32::from(bit_depth);
+                *word = ((i16::from_le_bytes(*word) << shift) >> shift).to_le_bytes();
+            }
+        }
+        let bytes = encode_htj2k(
+            &samples,
+            side,
+            side,
+            1,
+            bit_depth,
+            signed,
+            &EncodeOptions::default(),
+        )
+        .expect("encode gray fixture");
+        let image = Image::new(&bytes, &DecodeSettings::default()).expect("parse gray fixture");
+        let mut context = DecoderContext::default();
+        context.set_cpu_decode_parallelism(CpuDecodeParallelism::Auto);
+        let decoded = with_integer_lanes(true, || {
+            pool.install(|| image.decode_native_with_context(&mut context))
+        })
+        .expect("decode gray fixture");
+
+        assert!(decoded.data == samples, "{bit_depth}-bit, signed {signed}");
+        let counters = &context.tile_decode_context.debug_counters;
+        assert_eq!(
+            (counters.lane_idwt_components, counters.swapped_planes),
+            (1, 1),
+            "{bit_depth}-bit, signed {signed}"
+        );
+    }
+}
