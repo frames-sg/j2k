@@ -579,10 +579,8 @@ fn decode_block(
         ssss = packed & 0x0f;
         if ssss == 0 {
             if run == 15 {
-                if k > 48 {
-                    set_error(status, JPEG_STATUS_HUFFMAN, k, reader.pos);
-                    return false;
-                }
+                // A ZRL that runs past coefficient 63 ends the block, as in
+                // the CPU decoder and libjpeg-turbo.
                 k += 16;
                 continue;
             }

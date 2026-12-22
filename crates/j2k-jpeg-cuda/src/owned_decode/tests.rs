@@ -8,7 +8,7 @@ use super::{
 use j2k_jpeg::adapter::{build_fast420_packet, JpegEntropyCheckpointV1, SharedJpegFastPacket};
 
 mod support;
-use self::support::generated_rgb_jpeg;
+use self::support::{baseline_frame_with_blocks, generated_rgb_jpeg, BlockSymbols};
 
 const BASELINE_420: &[u8] = include_bytes!("../../fixtures/jpeg/baseline_420_16x16.jpg");
 const BASELINE_422: &[u8] = include_bytes!("../../fixtures/jpeg/baseline_422_16x8.jpg");
@@ -210,4 +210,47 @@ fn checkpoint_conversion_propagates_the_host_allocation_cap() {
             what: "CUDA JPEG entropy checkpoint conversion",
         } if requested == exact && cap == exact - 1
     ));
+}
+
+/// The CPU decoder, like libjpeg-turbo, ends a block at a ZRL that runs past
+/// coefficient 63; the CUDA kernels decode such a frame to the same bytes.
+#[test]
+fn zrl_past_the_last_coefficient_ends_the_block_as_on_the_cpu() {
+    const ZRL: (u8, i32) = (0xf0, 0);
+    const EOB: (u8, i32) = (0x00, 0);
+    if !j2k_test_support::cuda_runtime_gate(module_path!()) {
+        return;
+    }
+    for subsampling in [
+        j2k_jpeg::JpegSubsampling::Ybr420,
+        j2k_jpeg::JpegSubsampling::Ybr422,
+        j2k_jpeg::JpegSubsampling::Ybr444,
+    ] {
+        // The first block's fourth ZRL starts at coefficient 50.
+        let jpeg = baseline_frame_with_blocks(subsampling, |mcu, block| match (mcu, block) {
+            (0, 0) => BlockSymbols {
+                dc: 3,
+                ac: vec![(0x01, 1), ZRL, ZRL, ZRL, ZRL],
+            },
+            _ => BlockSymbols {
+                dc: if block % 2 == 0 { 1 } else { -1 },
+                ac: vec![(0x11, -1), EOB],
+            },
+        });
+        let decoder = j2k_jpeg::Decoder::new(&jpeg).expect("decoder");
+        let (expected, _) = decoder
+            .decode_request(j2k_jpeg::DecodeRequest::full(j2k_core::PixelFormat::Rgb8))
+            .expect("the CPU decodes a ZRL past the last coefficient");
+        let mut session = CudaSession::default();
+        let surface = decode_owned_cuda_rgb8_from_decoder(&decoder, &mut session)
+            .unwrap_or_else(|error| panic!("{subsampling:?}: CUDA decode failed: {error}"));
+        let mut actual = vec![0u8; j2k_core::DeviceSurface::byte_len(&surface)];
+        surface
+            .download_into(&mut actual, 16 * 3)
+            .expect("download CUDA surface");
+        assert!(
+            actual == expected,
+            "{subsampling:?}: CUDA differs from the CPU"
+        );
+    }
 }
