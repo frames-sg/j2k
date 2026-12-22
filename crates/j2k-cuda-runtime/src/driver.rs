@@ -29,6 +29,9 @@ pub(crate) type CuDeviceGetCount = unsafe extern "C" fn(*mut c_int) -> CuResult;
 
 pub(crate) type CuDeviceGet = unsafe extern "C" fn(*mut CuDevice, c_int) -> CuResult;
 
+pub(crate) type CuDeviceGetAttribute =
+    unsafe extern "C" fn(*mut c_int, c_int, CuDevice) -> CuResult;
+
 pub(crate) type CuCtxCreate = unsafe extern "C" fn(*mut CuContext, c_uint, CuDevice) -> CuResult;
 
 pub(crate) type CuCtxDestroy = unsafe extern "C" fn(CuContext) -> CuResult;
@@ -119,6 +122,7 @@ pub(crate) struct Driver {
     pub(crate) cu_init: CuInit,
     pub(crate) cu_device_get_count: CuDeviceGetCount,
     pub(crate) cu_device_get: CuDeviceGet,
+    pub(crate) cu_device_get_attribute: CuDeviceGetAttribute,
     pub(crate) cu_ctx_create: CuCtxCreate,
     pub(crate) cu_ctx_destroy: CuCtxDestroy,
     pub(crate) cu_device_primary_ctx_retain: CuDevicePrimaryCtxRetain,
@@ -182,6 +186,7 @@ impl Driver {
             cu_init: load_symbol(&library, b"cuInit\0")?,
             cu_device_get_count: load_symbol(&library, b"cuDeviceGetCount\0")?,
             cu_device_get: load_symbol(&library, b"cuDeviceGet\0")?,
+            cu_device_get_attribute: load_symbol(&library, b"cuDeviceGetAttribute\0")?,
             cu_ctx_create: load_symbol(&library, b"cuCtxCreate_v2\0")?,
             cu_ctx_destroy: load_symbol(&library, b"cuCtxDestroy_v2\0")?,
             cu_device_primary_ctx_retain: load_symbol(&library, b"cuDevicePrimaryCtxRetain\0")?,

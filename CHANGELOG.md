@@ -29,6 +29,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- On a machine whose NVIDIA GPU is too old for the CUDA kernels, such as a T4 or
+  an RTX 20 series card, `Auto` now uses the CPU. It used to pick CUDA and fail
+  when the driver refused the kernels. Explicit CUDA requests report that CUDA
+  is unavailable.
+
 - Integer output of 5/3 images with scalar quantization now rounds ties to
   even before the level shift, like 9/7 output, on every CPU route. Samples
   close to a half can change by one. Ordinary lossless images are unaffected.

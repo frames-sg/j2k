@@ -4,8 +4,8 @@ use crate::driver::CuResult;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CudaError {
-    /// CUDA driver library or device is unavailable.
-    #[error("CUDA driver is unavailable: {message}")]
+    /// No CUDA driver, no device, or a device too old for the kernels.
+    #[error("CUDA is unavailable: {message}")]
     Unavailable {
         /// Human-readable availability failure.
         message: String,

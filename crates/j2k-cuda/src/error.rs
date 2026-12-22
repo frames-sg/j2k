@@ -71,7 +71,7 @@ pub enum Error {
         reason: &'static str,
     },
     /// CUDA runtime or device is unavailable.
-    #[error("CUDA is unavailable on this host")]
+    #[error("CUDA is unavailable on this host: no driver, or no GPU the kernels can run on")]
     CudaUnavailable,
     #[cfg(feature = "cuda-runtime")]
     /// CUDA runtime returned an error.

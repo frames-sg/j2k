@@ -93,8 +93,9 @@ toolchain. The crates ship that PTX, so building `j2k-cuda` needs neither
 cuda-oxide nor a CUDA toolkit.
 
 The shipped PTX targets compute capability 8.0 (`sm_80`), so the kernels need
-an Ampere or newer GPU; the driver compiles the PTX for newer architectures
-when it loads it.
+an Ampere or newer GPU (RTX 30 series, A100, and later); the driver compiles
+the PTX for newer architectures when it loads it. On an older GPU, `Auto`
+uses the CPU and explicit CUDA requests return `CudaUnavailable`.
 
 To build the kernels from source instead, set `J2K_CUDA_OXIDE_REBUILD=1`, or
 set `J2K_CUDA_OXIDE_ARCH` to target another architecture (for example

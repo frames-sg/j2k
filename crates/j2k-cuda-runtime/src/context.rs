@@ -19,6 +19,7 @@ pub fn ensure_context_ownership(
     }
 }
 
+mod capability;
 mod creation;
 mod device;
 mod diagnostics;
