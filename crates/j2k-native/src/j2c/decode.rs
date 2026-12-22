@@ -837,6 +837,10 @@ pub(crate) struct DecodeDebugCounters {
     /// Of those, the coefficients zeroed beside packet parsing.
     #[cfg(test)]
     pub(crate) deferred_zeroed_coefficients: usize,
+    /// Serial bands zeroed before their Tier-1 decode, because a code-block
+    /// of theirs did not span all their rows.
+    #[cfg(test)]
+    pub(crate) zeroed_tier1_bands: usize,
     /// Code-blocks built, and the layer records built for them, summed over
     /// decoded tiles. Region decodes give layers only to code-blocks they read.
     pub(crate) built_code_blocks: usize,

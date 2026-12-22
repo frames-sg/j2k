@@ -162,6 +162,33 @@ impl BlockPlacement {
     }
 }
 
+/// Zero columns `columns` of the first `rows` rows of a `stride`-wide
+/// row-major store.
+pub(crate) fn zero_columns(
+    store: &mut [f32],
+    stride: usize,
+    rows: usize,
+    columns: core::ops::Range<usize>,
+) -> Result<()> {
+    if columns.is_empty() || columns.end > stride {
+        return if columns.is_empty() {
+            Ok(())
+        } else {
+            Err(DecodingError::CodeBlockDecodeFailure.into())
+        };
+    }
+    for row in 0..rows {
+        let start = row
+            .checked_mul(stride)
+            .ok_or(ValidationError::ImageTooLarge)?;
+        store
+            .get_mut(start + columns.start..start + columns.end)
+            .ok_or(DecodingError::CodeBlockDecodeFailure)?
+            .fill(0.0);
+    }
+    Ok(())
+}
+
 /// Zeroed room for a whole `width` x `height` code-block, for writers that
 /// decode straight into strided storage and so cannot drop samples a clipped
 /// [`BlockPlacement`] leaves out. Grows `scratch` under `budget` when short.

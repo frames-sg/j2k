@@ -5,7 +5,7 @@
 use super::{
     add_roi_shift_to_bitplanes, apply_roi_maxshift_inverse_i64, bitplane,
     classic_decode_job_parameters, code_block_required_by_index, collect_pending_classic_blocks,
-    count_classic_code_blocks, decode_j2k_code_block_scalar_with_workspace,
+    count_classic_code_blocks, cover_band_block, decode_j2k_code_block_scalar_with_workspace,
     decode_j2k_code_block_scalar_with_workspace_midpoint,
     should_decode_classic_sub_band_in_parallel, stored_placement, tier1_code_blocks, ComponentInfo,
     CpuDecodeParallelism, DecodeAllocationBudget, DecodingError, DecompositionStorage, Header,
@@ -324,6 +324,12 @@ pub(super) fn decode_sub_band_classic_blocks(
                 tile_ctx,
                 storage,
                 header.strict,
+            )?;
+            cover_band_block(
+                &mut storage.coefficients,
+                &mut storage.tier1_band_columns,
+                sub_band,
+                placement,
             )?;
             let base_store = &mut storage.coefficients[sub_band.coefficients.clone()];
             let midpoint = tile_ctx.bit_plane_decode_context.midpoint_reconstructor(

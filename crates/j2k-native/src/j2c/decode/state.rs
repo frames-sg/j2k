@@ -161,6 +161,13 @@ pub(crate) struct DecompositionStorage<'a> {
     /// decodes only the code-blocks that start there, into the rows the
     /// sub-band's `storage_rect` then names.
     pub(crate) tier1_band: Option<u32>,
+    /// While a band is decoded without zeroing it first, the band's columns,
+    /// from its first, that Tier-1 has written or zeroed: the band still
+    /// holds the previous band's samples, so each code-block the serial
+    /// Tier-1 writes first zeroes the columns between these and its own
+    /// (see `subband::cover_band_block`), and the band decode zeroes the
+    /// rest. `None` when Tier-1 writes into zeroed storage.
+    pub(crate) tier1_band_columns: Option<u32>,
     /// Planned non-segment live bytes for the active tile and future decode scratch.
     pub(crate) structural_workspace_bytes: usize,
     /// Set when region decode deferred coefficient storage until the ROI
@@ -204,6 +211,7 @@ impl DecompositionStorage<'_> {
         self.line_check = super::reversible_exact::LineCheck::default();
         self.roi_idwt_charge_elements = 0;
         self.tier1_band = None;
+        self.tier1_band_columns = None;
         self.structural_workspace_bytes = 0;
         self.deferred_idwt_workspace_elements = None;
         self.packet_workspace_error = None;
@@ -425,6 +433,13 @@ pub(crate) struct TileDecodeContext {
     /// Test-only capacity failure when building the optional band row index.
     #[cfg(test)]
     pub(crate) reject_band_index: bool,
+    /// Test-only: a serial band decode fills its band with a value no
+    /// coefficient of the test images takes, so a sample Tier-1 neither
+    /// writes nor zeroes shows in the output, and zeroes only the columns
+    /// Tier-1 leaves unwritten on every target (see
+    /// `banded_tier1::schedule::ZERO_UNWRITTEN_COLUMNS_ONLY`).
+    #[cfg(test)]
+    pub(crate) poison_tier1_bands: bool,
     /// Test-only switch that keeps the region IDWT's last level in its own
     /// window, as a hooked decode does, so writing it into `channel_data`
     /// can be compared against it.
@@ -532,6 +547,8 @@ impl TileDecodeContext {
         #[cfg(test)]
         let reject_band_index = self.reject_band_index;
         #[cfg(test)]
+        let poison_tier1_bands = self.poison_tier1_bands;
+        #[cfg(test)]
         let separate_last_idwt_level = self.separate_last_idwt_level;
         #[cfg(test)]
         let staged_rgb8_pack = self.staged_rgb8_pack;
@@ -558,6 +575,7 @@ impl TileDecodeContext {
             self.store_whole_code_blocks = store_whole_code_blocks;
             self.whole_window_tier1 = whole_window_tier1;
             self.reject_band_index = reject_band_index;
+            self.poison_tier1_bands = poison_tier1_bands;
             self.separate_last_idwt_level = separate_last_idwt_level;
             self.staged_rgb8_pack = staged_rgb8_pack;
             self.serial_small_decodes = serial_small_decodes;

@@ -10,7 +10,9 @@ use core::ops::Range;
 use super::{line_reconstructions, plan_tile_lines, take_line_buffer, RowOutput, RowTarget};
 use crate::error::{DecodingError, ValidationError};
 use crate::j2c::codestream::WaveletTransform;
-use crate::j2c::decode::subband::decode_sub_band_bitplanes;
+use crate::j2c::decode::subband::{
+    decode_sub_band_bitplanes, tier1_code_blocks, zero_columns, BlockPlacement,
+};
 use crate::j2c::decode::{
     ComponentInfo, CpuDecodeParallelism, DecodeAllocationBudget, DecompositionStorage, Header,
     Result, Tile, TileDecodeContext,
@@ -408,15 +410,36 @@ impl BandedRows<'_, '_> {
             .map(|_| self.band_precincts(index, rows.start))
             .transpose()?;
         let coefficients = self.storage.sub_bands[sub_band].coefficients.clone();
-        self.storage
-            .coefficients
-            .get_mut(coefficients)
-            .ok_or(DecodingError::CodeBlockDecodeFailure)?
-            .fill(0.0);
         self.storage.sub_bands[sub_band].storage_rect = slot;
         if let Some(precincts) = band_precincts {
             self.storage.sub_bands[sub_band].precincts = precincts;
         }
+        // The band holds the previous band's samples. When every code-block
+        // of the band spans all its rows, as the code-block grid makes them,
+        // Tier-1 zeroes only the columns no block writes; otherwise, and on
+        // targets that zero the band first anyway, the band is zeroed first.
+        #[cfg(not(test))]
+        let columns_only = ZERO_UNWRITTEN_COLUMNS_ONLY;
+        #[cfg(test)]
+        let columns_only = ZERO_UNWRITTEN_COLUMNS_ONLY || self.tile_ctx.poison_tier1_bands;
+        let cover = columns_only && band_blocks_span_rows(self.storage, sub_band, rows.start, slot);
+        let band = self
+            .storage
+            .coefficients
+            .get_mut(coefficients.clone())
+            .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+        #[cfg(test)]
+        if self.tile_ctx.poison_tier1_bands {
+            band.fill(POISON);
+        }
+        if !cover {
+            band.fill(0.0);
+            #[cfg(test)]
+            {
+                self.tile_ctx.debug_counters.zeroed_tier1_bands += 1;
+            }
+        }
+        self.storage.tier1_band_columns = cover.then_some(0);
         self.storage.tier1_band = Some(rows.start);
         let result = decode_sub_band_bitplanes(
             sub_band,
@@ -428,7 +451,24 @@ impl BandedRows<'_, '_> {
             &mut None,
             CpuDecodeParallelism::Serial,
             self.profile_enabled,
-        );
+        )
+        .and_then(|()| {
+            let Some(written) = self.storage.tier1_band_columns else {
+                return Ok(());
+            };
+            let band = self
+                .storage
+                .coefficients
+                .get_mut(coefficients)
+                .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+            zero_columns(
+                band,
+                slot.width() as usize,
+                slot.height() as usize,
+                written.min(slot.width()) as usize..slot.width() as usize,
+            )
+        });
+        self.storage.tier1_band_columns = None;
         self.storage.tier1_band = None;
         self.storage.sub_bands[sub_band].storage_rect = stored;
         self.storage.sub_bands[sub_band].precincts = original_precincts;
@@ -449,6 +489,47 @@ impl BandedRows<'_, '_> {
         }
         Ok(())
     }
+}
+
+/// Whether a band decode zeroes only the columns Tier-1 leaves unwritten
+/// instead of the whole band first. Not on `aarch64`: on an Apple M5 Max,
+/// skipping the fill made 16-bit mammograms decode 2% slower, while 512 x 512
+/// CT slices decoded 1.5% faster. On x86-64 it made both faster.
+const ZERO_UNWRITTEN_COLUMNS_ONLY: bool = !cfg!(target_arch = "aarch64");
+
+/// What a test's poisoned band holds before Tier-1: far outside any
+/// coefficient of its 8-bit fixtures, so a sample left in the band shows.
+#[cfg(test)]
+const POISON: f32 = 1.0e6;
+
+/// Whether every code-block of `sub_band` that starts on row `band_y0`
+/// covers all rows of `slot`, the band's stored rows, wherever it covers any:
+/// then the serial Tier-1 can zero just the columns no block writes (see
+/// [`DecompositionStorage::tier1_band_columns`]).
+fn band_blocks_span_rows(
+    storage: &DecompositionStorage<'_>,
+    sub_band: usize,
+    band_y0: u32,
+    slot: IntRect,
+) -> bool {
+    storage.sub_bands[sub_band]
+        .precincts
+        .clone()
+        .all(|precinct| {
+            storage
+                .precincts
+                .get(precinct)
+                .and_then(|precinct| storage.code_blocks.get(precinct.code_blocks.clone()))
+                .is_some_and(|blocks| {
+                    tier1_code_blocks(blocks, Some(band_y0))
+                        .iter()
+                        .all(|block| {
+                            let placement = BlockPlacement::new(block.rect, slot);
+                            placement.width == 0
+                                || (placement.target_y == 0 && placement.height == slot.height())
+                        })
+                })
+        })
 }
 
 impl SubBandRows for BandedRows<'_, '_> {
