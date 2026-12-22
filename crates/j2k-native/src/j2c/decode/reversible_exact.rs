@@ -106,21 +106,94 @@ pub(crate) struct LineCheck {
     /// Whether the inverse RCT follows it, which needs its samples past
     /// 2^24 exactly.
     pub(crate) colour: bool,
+    /// Whether its levels may lift in `i32` lanes instead, unchecked (see
+    /// [`integer_lanes`]), where their windows allow it.
+    pub(crate) lanes: bool,
 }
 
 /// How component `component_idx` of `tile` checks its streamed IDWT: a
 /// reversible component of a tile that needs the data check, from the first
-/// level its header doesn't prove exact.
+/// level its header doesn't prove exact, unless it lifts in `i32` lanes.
 pub(crate) fn line_check(tile: &Tile<'_>, component_idx: usize) -> LineCheck {
-    let checked = tile
-        .component_infos
-        .get(component_idx)
+    let info = tile.component_infos.get(component_idx);
+    let checked = info
         .filter(|info| reversible_range::is_reversible(info) && tile_needs_data_check(tile))
         .map(reversible_range::header_levels);
     LineCheck {
         checked,
         colour: checked.is_some() && component_idx < 3 && tile_applies_rct(tile),
+        lanes: info.is_some_and(|info| integer_lanes(tile, info)),
     }
+}
+
+/// Whether component `info` of `tile` may run its inverse 5/3 transform in
+/// `i32` lanes (see `idwt::integer`) with no data check: its header bounds
+/// every value within `i32`, and no inverse RCT follows. The RCT runs in
+/// `f32`, so its tiles would turn every row into values before it; on an
+/// Apple M5 Max that made 8-bit RGB images decode up to 5% slower with a
+/// worker per core, and they keep the `f32` transforms.
+pub(crate) fn integer_lanes(tile: &Tile<'_>, info: &ComponentInfo) -> bool {
+    lanes_enabled() && !tile_applies_rct(tile) && reversible_range::header_fits_i32(info)
+}
+
+/// Set by tests to keep every component off the `i32` lanes, so that the
+/// `f32` transforms and their data check run as they would without them.
+/// Tile workers read it, so it is shared by every thread; it changes no
+/// decoded sample. Tests set it through [`with_integer_lanes`].
+#[cfg(test)]
+static INTEGER_LANES_OFF: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Serializes the tests that choose whether components take the lanes.
+#[cfg(test)]
+static INTEGER_LANES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+std::thread_local! {
+    /// Whether this thread holds [`INTEGER_LANES_LOCK`], so that a choice
+    /// made inside another one keeps it instead of waiting for itself.
+    static HOLDS_INTEGER_LANES_LOCK: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Run `decode` with the `i32` lanes on or off, while no other test
+/// chooses, then restore the choice made before.
+#[cfg(test)]
+pub(crate) fn with_integer_lanes<R>(on: bool, decode: impl FnOnce() -> R) -> R {
+    use core::sync::atomic::Ordering;
+    struct Restore {
+        off: bool,
+        lock: Option<std::sync::MutexGuard<'static, ()>>,
+    }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            INTEGER_LANES_OFF.store(self.off, Ordering::Relaxed);
+            if self.lock.take().is_some() {
+                HOLDS_INTEGER_LANES_LOCK.with(|holds| holds.set(false));
+            }
+        }
+    }
+    let lock = (!HOLDS_INTEGER_LANES_LOCK.with(core::cell::Cell::get)).then(|| {
+        let lock = INTEGER_LANES_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        HOLDS_INTEGER_LANES_LOCK.with(|holds| holds.set(true));
+        lock
+    });
+    let _restore = Restore {
+        off: INTEGER_LANES_OFF.swap(!on, Ordering::Relaxed),
+        lock,
+    };
+    decode()
+}
+
+#[cfg(test)]
+fn lanes_enabled() -> bool {
+    !INTEGER_LANES_OFF.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(not(test))]
+const fn lanes_enabled() -> bool {
+    true
 }
 
 /// Whether the inverse RCT of a streamed row, whose first three
@@ -570,6 +643,7 @@ pub(super) fn apply_idwt(
             transform,
             ht_decoder,
             parallel,
+            false,
             crate::j2c::mct::SampleShift::Copy,
         )?;
         // A bound too loose for the colour transform is replaced by the
@@ -695,6 +769,7 @@ fn exact_idwt(
         header,
         WaveletTransform::Reversible53,
         &mut None,
+        false,
         false,
         crate::j2c::mct::SampleShift::Copy,
     );

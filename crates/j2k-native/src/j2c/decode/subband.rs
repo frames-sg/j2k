@@ -52,6 +52,7 @@ use self::parallel::{
 };
 use self::pending::{collect_pending_classic_blocks, collect_pending_ht_blocks};
 pub(in crate::j2c::decode) use self::pending::{count_classic_code_blocks, count_ht_code_blocks};
+pub(in crate::j2c::decode) use self::placement::zero_columns;
 pub(crate) use self::placement::BlockPlacement;
 #[cfg(all(test, feature = "parallel"))]
 pub(crate) use self::tile_parallel::MIN_BAND_WORK;
@@ -252,9 +253,53 @@ pub(super) fn stored_placement(code_block: &CodeBlock, sub_band: &SubBand) -> Bl
     BlockPlacement::new(code_block.rect, sub_band.storage_rect)
 }
 
+/// Before the serial Tier-1 writes `placement` into `sub_band`'s band in a
+/// band decode that left the band unzeroed: zero the band's columns between
+/// the `written` ones (see [`DecompositionStorage::tier1_band_columns`],
+/// passed with its `coefficients`) and the block's first. A column a block
+/// writes was zeroed or written by no earlier block, so the block's samples
+/// are final, and once the band decode zeroes the columns after the last,
+/// no column holds a previous band's samples. The band decode checked that
+/// every block of the band spans all its rows.
+pub(super) fn cover_band_block(
+    coefficients: &mut [f32],
+    written: &mut Option<u32>,
+    sub_band: &SubBand,
+    placement: BlockPlacement,
+) -> Result<()> {
+    let Some(columns) = *written else {
+        return Ok(());
+    };
+    if placement.width == 0 || placement.height == 0 {
+        return Ok(());
+    }
+    let rows = sub_band.storage_rect.height();
+    if placement.target_y != 0 || placement.height != rows {
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
+    }
+    let store = coefficients
+        .get_mut(sub_band.coefficients.clone())
+        .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+    zero_columns(
+        store,
+        sub_band.storage_rect.width() as usize,
+        rows as usize,
+        columns as usize..placement.target_x.max(columns) as usize,
+    )?;
+    let end = placement
+        .target_x
+        .checked_add(placement.width)
+        .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+    *written = Some(columns.max(end));
+    Ok(())
+}
+
 /// Code-blocks are built in row order within each precinct. A banded Tier-1
 /// decode visits only the row it is decoding; whole-window paths visit all.
-fn tier1_code_blocks(blocks: &[CodeBlock], band_y0: Option<u32>) -> &[CodeBlock] {
+pub(in crate::j2c::decode) fn tier1_code_blocks(
+    blocks: &[CodeBlock],
+    band_y0: Option<u32>,
+) -> &[CodeBlock] {
     let Some(band_y0) = band_y0 else {
         return blocks;
     };

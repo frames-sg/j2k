@@ -3,6 +3,7 @@
 //! Fallible HT phase scratch reservation.
 
 use super::super::cleanup::cleanup_symbol_stride;
+use super::super::magnitude::v_n_scratch_words;
 use super::super::readers::flat_magsgn_capacity;
 #[cfg(feature = "simd")]
 use super::super::readers::flat_vlc_capacity;
@@ -32,9 +33,7 @@ fn workspace_layout(width: u32, height: u32) -> Result<HtWorkspaceLayout> {
     let cleanup_len = cleanup_symbol_stride(width)
         .checked_mul(cleanup_rows)
         .ok_or(ValidationError::ImageTooLarge)?;
-    let v_n_len = (width.div_ceil(2) as usize)
-        .checked_add(2)
-        .ok_or(ValidationError::ImageTooLarge)?;
+    let v_n_len = v_n_scratch_words(width);
     let sigma_rows = (height.div_ceil(4) as usize)
         .checked_add(1)
         .ok_or(ValidationError::ImageTooLarge)?;

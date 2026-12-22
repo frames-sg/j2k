@@ -31,6 +31,8 @@ pub(super) fn noisy_pixels(components: u8) -> Vec<u8> {
 
 struct RegionDecode {
     native: Vec<u8>,
+    /// Bands zeroed before their Tier-1 instead of covered by it.
+    zeroed_bands: usize,
     decoded_blocks: usize,
     skipped_blocks: usize,
     stored_coefficients: usize,
@@ -38,9 +40,20 @@ struct RegionDecode {
 }
 
 fn decode(image: &Image<'_>, roi: (u32, u32, u32, u32), banded: bool) -> RegionDecode {
+    decode_with(image, roi, banded, false)
+}
+
+/// [`decode`], with every band poisoned before its Tier-1 when `poisoned`.
+fn decode_with(
+    image: &Image<'_>,
+    roi: (u32, u32, u32, u32),
+    banded: bool,
+    poisoned: bool,
+) -> RegionDecode {
     let mut context = DecoderContext::default();
     context.set_cpu_decode_parallelism(CpuDecodeParallelism::Serial);
     context.tile_decode_context.whole_window_tier1 = !banded;
+    context.tile_decode_context.poison_tier1_bands = poisoned;
     let native = image
         .decode_native_region_with_context(roi, &mut context)
         .expect("decode banded Tier-1 region")
@@ -48,6 +61,7 @@ fn decode(image: &Image<'_>, roi: (u32, u32, u32, u32), banded: bool) -> RegionD
     let counters = context.tile_decode_context.debug_counters;
     RegionDecode {
         native,
+        zeroed_bands: counters.zeroed_tier1_bands,
         decoded_blocks: counters.decoded_code_blocks,
         skipped_blocks: counters.skipped_code_blocks,
         stored_coefficients: counters.stored_coefficients,
@@ -224,6 +238,69 @@ fn banded_tier1_matches_whole_window_tier1_bit_for_bit() {
                         banded.peak_coefficients,
                         whole.peak_coefficients
                     );
+                }
+            }
+        }
+    }
+}
+
+/// Noise in a cross of columns and rows, flat elsewhere: whole code-blocks
+/// of the high-pass sub-bands code nothing, before, between and after the
+/// ones that do, in bands that follow bands full of coefficients.
+fn crossed_pixels(components: u8) -> Vec<u8> {
+    let noise = noisy_pixels(components);
+    let components = usize::from(components);
+    noise
+        .iter()
+        .enumerate()
+        .map(|(index, &sample)| {
+            let pixel = index / components;
+            let (x, y) = (pixel % WIDTH as usize, pixel / WIDTH as usize);
+            if (70..110).contains(&x) || y < 40 || (120..130).contains(&y) {
+                sample
+            } else {
+                97
+            }
+        })
+        .collect()
+}
+
+/// A band holds the samples of the band before it, or of an earlier image,
+/// when its Tier-1 starts. Tier-1 must write or zero every sample of it:
+/// poisoned bands decode to the same pixels as whole windows, and none is
+/// zeroed up front.
+#[test]
+fn banded_tier1_leaves_no_sample_of_an_earlier_band() {
+    for case in cases() {
+        for pixels in [
+            noisy_pixels(case.components),
+            crossed_pixels(case.components),
+        ] {
+            let bytes = encode(
+                &pixels,
+                WIDTH,
+                HEIGHT,
+                u16::from(case.components),
+                8,
+                false,
+                &case.options,
+            )
+            .expect("encode banded Tier-1 fixture");
+            for reduction in [0_u8, 1] {
+                let image =
+                    Image::new_with_reduction(&bytes, &DecodeSettings::default(), reduction)
+                        .expect("parse banded Tier-1 fixture");
+                let (width, height) = (image.width(), image.height());
+                for roi in [
+                    (0, 0, width, height),
+                    (width / 3, height / 4, width / 2, height / 2),
+                    (0, height - 9, width, 9),
+                ] {
+                    let label = format!("{} reduction={reduction} roi={roi:?}", case.label);
+                    let whole = decode(&image, roi, false);
+                    let banded = decode_with(&image, roi, true, true);
+                    assert_eq!(banded.native, whole.native, "{label}");
+                    assert_eq!(banded.zeroed_bands, 0, "{label}");
                 }
             }
         }

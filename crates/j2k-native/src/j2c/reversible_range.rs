@@ -9,6 +9,10 @@
 //! bounds below follow those through each lifting step. A stream the header
 //! bounds don't prove exact is bounded again from its decoded coefficients
 //! before each component's transform (see `decode::reversible_exact`).
+//!
+//! The same bounds decide where the 5/3 transform lifts in `i32` lanes
+//! instead (see `idwt::integer`): every value must stay within
+//! [`I32_LIFTING_LIMIT`], whatever the code blocks hold.
 
 use super::build::SubBandType;
 use super::codestream::{ComponentInfo, Header, QuantizationStyle, WaveletTransform};
@@ -18,6 +22,10 @@ use crate::reader::BitReader;
 
 /// The largest magnitude up to which `f32` holds every integer.
 pub(crate) const F32_EXACT_INTEGER_LIMIT: u64 = 1 << 24;
+
+/// The largest magnitude an `i32` holds, which every operand, sum and
+/// result of the `i32` 5/3 lifting must stay within.
+pub(crate) const I32_LIFTING_LIMIT: u64 = (1 << 31) - 1;
 
 /// The most coefficient bits `f32` holds exactly.
 const F32_EXACT_COEFFICIENT_BITS: u32 = 24;
@@ -167,6 +175,30 @@ pub(crate) fn header_sample_bound(info: &ComponentInfo) -> Result<Option<u64>> {
     })
 }
 
+/// Whether the inverse 5/3 transform of `info` may lift in `i32` lanes:
+/// the component is reversible, every decoded coefficient is an integer
+/// `f32` holds exactly (they arrive as `f32`), and the header bounds every
+/// operand, sum and result of every level's lifting within
+/// [`I32_LIFTING_LIMIT`] for any code-block data. Headers whose step sizes
+/// don't cover the bands prove nothing.
+pub(crate) fn header_fits_i32(info: &ComponentInfo) -> bool {
+    if !is_reversible(info) || !coefficients_fit_f32(info) {
+        return false;
+    }
+    let Ok(Some(low)) = coefficient_bound(info, SubBandType::LowLow, 0) else {
+        return false;
+    };
+    matches!(
+        sample_bound_within(
+            low,
+            info.num_decomposition_levels(),
+            |resolution| header_band_bounds(info, resolution),
+            I32_LIFTING_LIMIT,
+        ),
+        Ok(Some(_))
+    )
+}
+
 /// What the header of reversible `info` says about its levels, from the
 /// coarsest, for a decode that checks them as it reads their rows.
 #[derive(Clone, Copy, Debug)]
@@ -247,13 +279,24 @@ pub(crate) fn header_band_bounds(info: &ComponentInfo, resolution: u8) -> Result
 /// giving the HL, LH and HH bounds of each resolution from 1 up, or `None`
 /// when a value of the transform may exceed [`F32_EXACT_INTEGER_LIMIT`].
 pub(crate) fn sample_bound(
+    low: u64,
+    levels: u8,
+    bands: impl FnMut(u8) -> Result<Option<[u64; 3]>>,
+) -> Result<Option<u64>> {
+    sample_bound_within(low, levels, bands, F32_EXACT_INTEGER_LIMIT)
+}
+
+/// [`sample_bound`] with the values bounded by `limit` instead of
+/// [`F32_EXACT_INTEGER_LIMIT`].
+pub(crate) fn sample_bound_within(
     mut low: u64,
     levels: u8,
     mut bands: impl FnMut(u8) -> Result<Option<[u64; 3]>>,
+    limit: u64,
 ) -> Result<Option<u64>> {
     let mut largest = low;
     for resolution in 1..=levels {
-        if largest > F32_EXACT_INTEGER_LIMIT {
+        if largest > limit {
             return Ok(None);
         }
         let Some([hl, lh, hh]) = bands(resolution)? else {
@@ -273,7 +316,7 @@ pub(crate) fn sample_bound(
         );
         low = rows_first.max(columns_first);
     }
-    Ok((largest <= F32_EXACT_INTEGER_LIMIT).then_some(low))
+    Ok((largest <= limit).then_some(low))
 }
 
 /// Whether the inverse RCT (T.800 G.2), `G = Y - floor((Cb + Cr) / 4)`,

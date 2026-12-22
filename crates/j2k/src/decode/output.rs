@@ -26,6 +26,81 @@ pub(super) use u8::{
     write_u8_output,
 };
 
+/// One gray component's rows as integers, each still without its level
+/// shift `addend` (see `j2k_native::IntegerComponentRows`), for the 8- and
+/// 16-bit integer row writers.
+#[derive(Clone, Copy, Debug)]
+struct IntegerGrayRows<'a> {
+    samples: &'a [i32],
+    width: usize,
+    height: usize,
+    bit_depth: u8,
+    signed: bool,
+    addend: i32,
+}
+
+impl<'a> IntegerGrayRows<'a> {
+    fn new(plane: &j2k_native::IntegerComponentRows<'a>) -> Result<Self, J2kError> {
+        let (width, height) = plane.dimensions();
+        if plane.samples().len() != u8::component_sample_count(plane.dimensions())? {
+            return Err(J2kError::internal_backend(
+                "integer component rows don't fill their rectangle",
+            ));
+        }
+        Ok(Self {
+            samples: plane.samples(),
+            width: width as usize,
+            height: height as usize,
+            bit_depth: plane.bit_depth(),
+            signed: plane.signed(),
+            addend: plane.addend(),
+        })
+    }
+
+    /// Hand `write` each row of samples with its row of `out`, rows
+    /// `stride` bytes apart and `bytes_per_sample` bytes to a sample, or
+    /// fail when `out` is too short for them.
+    #[expect(
+        clippy::inline_always,
+        reason = "inlined into the writers' SIMD dispatch, whose pixel loops `write` holds"
+    )]
+    #[inline(always)]
+    fn for_each_row(
+        &self,
+        out: &mut [u8],
+        stride: usize,
+        bytes_per_sample: usize,
+        mut write: impl FnMut(&'a [i32], &mut [u8]),
+    ) -> Result<(), J2kError> {
+        let overflow = || J2kError::DimensionOverflow {
+            width: u32::try_from(self.width).unwrap_or(u32::MAX),
+            height: u32::try_from(self.height).unwrap_or(u32::MAX),
+        };
+        let row_bytes = self
+            .width
+            .checked_mul(bytes_per_sample)
+            .ok_or_else(overflow)?;
+        if self.height > 0 {
+            let end = (self.height - 1)
+                .checked_mul(stride)
+                .and_then(|start| start.checked_add(row_bytes))
+                .ok_or_else(overflow)?;
+            if out.len() < end {
+                return Err(J2kError::internal_backend(
+                    "integer component rows past the output",
+                ));
+            }
+        }
+        if self.width == 0 {
+            return Ok(());
+        }
+        for (row, samples) in self.samples.chunks_exact(self.width).enumerate() {
+            write(samples, &mut out[row * stride..row * stride + row_bytes]);
+        }
+        Ok(())
+    }
+}
+
 /// Shared destination and error plumbing for the 8- and 16-bit component
 /// row sinks. Its pixel format selects the matching plane writer. The 16-bit
 /// path matches [`write_u16_output`] through [`rows_match_native_u16`], and
@@ -122,6 +197,55 @@ impl j2k_native::ComponentRowSink for ComponentRowOutput<'_> {
                 )),
             },
             None => Err(J2kError::DimensionOverflow {
+                width: x,
+                height: y,
+            }),
+        };
+        self.error = result.err();
+    }
+
+    fn takes_integer_rows(&self) -> bool {
+        self.error.is_none()
+            && matches!(self.color_space, ColorSpace::Gray)
+            && !self.has_alpha
+            && matches!(self.fmt, PixelFormat::Gray8 | PixelFormat::Gray16)
+    }
+
+    fn write_integer_rows(
+        &mut self,
+        x: u32,
+        y: u32,
+        planes: &[j2k_native::IntegerComponentRows<'_>],
+    ) {
+        if self.error.is_some() {
+            return;
+        }
+        let offset = (y as usize)
+            .checked_mul(self.stride)
+            .and_then(|row| row.checked_add((x as usize).checked_mul(self.fmt.bytes_per_pixel())?));
+        let result = match (offset.and_then(|offset| self.out.get_mut(offset..)), planes) {
+            (Some(out), [plane]) => match (self.fmt, IntegerGrayRows::new(plane)) {
+                (_, Err(error)) => Err(error),
+                (PixelFormat::Gray16, Ok(rows)) => {
+                    u16::write_integer_gray_rows_u16(rows, out, self.stride)
+                }
+                (PixelFormat::Gray8, Ok(rows)) => {
+                    u8::write_integer_gray_rows_u8(rows, out, self.stride)
+                }
+                _ => Err(J2kError::internal_backend(
+                    "integer component rows for a format the sink converts in f32",
+                )),
+            },
+            // As `write_rows` fails for gray output from other than one plane.
+            (Some(_), _) => Err(j2k_core::Unsupported {
+                what: if self.fmt == PixelFormat::Gray16 {
+                    "backend color space cannot be mapped to requested 16-bit pixel format"
+                } else {
+                    "backend color space cannot be mapped to requested 8-bit pixel format"
+                },
+            }
+            .into()),
+            (None, _) => Err(J2kError::DimensionOverflow {
                 width: x,
                 height: y,
             }),

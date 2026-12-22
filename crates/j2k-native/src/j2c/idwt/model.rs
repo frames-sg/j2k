@@ -39,6 +39,10 @@ pub(crate) struct IDWTOutput {
     /// Whether the final level already applied the tile component's
     /// `SampleShift` in place so `store` can skip a second full-plane pass.
     pub(crate) shift_applied: bool,
+    /// Whether `coefficients` hold the `i32` bits of an IDWT in lanes (see
+    /// `super::integer`), without the level shift, which the store adds as
+    /// it turns them into values.
+    pub(crate) bits: bool,
 }
 
 /// Where [`IDWTOutput`] holds the last level for `store`.
@@ -64,6 +68,7 @@ impl Default for IDWTOutput {
             rect: IntRect::from_ltrb(0, 0, u32::MAX, u32::MAX),
             placement: IdwtPlacement::Coefficients,
             shift_applied: false,
+            bits: false,
         }
     }
 }

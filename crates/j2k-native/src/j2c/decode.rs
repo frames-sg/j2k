@@ -43,8 +43,8 @@ mod planes_floor;
 mod reuse;
 mod reversible_exact;
 #[cfg(test)]
-pub(crate) use reversible_exact::keeping_wide_samples;
-pub(crate) use reversible_exact::StreamedSamples;
+pub(crate) use reversible_exact::{keeping_wide_samples, with_integer_lanes};
+pub(crate) use reversible_exact::{LineCheck, StreamedSamples};
 mod state;
 mod store;
 mod subband;
@@ -826,11 +826,21 @@ pub(crate) struct DecodeDebugCounters {
     pub(crate) decoded_code_blocks: usize,
     pub(crate) skipped_code_blocks: usize,
     pub(crate) idwt_output_samples: usize,
+    /// Tile-components whose whole-window IDWT lifted in `i32` lanes.
+    #[cfg(test)]
+    pub(crate) lane_idwt_components: usize,
+    /// Levels of streamed reconstructions that lifted in `i32` lanes.
+    #[cfg(test)]
+    pub(crate) lane_line_levels: usize,
     /// Sub-band coefficients held in storage, summed over decoded tiles.
     pub(crate) stored_coefficients: usize,
     /// Of those, the coefficients zeroed beside packet parsing.
     #[cfg(test)]
     pub(crate) deferred_zeroed_coefficients: usize,
+    /// Serial bands zeroed before their Tier-1 decode, because a code-block
+    /// of theirs did not span all their rows.
+    #[cfg(test)]
+    pub(crate) zeroed_tier1_bands: usize,
     /// Code-blocks built, and the layer records built for them, summed over
     /// decoded tiles. Region decodes give layers only to code-blocks they read.
     pub(crate) built_code_blocks: usize,
@@ -935,10 +945,15 @@ pub(crate) struct DecodeDebugCounters {
 #[cfg(test)]
 impl DecodeDebugCounters {
     /// Count a streamed reconstruction's levels that switched to integers,
-    /// and those that switched after reconstructing rows in `f32`.
-    pub(crate) fn add_integer_line_switches(&mut self, (levels, mid_image): (usize, usize)) {
+    /// those that switched after reconstructing rows in `f32`, and those
+    /// that lifted in `i32` lanes.
+    pub(crate) fn add_integer_line_switches(
+        &mut self,
+        (levels, mid_image, lanes): (usize, usize, usize),
+    ) {
         self.integer_line_levels += levels;
         self.integer_line_levels_mid_image += mid_image;
+        self.lane_line_levels += lanes;
     }
 }
 
@@ -1390,7 +1405,10 @@ fn decode_components<'a>(
     }
     // A tile-part COD or COC can give the tile its own coding style.
     for (idx, component_info) in tile.component_infos.iter().enumerate() {
-        storage.line_check = if streamed_check {
+        // `line_check` checks only the tiles that need the data check, so
+        // the streamed region IDWT takes it for every tile: it says too
+        // where the levels lift in `i32` lanes.
+        storage.line_check = if storage.line_region_idwt {
             reversible_exact::line_check(tile, idx)
         } else {
             reversible_exact::LineCheck::default()
@@ -1428,7 +1446,18 @@ fn decode_components<'a>(
             // left to the pack ends at its LL band.
             let stage_start = profile::profile_now(profile_enabled);
             let parallel = cpu_decode_parallelism == CpuDecodeParallelism::Auto;
-            if data_check {
+            // A component whose header bounds its transform within `i32`
+            // lifts in lanes where this route allows them, which need no
+            // data check. The store turns their bits into values.
+            let lanes = reversible_exact::integer_lanes(tile, component_info)
+                && idwt::lifts_in_lanes(
+                    storage,
+                    tile_ctx,
+                    idx,
+                    header,
+                    (component_info.wavelet_transform(), ht_decoder.is_some()),
+                );
+            if data_check && !lanes {
                 reversible_exact::apply_idwt(
                     tile,
                     idx,
@@ -1464,6 +1493,7 @@ fn decode_components<'a>(
                     component_info.wavelet_transform(),
                     ht_decoder,
                     parallel,
+                    lanes,
                     idwt_final_shift,
                 )?;
             }

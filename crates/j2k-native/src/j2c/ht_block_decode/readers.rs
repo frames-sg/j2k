@@ -745,6 +745,9 @@ pub(super) trait VlcBits {
     /// Consume the codeword of a VLC decode-table `entry`, whose length is
     /// in bits 0-2 with zeros in bits 3-5.
     fn advance_entry(&mut self, entry: u32) -> u32;
+    /// Consume the codewords of a decoded two-quad U-VLC `entry`, whose
+    /// length is in bits 0-3 with zeros in bits 4 and 5.
+    fn advance_wide_uvlc(&mut self, entry: u32) -> u32;
 }
 
 impl VlcBits for ReverseBitReader<'_> {
@@ -764,6 +767,12 @@ impl VlcBits for ReverseBitReader<'_> {
     #[inline(always)]
     fn advance_entry(&mut self, entry: u32) -> u32 {
         ReverseBitReader::advance_entry(self, entry)
+    }
+
+    #[expect(clippy::inline_always, reason = "per-pair hot path")]
+    #[inline(always)]
+    fn advance_wide_uvlc(&mut self, entry: u32) -> u32 {
+        ReverseBitReader::advance(self, entry & 0xF)
     }
 }
 
@@ -816,6 +825,20 @@ impl VlcBits for FlatVlcReader<'_> {
         debug_assert!(entry & 0x38 == 0 && entry & 0x7 <= self.bits);
         self.tmp >>= entry & 0x3F;
         self.bits -= entry & 0x7;
+        self.tmp as u32
+    }
+
+    /// The reservoir shift takes the entry's low six bits directly, as in
+    /// [`Self::advance_entry`], so the decode chain skips the length mask.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::inline_always,
+        reason = "low reservoir word; per-pair hot path"
+    )]
+    #[inline(always)]
+    fn advance_wide_uvlc(&mut self, entry: u32) -> u32 {
+        self.tmp >>= entry & 0x3F;
+        self.bits -= entry & 0xF;
         self.tmp as u32
     }
 }

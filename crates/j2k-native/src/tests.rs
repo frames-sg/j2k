@@ -10,6 +10,7 @@ mod fused_last_level;
 mod ht_refinement;
 mod idwt_into_channels;
 mod idwt_window_storage;
+mod integer_lanes;
 pub(crate) mod lifting_mismatch;
 mod line_region_idwt;
 #[cfg(feature = "parallel")]

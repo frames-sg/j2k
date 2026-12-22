@@ -82,6 +82,7 @@ pub(crate) fn apply_inverse(
     if tile_ctx.defer_mct && backend.is_none() {
         tile_ctx.deferred_mct = Some(DeferredMct {
             last_level: tile_ctx.fused_last_level.take(),
+            integer_shifts: integer_rct_shifts(transform, &component_infos[..3]),
             ..output
         });
         return Ok(());
@@ -238,6 +239,33 @@ pub(crate) struct DeferredMct {
     /// The last IDWT level the decode also left to the pack: each plane
     /// holds its sub-bands rather than samples.
     last_level: Option<LastLevel>,
+    /// For a reversible transform of components coded without quantization,
+    /// whose coefficients are integers, the level shifts as integers (see
+    /// [`integer_rct_shifts`]).
+    integer_shifts: Option<[i16; 3]>,
+}
+
+/// The level shifts of `components` as integers when `transform` is the
+/// reversible one and every component is coded without quantization, so its
+/// coefficients, and the samples the exact `f32` transforms make of them,
+/// are integers.
+fn integer_rct_shifts(
+    transform: WaveletTransform,
+    components: &[ComponentInfo],
+) -> Option<[i16; 3]> {
+    let [first, second, third] = components else {
+        return None;
+    };
+    if transform != WaveletTransform::Reversible53
+        || !components
+            .iter()
+            .all(super::reversible_range::is_reversible)
+    {
+        return None;
+    }
+    let shift =
+        |component: &ComponentInfo| i16::try_from(component.unsigned_level_shift_i64()).ok();
+    Some([shift(first)?, shift(second)?, shift(third)?])
 }
 
 /// Samples per plane in one fused pack chunk: the three planes' scratch
@@ -283,39 +311,51 @@ impl DeferredMct {
             addends: if round_centered { [0.0; 3] } else { addends },
             rounding: round_centered.then_some(addends),
             last_level: None,
+            integer_shifts: None,
         }
     }
 
-    /// Whether [`Self::pack_ict_rgb8_rows`] packs rows: this build fuses the
-    /// transform into the RGB8 pack for 9/7 samples (see [`Self::pack_rgb8`]).
+    /// Whether [`Self::pack_fused_rgb8`] packs: this build fuses the RCT
+    /// into the RGB8 pack for 5/3 samples on ARM64 with SIMD (they are
+    /// never rounded as centered output; on x86-64 the fused pack measured
+    /// no faster on AMD Zen 3), and the ICT for 9/7 samples (see
+    /// [`Self::pack_rgb8`]).
     pub(crate) fn fuses_rgb8_pack(self) -> bool {
-        self.transform == WaveletTransform::Irreversible97
-            && cfg!(all(
+        match self.transform {
+            WaveletTransform::Reversible53 => {
+                cfg!(all(feature = "simd", target_arch = "aarch64")) && self.rounding.is_none()
+            }
+            WaveletTransform::Irreversible97 => cfg!(all(
                 feature = "simd",
                 any(
                     target_arch = "x86_64",
                     all(feature = "std", target_arch = "aarch64")
                 )
-            ))
+            )),
+        }
     }
 
     /// Transform `rows` and pack them as RGB8 into `output` in one pass,
-    /// reading the rows only, as the fused pack of [`Self::pack_rgb8`]
-    /// does; with the same expressions as [`Self::transform_chunk`] and the
-    /// standard RGB8 pack, so the bytes are theirs. Only where
-    /// [`Self::fuses_rgb8_pack`]; otherwise nothing is written.
-    pub(crate) fn pack_ict_rgb8_rows(self, rows: [&[f32]; 3], output: &mut [u8]) {
-        if self.fuses_rgb8_pack() {
-            self.pack_ict_rgb8(rows, output);
+    /// reading the rows only; with the same expressions as
+    /// [`Self::transform_chunk`] and the standard RGB8 pack, so the bytes are
+    /// theirs. Only where [`Self::fuses_rgb8_pack`]; otherwise nothing is
+    /// written.
+    fn pack_fused_rgb8(self, rows: [&[f32]; 3], output: &mut [u8]) {
+        if !self.fuses_rgb8_pack() {
+            return;
+        }
+        match self.transform {
+            WaveletTransform::Reversible53 => self.pack_rct_rgb8(rows, output),
+            WaveletTransform::Irreversible97 => self.pack_ict_rgb8(rows, output),
         }
     }
 
     /// Transform one row of each of the three components and pack it as
-    /// RGB8 into `output`: through the fused ICT pack where this build has
-    /// one (see [`Self::fuses_rgb8_pack`]), which only reads the rows,
-    /// otherwise transformed in place and packed by `pack`, which must be
-    /// the standard RGB8 pack where the fused one exists. Both routes finish
-    /// their rows here: the planes' last level as it reconstructs them (see
+    /// RGB8 into `output`: through the fused pack where this build has one
+    /// (see [`Self::fuses_rgb8_pack`]), which only reads the rows, otherwise
+    /// transformed in place and packed by `pack`, which must be the standard
+    /// RGB8 pack where the fused one exists. Both routes finish their rows
+    /// here: the planes' last level as it reconstructs them (see
     /// [`Self::pack_rgb8`]) and the streamed IDWT's rows.
     #[expect(
         clippy::inline_always,
@@ -329,7 +369,7 @@ impl DeferredMct {
         pack: impl Fn([&[f32]; 3], &mut [u8]),
     ) {
         if self.fuses_rgb8_pack() {
-            self.pack_ict_rgb8_rows([r, g, b], output);
+            self.pack_fused_rgb8([r, g, b], output);
         } else {
             self.transform_chunk((&mut *r, &mut *g, &mut *b));
             pack([r, g, b], output);
@@ -363,9 +403,10 @@ impl DeferredMct {
     /// workers share memory bandwidth. One thread transforms in place, which
     /// costs less than the copy. With a last level, the planes hold its
     /// high bands and the next component's LL band, with `first_ll` kept
-    /// separately. Each reconstructed row is transformed and packed. On
-    /// hosted ARM64 and x86-64 with SIMD, 9/7 rows take the fused ICT pack
-    /// instead of `pack`, so `pack` must be the standard RGB8 pack there.
+    /// separately. Each reconstructed row is transformed and packed. Where
+    /// [`Self::fuses_rgb8_pack`] (9/7 rows on hosted ARM64 and x86-64 with
+    /// SIMD, and 5/3 rows on ARM64), rows take the fused pack instead of
+    /// `pack`, so `pack` must be the standard RGB8 pack there.
     pub(crate) fn pack_rgb8(
         self,
         [r, g, b]: [&mut [f32]; 3],
@@ -384,6 +425,7 @@ impl DeferredMct {
                 scratch,
                 output,
                 parallel,
+                self.integer_shifts.filter(|_| self.rounding.is_none()),
                 |rows, output| self.pack_rgb8_row(rows, output, &pack),
             );
         }
@@ -537,6 +579,40 @@ impl DeferredMct {
             }
         }
         vector_len
+    }
+
+    /// The fused RCT pack of [`Self::pack_fused_rgb8`], at the dispatched
+    /// SIMD level: [`apply_inner_impl`]'s 5/3 expressions, then the standard
+    /// RGB8 pack's rounding and saturating cast. Kept out of line for the
+    /// same reason as [`Self::pack_ict_rgb8`].
+    #[inline(never)]
+    fn pack_rct_rgb8(self, planes: [&[f32]; 3], output: &mut [u8]) {
+        dispatch!(Level::new(), simd => self.pack_rct_rgb8_at(simd, planes, output));
+    }
+
+    /// The loop of [`Self::pack_rct_rgb8`]: an indexed loop over whole
+    /// pixels, which LLVM vectorizes.
+    #[expect(
+        clippy::inline_always,
+        reason = "RGB8 samples use the same rounding and saturating cast as the standard pack; inlined into each SIMD dispatch target"
+    )]
+    #[inline(always)]
+    fn pack_rct_rgb8_at<S: Simd>(self, simd: S, [luma, cb, cr]: [&[f32]; 3], output: &mut [u8]) {
+        let _ = simd;
+        let len = (output.len() / 3)
+            .min(luma.len())
+            .min(cb.len())
+            .min(cr.len());
+        let pixels = &mut output.as_chunks_mut::<3>().0[..len];
+        let (luma, cb, cr) = (&luma[..len], &cb[..len], &cr[..len]);
+        for index in 0..len {
+            let green = luma[index] - floor_f32((cr[index] + cb[index]) * mct::RCT_QUARTER);
+            pixels[index] = [
+                round_to_u8(cr[index] + green + self.addends[0]),
+                round_to_u8(green + self.addends[1]),
+                round_to_u8(cb[index] + green + self.addends[2]),
+            ];
+        }
     }
 
     pub(crate) fn transform_chunk(self, planes: (&mut [f32], &mut [f32], &mut [f32])) {
@@ -951,6 +1027,7 @@ mod tests {
                     addends,
                     rounding,
                     last_level: None,
+                    integer_shifts: None,
                 }
                 .pack_rgb8(
                     [&mut s0, &mut s1, &mut s2],
@@ -1062,6 +1139,7 @@ mod tests {
             addends: expected.map(|sample| 0.5 - sample),
             rounding: None,
             last_level: None,
+            integer_shifts: None,
         };
         let mut packed = [0_u8; 27];
         deferred.pack_ict_rgb8([&[y0; 9], &[y1; 9], &[y2; 9]], &mut packed);
@@ -1117,6 +1195,7 @@ mod tests {
                 addends,
                 rounding,
                 last_level: None,
+                integer_shifts: None,
             };
             let mut planes = [luma.to_vec(), cb.to_vec(), cr.to_vec()];
             let [r, g, b] = &mut planes;
@@ -1135,6 +1214,92 @@ mod tests {
                 assert!(
                     packed[3 * len..].iter().all(|&byte| byte == 0xa5),
                     "{rounding:?} {len}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "the reference pack rounds and saturates to 8 bits like the RGB8 output"
+    )]
+    fn fused_rct_pack_matches_transform_then_pack() {
+        // Integers on both sides of the 8-bit range, halves (a reversible
+        // plane past the exact range is not all integers), NaN and
+        // infinities, in vector blocks and a ragged remainder.
+        let mut values = vec![
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            -0.0,
+            0.5,
+            -0.5,
+            1.5,
+            -129.0,
+            127.0,
+            255.5,
+            -127.5,
+            16_777_218.0,
+            -16_777_216.0,
+            f32::from_bits(0x3eff_ffff),
+        ];
+        let mut state = 0x2545_f491_u32;
+        while values.len() < 3 * 61 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let value = (state >> 8) as f32 / 64.0 - 512.0;
+            values.push(if state.is_multiple_of(4) {
+                value
+            } else {
+                value.floor()
+            });
+        }
+        let (luma, chroma) = values.split_at(61);
+        let (cb, cr) = chroma.split_at(61);
+        for addends in [[128.0; 3], [0.0; 3], [0.25, -3.0, 127.5]] {
+            let deferred = DeferredMct::new(WaveletTransform::Reversible53, addends, true);
+            let mut planes = [luma.to_vec(), cb.to_vec(), cr.to_vec()];
+            let [r, g, b] = &mut planes;
+            deferred.transform_chunk((r.as_mut_slice(), g.as_mut_slice(), b.as_mut_slice()));
+            let expected: Vec<u8> = (0..luma.len())
+                .flat_map(|index| planes.each_ref().map(|plane| round_f32(plane[index]) as u8))
+                .collect();
+            for len in [0, 7, 8, 9, 16, 61] {
+                let rows = [&luma[..len], &cb[..len], &cr[..len]];
+                let mut packed = vec![0xa5_u8; 3 * len + 5];
+                deferred.pack_rct_rgb8(rows, &mut packed);
+                assert_eq!(packed[..3 * len], expected[..3 * len], "{addends:?} {len}");
+                // Output room past the rows' pixels stays untouched.
+                assert!(packed[3 * len..].iter().all(|&byte| byte == 0xa5));
+                // Every dispatched variant writes the same bytes.
+                for (index, simd_level) in crate::math::test_levels().into_iter().enumerate() {
+                    let mut at_level = vec![0xa5_u8; 3 * len + 5];
+                    dispatch!(simd_level, simd => deferred.pack_rct_rgb8_at(
+                        simd, rows, &mut at_level,
+                    ));
+                    assert_eq!(at_level, packed, "{addends:?} {len} SIMD level {index}");
+                }
+                // Where rows take the fused pack, the rows themselves stay as
+                // read.
+                if !deferred.fuses_rgb8_pack() {
+                    continue;
+                }
+                let mut rows = rows.map(<[f32]>::to_vec);
+                let [r, g, b] = &mut rows;
+                let mut finished = vec![0_u8; 3 * len];
+                let row_slices = [r.as_mut_slice(), g.as_mut_slice(), b.as_mut_slice()];
+                deferred.pack_rgb8_row(row_slices, &mut finished, |_, _| {
+                    panic!("the fused pack replaces the standard one")
+                });
+                assert_eq!(finished, expected[..3 * len], "{addends:?} {len}");
+                let bits = |rows: [&[f32]; 3]| {
+                    rows.map(|row| row.iter().map(|v| v.to_bits()).collect::<Vec<_>>())
+                };
+                assert_eq!(
+                    bits([&r[..], &g[..], &b[..]]),
+                    bits([&luma[..len], &cb[..len], &cr[..len]])
                 );
             }
         }
@@ -1174,6 +1339,7 @@ mod tests {
             addends: [0.0; 3],
             rounding: Some([128.0; 3]),
             last_level: None,
+            integer_shifts: None,
         };
         let mut packed = [0_u8; 27];
         deferred.pack_ict_rgb8(

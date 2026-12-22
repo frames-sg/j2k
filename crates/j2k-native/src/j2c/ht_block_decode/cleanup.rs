@@ -22,7 +22,8 @@ pub(super) fn cleanup_segment_suffix_length(coded_data: &[u8], lcup: usize) -> O
 
 /// Non-initial U-VLC decoding of both quads in one lookup, indexed by the
 /// two U-offset flags and the next ten VLC bits: `consumed | u0 << 8 |
-/// u1 << 20`, or `WIDE_UVLC_FALLBACK` when the codewords are longer.
+/// u1 << 20`, or `WIDE_UVLC_FALLBACK` when the codewords are longer. Bits 4-7
+/// of every other entry are zero, so its low six bits are its length.
 const UVLC_WIDE1: [u32; 4096] = uvlc_wide1();
 const WIDE_UVLC_FALLBACK: u32 = 0x10;
 
@@ -57,7 +58,10 @@ const fn uvlc_wide1() -> [u32; 4096] {
 /// `length | context << 7 | u_offset << 10 | symbol << 16`: the codeword
 /// length alone in the low six bits, so a 64-bit shift by the entry consumes
 /// the codeword; the bits 7-9 the symbol contributes to the context of the
-/// quad after it; the U-VLC offset flag; and the original table symbol.
+/// quad after it; the U-VLC offset flag; and the table symbol. Decoding reads
+/// only bits 4-15 of a symbol (the significance and exponent flags), so for
+/// later rows bit 0 instead flags a quad with two or more significant
+/// samples, whose `kappa` reads the row above.
 const VLC_DECODE0: [u32; 1024] = vlc_decode_table(&VLC_TABLE0, true);
 const VLC_DECODE1: [u32; 1024] = vlc_decode_table(&VLC_TABLE1, false);
 
@@ -71,7 +75,18 @@ const fn vlc_decode_table(table: &[u16; 1024], initial_row: bool) -> [u32; 1024]
         } else {
             ((symbol & 0x40) << 2) | ((symbol & 0x80) << 1)
         };
-        decode[index] = (symbol & 0x7) | context | ((symbol & 0x8) << 7) | (symbol << 16);
+        let decoded_symbol = if initial_row {
+            symbol
+        } else {
+            let significant = symbol & 0xF0;
+            let gamma = if significant & significant.wrapping_sub(0x10) != 0 {
+                1
+            } else {
+                0
+            };
+            (symbol & !0xF) | gamma
+        };
+        decode[index] = (symbol & 0x7) | context | ((symbol & 0x8) << 7) | (decoded_symbol << 16);
         index += 1;
     }
     decode
@@ -79,11 +94,12 @@ const fn vlc_decode_table(table: &[u16; 1024], initial_row: bool) -> [u32; 1024]
 
 /// The [`VLC_DECODE0`]/[`VLC_DECODE1`] entry for context `c_q` and the next
 /// VLC bits. `c_q` holds only bits 7-9, so the mask never changes the index;
-/// it only drops the bounds check on the 1024-entry tables.
+/// it drops the bounds check on the 1024-entry tables and lets the index be
+/// one bit-field insert of the VLC bits into the context.
 #[expect(clippy::inline_always, reason = "per-quad hot path")]
 #[inline(always)]
 fn vlc_entry(table: &[u32; 1024], c_q: u32, vlc_val: u32) -> u32 {
-    table[((c_q | (vlc_val & 0x7F)) & 0x3FF) as usize]
+    table[((c_q & 0x380) | (vlc_val & 0x7F)) as usize]
 }
 
 /// The context bits a decoded VLC entry passes to the next quad.
@@ -300,8 +316,10 @@ pub(super) fn decode_pair_symbols<const INLINE_REFILLS: bool, V: VlcBits>(
     // The `u_offset` flags land in index bits 10 and 11, so the index is
     // below 4096 and needs no bounds check.
     let wide = UVLC_WIDE1[((e0 & 0x400) | ((e1 & 0x400) << 1) | (vlc_val & 0x3FF)) as usize];
-    if wide & WIDE_UVLC_FALLBACK == 0 {
-        let _ = vlc.advance(wide & 0xF);
+    // Comparing the whole entry, not its flag bit, leaves its length bits
+    // unknown to the compiler, so the reservoir shift needs no mask.
+    if wide != WIDE_UVLC_FALLBACK {
+        let _ = vlc.advance_wide_uvlc(wide);
         return Some([t0, (wide >> 8) & 0xFFF, t1, wide >> 20]);
     }
     let uvlc_mode = pair_uvlc_mode(e0, e1);
@@ -408,4 +426,26 @@ pub(super) fn decode_cleanup_symbols(
     }
 
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{entry_symbol, VLC_DECODE1};
+
+    /// The two-pass direct rows give a quad with no significant sample
+    /// `kappa` = 1 without reading the row above: the non-initial table flags
+    /// `gamma` (bit 0 of `t`) exactly when two or more samples are
+    /// significant.
+    #[test]
+    fn non_initial_gamma_flag_marks_two_or_more_significant_samples() {
+        for (index, &entry) in VLC_DECODE1.iter().enumerate() {
+            let symbol = entry_symbol(entry);
+            let significant = (symbol >> 4) & 0xF;
+            assert_eq!(
+                symbol & 1 != 0,
+                significant.count_ones() >= 2,
+                "entry {index}: {entry:#x}"
+            );
+        }
+    }
 }
