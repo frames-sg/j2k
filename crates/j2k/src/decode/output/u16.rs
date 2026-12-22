@@ -10,6 +10,7 @@ use j2k_core::{PixelFormat, Unsupported};
 use super::u8::{
     component_sample_count, output_rows, sample_as_u8_depth8, validate_component_planes,
 };
+use super::IntegerGrayRows;
 
 pub(in crate::decode) fn write_components_u16_output(
     components: &NativeDecodedComponents<'_>,
@@ -332,6 +333,102 @@ impl U16Conversion {
             ),
         }
     }
+}
+
+impl U16Conversion {
+    /// [`Self::visit`] for integer samples to which `addend` is still to be
+    /// added: each sample plus `addend`, clamped to the bounds, maps as the
+    /// same sample in `f32` rounds and clamps, so the output is the same.
+    /// The sample is clamped before the addition, which then can't
+    /// overflow.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::inline_always,
+        reason = "the clamped value lies within the component's 16-bit range, whose low bits are kept; inlined into the integer writer's loop"
+    )]
+    #[inline(always)]
+    fn visit_integers(&self, addend: i32, writer: impl U16IntegerWriter) {
+        let (min, max) = integer_bounds(self.bounds);
+        let low = i64::from(min) - i64::from(addend);
+        let high = i64::from(max) - i64::from(addend);
+        let saturate = |bound: i64| bound.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+        let (low, high) = (saturate(low), saturate(high));
+        let clamp = |sample: i32| sample.clamp(low, high).wrapping_add(addend);
+        let widened = &self.widened;
+        match self.kind {
+            U16Kind::Byte => writer.write(
+                #[inline(always)]
+                |sample: i32| (clamp(sample) as u16) * 257,
+            ),
+            U16Kind::Table => writer.write(
+                #[inline(always)]
+                |sample: i32| widened[clamp(sample) as u8 as usize],
+            ),
+            U16Kind::Wide => writer.write(
+                #[inline(always)]
+                |sample: i32| clamp(sample) as u16,
+            ),
+        }
+    }
+}
+
+/// The `f32` bounds of a [`U16Conversion`], integers of at most 16 bits,
+/// as integers.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the bounds are integers of at most 16 bits"
+)]
+fn integer_bounds((min, max): (f32, f32)) -> (i32, i32) {
+    (min as i32, max as i32)
+}
+
+/// Writes rows of integer samples with a [`U16Conversion`]'s closure.
+trait U16IntegerWriter {
+    fn write(self, convert: impl Fn(i32) -> u16);
+}
+
+/// One component's integer samples into a row of 16-bit gray pixels.
+struct GrayIntegerWriter<'s, 'd> {
+    src: &'s [i32],
+    dst: &'d mut [u8],
+}
+
+impl U16IntegerWriter for GrayIntegerWriter<'_, '_> {
+    #[expect(
+        clippy::inline_always,
+        reason = "the conversion closure is inlined into the pixel loop it runs in"
+    )]
+    #[inline(always)]
+    fn write(self, convert: impl Fn(i32) -> u16) {
+        for (pixel, &sample) in self.dst.as_chunks_mut::<2>().0.iter_mut().zip(self.src) {
+            *pixel = convert(sample).to_le_bytes();
+        }
+    }
+}
+
+/// Write one gray component's integer `rows` to `out` from its first byte
+/// as Gray16, as [`write_planes_u16`] writes the same samples in `f32`.
+pub(super) fn write_integer_gray_rows_u16(
+    rows: IntegerGrayRows<'_>,
+    out: &mut [u8],
+    stride: usize,
+) -> Result<(), J2kError> {
+    let conversion = U16Conversion::new(rows.bit_depth, rows.signed);
+    j2k_native::at_simd_level(
+        #[inline(always)]
+        || {
+            rows.for_each_row(
+                out,
+                stride,
+                2,
+                #[inline(always)]
+                |src, dst| {
+                    conversion.visit_integers(rows.addend, GrayIntegerWriter { src, dst });
+                },
+            )
+        },
+    )
 }
 
 /// Writes rows of samples with a [`U16Conversion`]'s closure.
@@ -740,9 +837,10 @@ fn convert_or_copy_u16(
 
 #[cfg(test)]
 mod tests {
+    use super::super::u8::write_integer_gray_rows_u8;
     use super::{
         clamped_wide_sample, convert_or_copy_u16, opaque_alpha_u16, widen_u8_sample_to_u16,
-        ChannelWriter, PixelWriter, U16Conversion,
+        write_integer_gray_rows_u16, ChannelWriter, IntegerGrayRows, PixelWriter, U16Conversion,
     };
 
     /// The per-sample conversion the component-plane writers used before
@@ -957,5 +1055,128 @@ mod tests {
         assert_eq!(opaque_alpha_u16(2, 12), 0x0fff);
         assert_eq!(opaque_alpha_u16(2, 16), u16::MAX);
         assert_eq!(opaque_alpha_u16(3, 20), u16::MAX);
+    }
+
+    /// Integer samples around every edge a conversion clamps at, and past
+    /// the `f32` range.
+    fn integer_samples(bit_depth: u8) -> Vec<i32> {
+        let edge = 1_i64 << bit_depth.min(30);
+        let mut samples: Vec<i32> = [
+            i64::from(i32::MIN),
+            i64::from(i32::MIN) + 1,
+            i64::from(i32::MAX),
+            -(1 << 24) - 3,
+            (1 << 24) + 3,
+            -70_000,
+            70_000,
+        ]
+        .into_iter()
+        .chain((-2 * edge - 3..=-2 * edge + 3).step_by(1))
+        .chain((-edge - 300..=edge + 300).step_by(usize::try_from(edge / 64).unwrap_or(1).max(1)))
+        .chain(-300..=300)
+        .chain((edge - 300..=edge + 300).step_by(1))
+        .chain((2 * edge - 3..=2 * edge + 3).step_by(1))
+        .filter_map(|value| i32::try_from(value).ok())
+        .collect();
+        samples.sort_unstable();
+        samples.dedup();
+        samples
+    }
+
+    /// Integer rows convert to the bytes the `f32` conversion writes for
+    /// the values the decoder hands it: each sample rounded to `f32`, its
+    /// level shift added.
+    #[test]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the reference rounds as the decoder rounds"
+    )]
+    fn integer_gray_rows_convert_as_their_f32_values_do() {
+        for bit_depth in 1..=24_u8 {
+            for signed in [false, true] {
+                let samples = integer_samples(bit_depth);
+                let shift = if signed { 0 } else { 1_i32 << (bit_depth - 1) };
+                for addend in [shift, 0, -7, 1 << 20] {
+                    let values: Vec<f32> = samples
+                        .iter()
+                        .map(|&sample| sample as f32 + addend as f32)
+                        .collect();
+                    let conversion = U16Conversion::new(bit_depth, signed);
+                    let mut expected = vec![0; samples.len() * 2];
+                    conversion.visit(ChannelWriter {
+                        src: &values,
+                        dst: &mut expected,
+                        channels: 1,
+                        channel: 0,
+                    });
+                    let mut expected8 = vec![0; samples.len()];
+                    for (byte, &value) in expected8.iter_mut().zip(&values) {
+                        *byte = j2k_native::sample_as_u8_native(value, bit_depth);
+                    }
+                    let rows = IntegerGrayRows {
+                        samples: &samples,
+                        width: samples.len(),
+                        height: 1,
+                        bit_depth,
+                        signed,
+                        addend,
+                    };
+                    let mut actual = vec![0; samples.len() * 2];
+                    write_integer_gray_rows_u16(rows, &mut actual, samples.len() * 2)
+                        .expect("16-bit integer rows");
+                    let mut actual8 = vec![0; samples.len()];
+                    write_integer_gray_rows_u8(rows, &mut actual8, samples.len())
+                        .expect("8-bit integer rows");
+                    for (index, &sample) in samples.iter().enumerate() {
+                        let label =
+                            format!("{sample} + {addend} at {bit_depth} bits, signed {signed}");
+                        assert_eq!(
+                            actual[2 * index..2 * index + 2],
+                            expected[2 * index..2 * index + 2],
+                            "16-bit: {label}"
+                        );
+                        assert_eq!(actual8[index], expected8[index], "8-bit: {label}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Rows go to their places `stride` bytes apart, and a short output or
+    /// samples that don't fill the rectangle fail instead of writing.
+    #[test]
+    fn integer_gray_rows_keep_their_stride_and_bounds() {
+        let samples: Vec<i32> = (-6..6).collect();
+        let rows = IntegerGrayRows {
+            samples: &samples,
+            width: 4,
+            height: 3,
+            bit_depth: 4,
+            signed: false,
+            addend: 8,
+        };
+        let mut out = vec![0xaa; 2 * 10 + 4];
+        write_integer_gray_rows_u8(rows, &mut out, 10).expect("strided rows");
+        for (row, chunk) in samples.chunks(4).enumerate() {
+            let expected: Vec<u8> = chunk
+                .iter()
+                .map(|&sample| {
+                    j2k_native::sample_as_u8_native(
+                        f32::from(i16::try_from(sample + 8).unwrap()),
+                        4,
+                    )
+                })
+                .collect();
+            assert_eq!(out[row * 10..row * 10 + 4], expected[..], "row {row}");
+            if row < 2 {
+                assert!(out[row * 10 + 4..row * 10 + 10]
+                    .iter()
+                    .all(|&byte| byte == 0xaa));
+            }
+        }
+        assert!(write_integer_gray_rows_u8(rows, &mut [0; 2 * 10 + 3], 10).is_err());
+        assert!(write_integer_gray_rows_u16(rows, &mut [0; 2 * 20 + 7], 20).is_err());
+        let mut out = vec![0; 2 * 20 + 8];
+        write_integer_gray_rows_u16(rows, &mut out, 20).expect("strided 16-bit rows");
     }
 }

@@ -2,6 +2,8 @@
 
 //! CPU output allocation, exact sample conversion, and fallback materialization.
 
+use core::ops::Range;
+
 use super::{
     backend, decode_prepared_native_output, decode_prepared_plan_samples, size_of,
     BatchDecodeOptions, BatchGroupInfo, BatchInfrastructureError, BatchLayout, BatchWorker,
@@ -100,7 +102,7 @@ pub(super) fn decode_image_u8<'image>(
                 parallelism,
                 context,
                 (out, output_bytes),
-                convert_u8_row,
+                (convert_u8_row, Some(convert_integer_u8_row)),
             );
             if matches!(streamed, Err(J2kError::ResourceLimit { .. }))
                 && matches!(
@@ -179,7 +181,7 @@ pub(super) fn decode_image_16<'image, T: BatchSample16>(
                 parallelism,
                 context,
                 (out, output_bytes),
-                convert_16_row::<T>,
+                (convert_16_row::<T>, Some(convert_integer_16_row::<T>)),
             );
         }
         CpuExecution::OffsetPlan { .. } | CpuExecution::ComponentPlanes => {}
@@ -211,7 +213,7 @@ fn decode_streamed_samples<'image, T: Copy>(
     parallelism: CpuDecodeParallelism,
     context: &mut j2k_native::DecoderContext<'image>,
     (out, output_bytes): (&mut [T], usize),
-    convert_row: ConvertRow<T>,
+    convert_row: (ConvertRow<T>, Option<ConvertIntegerRow<T>>),
 ) -> Result<(), J2kError> {
     context.set_cpu_decode_parallelism(parallelism.to_native());
     let decoded = backend::image_for_operation(
@@ -256,6 +258,12 @@ std::thread_local! {
 /// `destination`, one sample every `stride` elements from its start.
 type ConvertRow<T> = fn(&mut [T], usize, &[f32], u8);
 
+/// [`ConvertRow`] for a row of integer samples still without their level
+/// shift, the `i32` after them: each sample plus it, clamped to the output's
+/// range, is the integer its `f32` value rounds and clamps to, so the output
+/// is the same.
+type ConvertIntegerRow<T> = fn(&mut [T], usize, &[i32], i32, u8);
+
 /// Writes streamed region rectangles into one image's dense batch samples.
 /// The decode hands each batch of rows over on its reading thread, between
 /// the batches it reconstructs, while the pool's band workers decode only as
@@ -264,6 +272,7 @@ struct SampleRowSink<'out, 'info, T> {
     info: &'info BatchGroupInfo,
     out: &'out mut [T],
     convert_row: ConvertRow<T>,
+    convert_integer_row: Option<ConvertIntegerRow<T>>,
     pixels: usize,
     written_pixels: usize,
     malformed: bool,
@@ -273,7 +282,7 @@ impl<'out, 'info, T: Copy> SampleRowSink<'out, 'info, T> {
     fn new(
         info: &'info BatchGroupInfo,
         out: &'out mut [T],
-        convert_row: ConvertRow<T>,
+        (convert_row, convert_integer_row): (ConvertRow<T>, Option<ConvertIntegerRow<T>>),
     ) -> Result<Self, J2kError> {
         let pixels = (info.dimensions.0 as usize)
             .checked_mul(info.dimensions.1 as usize)
@@ -287,6 +296,7 @@ impl<'out, 'info, T: Copy> SampleRowSink<'out, 'info, T> {
             info,
             out,
             convert_row,
+            convert_integer_row,
             pixels,
             written_pixels: 0,
             malformed: false,
@@ -304,13 +314,73 @@ impl<'out, 'info, T: Copy> SampleRowSink<'out, 'info, T> {
     }
 
     fn write_rectangle(&mut self, x: u32, y: u32, planes: &[j2k_native::ComponentPlane<'_>]) {
+        let (convert_row, precision) = (self.convert_row, self.info.precision);
+        self.write_planes(
+            (x, y),
+            planes.len(),
+            |channel| {
+                let plane = &planes[channel];
+                (plane.dimensions(), plane.bit_depth(), plane.samples().len())
+            },
+            |channel, samples, destination, stride| {
+                convert_row(
+                    destination,
+                    stride,
+                    &planes[channel].samples()[samples],
+                    precision,
+                );
+            },
+        );
+    }
+
+    /// [`Self::write_rectangle`] for rows of integers (see
+    /// [`ConvertIntegerRow`]).
+    fn write_integer_rectangle(
+        &mut self,
+        x: u32,
+        y: u32,
+        planes: &[j2k_native::IntegerComponentRows<'_>],
+        convert_row: ConvertIntegerRow<T>,
+    ) {
+        let precision = self.info.precision;
+        self.write_planes(
+            (x, y),
+            planes.len(),
+            |channel| {
+                let plane = &planes[channel];
+                (plane.dimensions(), plane.bit_depth(), plane.samples().len())
+            },
+            |channel, samples, destination, stride| {
+                let plane = &planes[channel];
+                convert_row(
+                    destination,
+                    stride,
+                    &plane.samples()[samples],
+                    plane.addend(),
+                    precision,
+                );
+            },
+        );
+    }
+
+    /// Validate `count` planes of one rectangle at `(x, y)`, each described
+    /// by `describe` as its dimensions, bit depth and sample count, then
+    /// `convert` each plane's rows, given by the range of its samples, to
+    /// their places in the output, `stride` elements apart.
+    fn write_planes(
+        &mut self,
+        (x, y): (u32, u32),
+        count: usize,
+        describe: impl Fn(usize) -> ((u32, u32), u8, usize),
+        mut convert: impl FnMut(usize, Range<usize>, &mut [T], usize),
+    ) {
         let channels = self.info.color.channels();
         let width = self.info.dimensions.0 as usize;
-        let Some(rect_dimensions) = planes.first().map(j2k_native::ComponentPlane::dimensions)
-        else {
+        if count == 0 {
             self.malformed = true;
             return;
-        };
+        }
+        let rect_dimensions = describe(0).0;
         let (x, y, rect_width, rect_height) = (
             x as usize,
             y as usize,
@@ -318,19 +388,20 @@ impl<'out, 'info, T: Copy> SampleRowSink<'out, 'info, T> {
             rect_dimensions.1 as usize,
         );
         let rect_pixels = rect_width * rect_height;
-        if planes.len() != channels
+        if count != channels
             || x + rect_width > width
             || y + rect_height > self.info.dimensions.1 as usize
         {
             self.malformed = true;
             return;
         }
-        if planes.iter().enumerate().any(|(component, plane)| {
+        if (0..count).any(|component| {
+            let (dimensions, bit_depth, samples) = describe(component);
             validate_sample_plane(
                 component,
-                plane.dimensions(),
-                plane.bit_depth(),
-                plane.samples().len(),
+                dimensions,
+                bit_depth,
+                samples,
                 rect_dimensions,
                 self.info.precision,
                 rect_pixels,
@@ -340,11 +411,8 @@ impl<'out, 'info, T: Copy> SampleRowSink<'out, 'info, T> {
             self.malformed = true;
             return;
         }
-        for (channel, plane) in planes.iter().enumerate() {
-            for (row, samples) in plane.samples()[..rect_pixels]
-                .chunks_exact(rect_width)
-                .enumerate()
-            {
+        for channel in 0..count {
+            for row in 0..rect_height {
                 let pixel = (y + row) * width + x;
                 let Some((destination, stride)) = channel_destination(
                     self.out,
@@ -358,7 +426,8 @@ impl<'out, 'info, T: Copy> SampleRowSink<'out, 'info, T> {
                     self.malformed = true;
                     return;
                 };
-                (self.convert_row)(destination, stride, samples, self.info.precision);
+                let start = row * rect_width;
+                convert(channel, start..start + rect_width, destination, stride);
             }
         }
         self.written_pixels += rect_pixels;
@@ -373,6 +442,24 @@ impl<T: Copy> j2k_native::ComponentRowSink for SampleRowSink<'_, '_, T> {
     fn write_rows(&mut self, x: u32, y: u32, planes: &[j2k_native::ComponentPlane<'_>]) {
         if !self.malformed {
             self.write_rectangle(x, y, planes);
+        }
+    }
+
+    fn takes_integer_rows(&self) -> bool {
+        !self.malformed && self.convert_integer_row.is_some()
+    }
+
+    fn write_integer_rows(
+        &mut self,
+        x: u32,
+        y: u32,
+        planes: &[j2k_native::IntegerComponentRows<'_>],
+    ) {
+        match self.convert_integer_row {
+            Some(convert_row) if !self.malformed => {
+                self.write_integer_rectangle(x, y, planes, convert_row);
+            }
+            _ => self.malformed = true,
         }
     }
 }
@@ -564,11 +651,31 @@ fn convert_u8_row(destination: &mut [u8], stride: usize, samples: &[f32], precis
 
 pub(super) trait BatchSample16: bytemuck::Pod {
     fn from_sample(sample: f32, precision: u8) -> Self;
+
+    /// The samples `precision` bits hold, within this type's range.
+    fn integer_bounds(precision: u8) -> (i64, i64);
+
+    /// `sample`, clamped to [`Self::integer_bounds`].
+    fn from_clamped_integer(sample: i64) -> Self;
 }
 
 impl BatchSample16 for u16 {
     fn from_sample(sample: f32, precision: u8) -> Self {
         Self::try_from(round_unsigned(sample, precision)).unwrap_or(Self::MAX)
+    }
+
+    fn integer_bounds(precision: u8) -> (i64, i64) {
+        let max = (1_i64 << precision.min(32)) - 1;
+        (0, max.min(i64::from(Self::MAX)))
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the sample is clamped to 16 bits before the cast"
+    )]
+    fn from_clamped_integer(sample: i64) -> Self {
+        sample as Self
     }
 }
 
@@ -599,6 +706,59 @@ impl BatchSample16 for i16 {
             Self::MAX
         })
     }
+
+    fn integer_bounds(precision: u8) -> (i64, i64) {
+        let magnitude_bits = u32::from(precision.saturating_sub(1)).min(31);
+        (
+            (-(1_i64 << magnitude_bits)).max(i64::from(Self::MIN)),
+            ((1_i64 << magnitude_bits) - 1).min(i64::from(Self::MAX)),
+        )
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the sample is clamped to 16 signed bits before the cast"
+    )]
+    fn from_clamped_integer(sample: i64) -> Self {
+        sample as Self
+    }
+}
+
+/// Each of `samples` plus `addend`, clamped to `[low, high]`: the integer an
+/// `f32` value of the sum rounds and clamps to, for bounds within 2^24 (past
+/// it, the value saturates either way).
+fn clamped_integers(
+    samples: &[i32],
+    addend: i32,
+    (low, high): (i64, i64),
+) -> impl Iterator<Item = i64> + '_ {
+    samples
+        .iter()
+        .map(move |&sample| (i64::from(sample) + i64::from(addend)).clamp(low, high))
+}
+
+/// [`convert_u8_row`] for integer samples (see [`ConvertIntegerRow`]).
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the sum is clamped to a byte before the cast"
+)]
+fn convert_integer_u8_row(
+    destination: &mut [u8],
+    stride: usize,
+    samples: &[i32],
+    addend: i32,
+    precision: u8,
+) {
+    let max = ((1_i64 << precision.min(32)) - 1).min(i64::from(u8::MAX));
+    for (destination, sample) in
+        destination
+            .iter_mut()
+            .step_by(stride)
+            .zip(clamped_integers(samples, addend, (0, max)))
+    {
+        *destination = sample as u8;
+    }
 }
 
 /// Use the same conversion for streamed rows and reconstructed planes.
@@ -613,11 +773,76 @@ fn convert_16_row<T: BatchSample16>(
     }
 }
 
+/// [`convert_16_row`] for integer samples (see [`ConvertIntegerRow`]).
+fn convert_integer_16_row<T: BatchSample16>(
+    destination: &mut [T],
+    stride: usize,
+    samples: &[i32],
+    addend: i32,
+    precision: u8,
+) {
+    let samples = clamped_integers(samples, addend, T::integer_bounds(precision));
+    for (destination, sample) in destination.iter_mut().step_by(stride).zip(samples) {
+        *destination = T::from_clamped_integer(sample);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{convert_u8, convert_u8_row, validate_sample_plane};
+    use super::{
+        convert_16_row, convert_integer_16_row, convert_integer_u8_row, convert_u8, convert_u8_row,
+        validate_sample_plane,
+    };
     use crate::J2kError;
     use alloc::vec::Vec;
+
+    /// Integer rows convert to what their `f32` values, each sample rounded
+    /// to `f32` and its level shift added as the decoder does, convert to,
+    /// at every stride, precision and level shift, past the `f32` range too.
+    #[test]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the reference rounds as the decoder rounds"
+    )]
+    fn integer_rows_convert_as_their_f32_values_do() {
+        let mut samples: Vec<i32> = (-70_000..70_000).step_by(37).collect();
+        samples.extend(-300..300);
+        samples.extend([
+            i32::MIN,
+            i32::MIN + 1,
+            i32::MAX,
+            (1 << 24) + 1,
+            -(1 << 24) - 1,
+            65_535,
+            65_536,
+            32_767,
+            -32_768,
+        ]);
+        for precision in 1..=16_u8 {
+            for addend in [0, 1 << (precision - 1), -5, 1 << 20] {
+                let values: Vec<f32> = samples
+                    .iter()
+                    .map(|&sample| sample as f32 + addend as f32)
+                    .collect();
+                for stride in [1, 3] {
+                    let len = samples.len() * stride;
+                    let label = format!("precision {precision}, addend {addend}, stride {stride}");
+                    let (mut expected, mut actual) = (vec![0x5a_u8; len], vec![0x5a_u8; len]);
+                    convert_u8_row(&mut expected, stride, &values, precision);
+                    convert_integer_u8_row(&mut actual, stride, &samples, addend, precision);
+                    assert_eq!(actual, expected, "u8, {label}");
+                    let (mut expected, mut actual) = (vec![7_u16; len], vec![7_u16; len]);
+                    convert_16_row(&mut expected, stride, &values, precision);
+                    convert_integer_16_row(&mut actual, stride, &samples, addend, precision);
+                    assert_eq!(actual, expected, "u16, {label}");
+                    let (mut expected, mut actual) = (vec![7_i16; len], vec![7_i16; len]);
+                    convert_16_row(&mut expected, stride, &values, precision);
+                    convert_integer_16_row(&mut actual, stride, &samples, addend, precision);
+                    assert_eq!(actual, expected, "i16, {label}");
+                }
+            }
+        }
+    }
 
     /// Samples around every rounding and saturation boundary of 8-bit and
     /// narrower outputs, and the values no decode should produce.

@@ -2,6 +2,7 @@
 
 //! Eight-bit direct-layout and component-plane conversion.
 
+use super::IntegerGrayRows;
 use crate::backend::{ColorSpace, DecodedComponents as NativeDecodedComponents};
 use crate::decode::srgb8::is_srgb_equivalent_icc_profile;
 use crate::J2kError;
@@ -268,6 +269,85 @@ fn write_samples_as_u8(src: &[f32], bit_depth: u8, dst: &mut [u8]) {
     for (sample, dst) in src.iter().zip(dst.iter_mut()) {
         *dst = sample_as_u8(*sample, bit_depth);
     }
+}
+
+/// Write one gray component's integer `rows` to `out` from its first byte
+/// as Gray8, as [`write_planes_u8`] writes the same samples in `f32`: each
+/// sample plus the level shift, clamped to the component's unsigned range,
+/// is the integer the `f32` sample rounds and clamps to, and converts as it
+/// does.
+pub(super) fn write_integer_gray_rows_u8(
+    rows: IntegerGrayRows<'_>,
+    out: &mut [u8],
+    stride: usize,
+) -> Result<(), J2kError> {
+    let (bit_depth, addend) = (rows.bit_depth, rows.addend);
+    // `sample_as_u8` clamps every sample of at most 16 bits to
+    // `[0, max]` first; deeper ones scale the sample itself.
+    let max = if bit_depth >= 16 {
+        i64::from(u16::MAX)
+    } else {
+        ((1_i64 << bit_depth) - 1).max(1)
+    };
+    let saturate = |bound: i64| {
+        i32::try_from(bound.clamp(i64::from(i32::MIN), i64::from(i32::MAX))).unwrap_or(0)
+    };
+    let (low, high) = (
+        saturate(-i64::from(addend)),
+        saturate(max - i64::from(addend)),
+    );
+    j2k_native::at_simd_level(
+        #[inline(always)]
+        || {
+            rows.for_each_row(
+                out,
+                stride,
+                1,
+                #[inline(always)]
+                |src, dst| {
+                    if bit_depth > 16 {
+                        for (dst, &sample) in dst.iter_mut().zip(src) {
+                            *dst = sample_as_u8(integer_as_f32(sample, addend), bit_depth);
+                        }
+                    } else if bit_depth == 8 {
+                        for (dst, &sample) in dst.iter_mut().zip(src) {
+                            *dst = clamped_byte(sample.clamp(low, high).wrapping_add(addend));
+                        }
+                    } else {
+                        for (dst, &sample) in dst.iter_mut().zip(src) {
+                            let clamped = sample.clamp(low, high).wrapping_add(addend);
+                            *dst = sample_as_u8(integer_as_f32(clamped, 0), bit_depth);
+                        }
+                    }
+                },
+            )
+        },
+    )
+}
+
+/// A sample clamped to `[0, 255]`, as a byte.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::inline_always,
+    reason = "the sample is clamped to a byte; inlined into the integer writer's loop"
+)]
+#[inline(always)]
+fn clamped_byte(sample: i32) -> u8 {
+    sample as u8
+}
+
+/// `sample` plus `addend` as the `f32` value the decoder makes of them for
+/// a row of values: the sample rounded to `f32`, then the level shift
+/// added, so that past 2^24 the two outputs round alike.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::inline_always,
+    reason = "past 2^24 the sample rounds as the decoder's own conversion rounds it; inlined into the integer writer's loop"
+)]
+#[inline(always)]
+fn integer_as_f32(sample: i32, addend: i32) -> f32 {
+    sample as f32 + addend as f32
 }
 
 /// [`sample_as_u8`] for an 8-bit sample: rounded and clamped to a byte as
