@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::{simt_load, simt_store};
-use cuda_device::ptx_asm;
+use crate::{fused_mul_add_f32, simt_load, simt_store};
 use j2k_codec_math::mct;
 
 #[inline(always)]
@@ -73,28 +72,6 @@ pub(crate) fn floor_f32(value: f32) -> f32 {
 }
 
 #[inline(always)]
-pub(crate) fn fused_mul_add_f32(
-    multiplicand: f32,
-    multiplier: f32,
-    addend: f32,
-) -> f32 {
-    let output: f32;
-    // SAFETY: this is a pure register-only IEEE binary32 FMA with no memory,
-    // control-flow, or lane-participation contract.
-    unsafe {
-        ptx_asm!(
-            "fma.rn.f32 %0, %1, %2, %3;",
-            out("=f") output,
-            in("f") multiplicand,
-            in("f") multiplier,
-            in("f") addend,
-            options(register_only),
-        );
-    }
-    output
-}
-
-#[inline(always)]
 pub(crate) fn forward_ict_rgb(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     // Match the CPU transform's coefficients and target-independent nested
     // fused rounding.
@@ -119,5 +96,9 @@ pub(crate) fn forward_ict_rgb(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
 
 #[inline(always)]
 pub(crate) fn abs_f32(value: f32) -> f32 {
-    if value < 0.0 { -value } else { value }
+    if value < 0.0 {
+        -value
+    } else {
+        value
+    }
 }

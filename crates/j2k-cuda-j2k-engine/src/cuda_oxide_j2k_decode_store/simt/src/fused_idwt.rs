@@ -10,11 +10,11 @@
 use crate::{
     abi::CudaJ2kStoreRgb8MctBatchJob,
     color::store_rgb8_mct_values,
+    fused_mul_add_f32,
     memory::{load_f32, load_job, store_f32},
     sample::floor_f32,
-    transform::fused_mul_add_f32,
 };
-use cuda_device::{SharedArray, kernel, thread};
+use cuda_device::{kernel, thread, SharedArray};
 use cuda_host::cuda_module;
 
 const COLS: u32 = j2k_codec_math::dwt::FUSED_VERTICAL_TILE_COLUMNS;

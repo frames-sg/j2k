@@ -11,7 +11,8 @@ use crate::{
         J2K_FDWT97_ALPHA, J2K_FDWT97_BETA, J2K_FDWT97_DELTA, J2K_FDWT97_GAMMA,
         J2K_FDWT97_INV_KAPPA, J2K_FDWT97_KAPPA,
     },
-    helpers::{fused_mul_add_f32, load_f32},
+    fused_mul_add_f32,
+    helpers::load_f32,
 };
 
 #[inline(always)]
