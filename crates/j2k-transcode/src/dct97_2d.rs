@@ -8,9 +8,9 @@
 use rayon::prelude::*;
 
 use crate::allocation::{
-    checked_add_allocation_bytes, checked_allocation_bytes, checked_allocation_len,
-    checked_capacity_bytes, try_vec_filled, try_vec_reserve_len, try_vec_resize_with,
-    TranscodeAllocationError,
+    allocation_product_bytes, checked_add_allocation_bytes, checked_allocation_bytes,
+    checked_allocation_len, checked_capacity_bytes, try_vec_filled, try_vec_reserve_len,
+    try_vec_resize_with, TranscodeAllocationError,
 };
 use crate::dct_grid::{high_len, idct8_basis_table, low_len, validate_dct_block_grid};
 use crate::{DctTransformError, Dwt97TwoDimensional};
@@ -27,33 +27,7 @@ const INV_KAPPA: f64 = j2k_codec_math::dwt::DWT97_INV_KAPPA_F64;
 const PARALLEL_IDCT_MIN_SAMPLES: usize = 64 * 64;
 
 #[cfg(test)]
-impl Dwt97TwoDimensional<f64> {
-    /// Maximum absolute coefficient difference across matching bands.
-    #[must_use]
-    pub(crate) fn max_abs_diff(&self, other: &Self) -> f64 {
-        assert_eq!(self.low_width, other.low_width);
-        assert_eq!(self.low_height, other.low_height);
-        assert_eq!(self.high_width, other.high_width);
-        assert_eq!(self.high_height, other.high_height);
-
-        let mut max_diff = 0.0_f64;
-        for (actual, expected, sample_count) in [
-            (&self.ll, &other.ll, self.low_width * self.low_height),
-            (&self.hl, &other.hl, self.high_width * self.low_height),
-            (&self.lh, &other.lh, self.low_width * self.high_height),
-            (&self.hh, &other.hh, self.high_width * self.high_height),
-        ] {
-            assert_eq!(actual.len(), sample_count, "actual DWT band length");
-            assert_eq!(expected.len(), sample_count, "reference DWT band length");
-            for (&actual, &expected) in actual.iter().zip(expected) {
-                assert!(actual.is_finite(), "nonfinite actual DWT coefficient");
-                assert!(expected.is_finite(), "nonfinite reference DWT coefficient");
-                max_diff = max_diff.max((actual - expected).abs());
-            }
-        }
-        max_diff
-    }
-}
+impl_dwt_max_abs_diff!(Dwt97TwoDimensional<f64>);
 
 /// Scratch storage for repeated DCT-grid to 9/7 transform calls.
 #[derive(Debug, Default)]
@@ -119,7 +93,7 @@ pub fn dct8x8_blocks_then_dwt97_float_with_scratch(
     height: usize,
     scratch: &mut Dct97GridScratch,
 ) -> Result<Dwt97TwoDimensional<f64>, DctTransformError> {
-    validate_grid(blocks.len(), block_cols, block_rows, width, height)?;
+    validate_dct_block_grid(blocks.len(), block_cols, block_rows, width, height)?;
     let sample_count = checked_allocation_len::<f64>(width, height)?;
     validate_grid_workspace(sample_count, width, height)?;
     if scratch.geometry != Some((width, height)) {
@@ -536,22 +510,6 @@ fn plane_workspace_bytes(
         row_and_output_bytes,
         lift_bytes,
     )?)
-}
-
-fn allocation_product_bytes<T>(left: usize, right: usize) -> Result<usize, DctTransformError> {
-    let element_count = checked_allocation_len::<T>(left, right)?;
-    Ok(checked_allocation_bytes::<T>(element_count)?)
-}
-
-fn validate_grid(
-    block_count: usize,
-    block_cols: usize,
-    block_rows: usize,
-    width: usize,
-    height: usize,
-) -> Result<(), DctTransformError> {
-    validate_dct_block_grid(block_count, block_cols, block_rows, width, height)?;
-    Ok(())
 }
 
 #[cfg(test)]

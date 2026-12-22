@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use super::allocation::{checked_live_bytes, element_capacity_bytes, host_allocation_error};
 use crate::error::{JpegError, MarkerKind};
-use crate::parse::markers::{next_entropy_marker, EntropyMarker};
+use crate::parse::markers::{may_follow_last_mcu, next_entropy_marker, EntropyMarker};
 
 /// Where a validated scan's bytes end for the packet walks.
 #[derive(Debug, Clone, Copy)]
@@ -157,7 +157,7 @@ pub(crate) fn validate_scan_bytes(
                     end: ScanBytesEnd::Eoi(code_pos + 1),
                 });
             }
-            0xd0..=0xd7 | 0xdc | 0xe0..=0xef | 0xfe => {
+            code if may_follow_last_mcu(code) => {
                 return Ok(ValidatedScanBytes {
                     bytes: scan_bytes,
                     end: ScanBytesEnd::Marker(fill_start),

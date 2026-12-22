@@ -8,12 +8,13 @@ use crate::error::{JpegError, MarkerKind, Warning};
 use crate::info::{Info, SofKind};
 use crate::parse::adobe_app14::{is_jfif_app0, parse_adobe_app14, AdobeTransform};
 use crate::parse::allocation::ParsedMetadataBudget;
-use crate::parse::markers::{Marker, MarkerWalker};
+use crate::parse::markers::{check_header_marker, Marker, MarkerPlace, MarkerWalker};
 use crate::parse::scan::{parse_scan_header, ParsedScan};
 use crate::parse::sof::{parse_sof, ParsedSof};
 use crate::parse::tables::{
     for_each_table_definition, parse_dht, parse_dqt, HuffmanTables, QuantTables,
 };
+use crate::segment::is_sof_marker;
 
 use super::markers::count_scan_markers;
 use super::progressive::{
@@ -36,7 +37,13 @@ pub(crate) fn parse_header_with_external_live(
     HeaderParser::new(bytes, external_live_bytes, HeaderWalk::Decode)?.parse()
 }
 
-/// Validate the first scan header without retaining tables, warnings or scans.
+/// The header `Info` behind `Decoder::inspect`: the decoder's header walk
+/// through the first scan header, which it validates alike, keeping
+/// nothing and allocating nothing. It stops there: a sequential frame
+/// whose first scan codes every component has one scan, and the scans of a
+/// progressive or split frame are counted by their SOS markers, as far as
+/// the input goes. What `Decoder::new` checks after the first scan header,
+/// it doesn't.
 pub(crate) fn parse_info(bytes: &[u8]) -> Result<Info, JpegError> {
     Ok(HeaderParser::new(bytes, 0, HeaderWalk::Inspect)?
         .parse()?
@@ -97,8 +104,9 @@ impl<'a> HeaderParser<'a> {
     }
 
     fn handle_marker(&mut self, marker: Marker<'a>) -> Result<bool, JpegError> {
+        check_header_marker(marker.code, marker.offset, MarkerPlace::BeforeFirstScan)?;
         match marker.code {
-            0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
+            code if is_sof_marker(code) => {
                 self.handle_sof(marker)?;
                 Ok(false)
             }
@@ -126,10 +134,6 @@ impl<'a> HeaderParser<'a> {
                 )?;
                 Ok(false)
             }
-            0xd8 => Err(JpegError::DuplicateMarker {
-                offset: marker.offset,
-                marker: MarkerKind::Soi,
-            }),
             0xdd => {
                 self.restart_interval = parse_dri_payload(marker.payload, marker.offset)?;
                 Ok(false)
@@ -227,7 +231,7 @@ impl<'a> HeaderParser<'a> {
             let sof = self.sof.as_ref().ok_or(JpegError::MissingMarker {
                 marker: MarkerKind::Sof,
             })?;
-            self.progressive_scans = collect_progressive_scans(ProgressiveScanCollection {
+            let scans = collect_progressive_scans(ProgressiveScanCollection {
                 mode,
                 bytes: self.bytes,
                 first_scan: scan,
@@ -240,7 +244,8 @@ impl<'a> HeaderParser<'a> {
                 warnings: &mut self.warnings,
                 allocation_budget: &mut self.allocation_budget,
             })?;
-            self.scan_count = self.progressive_scans.len().min(usize::from(u16::MAX)) as u16;
+            self.scan_count = scans.len().min(usize::from(u16::MAX)) as u16;
+            self.progressive_scans = scans;
         } else {
             self.scan_count = count_scan_markers(self.bytes, entropy_offset);
         }

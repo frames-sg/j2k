@@ -1,86 +1,66 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    ComponentWavelet, ComponentWavelet97, IntegerWavelet, J2kForwardDwt53Level,
+    cap_overflow, ComponentWavelet, ComponentWavelet97, IntegerWavelet, J2kForwardDwt53Level,
     J2kForwardDwt53Output, J2kForwardDwt97Level, J2kForwardDwt97Output, JpegToHtj2kError,
 };
 use crate::allocation::try_vec_with_capacity;
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "validated JPEG component geometry fits u32 and the public coefficient ABI stores f32"
-)]
-pub(super) fn j2k_dwt_from_wavelet(
-    wavelet: &ComponentWavelet,
-    width: usize,
-    height: usize,
-) -> Result<J2kForwardDwt53Output, JpegToHtj2kError> {
-    let mut current_width = width;
-    let mut current_height = height;
-    let mut levels = try_vec_with_capacity(wavelet.levels.len())?;
-
-    for level in &wavelet.levels {
-        levels.push(J2kForwardDwt53Level {
-            hl: f64_to_f32(&level.hl)?,
-            lh: f64_to_f32(&level.lh)?,
-            hh: f64_to_f32(&level.hh)?,
-            width: current_width as u32,
-            height: current_height as u32,
-            low_width: level.low_width as u32,
-            low_height: level.low_height as u32,
-            high_width: level.high_width as u32,
-            high_height: level.high_height as u32,
-        });
-        current_width = level.low_width;
-        current_height = level.low_height;
-    }
-    levels.reverse();
-
-    Ok(J2kForwardDwt53Output {
-        ll: f64_to_f32(&wavelet.final_ll)?,
-        ll_width: wavelet.final_ll_width as u32,
-        ll_height: wavelet.final_ll_height as u32,
-        levels,
-    })
+macro_rules! j2k_dwt_from_float_wavelet {
+    ($name:ident, $wavelet:ty, $level:ident, $output:ident, $convert:path) => {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "validated JPEG component geometry fits u32 and the public coefficient ABI stores f32"
+        )]
+        pub(super) fn $name(
+            wavelet: &$wavelet,
+            width: usize,
+            height: usize,
+        ) -> Result<$output, JpegToHtj2kError> {
+            let mut current_width = width;
+            let mut current_height = height;
+            let mut levels = try_vec_with_capacity(wavelet.levels.len())?;
+            for level in &wavelet.levels {
+                levels.push($level {
+                    hl: $convert(&level.hl)?,
+                    lh: $convert(&level.lh)?,
+                    hh: $convert(&level.hh)?,
+                    width: current_width as u32,
+                    height: current_height as u32,
+                    low_width: level.low_width as u32,
+                    low_height: level.low_height as u32,
+                    high_width: level.high_width as u32,
+                    high_height: level.high_height as u32,
+                });
+                current_width = level.low_width;
+                current_height = level.low_height;
+            }
+            levels.reverse();
+            Ok($output {
+                ll: $convert(&wavelet.final_ll)?,
+                ll_width: wavelet.final_ll_width as u32,
+                ll_height: wavelet.final_ll_height as u32,
+                levels,
+            })
+        }
+    };
 }
+pub(super) use j2k_dwt_from_float_wavelet;
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "validated JPEG component geometry fits u32 and the public coefficient ABI stores f32"
-)]
-pub(super) fn j2k_dwt97_from_wavelet(
-    wavelet: &ComponentWavelet97,
-    width: usize,
-    height: usize,
-) -> Result<J2kForwardDwt97Output, JpegToHtj2kError> {
-    let mut current_width = width;
-    let mut current_height = height;
-    let mut levels = try_vec_with_capacity(wavelet.levels.len())?;
-
-    for level in &wavelet.levels {
-        levels.push(J2kForwardDwt97Level {
-            hl: f64_to_f32(&level.hl)?,
-            lh: f64_to_f32(&level.lh)?,
-            hh: f64_to_f32(&level.hh)?,
-            width: current_width as u32,
-            height: current_height as u32,
-            low_width: level.low_width as u32,
-            low_height: level.low_height as u32,
-            high_width: level.high_width as u32,
-            high_height: level.high_height as u32,
-        });
-        current_width = level.low_width;
-        current_height = level.low_height;
-    }
-    levels.reverse();
-
-    Ok(J2kForwardDwt97Output {
-        ll: f64_to_f32(&wavelet.final_ll)?,
-        ll_width: wavelet.final_ll_width as u32,
-        ll_height: wavelet.final_ll_height as u32,
-        levels,
-    })
-}
+j2k_dwt_from_float_wavelet!(
+    j2k_dwt_from_wavelet,
+    ComponentWavelet,
+    J2kForwardDwt53Level,
+    J2kForwardDwt53Output,
+    f64_to_f32
+);
+j2k_dwt_from_float_wavelet!(
+    j2k_dwt97_from_wavelet,
+    ComponentWavelet97,
+    J2kForwardDwt97Level,
+    J2kForwardDwt97Output,
+    f64_to_f32
+);
 
 #[expect(
     clippy::cast_possible_truncation,
@@ -113,33 +93,30 @@ pub(super) fn j2k_dwt_from_integer_wavelet(
     })
 }
 
-pub(super) fn rounded_wavelet_i32(
-    wavelet: &ComponentWavelet,
-) -> Result<Vec<i32>, JpegToHtj2kError> {
-    let coefficient_count = wavelet_coefficient_count_53(wavelet)?;
-    let mut output = try_vec_with_capacity(coefficient_count)?;
-    append_rounded_i32(&wavelet.final_ll, &mut output)?;
-    for level in wavelet.levels.iter().rev() {
-        append_rounded_i32(&level.hl, &mut output)?;
-        append_rounded_i32(&level.lh, &mut output)?;
-        append_rounded_i32(&level.hh, &mut output)?;
-    }
-    Ok(output)
+macro_rules! rounded_wavelet {
+    ($name:ident, $wavelet:ty, $count:ident) => {
+        pub(super) fn $name(wavelet: &$wavelet) -> Result<Vec<i32>, JpegToHtj2kError> {
+            let mut output = try_vec_with_capacity($count(wavelet)?)?;
+            append_rounded_i32(&wavelet.final_ll, &mut output)?;
+            for level in wavelet.levels.iter().rev() {
+                append_rounded_i32(&level.hl, &mut output)?;
+                append_rounded_i32(&level.lh, &mut output)?;
+                append_rounded_i32(&level.hh, &mut output)?;
+            }
+            Ok(output)
+        }
+    };
 }
-
-pub(super) fn rounded_wavelet97_i32(
-    wavelet: &ComponentWavelet97,
-) -> Result<Vec<i32>, JpegToHtj2kError> {
-    let coefficient_count = wavelet_coefficient_count_97(wavelet)?;
-    let mut output = try_vec_with_capacity(coefficient_count)?;
-    append_rounded_i32(&wavelet.final_ll, &mut output)?;
-    for level in wavelet.levels.iter().rev() {
-        append_rounded_i32(&level.hl, &mut output)?;
-        append_rounded_i32(&level.lh, &mut output)?;
-        append_rounded_i32(&level.hh, &mut output)?;
-    }
-    Ok(output)
-}
+rounded_wavelet!(
+    rounded_wavelet_i32,
+    ComponentWavelet,
+    wavelet_coefficient_count_53
+);
+rounded_wavelet!(
+    rounded_wavelet97_i32,
+    ComponentWavelet97,
+    wavelet_coefficient_count_97
+);
 
 fn append_rounded_i32(values: &[f64], output: &mut Vec<i32>) -> Result<(), JpegToHtj2kError> {
     for &value in values {
@@ -217,11 +194,4 @@ fn i32_to_f32(values: &[i32]) -> Result<Vec<f32>, JpegToHtj2kError> {
     let mut output = try_vec_with_capacity(values.len())?;
     output.extend(values.iter().map(|&value| value as f32));
     Ok(output)
-}
-
-fn cap_overflow() -> JpegToHtj2kError {
-    JpegToHtj2kError::MemoryCapExceeded {
-        requested: usize::MAX,
-        cap: j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
-    }
 }

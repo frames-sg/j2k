@@ -648,10 +648,66 @@ fn inspect_and_decoder_info_agree_for_progressive_fixtures() {
     }
 }
 
+/// `bytes` with one more `0xFF` fill byte (T.81 B.1.1.2) before every marker
+/// that ends a scan's entropy-coded data, restart markers aside.
+fn with_fill_before_post_scan_markers(bytes: &[u8]) -> Vec<u8> {
+    let mut out = bytes[..2].to_vec();
+    let mut at = 2;
+    while at < bytes.len() {
+        while bytes[at + 1] == 0xff {
+            out.push(0xff);
+            at += 1;
+        }
+        let marker = bytes[at + 1];
+        if marker == 0xd9 {
+            out.extend_from_slice(&bytes[at..]);
+            break;
+        }
+        let end = at + 2 + usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
+        out.extend_from_slice(&bytes[at..end]);
+        at = end;
+        if marker == 0xda {
+            let mut next = at;
+            while bytes[next] != 0xff || matches!(bytes[next + 1], 0x00 | 0xd0..=0xd7) {
+                next += 1;
+            }
+            out.extend_from_slice(&bytes[at..next]);
+            out.push(0xff);
+            at = next;
+        }
+    }
+    out
+}
+
+/// One or more `0xFF` fill bytes may precede any marker (T.81 B.1.1.2). The
+/// inspection scan count used to read a post-scan segment's length from its
+/// first fill byte, so a fill byte there cut `scan_count` short while the
+/// full header parse counted every scan.
+#[test]
+fn inspect_counts_every_scan_with_fill_bytes_before_post_scan_markers() {
+    let bytes = with_fill_before_post_scan_markers(&progressive_8x8_jpeg());
+    assert!(bytes.len() > progressive_8x8_jpeg().len() + 8);
+
+    let inspected = Decoder::inspect(&bytes).expect("inspect");
+    let parsed = JpegView::parse(&bytes).expect("full header parse");
+    assert_eq!(inspected.scan_count, 10);
+    assert_eq!(&inspected, parsed.info());
+    assert_eq!(&inspected, Decoder::new(&bytes).expect("decoder").info());
+}
+
 /// Offsets of every SOS marker, found by walking the header segments and
 /// skipping each scan's entropy-coded data.
 fn sos_offsets(bytes: &[u8]) -> Vec<usize> {
     scan_bounds(bytes).into_iter().map(|(sos, _)| sos).collect()
+}
+
+/// `bytes` with `segment` inserted straight after the `scan`th scan's
+/// entropy-coded data.
+fn after_scan_data(bytes: &[u8], scan: usize, segment: &[u8]) -> Vec<u8> {
+    let at = scan_bounds(bytes)[scan].1;
+    let mut out = bytes.to_vec();
+    out.splice(at..at, segment.iter().copied());
+    out
 }
 
 /// For every scan, the offset of its SOS marker and where its entropy-coded
@@ -681,17 +737,6 @@ fn scan_bounds(bytes: &[u8]) -> Vec<(usize, usize)> {
     offsets
 }
 
-#[test]
-fn inspect_counts_every_scan_with_fill_bytes_before_post_scan_markers() {
-    let mut bytes = progressive_8x8_jpeg();
-    for offset in sos_offsets(&bytes).into_iter().skip(1).rev() {
-        bytes.insert(offset, 0xff);
-    }
-    let inspected = Decoder::inspect(&bytes).expect("inspect");
-    assert_eq!(inspected.scan_count, 10);
-    assert_eq!(&inspected, Decoder::new(&bytes).expect("decoder").info());
-}
-
 /// `bytes` with `segment` inserted before the `scan`th SOS marker.
 fn before_scan(bytes: &[u8], scan: usize, segment: &[u8]) -> Vec<u8> {
     let at = sos_offsets(bytes)[scan];
@@ -706,15 +751,11 @@ fn dri(interval: u16) -> Vec<u8> {
     segment
 }
 
-/// One DQT or DHT marker segment holding `payload`.
-fn table_segment(marker: u8, payload: &[u8]) -> Vec<u8> {
-    let mut segment = vec![0xff, marker];
-    let length = u16::try_from(payload.len() + 2).expect("segment length");
-    segment.extend_from_slice(&length.to_be_bytes());
-    segment.extend_from_slice(payload);
-    segment
-}
-
+/// `Decoder::inspect` and the full header parse (`JpegView::parse`, which
+/// `Decoder::new` runs) agree as far as inspect reads: they run the same code
+/// through the first scan header, so an error there is the same error, and
+/// where both succeed they report the same `Info`. Only the full parse reads
+/// on, so only it can fail after that. Returns the full parse's result.
 fn inspect_and_parse(name: &str, bytes: &[u8]) -> Result<j2k_jpeg::Info, JpegError> {
     let inspected = Decoder::inspect(bytes);
     let parsed = JpegView::parse(bytes).map(|view| view.info().clone());
@@ -774,32 +815,16 @@ fn frame_kind_cases() -> Vec<(&'static str, Vec<u8>)> {
     cases
 }
 
+/// `Decoder::inspect` reads the header walk of `Decoder::new` through the
+/// first scan header only, so they report the same `Info` and the same
+/// errors up to there. Inspect used to read on: it failed on a later scan,
+/// and on prefixes cut inside or after the first scan.
 #[test]
-fn malformed_dri_reports_the_marker_offset_before_and_between_scans() {
-    let jpeg = progressive_8x8_jpeg();
-    let offsets = sos_offsets(&jpeg);
-    let invalid = |offset| JpegError::InvalidSegmentLength {
-        offset,
-        marker: 0xdd,
-        length: 3,
-    };
-    let short = [0xff, 0xdd, 0, 3, 1];
-    assert_eq!(parse_dri(&short[4..]), Err(invalid(0)));
-    let first = before_scan(&jpeg, 0, &short);
-    assert_eq!(
-        error_up_to_the_first_scan_header("short DRI", &first),
-        invalid(offsets[0])
-    );
-    let later = before_scan(&jpeg, 1, &short);
-    assert_eq!(
-        error_after_the_first_scan_header("later short DRI", &later),
-        invalid(offsets[1])
-    );
-}
-
-#[test]
-fn inspect_and_decode_report_the_first_restart_interval() {
+fn inspect_and_the_full_header_parse_agree() {
     let progressive = progressive_8x8_jpeg();
+    let first_scan = sos_offsets(&progressive)[0];
+    assert_eq!(progressive[first_scan + 4], 3, "interleaved DC scan");
+
     // The restart interval in force for the first scan, whatever later
     // scans use; each scan keeps its own for decoding.
     let changed = before_scan(&before_scan(&progressive, 1, &dri(0)), 0, &dri(4));
@@ -810,11 +835,7 @@ fn inspect_and_decode_report_the_first_restart_interval() {
     let info = inspect_and_parse("DRI 0 then 8", &changed).expect("DRI 0 then 8");
     assert_eq!(info.restart_interval, None);
     assert_eq!(Decoder::new(&changed).expect("decoder").info(), &info);
-}
 
-#[test]
-fn inspect_stops_validating_after_the_first_scan_header() {
-    let progressive = progressive_8x8_jpeg();
     // A sequential frame whose first scan codes every component has one
     // scan, so inspect reads no further. The full parse counts a second
     // full scan, and the decoder rejects the file.
@@ -839,24 +860,9 @@ fn inspect_stops_validating_after_the_first_scan_header() {
         Err(JpegError::InvalidSequentialScanCount { count: 2, .. })
     ));
 
-    // A later scan or a segment between scans the decoder rejects, which
-    // inspect doesn't read.
-    let mut bad_later_scan = progressive.clone();
-    let third = sos_offsets(&progressive)[2];
-    bad_later_scan[third + 5] = 9;
-    error_after_the_first_scan_header("unknown component in scan 3", &bad_later_scan);
-    let reserved = before_scan(&progressive, 3, &[0xff, 0xc8, 0x00, 0x02]);
-    assert!(matches!(
-        error_after_the_first_scan_header("JPG marker between scans", &reserved),
-        JpegError::InvalidMarker { marker: 0xc8, .. }
-    ));
-}
-
-#[test]
-fn inspect_rejects_invalid_first_progressive_scans() {
-    let progressive = progressive_8x8_jpeg();
-    let first_scan = sos_offsets(&progressive)[0];
-    assert_eq!(progressive[first_scan + 4], 3, "interleaved DC scan");
+    // A first progressive scan the decoder rejects, which inspect rejects
+    // alike: its parameters, its components, and its place in the scan
+    // script.
     let mut full_spectrum_dc = progressive.clone();
     full_spectrum_dc[first_scan + 12] = 63;
     assert!(matches!(
@@ -885,11 +891,20 @@ fn inspect_rejects_invalid_first_progressive_scans() {
         Decoder::inspect(&refinement_first).err(),
         "DC refinement first"
     );
-}
 
-#[test]
-fn inspect_rejects_invalid_tables_before_the_first_scan() {
-    let progressive = progressive_8x8_jpeg();
+    // A later scan or a segment between scans the decoder rejects, which
+    // inspect doesn't read.
+    let mut bad_later_scan = progressive.clone();
+    let third = sos_offsets(&progressive)[2];
+    bad_later_scan[third + 5] = 9;
+    error_after_the_first_scan_header("unknown component in scan 3", &bad_later_scan);
+    let reserved = before_scan(&progressive, 3, &[0xff, 0xc8, 0x00, 0x02]);
+    assert!(matches!(
+        error_after_the_first_scan_header("JPG marker between scans", &reserved),
+        JpegError::InvalidMarker { marker: 0xc8, .. }
+    ));
+
+    // Table segments the decoder rejects, which inspect validates alike.
     let bad_table = before_scan(&progressive, 0, &[0xff, 0xc4, 0x00, 0x05, 0x24, 0, 0]);
     assert!(matches!(
         error_up_to_the_first_scan_header("short DHT", &bad_table),
@@ -905,14 +920,23 @@ fn inspect_rejects_invalid_tables_before_the_first_scan() {
         error_up_to_the_first_scan_header("zero quantizer", &zero_quantizer),
         JpegError::InvalidQuantizationValue { .. }
     ));
+
+    for (name, bytes) in frame_kind_cases() {
+        let parsed =
+            inspect_and_parse(name, &bytes).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(Decoder::inspect(&bytes), Ok(parsed), "{name}: intact");
+    }
 }
 
+/// `Decoder::inspect` needs only the bytes through the first scan header.
+/// Cut anywhere after it, a file reports the `Info` of the whole file, but
+/// for the scan count of a progressive or split frame: the SOS markers the
+/// prefix holds. Cut before it, inspect fails as the full parse does. It
+/// used to read every scan, and failed on most such prefixes.
 #[test]
 fn inspect_reads_any_prefix_holding_the_first_scan_header() {
     for (name, bytes) in frame_kind_cases() {
         let whole = Decoder::inspect(&bytes).unwrap_or_else(|error| panic!("{name}: {error}"));
-        let parsed = JpegView::parse(&bytes).unwrap_or_else(|error| panic!("{name}: {error}"));
-        assert_eq!(&whole, parsed.info(), "{name}: intact");
         let header_end = first_scan_header_end(&bytes);
         let sos = sos_offsets(&bytes);
         let first_sos = sos[0];
@@ -969,50 +993,609 @@ fn inspect_reads_any_prefix_holding_the_first_scan_header() {
     }
 }
 
+/// Decode the whole image as `fmt` under the strict or lenient policy.
+fn decode_full(
+    bytes: &[u8],
+    strict: bool,
+    fmt: j2k_jpeg::PixelFormat,
+) -> Result<(Vec<u8>, j2k_jpeg::DecodeOutcome), JpegError> {
+    let options = DecodeOptions::default().with_strict(strict);
+    Decoder::from_view(JpegView::parse_with_options(bytes, options)?)?
+        .decode_request(j2k_jpeg::DecodeRequest::full(fmt))
+}
+
+/// `bytes` with `segment` inserted before its final EOI.
+fn before_eoi(bytes: &[u8], segment: &[u8]) -> Vec<u8> {
+    let body = bytes.strip_suffix(&[0xff, 0xd9]).expect("ends with EOI");
+    [body, segment, &[0xff, 0xd9]].concat()
+}
+
+/// Which markers stand alone (T.81 B.1.1.3) and which may appear where is
+/// one table that every marker walk reads: the header walk, the walk between
+/// scans, the public segment iterator, and TIFF tile preparation. They used
+/// to disagree on a second SOI.
 #[test]
-fn duplicate_soi_is_rejected_at_the_marker_in_each_header_reader() {
-    let mut bytes = minimal_baseline_jpeg();
-    bytes.splice(2..2, [0xff, 0xff, 0xd8]);
-    let expected = JpegError::DuplicateMarker {
-        offset: 3,
-        marker: j2k_jpeg::MarkerKind::Soi,
+fn every_marker_walk_classifies_markers_alike() {
+    use j2k_jpeg::MarkerKind;
+    let baseline = minimal_baseline_jpeg();
+    let progressive = progressive_8x8_jpeg();
+    let prepare =
+        |bytes: &[u8]| prepare_tiff_jpeg_tile(bytes, None, JpegTilePrepareOptions::default()).err();
+
+    // A second SOI is a duplicate wherever it appears.
+    let is_duplicate_soi = |error: Option<JpegError>| {
+        matches!(
+            error,
+            Some(JpegError::DuplicateMarker {
+                marker: MarkerKind::Soi,
+                ..
+            })
+        )
     };
-    assert_eq!(
-        error_up_to_the_first_scan_header("second SOI", &bytes),
-        expected
+    let mut doubled = baseline.clone();
+    doubled.splice(2..2, [0xff, 0xd8]);
+    assert!(is_duplicate_soi(Some(error_up_to_the_first_scan_header(
+        "doubled SOI",
+        &doubled
+    ))));
+    assert!(is_duplicate_soi(
+        iter_segments(&doubled).find_map(Result::err)
+    ));
+    assert!(is_duplicate_soi(prepare(&doubled)));
+    let soi_between = before_scan(&progressive, 2, &[0xff, 0xd8]);
+    assert!(is_duplicate_soi(Some(error_after_the_first_scan_header(
+        "SOI between scans",
+        &soi_between
+    ))));
+
+    // Markers with no place in the header, and those with none between
+    // scans either.
+    for (name, segment, between) in [
+        ("RST0", &[0xff, 0xd0][..], false),
+        ("DNL", &[0xff, 0xdc, 0x00, 0x04, 0x00, 0x08], false),
+        ("DAC", &[0xff, 0xcc, 0x00, 0x04, 0x00, 0x00], true),
+        ("JPG", &[0xff, 0xc8, 0x00, 0x02], true),
+        ("reserved", &[0xff, 0x02, 0x00, 0x02], true),
+    ] {
+        let invalid = |error: Option<JpegError>| matches!(error, Some(JpegError::InvalidMarker { marker, .. }) if marker == segment[1]);
+        let mut header = baseline.clone();
+        header.splice(2..2, segment.iter().copied());
+        let error = Some(error_up_to_the_first_scan_header(name, &header));
+        assert!(invalid(error.clone()), "{name} in the header: {error:?}");
+        let error = prepare(&header);
+        assert!(invalid(error.clone()), "{name} in a tile header: {error:?}");
+        if between {
+            let bytes = before_scan(&progressive, 2, segment);
+            let error = Some(error_after_the_first_scan_header(name, &bytes));
+            assert!(invalid(error.clone()), "{name} between scans: {error:?}");
+        }
+    }
+}
+
+/// An 8-bit sequential frame that codes its components in separate scans.
+fn split_sequential_jpeg() -> Vec<u8> {
+    fixtures::scaled_matrix_cases()
+        .into_iter()
+        .find(|case| case.coding == "multiscan" && case.precision == 8)
+        .expect("split sequential case")
+        .jpeg
+        .to_vec()
+}
+
+/// A lossless frame of at most 8 bits that codes its components in
+/// separate scans.
+fn split_lossless_jpeg() -> Vec<u8> {
+    fixtures::lossless_matrix_cases()
+        .into_iter()
+        .find(|case| case.scans.is_some() && case.precision <= 8)
+        .expect("split lossless case")
+        .jpeg
+        .to_vec()
+}
+
+/// TEM, a standalone marker T.81 reserves for arithmetic coding, is skipped
+/// wherever the marker table places markers, as libjpeg-turbo skips it: in
+/// the header, between scans, and straight after the data of a scan another
+/// scan or EOI follows in a progressive or split frame. Inspect, decoding
+/// under either policy, the segment iterator, and TIFF tile preparation all
+/// read past it. The header walk used to reject it, and the walk between
+/// scans briefly did.
+///
+/// After the last MCU of a sequential or lossless frame, what may stand in
+/// place of EOI is judged by the scan-tail rules, which leave TEM there an
+/// error, as before.
+#[test]
+fn tem_is_skipped_wherever_a_marker_may_appear() {
+    use j2k_jpeg::PixelFormat;
+    let tem = [0xff, 0x01];
+    let gray = fixtures::grayscale_8x8_jpeg();
+    let progressive = progressive_8x8_jpeg();
+    let split = split_sequential_jpeg();
+    let split_lossless = split_lossless_jpeg();
+    let after_soi = |bytes: &[u8]| [&bytes[..2], &tem, &bytes[2..]].concat();
+    let (rgb, gray8) = (PixelFormat::Rgb8, PixelFormat::Gray8);
+    for (name, clean, bytes, fmt) in [
+        ("header", &gray, after_soi(&gray), gray8),
+        ("before the scan", &gray, before_scan(&gray, 0, &tem), gray8),
+        (
+            "progressive header",
+            &progressive,
+            after_soi(&progressive),
+            rgb,
+        ),
+        (
+            "progressive between",
+            &progressive,
+            before_scan(&progressive, 2, &tem),
+            rgb,
+        ),
+        (
+            "progressive after data",
+            &progressive,
+            after_scan_data(&progressive, 1, &tem),
+            rgb,
+        ),
+        (
+            "progressive end",
+            &progressive,
+            before_eoi(&progressive, &tem),
+            rgb,
+        ),
+        (
+            "split between",
+            &split,
+            after_scan_data(&split, 0, &tem),
+            rgb,
+        ),
+        ("split end", &split, before_eoi(&split, &tem), rgb),
+        (
+            "lossless between",
+            &split_lossless,
+            after_scan_data(&split_lossless, 0, &tem),
+            rgb,
+        ),
+        (
+            "lossless before a scan",
+            &split_lossless,
+            before_scan(&split_lossless, 1, &tem),
+            rgb,
+        ),
+    ] {
+        assert_eq!(
+            inspect_and_parse(name, &bytes),
+            Decoder::inspect(clean),
+            "{name}: inspect"
+        );
+        for strict in [true, false] {
+            let expected = decode_full(clean, strict, fmt)
+                .unwrap_or_else(|error| panic!("{name} clean: {error}"));
+            let decoded = decode_full(&bytes, strict, fmt)
+                .unwrap_or_else(|error| panic!("{name} strict={strict}: {error}"));
+            assert!(decoded.0 == expected.0, "{name} strict={strict}: pixels");
+            assert_eq!(decoded.1, expected.1, "{name} strict={strict}: outcome");
+        }
+        // The progressive fixture has a stray byte between two segments,
+        // which the segment iterator and tile preparation refuse; the
+        // others read every TEM.
+        if iter_segments(clean).all(|segment| segment.is_ok()) {
+            let segments: Result<Vec<_>, _> = iter_segments(&bytes).collect();
+            let segments = segments.unwrap_or_else(|error| panic!("{name} segments: {error}"));
+            assert!(
+                segments.iter().any(|segment| segment.marker == 0x01),
+                "{name}: TEM is a standalone segment"
+            );
+            prepare_tiff_jpeg_tile(&bytes, None, JpegTilePrepareOptions::default())
+                .unwrap_or_else(|error| panic!("{name} tile: {error}"));
+        }
+    }
+
+    // In place of EOI after the last MCU of a one-scan or split lossless
+    // frame, TEM stays an unexpected marker.
+    for (name, bytes, fmt) in [
+        ("one scan end", before_eoi(&gray, &tem), gray8),
+        ("lossless end", before_eoi(&split_lossless, &tem), rgb),
+    ] {
+        for strict in [true, false] {
+            let error = decode_full(&bytes, strict, fmt).err();
+            assert!(
+                matches!(error, Some(JpegError::UnexpectedMarker { found: 0x01, .. })),
+                "{name} strict={strict}: {error:?}"
+            );
+        }
+    }
+}
+
+/// What follows a TEM between the scans of a multi-scan frame is judged
+/// exactly as if the TEM were not there, under both policies, for lossless
+/// and DCT frames alike, except a restart marker after it in a DCT frame. A
+/// TEM straight after a lossless scan's data used to hide what came after
+/// it, so a DNL there decoded strictly without a warning.
+#[test]
+fn a_tem_between_scans_hides_nothing_after_it() {
+    use j2k_jpeg::{PixelFormat, Warning};
+    let tem: &[u8] = &[0xff, 0x01];
+    let dnl: &[u8] = &[0xff, 0xdc, 0x00, 0x04, 0x00, 0x08];
+    let com: &[u8] = &[0xff, 0xfe, 0x00, 0x04, b'h', b'i'];
+    let junk: &[u8] = &[0x12];
+    let rst0: &[u8] = &[0xff, 0xd0];
+    for (name, clean) in [
+        ("split lossless", split_lossless_jpeg()),
+        ("split sequential", split_sequential_jpeg()),
+    ] {
+        let fmt = PixelFormat::Rgb8;
+        let dnl_alone = after_scan_data(&clean, 0, dnl);
+        assert_eq!(
+            decode_full(&dnl_alone, true, fmt).err(),
+            Some(JpegError::RecoveryRequired {
+                warning: Warning::ExtraneousData {
+                    bytes: 0,
+                    marker: Some(0xdc),
+                },
+            }),
+            "{name}: DNL alone"
+        );
+        for (label, without, with) in [
+            ("TEM", Vec::new(), [tem].concat()),
+            ("TEM DNL", [dnl].concat(), [tem, dnl].concat()),
+            ("TEM TEM DNL", [dnl].concat(), [tem, tem, dnl].concat()),
+            ("TEM COM DNL", [com, dnl].concat(), [tem, com, dnl].concat()),
+            ("COM TEM DNL", [com, dnl].concat(), [com, tem, dnl].concat()),
+            (
+                "junk TEM DNL",
+                [junk, dnl].concat(),
+                [junk, tem, dnl].concat(),
+            ),
+            (
+                "junk TEM COM",
+                [junk, com].concat(),
+                [junk, tem, com].concat(),
+            ),
+            ("TEM RST0", [rst0].concat(), [tem, rst0].concat()),
+        ] {
+            // The terminal of a DCT scan is the marker its data ends at, the
+            // TEM here; a restart marker after it, like one after a table
+            // segment, belongs to no scan and is skipped, as at HEAD.
+            if name == "split sequential" && label == "TEM RST0" {
+                continue;
+            }
+            let without = after_scan_data(&clean, 0, &without);
+            let with = after_scan_data(&clean, 0, &with);
+            assert_eq!(
+                Decoder::inspect(&with),
+                Decoder::inspect(&without),
+                "{name} {label}: inspect"
+            );
+            for strict in [true, false] {
+                let label = format!("{name} {label} strict={strict}");
+                match (
+                    decode_full(&with, strict, fmt),
+                    decode_full(&without, strict, fmt),
+                ) {
+                    (Ok((pixels, outcome)), Ok((expected_pixels, expected))) => {
+                        assert!(pixels == expected_pixels, "{label}: pixels");
+                        assert_eq!(outcome, expected, "{label}");
+                    }
+                    (decoded, expected) => assert_eq!(decoded.err(), expected.err(), "{label}"),
+                }
+            }
+        }
+    }
+}
+
+/// DNL straight after a scan's data (T.81 B.2.5), or after `APPn` and COM
+/// segments there, is ignored with a recovery, after the scan of a one-scan
+/// frame as after any scan of a progressive or split frame; after a table
+/// segment between scans it is invalid. Progressive and split frames used
+/// to reject it wherever it appeared.
+#[test]
+fn dnl_after_any_scan_is_judged_as_after_a_one_scan_frame() {
+    use j2k_jpeg::{PixelFormat, Warning};
+    let progressive = progressive_8x8_jpeg();
+    let dnl = [0xff, 0xdc, 0x00, 0x04, 0x00, 0x08];
+    let after_table = before_scan(&progressive, 3, &dnl);
+    assert!(
+        matches!(
+            error_after_the_first_scan_header("DNL after a table", &after_table),
+            JpegError::InvalidMarker { marker: 0xdc, .. }
+        ),
+        "the fixture has a table segment before its fourth scan"
     );
-    assert_eq!(
-        iter_segments(&bytes).find_map(Result::err),
-        Some(expected.clone())
-    );
-    assert_eq!(
-        prepare_tiff_jpeg_tile(&bytes, None, prepare_options()).expect_err("second SOI"),
-        expected
-    );
+    let com = [0xff, 0xfe, 0x00, 0x04, b'h', b'i'];
+    let gray = fixtures::grayscale_8x8_jpeg();
+    let split = split_sequential_jpeg();
+    let split_lossless = split_lossless_jpeg();
+    let (rgb, gray8) = (PixelFormat::Rgb8, PixelFormat::Gray8);
+    let com_dnl = [&com[..], &dnl].concat();
+    for (name, clean, bytes, fmt) in [
+        ("one scan", &gray, before_eoi(&gray, &dnl), gray8),
+        (
+            "one scan after COM",
+            &gray,
+            before_eoi(&gray, &com_dnl),
+            gray8,
+        ),
+        (
+            "progressive end",
+            &progressive,
+            before_eoi(&progressive, &dnl),
+            rgb,
+        ),
+        (
+            "progressive between",
+            &progressive,
+            after_scan_data(&progressive, 2, &dnl),
+            rgb,
+        ),
+        (
+            "progressive after COM",
+            &progressive,
+            after_scan_data(&progressive, 2, &com_dnl),
+            rgb,
+        ),
+        ("split end", &split, before_eoi(&split, &dnl), rgb),
+        (
+            "split between",
+            &split,
+            after_scan_data(&split, 0, &dnl),
+            rgb,
+        ),
+        (
+            "lossless end",
+            &split_lossless,
+            before_eoi(&split_lossless, &dnl),
+            rgb,
+        ),
+        (
+            "lossless between",
+            &split_lossless,
+            after_scan_data(&split_lossless, 0, &dnl),
+            rgb,
+        ),
+        (
+            "lossless after COM",
+            &split_lossless,
+            after_scan_data(&split_lossless, 1, &com_dnl),
+            rgb,
+        ),
+    ] {
+        inspect_and_parse(name, &bytes).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let expected = decode_full(clean, true, fmt)
+            .unwrap_or_else(|error| panic!("{name} clean: {error}"))
+            .0;
+        let warning = Warning::ExtraneousData {
+            bytes: 0,
+            marker: Some(0xdc),
+        };
+        let (pixels, outcome) =
+            decode_full(&bytes, false, fmt).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(pixels == expected, "{name}: pixels");
+        assert_eq!(outcome.warnings, core::slice::from_ref(&warning), "{name}");
+        assert!(outcome.recovered, "{name}");
+        let strict = decode_full(&bytes, true, fmt).err();
+        assert_eq!(
+            strict,
+            Some(JpegError::RecoveryRequired { warning }),
+            "{name}: strict"
+        );
+    }
+}
+
+/// One DQT or DHT marker segment holding `payload`.
+fn table_segment(marker: u8, payload: &[u8]) -> Vec<u8> {
+    let mut segment = vec![0xff, marker];
+    let length = u16::try_from(payload.len() + 2).expect("segment length");
+    segment.extend_from_slice(&length.to_be_bytes());
+    segment.extend_from_slice(payload);
+    segment
+}
+
+/// DQT and DHT payloads, valid and malformed, for every check made on them.
+fn table_payload_cases() -> Vec<(&'static str, u8, Vec<u8>)> {
+    let dqt8 = |id: u8, value: u8| {
+        let mut definition = vec![id];
+        definition.extend(std::iter::repeat_n(value, 64));
+        definition
+    };
+    let dqt16 = |id: u8, value: u16| {
+        let mut definition = vec![0x10 | id];
+        for _ in 0..64 {
+            definition.extend_from_slice(&value.to_be_bytes());
+        }
+        definition
+    };
+    let dht = |selector: u8, counts: [u8; 16], values: &[u8]| {
+        let mut definition = vec![selector];
+        definition.extend_from_slice(&counts);
+        definition.extend_from_slice(values);
+        definition
+    };
+    let one_code = {
+        let mut counts = [0; 16];
+        counts[0] = 1;
+        counts
+    };
+    let mut zero_last_8 = dqt8(1, 9);
+    zero_last_8[64] = 0;
+    let mut zero_first_16 = dqt16(2, 300);
+    zero_first_16[1..3].fill(0);
+    let mut zero_in_second = dqt8(0, 1);
+    zero_in_second.extend_from_slice(&dqt8(3, 0));
+    let mut two_dqt = dqt8(0, 1);
+    two_dqt.extend_from_slice(&dqt16(3, 1000));
+    let mut second_truncated = dqt8(0, 1);
+    second_truncated.extend_from_slice(&dqt8(1, 1)[..40]);
+    let mut two_dht = dht(0x01, one_code, &[3]);
+    two_dht.extend_from_slice(&dht(0x13, one_code, &[0]));
+    vec![
+        ("empty DQT", 0xdb, Vec::new()),
+        ("8-bit DQT", 0xdb, dqt8(0, 1)),
+        ("16-bit DQT", 0xdb, dqt16(1, 0xffff)),
+        ("zero high byte", 0xdb, dqt16(1, 0x0001)),
+        ("zero low byte", 0xdb, dqt16(1, 0x0100)),
+        ("two DQT", 0xdb, two_dqt),
+        ("zero last 8-bit quantizer", 0xdb, zero_last_8),
+        ("zero first 16-bit quantizer", 0xdb, zero_first_16),
+        ("zero in second DQT", 0xdb, zero_in_second),
+        ("DQT id 4", 0xdb, dqt8(4, 1)),
+        ("DQT precision 2", 0xdb, {
+            let mut definition = dqt8(0, 1);
+            definition[0] = 0x20;
+            definition
+        }),
+        ("truncated DQT", 0xdb, dqt8(0, 1)[..64].to_vec()),
+        ("truncated second DQT", 0xdb, second_truncated),
+        ("empty DHT", 0xc4, Vec::new()),
+        ("DC DHT", 0xc4, dht(0x00, one_code, &[5])),
+        ("two DHT", 0xc4, two_dht),
+        ("DHT class 2", 0xc4, dht(0x20, one_code, &[0])),
+        ("DHT id 4", 0xc4, dht(0x04, one_code, &[0])),
+        ("DHT over 256 values", 0xc4, dht(0x10, [17; 16], &[0; 272])),
+        (
+            "truncated DHT counts",
+            0xc4,
+            dht(0x10, one_code, &[])[..10].to_vec(),
+        ),
+        ("truncated DHT values", 0xc4, dht(0x10, [2; 16], &[0; 31])),
+    ]
 }
 
 #[test]
-fn tem_before_the_first_scan_preserves_header_and_pixels() {
-    use j2k_jpeg::{DecodeRequest, PixelFormat};
+fn decoder_and_tile_preparation_parse_tables_alike() {
+    let full = minimal_baseline_jpeg();
+    // The fixture's quantization table precedes SOF. Leave its Huffman
+    // tables in the tile, so only the injected segment and DQT are shared.
+    let sof = full
+        .windows(2)
+        .position(|window| window == [0xff, 0xc0])
+        .expect("SOF0");
+    let mut abbreviated = vec![0xff, 0xd8];
+    abbreviated.extend_from_slice(&full[sof..]);
+    for (name, marker, payload) in table_payload_cases() {
+        let extra = table_segment(marker, &payload);
+        let mut tile = full.clone();
+        tile.splice(2..2, extra.iter().copied());
+        let mut tables = tile[..sof + extra.len()].to_vec();
+        tables.extend_from_slice(&[0xff, 0xd9]);
 
-    for image in [
-        fixtures::minimal_baseline_420_jpeg(),
-        progressive_8x8_jpeg(),
-    ] {
-        let with_tem = before_scan(&image, 0, &[0xff, 0x01]);
-        assert_eq!(
-            Decoder::inspect(&with_tem).expect("TEM"),
-            Decoder::inspect(&image).expect("original")
-        );
-        let decode = |bytes: &[u8]| {
-            Decoder::new(bytes)
-                .expect("header")
-                .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-                .expect("RGB pixels")
-                .0
+        let expected = JpegView::parse(&tile).err();
+        for (kind, input, shared) in [
+            ("complete", tile.as_slice(), None),
+            (
+                "abbreviated",
+                abbreviated.as_slice(),
+                Some(tables.as_slice()),
+            ),
+        ] {
+            let result = prepare_tiff_jpeg_tile(input, shared, prepare_options());
+            match (&expected, result) {
+                (None, Ok(prepared)) => assert_eq!(prepared.as_bytes(), tile, "{name}: {kind}"),
+                (Some(error), Err(actual)) => assert_eq!(error, &actual, "{name}: {kind}"),
+                (error, result) => panic!("{name}: {kind}: {error:?} vs {result:?}"),
+            }
+        }
+    }
+}
+
+/// The public segment helpers and the decoder's header walk read DRI, SOI
+/// and the SOF marker class with the same code, and both give the expected
+/// answer.
+#[test]
+fn public_segment_helpers_agree_with_the_decoder_header_walk() {
+    // DRI: exactly two bytes, zero meaning no restart markers. `Err` holds
+    // the length the error reports.
+    type DriCase = (&'static [u8], Result<Option<u16>, u16>);
+    let dri_cases: [DriCase; 6] = [
+        (&[], Err(2)),
+        (&[0], Err(3)),
+        (&[0, 0], Ok(None)),
+        (&[0, 4], Ok(Some(4))),
+        (&[0xff, 0xff], Ok(Some(0xffff))),
+        (&[0, 0, 4], Err(5)),
+    ];
+    for (payload, expected) in dri_cases {
+        let mut bytes = minimal_baseline_jpeg();
+        let sos = bytes
+            .windows(2)
+            .position(|window| window == [0xff, 0xda])
+            .expect("SOS");
+        let length = u16::try_from(payload.len() + 2).expect("length");
+        let mut dri = vec![0xff, 0xdd];
+        dri.extend_from_slice(&length.to_be_bytes());
+        dri.extend_from_slice(payload);
+        bytes.splice(sos..sos, dri);
+        let error_at = |offset| {
+            expected.map_err(|length| JpegError::InvalidSegmentLength {
+                offset,
+                marker: 0xdd,
+                length,
+            })
         };
-        let expected = decode(&image);
-        assert_eq!(decode(&with_tem), expected);
+        assert_eq!(parse_dri(payload), error_at(0), "{payload:?} public");
+        for (route, decoded) in [
+            ("inspect", Decoder::inspect(&bytes)),
+            (
+                "parse",
+                JpegView::parse(&bytes).map(|view| view.info().clone()),
+            ),
+        ] {
+            assert_eq!(
+                decoded.map(|info| info.restart_interval),
+                error_at(sos),
+                "{payload:?} {route}"
+            );
+        }
+    }
+
+    // SOI: the stream must open with FF D8.
+    let unexpected = |found| JpegError::UnexpectedMarker {
+        offset: 0,
+        expected: j2k_jpeg::MarkerKind::Soi,
+        found,
+    };
+    let truncated = |expected| JpegError::Truncated {
+        offset: 0,
+        expected,
+    };
+    for (bytes, expected) in [
+        (&[][..], truncated(2)),
+        (&[0xff], truncated(1)),
+        (&[0xff, 0xd9], unexpected(0xd9)),
+        (&[0x00, 0xd8], unexpected(0xd8)),
+        (&[0xff, 0xff, 0xd8], unexpected(0xff)),
+    ] {
+        let expected = Some(expected);
+        let public = iter_segments(bytes).next().expect("first item").err();
+        assert_eq!(public, expected, "{bytes:?} public");
+        assert_eq!(Decoder::inspect(bytes).err(), expected, "{bytes:?} inspect");
+        assert_eq!(JpegView::parse(bytes).err(), expected, "{bytes:?} parse");
+    }
+
+    // SOF class: a two-component frame is rejected by the SOF parser alone.
+    for marker in 0xc0..=0xcf {
+        let mut bytes = minimal_baseline_jpeg();
+        let sof = bytes
+            .windows(2)
+            .position(|window| window == [0xff, 0xc0])
+            .expect("SOF0");
+        bytes[sof + 1] = marker;
+        bytes[sof + 9] = 2;
+        for (route, error) in [
+            ("inspect", Decoder::inspect(&bytes).err()),
+            ("parse", JpegView::parse(&bytes).err()),
+        ] {
+            let parsed_as_sof = matches!(
+                error,
+                Some(
+                    JpegError::UnsupportedComponentCount { count: 2 }
+                        | JpegError::UnsupportedSof { .. }
+                )
+            );
+            assert_eq!(
+                parsed_as_sof,
+                is_sof_marker(marker),
+                "{marker:#04x} {route}: {error:?}"
+            );
+        }
     }
 }
 
@@ -1309,109 +1892,182 @@ fn jpeg_lossless_other_predictors_use_general_lossless_syntax() {
     );
 }
 
-/// DQT and DHT payloads, valid and malformed, for every check made on them.
-fn table_payload_cases() -> Vec<(&'static str, u8, Vec<u8>)> {
-    let dqt8 = |id: u8, value: u8| {
-        let mut definition = vec![id];
-        definition.extend(std::iter::repeat_n(value, 64));
-        definition
+#[test]
+fn malformed_dri_reports_the_marker_offset_before_and_between_scans() {
+    let jpeg = progressive_8x8_jpeg();
+    let offsets = sos_offsets(&jpeg);
+    let invalid = |offset| JpegError::InvalidSegmentLength {
+        offset,
+        marker: 0xdd,
+        length: 3,
     };
-    let dqt16 = |id: u8, value: u16| {
-        let mut definition = vec![0x10 | id];
-        for _ in 0..64 {
-            definition.extend_from_slice(&value.to_be_bytes());
-        }
-        definition
-    };
-    let dht = |selector: u8, counts: [u8; 16], values: &[u8]| {
-        let mut definition = vec![selector];
-        definition.extend_from_slice(&counts);
-        definition.extend_from_slice(values);
-        definition
-    };
-    let one_code = {
-        let mut counts = [0; 16];
-        counts[0] = 1;
-        counts
-    };
-    let mut zero_last_8 = dqt8(1, 9);
-    zero_last_8[64] = 0;
-    let mut zero_first_16 = dqt16(2, 300);
-    zero_first_16[1..3].fill(0);
-    let mut zero_in_second = dqt8(0, 1);
-    zero_in_second.extend_from_slice(&dqt8(3, 0));
-    let mut two_dqt = dqt8(0, 1);
-    two_dqt.extend_from_slice(&dqt16(3, 1000));
-    let mut second_truncated = dqt8(0, 1);
-    second_truncated.extend_from_slice(&dqt8(1, 1)[..40]);
-    let mut two_dht = dht(0x01, one_code, &[3]);
-    two_dht.extend_from_slice(&dht(0x13, one_code, &[0]));
-    vec![
-        ("empty DQT", 0xdb, Vec::new()),
-        ("8-bit DQT", 0xdb, dqt8(0, 1)),
-        ("16-bit DQT", 0xdb, dqt16(1, 0xffff)),
-        ("zero high byte", 0xdb, dqt16(1, 0x0001)),
-        ("zero low byte", 0xdb, dqt16(1, 0x0100)),
-        ("two DQT", 0xdb, two_dqt),
-        ("zero last 8-bit quantizer", 0xdb, zero_last_8),
-        ("zero first 16-bit quantizer", 0xdb, zero_first_16),
-        ("zero in second DQT", 0xdb, zero_in_second),
-        ("DQT id 4", 0xdb, dqt8(4, 1)),
-        ("DQT precision 2", 0xdb, {
-            let mut definition = dqt8(0, 1);
-            definition[0] = 0x20;
-            definition
-        }),
-        ("truncated DQT", 0xdb, dqt8(0, 1)[..64].to_vec()),
-        ("truncated second DQT", 0xdb, second_truncated),
-        ("empty DHT", 0xc4, Vec::new()),
-        ("DC DHT", 0xc4, dht(0x00, one_code, &[5])),
-        ("two DHT", 0xc4, two_dht),
-        ("DHT class 2", 0xc4, dht(0x20, one_code, &[0])),
-        ("DHT id 4", 0xc4, dht(0x04, one_code, &[0])),
-        ("DHT over 256 values", 0xc4, dht(0x10, [17; 16], &[0; 272])),
-        (
-            "truncated DHT counts",
-            0xc4,
-            dht(0x10, one_code, &[])[..10].to_vec(),
-        ),
-        ("truncated DHT values", 0xc4, dht(0x10, [2; 16], &[0; 31])),
-    ]
+    let short = [0xff, 0xdd, 0, 3, 1];
+    assert_eq!(parse_dri(&short[4..]), Err(invalid(0)));
+    let first = before_scan(&jpeg, 0, &short);
+    assert_eq!(
+        error_up_to_the_first_scan_header("short DRI", &first),
+        invalid(offsets[0])
+    );
+    let later = before_scan(&jpeg, 1, &short);
+    assert_eq!(
+        error_after_the_first_scan_header("later short DRI", &later),
+        invalid(offsets[1])
+    );
 }
 
 #[test]
-fn decoder_and_tile_preparation_parse_tables_alike() {
-    let full = minimal_baseline_jpeg();
-    // The fixture's quantization table precedes SOF. Leave its Huffman
-    // tables in the tile, so only the injected segment and DQT are shared.
-    let sof = full
-        .windows(2)
-        .position(|window| window == [0xff, 0xc0])
-        .expect("SOF0");
-    let mut abbreviated = vec![0xff, 0xd8];
-    abbreviated.extend_from_slice(&full[sof..]);
-    for (name, marker, payload) in table_payload_cases() {
-        let extra = table_segment(marker, &payload);
-        let mut tile = full.clone();
-        tile.splice(2..2, extra.iter().copied());
-        let mut tables = tile[..sof + extra.len()].to_vec();
-        tables.extend_from_slice(&[0xff, 0xd9]);
+fn inspect_and_decode_report_the_first_restart_interval() {
+    let progressive = progressive_8x8_jpeg();
+    // The restart interval in force for the first scan, whatever later
+    // scans use; each scan keeps its own for decoding.
+    let changed = before_scan(&before_scan(&progressive, 1, &dri(0)), 0, &dri(4));
+    let info = inspect_and_parse("DRI 4 then 0", &changed).expect("DRI 4 then 0");
+    assert_eq!(info.restart_interval, Some(4));
+    assert_eq!(Decoder::new(&changed).expect("decoder").info(), &info);
+    let changed = before_scan(&before_scan(&progressive, 1, &dri(8)), 0, &dri(0));
+    let info = inspect_and_parse("DRI 0 then 8", &changed).expect("DRI 0 then 8");
+    assert_eq!(info.restart_interval, None);
+    assert_eq!(Decoder::new(&changed).expect("decoder").info(), &info);
+}
 
-        let expected = JpegView::parse(&tile).err();
-        for (kind, input, shared) in [
-            ("complete", tile.as_slice(), None),
-            (
-                "abbreviated",
-                abbreviated.as_slice(),
-                Some(tables.as_slice()),
-            ),
-        ] {
-            let result = prepare_tiff_jpeg_tile(input, shared, prepare_options());
-            match (&expected, result) {
-                (None, Ok(prepared)) => assert_eq!(prepared.as_bytes(), tile, "{name}: {kind}"),
-                (Some(error), Err(actual)) => assert_eq!(error, &actual, "{name}: {kind}"),
-                (error, result) => panic!("{name}: {kind}: {error:?} vs {result:?}"),
-            }
+#[test]
+fn inspect_stops_validating_after_the_first_scan_header() {
+    let progressive = progressive_8x8_jpeg();
+    // A sequential frame whose first scan codes every component has one
+    // scan, so inspect reads no further. The full parse counts a second
+    // full scan, and the decoder rejects the file.
+    let mut two_scans = minimal_baseline_jpeg();
+    let eoi = two_scans.len() - 2;
+    let sos = sos_offsets(&two_scans)[0];
+    let second = two_scans[sos..eoi].to_vec();
+    two_scans.splice(eoi..eoi, second);
+    let inspected = Decoder::inspect(&two_scans).expect("inspect two scans");
+    assert_eq!(inspected.scan_count, 1);
+    let parsed = JpegView::parse(&two_scans).expect("parse two scans");
+    assert_eq!(parsed.info().scan_count, 2);
+    assert_eq!(
+        Info {
+            scan_count: 2,
+            ..inspected
+        },
+        *parsed.info()
+    );
+    assert!(matches!(
+        Decoder::new(&two_scans),
+        Err(JpegError::InvalidSequentialScanCount { count: 2, .. })
+    ));
+
+    // A later scan or a segment between scans the decoder rejects, which
+    // inspect doesn't read.
+    let mut bad_later_scan = progressive.clone();
+    let third = sos_offsets(&progressive)[2];
+    bad_later_scan[third + 5] = 9;
+    error_after_the_first_scan_header("unknown component in scan 3", &bad_later_scan);
+    let reserved = before_scan(&progressive, 3, &[0xff, 0xc8, 0x00, 0x02]);
+    assert!(matches!(
+        error_after_the_first_scan_header("JPG marker between scans", &reserved),
+        JpegError::InvalidMarker { marker: 0xc8, .. }
+    ));
+}
+
+#[test]
+fn inspect_rejects_invalid_first_progressive_scans() {
+    let progressive = progressive_8x8_jpeg();
+    let first_scan = sos_offsets(&progressive)[0];
+    assert_eq!(progressive[first_scan + 4], 3, "interleaved DC scan");
+    let mut full_spectrum_dc = progressive.clone();
+    full_spectrum_dc[first_scan + 12] = 63;
+    assert!(matches!(
+        error_up_to_the_first_scan_header("DC scan with Se=63", &full_spectrum_dc),
+        JpegError::InvalidScanParameters { se: 63, .. }
+    ));
+    let mut named_twice = progressive.clone();
+    named_twice[first_scan + 7] = named_twice[first_scan + 5];
+    assert!(matches!(
+        error_up_to_the_first_scan_header("DC scan naming a component twice", &named_twice),
+        JpegError::DuplicateScanComponent { .. }
+    ));
+    let mut refinement_first = progressive.clone();
+    assert_eq!(refinement_first[first_scan + 13], 0x01, "Ah=0, Al=1");
+    refinement_first[first_scan + 13] = 0x21;
+    assert!(matches!(
+        error_up_to_the_first_scan_header("DC refinement first", &refinement_first),
+        JpegError::InvalidProgressiveScanState {
+            marker: 0xda,
+            state: j2k_jpeg::ProgressiveScanStateError::RefinementBeforeInitial { ah: 2, al: 1 },
+            ..
         }
+    ));
+    assert_eq!(
+        Decoder::new(&refinement_first).err(),
+        Decoder::inspect(&refinement_first).err(),
+        "DC refinement first"
+    );
+}
+
+#[test]
+fn inspect_rejects_invalid_tables_before_the_first_scan() {
+    let progressive = progressive_8x8_jpeg();
+    let bad_table = before_scan(&progressive, 0, &[0xff, 0xc4, 0x00, 0x05, 0x24, 0, 0]);
+    assert!(matches!(
+        error_up_to_the_first_scan_header("short DHT", &bad_table),
+        JpegError::Truncated { expected: 14, .. }
+    ));
+    let bad_class = before_scan(&progressive, 0, &table_segment(0xc4, &[0x24; 17]));
+    assert!(matches!(
+        error_up_to_the_first_scan_header("DHT of class 2", &bad_class),
+        JpegError::InvalidSegmentLength { marker: 0xc4, .. }
+    ));
+    let zero_quantizer = before_scan(&progressive, 0, &table_segment(0xdb, &[0; 65]));
+    assert!(matches!(
+        error_up_to_the_first_scan_header("zero quantizer", &zero_quantizer),
+        JpegError::InvalidQuantizationValue { .. }
+    ));
+}
+
+#[test]
+fn duplicate_soi_is_rejected_at_the_marker_in_each_header_reader() {
+    let mut bytes = minimal_baseline_jpeg();
+    bytes.splice(2..2, [0xff, 0xff, 0xd8]);
+    let expected = JpegError::DuplicateMarker {
+        offset: 3,
+        marker: j2k_jpeg::MarkerKind::Soi,
+    };
+    assert_eq!(
+        error_up_to_the_first_scan_header("second SOI", &bytes),
+        expected
+    );
+    assert_eq!(
+        iter_segments(&bytes).find_map(Result::err),
+        Some(expected.clone())
+    );
+    assert_eq!(
+        prepare_tiff_jpeg_tile(&bytes, None, prepare_options()).expect_err("second SOI"),
+        expected
+    );
+}
+
+#[test]
+fn tem_before_the_first_scan_preserves_header_and_pixels() {
+    use j2k_jpeg::{DecodeRequest, PixelFormat};
+
+    for image in [
+        fixtures::minimal_baseline_420_jpeg(),
+        progressive_8x8_jpeg(),
+    ] {
+        let with_tem = before_scan(&image, 0, &[0xff, 0x01]);
+        assert_eq!(
+            Decoder::inspect(&with_tem).expect("TEM"),
+            Decoder::inspect(&image).expect("original")
+        );
+        let decode = |bytes: &[u8]| {
+            Decoder::new(bytes)
+                .expect("header")
+                .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
+                .expect("RGB pixels")
+                .0
+        };
+        let expected = decode(&image);
+        assert_eq!(decode(&with_tem), expected);
     }
 }

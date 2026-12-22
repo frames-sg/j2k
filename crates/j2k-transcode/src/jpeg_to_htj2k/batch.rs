@@ -13,7 +13,7 @@ use super::{
     encoded_transcode_retained_bytes, error_metrics_i32_with_live_budget, flatten_integer_wavelet,
     float97_reference_coefficients, float_reference_coefficients, integer_dct_job_for_component,
     integer_direct_wavelet_from_component, integer_reference_coefficients,
-    integer_wavelet_from_first_level, j2k_dwt_from_integer_wavelet, jpeg_to_htj2k_with_scratch,
+    integer_wavelets_from_jobs, j2k_dwt_from_integer_wavelet, jpeg_to_htj2k_with_scratch,
     map_encode_error, transcode_path_name, validate_component_block_grid,
     validate_jpeg_transcode_workspace, validate_transcode_options, BatchTranscodeReport,
     CpuOnlyJ2kEncodeStageAccelerator, DctGridI16ToHtj2k97CodeBlockBatch,
@@ -57,13 +57,10 @@ pub(super) use self::accelerated_storage::{
 mod storage;
 pub(super) use self::storage::{store_float97_batch_wavelet, store_integer_batch_wavelet};
 mod encode;
+use self::encode::live::{float97_tile_retained_bytes, integer_tile_retained_bytes};
 pub(super) use self::encode::{
     add_encode_timing_counters_from_result, encode_float97_prepared_tiles,
     encode_integer_prepared_tiles, record_encode_dispatch_delta,
-};
-mod actual_live;
-use self::actual_live::{
-    validate_float97_prepared_collection, validate_integer_prepared_collection,
 };
 mod individual;
 use self::individual::transcode_tile_batch_individually;
@@ -130,114 +127,58 @@ pub(super) fn jpeg_tile_batch_to_htj2k_with_scratch<
 ) -> Result<EncodedTranscodeBatch, JpegToHtj2kError> {
     let (route, admitted) = validate_batch_route(tiles, options, accelerator)?;
     match route {
-        BatchExecutionRoute::Integer53 => {}
-        BatchExecutionRoute::AcceleratedFloat97 => {
-            return jpeg_float97_tile_batch_to_htj2k_with_scratch(
-                admitted,
-                options,
-                scratch,
-                accelerator,
-                encode_accelerator,
-            );
-        }
-        BatchExecutionRoute::Individual => {
-            return transcode_tile_batch_individually(
-                admitted,
-                options,
-                scratch,
-                accelerator,
-                encode_accelerator,
-            );
-        }
+        BatchExecutionRoute::Individual => transcode_tile_batch_individually(
+            admitted,
+            options,
+            scratch,
+            accelerator,
+            encode_accelerator,
+        ),
+        BatchExecutionRoute::Integer53 => run_prepared_batch(
+            admitted,
+            options,
+            scratch,
+            prepare_integer_batch_tile,
+            integer_tile_retained_bytes,
+            |tiles, scratch, timings| {
+                transform_integer_batch_tiles(tiles, options, scratch, accelerator, timings)
+            },
+            |tiles, live_bytes| {
+                encode_integer_prepared_tiles(tiles, options, encode_accelerator, live_bytes)
+            },
+        ),
+        BatchExecutionRoute::AcceleratedFloat97 => run_prepared_batch(
+            admitted,
+            options,
+            scratch,
+            prepare_float97_batch_tile,
+            float97_tile_retained_bytes,
+            |tiles, scratch, timings| {
+                transform_float97_batch_tiles(tiles, options, scratch, accelerator, timings)
+            },
+            |tiles, live_bytes| {
+                encode_float97_prepared_tiles(tiles, options, encode_accelerator, live_bytes)
+            },
+        ),
     }
-
-    let extract_start = Instant::now();
-    let mut prepared_results = try_vec_with_capacity(tiles.len())?;
-    admitted
-        .into_par_iter()
-        .enumerate()
-        .map(|(tile_index, tile)| {
-            (
-                tile_index,
-                tile.and_then(|source| prepare_integer_batch_tile(tile_index, source, options)),
-            )
-        })
-        .collect_into_vec(&mut prepared_results);
-    validate_integer_prepared_collection(&prepared_results, prepared_results.capacity(), scratch)?;
-    let extract_us = extract_start.elapsed().as_micros();
-    let mut tile_results = BatchResultSlots::try_new(tiles.len())?;
-    let mut prepared_tiles = try_vec_with_capacity(tiles.len())?;
-    for (tile_index, result) in prepared_results {
-        match result {
-            Ok(prepared) => prepared_tiles.push(prepared),
-            Err(error) => tile_results.insert(tile_index, Err(error))?,
-        }
-    }
-
-    let transform_start = Instant::now();
-    let mut timings = TranscodeTimingReport::default();
-    let (reversible_dwt53_batches, reversible_dwt53_batch_jobs) = transform_integer_batch_tiles(
-        &mut prepared_tiles,
-        options,
-        scratch,
-        accelerator,
-        &mut timings,
-    )?;
-    let transform_us = transform_start.elapsed().as_micros();
-    timings.jpeg_dct_extract_us = extract_us;
-    timings.dct_to_wavelet_total_us = transform_us;
-    timings.tile_count = prepared_tiles.len();
-
-    let encode_start = Instant::now();
-    let mut encode_external = HostLiveBudget::process_cap();
-    encode_external.add_bytes(scratch.retained_bytes()?)?;
-    encode_external.add_bytes(tile_results.retained_slot_bytes()?)?;
-    let encoded_tiles = encode_integer_prepared_tiles(
-        prepared_tiles,
-        options,
-        encode_accelerator,
-        encode_external.live_bytes(),
-    )?;
-    for (tile_index, encoded) in encoded_tiles {
-        add_encode_timing_counters_from_result(&mut timings, &encoded);
-        tile_results.insert(tile_index, encoded)?;
-    }
-    let encode_us = encode_start.elapsed().as_micros();
-    timings.htj2k_encode_us = encode_us;
-
-    let output_tiles =
-        tile_results.into_results_with_live_budget(scratch.retained_bytes()?, |result| {
-            result
-                .as_ref()
-                .map_or(Ok(0), encoded_transcode_retained_bytes)
-        })?;
-    Ok(batch_output(
-        output_tiles,
-        BatchTranscodeReport {
-            tile_count: tiles.len(),
-            successful_tiles: 0,
-            failed_tiles: 0,
-            transformed_components: reversible_dwt53_batch_jobs,
-            reversible_dwt53_batches,
-            reversible_dwt53_batch_jobs,
-            extract_us,
-            transform_us,
-            encode_us,
-            timings,
-            coefficient_path: options.coefficient_path,
-        },
-    ))
 }
 
-pub(super) fn jpeg_float97_tile_batch_to_htj2k_with_scratch<
-    A: DctToWaveletStageAccelerator,
-    E: J2kEncodeStageAccelerator,
->(
+fn run_prepared_batch<T: Send>(
     admitted: Vec<workspace::AdmittedTile<'_>>,
     options: &JpegToHtj2kOptions,
     scratch: &mut JpegToHtj2kScratch,
-    accelerator: &mut A,
-    encode_accelerator: &mut E,
+    prepare: fn(
+        usize,
+        super::workspace::JpegTranscodeWorkspace<'_>,
+        &JpegToHtj2kOptions,
+    ) -> Result<T, JpegToHtj2kError>,
+    retained_bytes: fn(&T) -> Result<usize, JpegToHtj2kError>,
+    transform: impl FnOnce(
+        &mut [T],
+        &mut JpegToHtj2kScratch,
+        &mut TranscodeTimingReport,
+    ) -> Result<(usize, usize), JpegToHtj2kError>,
+    encode: impl FnOnce(Vec<T>, usize) -> encode::EncodedTileBatchResult,
 ) -> Result<EncodedTranscodeBatch, JpegToHtj2kError> {
     let tile_count = admitted.len();
     let extract_start = Instant::now();
@@ -248,11 +189,18 @@ pub(super) fn jpeg_float97_tile_batch_to_htj2k_with_scratch<
         .map(|(tile_index, tile)| {
             (
                 tile_index,
-                tile.and_then(|source| prepare_float97_batch_tile(tile_index, source, options)),
+                tile.and_then(|source| prepare(tile_index, source, options)),
             )
         })
         .collect_into_vec(&mut prepared_results);
-    validate_float97_prepared_collection(&prepared_results, prepared_results.capacity(), scratch)?;
+    let mut live = HostLiveBudget::process_cap();
+    live.add_bytes(scratch.retained_bytes()?)?;
+    live.add_capacity::<(usize, Result<T, JpegToHtj2kError>)>(prepared_results.capacity())?;
+    for (_, tile) in &prepared_results {
+        if let Ok(tile) = tile {
+            live.add_bytes(retained_bytes(tile)?)?;
+        }
+    }
     let extract_us = extract_start.elapsed().as_micros();
     let mut tile_results = BatchResultSlots::try_new(tile_count)?;
     let mut prepared_tiles = try_vec_with_capacity(tile_count)?;
@@ -265,13 +213,8 @@ pub(super) fn jpeg_float97_tile_batch_to_htj2k_with_scratch<
 
     let transform_start = Instant::now();
     let mut timings = TranscodeTimingReport::default();
-    let (_dwt97_batches, dwt97_batch_jobs) = transform_float97_batch_tiles(
-        &mut prepared_tiles,
-        options,
-        scratch,
-        accelerator,
-        &mut timings,
-    )?;
+    let (batch_count, transformed_components) =
+        transform(&mut prepared_tiles, scratch, &mut timings)?;
     let transform_us = transform_start.elapsed().as_micros();
     timings.jpeg_dct_extract_us = extract_us;
     timings.dct_to_wavelet_total_us = transform_us;
@@ -281,12 +224,7 @@ pub(super) fn jpeg_float97_tile_batch_to_htj2k_with_scratch<
     let mut encode_external = HostLiveBudget::process_cap();
     encode_external.add_bytes(scratch.retained_bytes()?)?;
     encode_external.add_bytes(tile_results.retained_slot_bytes()?)?;
-    let encoded_tiles = encode_float97_prepared_tiles(
-        prepared_tiles,
-        options,
-        encode_accelerator,
-        encode_external.live_bytes(),
-    )?;
+    let encoded_tiles = encode(prepared_tiles, encode_external.live_bytes())?;
     for (tile_index, encoded) in encoded_tiles {
         add_encode_timing_counters_from_result(&mut timings, &encoded);
         tile_results.insert(tile_index, encoded)?;
@@ -300,15 +238,21 @@ pub(super) fn jpeg_float97_tile_batch_to_htj2k_with_scratch<
                 .as_ref()
                 .map_or(Ok(0), encoded_transcode_retained_bytes)
         })?;
+    let (reversible_dwt53_batches, reversible_dwt53_batch_jobs) =
+        if options.coefficient_path == JpegToHtj2kCoefficientPath::IntegerDirect53 {
+            (batch_count, transformed_components)
+        } else {
+            (0, 0)
+        };
     Ok(batch_output(
         output_tiles,
         BatchTranscodeReport {
             tile_count,
             successful_tiles: 0,
             failed_tiles: 0,
-            transformed_components: dwt97_batch_jobs,
-            reversible_dwt53_batches: 0,
-            reversible_dwt53_batch_jobs: 0,
+            transformed_components,
+            reversible_dwt53_batches,
+            reversible_dwt53_batch_jobs,
             extract_us,
             transform_us,
             encode_us,

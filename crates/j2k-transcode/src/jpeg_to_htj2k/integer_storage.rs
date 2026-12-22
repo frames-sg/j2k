@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{idct_islow_block, validate_component_block_grid, JpegDctComponent, JpegToHtj2kError};
+use super::{
+    cap_overflow, idct_islow_block, validate_component_block_grid, JpegDctComponent,
+    JpegToHtj2kError,
+};
 use crate::allocation::try_vec_filled;
 
 pub(super) fn idct_component_samples_i32(
@@ -55,11 +58,4 @@ pub(super) fn validate_band_len(
         ));
     }
     Ok(())
-}
-
-fn cap_overflow() -> JpegToHtj2kError {
-    JpegToHtj2kError::MemoryCapExceeded {
-        requested: usize::MAX,
-        cap: j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
-    }
 }

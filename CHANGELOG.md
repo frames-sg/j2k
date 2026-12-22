@@ -128,6 +128,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   grid in samples. The JPEG-to-HTJ2K transcoder reports unsupported lossless
   JPEG input before estimating memory for DCT blocks.
 
+- TIFF JPEG tile preparation now accepts empty quantization and Huffman
+  table segments and rejects zero quantization values, as the decoder does.
+  It checks the frame and the tables together in one pass over the header.
+
 - TIFF JPEG tiles with fill bytes before the end marker now pass restart
   validation. Scan ranges exclude fill bytes before a marker or at the
   end of the input. For tiles with valid dimensions, preparation reads
@@ -243,6 +247,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   PCRL or CPRL order when no precinct sizes are set. Previously, validation
   could reject the output, and unchecked streams could decode incorrectly.
   Re-encode affected images from the originals.
+
+- JPEG-to-HTJ2K transcoding rejects decreasing layer byte targets, invalid
+  precincts, and invalid reversible code-block sizes before transforming the
+  image.
 
 - `j2k-codec-math` exposes the JPEG Annex K quantization tables and the HTJ2K
   significance-propagation masks.

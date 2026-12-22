@@ -134,36 +134,52 @@ pub(super) fn prequantized97_retained_bytes(
     Ok(budget.live_bytes())
 }
 
-fn dwt53_retained_bytes(output: &J2kForwardDwt53Output) -> Result<usize, JpegToHtj2kError> {
-    let mut budget = HostLiveBudget::process_cap();
-    budget.add_capacity::<f32>(output.ll.capacity())?;
-    budget.add_capacity::<super::J2kForwardDwt53Level>(output.levels.capacity())?;
-    for level in &output.levels {
-        for capacity in [
-            level.hl.capacity(),
-            level.lh.capacity(),
-            level.hh.capacity(),
-        ] {
-            budget.add_capacity::<f32>(capacity)?;
+macro_rules! dwt_retained_bytes {
+    ($name:ident, $output:ty, $level:ty) => {
+        pub(super) fn $name(output: &$output) -> Result<usize, JpegToHtj2kError> {
+            let mut budget = HostLiveBudget::process_cap();
+            add_dwt_retained_bytes::<$level>(
+                &mut budget,
+                output.ll.capacity(),
+                output.levels.capacity(),
+                output.levels.iter().map(|level| {
+                    [
+                        level.hl.capacity(),
+                        level.lh.capacity(),
+                        level.hh.capacity(),
+                    ]
+                }),
+            )?;
+            Ok(budget.live_bytes())
         }
-    }
-    Ok(budget.live_bytes())
+    };
 }
 
-fn dwt97_retained_bytes(output: &J2kForwardDwt97Output) -> Result<usize, JpegToHtj2kError> {
-    let mut budget = HostLiveBudget::process_cap();
-    budget.add_capacity::<f32>(output.ll.capacity())?;
-    budget.add_capacity::<super::J2kForwardDwt97Level>(output.levels.capacity())?;
-    for level in &output.levels {
-        for capacity in [
-            level.hl.capacity(),
-            level.lh.capacity(),
-            level.hh.capacity(),
-        ] {
+dwt_retained_bytes!(
+    dwt53_retained_bytes,
+    J2kForwardDwt53Output,
+    super::J2kForwardDwt53Level
+);
+dwt_retained_bytes!(
+    dwt97_retained_bytes,
+    J2kForwardDwt97Output,
+    super::J2kForwardDwt97Level
+);
+
+pub(super) fn add_dwt_retained_bytes<L>(
+    budget: &mut HostLiveBudget,
+    ll_capacity: usize,
+    levels_capacity: usize,
+    level_band_capacities: impl Iterator<Item = [usize; 3]>,
+) -> Result<(), JpegToHtj2kError> {
+    budget.add_capacity::<f32>(ll_capacity)?;
+    budget.add_capacity::<L>(levels_capacity)?;
+    for capacities in level_band_capacities {
+        for capacity in capacities {
             budget.add_capacity::<f32>(capacity)?;
         }
     }
-    Ok(budget.live_bytes())
+    Ok(())
 }
 
 pub(super) fn encoded_transcode_retained_bytes(

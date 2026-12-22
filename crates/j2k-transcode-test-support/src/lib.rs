@@ -9,10 +9,13 @@ pub mod corpus_validation;
 pub mod dct53_1d;
 pub mod dct53_multilevel;
 mod dwt_diff;
-mod move_only;
+mod stage_accelerator;
 pub mod transcode97_matrix;
 
 pub use canonical97::{canonical_dwt97_from_blocks, canonical_prequantized_component_from_dwt97};
+pub use stage_accelerator::{
+    canonical_codeblock_component, compact_component, encode_component, CanonicalStageAccelerator,
+};
 
 use j2k_transcode::{
     htj2k97_subband_delta, htj2k97_subband_total_bitplanes, Dwt97TwoDimensional,

@@ -132,7 +132,7 @@ pub struct PreencodedHtj2k97CompactBatchGroups {
     pub groups: Vec<Vec<PreencodedHtj2k97CompactComponent>>,
 }
 
-crate::move_only::assert_move_only!(
+j2k_types::assert_move_only!(
     PreencodedHtj2k97CompactBatch,
     PreencodedHtj2k97CompactBatchGroups,
 );
@@ -355,11 +355,40 @@ pub enum TranscodeStageDispatchMode {
 }
 
 impl TranscodeStageDispatchMode {
+    /// Default minimum job count before Auto mode offers a same-geometry transform batch to a GPU.
+    #[doc(hidden)]
+    pub const DEFAULT_GPU_AUTO_BATCH_MIN_JOBS: usize = 32;
+
+    /// Default minimum total sample count before Auto mode offers a same-geometry transform batch to a GPU.
+    #[doc(hidden)]
+    pub const DEFAULT_GPU_AUTO_BATCH_MIN_SAMPLES: usize =
+        224 * 224 * Self::DEFAULT_GPU_AUTO_BATCH_MIN_JOBS;
+
     /// Whether this mode allows scalar fallback for recoverable backend
     /// declines.
     #[must_use]
     pub const fn is_auto(self) -> bool {
         matches!(self, Self::Auto)
+    }
+
+    /// Apply the shared job-count and total-sample thresholds for GPU batches.
+    #[doc(hidden)]
+    pub fn declines_batch(
+        self,
+        job_count: usize,
+        dimensions: impl IntoIterator<Item = (usize, usize)>,
+        minimum_jobs: usize,
+        minimum_samples: usize,
+    ) -> bool {
+        if !self.is_auto() || job_count < minimum_jobs {
+            return self.is_auto();
+        }
+        let total_samples = dimensions
+            .into_iter()
+            .fold(0usize, |total, (width, height)| {
+                total.saturating_add(width.saturating_mul(height))
+            });
+        total_samples < minimum_samples
     }
 
     /// Outcome for a job that the backend cannot serve because it is
@@ -390,6 +419,28 @@ impl TranscodeStageDispatchMode {
             Ok(None)
         } else {
             Err(error.into())
+        }
+    }
+
+    /// Finish one backend dispatch, recording the handled counter on success
+    /// and applying this mode's recovery policy on failure.
+    #[doc(hidden)]
+    pub fn finish_dispatch<T, E>(
+        self,
+        counters: &mut DctToWaveletStageCounters,
+        event: DctToWaveletStageCounterEvent,
+        result: Result<T, E>,
+        is_recoverable: impl FnOnce(&E) -> bool,
+    ) -> Result<Option<T>, TranscodeStageError>
+    where
+        E: Into<TranscodeStageError>,
+    {
+        match result {
+            Ok(output) => {
+                counters.record(event, 1);
+                Ok(Some(output))
+            }
+            Err(error) => self.recover(error, is_recoverable),
         }
     }
 }

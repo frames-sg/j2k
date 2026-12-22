@@ -61,13 +61,21 @@ pub use self::report::{
 mod error;
 use self::error::{dct53_transform_error, dct97_transform_error, map_encode_error};
 pub use self::error::{Htj2kEncodeError, Htj2kEncodeErrorKind, JpegToHtj2kError};
+mod native_rules;
 mod validation;
 use self::validation::{
     check_accelerator_precision, component_sampling_for_jpeg, decomposition_levels_for_components,
-    validate_component_block_grid, validate_transcode_options,
+    validate_component_block_grid, validate_image_encode_options, validate_transcode_options,
 };
 mod workspace;
 use self::workspace::validate_jpeg_transcode_workspace;
+
+fn cap_overflow() -> JpegToHtj2kError {
+    JpegToHtj2kError::MemoryCapExceeded {
+        requested: usize::MAX,
+        cap: j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
+    }
+}
 mod scratch;
 use self::scratch::JpegToHtj2kScratch;
 mod output;
@@ -79,8 +87,8 @@ use self::live_budget::{
 };
 mod component_plan;
 use self::component_plan::{
-    integer_dct_job_for_component, transcode_component_batch, transcode_path_name,
-    ComponentBatchRequest, ComponentTranscodeBatch, PrecomputedComponentBatch,
+    integer_dct_job_for_component, integer_wavelets_from_jobs, transcode_component_batch,
+    transcode_path_name, ComponentBatchRequest, ComponentTranscodeBatch, PrecomputedComponentBatch,
 };
 mod component_groups;
 use self::component_groups::same_geometry_component_groups;

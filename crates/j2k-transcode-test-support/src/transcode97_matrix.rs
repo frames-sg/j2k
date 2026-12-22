@@ -6,11 +6,17 @@
 //! grayscale, 4:4:4, 4:2:2 and 4:2:0 sampling, odd and single-block-row
 //! sizes, restart intervals, one axis above the 1024-sample staged GPU limit,
 //! and decomposition-level, code-block and quality-layer variants.
+//!
+//! [`ROUTE_VARIANTS`] adds the encode options that send the coefficients down
+//! different native encoder routes: explicit component sampling, an explicit
+//! whole-image tile, byte targets and packet markers. They are not byte-pinned;
+//! every backend must match the CPU for them.
 
 use j2k_jpeg::{
-    encode_jpeg_baseline, JpegBackend, JpegEncodeOptions, JpegSamples, JpegSubsampling,
+    encode_jpeg_baseline, Decoder, JpegBackend, JpegEncodeOptions, JpegSamples, JpegSubsampling,
 };
-use j2k_transcode::JpegToHtj2kOptions;
+use j2k_transcode::{htj2k97_subband_total_bitplanes, Htj2k97CodeBlockOptions, JpegToHtj2kOptions};
+use j2k_types::J2kSubBandType;
 
 /// One 8-bit baseline JPEG input.
 pub struct MatrixJpeg {
@@ -34,7 +40,32 @@ pub struct MatrixVariant {
     pub scale: f32,
     /// Quality layers; more than one selects the native precomputed route.
     pub layers: u8,
+    /// Encode options that select a native encoder route.
+    pub route: RouteOptions,
 }
+
+/// Encode options that change which native coefficient route encodes a
+/// variant. The default changes nothing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RouteOptions {
+    /// Request the JPEG's own component sampling explicitly.
+    pub explicit_sampling: bool,
+    /// Request one tile covering the whole image. The encoder takes this
+    /// only for unit-sampled components, so [`matrix_options_for`] skips
+    /// subsampled JPEGs.
+    pub whole_image_tile: bool,
+    /// Cumulative byte targets, one per quality layer, or none.
+    pub byte_targets: &'static [u64],
+    /// Write PLT, SOP and EPH markers.
+    pub packet_markers: bool,
+}
+
+const NO_ROUTE_OPTIONS: RouteOptions = RouteOptions {
+    explicit_sampling: false,
+    whole_image_tile: false,
+    byte_targets: &[],
+    packet_markers: false,
+};
 
 /// The option variants every backend must reproduce.
 pub const MATRIX_VARIANTS: [MatrixVariant; 4] = [
@@ -44,6 +75,7 @@ pub const MATRIX_VARIANTS: [MatrixVariant; 4] = [
         code_block_exp: (4, 4),
         scale: 1.9,
         layers: 1,
+        route: NO_ROUTE_OPTIONS,
     },
     MatrixVariant {
         name: "levels3_cb32x16",
@@ -51,6 +83,7 @@ pub const MATRIX_VARIANTS: [MatrixVariant; 4] = [
         code_block_exp: (3, 2),
         scale: 1.9,
         layers: 1,
+        route: NO_ROUTE_OPTIONS,
     },
     MatrixVariant {
         name: "levels5_scale1",
@@ -58,6 +91,7 @@ pub const MATRIX_VARIANTS: [MatrixVariant; 4] = [
         code_block_exp: (4, 4),
         scale: 1.0,
         layers: 1,
+        route: NO_ROUTE_OPTIONS,
     },
     MatrixVariant {
         name: "levels2_layers2",
@@ -65,13 +99,91 @@ pub const MATRIX_VARIANTS: [MatrixVariant; 4] = [
         code_block_exp: (4, 4),
         scale: 1.9,
         layers: 2,
+        route: NO_ROUTE_OPTIONS,
+    },
+];
+
+/// Variants that send the coefficients down each native encoder route.
+///
+/// One layer with explicit sampling or packet markers takes the prequantized or
+/// preencoded route (packet markers keep a device HT encoder off the compact
+/// route); an explicit tile, byte targets or more layers take the precomputed
+/// route.
+pub const ROUTE_VARIANTS: [MatrixVariant; 5] = [
+    MatrixVariant {
+        name: "explicit_sampling",
+        levels: 1,
+        code_block_exp: (4, 4),
+        scale: 1.9,
+        layers: 1,
+        route: RouteOptions {
+            explicit_sampling: true,
+            ..NO_ROUTE_OPTIONS
+        },
+    },
+    MatrixVariant {
+        name: "packet_markers",
+        levels: 1,
+        code_block_exp: (4, 4),
+        scale: 1.9,
+        layers: 1,
+        route: RouteOptions {
+            packet_markers: true,
+            ..NO_ROUTE_OPTIONS
+        },
+    },
+    MatrixVariant {
+        name: "whole_image_tile_levels2",
+        levels: 2,
+        code_block_exp: (4, 4),
+        scale: 1.9,
+        layers: 1,
+        route: RouteOptions {
+            whole_image_tile: true,
+            explicit_sampling: true,
+            ..NO_ROUTE_OPTIONS
+        },
+    },
+    MatrixVariant {
+        name: "byte_target",
+        levels: 1,
+        code_block_exp: (4, 4),
+        scale: 1.9,
+        layers: 1,
+        route: RouteOptions {
+            byte_targets: &[4096],
+            ..NO_ROUTE_OPTIONS
+        },
+    },
+    MatrixVariant {
+        name: "levels2_layers2_targets_markers",
+        levels: 2,
+        code_block_exp: (4, 4),
+        scale: 1.9,
+        layers: 2,
+        route: RouteOptions {
+            byte_targets: &[2048, 16_384],
+            packet_markers: true,
+            explicit_sampling: true,
+            ..NO_ROUTE_OPTIONS
+        },
     },
 ];
 
 /// [`JpegToHtj2kOptions::lossy_97`] with `variant` applied; the precision is
 /// left at its default.
+///
+/// # Panics
+///
+/// Panics for a variant with an explicit sampling or tile, which depend on
+/// the JPEG; use [`matrix_options_for`].
 #[must_use]
 pub fn matrix_options(variant: MatrixVariant) -> JpegToHtj2kOptions {
+    assert!(
+        !variant.route.explicit_sampling && !variant.route.whole_image_tile,
+        "variant {} depends on the JPEG; use matrix_options_for",
+        variant.name
+    );
     let mut options = JpegToHtj2kOptions::lossy_97();
     options.encode_options.num_decomposition_levels = variant.levels;
     options.encode_options.code_block_width_exp = variant.code_block_exp.0;
@@ -79,6 +191,98 @@ pub fn matrix_options(variant: MatrixVariant) -> JpegToHtj2kOptions {
     options.encode_options.irreversible_quantization_scale = variant.scale;
     options.encode_options.num_layers = variant.layers;
     options
+        .encode_options
+        .quality_layer_byte_targets
+        .extend_from_slice(variant.route.byte_targets);
+    let markers = variant.route.packet_markers;
+    options.encode_options.write_plt = markers;
+    options.encode_options.write_sop = markers;
+    options.encode_options.write_eph = markers;
+    options
+}
+
+/// [`matrix_options`] for one JPEG, with its own sampling and size where the
+/// variant asks for them.
+///
+/// `None` when the encoder takes the
+/// variant for no JPEG of this kind: an explicit tile with subsampled
+/// components.
+///
+/// # Panics
+///
+/// Panics if the JPEG header cannot be read.
+#[must_use]
+pub fn matrix_options_for(variant: MatrixVariant, jpeg: &[u8]) -> Option<JpegToHtj2kOptions> {
+    let info = Decoder::inspect(jpeg).expect("matrix JPEG header");
+    let sampling = info
+        .sampling
+        .components()
+        .iter()
+        .map(|&(h, v)| (info.sampling.max_h / h, info.sampling.max_v / v))
+        .collect::<Vec<_>>();
+    if variant.route.whole_image_tile && sampling.iter().any(|&factors| factors != (1, 1)) {
+        return None;
+    }
+    let mut options = matrix_options(MatrixVariant {
+        route: RouteOptions {
+            explicit_sampling: false,
+            whole_image_tile: false,
+            ..variant.route
+        },
+        ..variant
+    });
+    if variant.route.explicit_sampling {
+        options.encode_options.component_sampling = Some(sampling);
+    }
+    if variant.route.whole_image_tile {
+        options.encode_options.tile_size = Some(info.dimensions);
+    }
+    Some(options)
+}
+
+/// The largest power-of-two fraction of one at which a one-level
+/// [`JpegToHtj2kOptions::lossy_97`] transcode of 8-bit samples first needs
+/// `bitplanes` coded bitplanes in some subband.
+///
+/// # Panics
+///
+/// Panics if no such scale exists, for example when `bitplanes` exceeds what
+/// the step exponent can signal.
+#[must_use]
+pub fn lossy_97_scale_needing_bitplanes(bitplanes: u8) -> f32 {
+    let encode = JpegToHtj2kOptions::lossy_97().encode_options;
+    let mut options = Htj2k97CodeBlockOptions {
+        bit_depth: 8,
+        guard_bits: encode.guard_bits.max(2),
+        code_block_width_exp: encode.code_block_width_exp,
+        code_block_height_exp: encode.code_block_height_exp,
+        irreversible_quantization_scale: 1.0,
+        irreversible_quantization_subband_scales: encode.irreversible_quantization_subband_scales,
+    };
+    loop {
+        let most = [
+            J2kSubBandType::LowLow,
+            J2kSubBandType::HighLow,
+            J2kSubBandType::LowHigh,
+            J2kSubBandType::HighHigh,
+        ]
+        .map(|subband| htj2k97_subband_total_bitplanes(options, subband))
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+        if most >= bitplanes {
+            assert_eq!(
+                most, bitplanes,
+                "halving the scale skipped {bitplanes} bitplanes"
+            );
+            return options.irreversible_quantization_scale;
+        }
+        options.irreversible_quantization_scale *= 0.5;
+        assert!(
+            options.irreversible_quantization_scale > 0.0,
+            "no scale needs {bitplanes} bitplanes"
+        );
+    }
 }
 
 /// The JPEG inputs every backend must reproduce.

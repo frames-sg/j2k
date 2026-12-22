@@ -1,16 +1,80 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use j2k_native::EncodeError;
+
+use super::batch::htj2k97_codeblock_options;
+use super::native_rules::{validate_encode_options, validate_image_options};
 use super::{
-    DctToWaveletStageAccelerator, JpegDctComponent, JpegToHtj2kCoefficientPath, JpegToHtj2kError,
-    JpegToHtj2kOptions,
+    map_encode_error, DctToWaveletStageAccelerator, JpegDctComponent, JpegToHtj2kCoefficientPath,
+    JpegToHtj2kError, JpegToHtj2kOptions,
 };
 use crate::allocation::{
     checked_add_allocation_bytes, checked_allocation_bytes, try_vec_with_capacity,
 };
+use crate::htj2k97_codeblock_oracle::validate_htj2k97_levels;
+use crate::{validate_htj2k97_codeblock_options, Htj2k97CodeBlockOptionsError};
 
+/// Reject options before any JPEG is read: the transcoder's own limits, then
+/// the native encoder's rules every coefficient route applies.
 pub(super) fn validate_transcode_options(
     options: &JpegToHtj2kOptions,
 ) -> Result<(), JpegToHtj2kError> {
+    validate_transcoder_limits(options)?;
+    validate_encode_options(&options.encode_options)?;
+    if is_irreversible_97(options) {
+        validate_htj2k97_codeblock_options(htj2k97_codeblock_options(&options.encode_options))
+            .map_err(htj2k97_codeblock_options_error)?;
+    }
+    Ok(())
+}
+
+/// Reject, before any transform, what the native encoder would refuse for
+/// this image on every coefficient route: a requested sampling other than
+/// the JPEG's, an explicit tile that is not one whole-image tile of
+/// unit-sampled components, and 9/7 steps that need more bitplanes than an
+/// HTJ2K code-block carries at the image's decomposition depth.
+pub(super) fn validate_image_encode_options(
+    options: &JpegToHtj2kOptions,
+    width: u32,
+    height: u32,
+    sampling: &[(u8, u8)],
+    decomposition_levels: u8,
+) -> Result<(), JpegToHtj2kError> {
+    validate_image_options(
+        &options.encode_options,
+        width,
+        height,
+        sampling,
+        decomposition_levels,
+    )?;
+    if is_irreversible_97(options) {
+        validate_htj2k97_levels(
+            htj2k97_codeblock_options(&options.encode_options),
+            decomposition_levels,
+        )
+        .map_err(htj2k97_codeblock_options_error)?;
+    }
+    Ok(())
+}
+
+/// The native encoder refuses 9/7 code-block options outside the shared
+/// validator's limits as invalid input; every path reports them that way.
+pub(super) fn htj2k97_codeblock_options_error(
+    error: Htj2k97CodeBlockOptionsError,
+) -> JpegToHtj2kError {
+    map_encode_error(EncodeError::InvalidInput {
+        what: error.reason(),
+    })
+}
+
+fn is_irreversible_97(options: &JpegToHtj2kOptions) -> bool {
+    matches!(
+        options.coefficient_path,
+        JpegToHtj2kCoefficientPath::FloatDirectLinear97
+    )
+}
+
+fn validate_transcoder_limits(options: &JpegToHtj2kOptions) -> Result<(), JpegToHtj2kError> {
     validate_option_allocation(options)?;
     if !options.encode_options.use_ht_block_coding {
         return Err(JpegToHtj2kError::Unsupported(

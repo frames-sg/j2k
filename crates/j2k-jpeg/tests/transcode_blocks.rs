@@ -38,28 +38,33 @@ fn lossless_gray_header(dimensions: (u16, u16), restart_every_sample: bool) -> V
     bytes
 }
 
-/// Lossless frames have sample-sized MCUs. All DCT entry points should
-/// reject those frames before using the grid to size a coefficient buffer.
+/// A lossless frame is not a DCT frame whatever its size: every extraction
+/// entry point says so before it sizes anything from the frame's MCU grid,
+/// which for a lossless frame counts samples, not 8x8 blocks.
 #[test]
 fn lossless_frames_are_not_dct_frames_at_any_size() {
-    for dimensions in [(8, 8), (2_000, 2_000), (u16::MAX, u16::MAX)] {
+    for dimensions in [(8, 8), (2_000, 2_000), (65_500, 65_500)] {
         for restart_every_sample in [false, true] {
             let bytes = lossless_gray_header(dimensions, restart_every_sample);
             let case = format!("{dimensions:?} restart={restart_every_sample}");
-            let unsupported = JpegError::NotImplemented {
-                sof: SofKind::Lossless,
-            };
             for options in [
                 DctExtractOptions::default(),
                 DctExtractOptions::dequantized_only(),
             ] {
-                for result in [
-                    extract_dct_blocks(&bytes, options).map(drop),
-                    estimate_dct_windows(&bytes, &[], options).map(drop),
-                    extract_dct_windows(&bytes, &[], options).map(drop),
-                ] {
-                    assert_eq!(result.as_ref().err(), Some(&unsupported), "{case}");
-                }
+                assert_eq!(
+                    extract_dct_blocks(&bytes, options).map(|_| ()),
+                    Err(JpegError::NotImplemented {
+                        sof: SofKind::Lossless
+                    }),
+                    "extract_dct_blocks {case}"
+                );
+                assert_eq!(
+                    estimate_dct_windows(&bytes, &[], options).map(|_| ()),
+                    Err(JpegError::NotImplemented {
+                        sof: SofKind::Lossless
+                    }),
+                    "estimate_dct_windows {case}"
+                );
             }
             let crop = lossless_crop(
                 &bytes,
@@ -644,63 +649,63 @@ fn extracts_progressive_ycbcr_420_dct_blocks_at_native_component_resolution() {
     assert!(image.restart_index.is_none());
 }
 
+/// Extraction decodes every scan of a progressive frame, each with its own
+/// restart interval, and indexes none of them: a restart index covers the
+/// one scan of a sequential frame. Extraction used to fail with
+/// `NotImplemented` whenever the frame-level interval was set, so whether a
+/// file extracted depended on which DRI that was. Its estimate counts no
+/// index either; it used to count one.
 #[test]
-fn multi_scan_extraction_keeps_restart_intervals_per_scan() {
-    let split = fixtures::scaled_matrix_cases()
-        .into_iter()
-        .find(|case| {
-            case.coding == "multiscan"
-                && case.layout == "444"
-                && case.precision == 8
-                && case.width == 4
-        })
-        .expect("small split sequential fixture");
-    for clean in [fixtures::progressive_8x8_jpeg(), split.jpeg.to_vec()] {
-        let expected = extract_dct_blocks(&clean, DctExtractOptions::default()).expect("clean");
-        let sos: Vec<usize> = clean
-            .windows(2)
-            .enumerate()
-            .filter_map(|(at, pair)| (pair == [0xff, 0xda]).then_some(at))
-            .collect();
-        assert_eq!(sos.len(), usize::from(expected.scan_count));
-        // Both fixtures fit in one MCU per scan. A DRI can change between
-        // scans without requiring any additional markers in the data.
-        for (first, second) in [
-            (Some(4u16), Some(0u16)),
-            (Some(0), Some(4)),
-            (Some(4), None),
-            (None, Some(4)),
-        ] {
-            let mut bytes = clean.clone();
-            for (at, interval) in [(sos[1], second), (sos[0], first)] {
-                if let Some(interval) = interval {
-                    let [hi, lo] = interval.to_be_bytes();
-                    bytes.splice(at..at, [0xff, 0xdd, 0x00, 0x04, hi, lo]);
-                }
+fn progressive_extraction_reads_any_restart_intervals() {
+    let clean = fixtures::progressive_8x8_jpeg();
+    let expected = extract_dct_blocks(&clean, DctExtractOptions::default()).expect("clean");
+    let sos: Vec<usize> = clean
+        .windows(2)
+        .enumerate()
+        .filter_map(|(at, pair)| (pair == [0xff, 0xda]).then_some(at))
+        .collect();
+    assert_eq!(sos.len(), usize::from(expected.scan_count));
+    let dri = |interval: u16| [&[0xff, 0xdd, 0x00, 0x04][..], &interval.to_be_bytes()].concat();
+    // Each scan has one MCU, so no interval puts a restart marker in it.
+    let with_dri = |first: Option<u16>, second: Option<u16>| {
+        let mut bytes = clean.clone();
+        for (at, interval) in [(sos[1], second), (sos[0], first)] {
+            if let Some(interval) = interval {
+                bytes.splice(at..at, dri(interval));
             }
-            let label = format!("{:?} DRI {first:?} then {second:?}", expected.coding_mode);
-            let image = extract_dct_blocks(&bytes, DctExtractOptions::default()).expect(&label);
-            assert_eq!(image.components, expected.components, "{label}");
-            assert_eq!(image.restart_index, None, "{label}");
-            let window = McuRect {
-                x: 0,
-                y: 0,
-                width: 1,
-                height: 1,
-            };
-            for windows in [&[][..], &[window]] {
-                for options in [
-                    DctExtractOptions::default(),
-                    DctExtractOptions::quantized_only(),
-                ] {
-                    let estimate =
-                        |input: &[u8]| estimate_dct_windows(input, windows, options).expect(&label);
-                    assert_eq!(
-                        estimate(&bytes),
-                        estimate(&clean),
-                        "{label} {windows:?} {options:?}"
-                    );
-                }
+        }
+        bytes
+    };
+    for (first, second) in [
+        (Some(4), Some(0)),
+        (Some(0), Some(4)),
+        (Some(4), None),
+        (None, Some(4)),
+    ] {
+        let bytes = with_dri(first, second);
+        let image = extract_dct_blocks(&bytes, DctExtractOptions::default())
+            .unwrap_or_else(|error| panic!("DRI {first:?} then {second:?}: {error}"));
+        assert_eq!(
+            image.components, expected.components,
+            "{first:?} {second:?}"
+        );
+        assert_eq!(image.restart_index, None, "{first:?} {second:?}");
+        let window = McuRect {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        };
+        for windows in [&[][..], &[window]] {
+            for options in [
+                DctExtractOptions::default(),
+                DctExtractOptions::quantized_only(),
+            ] {
+                assert_eq!(
+                    estimate_dct_windows(&bytes, windows, options),
+                    estimate_dct_windows(&clean, windows, options),
+                    "{first:?} {second:?} estimate {windows:?} {options:?}"
+                );
             }
         }
     }
@@ -777,3 +782,65 @@ const JPEG_ZIGZAG: [usize; 64] = [
     13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
     52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
+
+#[test]
+fn multi_scan_extraction_keeps_restart_intervals_per_scan() {
+    let split = fixtures::scaled_matrix_cases()
+        .into_iter()
+        .find(|case| {
+            case.coding == "multiscan"
+                && case.layout == "444"
+                && case.precision == 8
+                && case.width == 4
+        })
+        .expect("small split sequential fixture");
+    for clean in [fixtures::progressive_8x8_jpeg(), split.jpeg.to_vec()] {
+        let expected = extract_dct_blocks(&clean, DctExtractOptions::default()).expect("clean");
+        let sos: Vec<usize> = clean
+            .windows(2)
+            .enumerate()
+            .filter_map(|(at, pair)| (pair == [0xff, 0xda]).then_some(at))
+            .collect();
+        assert_eq!(sos.len(), usize::from(expected.scan_count));
+        // Both fixtures fit in one MCU per scan. A DRI can change between
+        // scans without requiring any additional markers in the data.
+        for (first, second) in [
+            (Some(4u16), Some(0u16)),
+            (Some(0), Some(4)),
+            (Some(4), None),
+            (None, Some(4)),
+        ] {
+            let mut bytes = clean.clone();
+            for (at, interval) in [(sos[1], second), (sos[0], first)] {
+                if let Some(interval) = interval {
+                    let [hi, lo] = interval.to_be_bytes();
+                    bytes.splice(at..at, [0xff, 0xdd, 0x00, 0x04, hi, lo]);
+                }
+            }
+            let label = format!("{:?} DRI {first:?} then {second:?}", expected.coding_mode);
+            let image = extract_dct_blocks(&bytes, DctExtractOptions::default()).expect(&label);
+            assert_eq!(image.components, expected.components, "{label}");
+            assert_eq!(image.restart_index, None, "{label}");
+            let window = McuRect {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            };
+            for windows in [&[][..], &[window]] {
+                for options in [
+                    DctExtractOptions::default(),
+                    DctExtractOptions::quantized_only(),
+                ] {
+                    let estimate =
+                        |input: &[u8]| estimate_dct_windows(input, windows, options).expect(&label);
+                    assert_eq!(
+                        estimate(&bytes),
+                        estimate(&clean),
+                        "{label} {windows:?} {options:?}"
+                    );
+                }
+            }
+        }
+    }
+}

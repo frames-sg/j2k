@@ -321,29 +321,60 @@ pub(super) fn integer_wavelets_for_component_group(
     for &component_index in group {
         jobs.push(integer_dct_job_for_component(&components[component_index])?);
     }
-    record_batch_attempt(timings, group.len());
+    integer_wavelets_from_jobs(
+        &jobs,
+        |_| decomposition_levels,
+        |index, scratch, accelerator, timings| {
+            integer_direct_wavelet_from_component(
+                &components[group[index]],
+                decomposition_levels,
+                scratch,
+                accelerator,
+                timings,
+            )
+        },
+        scratch,
+        accelerator,
+        timings,
+    )
+}
+
+pub(super) fn integer_wavelets_from_jobs<A: DctToWaveletStageAccelerator>(
+    jobs: &[DctGridToReversibleDwt53Job<'_>],
+    decomposition_levels: impl Fn(usize) -> u8,
+    mut fallback: impl FnMut(
+        usize,
+        &mut JpegToHtj2kScratch,
+        &mut A,
+        &mut TranscodeTimingReport,
+    ) -> Result<IntegerWavelet, JpegToHtj2kError>,
+    scratch: &mut JpegToHtj2kScratch,
+    accelerator: &mut A,
+    timings: &mut TranscodeTimingReport,
+) -> Result<Vec<IntegerWavelet>, JpegToHtj2kError> {
+    record_batch_attempt(timings, jobs.len());
     let accelerator_start = Instant::now();
     let accelerated_first_levels = accelerator
-        .dct_grid_to_reversible_dwt53_batch(&jobs)
+        .dct_grid_to_reversible_dwt53_batch(jobs)
         .map_err(JpegToHtj2kError::Accelerator)?;
     timings.dct_to_wavelet_accelerator_us = timings
         .dct_to_wavelet_accelerator_us
         .saturating_add(accelerator_start.elapsed().as_micros());
 
     if let Some(first_levels) = accelerated_first_levels {
-        if first_levels.len() != group.len() {
+        if first_levels.len() != jobs.len() {
             return Err(JpegToHtj2kError::Validation(
                 "reversible 5/3 batch accelerator returned wrong component count",
             ));
         }
-        timings.component_count = timings.component_count.saturating_add(group.len());
-        record_accelerator_dispatch(timings, group.len());
+        timings.component_count = timings.component_count.saturating_add(jobs.len());
+        record_accelerator_dispatch(timings, jobs.len());
         let decompose_start = Instant::now();
         let mut wavelets = try_vec_with_capacity(first_levels.len())?;
-        for first_level in first_levels {
+        for (index, first_level) in first_levels.into_iter().enumerate() {
             wavelets.push(integer_wavelet_from_first_level(
                 first_level,
-                decomposition_levels,
+                decomposition_levels(index),
             )?);
         }
         timings.dwt_decompose_us = timings
@@ -352,15 +383,9 @@ pub(super) fn integer_wavelets_for_component_group(
         return Ok(wavelets);
     }
 
-    let mut wavelets = try_vec_with_capacity(group.len())?;
-    for &component_index in group {
-        wavelets.push(integer_direct_wavelet_from_component(
-            &components[component_index],
-            decomposition_levels,
-            scratch,
-            accelerator,
-            timings,
-        )?);
+    let mut wavelets = try_vec_with_capacity(jobs.len())?;
+    for index in 0..jobs.len() {
+        wavelets.push(fallback(index, scratch, accelerator, timings)?);
     }
     Ok(wavelets)
 }

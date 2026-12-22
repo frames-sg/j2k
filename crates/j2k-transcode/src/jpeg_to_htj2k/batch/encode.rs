@@ -33,7 +33,7 @@ mod float97_input;
 use self::float97_input::{select_float97_batch_encoding, Float97BatchEncodingInput};
 
 type IndexedEncodedTile = (usize, Result<EncodedTranscode, JpegToHtj2kError>);
-type EncodedTileBatchResult = Result<Vec<IndexedEncodedTile>, JpegToHtj2kError>;
+pub(super) type EncodedTileBatchResult = Result<Vec<IndexedEncodedTile>, JpegToHtj2kError>;
 
 pub(in super::super) fn record_encode_dispatch_delta(
     timings: &mut TranscodeTimingReport,
@@ -70,47 +70,64 @@ pub(in super::super) fn add_encode_timing_counters_from_result(
         .saturating_add(tile.report.timings.htj2k_encode_packetization_dispatches);
 }
 
+macro_rules! encode_prepared_tile_batch {
+    (
+        $tiles:expr, $tile_type:ty, $options:expr, $accelerator:expr, $external:expr,
+        $nested:ident, $retained:ident, $encode:ident, $underflow:literal
+    ) => {{
+        let prepared_tiles = $tiles;
+        let mut output = try_vec_with_capacity(prepared_tiles.len())?;
+        let cpu_only = $accelerator.prefer_parallel_cpu_tile_encode();
+        let mut fixed_live = HostLiveBudget::process_cap();
+        fixed_live.add_bytes($external)?;
+        fixed_live.add_capacity::<$tile_type>(prepared_tiles.capacity())?;
+        fixed_live.add_capacity::<IndexedEncodedTile>(output.capacity())?;
+        let mut remaining_tiles = $nested(&prepared_tiles)?;
+        let mut completed_outputs = 0usize;
+        for prepared in prepared_tiles {
+            let tile_index = prepared.tile_index;
+            let tile_bytes = $retained(&prepared)?;
+            remaining_tiles = remaining_tiles
+                .checked_sub(tile_bytes)
+                .ok_or(JpegToHtj2kError::InternalInvariant { what: $underflow })?;
+            let tile_external = checked_batch_live_bytes(
+                fixed_live.live_bytes(),
+                remaining_tiles,
+                completed_outputs,
+                j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
+            )?;
+            let encoded = if cpu_only {
+                let mut cpu_accelerator = CpuOnlyJ2kEncodeStageAccelerator;
+                $encode(prepared, $options, &mut cpu_accelerator, tile_external)
+            } else {
+                $encode(prepared, $options, $accelerator, tile_external)
+            };
+            if let Ok(encoded) = encoded.as_ref() {
+                completed_outputs = checked_completed_output_bytes(completed_outputs, encoded)?;
+            }
+            output.push((tile_index, encoded));
+        }
+        Ok(output)
+    }};
+}
+
 pub(in super::super) fn encode_integer_prepared_tiles<E: J2kEncodeStageAccelerator>(
     prepared_tiles: Vec<IntegerBatchTile>,
     options: &JpegToHtj2kOptions,
     encode_accelerator: &mut E,
     external_live_bytes: usize,
 ) -> EncodedTileBatchResult {
-    let mut output = try_vec_with_capacity(prepared_tiles.len())?;
-    let cpu_only = encode_accelerator.prefer_parallel_cpu_tile_encode();
-    let mut fixed_live = HostLiveBudget::process_cap();
-    fixed_live.add_bytes(external_live_bytes)?;
-    fixed_live.add_capacity::<IntegerBatchTile>(prepared_tiles.capacity())?;
-    fixed_live.add_capacity::<IndexedEncodedTile>(output.capacity())?;
-    let mut remaining_tiles = integer_tiles_nested_bytes(&prepared_tiles)?;
-    let mut completed_outputs = 0usize;
-    for prepared in prepared_tiles {
-        let tile_index = prepared.tile_index;
-        let tile_bytes = integer_tile_retained_bytes(&prepared)?;
-        remaining_tiles =
-            remaining_tiles
-                .checked_sub(tile_bytes)
-                .ok_or(JpegToHtj2kError::InternalInvariant {
-                    what: "integer batch tile live-byte accounting underflowed",
-                })?;
-        let tile_external = checked_batch_live_bytes(
-            fixed_live.live_bytes(),
-            remaining_tiles,
-            completed_outputs,
-            j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
-        )?;
-        let encoded = if cpu_only {
-            let mut cpu_accelerator = CpuOnlyJ2kEncodeStageAccelerator;
-            encode_integer_batch_tile(prepared, options, &mut cpu_accelerator, tile_external)
-        } else {
-            encode_integer_batch_tile(prepared, options, encode_accelerator, tile_external)
-        };
-        if let Ok(encoded) = encoded.as_ref() {
-            completed_outputs = checked_completed_output_bytes(completed_outputs, encoded)?;
-        }
-        output.push((tile_index, encoded));
-    }
-    Ok(output)
+    encode_prepared_tile_batch!(
+        prepared_tiles,
+        IntegerBatchTile,
+        options,
+        encode_accelerator,
+        external_live_bytes,
+        integer_tiles_nested_bytes,
+        integer_tile_retained_bytes,
+        encode_integer_batch_tile,
+        "integer batch tile live-byte accounting underflowed"
+    )
 }
 
 pub(in super::super) fn encode_float97_prepared_tiles<E: J2kEncodeStageAccelerator>(
@@ -130,41 +147,17 @@ pub(in super::super) fn encode_float97_prepared_tiles<E: J2kEncodeStageAccelerat
         );
     }
 
-    let mut output = try_vec_with_capacity(prepared_tiles.len())?;
-    let cpu_only = encode_accelerator.prefer_parallel_cpu_tile_encode();
-    let mut fixed_live = HostLiveBudget::process_cap();
-    fixed_live.add_bytes(external_live_bytes)?;
-    fixed_live.add_capacity::<Float97BatchTile>(prepared_tiles.capacity())?;
-    fixed_live.add_capacity::<IndexedEncodedTile>(output.capacity())?;
-    let mut remaining_tiles = float97_tiles_nested_bytes(&prepared_tiles)?;
-    let mut completed_outputs = 0usize;
-    for prepared in prepared_tiles {
-        let tile_index = prepared.tile_index;
-        let tile_bytes = float97_tile_retained_bytes(&prepared)?;
-        remaining_tiles =
-            remaining_tiles
-                .checked_sub(tile_bytes)
-                .ok_or(JpegToHtj2kError::InternalInvariant {
-                    what: "9/7 batch tile live-byte accounting underflowed",
-                })?;
-        let tile_external = checked_batch_live_bytes(
-            fixed_live.live_bytes(),
-            remaining_tiles,
-            completed_outputs,
-            j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
-        )?;
-        let encoded = if cpu_only {
-            let mut cpu_accelerator = CpuOnlyJ2kEncodeStageAccelerator;
-            encode_float97_batch_tile(prepared, options, &mut cpu_accelerator, tile_external)
-        } else {
-            encode_float97_batch_tile(prepared, options, encode_accelerator, tile_external)
-        };
-        if let Ok(encoded) = encoded.as_ref() {
-            completed_outputs = checked_completed_output_bytes(completed_outputs, encoded)?;
-        }
-        output.push((tile_index, encoded));
-    }
-    Ok(output)
+    encode_prepared_tile_batch!(
+        prepared_tiles,
+        Float97BatchTile,
+        options,
+        encode_accelerator,
+        external_live_bytes,
+        float97_tiles_nested_bytes,
+        float97_tile_retained_bytes,
+        encode_float97_batch_tile,
+        "9/7 batch tile live-byte accounting underflowed"
+    )
 }
 
 fn checked_completed_output_bytes(
@@ -453,6 +446,7 @@ pub(in super::super) fn encode_float97_batch_tile<E: J2kEncodeStageAccelerator>(
     batch_external_bytes: usize,
 ) -> Result<EncodedTranscode, JpegToHtj2kError> {
     let Float97BatchTile {
+        tile_index,
         jpeg,
         decomposition_levels,
         all_unit_sampled,
@@ -504,39 +498,25 @@ pub(in super::super) fn encode_float97_batch_tile<E: J2kEncodeStageAccelerator>(
     );
     let encode_us = encode_start.elapsed().as_micros();
     timings.htj2k_encode_us = encode_us;
-    let float_reference_metrics = if options.validate_against_float_reference {
-        let mut metrics_external = native_external;
-        metrics_external.add_capacity::<u8>(codestream.capacity())?;
-        Some(error_metrics_i32_with_live_budget(
-            &float_validation_actual,
-            &float_validation_expected,
-            metrics_external.live_bytes(),
-            j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
-        )?)
-    } else {
-        None
-    };
-
-    Ok(EncodedTranscode {
-        codestream,
-        report: TranscodeReport {
+    if options.validate_against_float_reference {
+        native_external.add_capacity::<u8>(codestream.capacity())?;
+    }
+    precomputed::finish_float97_batch_record(
+        super::Float97PrecomputedBatchRecord {
+            tile_index,
             width,
             height,
             component_count,
-            components: component_reports,
-            float_reference_classification: float_reference_metrics
-                .as_ref()
-                .map(TranscodeValidationClassification::classify_metrics),
-            float_reference_metrics,
-            integer_reference_classification: None,
-            integer_reference_metrics: None,
             decomposition_levels,
-            coefficient_path: options.coefficient_path,
-            path: transcode_path_name(all_unit_sampled, options.coefficient_path),
-            extract_us: timings.jpeg_dct_extract_us,
-            transform_us: 0,
-            encode_us,
+            all_unit_sampled,
+            component_reports,
+            float_validation_actual,
+            float_validation_expected,
             timings,
         },
-    })
+        codestream,
+        options,
+        None,
+        native_external.live_bytes(),
+    )
 }

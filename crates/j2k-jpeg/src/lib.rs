@@ -3,7 +3,10 @@
 //! JPEG inspect, decode, and encode.
 //!
 //! The primary decode entry point is [`Decoder`]; start with
-//! [`Decoder::inspect`] for header-only parsing. The crate also has baseline,
+//! [`Decoder::inspect`] to read the headers without decoding: it parses
+//! through the first scan header, and for progressive and multi-scan images
+//! also counts the scans after it. [`Decoder::new`] reads on, so it can
+//! still reject a file that `inspect` accepts. The crate also has baseline,
 //! 12-bit extended, and lossless encoders, ICC profile helpers, and a dense
 //! batch decoder.
 

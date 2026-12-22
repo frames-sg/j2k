@@ -13,14 +13,18 @@ use crate::parse::scan::ParsedScan;
 use crate::parse::sof::FrameComponentValues;
 use crate::parse::tables::{HuffmanTables, ProgressiveTableState, QuantTables};
 
-/// Both modes validate the header through the first scan.
+/// How far a header walk goes and what it keeps. Both run the same code
+/// through the first scan header, so where both succeed they derive the
+/// same header fields of `Info`; only `Decode` reads on, and it can reject
+/// a stream for what follows the first scan header.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum HeaderWalk {
     /// Keep the tables, warnings, and scans decoding needs, and walk every
     /// scan of a progressive or split frame.
     Decode,
-    /// Validate tables without storing them, discard warnings, and count
-    /// later scans by their SOS markers without allocating.
+    /// Keep nothing and allocate nothing: tables are validated but not
+    /// stored, warnings are dropped, and the walk stops after the first
+    /// scan header. Later scans are counted by their SOS markers only.
     Inspect,
 }
 

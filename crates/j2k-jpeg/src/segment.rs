@@ -7,8 +7,9 @@ use crate::allocation::{
 };
 use crate::error::{JpegError, MarkerKind};
 use crate::info::{SamplingFactors, SofKind};
+use crate::parse::header::parse_dri_payload;
 use crate::parse::markers::{
-    check_soi, is_standalone_marker, next_entropy_marker, scan_data_end, EntropyMarker, ScanDataEnd,
+    check_soi, is_standalone_marker, scan_data_end, walk_restart_markers, ScanDataEnd,
 };
 use crate::parse::sof::parse_declared_sof;
 use alloc::vec::Vec;
@@ -158,8 +159,9 @@ impl AsRef<[u8]> for PreparedJpeg<'_> {
 
 /// Iterate over JPEG marker segments.
 ///
-/// After a scan, trailing fill bytes without a marker are treated as a
-/// missing end-of-image marker.
+/// A second SOI is an error. After a scan's entropy-coded data, the
+/// iteration ends with the input, inside `0xFF` fill bytes or not, as a
+/// stream without EOI.
 #[must_use]
 pub fn iter_segments(input: &[u8]) -> JpegSegmentIter<'_> {
     JpegSegmentIter {
@@ -182,6 +184,10 @@ pub const fn is_sof_marker(marker: u8) -> bool {
 
 /// Parse a Start-of-Frame payload.
 ///
+/// The decoder parses SOF with the same code, so this accepts and rejects the
+/// same payloads with the same errors. Sampling factors are reported as the
+/// frame declares them (see [`JpegSofInfo::sampling`]).
+///
 /// # Errors
 ///
 /// Returns an error when the marker or SOF payload is malformed.
@@ -203,7 +209,7 @@ pub(crate) fn parse_sof_info_allowing_zero_dimensions(
 ///
 /// Returns an error when the DRI payload length is not exactly two bytes.
 pub fn parse_dri(payload: &[u8]) -> Result<Option<u16>, JpegError> {
-    crate::parse::header::parse_dri_payload(payload, 0)
+    parse_dri_payload(payload, 0)
 }
 
 /// Find the first SOS header and scan data ranges.
@@ -410,27 +416,9 @@ fn validate_tile_scan(
     header: JpegSegment<'_>,
     opts: JpegTilePrepareOptions,
 ) -> Result<(), JpegError> {
-    if !opts.validate_restart_markers {
-        return Ok(());
-    }
-
-    let mut pos = header.payload_offset + header.payload.len();
-    let mut expected = 0u8;
-    while let Some(EntropyMarker::Marker {
-        code_pos,
-        code: code @ 0xd0..=0xd7,
-        ..
-    }) = next_entropy_marker(bytes, pos)
-    {
-        if code & 0x07 != expected {
-            return Err(JpegError::RestartMismatch {
-                offset: code_pos - 1,
-                expected,
-                found: code,
-            });
-        }
-        expected = (expected + 1) & 0x07;
-        pos = code_pos + 1;
+    if opts.validate_restart_markers {
+        let start = header.payload_offset + header.payload.len();
+        walk_restart_markers(&bytes[start..], start, |_, _| Ok(()))?;
     }
     Ok(())
 }
@@ -592,11 +580,16 @@ impl<'a> JpegSegmentIter<'a> {
         self.pos += 1;
 
         match marker {
+            0x00 => Err(JpegError::InvalidMarker {
+                offset: marker_offset,
+                marker,
+            }),
+            // The stream's SOI was read first; another is a duplicate.
             0xd8 => Err(JpegError::DuplicateMarker {
                 offset: marker_offset,
                 marker: MarkerKind::Soi,
             }),
-            code if is_standalone_marker(code) => {
+            marker if is_standalone_marker(marker) => {
                 if marker == 0xd9 {
                     self.finished = true;
                 }
@@ -607,10 +600,6 @@ impl<'a> JpegSegmentIter<'a> {
                     payload: &[],
                 })
             }
-            0x00 => Err(JpegError::InvalidMarker {
-                offset: marker_offset,
-                marker,
-            }),
             _ => {
                 if self.pos + 2 > self.input.len() {
                     return Err(JpegError::Truncated {

@@ -25,123 +25,92 @@ pub(super) struct ComponentWavelet97 {
     pub(super) levels: Vec<Dwt97TwoDimensional<f64>>,
 }
 
-pub(super) fn float_direct_wavelet_from_component(
-    component: &JpegDctComponent,
-    decomposition_levels: u8,
-    scratch: &mut JpegToHtj2kScratch,
-    accelerator: &mut impl DctToWaveletStageAccelerator,
-    timings: &mut TranscodeTimingReport,
-) -> Result<ComponentWavelet, JpegToHtj2kError> {
-    timings.component_count = timings.component_count.saturating_add(1);
-    let repack_start = Instant::now();
-    dct_blocks_to_8x8_f64_into(&component.dequantized_blocks, &mut scratch.dct_blocks_f64)?;
-    timings.jpeg_dct_repack_us = timings
-        .jpeg_dct_repack_us
-        .saturating_add(repack_start.elapsed().as_micros());
-    let blocks = &scratch.dct_blocks_f64;
-    let job = DctGridToDwt53Job {
-        blocks,
-        block_cols: component.block_cols as usize,
-        block_rows: component.block_rows as usize,
-        width: component.width as usize,
-        height: component.height as usize,
+macro_rules! float_direct_wavelet {
+    (
+        $name:ident -> $output:ty, $job:ident, $accelerate:ident, $grid:ident,
+        fallback: |$fallback_blocks:ident, $fallback_component:ident, $fallback_grid:ident| $fallback:expr,
+        decompose: |$bands:ident, $levels:ident, $decompose_grid:ident| $decompose:expr
+    ) => {
+        pub(super) fn $name(
+            component: &JpegDctComponent,
+            decomposition_levels: u8,
+            scratch: &mut JpegToHtj2kScratch,
+            accelerator: &mut impl DctToWaveletStageAccelerator,
+            timings: &mut TranscodeTimingReport,
+        ) -> Result<$output, JpegToHtj2kError> {
+            timings.component_count = timings.component_count.saturating_add(1);
+            let repack_start = Instant::now();
+            dct_blocks_to_8x8_f64_into(&component.dequantized_blocks, &mut scratch.dct_blocks_f64)?;
+            timings.jpeg_dct_repack_us = timings
+                .jpeg_dct_repack_us
+                .saturating_add(repack_start.elapsed().as_micros());
+            let (blocks, grid) = (&scratch.dct_blocks_f64, &mut scratch.$grid);
+            let job = $job {
+                blocks,
+                block_cols: component.block_cols as usize,
+                block_rows: component.block_rows as usize,
+                width: component.width as usize,
+                height: component.height as usize,
+            };
+            record_accelerator_attempt(timings, 1);
+            let accelerator_start = Instant::now();
+            let accelerated = accelerator
+                .$accelerate(job)
+                .map_err(JpegToHtj2kError::Accelerator)?;
+            timings.dct_to_wavelet_accelerator_us = timings
+                .dct_to_wavelet_accelerator_us
+                .saturating_add(accelerator_start.elapsed().as_micros());
+            let bands = if let Some(bands) = accelerated {
+                record_accelerator_dispatch(timings, 1);
+                bands
+            } else {
+                record_cpu_fallback(timings, 1);
+                let fallback_start = Instant::now();
+                let ($fallback_blocks, $fallback_component, $fallback_grid) =
+                    (blocks, component, &mut *grid);
+                let bands = $fallback;
+                timings.dct_to_wavelet_cpu_fallback_us = timings
+                    .dct_to_wavelet_cpu_fallback_us
+                    .saturating_add(fallback_start.elapsed().as_micros());
+                bands
+            };
+            let decompose_start = Instant::now();
+            let ($bands, $levels, $decompose_grid) =
+                (bands, usize::from(decomposition_levels), &mut *grid);
+            let wavelet = $decompose;
+            timings.dwt_decompose_us = timings
+                .dwt_decompose_us
+                .saturating_add(decompose_start.elapsed().as_micros());
+            Ok(wavelet)
+        }
     };
-    record_accelerator_attempt(timings, 1);
-    let accelerator_start = Instant::now();
-    let accelerated = accelerator
-        .dct_grid_to_dwt53(job)
-        .map_err(JpegToHtj2kError::Accelerator)?;
-    timings.dct_to_wavelet_accelerator_us = timings
-        .dct_to_wavelet_accelerator_us
-        .saturating_add(accelerator_start.elapsed().as_micros());
-    let bands = if let Some(bands) = accelerated {
-        record_accelerator_dispatch(timings, 1);
-        bands
-    } else {
-        record_cpu_fallback(timings, 1);
-        let fallback_start = Instant::now();
-        let bands = dct8x8_blocks_to_dwt53_float_linear_with_scratch(
-            blocks,
-            component.block_cols as usize,
-            component.block_rows as usize,
-            component.width as usize,
-            component.height as usize,
-            &mut scratch.dct53_grid,
-        )
-        .map_err(dct53_transform_error)?;
-        timings.dct_to_wavelet_cpu_fallback_us = timings
-            .dct_to_wavelet_cpu_fallback_us
-            .saturating_add(fallback_start.elapsed().as_micros());
-        bands
-    };
-    let decompose_start = Instant::now();
-    let wavelet = decompose_from_first_level(bands, usize::from(decomposition_levels))?;
-    timings.dwt_decompose_us = timings
-        .dwt_decompose_us
-        .saturating_add(decompose_start.elapsed().as_micros());
-    Ok(wavelet)
 }
 
-pub(super) fn float_direct_97_wavelet_from_component(
-    component: &JpegDctComponent,
-    decomposition_levels: u8,
-    scratch: &mut JpegToHtj2kScratch,
-    accelerator: &mut impl DctToWaveletStageAccelerator,
-    timings: &mut TranscodeTimingReport,
-) -> Result<ComponentWavelet97, JpegToHtj2kError> {
-    timings.component_count = timings.component_count.saturating_add(1);
-    let repack_start = Instant::now();
-    dct_blocks_to_8x8_f64_into(&component.dequantized_blocks, &mut scratch.dct_blocks_f64)?;
-    timings.jpeg_dct_repack_us = timings
-        .jpeg_dct_repack_us
-        .saturating_add(repack_start.elapsed().as_micros());
-    let blocks = &scratch.dct_blocks_f64;
-    let job = DctGridToDwt97Job {
-        blocks,
-        block_cols: component.block_cols as usize,
-        block_rows: component.block_rows as usize,
-        width: component.width as usize,
-        height: component.height as usize,
-    };
-    record_accelerator_attempt(timings, 1);
-    let accelerator_start = Instant::now();
-    let accelerated = accelerator
-        .dct_grid_to_dwt97(job)
-        .map_err(JpegToHtj2kError::Accelerator)?;
-    timings.dct_to_wavelet_accelerator_us = timings
-        .dct_to_wavelet_accelerator_us
-        .saturating_add(accelerator_start.elapsed().as_micros());
-    let bands = if let Some(bands) = accelerated {
-        record_accelerator_dispatch(timings, 1);
-        bands
-    } else {
-        record_cpu_fallback(timings, 1);
-        let fallback_start = Instant::now();
-        let bands = dct8x8_blocks_then_dwt97_float_with_scratch(
-            blocks,
-            component.block_cols as usize,
-            component.block_rows as usize,
-            component.width as usize,
-            component.height as usize,
-            &mut scratch.dct97_grid,
-        )
-        .map_err(dct97_transform_error)?;
-        timings.dct_to_wavelet_cpu_fallback_us = timings
-            .dct_to_wavelet_cpu_fallback_us
-            .saturating_add(fallback_start.elapsed().as_micros());
-        bands
-    };
-    let decompose_start = Instant::now();
-    let wavelet = decompose_97_from_first_level_with_scratch(
-        bands,
-        usize::from(decomposition_levels),
-        &mut scratch.dct97_grid,
-    )?;
-    timings.dwt_decompose_us = timings
-        .dwt_decompose_us
-        .saturating_add(decompose_start.elapsed().as_micros());
-    Ok(wavelet)
-}
+float_direct_wavelet!(
+    float_direct_wavelet_from_component -> ComponentWavelet,
+    DctGridToDwt53Job, dct_grid_to_dwt53, dct53_grid,
+    fallback: |blocks, component, grid| {
+        dct8x8_blocks_to_dwt53_float_linear_with_scratch(
+            blocks, component.block_cols as usize, component.block_rows as usize,
+            component.width as usize, component.height as usize, grid,
+        ).map_err(dct53_transform_error)?
+    },
+    decompose: |bands, levels, _grid| decompose_from_first_level(bands, levels)?
+);
+
+float_direct_wavelet!(
+    float_direct_97_wavelet_from_component -> ComponentWavelet97,
+    DctGridToDwt97Job, dct_grid_to_dwt97, dct97_grid,
+    fallback: |blocks, component, grid| {
+        dct8x8_blocks_then_dwt97_float_with_scratch(
+            blocks, component.block_cols as usize, component.block_rows as usize,
+            component.width as usize, component.height as usize, grid,
+        ).map_err(dct97_transform_error)?
+    },
+    decompose: |bands, levels, grid| {
+        decompose_97_from_first_level_with_scratch(bands, levels, grid)?
+    }
+);
 
 pub(super) fn float_reference_coefficients(
     component: &JpegDctComponent,

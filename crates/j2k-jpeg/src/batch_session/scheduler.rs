@@ -14,11 +14,15 @@
 use alloc::vec::Vec;
 use core::mem::size_of;
 use core::ops::Range;
+#[cfg(test)]
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
-use j2k_core::BatchInfrastructureError;
+use j2k_core::{
+    BatchInfrastructureError, DynamicBatchClaim as Claim, DynamicBatchJobs as DynamicJobs,
+    RetainedBatchPoolLease as PoolLease, RetainedBatchPools as BatchPools,
+};
 
 use super::allocation::{
     ensure_live_domains, try_vec_with_capacity, BatchPlan, JPEG_BATCH_METADATA_ALLOWANCE_BYTES,
@@ -83,11 +87,7 @@ impl BatchThreads {
     pub(super) fn on_pool(pool: rayon::ThreadPool) -> Self {
         Self {
             threads: WorkerThreads::Pool,
-            pool: Some(PoolLease {
-                pool: Some(pool),
-                pid: std::process::id(),
-                pools: None,
-            }),
+            pool: Some(PoolLease::from_pool(pool)),
         }
     }
 
@@ -139,16 +139,16 @@ where
                 worker: workers.len(),
                 available: workers.len(),
             })?;
-    let shared = DynamicJobs::new(jobs, &mut results, worker_count);
+    let shared = DynamicJobs::new(jobs, &mut results, worker_count)?;
     let run_worker = |worker: usize| {
         if let Some(slot) = workers.get(worker) {
-            shared.run_worker(worker, slot, &decode_chunk);
+            run_worker_claims(&shared, worker, slot, &decode_chunk);
         }
     };
     let pool = threads
         .pool
         .as_ref()
-        .and_then(|lease| lease.pool.as_ref())
+        .and_then(PoolLease::pool)
         // A Rayon worker waiting on the pool would run other jobs meanwhile.
         .filter(|_| worker_count > 1 && !on_rayon_worker());
     match (threads.threads, pool) {
@@ -213,306 +213,74 @@ fn run_spawned<T, R>(
     });
 }
 
-struct Unclaimed<'a, T, R> {
-    jobs: &'a mut [T],
-    results: &'a mut [BatchResultSlot<R>],
-    start: usize,
+fn run_worker_claims<T, R, F>(
+    shared: &DynamicJobs<'_, T, BatchResultSlot<R>>,
+    worker: usize,
+    slot: &Mutex<WorkerSlot>,
+    decode_chunk: &F,
+) where
+    F: Fn(
+        &mut WorkerSlot,
+        usize,
+        &mut [T],
+        &mut [BatchResultSlot<R>],
+    ) -> Result<(), BatchInfrastructureError>,
+{
+    // The worker holds its slot for the whole batch.
+    let mut guard = match lock_worker(slot) {
+        Ok(guard) => guard,
+        Err(error) => {
+            shared.fail(0, error);
+            return;
+        }
+    };
+    run_claims(shared, worker, &mut guard, decode_chunk);
+    drop(guard);
 }
 
-struct DynamicJobs<'a, T, R> {
-    unclaimed: Mutex<Unclaimed<'a, T, R>>,
-    workers: usize,
-    stop: AtomicBool,
-    failure: Mutex<Option<(usize, BatchInfrastructureError)>>,
-}
-
-impl<'a, T, R> DynamicJobs<'a, T, R> {
-    fn new(jobs: &'a mut [T], results: &'a mut [BatchResultSlot<R>], workers: usize) -> Self {
-        Self {
-            unclaimed: Mutex::new(Unclaimed {
-                jobs,
-                results,
-                start: 0,
-            }),
-            workers: workers.max(1),
-            stop: AtomicBool::new(false),
-            failure: Mutex::new(None),
-        }
-    }
-
-    /// Whether a worker starting now could still claim a job.
-    fn has_unclaimed(&self) -> bool {
-        !self.stop.load(Ordering::Acquire)
-            && !self
-                .unclaimed
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .jobs
-                .is_empty()
-    }
-
-    #[expect(
-        clippy::type_complexity,
-        reason = "a claim is its start index with its job and result slices"
-    )]
-    fn claim(&self) -> Option<(usize, &'a mut [T], &'a mut [BatchResultSlot<R>])> {
-        if self.stop.load(Ordering::Acquire) {
-            return None;
-        }
-        // Only slice splitting happens under this lock, which cannot panic.
-        let mut unclaimed = self
-            .unclaimed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let remaining = unclaimed.jobs.len().min(unclaimed.results.len());
-        if remaining == 0 {
-            return None;
-        }
-        let grain = (remaining / self.workers.saturating_mul(4)).clamp(1, remaining);
-        let (jobs, rest_jobs) = core::mem::take(&mut unclaimed.jobs).split_at_mut(grain);
-        let (results, rest_results) = core::mem::take(&mut unclaimed.results).split_at_mut(grain);
-        unclaimed.jobs = rest_jobs;
-        unclaimed.results = rest_results;
-        let start = unclaimed.start;
-        unclaimed.start = start + grain;
-        drop(unclaimed);
-        Some((start, jobs, results))
-    }
-
-    /// Record a failure: the one with the smallest claim start, except that
-    /// a panic outranks any other failure.
-    fn fail(&self, start: usize, error: BatchInfrastructureError) {
-        self.stop.store(true, Ordering::Release);
-        let panicked = matches!(error, BatchInfrastructureError::WorkerPanicked { .. });
-        let mut failure = self.failure.lock().unwrap_or_else(PoisonError::into_inner);
-        let replace = match failure.as_ref() {
-            None => true,
-            Some((first, kept)) => {
-                let kept_panic = matches!(kept, BatchInfrastructureError::WorkerPanicked { .. });
-                (panicked && !kept_panic) || (panicked == kept_panic && start < *first)
-            }
-        };
-        if replace {
-            *failure = Some((start, error));
-        }
-    }
-
-    fn run_worker<F>(&self, worker: usize, slot: &Mutex<WorkerSlot>, decode_chunk: &F)
-    where
-        F: Fn(
-            &mut WorkerSlot,
-            usize,
-            &mut [T],
-            &mut [BatchResultSlot<R>],
-        ) -> Result<(), BatchInfrastructureError>,
-    {
-        // The worker holds its slot for the whole batch.
-        let mut guard = match lock_worker(slot) {
-            Ok(guard) => guard,
-            Err(error) => {
-                self.fail(0, error);
+fn run_claims<T, R, F>(
+    shared: &DynamicJobs<'_, T, BatchResultSlot<R>>,
+    worker: usize,
+    slot: &mut WorkerSlot,
+    decode_chunk: &F,
+) where
+    F: Fn(
+        &mut WorkerSlot,
+        usize,
+        &mut [T],
+        &mut [BatchResultSlot<R>],
+    ) -> Result<(), BatchInfrastructureError>,
+{
+    while let Some(claim) = shared.claim() {
+        let Claim {
+            start,
+            jobs,
+            results,
+            ..
+        } = claim;
+        match catch_unwind(AssertUnwindSafe(|| {
+            decode_chunk(slot, start, jobs, results)
+        })) {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                shared.fail(start, error);
                 return;
             }
-        };
-        self.run_claims(worker, &mut guard, decode_chunk);
-        drop(guard);
-    }
-
-    fn run_claims<F>(&self, worker: usize, slot: &mut WorkerSlot, decode_chunk: &F)
-    where
-        F: Fn(
-            &mut WorkerSlot,
-            usize,
-            &mut [T],
-            &mut [BatchResultSlot<R>],
-        ) -> Result<(), BatchInfrastructureError>,
-    {
-        while let Some((start, jobs, results)) = self.claim() {
-            match catch_unwind(AssertUnwindSafe(|| {
-                decode_chunk(slot, start, jobs, results)
-            })) {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    self.fail(start, error);
-                    return;
-                }
-                Err(_) => {
-                    // The slot's decoder state may be half-updated.
-                    *slot = WorkerSlot::default();
-                    self.fail(start, BatchInfrastructureError::WorkerPanicked { worker });
-                    return;
-                }
+            Err(_) => {
+                // The slot's decoder state may be half-updated.
+                *slot = WorkerSlot::default();
+                shared.fail(start, BatchInfrastructureError::WorkerPanicked { worker });
+                return;
             }
         }
     }
-
-    fn finish(self) -> Result<(), BatchInfrastructureError> {
-        let failure = self
-            .failure
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, error)) = failure {
-            return Err(error);
-        }
-        let unclaimed = self
-            .unclaimed
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner);
-        if unclaimed.jobs.is_empty() {
-            Ok(())
-        } else {
-            Err(BatchInfrastructureError::MissingResult {
-                index: unclaimed.start,
-            })
-        }
-    }
 }
 
-/// Threads of one batch pool, and the workers a batch plans when the caller
-/// leaves the count to the codec: `RAYON_NUM_THREADS` when it is set to a
-/// positive number, as Rayon sizes its global pool, else one per core.
-pub(super) fn batch_pool_threads() -> usize {
-    // Read once, as Rayon reads it once for its global pool.
-    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *THREADS.get_or_init(|| {
-        std::env::var("RAYON_NUM_THREADS")
-            .ok()
-            .and_then(|threads| threads.trim().parse::<usize>().ok())
-            .filter(|&threads| threads > 0)
-            .unwrap_or_else(|| {
-                std::thread::available_parallelism().map_or(1, core::num::NonZeroUsize::get)
-            })
-    })
-}
-
-/// Most batch pools kept at once; more concurrent batches spawn threads.
 const MAX_BATCH_POOLS: usize = 4;
+static BATCH_POOLS: BatchPools = BatchPools::new("j2k-jpeg-batch", MAX_BATCH_POOLS);
 
-/// Batch pools, built on first use and kept for the process.
-static BATCH_POOLS: BatchPools = BatchPools::new();
-
-/// Idle pools and the count of pools built, for the process that built them.
-/// After a supported idle-parent fork, the child inherits idle pools without
-/// their threads; its first checkout discards them and starts over. This PID
-/// check cannot make a fork during active codec work safe because the child
-/// may inherit a scheduler mutex held by a vanished thread.
-struct BatchPools {
-    state: Mutex<PoolState>,
-}
-
-struct PoolState {
-    /// Process the idle pools and the count belong to; 0 before any pool.
-    pid: u32,
-    idle: Vec<rayon::ThreadPool>,
-    /// Pools built for `pid` and not dropped, idle or leased.
-    live: usize,
-}
-
-impl BatchPools {
-    const fn new() -> Self {
-        Self {
-            state: Mutex::new(PoolState {
-                pid: 0,
-                idle: Vec::new(),
-                live: 0,
-            }),
-        }
-    }
-
-    /// The pool state of process `pid`, discarding an idle forked parent's.
-    fn lock_for(&self, pid: u32) -> MutexGuard<'_, PoolState> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.pid != pid {
-            // Pools of another process have no threads here: dropping one
-            // would signal threads that don't exist, so they are leaked.
-            for pool in core::mem::take(&mut state.idle) {
-                core::mem::forget(pool);
-            }
-            state.pid = pid;
-            state.live = 0;
-        }
-        state
-    }
-
-    fn checkout(&'static self) -> Option<PoolLease> {
-        self.checkout_for(std::process::id())
-    }
-
-    /// An idle pool, or a new one while fewer than [`MAX_BATCH_POOLS`]
-    /// exist; `None` when every pool is in use or a new one cannot start.
-    fn checkout_for(&'static self, pid: u32) -> Option<PoolLease> {
-        let mut state = self.lock_for(pid);
-        if let Some(pool) = state.idle.pop() {
-            return Some(PoolLease {
-                pool: Some(pool),
-                pid,
-                pools: Some(self),
-            });
-        }
-        if state.live >= MAX_BATCH_POOLS {
-            return None;
-        }
-        state.live += 1;
-        drop(state);
-        let Ok(pool) = rayon::ThreadPoolBuilder::new()
-            .num_threads(batch_pool_threads())
-            .thread_name(|index| format!("j2k-jpeg-batch-{index}"))
-            .build()
-        else {
-            let mut state = self.lock_for(pid);
-            state.live = state.live.saturating_sub(1);
-            drop(state);
-            return None;
-        };
-        Some(PoolLease {
-            pool: Some(pool),
-            pid,
-            pools: Some(self),
-        })
-    }
-
-    /// Return a pool leased in process `pid`. One leased in another process
-    /// than the current state's is leaked instead (see [`Self::lock_for`]).
-    fn checkin(&self, pool: rayon::ThreadPool, pid: u32) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.pid != pid {
-            drop(state);
-            core::mem::forget(pool);
-            return;
-        }
-        if state.idle.try_reserve(1).is_ok() {
-            state.idle.push(pool);
-            return;
-        }
-        state.live = state.live.saturating_sub(1);
-        drop(state);
-        drop(pool);
-    }
-
-    #[cfg(test)]
-    fn live(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .live
-    }
-}
-
-/// A pool leased to one batch; returned to its pools when dropped.
-struct PoolLease {
-    pool: Option<rayon::ThreadPool>,
-    /// Process the lease was taken in.
-    pid: u32,
-    /// The pools the lease came from; `None` for a test pool.
-    pools: Option<&'static BatchPools>,
-}
-
-impl Drop for PoolLease {
-    fn drop(&mut self) {
-        if let (Some(pool), Some(pools)) = (self.pool.take(), self.pools) {
-            pools.checkin(pool, self.pid);
-        }
-    }
+pub(super) fn batch_pool_threads() -> usize {
+    j2k_core::batch_pool_threads()
 }
 
 pub(super) fn lock_worker(
@@ -899,34 +667,10 @@ mod tests {
     /// Pools of their own for one test, so leases of concurrent tests don't
     /// change what it sees.
     fn test_pools() -> &'static BatchPools {
-        Box::leak(Box::new(BatchPools::new()))
-    }
-
-    #[test]
-    fn concurrent_checkouts_never_build_more_than_the_limit() {
-        let pools = test_pools();
-        let barrier = std::sync::Barrier::new(12);
-        let leases = std::thread::scope(|scope| {
-            let handles = (0..12)
-                .map(|_| {
-                    scope.spawn(|| {
-                        barrier.wait();
-                        pools.checkout()
-                    })
-                })
-                .collect::<Vec<_>>();
-            handles
-                .into_iter()
-                .map(|handle| handle.join().expect("checkout thread"))
-                .collect::<Vec<_>>()
-        });
-        assert_eq!(
-            leases.iter().filter(|lease| lease.is_some()).count(),
-            MAX_BATCH_POOLS
-        );
-        assert_eq!(pools.live(), MAX_BATCH_POOLS);
-        drop(leases);
-        assert!(pools.checkout().is_some(), "an idle pool is leased again");
+        Box::leak(Box::new(BatchPools::new(
+            "j2k-jpeg-test-batch",
+            MAX_BATCH_POOLS,
+        )))
     }
 
     #[test]
@@ -960,22 +704,5 @@ mod tests {
             (1..=9).map(Some).collect::<Vec<_>>()
         );
         drop(held);
-    }
-
-    #[test]
-    fn pid_change_bookkeeping_discards_stale_pools_and_leases() {
-        // Synthetic process IDs exercise bookkeeping only. They do not model
-        // fork synchronization or show that forking during codec work is safe.
-        let pools = test_pools();
-        let parent = pools.checkout_for(1).expect("parent pool");
-        drop(parent);
-        // A stale lease must not re-enter the replacement process's pool set.
-        let held_at_fork = pools.checkout_for(1).expect("idle parent pool");
-        let child = pools.checkout_for(2).expect("child pool");
-        assert_eq!(pools.live(), 1, "the parent's pools no longer count");
-        drop(held_at_fork);
-        drop(child);
-        let _again = pools.checkout_for(2).expect("child pool again");
-        assert_eq!(pools.live(), 1, "the parent's lease was not taken back");
     }
 }

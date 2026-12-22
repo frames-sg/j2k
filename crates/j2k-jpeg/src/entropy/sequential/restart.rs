@@ -11,7 +11,7 @@ use crate::error::{JpegError, Warning};
 use crate::info::RestartIndex;
 use crate::internal::bit_reader::{BitReader, BitReaderSnapshot};
 use crate::internal::checkpoint::DeviceCheckpoint;
-use crate::parse::markers::{next_entropy_marker, EntropyMarker};
+use crate::parse::markers::{may_follow_last_mcu, next_entropy_marker, EntropyMarker};
 use alloc::vec::Vec;
 
 /// After a scan's last MCU, when `validate_eoi`: what follows it, as
@@ -24,13 +24,6 @@ pub(crate) fn finish_scan(
         return Ok(Vec::new());
     }
     scan_end_warnings(br.input(), br.data_end())
-}
-
-/// Whether `code` may follow a scan's last MCU in a stream lenient decoding
-/// accepts: EOI, or the markers libjpeg-turbo reads there (restart markers,
-/// APP and COM segments, and DNL).
-const fn may_follow_last_mcu(code: u8) -> bool {
-    matches!(code, 0xd0..=0xd7 | 0xd9 | 0xdc | 0xe0..=0xef | 0xfe)
 }
 
 /// Where the `APPn` and COM segments that lie straight after `from` in `bytes`

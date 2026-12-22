@@ -368,18 +368,29 @@ enum LosslessColorSampling {
 }
 
 impl<'a> Decoder<'a> {
-    /// Read the headers through the first scan header without allocating or
-    /// decoding pixels. This works on a prefix ending at that header.
+    /// Parse the headers without decoding pixels or allocating. This runs
+    /// the header walk of [`Self::new`] up to and including the first scan
+    /// header, and stops there, so it also works on a prefix of a file that
+    /// holds that header. Where both succeed, they report the same [`Info`]
+    /// header fields.
     ///
-    /// For progressive images and images with separate scans per component,
-    /// inspection also counts subsequent scan markers in the available bytes.
-    /// A sequential image whose first scan covers all components reports one
-    /// scan without reading the entropy data.
+    /// [`Info::scan_count`] reads no entropy-coded data for a sequential
+    /// frame whose first scan codes every component, which has one scan.
+    /// For a progressive frame, or one that codes its components in
+    /// separate scans, it is the number of SOS markers, the first included,
+    /// as far as the input goes; inspect reads the rest of the input for
+    /// them, but nothing else after the first scan header. For an intact
+    /// file that is the count [`Self::new`] reports.
     ///
     /// # Errors
-    /// Returns a [`JpegError`] for invalid headers through the first scan
-    /// header. [`Self::new`] can still reject later scans, missing tables,
-    /// unsupported layouts or inputs that exceed the memory limit.
+    /// Returns any structural, unsupported-SOF, or sanity-check error up to
+    /// and including the first scan header. See [`JpegError`].
+    /// [`Self::new`] can still reject a file this accepts, for what follows
+    /// the first scan header (a later scan or segment, or the end of the
+    /// input), for the memory its parsed tables and warnings need, or for
+    /// what it checks after the headers, such as an unsupported layout, a
+    /// missing Huffman table, or, with the default strict options, a
+    /// reserved Adobe color transform.
     pub fn inspect(input: &'a [u8]) -> Result<Info, JpegError> {
         let info = parse_info(input)?;
         Ok(info)
@@ -395,7 +406,9 @@ impl<'a> Decoder<'a> {
     /// one of the SOFs this release implements.
     ///
     /// # Errors
-    /// - Any parse error encountered before SOS (see [`Self::inspect`]).
+    /// - Any error [`Self::inspect`] returns, and any parse error after the
+    ///   first scan header: in a later scan header or segment, or at the end
+    ///   of the input of a progressive or multi-scan frame.
     /// - [`JpegError::NotImplemented`] for SOFs that parse but are not yet
     ///   decodable for the requested shape (for example Progressive12 or
     ///   unsupported Lossless predictors).
@@ -591,7 +604,9 @@ impl<'a> Decoder<'a> {
     /// Build a restart-marker byte-offset index for the first scan.
     ///
     /// Offsets are absolute byte positions in the original JPEG byte slice.
-    /// Returns `Ok(None)` when the stream has no non-zero DRI marker.
+    /// Returns `Ok(None)` when the stream has no non-zero DRI marker. The
+    /// marker after the scan's entropy-coded data is judged as decoding
+    /// judges it under this decoder's policy.
     pub(crate) fn restart_index(&self) -> Result<Option<RestartIndex>, JpegError> {
         restart_index_for_stream(
             self.bytes,

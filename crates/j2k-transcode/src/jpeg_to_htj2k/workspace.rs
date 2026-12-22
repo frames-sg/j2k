@@ -3,7 +3,7 @@
 use super::DctExtractOptions;
 use j2k_jpeg::{Info, JpegError, JpegView, SofKind};
 
-use super::{JpegToHtj2kCoefficientPath, JpegToHtj2kError, JpegToHtj2kOptions};
+use super::{cap_overflow, JpegToHtj2kCoefficientPath, JpegToHtj2kError, JpegToHtj2kOptions};
 use crate::allocation::{
     checked_add_allocation_bytes, checked_allocation_bytes, ensure_allocation_bytes,
 };
@@ -186,13 +186,6 @@ fn workspace_geometry(info: &Info) -> Result<JpegWorkspaceGeometry, JpegToHtj2kE
         max_component_blocks,
         max_component_samples,
     })
-}
-
-fn cap_overflow() -> JpegToHtj2kError {
-    JpegToHtj2kError::MemoryCapExceeded {
-        requested: usize::MAX,
-        cap: j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
-    }
 }
 
 #[cfg(test)]

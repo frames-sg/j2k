@@ -76,11 +76,19 @@ pub(in super::super) struct BatchComponentRef {
     pub(in super::super) component_index: usize,
 }
 
-pub(in super::super) fn prepare_integer_batch_tile(
-    tile_index: usize,
+type PreparedBatchTileBase = (
+    JpegDctImage,
+    Vec<(u8, u8)>,
+    u8,
+    bool,
+    Vec<TranscodeComponentReport>,
+    TranscodeTimingReport,
+);
+
+fn prepare_batch_tile_base(
     source: super::super::workspace::JpegTranscodeWorkspace<'_>,
     options: &JpegToHtj2kOptions,
-) -> Result<IntegerBatchTile, JpegToHtj2kError> {
+) -> Result<PreparedBatchTileBase, JpegToHtj2kError> {
     let PreparedJpegTranscode {
         jpeg,
         component_sampling,
@@ -94,6 +102,29 @@ pub(in super::super) fn prepare_integer_batch_tile(
         tile_count: 1,
         ..TranscodeTimingReport::default()
     };
+    Ok((
+        jpeg,
+        component_sampling,
+        decomposition_levels,
+        all_unit_sampled,
+        component_reports,
+        timings,
+    ))
+}
+
+pub(in super::super) fn prepare_integer_batch_tile(
+    tile_index: usize,
+    source: super::super::workspace::JpegTranscodeWorkspace<'_>,
+    options: &JpegToHtj2kOptions,
+) -> Result<IntegerBatchTile, JpegToHtj2kError> {
+    let (
+        jpeg,
+        component_sampling,
+        decomposition_levels,
+        all_unit_sampled,
+        component_reports,
+        timings,
+    ) = prepare_batch_tile_base(source, options)?;
     let precomputed_components = empty_component_slots(jpeg.components.len())?;
 
     Ok(IntegerBatchTile {
@@ -117,19 +148,14 @@ pub(in super::super) fn prepare_float97_batch_tile(
     source: super::super::workspace::JpegTranscodeWorkspace<'_>,
     options: &JpegToHtj2kOptions,
 ) -> Result<Float97BatchTile, JpegToHtj2kError> {
-    let PreparedJpegTranscode {
+    let (
         jpeg,
         component_sampling,
         decomposition_levels,
         all_unit_sampled,
         component_reports,
-        extract_us,
-    } = prepare_jpeg_transcode(source, options, |_| Ok(()))?;
-    let timings = TranscodeTimingReport {
-        jpeg_dct_extract_us: extract_us,
-        tile_count: 1,
-        ..TranscodeTimingReport::default()
-    };
+        timings,
+    ) = prepare_batch_tile_base(source, options)?;
     let precomputed_components = empty_component_slots(jpeg.components.len())?;
     let preencoded_compact_components = empty_component_slots(jpeg.components.len())?;
     let preencoded_components = empty_component_slots(jpeg.components.len())?;
@@ -163,57 +189,41 @@ fn empty_component_slots<T>(len: usize) -> Result<Vec<Option<T>>, JpegToHtj2kErr
 pub(in super::super) fn batch_component_groups(
     tiles: &[IntegerBatchTile],
 ) -> Result<Vec<Vec<BatchComponentRef>>, JpegToHtj2kError> {
-    let component_count =
-        batch_component_count(tiles.iter().map(|tile| tile.jpeg.components.len()))?;
-    validate_group_workspace(component_count)?;
-    let mut groups: Vec<Vec<BatchComponentRef>> = try_vec_with_capacity(component_count)?;
-
-    for (tile_index, tile) in tiles.iter().enumerate() {
-        for (component_index, component) in tile.jpeg.components.iter().enumerate() {
-            let component_ref = BatchComponentRef {
-                tile_index,
-                component_index,
-            };
-            if let Some(group) = groups.iter_mut().find(|group| {
-                let first = group[0];
-                same_batch_component_key(
-                    &tiles[first.tile_index],
-                    first.component_index,
-                    tile,
-                    component_index,
-                )
-            }) {
-                try_vec_reserve_len(group, next_group_len(group.len())?)?;
-                group.push(component_ref);
-            } else {
-                let _ = component;
-                let mut group = try_vec_with_capacity(1)?;
-                group.push(component_ref);
-                groups.push(group);
-            }
-        }
-    }
-
-    Ok(groups)
+    component_groups(
+        tiles,
+        |tile| tile.jpeg.components.len(),
+        same_batch_component_key,
+    )
 }
 
 pub(in super::super) fn float97_batch_component_groups(
     tiles: &[Float97BatchTile],
 ) -> Result<Vec<Vec<BatchComponentRef>>, JpegToHtj2kError> {
-    let component_count =
-        batch_component_count(tiles.iter().map(|tile| tile.jpeg.components.len()))?;
-    validate_group_workspace(component_count)?;
-    let mut groups: Vec<Vec<BatchComponentRef>> = try_vec_with_capacity(component_count)?;
+    component_groups(
+        tiles,
+        |tile| tile.jpeg.components.len(),
+        same_float97_batch_component_key,
+    )
+}
+
+fn component_groups<T>(
+    tiles: &[T],
+    component_count: impl Fn(&T) -> usize,
+    same_key: impl Fn(&T, usize, &T, usize) -> bool,
+) -> Result<Vec<Vec<BatchComponentRef>>, JpegToHtj2kError> {
+    let total_components = batch_component_count(tiles.iter().map(&component_count))?;
+    validate_group_workspace(total_components)?;
+    let mut groups: Vec<Vec<BatchComponentRef>> = try_vec_with_capacity(total_components)?;
 
     for (tile_index, tile) in tiles.iter().enumerate() {
-        for component_index in 0..tile.jpeg.components.len() {
+        for component_index in 0..component_count(tile) {
             let component_ref = BatchComponentRef {
                 tile_index,
                 component_index,
             };
             if let Some(group) = groups.iter_mut().find(|group| {
                 let first = group[0];
-                same_float97_batch_component_key(
+                same_key(
                     &tiles[first.tile_index],
                     first.component_index,
                     tile,

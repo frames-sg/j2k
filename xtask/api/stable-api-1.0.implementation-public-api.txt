@@ -2032,6 +2032,8 @@ pub const fn j2k_transcode::dev_support::low_len(usize) -> usize
 pub const fn j2k_transcode::metrics::ErrorHistogramBucket::absolute_error(self) -> i64
 pub const fn j2k_transcode::metrics::ErrorHistogramBucket::count(self) -> usize
 pub const j2k_transcode::JPEG_TO_HTJ2K_LOSSY_97_QUANTIZATION_SCALE: f32
+pub const j2k_transcode::TranscodeStageDispatchMode::DEFAULT_GPU_AUTO_BATCH_MIN_JOBS: usize
+pub const j2k_transcode::TranscodeStageDispatchMode::DEFAULT_GPU_AUTO_BATCH_MIN_SAMPLES: usize
 pub enum j2k_transcode::JpegToHtj2kCoefficientPath
 pub enum j2k_transcode::JpegToHtj2kError
 pub enum j2k_transcode::TranscodeBatchProfileRequest
@@ -2099,6 +2101,8 @@ pub fn j2k_transcode::TranscodeBatchProfileRow::fields(&self) -> &[(&'static str
 pub fn j2k_transcode::TranscodeBatchProfileRow::new(&j2k_transcode::BatchTranscodeReport, impl core::convert::AsRef<str>, j2k_transcode::TranscodeBatchProfileRequest) -> j2k_profile::error::ProfileResult<Self>
 pub fn j2k_transcode::TranscodePipelineMap::from_timings(&j2k_transcode::TranscodeTimingReport) -> Self
 pub fn j2k_transcode::TranscodeReport::pipeline_map(&self) -> j2k_transcode::TranscodePipelineMap
+pub fn j2k_transcode::TranscodeStageDispatchMode::declines_batch(self, usize, impl core::iter::traits::collect::IntoIterator<Item = (usize, usize)>, usize, usize) -> bool
+pub fn j2k_transcode::TranscodeStageDispatchMode::finish_dispatch<T, E>(self, &mut j2k_transcode::DctToWaveletStageCounters, j2k_transcode::DctToWaveletStageCounterEvent, core::result::Result<T, E>, impl core::ops::function::FnOnce(&E) -> bool) -> core::result::Result<core::option::Option<T>, j2k_transcode::TranscodeStageError> where E: core::convert::Into<j2k_transcode::TranscodeStageError>
 pub fn j2k_transcode::TranscodeStageDispatchMode::recover<T, E>(self, E, impl core::ops::function::FnOnce(&E) -> bool) -> core::result::Result<core::option::Option<T>, j2k_transcode::TranscodeStageError> where E: core::convert::Into<j2k_transcode::TranscodeStageError>
 pub fn j2k_transcode::TranscodeTimingReport::accelerator_work_observed(&self) -> bool
 pub fn j2k_transcode::TranscodeTimingReport::pipeline_map(&self) -> j2k_transcode::TranscodePipelineMap

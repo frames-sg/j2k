@@ -6,6 +6,23 @@ use crate::{Htj2k97CodeBlockAxis, Htj2k97CodeBlockOptions, Htj2k97CodeBlockOptio
 use j2k::J2kSubBandType;
 use j2k_native::irreversible_quantization_step_for_subband;
 
+// The native encoder's limits for 9/7 coefficient input. j2k-types and
+// j2k-native own them and do not export them to this crate, so these are
+// copies; `native_rules` and `htj2k97_codeblock_limits` tests tie them to the
+// encoder and to `j2k_types`.
+
+/// The most guard bits a QCD/QCC `Sqcd` field signals:
+/// `j2k_types::MAX_QUANTIZATION_GUARD_BITS`.
+pub(crate) const MAX_QUANTIZATION_GUARD_BITS: u8 = 7;
+
+/// The most coded bitplanes an HTJ2K code-block carries:
+/// `j2k_types::MAX_HTJ2K_CODED_BITPLANES`.
+pub(crate) const MAX_HTJ2K_CODED_BITPLANES: u8 = 31;
+
+/// The deepest component precision the native 9/7 coefficient-input routes
+/// encode: j2k-native's `MAX_COEFFICIENT_97_BIT_DEPTH`.
+pub(crate) const MAX_COEFFICIENT_97_BIT_DEPTH: u8 = 16;
+
 /// Deadzone quantization step size `Δ` for a subband.
 ///
 /// `Δ = 2^(range_bits − exponent) · (1 + mantissa/2048)`, with
@@ -65,24 +82,25 @@ pub fn htj2k97_subband_total_bitplanes(
     htj2k97_level_total_bitplanes(options, sub_band_type, 1, 1)
 }
 
-/// Validate 9/7 code-block options against the numeric limits both GPU
-/// backends must agree on, returning the decoded `(cb_width, cb_height)`.
+/// Validate one-level 9/7 code-block options against the native encoder's
+/// limits, returning the decoded `(cb_width, cb_height)`.
 ///
-/// One shared implementation keeps Metal and CUDA from drifting: the same
-/// options must be accepted or rejected identically by every backend. Errors
-/// use a backend-neutral typed taxonomy so adapters never need to parse prose.
+/// One shared implementation keeps the CPU, Metal and CUDA from drifting: the
+/// same options must be accepted or rejected identically by every backend, and
+/// nothing is accepted that the native encoder rejects. Errors use a
+/// backend-neutral typed taxonomy so adapters never need to parse prose.
 ///
 /// # Errors
-/// Rejects zero/oversized bit depths and guard bits, non-finite or
-/// non-positive quantization scales, code-block dimensions beyond the HTJ2K
-/// limits (sides ≤ 1024, area ≤ 4096), and subband deltas or total bitplane
-/// counts outside the supported range.
+/// Rejects bit depths outside 1 to 16 and more than 7 guard bits, non-finite
+/// or non-positive quantization scales, code-block dimensions beyond the
+/// HTJ2K limits (sides ≤ 1024, area ≤ 4096), and subband deltas or total
+/// bitplane counts outside the supported range (at most 31 bitplanes).
 pub fn validate_htj2k97_codeblock_options(
     options: Htj2k97CodeBlockOptions,
 ) -> Result<(usize, usize), Htj2k97CodeBlockOptionsError> {
     if options.bit_depth == 0
-        || options.bit_depth > 30
-        || options.guard_bits > 30
+        || options.bit_depth > MAX_COEFFICIENT_97_BIT_DEPTH
+        || options.guard_bits > MAX_QUANTIZATION_GUARD_BITS
         || !options.irreversible_quantization_scale.is_finite()
         || options.irreversible_quantization_scale <= 0.0
     {
@@ -117,22 +135,48 @@ pub fn validate_htj2k97_codeblock_options(
         });
     }
 
-    for subband in [
-        J2kSubBandType::LowLow,
+    validate_level_steps(options, 1, 1)?;
+    Ok((cb_width, cb_height))
+}
+
+/// [`validate_htj2k97_codeblock_options`] for a `levels`-deep decomposition:
+/// every subband the native encoder codes, at every level, must have a
+/// representable step and at most [`MAX_HTJ2K_CODED_BITPLANES`] bitplanes.
+/// Deeper bands take finer steps and so more bitplanes than the one-level
+/// bands the shared validator checks.
+pub(crate) fn validate_htj2k97_levels(
+    options: Htj2k97CodeBlockOptions,
+    levels: u8,
+) -> Result<(usize, usize), Htj2k97CodeBlockOptionsError> {
+    let dimensions = validate_htj2k97_codeblock_options(options)?;
+    for level in 1..=levels {
+        validate_level_steps(options, level, levels)?;
+    }
+    Ok(dimensions)
+}
+
+/// The detail subbands of decomposition `level`, plus LL at the deepest level.
+fn validate_level_steps(
+    options: Htj2k97CodeBlockOptions,
+    level: u8,
+    levels: u8,
+) -> Result<(), Htj2k97CodeBlockOptionsError> {
+    let low_low = (level == levels).then_some(J2kSubBandType::LowLow);
+    for subband in low_low.into_iter().chain([
         J2kSubBandType::HighLow,
         J2kSubBandType::LowHigh,
         J2kSubBandType::HighHigh,
-    ] {
-        let delta = htj2k97_subband_delta(options, subband);
+    ]) {
+        let delta = htj2k97_level_delta(options, subband, level, levels);
         if !delta.is_finite()
             || delta <= 0.0
-            || htj2k97_subband_total_bitplanes(options, subband) > 30
+            || htj2k97_level_total_bitplanes(options, subband, level, levels)
+                > MAX_HTJ2K_CODED_BITPLANES
         {
             return Err(Htj2k97CodeBlockOptionsError::QuantizationOptionsOutOfRange);
         }
     }
-
-    Ok((cb_width, cb_height))
+    Ok(())
 }
 
 fn checked_code_block_dim(

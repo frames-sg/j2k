@@ -9,6 +9,7 @@ use super::{
 };
 use crate::error::{JpegError, MarkerKind};
 use crate::info::SofKind;
+use crate::parse::markers::{check_header_marker, MarkerPlace};
 use crate::parse::scan::{parse_scan_header, ParsedScan};
 use crate::parse::tables::{for_each_table_definition, TableDefinition, TableKey};
 use alloc::vec::Vec;
@@ -259,6 +260,14 @@ pub(super) fn plan_tile(input: &[u8], opts: JpegTilePrepareOptions) -> Result<Ti
     let mut header = None;
     for segment in iter_segments(input) {
         let segment = segment?;
+        if !matches!(segment.marker, 0xd8 | 0xda) && matches!(repair, Ok(None)) {
+            repair = check_header_marker(
+                segment.marker,
+                segment.marker_offset,
+                MarkerPlace::BeforeFirstScan,
+            )
+            .map(|()| None);
+        }
         match segment.marker {
             0xdb | 0xc4 => for_each_table_definition(
                 segment.marker,
@@ -296,13 +305,13 @@ pub(super) fn plan_tile(input: &[u8], opts: JpegTilePrepareOptions) -> Result<Ti
             _ => {}
         }
     }
+    if let Some(repair) = repair? {
+        return Ok(TilePlan::Repair(repair));
+    }
     if sof.is_none() {
         return Err(JpegError::MissingMarker {
             marker: MarkerKind::Sof,
         });
-    }
-    if let Some(repair) = repair? {
-        return Ok(TilePlan::Repair(repair));
     }
     let header = header.ok_or(JpegError::MissingMarker {
         marker: MarkerKind::Sos,

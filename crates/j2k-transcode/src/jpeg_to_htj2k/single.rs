@@ -6,11 +6,11 @@ use std::time::Instant;
 use super::{
     component_sampling_for_jpeg, decomposition_levels_for_components, encode_component_batch,
     encoded_transcode_retained_bytes, precomputed_batch_retained_bytes, transcode_component_batch,
-    transcode_path_name, try_vec_with_capacity, validation_metrics_retained_bytes,
-    ComponentBatchRequest, ComponentTranscodeBatch, DctExtractOptions,
-    DctToWaveletStageAccelerator, EncodedTranscode, HostLiveBudget, J2kEncodeStageAccelerator,
-    JpegDctImage, JpegToHtj2kError, JpegToHtj2kOptions, JpegToHtj2kScratch,
-    TranscodeComponentReport, TranscodeReport, TranscodeTimingReport,
+    transcode_path_name, try_vec_with_capacity, validate_image_encode_options,
+    validation_metrics_retained_bytes, ComponentBatchRequest, ComponentTranscodeBatch,
+    DctExtractOptions, DctToWaveletStageAccelerator, EncodedTranscode, HostLiveBudget,
+    J2kEncodeStageAccelerator, JpegDctImage, JpegToHtj2kError, JpegToHtj2kOptions,
+    JpegToHtj2kScratch, TranscodeComponentReport, TranscodeReport, TranscodeTimingReport,
     TranscodeValidationClassification, TranscodeValidationMetrics,
 };
 
@@ -127,6 +127,13 @@ pub(super) fn prepare_jpeg_transcode(
     let decomposition_levels = decomposition_levels_for_components(
         &jpeg.components,
         options.encode_options.num_decomposition_levels,
+    )?;
+    validate_image_encode_options(
+        options,
+        jpeg.width,
+        jpeg.height,
+        &component_sampling,
+        decomposition_levels,
     )?;
     let all_unit_sampled = component_sampling
         .iter()

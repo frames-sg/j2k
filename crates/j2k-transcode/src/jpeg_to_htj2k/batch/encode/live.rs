@@ -2,6 +2,7 @@
 
 //! Retained-owner measurements for sequential batch encode admission.
 
+use super::super::super::live_budget::{dwt53_retained_bytes, dwt97_retained_bytes};
 use super::super::{
     Float97BatchTile, HostLiveBudget, IntegerBatchTile, JpegToHtj2kError,
     PrecomputedHtj2k53Component, PrecomputedHtj2k97Component, PreencodedHtj2k97CompactComponent,
@@ -45,7 +46,7 @@ pub(in super::super) fn integer_tile_retained_bytes(
         tile.precomputed_components.capacity(),
     )?;
     for component in tile.precomputed_components.iter().flatten() {
-        add_dwt53(&mut budget, &component.dwt)?;
+        budget.add_bytes(dwt53_retained_bytes(&component.dwt)?)?;
     }
     for capacity in [
         tile.float_validation_actual.capacity(),
@@ -70,7 +71,7 @@ pub(in super::super) fn float97_tile_retained_bytes(
         tile.precomputed_components.capacity(),
     )?;
     for component in tile.precomputed_components.iter().flatten() {
-        add_dwt97(&mut budget, &component.dwt)?;
+        budget.add_bytes(dwt97_retained_bytes(&component.dwt)?)?;
     }
     budget.add_capacity::<u8>(tile.preencoded_compact_payload.capacity())?;
     budget.add_capacity::<Option<PreencodedHtj2k97CompactComponent>>(
@@ -108,109 +109,85 @@ fn common_tile_budget(
     Ok(budget)
 }
 
-fn add_dwt53(
-    budget: &mut HostLiveBudget,
-    output: &j2k::J2kForwardDwt53Output,
-) -> Result<(), JpegToHtj2kError> {
-    budget.add_capacity::<f32>(output.ll.capacity())?;
-    budget.add_capacity::<j2k::J2kForwardDwt53Level>(output.levels.capacity())?;
-    add_f32_levels(
-        budget,
-        output.levels.iter().map(|level| {
-            [
-                level.hl.capacity(),
-                level.lh.capacity(),
-                level.hh.capacity(),
-            ]
-        }),
-    )
-}
-
-fn add_dwt97(
-    budget: &mut HostLiveBudget,
-    output: &j2k::J2kForwardDwt97Output,
-) -> Result<(), JpegToHtj2kError> {
-    budget.add_capacity::<f32>(output.ll.capacity())?;
-    budget.add_capacity::<j2k::J2kForwardDwt97Level>(output.levels.capacity())?;
-    add_f32_levels(
-        budget,
-        output.levels.iter().map(|level| {
-            [
-                level.hl.capacity(),
-                level.lh.capacity(),
-                level.hh.capacity(),
-            ]
-        }),
-    )
-}
-
-fn add_f32_levels(
-    budget: &mut HostLiveBudget,
-    levels: impl Iterator<Item = [usize; 3]>,
-) -> Result<(), JpegToHtj2kError> {
-    for capacities in levels {
-        for capacity in capacities {
-            budget.add_capacity::<f32>(capacity)?;
-        }
-    }
-    Ok(())
-}
-
-fn add_compact_component(
-    budget: &mut HostLiveBudget,
-    component: &PreencodedHtj2k97CompactComponent,
-) -> Result<(), JpegToHtj2kError> {
-    budget.add_capacity::<j2k::PreencodedHtj2k97CompactResolution>(
-        component.resolutions.capacity(),
-    )?;
-    for resolution in &component.resolutions {
-        budget
-            .add_capacity::<j2k::PreencodedHtj2k97CompactSubband>(resolution.subbands.capacity())?;
-        for subband in &resolution.subbands {
-            budget.add_capacity::<j2k::PreencodedHtj2k97CompactCodeBlock>(
-                subband.code_blocks.capacity(),
-            )?;
-        }
-    }
-    Ok(())
-}
-
-fn add_preencoded_component(
-    budget: &mut HostLiveBudget,
-    component: &PreencodedHtj2k97Component,
-) -> Result<(), JpegToHtj2kError> {
-    budget.add_capacity::<j2k::PreencodedHtj2k97Resolution>(component.resolutions.capacity())?;
-    for resolution in &component.resolutions {
-        budget.add_capacity::<j2k::PreencodedHtj2k97Subband>(resolution.subbands.capacity())?;
-        for subband in &resolution.subbands {
-            budget
-                .add_capacity::<j2k::PreencodedHtj2k97CodeBlock>(subband.code_blocks.capacity())?;
-            for block in &subband.code_blocks {
-                budget.add_capacity::<u8>(block.encoded.data.capacity())?;
+macro_rules! define_component_accounting {
+    ($function:ident, $component:ty, $resolution:ty, $subband:ty, $block:ty) => {
+        fn $function(
+            budget: &mut HostLiveBudget,
+            component: &$component,
+        ) -> Result<(), JpegToHtj2kError> {
+            budget.add_capacity::<$resolution>(component.resolutions.capacity())?;
+            for resolution in &component.resolutions {
+                budget.add_capacity::<$subband>(resolution.subbands.capacity())?;
+                for subband in &resolution.subbands {
+                    budget.add_capacity::<$block>(subband.code_blocks.capacity())?;
+                }
             }
+            Ok(())
         }
-    }
-    Ok(())
+    };
+    ($function:ident, $component:ty, $resolution:ty, $subband:ty, $block:ty, $element:ty, $field:ident) => {
+        fn $function(
+            budget: &mut HostLiveBudget,
+            component: &$component,
+        ) -> Result<(), JpegToHtj2kError> {
+            budget.add_capacity::<$resolution>(component.resolutions.capacity())?;
+            for resolution in &component.resolutions {
+                budget.add_capacity::<$subband>(resolution.subbands.capacity())?;
+                for subband in &resolution.subbands {
+                    budget.add_capacity::<$block>(subband.code_blocks.capacity())?;
+                    for block in &subband.code_blocks {
+                        budget.add_capacity::<$element>(block.$field.capacity())?;
+                    }
+                }
+            }
+            Ok(())
+        }
+    };
+    ($function:ident, $component:ty, $resolution:ty, $subband:ty, $block:ty, $element:ty, $outer:ident.$field:ident) => {
+        fn $function(
+            budget: &mut HostLiveBudget,
+            component: &$component,
+        ) -> Result<(), JpegToHtj2kError> {
+            budget.add_capacity::<$resolution>(component.resolutions.capacity())?;
+            for resolution in &component.resolutions {
+                budget.add_capacity::<$subband>(resolution.subbands.capacity())?;
+                for subband in &resolution.subbands {
+                    budget.add_capacity::<$block>(subband.code_blocks.capacity())?;
+                    for block in &subband.code_blocks {
+                        budget.add_capacity::<$element>(block.$outer.$field.capacity())?;
+                    }
+                }
+            }
+            Ok(())
+        }
+    };
 }
 
-fn add_prequantized_component(
-    budget: &mut HostLiveBudget,
-    component: &PrequantizedHtj2k97Component,
-) -> Result<(), JpegToHtj2kError> {
-    budget.add_capacity::<j2k::PrequantizedHtj2k97Resolution>(component.resolutions.capacity())?;
-    for resolution in &component.resolutions {
-        budget.add_capacity::<j2k::PrequantizedHtj2k97Subband>(resolution.subbands.capacity())?;
-        for subband in &resolution.subbands {
-            budget.add_capacity::<j2k::PrequantizedHtj2k97CodeBlock>(
-                subband.code_blocks.capacity(),
-            )?;
-            for block in &subband.code_blocks {
-                budget.add_capacity::<i32>(block.coefficients.capacity())?;
-            }
-        }
-    }
-    Ok(())
-}
+define_component_accounting!(
+    add_compact_component,
+    PreencodedHtj2k97CompactComponent,
+    j2k::PreencodedHtj2k97CompactResolution,
+    j2k::PreencodedHtj2k97CompactSubband,
+    j2k::PreencodedHtj2k97CompactCodeBlock
+);
+define_component_accounting!(
+    add_preencoded_component,
+    PreencodedHtj2k97Component,
+    j2k::PreencodedHtj2k97Resolution,
+    j2k::PreencodedHtj2k97Subband,
+    j2k::PreencodedHtj2k97CodeBlock,
+    u8,
+    encoded.data
+);
+define_component_accounting!(
+    add_prequantized_component,
+    PrequantizedHtj2k97Component,
+    j2k::PrequantizedHtj2k97Resolution,
+    j2k::PrequantizedHtj2k97Subband,
+    j2k::PrequantizedHtj2k97CodeBlock,
+    i32,
+    coefficients
+);
 
 fn sum_tiles(
     retained: impl Iterator<Item = Result<usize, JpegToHtj2kError>>,

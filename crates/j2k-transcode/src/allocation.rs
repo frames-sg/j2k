@@ -15,42 +15,43 @@ pub(crate) enum TranscodeAllocationError {
     HostAllocationFailed { bytes: usize },
 }
 
+impl TranscodeAllocationError {
+    fn map<T>(
+        self,
+        memory_cap: impl FnOnce(usize, usize) -> T,
+        host_allocation: impl FnOnce(usize) -> T,
+    ) -> T {
+        match self {
+            Self::MemoryCapExceeded { requested, cap } => memory_cap(requested, cap),
+            Self::HostAllocationFailed { bytes } => host_allocation(bytes),
+        }
+    }
+}
+
 impl From<TranscodeAllocationError> for JpegToHtj2kError {
     fn from(value: TranscodeAllocationError) -> Self {
-        match value {
-            TranscodeAllocationError::MemoryCapExceeded { requested, cap } => {
-                Self::MemoryCapExceeded { requested, cap }
-            }
-            TranscodeAllocationError::HostAllocationFailed { bytes } => {
-                Self::HostAllocationFailed { bytes }
-            }
-        }
+        value.map(
+            |requested, cap| Self::MemoryCapExceeded { requested, cap },
+            |bytes| Self::HostAllocationFailed { bytes },
+        )
     }
 }
 
 impl From<TranscodeAllocationError> for TranscodeStageError {
     fn from(value: TranscodeAllocationError) -> Self {
-        match value {
-            TranscodeAllocationError::MemoryCapExceeded { requested, cap } => {
-                Self::MemoryCapExceeded { requested, cap }
-            }
-            TranscodeAllocationError::HostAllocationFailed { bytes } => {
-                Self::HostAllocationFailed { bytes }
-            }
-        }
+        value.map(
+            |requested, cap| Self::MemoryCapExceeded { requested, cap },
+            |bytes| Self::HostAllocationFailed { bytes },
+        )
     }
 }
 
 impl From<TranscodeAllocationError> for DctTransformError {
     fn from(value: TranscodeAllocationError) -> Self {
-        match value {
-            TranscodeAllocationError::MemoryCapExceeded { requested, cap } => {
-                Self::MemoryCapExceeded { requested, cap }
-            }
-            TranscodeAllocationError::HostAllocationFailed { bytes } => {
-                Self::HostAllocationFailed { bytes }
-            }
-        }
+        value.map(
+            |requested, cap| Self::MemoryCapExceeded { requested, cap },
+            |bytes| Self::HostAllocationFailed { bytes },
+        )
     }
 }
 
@@ -85,6 +86,14 @@ pub(crate) fn checked_allocation_len<T>(
             })?;
     checked_allocation_bytes::<T>(element_count)?;
     Ok(element_count)
+}
+
+pub(crate) fn allocation_product_bytes<T>(
+    left: usize,
+    right: usize,
+) -> Result<usize, TranscodeAllocationError> {
+    let element_count = checked_allocation_len::<T>(left, right)?;
+    checked_allocation_bytes::<T>(element_count)
 }
 
 pub(crate) fn ensure_allocation_bytes(requested: usize) -> Result<(), TranscodeAllocationError> {

@@ -364,8 +364,9 @@ pub struct JpegDctImage {
     pub scan_count: u16,
     /// Components in SOF declaration order, each at native resolution.
     pub components: Vec<JpegDctComponent>,
-    /// Restart index for a single sequential scan with a nonzero restart
-    /// interval. Progressive and split sequential frames return `None`.
+    /// Restart-marker metadata of a one-scan sequential stream with a
+    /// non-zero DRI interval; `None` for other streams, progressive and
+    /// multi-scan ones included.
     pub restart_index: Option<RestartIndex>,
 }
 
@@ -413,8 +414,8 @@ pub struct JpegDctComponent {
     pub dequantized_blocks: Vec<[i16; 64]>,
 }
 
-/// Extract quantized and dequantized natural-order DCT blocks from an
-/// 8-bit baseline or progressive JPEG.
+/// Extract quantized and dequantized natural-order DCT blocks from a baseline
+/// sequential JPEG.
 ///
 /// The returned data remains in JPEG component space. No IDCT, chroma upsample,
 /// RGB conversion, or color transform is performed.
@@ -458,15 +459,17 @@ fn extract_from_decoder(
     dct_grid(decoder.info())?;
 
     let workspace_cap = decoder.decode_workspace_cap()?;
-    // Only a single sequential scan can have a frame-wide restart index.
-    let single_scan = decoder.progressive_plan.is_none();
-    let planned_restart_index_bytes = if single_scan {
+    // Only the one scan of a sequential frame has a restart index. Every
+    // scan of a progressive or split frame is decoded with its own restart
+    // interval, and none is indexed.
+    let sequential = decoder.progressive_plan.is_none();
+    let planned_restart_index_bytes = if sequential {
         restart_index_allocation_bytes(decoder.info(), decoder.plan.restart_interval)?
     } else {
         0
     };
-    let (coding_mode, components) = match decoder.info().sof_kind {
-        SofKind::Baseline8 if single_scan => {
+    let (coding_mode, components, scan_end) = match decoder.info().sof_kind {
+        SofKind::Baseline8 if sequential => {
             let scan_bytes = &decoder.bytes[decoder.plan.scan_offset..];
             let lifecycle = SequentialDctLifecycleMetadata::new(
                 checked_allocation_bytes::<JpegDctComponent>(decoder.info().sampling.len())?,
@@ -480,17 +483,14 @@ fn extract_from_decoder(
                 options.retain_dequantized_blocks,
                 lifecycle,
             )?;
-            // The restart index cannot see stray bytes before the final
-            // marker. Check them here before building the output.
-            let warnings = if decoder.plan.restart_interval.is_some() {
-                scan_end.as_slice()
-            } else {
-                &[]
-            };
-            decoder.validate_completed_warnings(warnings)?;
+            // What follows a restart-coded scan's last MCU is judged under
+            // the decoder's policy, as decoding and the restart index judge
+            // it. A scan without restart markers is not judged here.
+            let restart_coded = decoder.plan.restart_interval.is_some_and(|mcus| mcus > 0);
             (
                 JpegDctCodingMode::BaselineSequential,
                 build_sequential_components(decoder, decoded_blocks, workspace_cap)?,
+                if restart_coded { scan_end } else { Vec::new() },
             )
         }
         // Progressive and split (multi-scan) baseline frames carry
@@ -507,7 +507,6 @@ fn extract_from_decoder(
                 workspace_cap,
             )?;
             let decoded_blocks = decode_progressive_dct_blocks(progressive_plan, decoder.bytes, 0)?;
-            decoder.validate_completed_warnings(&[])?;
             let coding_mode = if sof == SofKind::Progressive8 {
                 JpegDctCodingMode::Progressive
             } else {
@@ -522,17 +521,19 @@ fn extract_from_decoder(
                     options.retain_dequantized_blocks,
                     workspace_cap,
                 )?,
+                Vec::new(),
             )
         }
         other => return Err(JpegError::NotImplemented { sof: other }),
     };
+    decoder.validate_completed_warnings(&scan_end)?;
     let component_live_bytes = dct_component_capacity_bytes(components.capacity(), &components)?;
     ensure_dct_output_phase(
         component_live_bytes,
         planned_restart_index_bytes,
         workspace_cap,
     )?;
-    let restart_index = if single_scan {
+    let restart_index = if sequential {
         decoder.restart_index()?
     } else {
         None
@@ -629,8 +630,9 @@ fn extract_estimated_windows(
 /// the requested pixels in that MCU-aligned output. Baseline and progressive
 /// Huffman inputs with one or three 8-bit components are emitted as baseline
 /// sequential JPEGs with their JFIF/Adobe signalling, component identifiers,
-/// decoded sampling, and per-component quantization tables preserved.
-/// A single component is written with 1x1 sampling, as it is decoded.
+/// decoded sampling ([`crate::Info::sampling`]), and per-component
+/// quantization tables preserved. A lone component is written as 1x1
+/// whatever its source declares, which decodes to the same samples.
 pub fn lossless_crop(
     bytes: &[u8],
     rect: crate::Rect,
