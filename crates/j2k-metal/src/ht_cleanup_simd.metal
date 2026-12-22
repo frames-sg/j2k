@@ -87,7 +87,7 @@ inline uint ht_simd_validate(
         detail = 2u;
         return J2K_HT_STATUS_FAIL;
     }
-    if (params.missing_msbs > 30u || params.missing_msbs == 30u) {
+    if (params.missing_msbs > 30u) {
         detail = 3u;
         return J2K_HT_STATUS_FAIL;
     }
@@ -643,24 +643,6 @@ inline uint ht_simd_window_read32(threadgroup const uint *window, uint bit) {
     return (lo >> shift) | (hi << (32u - shift));
 }
 
-// Same result as `decode_mag_sgn_sample_with_vn` for a significant sample
-// whose MagSgn bits start at `ms_val`.
-inline uint ht_simd_mag_sgn_value(
-    uint ms_val,
-    uint m_n,
-    uint inf,
-    uint bit,
-    uint p,
-    thread uint &v_n
-) {
-    uint value = ms_val << 31u;
-    const uint mask = m_n == 0u ? 0u : (1u << m_n) - 1u;
-    v_n = ms_val & mask;
-    v_n |= ((inf >> (8u + bit)) & 1u) << m_n;
-    v_n |= 1u;
-    value |= (v_n + 2u) << (p - 1u);
-    return value;
-}
 
 inline uint ht_simd_output_bits(uint value, J2kHtCleanupParams params, uint k_max) {
     if (params.irreversible_midpoint != 0u && params.roi_shift == 0u) {
@@ -786,10 +768,10 @@ inline void decode_ht_cleanup_magsgn_impl(
                 const uint sig2 = 0u - uint(has_right && (inf & sample_mask(2u)) != 0u);
                 const uint sig3 = 0u - uint(has_right && (inf & sample_mask(3u)) != 0u);
                 uint ignored_vn = 0u;
-                const uint value0 = ht_simd_mag_sgn_value(ms0, m0, inf, 0u, p, ignored_vn) & sig0;
-                const uint value1 = ht_simd_mag_sgn_value(ms1, m1, inf, 1u, p, v_n1) & sig1;
-                const uint value2 = ht_simd_mag_sgn_value(ms2, m2, inf, 2u, p, ignored_vn) & sig2;
-                const uint value3 = ht_simd_mag_sgn_value(ms3, m3, inf, 3u, p, v_n3) & sig3;
+                const uint value0 = ht_mag_sgn_value(ms0, m0, inf, 0u, p, ignored_vn) & sig0;
+                const uint value1 = ht_mag_sgn_value(ms1, m1, inf, 1u, p, v_n1) & sig1;
+                const uint value2 = ht_mag_sgn_value(ms2, m2, inf, 2u, p, ignored_vn) & sig2;
+                const uint value3 = ht_mag_sgn_value(ms3, m3, inf, 3u, p, v_n3) & sig3;
                 v_n1 &= sig1;
                 v_n3 &= sig3;
                 device uint *out = row_out + q * 2u;

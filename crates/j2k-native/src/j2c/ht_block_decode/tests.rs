@@ -131,6 +131,52 @@ fn direct_ht_block_roundtrip_31_bit_cleanup_path() {
     assert_eq!(encoded.num_zero_bitplanes, 30);
 }
 
+/// With 30 missing MSBs the cleanup pass reaches bitplane 0 (`p == 0`), so
+/// refinement passes have no bitplane to refine. A block that signals them
+/// anyway, as a lenient decode accepts, decodes its cleanup pass alone, as
+/// at 29 missing MSBs, instead of shifting by `p - 2`.
+#[test]
+fn refinement_passes_after_a_bitplane_0_cleanup_decode_the_cleanup_alone() {
+    let original: Vec<i32> = (0..16)
+        .map(|index| {
+            if index % 3 == 0 {
+                -(1 << 30) - index
+            } else {
+                index * 977
+            }
+        })
+        .collect();
+    let encoded = encode_code_block(&original, 4, 4, 31).expect("encode HT31 block");
+    assert_eq!(encoded.num_zero_bitplanes, 30);
+    let decode = |num_passes: u32, refinement: &[u8]| {
+        let mut decoded = vec![0u32; original.len()];
+        let mut scratch = HtBlockDecodeScratch::default();
+        prepare_scratch(&mut scratch, 4, 4).expect("prepare HT scratch");
+        decode_impl::<PHASE_LIMIT_MAGREF, _>(
+            &encoded.data,
+            refinement,
+            &mut decoded,
+            30,
+            num_passes,
+            4,
+            4,
+            4,
+            false,
+            &mut scratch,
+            &mut NoHtDecodeStats,
+        )
+        .map(|()| decoded)
+    };
+    let cleanup = decode(1, &[]).expect("cleanup pass");
+    for num_passes in [2, 3] {
+        assert_eq!(
+            decode(num_passes, &[0xA5, 0x5A]),
+            Some(cleanup.clone()),
+            "{num_passes} passes"
+        );
+    }
+}
+
 #[test]
 fn cleanup_and_magnitude_sign_phases_decode_odd_sized_block() {
     let width = 15u32;

@@ -338,6 +338,26 @@ inline uint coefficient_to_float_bits(
     );
 }
 
+// A significant sample's word and `v_n` from its `m_n` MagSgn bits at the
+// bottom of `ms_val`, as the CPU decoder computes them. `m_n` reaches 32 and
+// `p` reaches 0 when a block codes 31 bitplanes in its cleanup pass; the
+// CPU's 64-bit arithmetic gives a 32-bit shift no bits, and at `p == 0` the
+// magnitude is `v_n` rounded up by half instead of shifted.
+inline uint ht_mag_sgn_value(
+    uint ms_val,
+    uint m_n,
+    uint inf,
+    uint bit,
+    uint p,
+    thread uint &v_n
+) {
+    const uint mask = m_n == 0u ? 0u : (m_n >= 32u ? 0xFFFF'FFFFu : (1u << m_n) - 1u);
+    const uint extra = m_n >= 32u ? 0u : ((inf >> (8u + bit)) & 1u) << m_n;
+    v_n = (ms_val & mask) | extra | 1u;
+    const uint magnitude = p == 0u ? uint((ulong(v_n) + 1ul) >> 1u) : (v_n + 2u) << (p - 1u);
+    return (ms_val << 31u) | magnitude;
+}
+
 inline void decode_mag_sgn_sample_with_vn(
     thread ForwardBitReader &magsgn,
     uint inf,
@@ -356,13 +376,7 @@ inline void decode_mag_sgn_sample_with_vn(
     const uint ms_val = forward_reader_fetch(magsgn);
     const uint m_n = uq - ((inf >> (12u + bit)) & 1u);
     forward_reader_advance(magsgn, m_n);
-
-    value = ms_val << 31u;
-    const uint mask = m_n == 0u ? 0u : (1u << m_n) - 1u;
-    v_n = ms_val & mask;
-    v_n |= ((inf >> (8u + bit)) & 1u) << m_n;
-    v_n |= 1u;
-    value |= (v_n + 2u) << (p - 1u);
+    value = ht_mag_sgn_value(ms_val, m_n, inf, bit, p, v_n);
 }
 
 template<bool ConvertOnStore>
@@ -413,11 +427,13 @@ inline void decode_ht_cleanup_common(
         set_ht_status(status, J2K_HT_STATUS_FAIL, 2u);
         return;
     }
-    if (params.missing_msbs > 30u || params.missing_msbs == 30u) {
+    if (params.missing_msbs > 30u) {
         set_ht_status(status, J2K_HT_STATUS_FAIL, 3u);
         return;
     }
-    if (params.missing_msbs == 29u && num_passes > 1u) {
+    // Refinement passes below bitplane 1 have no bits to refine; the CPU
+    // decodes the cleanup pass alone.
+    if (params.missing_msbs >= 29u && num_passes > 1u) {
         num_passes = 1u;
     }
 
@@ -1006,7 +1022,13 @@ inline bool decode_ht_refinement_impl(
                                         uint sym = cwd_mut & 1u;
                                         sym = (1u - sym) << (p - 1u);
                                         sym |= half_value;
-                                        decoded_data[mag_dp] ^= sym;
+                                        // A malformed cleanup pass can mark
+                                        // samples past the block edge; they
+                                        // take their bit, as on the CPU, but
+                                        // are not written.
+                                        if (x8 + column < width && y + row < height) {
+                                            decoded_data[mag_dp] ^= sym;
+                                        }
                                         cwd_mut >>= 1u;
                                     }
                                     sample_mask <<= 1u;
@@ -1092,7 +1114,7 @@ inline void decode_ht_cleanup_impl(
     if (num_passes > 1u && params.refinement_length == 0u) {
         num_passes = 1u;
     }
-    if (params.missing_msbs == 29u && num_passes > 1u) {
+    if (params.missing_msbs >= 29u && num_passes > 1u) {
         num_passes = 1u;
     }
     if (num_passes > 1u && !decode_ht_refinement_impl(

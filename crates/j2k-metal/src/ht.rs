@@ -131,7 +131,7 @@ fn supports_metal_ht_kernel(job: &HtCodeBlockDecodeJob<'_>) -> bool {
             .num_bitplanes
             .checked_add(job.roi_shift)
             .is_none_or(|coded_bitplanes| coded_bitplanes > 31)
-        || job.missing_bit_planes >= 30
+        || job.missing_bit_planes > 30
     {
         return false;
     }
@@ -531,6 +531,61 @@ mod tests {
             decoder.kernel_dispatches() > 0 || decoder.sub_band_batches() > 0,
             "valid 256x16 HTJ2K code-blocks should stay on the Metal decode path"
         );
+    }
+
+    /// A 1x3 block from a damaged codestream whose cleanup pass marks a
+    /// sample of the column past the block edge significant. The magnitude
+    /// refinement pass takes that sample's bit, as the CPU does, but must not
+    /// write it: in a one-wide block it lands on the next row's sample.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn metal_ht_refinement_leaves_samples_past_the_block_edge_unwritten() {
+        if !should_run_metal_runtime() {
+            return;
+        }
+
+        let job = OwnedHtJob {
+            data: vec![0x42, 0x02, 0xf8, 0x07, 0xf1, 0x9a, 0x35, 0x00, 0x03],
+            cleanup_length: 8,
+            refinement_length: 1,
+            width: 1,
+            height: 3,
+            output_stride: 1,
+            missing_bit_planes: 13,
+            number_of_coding_passes: 3,
+            num_bitplanes: 15,
+            roi_shift: 0,
+            stripe_causal: false,
+            strict: true,
+            dequantization_step: 1.0,
+        };
+        for irreversible_midpoint in [false, true] {
+            let mut expected = vec![0.0f32; job.output_len()];
+            if irreversible_midpoint {
+                j2k_native::decode_ht_code_block_scalar_with_workspace_midpoint(
+                    job.as_job(),
+                    &mut expected,
+                    &mut j2k_native::HtCodeBlockDecodeWorkspace::default(),
+                )
+            } else {
+                decode_ht_code_block_scalar(job.as_job(), &mut expected)
+            }
+            .expect("scalar decode");
+            let mut actual = vec![13_579.0f32; job.output_len()];
+            compute::decode_ht_cleanup_code_block(job.as_job(), &mut actual, irreversible_midpoint)
+                .expect("Metal decode");
+            assert_eq!(
+                actual
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .collect::<Vec<_>>(),
+                expected
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .collect::<Vec<_>>(),
+                "irreversible midpoint {irreversible_midpoint}"
+            );
+        }
     }
 
     #[cfg(target_os = "macos")]

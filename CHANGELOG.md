@@ -29,6 +29,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- Lenient HTJ2K decoding of a damaged block that signals refinement passes
+  below bitplane 0 now decodes its cleanup pass alone. Debug builds used to
+  panic on it.
+
 - Full-image decoding can reuse the tile headers read to choose its output
   path. Metal can also share the headers across adjacent tile groups. The
   decoder releases the metadata at the end of the operation.
@@ -267,6 +271,12 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   other than 1x1. It failed its own round-trip check.
 
 ### GPU
+
+- Metal now decodes HTJ2K code blocks of 31 bitplanes whose cleanup pass
+  reaches bitplane 0, such as those of a 13-bit image with a
+  region-of-interest shift of 16. It used to fail on them. Damaged blocks
+  whose refinement pass covers samples past the block edge now decode to the
+  CPU's samples instead of changing a neighbouring one.
 
 - Explicit CUDA decodes now handle images whose components all share one
   subsampling, for full, region and reduced requests in gray and RGB. CUDA

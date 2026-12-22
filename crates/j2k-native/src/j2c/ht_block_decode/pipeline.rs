@@ -54,7 +54,9 @@ pub(super) fn decode_impl<const PHASE_LIMIT: u8, O: HtDecodeObserver>(
         return None;
     }
 
-    if missing_msbs == 29 && num_passes > 1 {
+    // Refinement passes below bitplane 1 (`p < 2`) have no bits to refine;
+    // decode the cleanup pass alone.
+    if missing_msbs >= 29 && num_passes > 1 {
         num_passes = 1;
     }
 
