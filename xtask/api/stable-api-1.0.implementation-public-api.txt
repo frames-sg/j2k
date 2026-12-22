@@ -3829,6 +3829,7 @@ pub type j2k_profile::ProfileResult<T> = core::result::Result<T, j2k_profile::Pr
 #[repr(C)] pub struct j2k_cuda_j2k_engine::CudaHtj2kPacketizationSubbandTagState
 #[repr(C)] pub struct j2k_cuda_j2k_engine::CudaHtj2kPacketizationTagNodeState
 #[repr(C)] pub struct j2k_cuda_j2k_engine::CudaHtj2kStatus
+#[repr(C)] pub struct j2k_cuda_j2k_engine::CudaJ2kExpandSampledPlaneJob
 #[repr(C)] pub struct j2k_cuda_j2k_engine::CudaJ2kIdwtJob
 #[repr(C)] pub struct j2k_cuda_j2k_engine::CudaJ2kInverseMctJob
 #[repr(C)] pub struct j2k_cuda_j2k_engine::CudaJ2kRect
@@ -3851,6 +3852,7 @@ impl j2k_core::accelerator::GpuAbi for j2k_cuda_j2k_engine::CudaHtj2kPacketizati
 impl j2k_core::accelerator::GpuAbi for j2k_cuda_j2k_engine::CudaHtj2kPacketizationSubbandTagState
 impl j2k_core::accelerator::GpuAbi for j2k_cuda_j2k_engine::CudaHtj2kPacketizationTagNodeState
 impl j2k_core::accelerator::GpuAbi for j2k_cuda_j2k_engine::CudaHtj2kStatus
+impl j2k_core::accelerator::GpuAbi for j2k_cuda_j2k_engine::CudaJ2kExpandSampledPlaneJob
 impl j2k_core::accelerator::GpuAbi for j2k_cuda_j2k_engine::CudaJ2kIdwtJob
 impl j2k_core::accelerator::GpuAbi for j2k_cuda_j2k_engine::CudaJ2kInverseMctJob
 impl j2k_core::accelerator::GpuAbi for j2k_cuda_j2k_engine::CudaJ2kRect
@@ -3902,6 +3904,7 @@ pub const j2k_cuda_j2k_engine::CudaHtj2kPacketizationSubband::NAME: &'static str
 pub const j2k_cuda_j2k_engine::CudaHtj2kPacketizationSubbandTagState::NAME: &'static str
 pub const j2k_cuda_j2k_engine::CudaHtj2kPacketizationTagNodeState::NAME: &'static str
 pub const j2k_cuda_j2k_engine::CudaHtj2kStatus::NAME: &'static str
+pub const j2k_cuda_j2k_engine::CudaJ2kExpandSampledPlaneJob::NAME: &'static str
 pub const j2k_cuda_j2k_engine::CudaJ2kIdwtJob::NAME: &'static str
 pub const j2k_cuda_j2k_engine::CudaJ2kInverseMctJob::NAME: &'static str
 pub const j2k_cuda_j2k_engine::CudaJ2kRect::NAME: &'static str
@@ -4048,6 +4051,7 @@ pub fn j2k_cuda_j2k_engine::J2kCudaEngine<'_>::j2k_deinterleave_to_f32_resident(
 pub fn j2k_cuda_j2k_engine::J2kCudaEngine<'_>::j2k_dequantize_htj2k_codeblocks_multi_device_with_pool(&self, &[j2k_cuda_j2k_engine::CudaHtj2kDequantizeTarget<'_>], &j2k_cuda_runtime::memory::pool::CudaBufferPool) -> core::result::Result<j2k_cuda_runtime::execution::queued::CudaExecutionStats, j2k_cuda_runtime::error::CudaError>
 pub fn j2k_cuda_j2k_engine::J2kCudaEngine<'_>::j2k_dequantize_htj2k_codeblocks_multi_device_with_pool_and_live_host_bytes(&self, &[j2k_cuda_j2k_engine::CudaHtj2kDequantizeTarget<'_>], &j2k_cuda_runtime::memory::pool::CudaBufferPool, usize) -> core::result::Result<j2k_cuda_runtime::execution::queued::CudaExecutionStats, j2k_cuda_runtime::error::CudaError>
 pub fn j2k_cuda_j2k_engine::J2kCudaEngine<'_>::j2k_dequantize_queued_htj2k_cleanup_with_pool(&self, &j2k_cuda_j2k_engine::CudaQueuedHtj2kCleanup) -> core::result::Result<j2k_cuda_runtime::execution::queued::CudaExecutionStats, j2k_cuda_runtime::error::CudaError>
+pub fn j2k_cuda_j2k_engine::J2kCudaEngine<'_>::j2k_expand_sampled_plane_device_with_pool(&self, &j2k_cuda_runtime::memory::CudaDeviceBuffer, j2k_cuda_j2k_engine::CudaJ2kExpandSampledPlaneJob, &j2k_cuda_runtime::memory::pool::CudaBufferPool) -> core::result::Result<j2k_cuda_runtime::execution::queued::CudaPooledKernelOutput, j2k_cuda_runtime::error::CudaError>
 pub fn j2k_cuda_j2k_engine::J2kCudaEngine<'_>::j2k_forward_dwt53(&self, &[f32], u32, u32, u8) -> core::result::Result<j2k_cuda_j2k_engine::CudaDwt53Output, j2k_cuda_runtime::error::CudaError>
 pub fn j2k_cuda_j2k_engine::J2kCudaEngine<'_>::j2k_forward_dwt53_at_origin(&self, &[f32], u32, u32, u8, (u32, u32)) -> core::result::Result<j2k_cuda_j2k_engine::CudaDwt53Output, j2k_cuda_runtime::error::CudaError>
 pub fn j2k_cuda_j2k_engine::J2kCudaEngine<'_>::j2k_forward_dwt53_resident_component(&self, &j2k_cuda_j2k_engine::CudaJ2kResidentComponents, u8, u32, u32, u8) -> core::result::Result<j2k_cuda_j2k_engine::CudaResidentDwt53Output, j2k_cuda_runtime::error::CudaError>
@@ -4239,6 +4243,17 @@ pub j2k_cuda_j2k_engine::CudaHtj2kStatus::code: u32
 pub j2k_cuda_j2k_engine::CudaHtj2kStatus::detail: u32
 pub j2k_cuda_j2k_engine::CudaHtj2kStatus::reserved0: u32
 pub j2k_cuda_j2k_engine::CudaHtj2kStatus::reserved1: u32
+pub j2k_cuda_j2k_engine::CudaJ2kExpandSampledPlaneJob::fill: f32
+pub j2k_cuda_j2k_engine::CudaJ2kExpandSampledPlaneJob::input_height: u32
+pub j2k_cuda_j2k_engine::CudaJ2kExpandSampledPlaneJob::input_width: u32
+pub j2k_cuda_j2k_engine::CudaJ2kExpandSampledPlaneJob::input_x: u32
+pub j2k_cuda_j2k_engine::CudaJ2kExpandSampledPlaneJob::input_y: u32
+pub j2k_cuda_j2k_engine::CudaJ2kExpandSampledPlaneJob::offset_x: u32
+pub j2k_cuda_j2k_engine::CudaJ2kExpandSampledPlaneJob::offset_y: u32
+pub j2k_cuda_j2k_engine::CudaJ2kExpandSampledPlaneJob::output_height: u32
+pub j2k_cuda_j2k_engine::CudaJ2kExpandSampledPlaneJob::output_width: u32
+pub j2k_cuda_j2k_engine::CudaJ2kExpandSampledPlaneJob::sampling_x: u32
+pub j2k_cuda_j2k_engine::CudaJ2kExpandSampledPlaneJob::sampling_y: u32
 pub j2k_cuda_j2k_engine::CudaJ2kIdwtBatchStageProfile::elapsed_us: u128
 pub j2k_cuda_j2k_engine::CudaJ2kIdwtBatchStageProfile::final_stage: bool
 pub j2k_cuda_j2k_engine::CudaJ2kIdwtBatchStageProfile::interleave_horizontal_us: u128

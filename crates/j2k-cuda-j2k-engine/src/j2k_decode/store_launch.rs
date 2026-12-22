@@ -43,6 +43,23 @@ impl crate::J2kCudaEngine<'_> {
         self.launch_gray_store(CudaKernel::J2kStoreGray16, input, output, job, pixels)
     }
 
+    pub(in crate::j2k_decode) fn launch_j2k_expand_sampled_plane(
+        &self,
+        input: &CudaDeviceBuffer,
+        output: &CudaDeviceBuffer,
+        job: &CudaDeviceBuffer,
+        samples: usize,
+    ) -> Result<(), CudaError> {
+        let function = Self::j2k_decode_store_kernel_function(CudaKernel::J2kExpandSampledPlane)?;
+        let mut input_ptr = input.device_ptr();
+        let mut output_ptr = output.device_ptr();
+        let mut job_ptr = job.device_ptr();
+        let mut params = cuda_kernel_params!(input_ptr, output_ptr, job_ptr);
+        let geometry = j2k_forward_rct_launch_geometry(samples)
+            .ok_or(CudaError::LengthTooLarge { len: samples })?;
+        self.launch_kernel(function, geometry, &mut params)
+    }
+
     pub(in crate::j2k_decode) fn launch_j2k_inverse_mct(
         &self,
         plane0: &CudaDeviceBuffer,

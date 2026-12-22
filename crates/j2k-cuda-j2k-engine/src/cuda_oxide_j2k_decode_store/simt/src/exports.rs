@@ -6,7 +6,8 @@ use cuda_host::cuda_module;
 mod kernels {
     use crate::{
         abi::{
-            CudaJ2kInverseMctJob, CudaJ2kStoreGray8BatchJob, CudaJ2kStoreGray8Job,
+            CudaJ2kExpandSampledPlaneJob, CudaJ2kInverseMctJob, CudaJ2kStoreGray8BatchJob,
+            CudaJ2kStoreGray8Job,
             CudaJ2kStoreGray16BatchJob, CudaJ2kStoreGray16Job, CudaJ2kStoreGrayI16BatchJob,
             CudaJ2kStoreRgb8Job, CudaJ2kStoreRgb8MctBatchJob, CudaJ2kStoreRgb16Job,
             CudaJ2kStoreRgb16MctJob, CudaJ2kStoreRgbNativeBatchJob, CudaJ2kStoreRgbaNativeBatchJob,
@@ -182,6 +183,38 @@ mod kernels {
         store_f32(plane0, gid, out0 + job.addend0);
         store_f32(plane1, gid, out1 + job.addend1);
         store_f32(plane2, gid, out2 + job.addend2);
+    }
+
+    // Replicates a subsampled component plane onto a larger grid. Output
+    // sample (col, row) lies at (col + offset_x, row + offset_y) on the
+    // reference grid and takes the component sample that covers it, at
+    // (that position / sampling). The input plane starts at component sample
+    // (input_x, input_y); a position it does not hold takes `fill`.
+    #[kernel]
+    pub unsafe fn j2k_expand_sampled_plane(
+        input: *const f32,
+        output: *mut f32,
+        job_buffer: *const CudaJ2kExpandSampledPlaneJob,
+    ) {
+        let job = load_job(job_buffer);
+        let samples = job.output_width * job.output_height;
+        let gid = thread::index_1d().get() as u32;
+        if gid >= samples {
+            return;
+        }
+
+        let (row, col) = pixel_coords(gid, job.output_width);
+        let source_col = (col + job.offset_x) / job.sampling_x;
+        let source_row = (row + job.offset_y) / job.sampling_y;
+        // A position before the plane's first sample wraps past its size.
+        let plane_col = source_col.wrapping_sub(job.input_x);
+        let plane_row = source_row.wrapping_sub(job.input_y);
+        let value = if plane_col < job.input_width && plane_row < job.input_height {
+            load_f32(input, plane_row * job.input_width + plane_col)
+        } else {
+            job.fill
+        };
+        store_f32(output, gid, value);
     }
 
     #[kernel]

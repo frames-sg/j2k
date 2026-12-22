@@ -37,12 +37,12 @@ pub use self::store::CudaQueuedJ2kStoreBatch;
 #[cfg(test)]
 pub(crate) use self::trace::idwt_batch_uses_cooperative_53;
 pub use self::types::{
-    CudaJ2kIdwtJob, CudaJ2kIdwtTarget, CudaJ2kInverseMctJob, CudaJ2kRect, CudaJ2kStoreGray16Job,
-    CudaJ2kStoreGray16Target, CudaJ2kStoreGray8Job, CudaJ2kStoreGray8Target,
-    CudaJ2kStoreGrayI16Target, CudaJ2kStoreRgb16Job, CudaJ2kStoreRgb16MctJob, CudaJ2kStoreRgb8Job,
-    CudaJ2kStoreRgb8MctJob, CudaJ2kStoreRgb8MctTarget, CudaJ2kStoreRgbNativeJob,
-    CudaJ2kStoreRgbNativeTarget, CudaJ2kStoreRgbaNativeJob, CudaJ2kStoreRgbaNativeTarget,
-    CudaJ2kStridedInterleavedPixels,
+    CudaJ2kExpandSampledPlaneJob, CudaJ2kIdwtJob, CudaJ2kIdwtTarget, CudaJ2kInverseMctJob,
+    CudaJ2kRect, CudaJ2kStoreGray16Job, CudaJ2kStoreGray16Target, CudaJ2kStoreGray8Job,
+    CudaJ2kStoreGray8Target, CudaJ2kStoreGrayI16Target, CudaJ2kStoreRgb16Job,
+    CudaJ2kStoreRgb16MctJob, CudaJ2kStoreRgb8Job, CudaJ2kStoreRgb8MctJob,
+    CudaJ2kStoreRgb8MctTarget, CudaJ2kStoreRgbNativeJob, CudaJ2kStoreRgbNativeTarget,
+    CudaJ2kStoreRgbaNativeJob, CudaJ2kStoreRgbaNativeTarget, CudaJ2kStridedInterleavedPixels,
 };
 #[cfg(test)]
 pub(crate) use self::validation::checked_f32_words_byte_len;

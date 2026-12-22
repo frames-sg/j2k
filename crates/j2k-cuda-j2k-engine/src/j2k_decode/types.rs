@@ -202,6 +202,41 @@ pub(crate) struct CudaJ2kStoreGrayI16BatchJob {
     pub(crate) job: CudaJ2kStoreGray16Job,
 }
 
+/// Replication of a subsampled device f32 component plane onto a larger grid.
+///
+/// Output sample `(col, row)` lies at `(col + offset_x, row + offset_y)` on
+/// the reference grid and takes the component sample that covers it, at that
+/// position divided by the sampling factors. The input plane starts at
+/// component sample `(input_x, input_y)`; a position it does not hold takes
+/// `fill`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[doc(hidden)]
+pub struct CudaJ2kExpandSampledPlaneJob {
+    /// Samples per row of the input plane.
+    pub input_width: u32,
+    /// Rows of the input plane.
+    pub input_height: u32,
+    /// Component-grid column of the input plane's first sample.
+    pub input_x: u32,
+    /// Component-grid row of the input plane's first sample.
+    pub input_y: u32,
+    /// Samples per row of the output plane.
+    pub output_width: u32,
+    /// Rows of the output plane.
+    pub output_height: u32,
+    /// Reference-grid column of the output plane's first sample.
+    pub offset_x: u32,
+    /// Reference-grid row of the output plane's first sample.
+    pub offset_y: u32,
+    /// Horizontal sampling factor, at least one.
+    pub sampling_x: u32,
+    /// Vertical sampling factor, at least one.
+    pub sampling_y: u32,
+    /// Value of an output sample the input plane does not cover.
+    pub fill: f32,
+}
+
 /// In-place inverse MCT dispatch over three device f32 component planes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]

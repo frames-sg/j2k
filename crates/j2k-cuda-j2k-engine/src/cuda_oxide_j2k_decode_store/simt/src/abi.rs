@@ -72,6 +72,22 @@ pub(crate) struct CudaJ2kInverseMctJob {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(crate) struct CudaJ2kExpandSampledPlaneJob {
+    pub(crate) input_width: u32,
+    pub(crate) input_height: u32,
+    pub(crate) input_x: u32,
+    pub(crate) input_y: u32,
+    pub(crate) output_width: u32,
+    pub(crate) output_height: u32,
+    pub(crate) offset_x: u32,
+    pub(crate) offset_y: u32,
+    pub(crate) sampling_x: u32,
+    pub(crate) sampling_y: u32,
+    pub(crate) fill: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct CudaJ2kStoreRgb8Job {
     pub(crate) input_width0: u32,
     pub(crate) input_width1: u32,

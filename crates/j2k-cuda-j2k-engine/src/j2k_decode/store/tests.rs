@@ -13,9 +13,9 @@ use super::{
     },
 };
 use crate::{
-    CudaContext, CudaError, CudaJ2kInverseMctJob, CudaJ2kStoreGray16Job, CudaJ2kStoreGray8Job,
-    CudaJ2kStoreRgb16Job, CudaJ2kStoreRgb16MctJob, CudaJ2kStoreRgb8Job, CudaJ2kStoreRgb8MctJob,
-    CudaJ2kStoreRgb8MctTarget,
+    CudaContext, CudaError, CudaJ2kExpandSampledPlaneJob, CudaJ2kInverseMctJob,
+    CudaJ2kStoreGray16Job, CudaJ2kStoreGray8Job, CudaJ2kStoreRgb16Job, CudaJ2kStoreRgb16MctJob,
+    CudaJ2kStoreRgb8Job, CudaJ2kStoreRgb8MctJob, CudaJ2kStoreRgb8MctTarget,
 };
 
 macro_rules! zero_gray_store_job {
@@ -325,6 +325,36 @@ fn safe_store_apis_reject_foreign_context_buffers_and_keep_empty_batches_valid()
     assert!(ranges.is_empty(), "{ranges:?}");
     assert_eq!(empty_contiguous_batch.output().byte_len(), 0);
     assert_eq!(empty_contiguous_batch.execution().kernel_dispatches(), 0);
+}
+
+#[test]
+fn sampled_plane_expansion_rejects_a_foreign_context_buffer() {
+    if !j2k_test_support::cuda_runtime_gate(module_path!()) {
+        return;
+    }
+
+    let context = CudaContext::system_default().expect("launch CUDA context");
+    let foreign_context = CudaContext::system_default().expect("foreign CUDA context");
+    let foreign_buffer = foreign_context.allocate(0).expect("foreign empty buffer");
+    assert_context_mismatch(
+        crate::J2kCudaEngine::new(&context).j2k_expand_sampled_plane_device_with_pool(
+            &foreign_buffer,
+            CudaJ2kExpandSampledPlaneJob {
+                input_width: 0,
+                input_height: 0,
+                input_x: 0,
+                input_y: 0,
+                output_width: 1,
+                output_height: 1,
+                offset_x: 0,
+                offset_y: 0,
+                sampling_x: 1,
+                sampling_y: 1,
+                fill: 0.0,
+            },
+            &context.buffer_pool(),
+        ),
+    );
 }
 
 #[test]

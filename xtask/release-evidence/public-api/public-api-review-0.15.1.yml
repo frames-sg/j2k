@@ -47,10 +47,10 @@ reviews:
   j2k-cuda-j2k-engine:
     removed_fingerprint: "none"
     added_fingerprint: "none"
-    hidden_count: 693
-    hidden_fingerprint: "fnv1a64:997e0e7725741d7f"
+    hidden_count: 708
+    hidden_fingerprint: "fnv1a64:ac90ab8057ec6a49"
     rationale: "The public signatures match v0.15.0."
-    hidden_rationale: "The implementation API matches v0.15.0."
+    hidden_rationale: "The CUDA adapter launches a kernel that replicates a subsampled component plane onto the image grid."
   j2k-cuda-jpeg-engine:
     removed_fingerprint: "none"
     added_fingerprint: "none"

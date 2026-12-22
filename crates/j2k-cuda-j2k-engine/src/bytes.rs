@@ -144,6 +144,7 @@ j2k_slice_bytes! {
 j2k_ref_bytes! {
     store_gray8_job_as_bytes: crate::j2k_decode::CudaJ2kStoreGray8Job;
     store_gray16_job_as_bytes: crate::j2k_decode::CudaJ2kStoreGray16Job;
+    expand_sampled_plane_job_as_bytes: crate::j2k_decode::CudaJ2kExpandSampledPlaneJob;
     inverse_mct_job_as_bytes: crate::j2k_decode::CudaJ2kInverseMctJob;
     store_rgb8_job_as_bytes: crate::j2k_decode::CudaJ2kStoreRgb8Job;
     store_rgb16_job_as_bytes: crate::j2k_decode::CudaJ2kStoreRgb16Job;
