@@ -272,6 +272,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### GPU
 
+- Metal no longer decodes a corrupt classic JPEG 2000 file in which a code
+  block claims coding passes but holds no data. `MetalBatchDecoder` and other
+  prepared decodes returned an image with that block empty. They now return
+  the CPU decoder's error.
+
 - Metal now decodes HTJ2K code blocks of 31 bitplanes whose cleanup pass
   reaches bitplane 0, such as those of a 13-bit image with a
   region-of-interest shift of 16. It used to fail on them. Damaged blocks

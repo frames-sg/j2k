@@ -53,8 +53,8 @@ use std::time::Duration;
 
 pub use harness::{run_malformed_cases, MalformedTarget, TargetFactory};
 pub use j2k::{
-    j2k_case_by_id, j2k_cases, j2k_fuzz_corpus_seeds, J2kLayout, J2kMutation, J2kSeed, J2kTargets,
-    MarkerSegment, TilePart,
+    j2k_case_by_id, j2k_cases, j2k_fuzz_corpus_seeds, j2k_regression_cases, J2kLayout, J2kMutation,
+    J2kSeed, J2kTargets, MarkerSegment, TilePart, J2K_REGRESSION_CASE_IDS,
 };
 pub use jpeg::{jpeg_case_by_id, jpeg_cases, JpegLayout, JpegMutation, JpegSeed, JpegSegment};
 pub use report::{

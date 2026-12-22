@@ -181,6 +181,11 @@ same bytes. These variables control a run:
 | `J2K_MALFORMED_MEMORY_LIMIT_MB` | 2048 | Limit on CUDA session device memory and on host memory growth |
 | `J2K_MALFORMED_TRACE` | | `1` prints each case id and the host memory growth after it, so a crash names its case |
 
+For a deeper check, set `J2K_MALFORMED_CASES=20000`. A case's index counts
+through the whole schedule, so a run of `n` cases reaches only indices below
+`n`. Every run also includes the cases listed in `J2K_REGRESSION_CASE_IDS` in
+`j2k-test-support`; add the id of a new finding there once it is fixed.
+
 Use an optimized profile; a debug build is about three times slower. Under
 `MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1` or `compute-sanitizer`, raise
 both time limits.

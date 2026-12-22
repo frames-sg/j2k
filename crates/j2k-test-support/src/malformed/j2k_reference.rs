@@ -5,7 +5,8 @@
 use super::reference::{error_label, region_of, Op};
 use super::{
     generated_j2k_seed_bytes, j2k_case_by_id, j2k_cases, j2k_fixture_seed_bytes,
-    j2k_fuzz_corpus_seeds, select_cases, J2kSeed, J2kTargets, MalformedCase, MalformedConfig,
+    j2k_fuzz_corpus_seeds, j2k_regression_cases, select_cases, J2kSeed, J2kTargets, MalformedCase,
+    MalformedConfig, J2K_REGRESSION_CASE_IDS,
 };
 use ::j2k::{
     BatchDecodeOptions, BatchItemError, BatchLayout, CpuBatchDecoder, CpuBatchSamples,
@@ -75,16 +76,21 @@ pub fn cpu_request(bytes: &[u8], op: Op, fmt: PixelFormat) -> Result<Vec<u8>, St
         Op::Full => {
             let stride = dims.0 as usize * bpp;
             let mut out = vec![0u8; stride * dims.1 as usize];
+            // The outcome says what the decode wrote: the image area, or the
+            // smaller grid of components that all share one subsampling.
             cpu.decode_into(&mut out, stride, fmt)
-                .map(|_| out)
+                .map(|outcome| packed_rows(&out, stride, outcome.decoded, bpp))
                 .map_err(|error| label(&error))
         }
         Op::Region => {
             let roi = region_of(dims);
             let stride = roi.w as usize * bpp;
             let mut out = vec![0u8; stride * roi.h as usize];
+            // The outcome says what the decode wrote: the region, or the
+            // component samples it holds when the components all share one
+            // subsampling.
             cpu.decode_region_into(&mut pool, &mut out, stride, fmt, roi)
-                .map(|_| out)
+                .map(|outcome| packed_rows(&out, stride, outcome.decoded, bpp))
                 .map_err(|error| label(&error))
         }
         Op::Scaled => {
@@ -151,13 +157,34 @@ pub fn seed_set() -> Arc<SeedSet> {
     })
 }
 
+/// The cases of a run: the ids `J2K_MALFORMED_CASE` names, or a generated
+/// schedule. A generated schedule also holds the regression cases, whose
+/// indices lie past the default counts.
+///
+/// # Panics
+///
+/// Panics if a regression case names a seed that isn't in `seeds`.
 pub fn select(config: &MalformedConfig, seeds: &SeedSet) -> Vec<MalformedCase> {
-    select_cases(
+    let mut cases = select_cases(
         config,
         "j2k",
         |count| j2k_cases(&seeds.mutation_seeds, count),
         |id| j2k_case_by_id(&seeds.mutation_seeds, id),
-    )
+    );
+    if config.only.is_empty() {
+        let regressions = j2k_regression_cases(&seeds.mutation_seeds);
+        assert_eq!(
+            regressions.len(),
+            J2K_REGRESSION_CASE_IDS.len(),
+            "every regression case names a seed of this run"
+        );
+        for case in regressions {
+            if !cases.iter().any(|scheduled| scheduled.id == case.id) {
+                cases.push(case);
+            }
+        }
+    }
+    cases
 }
 
 /// The `rect.w` x `rect.h` pixels at the start of `out`, whose rows are
