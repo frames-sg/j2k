@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::super::super::canonical97::canonical_prequantized_route;
 use super::super::{
     encode_precomputed_htj2k_97_batch_owned_with_accelerator_and_max_host_bytes,
     encoded_transcode_retained_bytes, error_metrics_i32_with_live_budget, map_encode_error,
@@ -11,12 +10,15 @@ use super::super::{
 };
 use super::{record_encode_dispatch_delta, EncodedTileBatchResult, IndexedEncodedTile};
 use crate::allocation::try_vec_with_capacity;
+use crate::jpeg_to_htj2k::native_rules::packet_route_accepts;
 
+/// Whether the native batch API, a packet-input route, accepts these tiles:
+/// the options must suit it, and every component must be float bands.
 pub(super) fn can_encode_float97_precomputed_tiles_batch(
     prepared_tiles: &[Float97BatchTile],
     options: &JpegToHtj2kOptions,
 ) -> bool {
-    canonical_prequantized_route(&options.encode_options)
+    packet_route_accepts(&options.encode_options)
         && prepared_tiles.iter().all(|tile| {
             tile.precomputed_components.iter().all(Option::is_some)
                 && tile.preencoded_compact_payload.is_empty()
@@ -96,7 +98,7 @@ pub(super) fn encode_float97_precomputed_tiles_batch<E: J2kEncodeStageAccelerato
             encode_us,
         ));
         let tile_index = record.tile_index;
-        let encoded = encoded_float97_precomputed_batch_record(
+        let encoded = finish_float97_batch_record(
             record,
             codestream,
             options,
@@ -227,7 +229,7 @@ fn prepare_float97_precomputed_batch(
     Ok((records, images))
 }
 
-fn encoded_float97_precomputed_batch_record(
+pub(super) fn finish_float97_batch_record(
     record: Float97PrecomputedBatchRecord,
     codestream: Vec<u8>,
     options: &JpegToHtj2kOptions,

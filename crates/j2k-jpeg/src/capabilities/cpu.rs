@@ -43,7 +43,7 @@ pub(super) fn cpu_eligibility(
                 }
                 (ColorSpace::Rgb | ColorSpace::YCbCr, false, PixelFormat::Rgb8 | PixelFormat::Rgba8)
                 | (ColorSpace::Rgb | ColorSpace::YCbCr, true, PixelFormat::Rgb16 | PixelFormat::Rgba16)
-                    if is_supported_lossless_color_sampling(info) =>
+                    if is_supported_three_component_sampling(info) =>
                 {
                     JpegBackendEligibility::eligible()
                 }
@@ -136,7 +136,7 @@ fn twelve_bit_eligibility(
             JpegBackendEligibility::eligible()
         }
         (ColorSpace::Rgb | ColorSpace::YCbCr, PixelFormat::Rgb16 | PixelFormat::Rgba16)
-            if is_supported_12bit_three_component_sampling(info) =>
+            if is_supported_three_component_sampling(info) =>
         {
             JpegBackendEligibility::eligible()
         }
@@ -164,14 +164,7 @@ fn is_supported_extended12_four_component_sampling(info: &Info) -> bool {
     info.sampling.len() == 4 && info.sampling.has_integral_ratios()
 }
 
-/// 4:4:4, 4:2:2 and 4:2:0 use the direct writers; every other whole-ratio
-/// layout (4:4:0, 4:1:1, 4:1:0, 1x4, ...) renders through component planes.
-fn is_supported_12bit_three_component_sampling(info: &Info) -> bool {
-    info.sampling.len() == 3 && info.sampling.has_integral_ratios()
-}
-
-/// Lossless color reconstructs any precision and size; subsampled
-/// components are replicated on output, so any whole-ratio layout works.
-fn is_supported_lossless_color_sampling(info: &Info) -> bool {
+/// Three-component direct and plane-based routes support every whole-ratio layout.
+fn is_supported_three_component_sampling(info: &Info) -> bool {
     info.sampling.len() == 3 && info.sampling.has_integral_ratios()
 }

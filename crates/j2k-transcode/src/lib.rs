@@ -128,6 +128,37 @@ pub struct Dwt97BatchStageTimings {
     pub readback_bytes: u64,
 }
 
+#[cfg(test)]
+macro_rules! impl_dwt_max_abs_diff {
+    ($wavelet:ty) => {
+        impl $wavelet {
+            #[must_use]
+            pub(crate) fn max_abs_diff(&self, other: &Self) -> f64 {
+                assert_eq!(self.low_width, other.low_width);
+                assert_eq!(self.low_height, other.low_height);
+                assert_eq!(self.high_width, other.high_width);
+                assert_eq!(self.high_height, other.high_height);
+                let mut maximum = 0.0_f64;
+                for (actual, expected, sample_count) in [
+                    (&self.ll, &other.ll, self.low_width * self.low_height),
+                    (&self.hl, &other.hl, self.high_width * self.low_height),
+                    (&self.lh, &other.lh, self.low_width * self.high_height),
+                    (&self.hh, &other.hh, self.high_width * self.high_height),
+                ] {
+                    assert_eq!(actual.len(), sample_count, "actual DWT band length");
+                    assert_eq!(expected.len(), sample_count, "reference DWT band length");
+                    for (&actual, &expected) in actual.iter().zip(expected) {
+                        assert!(actual.is_finite(), "nonfinite actual DWT coefficient");
+                        assert!(expected.is_finite(), "nonfinite reference DWT coefficient");
+                        maximum = maximum.max((actual - expected).abs());
+                    }
+                }
+                maximum
+            }
+        }
+    };
+}
+
 mod dct53_2d;
 mod dct97_2d;
 mod dct97_f32;
@@ -141,7 +172,6 @@ mod htj2k97_codeblock_oracle;
 mod jpeg_to_htj2k;
 #[doc(hidden)]
 pub mod metrics;
-mod move_only;
 mod pipeline_map;
 mod resident;
 mod reversible53;
@@ -149,57 +179,39 @@ mod transcode_stage_error;
 
 pub use j2k::J2kProgressionOrder as EncodeProgressionOrder;
 
-/// One separable single-level 2D 5/3 transform result.
-#[derive(Debug, PartialEq)]
-#[expect(
-    clippy::derive_partial_eq_without_eq,
-    reason = "an `Eq` impl would extend the reviewed public API snapshot"
-)]
-pub struct Dwt53TwoDimensional<T> {
-    /// Low-horizontal, low-vertical band.
-    pub ll: Vec<T>,
-    /// High-horizontal, low-vertical band.
-    pub hl: Vec<T>,
-    /// Low-horizontal, high-vertical band.
-    pub lh: Vec<T>,
-    /// High-horizontal, high-vertical band.
-    pub hh: Vec<T>,
-    /// Width of horizontally low-pass bands.
-    pub low_width: usize,
-    /// Height of vertically low-pass bands.
-    pub low_height: usize,
-    /// Width of horizontally high-pass bands.
-    pub high_width: usize,
-    /// Height of vertically high-pass bands.
-    pub high_height: usize,
+macro_rules! define_dwt_two_dimensional {
+    ($name:ident, $transform:literal) => {
+        #[doc = concat!("One separable single-level 2D ", $transform, " transform result.")]
+        #[derive(Debug, PartialEq)]
+        #[expect(
+            clippy::derive_partial_eq_without_eq,
+            reason = "adding Eq would extend the reviewed public API snapshot"
+        )]
+        pub struct $name<T> {
+            /// Low-horizontal, low-vertical band.
+            pub ll: Vec<T>,
+            /// High-horizontal, low-vertical band.
+            pub hl: Vec<T>,
+            /// Low-horizontal, high-vertical band.
+            pub lh: Vec<T>,
+            /// High-horizontal, high-vertical band.
+            pub hh: Vec<T>,
+            /// Width of horizontally low-pass bands.
+            pub low_width: usize,
+            /// Height of vertically low-pass bands.
+            pub low_height: usize,
+            /// Width of horizontally high-pass bands.
+            pub high_width: usize,
+            /// Height of vertically high-pass bands.
+            pub high_height: usize,
+        }
+    };
 }
 
-/// One separable single-level 2D 9/7 transform result.
-#[derive(Debug, PartialEq)]
-#[expect(
-    clippy::derive_partial_eq_without_eq,
-    reason = "an `Eq` impl would extend the reviewed public API snapshot"
-)]
-pub struct Dwt97TwoDimensional<T> {
-    /// Low-horizontal, low-vertical band.
-    pub ll: Vec<T>,
-    /// High-horizontal, low-vertical band.
-    pub hl: Vec<T>,
-    /// Low-horizontal, high-vertical band.
-    pub lh: Vec<T>,
-    /// High-horizontal, high-vertical band.
-    pub hh: Vec<T>,
-    /// Width of horizontally low-pass bands.
-    pub low_width: usize,
-    /// Height of vertically low-pass bands.
-    pub low_height: usize,
-    /// Width of horizontally high-pass bands.
-    pub high_width: usize,
-    /// Height of vertically high-pass bands.
-    pub high_height: usize,
-}
+define_dwt_two_dimensional!(Dwt53TwoDimensional, "5/3");
+define_dwt_two_dimensional!(Dwt97TwoDimensional, "9/7");
 
-move_only::assert_move_only!(
+j2k_types::assert_move_only!(
     ReversibleDwt53FirstLevel,
     Dwt53TwoDimensional<f64>,
     Dwt97TwoDimensional<f64>,

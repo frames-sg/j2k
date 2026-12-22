@@ -22,7 +22,8 @@ use self::allocation::allocate_dct_decode_storage;
 pub(crate) use self::allocation::{DecodedDctBlocks, SequentialDctLifecycleMetadata};
 pub(crate) use self::rows::{decode_scan_dct_rows_into, DctRowsTraversal};
 
-/// Return the blocks and any warnings from the end of the scan.
+/// Decode a sequential scan's blocks, with the warnings what follows its
+/// last MCU leaves (see `scan_end_warnings`).
 pub(crate) fn decode_scan_dct_blocks(
     plan: &PreparedDecodePlan,
     scan_bytes: &[u8],

@@ -45,9 +45,15 @@ pub enum ColorSpace {
 pub struct SamplingFactors {
     components: [(u8, u8); 4],
     component_count: u8,
-    /// `max(H_i)` across components — MCU width in data units.
+    /// `max(H_i)` across components. For the factors a frame decodes with
+    /// ([`Info::sampling`]) this is the MCU width in data units; declared
+    /// factors ([`crate::JpegSofInfo::sampling`]) of a lone component can
+    /// exceed it.
     pub max_h: u8,
-    /// `max(V_i)` across components — MCU height in data units.
+    /// `max(V_i)` across components. For the factors a frame decodes with
+    /// ([`Info::sampling`]) this is the MCU height in data units; declared
+    /// factors ([`crate::JpegSofInfo::sampling`]) of a lone component can
+    /// exceed it.
     pub max_v: u8,
 }
 
@@ -469,27 +475,40 @@ impl DecodeOptions {
 
 /// Header-derived image metadata.
 ///
-/// Both [`crate::Decoder::inspect`] and [`crate::Decoder::new`] read the
-/// frame metadata through the first scan header.
+/// Populated by `Decoder::inspect` and by `Decoder::new`, which read every
+/// field but `scan_count` from the headers up to the first scan header alike.
+/// `scan_count` is the number of scans in the input: one for most
+/// sequential and lossless images, more for progressive images and for
+/// sequential or lossless images that code their components in separate
+/// scans. `Decoder::new` rejects other images with more than one scan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Info {
     /// Image dimensions as `(width, height)` in pixels.
     pub dimensions: (u32, u32),
     /// Header-derived color space after APP14 transform handling.
     pub color_space: ColorSpace,
-    /// Per-component sampling factors from the SOF marker.
+    /// Per-component sampling factors the frame decodes with. These are the
+    /// SOF's factors, except that a lone component decodes as 1x1, one data
+    /// unit per MCU (an 8x8 block, or one sample in a lossless frame),
+    /// whatever it declares (T.81 A.2.2), as libjpeg-turbo decodes it.
+    /// [`crate::parse_sof_info`] reports the declared factors.
     pub sampling: SamplingFactors,
     /// Start-of-frame variant that selects the decode pipeline.
     pub sof_kind: SofKind,
     /// Sample precision in bits.
     pub bit_depth: u8,
-    /// Restart interval in MCUs for the first scan. A missing or zero
-    /// interval gives `None`. Later DRI markers affect only later scans.
+    /// Restart interval in MCUs of the first scan, set by the last DRI marker
+    /// before it; `None` without one or when it is zero. A DRI between scans
+    /// sets the interval of the scans after it only.
     pub restart_interval: Option<u16>,
-    /// Frame grid in minimum coded units. See [`McuGeometry`] for restart intervals.
+    /// The MCU grid of the frame's interleaved scans; see [`McuGeometry`]
+    /// for when the restart interval counts in it.
     pub mcu_geometry: McuGeometry,
-    /// Scan count. For progressive or split frames, inspection counts SOS
-    /// markers in the available input, including the first scan.
+    /// Number of scans, counted by their SOS markers. `Decoder::inspect`
+    /// reads no further than the first scan header of a sequential frame
+    /// whose first scan codes every component and reports one; for other
+    /// frames it counts the SOS markers the input holds, all of them when
+    /// it is intact.
     pub scan_count: u16,
 }
 

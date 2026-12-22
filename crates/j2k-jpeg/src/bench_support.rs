@@ -17,7 +17,7 @@ use crate::entropy::block::CoefficientBlock;
 use crate::entropy::huffman::HuffmanTable;
 use crate::entropy::sequential::decode_scan_fast_tile_rgb_profiled;
 use crate::error::JpegError;
-use crate::idct::downscale::idct_islow_2x2_scalar;
+use crate::idct::downscale::idct_islow_2x2;
 use crate::idct::{idct_islow, idct_islow_dc_only};
 use crate::internal::bit_reader::BitReader;
 use crate::internal::checkpoint::{decode_one_mcu, skip_one_mcu, total_mcus};
@@ -386,7 +386,7 @@ pub fn bench_idct_dc_only_block_with(dc_coeff: i16, output: &mut [u8; 64]) {
 /// quarter-scale parity and microbench coverage.
 #[doc(hidden)]
 pub fn bench_idct_reduced_2x2_block_with(input: &[i16; 64], output: &mut [u8; 4]) {
-    idct_islow_2x2_scalar(input, output);
+    idct_islow_2x2(input, output);
 }
 
 /// Run the NEON IDCT on a caller-provided block. NEON is part of the AArch64

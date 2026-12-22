@@ -4,7 +4,10 @@ use alloc::vec::Vec;
 use core::mem::size_of;
 use std::sync::Mutex;
 
-use j2k_core::{try_collect_ordered_batch_results_with_limits, BatchInfrastructureError};
+use j2k_core::{
+    try_collect_ordered_batch_results_with_limits, validate_ordered_result_count,
+    BatchInfrastructureError,
+};
 
 use super::allocation::{
     checked_add, ensure_live_domains, ensure_metadata_bytes, try_vec_with_capacity,
@@ -60,7 +63,7 @@ pub(super) fn collect_per_tile_results<T>(
     results: Vec<BatchResultSlot<T>>,
     retained: BatchRetainedLiveBytes,
 ) -> Result<Vec<Result<T, JpegError>>, BatchInfrastructureError> {
-    ensure_result_count(job_count, results.len())?;
+    validate_ordered_result_count(job_count, results.len())?;
     if let Some(index) = results.iter().position(Option::is_none) {
         return Err(BatchInfrastructureError::MissingResult { index });
     }
@@ -134,24 +137,6 @@ pub(super) fn decoded_tile_retained_bytes(tile: &DecodedTile) -> usize {
     tile.warnings
         .capacity()
         .saturating_mul(size_of::<crate::Warning>())
-}
-
-fn ensure_result_count(
-    job_count: usize,
-    result_count: usize,
-) -> Result<(), BatchInfrastructureError> {
-    if result_count < job_count {
-        return Err(BatchInfrastructureError::MissingResult {
-            index: result_count,
-        });
-    }
-    if result_count > job_count {
-        return Err(BatchInfrastructureError::ResultIndexOutOfBounds {
-            index: job_count,
-            job_count,
-        });
-    }
-    Ok(())
 }
 
 fn allocation_bytes<T>(

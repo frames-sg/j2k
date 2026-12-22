@@ -165,10 +165,6 @@ pub(super) fn decode_mcu_row_fast_rgb<const N: usize, const LUMA_H: u32>(
 }
 
 #[expect(
-    clippy::too_many_lines,
-    reason = "the horizontal MCU kernel keeps luma and chroma block decodes and deposition in sampling order"
-)]
-#[expect(
     clippy::inline_always,
     reason = "inlining into the row wrapper is what keeps the local reader out of memory"
 )]
@@ -228,24 +224,7 @@ fn decode_mcu_row_fast_rgb_local<const N: usize, const LUMA_H: u32>(
                 components.y.quant,
                 state.coeff,
             )?;
-            match y_activity {
-                BlockActivity::DcOnly => {
-                    crate::idct::idct_islow_dc_only(state.coeff.dc_coeff(), pixels);
-                }
-                BlockActivity::TopLeft2x2 => {
-                    backend.idct_top_left_2x2(state.coeff.coefficients(), pixels);
-                }
-                BlockActivity::TopLeftQuadrant => {
-                    backend.idct_top_left_quadrant(state.coeff.coefficients(), pixels);
-                }
-                BlockActivity::RightHalfZero => {
-                    backend.idct_right_half_zero(state.coeff.coefficients(), pixels);
-                }
-                BlockActivity::BottomHalfZero => {
-                    backend.idct_bottom_half_zero(state.coeff.coefficients(), pixels);
-                }
-                BlockActivity::General => backend.idct(state.coeff.coefficients(), pixels),
-            }
+            render_block(backend, y_activity, state.coeff, pixels);
             deposit_block(
                 &mut stripe.planes[0],
                 stripe.plane_strides[0],
@@ -265,24 +244,7 @@ fn decode_mcu_row_fast_rgb_local<const N: usize, const LUMA_H: u32>(
             components.cb.quant,
             state.coeff,
         )?;
-        match cb_activity {
-            BlockActivity::DcOnly => {
-                crate::idct::idct_islow_dc_only(state.coeff.dc_coeff(), pixels);
-            }
-            BlockActivity::TopLeft2x2 => {
-                backend.idct_top_left_2x2(state.coeff.coefficients(), pixels);
-            }
-            BlockActivity::TopLeftQuadrant => {
-                backend.idct_top_left_quadrant(state.coeff.coefficients(), pixels);
-            }
-            BlockActivity::RightHalfZero => {
-                backend.idct_right_half_zero(state.coeff.coefficients(), pixels);
-            }
-            BlockActivity::BottomHalfZero => {
-                backend.idct_bottom_half_zero(state.coeff.coefficients(), pixels);
-            }
-            BlockActivity::General => backend.idct(state.coeff.coefficients(), pixels),
-        }
+        render_block(backend, cb_activity, state.coeff, pixels);
         deposit_block(
             &mut stripe.planes[1],
             stripe.plane_strides[1],
@@ -299,24 +261,7 @@ fn decode_mcu_row_fast_rgb_local<const N: usize, const LUMA_H: u32>(
             components.cr.quant,
             state.coeff,
         )?;
-        match cr_activity {
-            BlockActivity::DcOnly => {
-                crate::idct::idct_islow_dc_only(state.coeff.dc_coeff(), pixels);
-            }
-            BlockActivity::TopLeft2x2 => {
-                backend.idct_top_left_2x2(state.coeff.coefficients(), pixels);
-            }
-            BlockActivity::TopLeftQuadrant => {
-                backend.idct_top_left_quadrant(state.coeff.coefficients(), pixels);
-            }
-            BlockActivity::RightHalfZero => {
-                backend.idct_right_half_zero(state.coeff.coefficients(), pixels);
-            }
-            BlockActivity::BottomHalfZero => {
-                backend.idct_bottom_half_zero(state.coeff.coefficients(), pixels);
-            }
-            BlockActivity::General => backend.idct(state.coeff.coefficients(), pixels),
-        }
+        render_block(backend, cr_activity, state.coeff, pixels);
         deposit_block(
             &mut stripe.planes[2],
             stripe.plane_strides[2],
@@ -329,4 +274,30 @@ fn decode_mcu_row_fast_rgb_local<const N: usize, const LUMA_H: u32>(
     }
 
     Ok(())
+}
+
+#[expect(clippy::inline_always, reason = "called once per decoded 4:4:4 block")]
+#[inline(always)]
+fn render_block(
+    backend: Backend,
+    activity: BlockActivity,
+    coefficients: &CoefficientBlock,
+    pixels: &mut [u8; 64],
+) {
+    match activity {
+        BlockActivity::DcOnly => crate::idct::idct_islow_dc_only(coefficients.dc_coeff(), pixels),
+        BlockActivity::TopLeft2x2 => {
+            backend.idct_top_left_2x2(coefficients.coefficients(), pixels);
+        }
+        BlockActivity::TopLeftQuadrant => {
+            backend.idct_top_left_quadrant(coefficients.coefficients(), pixels);
+        }
+        BlockActivity::RightHalfZero => {
+            backend.idct_right_half_zero(coefficients.coefficients(), pixels);
+        }
+        BlockActivity::BottomHalfZero => {
+            backend.idct_bottom_half_zero(coefficients.coefficients(), pixels);
+        }
+        BlockActivity::General => backend.idct(coefficients.coefficients(), pixels),
+    }
 }

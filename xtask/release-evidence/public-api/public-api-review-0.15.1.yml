@@ -115,8 +115,8 @@ reviews:
   j2k-transcode:
     removed_fingerprint: "none"
     added_fingerprint: "none"
-    hidden_count: 466
-    hidden_fingerprint: "fnv1a64:0b451278be70016c"
+    hidden_count: 470
+    hidden_fingerprint: "fnv1a64:2056f20fdda813a1"
     rationale: "The public signatures match v0.15.0."
     hidden_rationale: "The CUDA and Metal adapters share dispatch policy, including the default minimum batch size and sample count, counter accounting, and error recovery."
   j2k-transcode-cuda:

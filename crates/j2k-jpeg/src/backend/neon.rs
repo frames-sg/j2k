@@ -959,6 +959,20 @@ fn fill_rgb_row_pair_from_420_neon_top_only(
     }
 }
 
+/// Store both eight-pixel halves of an upsampled chroma vector.
+#[inline]
+#[target_feature(enable = "neon")]
+fn write_full_420_rgb_chunk(
+    y_lo: uint8x8_t,
+    y_hi: uint8x8_t,
+    cb: core::arch::aarch64::uint16x8x2_t,
+    cr: core::arch::aarch64::uint16x8x2_t,
+    dst: &mut [u8],
+) {
+    fill_chunk_from_vectors_u16(y_lo, cb.0, cr.0, &mut dst[..LANES * 3]);
+    fill_chunk_from_vectors_u16(y_hi, cb.1, cr.1, &mut dst[LANES * 3..]);
+}
+
 #[target_feature(enable = "neon")]
 fn fill_rgb_row_pair_from_420_edge_neon_dual(
     y_top: &[u8],
@@ -997,43 +1011,32 @@ fn fill_rgb_row_pair_from_420_edge_neon_dual(
 
     if chunk_width == UPSAMPLED_LANES {
         {
-            fill_chunk_from_vectors_u16(y_top_lo, cb_top.0, cr_top.0, &mut dst_top[..LANES * 3]);
-            fill_chunk_from_vectors_u16(
+            write_full_420_rgb_chunk(
+                y_top_lo,
                 y_top_hi,
-                cb_top.1,
-                cr_top.1,
-                &mut dst_top[LANES * 3..UPSAMPLED_LANES * 3],
+                cb_top,
+                cr_top,
+                &mut dst_top[..UPSAMPLED_LANES * 3],
             );
-            fill_chunk_from_vectors_u16(
+            write_full_420_rgb_chunk(
                 y_bottom_lo,
-                cb_bottom.0,
-                cr_bottom.0,
-                &mut dst_bottom[..LANES * 3],
-            );
-            fill_chunk_from_vectors_u16(
                 y_bottom_hi,
-                cb_bottom.1,
-                cr_bottom.1,
-                &mut dst_bottom[LANES * 3..UPSAMPLED_LANES * 3],
+                cb_bottom,
+                cr_bottom,
+                &mut dst_bottom[..UPSAMPLED_LANES * 3],
             );
         }
     } else {
         let mut rgb_top = [0u8; UPSAMPLED_LANES * 3];
         let mut rgb_bottom = [0u8; UPSAMPLED_LANES * 3];
         {
-            fill_chunk_from_vectors_u16(y_top_lo, cb_top.0, cr_top.0, &mut rgb_top[..LANES * 3]);
-            fill_chunk_from_vectors_u16(y_top_hi, cb_top.1, cr_top.1, &mut rgb_top[LANES * 3..]);
-            fill_chunk_from_vectors_u16(
+            write_full_420_rgb_chunk(y_top_lo, y_top_hi, cb_top, cr_top, &mut rgb_top);
+            write_full_420_rgb_chunk(
                 y_bottom_lo,
-                cb_bottom.0,
-                cr_bottom.0,
-                &mut rgb_bottom[..LANES * 3],
-            );
-            fill_chunk_from_vectors_u16(
                 y_bottom_hi,
-                cb_bottom.1,
-                cr_bottom.1,
-                &mut rgb_bottom[LANES * 3..],
+                cb_bottom,
+                cr_bottom,
+                &mut rgb_bottom,
             );
         }
         dst_top[..chunk_width * 3].copy_from_slice(&rgb_top[..chunk_width * 3]);
@@ -1068,29 +1071,18 @@ fn fill_rgb_row_pair_from_420_edge_neon_top_only(
 
     if chunk_width == UPSAMPLED_LANES {
         {
-            fill_chunk_from_vectors_u16(y_lo, cb.0, cr.0, &mut dst_top[..LANES * 3]);
-            fill_chunk_from_vectors_u16(
-                y_hi,
-                cb.1,
-                cr.1,
-                &mut dst_top[LANES * 3..UPSAMPLED_LANES * 3],
-            );
+            write_full_420_rgb_chunk(y_lo, y_hi, cb, cr, &mut dst_top[..UPSAMPLED_LANES * 3]);
         }
     } else {
         let mut rgb = [0u8; UPSAMPLED_LANES * 3];
         {
-            fill_chunk_from_vectors_u16(y_lo, cb.0, cr.0, &mut rgb[..LANES * 3]);
-            fill_chunk_from_vectors_u16(y_hi, cb.1, cr.1, &mut rgb[LANES * 3..]);
+            write_full_420_rgb_chunk(y_lo, y_hi, cb, cr, &mut rgb);
         }
         dst_top[..chunk_width * 3].copy_from_slice(&rgb[..chunk_width * 3]);
     }
 }
 
 #[target_feature(enable = "neon")]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the SIMD tail kernel keeps lane extraction and scalar edge repair in codegen order"
-)]
 #[expect(
     clippy::cast_possible_truncation,
     reason = "NEON tail chroma sums are shifted into the u8 sample range before scalar edge repair"
@@ -1138,29 +1130,19 @@ fn fill_rgb_row_pair_from_420_tail_neon_dual(
 
     if chunk_width == UPSAMPLED_LANES {
         {
-            fill_chunk_from_vectors_u16(
+            write_full_420_rgb_chunk(
                 y_top_lo,
-                cb_top.0,
-                cr_top.0,
-                &mut dst_top[x * 3..x * 3 + LANES * 3],
-            );
-            fill_chunk_from_vectors_u16(
                 y_top_hi,
-                cb_top.1,
-                cr_top.1,
-                &mut dst_top[x * 3 + LANES * 3..x * 3 + UPSAMPLED_LANES * 3],
+                cb_top,
+                cr_top,
+                &mut dst_top[x * 3..x * 3 + UPSAMPLED_LANES * 3],
             );
-            fill_chunk_from_vectors_u16(
+            write_full_420_rgb_chunk(
                 y_bottom_lo,
-                cb_bottom.0,
-                cr_bottom.0,
-                &mut dst_bottom[x * 3..x * 3 + LANES * 3],
-            );
-            fill_chunk_from_vectors_u16(
                 y_bottom_hi,
-                cb_bottom.1,
-                cr_bottom.1,
-                &mut dst_bottom[x * 3 + LANES * 3..x * 3 + UPSAMPLED_LANES * 3],
+                cb_bottom,
+                cr_bottom,
+                &mut dst_bottom[x * 3..x * 3 + UPSAMPLED_LANES * 3],
             );
         }
 
@@ -1186,19 +1168,13 @@ fn fill_rgb_row_pair_from_420_tail_neon_dual(
         let mut rgb_top = [0u8; UPSAMPLED_LANES * 3];
         let mut rgb_bottom = [0u8; UPSAMPLED_LANES * 3];
         {
-            fill_chunk_from_vectors_u16(y_top_lo, cb_top.0, cr_top.0, &mut rgb_top[..LANES * 3]);
-            fill_chunk_from_vectors_u16(y_top_hi, cb_top.1, cr_top.1, &mut rgb_top[LANES * 3..]);
-            fill_chunk_from_vectors_u16(
+            write_full_420_rgb_chunk(y_top_lo, y_top_hi, cb_top, cr_top, &mut rgb_top);
+            write_full_420_rgb_chunk(
                 y_bottom_lo,
-                cb_bottom.0,
-                cr_bottom.0,
-                &mut rgb_bottom[..LANES * 3],
-            );
-            fill_chunk_from_vectors_u16(
                 y_bottom_hi,
-                cb_bottom.1,
-                cr_bottom.1,
-                &mut rgb_bottom[LANES * 3..],
+                cb_bottom,
+                cr_bottom,
+                &mut rgb_bottom,
             );
         }
 
@@ -1263,12 +1239,12 @@ fn fill_rgb_row_pair_from_420_tail_neon_top_only(
 
     if chunk_width == UPSAMPLED_LANES {
         {
-            fill_chunk_from_vectors_u16(y_lo, cb.0, cr.0, &mut dst_top[x * 3..x * 3 + LANES * 3]);
-            fill_chunk_from_vectors_u16(
+            write_full_420_rgb_chunk(
+                y_lo,
                 y_hi,
-                cb.1,
-                cr.1,
-                &mut dst_top[x * 3 + LANES * 3..x * 3 + UPSAMPLED_LANES * 3],
+                cb,
+                cr,
+                &mut dst_top[x * 3..x * 3 + UPSAMPLED_LANES * 3],
             );
         }
 
@@ -1285,8 +1261,7 @@ fn fill_rgb_row_pair_from_420_tail_neon_top_only(
     } else {
         let mut rgb = [0u8; UPSAMPLED_LANES * 3];
         {
-            fill_chunk_from_vectors_u16(y_lo, cb.0, cr.0, &mut rgb[..LANES * 3]);
-            fill_chunk_from_vectors_u16(y_hi, cb.1, cr.1, &mut rgb[LANES * 3..]);
+            write_full_420_rgb_chunk(y_lo, y_hi, cb, cr, &mut rgb);
         }
 
         if width.is_multiple_of(2) {

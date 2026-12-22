@@ -79,79 +79,78 @@ fn precomputed_chroma_layout(
 }
 
 // The RGB producer and block sampler share this private contiguous-8x8 layout.
-#[expect(
-    clippy::manual_is_multiple_of,
-    reason = "explicit alignment divisors document the block-plane layout contract"
-)]
 pub(super) fn uses_block_plane_layout(
     width: u32,
     height: u32,
     sampling: JpegBaselineSampling,
 ) -> bool {
-    width != 0
-        && height != 0
-        && width % 16 == 0
-        && height % 8 == 0
-        && matches!(
-            sampling,
-            JpegBaselineSampling {
-                components: 3,
-                h: [1, 1, 1],
-                v: [1, 1, 1],
-                max_h: 1,
-                max_v: 1,
-            }
-        )
+    uses_subsampled_block_plane_layout(
+        width,
+        height,
+        sampling,
+        8,
+        JpegBaselineSampling {
+            components: 3,
+            h: [1, 1, 1],
+            v: [1, 1, 1],
+            max_h: 1,
+            max_v: 1,
+        },
+    )
 }
 
-#[expect(
-    clippy::manual_is_multiple_of,
-    reason = "explicit alignment divisors document the 4:2:2 block-plane layout contract"
-)]
 pub(super) fn uses_422_block_plane_layout(
     width: u32,
     height: u32,
     sampling: JpegBaselineSampling,
 ) -> bool {
-    width != 0
-        && height != 0
-        && width % 16 == 0
-        && height % 8 == 0
-        && matches!(
-            sampling,
-            JpegBaselineSampling {
-                components: 3,
-                h: [2, 1, 1],
-                v: [1, 1, 1],
-                max_h: 2,
-                max_v: 1,
-            }
-        )
+    uses_subsampled_block_plane_layout(
+        width,
+        height,
+        sampling,
+        8,
+        JpegBaselineSampling {
+            components: 3,
+            h: [2, 1, 1],
+            v: [1, 1, 1],
+            max_h: 2,
+            max_v: 1,
+        },
+    )
 }
 
-#[expect(
-    clippy::manual_is_multiple_of,
-    reason = "explicit alignment divisors document the 4:2:0 block-plane layout contract"
-)]
 pub(super) fn uses_420_block_plane_layout(
     width: u32,
     height: u32,
     sampling: JpegBaselineSampling,
 ) -> bool {
+    uses_subsampled_block_plane_layout(
+        width,
+        height,
+        sampling,
+        16,
+        JpegBaselineSampling {
+            components: 3,
+            h: [2, 1, 1],
+            v: [2, 1, 1],
+            max_h: 2,
+            max_v: 2,
+        },
+    )
+}
+
+fn uses_subsampled_block_plane_layout(
+    width: u32,
+    height: u32,
+    sampling: JpegBaselineSampling,
+    row_group: u32,
+    expected: JpegBaselineSampling,
+) -> bool {
     width != 0
         && height != 0
-        && width % 16 == 0
-        && height % 16 == 0
-        && matches!(
-            sampling,
-            JpegBaselineSampling {
-                components: 3,
-                h: [2, 1, 1],
-                v: [2, 1, 1],
-                max_h: 2,
-                max_v: 2,
-            }
-        )
+        && width.is_multiple_of(16)
+        && height.is_multiple_of(row_group)
+        && sampling == expected
 }
 
 pub(super) fn uses_compact_block_plane_layout(
@@ -887,36 +886,27 @@ fn fill_rgb_to_ycbcr_block_planes_scalar(
     assert_eq!(data.len() % block_row_bytes, 0);
     let required = data.len() / 3;
     let blocks_per_row = width / 8;
-    let y_len = y_plane.len();
-    let cb_len = cb_plane.len();
-    let cr_len = cr_plane.len();
-    {
-        let y_spare = y_plane.spare_capacity_mut();
-        let cb_spare = cb_plane.spare_capacity_mut();
-        let cr_spare = cr_plane.spare_capacity_mut();
-        assert!(y_spare.len() >= required);
-        assert!(cb_spare.len() >= required);
-        assert!(cr_spare.len() >= required);
-        for (block_row, rows) in data.chunks_exact(block_row_bytes).enumerate() {
-            for (row_in_block, row) in rows.chunks_exact(row_bytes).enumerate() {
-                for (x, rgb) in row.as_chunks::<3>().0.iter().enumerate() {
-                    let block = block_row * blocks_per_row + x / 8;
-                    let offset = block * 64 + row_in_block * 8 + x % 8;
-                    let (y, cb, cr) = rgb_to_ycbcr(rgb[0], rgb[1], rgb[2]);
-                    y_spare[offset].write(y);
-                    cb_spare[offset].write(cb);
-                    cr_spare[offset].write(cr);
+    with_block_plane_spares(
+        y_plane,
+        cb_plane,
+        cr_plane,
+        required,
+        required,
+        |y_spare, cb_spare, cr_spare| {
+            for (block_row, rows) in data.chunks_exact(block_row_bytes).enumerate() {
+                for (row_in_block, row) in rows.chunks_exact(row_bytes).enumerate() {
+                    for (x, rgb) in row.as_chunks::<3>().0.iter().enumerate() {
+                        let block = block_row * blocks_per_row + x / 8;
+                        let offset = block * 64 + row_in_block * 8 + x % 8;
+                        let (y, cb, cr) = rgb_to_ycbcr(rgb[0], rgb[1], rgb[2]);
+                        y_spare[offset].write(y);
+                        cb_spare[offset].write(cb);
+                        cr_spare[offset].write(cr);
+                    }
                 }
             }
-        }
-    }
-    // SAFETY: each source pixel initializes its unique position in all three
-    // complete block-major plane prefixes.
-    unsafe {
-        y_plane.set_len(y_len + required);
-        cb_plane.set_len(cb_len + required);
-        cr_plane.set_len(cr_len + required);
-    }
+        },
+    );
 }
 
 #[expect(
@@ -943,44 +933,35 @@ fn fill_rgb_to_ycbcr_422_block_planes_scalar(
     let y_required = data.len() / 3;
     let chroma_required = y_required / 2;
     let mcus_per_row = width / 16;
-    let y_len = y_plane.len();
-    let cb_len = cb_plane.len();
-    let cr_len = cr_plane.len();
-    {
-        let y_spare = y_plane.spare_capacity_mut();
-        let cb_spare = cb_plane.spare_capacity_mut();
-        let cr_spare = cr_plane.spare_capacity_mut();
-        assert!(y_spare.len() >= y_required);
-        assert!(cb_spare.len() >= chroma_required);
-        assert!(cr_spare.len() >= chroma_required);
-        for (block_row, rows) in data.chunks_exact(block_row_bytes).enumerate() {
-            for (row_in_block, row) in rows.chunks_exact(row_bytes).enumerate() {
-                for (mcu_x, rgb) in row.as_chunks::<48>().0.iter().enumerate() {
-                    let mcu = block_row * mcus_per_row + mcu_x;
-                    let y_offset = mcu * 128 + row_in_block * 8;
-                    let chroma_offset = mcu * 64 + row_in_block * 8;
-                    for (pair_x, pair) in rgb.as_chunks::<6>().0.iter().enumerate() {
-                        let (y0, cb0, cr0) = rgb_to_ycbcr(pair[0], pair[1], pair[2]);
-                        let (y1, cb1, cr1) = rgb_to_ycbcr(pair[3], pair[4], pair[5]);
-                        let pair_y_offset = y_offset + (pair_x / 4) * 64 + (pair_x % 4) * 2;
-                        y_spare[pair_y_offset].write(y0);
-                        y_spare[pair_y_offset + 1].write(y1);
-                        cb_spare[chroma_offset + pair_x]
-                            .write(((u16::from(cb0) + u16::from(cb1)) / 2) as u8);
-                        cr_spare[chroma_offset + pair_x]
-                            .write(((u16::from(cr0) + u16::from(cr1)) / 2) as u8);
+    with_block_plane_spares(
+        y_plane,
+        cb_plane,
+        cr_plane,
+        y_required,
+        chroma_required,
+        |y_spare, cb_spare, cr_spare| {
+            for (block_row, rows) in data.chunks_exact(block_row_bytes).enumerate() {
+                for (row_in_block, row) in rows.chunks_exact(row_bytes).enumerate() {
+                    for (mcu_x, rgb) in row.as_chunks::<48>().0.iter().enumerate() {
+                        let mcu = block_row * mcus_per_row + mcu_x;
+                        let y_offset = mcu * 128 + row_in_block * 8;
+                        let chroma_offset = mcu * 64 + row_in_block * 8;
+                        for (pair_x, pair) in rgb.as_chunks::<6>().0.iter().enumerate() {
+                            let (y0, cb0, cr0) = rgb_to_ycbcr(pair[0], pair[1], pair[2]);
+                            let (y1, cb1, cr1) = rgb_to_ycbcr(pair[3], pair[4], pair[5]);
+                            let pair_y_offset = y_offset + (pair_x / 4) * 64 + (pair_x % 4) * 2;
+                            y_spare[pair_y_offset].write(y0);
+                            y_spare[pair_y_offset + 1].write(y1);
+                            cb_spare[chroma_offset + pair_x]
+                                .write(((u16::from(cb0) + u16::from(cb1)) / 2) as u8);
+                            cr_spare[chroma_offset + pair_x]
+                                .write(((u16::from(cr0) + u16::from(cr1)) / 2) as u8);
+                        }
                     }
                 }
             }
-        }
-    }
-    // SAFETY: every aligned MCU initializes two Y blocks and one block in
-    // each chroma plane, covering each reserved prefix exactly once.
-    unsafe {
-        y_plane.set_len(y_len + y_required);
-        cb_plane.set_len(cb_len + chroma_required);
-        cr_plane.set_len(cr_len + chroma_required);
-    }
+        },
+    );
 }
 
 #[expect(
@@ -1006,72 +987,95 @@ fn fill_rgb_to_ycbcr_420_block_planes_scalar(
     let y_required = data.len() / 3;
     let chroma_required = y_required / 4;
     let mcus_per_row = width / 16;
-    let y_len = y_plane.len();
-    let cb_len = cb_plane.len();
-    let cr_len = cr_plane.len();
-    {
-        let y_spare = y_plane.spare_capacity_mut();
-        let cb_spare = cb_plane.spare_capacity_mut();
-        let cr_spare = cr_plane.spare_capacity_mut();
-        assert!(y_spare.len() >= y_required);
-        assert!(cb_spare.len() >= chroma_required);
-        assert!(cr_spare.len() >= chroma_required);
-        for (block_row, rows) in data.chunks_exact(block_row_bytes).enumerate() {
-            for (row_pair, rows) in rows.chunks_exact(row_bytes * 2).enumerate() {
-                let (top, bottom) = rows.split_at(row_bytes);
-                for (mcu_x, (top_rgb, bottom_rgb)) in top
-                    .as_chunks::<48>()
-                    .0
-                    .iter()
-                    .zip(bottom.as_chunks::<48>().0.iter())
-                    .enumerate()
-                {
-                    let mcu = block_row * mcus_per_row + mcu_x;
-                    let y_offset = mcu * 256 + (row_pair / 4) * 128 + (row_pair % 4) * 16;
-                    let chroma_offset = mcu * 64 + row_pair * 8;
-                    for (pair_x, (top_pair, bottom_pair)) in top_rgb
-                        .as_chunks::<6>()
+    with_block_plane_spares(
+        y_plane,
+        cb_plane,
+        cr_plane,
+        y_required,
+        chroma_required,
+        |y_spare, cb_spare, cr_spare| {
+            for (block_row, rows) in data.chunks_exact(block_row_bytes).enumerate() {
+                for (row_pair, rows) in rows.chunks_exact(row_bytes * 2).enumerate() {
+                    let (top, bottom) = rows.split_at(row_bytes);
+                    for (mcu_x, (top_rgb, bottom_rgb)) in top
+                        .as_chunks::<48>()
                         .0
                         .iter()
-                        .zip(bottom_rgb.as_chunks::<6>().0.iter())
+                        .zip(bottom.as_chunks::<48>().0.iter())
                         .enumerate()
                     {
-                        let (y00, cb00, cr00) = rgb_to_ycbcr(top_pair[0], top_pair[1], top_pair[2]);
-                        let (y01, cb01, cr01) = rgb_to_ycbcr(top_pair[3], top_pair[4], top_pair[5]);
-                        let (y10, cb10, cr10) =
-                            rgb_to_ycbcr(bottom_pair[0], bottom_pair[1], bottom_pair[2]);
-                        let (y11, cb11, cr11) =
-                            rgb_to_ycbcr(bottom_pair[3], bottom_pair[4], bottom_pair[5]);
-                        let pair_y_offset = y_offset + (pair_x / 4) * 64 + (pair_x % 4) * 2;
-                        y_spare[pair_y_offset].write(y00);
-                        y_spare[pair_y_offset + 1].write(y01);
-                        y_spare[pair_y_offset + 8].write(y10);
-                        y_spare[pair_y_offset + 9].write(y11);
-                        cb_spare[chroma_offset + pair_x].write(
-                            ((u16::from(cb00)
-                                + u16::from(cb01)
-                                + u16::from(cb10)
-                                + u16::from(cb11))
-                                / 4) as u8,
-                        );
-                        cr_spare[chroma_offset + pair_x].write(
-                            ((u16::from(cr00)
-                                + u16::from(cr01)
-                                + u16::from(cr10)
-                                + u16::from(cr11))
-                                / 4) as u8,
-                        );
+                        let mcu = block_row * mcus_per_row + mcu_x;
+                        let y_offset = mcu * 256 + (row_pair / 4) * 128 + (row_pair % 4) * 16;
+                        let chroma_offset = mcu * 64 + row_pair * 8;
+                        for (pair_x, (top_pair, bottom_pair)) in top_rgb
+                            .as_chunks::<6>()
+                            .0
+                            .iter()
+                            .zip(bottom_rgb.as_chunks::<6>().0.iter())
+                            .enumerate()
+                        {
+                            let (y00, cb00, cr00) =
+                                rgb_to_ycbcr(top_pair[0], top_pair[1], top_pair[2]);
+                            let (y01, cb01, cr01) =
+                                rgb_to_ycbcr(top_pair[3], top_pair[4], top_pair[5]);
+                            let (y10, cb10, cr10) =
+                                rgb_to_ycbcr(bottom_pair[0], bottom_pair[1], bottom_pair[2]);
+                            let (y11, cb11, cr11) =
+                                rgb_to_ycbcr(bottom_pair[3], bottom_pair[4], bottom_pair[5]);
+                            let pair_y_offset = y_offset + (pair_x / 4) * 64 + (pair_x % 4) * 2;
+                            y_spare[pair_y_offset].write(y00);
+                            y_spare[pair_y_offset + 1].write(y01);
+                            y_spare[pair_y_offset + 8].write(y10);
+                            y_spare[pair_y_offset + 9].write(y11);
+                            cb_spare[chroma_offset + pair_x].write(
+                                ((u16::from(cb00)
+                                    + u16::from(cb01)
+                                    + u16::from(cb10)
+                                    + u16::from(cb11))
+                                    / 4) as u8,
+                            );
+                            cr_spare[chroma_offset + pair_x].write(
+                                ((u16::from(cr00)
+                                    + u16::from(cr01)
+                                    + u16::from(cr10)
+                                    + u16::from(cr11))
+                                    / 4) as u8,
+                            );
+                        }
                     }
                 }
             }
-        }
-    }
-    // SAFETY: every aligned MCU initializes four Y blocks and one block in
-    // each chroma plane, covering each reserved prefix exactly once.
+        },
+    );
+}
+
+#[inline]
+fn with_block_plane_spares(
+    y_plane: &mut Vec<u8>,
+    cb_plane: &mut Vec<u8>,
+    cr_plane: &mut Vec<u8>,
+    y_required: usize,
+    chroma_required: usize,
+    fill: impl FnOnce(
+        &mut [core::mem::MaybeUninit<u8>],
+        &mut [core::mem::MaybeUninit<u8>],
+        &mut [core::mem::MaybeUninit<u8>],
+    ),
+) {
+    let lengths = (y_plane.len(), cb_plane.len(), cr_plane.len());
+    let y_spare = y_plane.spare_capacity_mut();
+    let cb_spare = cb_plane.spare_capacity_mut();
+    let cr_spare = cr_plane.spare_capacity_mut();
+    assert!(y_spare.len() >= y_required);
+    assert!(cb_spare.len() >= chroma_required);
+    assert!(cr_spare.len() >= chroma_required);
+    fill(y_spare, cb_spare, cr_spare);
+    // SAFETY: each caller initializes every element of the reserved prefixes
+    // exactly once in its validated block-plane traversal.
     unsafe {
-        y_plane.set_len(y_len + y_required);
-        cb_plane.set_len(cb_len + chroma_required);
-        cr_plane.set_len(cr_len + chroma_required);
+        y_plane.set_len(lengths.0 + y_required);
+        cb_plane.set_len(lengths.1 + chroma_required);
+        cr_plane.set_len(lengths.2 + chroma_required);
     }
 }
 

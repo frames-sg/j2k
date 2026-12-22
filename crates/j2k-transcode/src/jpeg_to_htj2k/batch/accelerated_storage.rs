@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // j2k-coverage: shared-accelerator-host
 
-use super::super::canonical97::canonical_prequantized_route;
+use super::super::native_rules::{compact_route_accepts, packet_route_accepts};
 use super::{
     add_dwt97_batch_stage_timings, dct_blocks_to_8x8_f64, htj2k97_codeblock_options,
     i16_htj2k97_jobs_for_batch_group, record_accelerator_attempt, record_batch_dispatch,
@@ -79,7 +79,7 @@ pub(in super::super) fn try_store_grouped_i16_preencoded_float97_batches<
     let mut handled = try_vec_filled(groups.len(), false)?;
     if !accelerator.supports_htj2k97_i16_preencoded_batch()
         || options.validate_against_float_reference
-        || !canonical_prequantized_route(&options.encode_options)
+        || !packet_route_accepts(&options.encode_options)
         || groups.len() <= 1
     {
         return Ok(handled);
@@ -114,7 +114,12 @@ pub(in super::super) fn try_store_grouped_i16_preencoded_float97_batches<
         batches.push(DctGridI16ToHtj2k97CodeBlockBatch { jobs });
     }
 
-    let compact_grouped_components = if accelerator.supports_htj2k97_compact_preencoded_batch() {
+    // Compact payloads only when the native compact route accepts the
+    // options; otherwise the owned preencoded hook, which every packet-input
+    // option suits, keeps the HT encode on the device.
+    let compact_grouped_components = if accelerator.supports_htj2k97_compact_preencoded_batch()
+        && compact_route_accepts(&options.encode_options)
+    {
         accelerator
             .dct_grid_i16_to_htj2k97_compact_preencoded_batch_groups(&batches, codeblock_options)
             .map_err(JpegToHtj2kError::Accelerator)?
@@ -175,35 +180,22 @@ fn store_grouped_compact_preencoded_components(
         payload,
         groups: compact_groups,
     } = compact_batch;
-    if compact_groups.len() != eligible_indices.len() {
-        return Err(JpegToHtj2kError::Validation(
+    store_grouped_components(
+        groups,
+        eligible_indices,
+        tiles,
+        timings,
+        compact_groups,
+        required_magnitude_bounds,
+        handled,
+        [
             "9/7 grouped i16 compact preencoded accelerator returned wrong group count",
-        ));
-    }
-    let mut required_magnitude_bounds = required_magnitude_bounds.unwrap_or(&[]).iter().copied();
-    for (&group_index, components) in eligible_indices.iter().zip(compact_groups) {
-        let group = &groups[group_index];
-        if components.len() != group.len() {
-            return Err(JpegToHtj2kError::Validation(
-                "9/7 grouped i16 compact preencoded accelerator returned wrong component count",
-            ));
-        }
-
-        timings.component_count = timings.component_count.saturating_add(group.len());
-        record_batch_dispatch(timings, group.len());
-        for (component_ref, component) in group.iter().copied().zip(components) {
-            tiles[component_ref.tile_index]
-                .include_required_ht_magnitude_bound(required_magnitude_bounds.next());
-            store_compact_preencoded_component(
-                &mut tiles[component_ref.tile_index],
-                component_ref.component_index,
-                &payload,
-                component,
-            )?;
-        }
-        handled[group_index] = true;
-    }
-    Ok(())
+            "9/7 grouped i16 compact preencoded accelerator returned wrong component count",
+        ],
+        |tile, component_index, component| {
+            store_compact_preencoded_component(tile, component_index, &payload, component)
+        },
+    )
 }
 
 fn store_grouped_preencoded_components(
@@ -215,29 +207,82 @@ fn store_grouped_preencoded_components(
     required_magnitude_bounds: Option<&[u8]>,
     handled: &mut [bool],
 ) -> Result<(), JpegToHtj2kError> {
-    if grouped_components.len() != eligible_indices.len() {
-        return Err(JpegToHtj2kError::Validation(
+    store_grouped_components(
+        groups,
+        eligible_indices,
+        tiles,
+        timings,
+        grouped_components,
+        required_magnitude_bounds,
+        handled,
+        [
             "9/7 grouped i16 preencoded accelerator returned wrong group count",
-        ));
+            "9/7 grouped i16 preencoded accelerator returned wrong component count",
+        ],
+        |tile, component_index, component| {
+            tile.preencoded_components[component_index] = Some(component);
+            Ok(())
+        },
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "group storage keeps index mapping, timing, bounds and typed storage policy together"
+)]
+fn store_grouped_components<C>(
+    groups: &[Vec<BatchComponentRef>],
+    eligible_indices: &[usize],
+    tiles: &mut [Float97BatchTile],
+    timings: &mut TranscodeTimingReport,
+    grouped_components: Vec<Vec<C>>,
+    required_magnitude_bounds: Option<&[u8]>,
+    handled: &mut [bool],
+    errors: [&'static str; 2],
+    mut store: impl FnMut(&mut Float97BatchTile, usize, C) -> Result<(), JpegToHtj2kError>,
+) -> Result<(), JpegToHtj2kError> {
+    if grouped_components.len() != eligible_indices.len() {
+        return Err(JpegToHtj2kError::Validation(errors[0]));
     }
     let mut required_magnitude_bounds = required_magnitude_bounds.unwrap_or(&[]).iter().copied();
     for (&group_index, components) in eligible_indices.iter().zip(grouped_components) {
         let group = &groups[group_index];
-        if components.len() != group.len() {
-            return Err(JpegToHtj2kError::Validation(
-                "9/7 grouped i16 preencoded accelerator returned wrong component count",
-            ));
-        }
-
-        timings.component_count = timings.component_count.saturating_add(group.len());
-        record_batch_dispatch(timings, group.len());
-        for (component_ref, component) in group.iter().copied().zip(components) {
-            tiles[component_ref.tile_index]
-                .include_required_ht_magnitude_bound(required_magnitude_bounds.next());
-            tiles[component_ref.tile_index].preencoded_components[component_ref.component_index] =
-                Some(component);
-        }
+        store_component_batch(
+            group,
+            tiles,
+            timings,
+            components,
+            &mut required_magnitude_bounds,
+            errors[1],
+            &mut store,
+        )?;
         handled[group_index] = true;
+    }
+    Ok(())
+}
+
+fn store_component_batch<C>(
+    group: &[BatchComponentRef],
+    tiles: &mut [Float97BatchTile],
+    timings: &mut TranscodeTimingReport,
+    components: Vec<C>,
+    required_magnitude_bounds: &mut impl Iterator<Item = u8>,
+    count_error: &'static str,
+    mut store: impl FnMut(&mut Float97BatchTile, usize, C) -> Result<(), JpegToHtj2kError>,
+) -> Result<(), JpegToHtj2kError> {
+    if components.len() != group.len() {
+        return Err(JpegToHtj2kError::Validation(count_error));
+    }
+    timings.component_count = timings.component_count.saturating_add(group.len());
+    record_batch_dispatch(timings, group.len());
+    for (component_ref, component) in group.iter().copied().zip(components) {
+        tiles[component_ref.tile_index]
+            .include_required_ht_magnitude_bound(required_magnitude_bounds.next());
+        store(
+            &mut tiles[component_ref.tile_index],
+            component_ref.component_index,
+            component,
+        )?;
     }
     Ok(())
 }
@@ -257,7 +302,7 @@ pub(in super::super) fn try_store_prequantized_float97_batch_group<
     if !(accelerator.supports_htj2k97_codeblock_batch()
         || accelerator.supports_htj2k97_i16_preencoded_batch())
         || options.validate_against_float_reference
-        || !canonical_prequantized_route(&options.encode_options)
+        || !packet_route_accepts(&options.encode_options)
         || group
             .iter()
             .any(|component_ref| tiles[component_ref.tile_index].decomposition_levels != 1)
@@ -270,6 +315,7 @@ pub(in super::super) fn try_store_prequantized_float97_batch_group<
         group,
         tiles,
         codeblock_options,
+        compact_route_accepts(&options.encode_options),
         accelerator,
         timings,
     )? {
@@ -288,6 +334,7 @@ fn try_store_i16_preencoded_float97_batch_group<A: DctToWaveletStageAccelerator>
     group: &[BatchComponentRef],
     tiles: &mut [Float97BatchTile],
     codeblock_options: Htj2k97CodeBlockOptions,
+    compact_route: bool,
     accelerator: &mut A,
     timings: &mut TranscodeTimingReport,
 ) -> Result<bool, JpegToHtj2kError> {
@@ -297,39 +344,38 @@ fn try_store_i16_preencoded_float97_batch_group<A: DctToWaveletStageAccelerator>
     let jobs = i16_htj2k97_jobs_for_batch_group(group, tiles)?;
     record_accelerator_attempt(timings, group.len());
     let accelerator_start = Instant::now();
-    let compact_preencoded_components = if accelerator.supports_htj2k97_compact_preencoded_batch() {
-        accelerator
-            .dct_grid_i16_to_htj2k97_compact_preencoded_batch(&jobs, codeblock_options)
-            .map_err(JpegToHtj2kError::Accelerator)?
-    } else {
-        None
-    };
+    let compact_preencoded_components =
+        if compact_route && accelerator.supports_htj2k97_compact_preencoded_batch() {
+            accelerator
+                .dct_grid_i16_to_htj2k97_compact_preencoded_batch(&jobs, codeblock_options)
+                .map_err(JpegToHtj2kError::Accelerator)?
+        } else {
+            None
+        };
     if let Some(compact_batch) = compact_preencoded_components {
         add_dwt97_batch_stage_timings(timings, accelerator);
         let required_magnitude_bounds = exact_required_magnitude_bounds(accelerator, group.len())?;
         timings.dct_to_wavelet_accelerator_us = timings
             .dct_to_wavelet_accelerator_us
             .saturating_add(accelerator_start.elapsed().as_micros());
-        if compact_batch.components.len() != group.len() {
-            return Err(JpegToHtj2kError::Validation(
-                "9/7 i16 compact preencoded accelerator returned wrong component count",
-            ));
-        }
-
-        timings.component_count = timings.component_count.saturating_add(group.len());
-        record_batch_dispatch(timings, group.len());
         let mut required_magnitude_bounds =
             required_magnitude_bounds.unwrap_or(&[]).iter().copied();
-        for (component_ref, component) in group.iter().copied().zip(compact_batch.components) {
-            tiles[component_ref.tile_index]
-                .include_required_ht_magnitude_bound(required_magnitude_bounds.next());
-            store_compact_preencoded_component(
-                &mut tiles[component_ref.tile_index],
-                component_ref.component_index,
-                &compact_batch.payload,
-                component,
-            )?;
-        }
+        store_component_batch(
+            group,
+            tiles,
+            timings,
+            compact_batch.components,
+            &mut required_magnitude_bounds,
+            "9/7 i16 compact preencoded accelerator returned wrong component count",
+            |tile, component_index, component| {
+                store_compact_preencoded_component(
+                    tile,
+                    component_index,
+                    &compact_batch.payload,
+                    component,
+                )
+            },
+        )?;
         return Ok(true);
     }
 
@@ -344,21 +390,19 @@ fn try_store_i16_preencoded_float97_batch_group<A: DctToWaveletStageAccelerator>
     };
     add_dwt97_batch_stage_timings(timings, accelerator);
     let required_magnitude_bounds = exact_required_magnitude_bounds(accelerator, group.len())?;
-    if components.len() != group.len() {
-        return Err(JpegToHtj2kError::Validation(
-            "9/7 i16 preencoded accelerator returned wrong component count",
-        ));
-    }
-
-    timings.component_count = timings.component_count.saturating_add(group.len());
-    record_batch_dispatch(timings, group.len());
     let mut required_magnitude_bounds = required_magnitude_bounds.unwrap_or(&[]).iter().copied();
-    for (component_ref, component) in group.iter().copied().zip(components) {
-        tiles[component_ref.tile_index]
-            .include_required_ht_magnitude_bound(required_magnitude_bounds.next());
-        tiles[component_ref.tile_index].preencoded_components[component_ref.component_index] =
-            Some(component);
-    }
+    store_component_batch(
+        group,
+        tiles,
+        timings,
+        components,
+        &mut required_magnitude_bounds,
+        "9/7 i16 preencoded accelerator returned wrong component count",
+        |tile, component_index, component| {
+            tile.preencoded_components[component_index] = Some(component);
+            Ok(())
+        },
+    )?;
     Ok(true)
 }
 
@@ -411,27 +455,25 @@ fn try_store_f64_prequantized_float97_batch_group<A: DctToWaveletStageAccelerato
         .dct_grid_to_htj2k97_preencoded_batch(&jobs, codeblock_options)
         .map_err(JpegToHtj2kError::Accelerator)?;
     if let Some(components) = preencoded_components {
-        add_dwt97_batch_stage_timings(timings, accelerator);
         let required_magnitude_bounds = exact_required_magnitude_bounds(accelerator, group.len())?;
+        add_dwt97_batch_stage_timings(timings, accelerator);
         timings.dct_to_wavelet_accelerator_us = timings
             .dct_to_wavelet_accelerator_us
             .saturating_add(accelerator_start.elapsed().as_micros());
-        if components.len() != group.len() {
-            return Err(JpegToHtj2kError::Validation(
-                "9/7 preencoded accelerator returned wrong component count",
-            ));
-        }
-
-        timings.component_count = timings.component_count.saturating_add(group.len());
-        record_batch_dispatch(timings, group.len());
         let mut required_magnitude_bounds =
             required_magnitude_bounds.unwrap_or(&[]).iter().copied();
-        for (component_ref, component) in group.iter().copied().zip(components) {
-            tiles[component_ref.tile_index]
-                .include_required_ht_magnitude_bound(required_magnitude_bounds.next());
-            tiles[component_ref.tile_index].preencoded_components[component_ref.component_index] =
-                Some(component);
-        }
+        store_component_batch(
+            group,
+            tiles,
+            timings,
+            components,
+            &mut required_magnitude_bounds,
+            "9/7 preencoded accelerator returned wrong component count",
+            |tile, component_index, component| {
+                tile.preencoded_components[component_index] = Some(component);
+                Ok(())
+            },
+        )?;
         return Ok(true);
     }
 
@@ -446,17 +488,17 @@ fn try_store_f64_prequantized_float97_batch_group<A: DctToWaveletStageAccelerato
         return Ok(false);
     };
     add_dwt97_batch_stage_timings(timings, accelerator);
-    if components.len() != group.len() {
-        return Err(JpegToHtj2kError::Validation(
-            "9/7 code-block accelerator returned wrong component count",
-        ));
-    }
-
-    timings.component_count = timings.component_count.saturating_add(group.len());
-    record_batch_dispatch(timings, group.len());
-    for (component_ref, component) in group.iter().copied().zip(components) {
-        tiles[component_ref.tile_index].prequantized_components[component_ref.component_index] =
-            Some(component);
-    }
+    store_component_batch(
+        group,
+        tiles,
+        timings,
+        components,
+        &mut std::iter::empty(),
+        "9/7 code-block accelerator returned wrong component count",
+        |tile, component_index, component| {
+            tile.prequantized_components[component_index] = Some(component);
+            Ok(())
+        },
+    )?;
     Ok(true)
 }

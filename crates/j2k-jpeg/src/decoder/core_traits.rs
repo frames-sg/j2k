@@ -68,69 +68,13 @@ impl<'a> ImageDecode<'a> for Decoder<'a> {
         Decoder::from_view(view)
     }
 
-    fn decode_into(
-        &mut self,
-        out: &mut [u8],
-        stride: usize,
-        fmt: PixelFormat,
-    ) -> Result<CoreDecodeOutcome<Self::Warning>, Self::Error> {
-        Decoder::decode_into(self, out, stride, fmt).map(core_outcome)
-    }
-
-    fn decode_into_with_scratch(
-        &mut self,
-        pool: &mut Self::Pool,
-        out: &mut [u8],
-        stride: usize,
-        fmt: PixelFormat,
-    ) -> Result<CoreDecodeOutcome<Self::Warning>, Self::Error> {
-        Decoder::decode_into_with_scratch(self, pool, out, stride, fmt).map(core_outcome)
-    }
-
-    fn decode_region_into(
-        &mut self,
-        pool: &mut Self::Pool,
-        out: &mut [u8],
-        stride: usize,
-        fmt: PixelFormat,
-        roi: j2k_core::Rect,
-    ) -> Result<CoreDecodeOutcome<Self::Warning>, Self::Error> {
-        Decoder::decode_region_into_with_scratch(self, pool, out, stride, fmt, roi.into())
-            .map(core_outcome)
-    }
-
-    fn decode_scaled_into(
-        &mut self,
-        pool: &mut Self::Pool,
-        out: &mut [u8],
-        stride: usize,
-        fmt: PixelFormat,
-        scale: Downscale,
-    ) -> Result<CoreDecodeOutcome<Self::Warning>, Self::Error> {
-        Decoder::decode_scaled_into_with_scratch(self, pool, out, stride, fmt, scale)
-            .map(core_outcome)
-    }
-
-    fn decode_region_scaled_into(
-        &mut self,
-        pool: &mut Self::Pool,
-        out: &mut [u8],
-        stride: usize,
-        fmt: PixelFormat,
-        roi: j2k_core::Rect,
-        scale: Downscale,
-    ) -> Result<CoreDecodeOutcome<Self::Warning>, Self::Error> {
-        Decoder::decode_region_scaled_into_with_scratch(
-            self,
-            pool,
-            out,
-            stride,
-            fmt,
-            roi.into(),
-            scale,
-        )
-        .map(core_outcome)
-    }
+    j2k_core::forward_image_decode_methods!(
+        full: |decoder, out, stride, fmt| Decoder::decode_into(decoder, out, stride, fmt).map(core_outcome);
+        scratch: |decoder, pool, out, stride, fmt| Decoder::decode_into_with_scratch(decoder, pool, out, stride, fmt).map(core_outcome);
+        region: |decoder, pool, out, stride, fmt, roi| Decoder::decode_region_into_with_scratch(decoder, pool, out, stride, fmt, roi.into()).map(core_outcome);
+        scaled: |decoder, pool, out, stride, fmt, scale| Decoder::decode_scaled_into_with_scratch(decoder, pool, out, stride, fmt, scale).map(core_outcome);
+        region_scaled: |decoder, pool, out, stride, fmt, roi, scale| Decoder::decode_region_scaled_into_with_scratch(decoder, pool, out, stride, fmt, roi.into(), scale).map(core_outcome);
+    );
 }
 
 pub(super) struct CoreRowSinkAdapter<'a, R: RowSink<u8>> {

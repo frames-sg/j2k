@@ -109,131 +109,55 @@ impl JpegCanonicalHuffmanTable {
     }
 }
 
-#[repr(C)]
-#[derive(Debug, PartialEq, Eq)]
-#[doc(hidden)]
-/// Backend fast-path packet for 8-bit 4:2:0 JPEG tiles.
-///
-/// Large retained packet payloads are intentionally move-only. Backends that
-/// share a packet across submissions should retain it behind `Arc`.
-pub struct JpegFast420PacketV1 {
-    /// Image dimensions as `(width, height)` in pixels.
-    pub dimensions: (u32, u32),
-    /// Number of MCUs per row.
-    pub mcus_per_row: u32,
-    /// Number of MCU rows.
-    pub mcu_rows: u32,
-    /// Restart interval in MCUs, or zero when absent.
-    pub restart_interval_mcus: u32,
-    /// Byte offsets of restart-addressable entropy segments.
-    pub restart_offsets: Vec<u32>,
-    /// Entropy resume checkpoints.
-    pub entropy_checkpoints: Vec<JpegEntropyCheckpointV1>,
-    /// Y quantization table in natural order.
-    pub y_quant: [u16; 64],
-    /// Cb quantization table in natural order.
-    pub cb_quant: [u16; 64],
-    /// Cr quantization table in natural order.
-    pub cr_quant: [u16; 64],
-    /// Y DC Huffman table.
-    pub y_dc_table: JpegHuffmanTable,
-    /// Y AC Huffman table.
-    pub y_ac_table: JpegHuffmanTable,
-    /// Cb DC Huffman table.
-    pub cb_dc_table: JpegHuffmanTable,
-    /// Cb AC Huffman table.
-    pub cb_ac_table: JpegHuffmanTable,
-    /// Cr DC Huffman table.
-    pub cr_dc_table: JpegHuffmanTable,
-    /// Cr AC Huffman table.
-    pub cr_ac_table: JpegHuffmanTable,
-    /// Entropy-coded scan bytes.
-    pub entropy_bytes: Vec<u8>,
+macro_rules! define_color_fast_packet {
+    ($name:ident, $sampling:literal) => {
+        #[repr(C)]
+        #[derive(Debug, PartialEq, Eq)]
+        #[doc(hidden)]
+        #[doc = concat!("Backend fast-path packet for 8-bit ", $sampling, " JPEG tiles.")]
+        ///
+        /// Large retained packet payloads are intentionally move-only. Backends that
+        /// share a packet across submissions should retain it behind Arc.
+        pub struct $name {
+            /// Image dimensions as `(width, height)` in pixels.
+            pub dimensions: (u32, u32),
+            /// Number of MCUs per row.
+            pub mcus_per_row: u32,
+            /// Number of MCU rows.
+            pub mcu_rows: u32,
+            /// Restart interval in MCUs, or zero when absent.
+            pub restart_interval_mcus: u32,
+            /// Byte offsets of restart-addressable entropy segments.
+            pub restart_offsets: Vec<u32>,
+            /// Entropy resume checkpoints.
+            pub entropy_checkpoints: Vec<JpegEntropyCheckpointV1>,
+            /// Y quantization table in natural order.
+            pub y_quant: [u16; 64],
+            /// Cb quantization table in natural order.
+            pub cb_quant: [u16; 64],
+            /// Cr quantization table in natural order.
+            pub cr_quant: [u16; 64],
+            /// Y DC Huffman table.
+            pub y_dc_table: JpegHuffmanTable,
+            /// Y AC Huffman table.
+            pub y_ac_table: JpegHuffmanTable,
+            /// Cb DC Huffman table.
+            pub cb_dc_table: JpegHuffmanTable,
+            /// Cb AC Huffman table.
+            pub cb_ac_table: JpegHuffmanTable,
+            /// Cr DC Huffman table.
+            pub cr_dc_table: JpegHuffmanTable,
+            /// Cr AC Huffman table.
+            pub cr_ac_table: JpegHuffmanTable,
+            /// Entropy-coded scan bytes.
+            pub entropy_bytes: Vec<u8>,
+        }
+    };
 }
 
-#[repr(C)]
-#[derive(Debug, PartialEq, Eq)]
-#[doc(hidden)]
-/// Backend fast-path packet for 8-bit 4:2:2 JPEG tiles.
-///
-/// Large retained packet payloads are intentionally move-only. Backends that
-/// share a packet across submissions should retain it behind `Arc`.
-pub struct JpegFast422PacketV1 {
-    /// Image dimensions as `(width, height)` in pixels.
-    pub dimensions: (u32, u32),
-    /// Number of MCUs per row.
-    pub mcus_per_row: u32,
-    /// Number of MCU rows.
-    pub mcu_rows: u32,
-    /// Restart interval in MCUs, or zero when absent.
-    pub restart_interval_mcus: u32,
-    /// Byte offsets of restart-addressable entropy segments.
-    pub restart_offsets: Vec<u32>,
-    /// Entropy resume checkpoints.
-    pub entropy_checkpoints: Vec<JpegEntropyCheckpointV1>,
-    /// Y quantization table in natural order.
-    pub y_quant: [u16; 64],
-    /// Cb quantization table in natural order.
-    pub cb_quant: [u16; 64],
-    /// Cr quantization table in natural order.
-    pub cr_quant: [u16; 64],
-    /// Y DC Huffman table.
-    pub y_dc_table: JpegHuffmanTable,
-    /// Y AC Huffman table.
-    pub y_ac_table: JpegHuffmanTable,
-    /// Cb DC Huffman table.
-    pub cb_dc_table: JpegHuffmanTable,
-    /// Cb AC Huffman table.
-    pub cb_ac_table: JpegHuffmanTable,
-    /// Cr DC Huffman table.
-    pub cr_dc_table: JpegHuffmanTable,
-    /// Cr AC Huffman table.
-    pub cr_ac_table: JpegHuffmanTable,
-    /// Entropy-coded scan bytes.
-    pub entropy_bytes: Vec<u8>,
-}
-
-#[repr(C)]
-#[derive(Debug, PartialEq, Eq)]
-#[doc(hidden)]
-/// Backend fast-path packet for 8-bit 4:4:4 JPEG tiles.
-///
-/// Large retained packet payloads are intentionally move-only. Backends that
-/// share a packet across submissions should retain it behind `Arc`.
-pub struct JpegFast444PacketV1 {
-    /// Image dimensions as `(width, height)` in pixels.
-    pub dimensions: (u32, u32),
-    /// Number of MCUs per row.
-    pub mcus_per_row: u32,
-    /// Number of MCU rows.
-    pub mcu_rows: u32,
-    /// Restart interval in MCUs, or zero when absent.
-    pub restart_interval_mcus: u32,
-    /// Byte offsets of restart-addressable entropy segments.
-    pub restart_offsets: Vec<u32>,
-    /// Entropy resume checkpoints.
-    pub entropy_checkpoints: Vec<JpegEntropyCheckpointV1>,
-    /// Y quantization table in natural order.
-    pub y_quant: [u16; 64],
-    /// Cb quantization table in natural order.
-    pub cb_quant: [u16; 64],
-    /// Cr quantization table in natural order.
-    pub cr_quant: [u16; 64],
-    /// Y DC Huffman table.
-    pub y_dc_table: JpegHuffmanTable,
-    /// Y AC Huffman table.
-    pub y_ac_table: JpegHuffmanTable,
-    /// Cb DC Huffman table.
-    pub cb_dc_table: JpegHuffmanTable,
-    /// Cb AC Huffman table.
-    pub cb_ac_table: JpegHuffmanTable,
-    /// Cr DC Huffman table.
-    pub cr_dc_table: JpegHuffmanTable,
-    /// Cr AC Huffman table.
-    pub cr_ac_table: JpegHuffmanTable,
-    /// Entropy-coded scan bytes.
-    pub entropy_bytes: Vec<u8>,
-}
+define_color_fast_packet!(JpegFast420PacketV1, "4:2:0");
+define_color_fast_packet!(JpegFast422PacketV1, "4:2:2");
+define_color_fast_packet!(JpegFast444PacketV1, "4:4:4");
 
 #[repr(C)]
 #[derive(Debug, PartialEq, Eq)]

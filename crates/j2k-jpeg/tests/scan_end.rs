@@ -629,12 +629,346 @@ fn malformed_or_misplaced_dnl_is_rejected_under_both_policies() {
     }
 }
 
-/// An index cannot separate leading junk from the final entropy interval.
+/// `tail` without the bytes before its first marker: bytes straight after
+/// a scan's entropy-coded data that a marker walk can't tell from that data.
 fn without_leading_junk(tail: &[u8]) -> &[u8] {
     let marker = tail
         .windows(2)
         .position(|pair| pair[0] == 0xff && pair[1] != 0x00);
     &tail[marker.unwrap_or(tail.len())..]
+}
+
+/// The restart index judges the end of a restart-coded scan as decoding
+/// does under the policy its view was parsed with, strict by default: it is
+/// built for every tail that decoding accepts, with the clean stream's
+/// segments, and fails with decoding's error for every tail decoding
+/// rejects. It reads markers, not entropy-coded data, so bytes straight
+/// after the last MCU are its last interval's data to it, and it judges the
+/// tail from the first marker after them. DCT coefficient extraction, which
+/// decodes the scan under the default policy, accepts and rejects exactly
+/// the tails strict decoding does. The index used to accept every tail
+/// lenient decoding accepts, whatever the policy, and so did extraction.
+#[test]
+fn the_restart_index_judges_the_end_of_the_scan_as_decoding_does() {
+    use j2k_jpeg::transcode::{extract_dct_blocks, DctExtractOptions};
+    let seeds = [
+        (
+            "gray restart",
+            j2k_test_support::restart_coded_grayscale_jpeg(24, 8),
+            PixelFormat::Gray8,
+        ),
+        (
+            "4:2:0 restart",
+            baseline(j2k_jpeg::JpegSubsampling::Ybr420, (48, 32), Some(2)),
+            PixelFormat::Rgb8,
+        ),
+    ];
+    let (mut refused_by_strict, mut accepted_by_lenient) = (0, 0);
+    for (name, clean, fmt) in seeds {
+        let index = JpegView::parse(&clean)
+            .and_then(|view| view.restart_index())
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+            .expect("restart-coded seed has an index");
+        assert!(index.segments.len() > 1, "{name}");
+        let coefficients = extract_dct_blocks(&clean, DctExtractOptions::quantized_only())
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let check = |label: &str, decoded: &Result<(), JpegError>, indexed| match (decoded, indexed)
+        {
+            (Ok(()), Ok(Some(indexed))) => assert_eq!(indexed, index, "{label}"),
+            (Err(decoded), Err(indexed)) => assert!(
+                same_error(decoded, &indexed),
+                "{label}: {decoded:?} {indexed:?}"
+            ),
+            (decoded, indexed) => panic!("{label}: decode {decoded:?}, index {indexed:?}"),
+        };
+        for case in jpeg_scan_tail_cases() {
+            let bytes = with_jpeg_scan_tail(&clean, &case.tail);
+            let marker_tail = with_jpeg_scan_tail(&clean, without_leading_junk(&case.tail));
+            for strict in [true, false] {
+                let label = format!("{name} {} strict={strict}", case.name);
+                let decode_tail =
+                    |bytes: &[u8]| decode(bytes, strict, DecodeRequest::full(fmt)).map(|_| ());
+                let decoded = decode_tail(&bytes);
+                let options = DecodeOptions::default().with_strict(strict);
+                let indexed = JpegView::parse_with_options(&bytes, options)
+                    .and_then(|view| view.restart_index());
+                check(&label, &decode_tail(&marker_tail), indexed);
+                if !strict {
+                    accepted_by_lenient += usize::from(decoded.is_ok());
+                    continue;
+                }
+                refused_by_strict +=
+                    usize::from(matches!(decoded, Err(JpegError::RecoveryRequired { .. })));
+                // The default policy is strict.
+                let by_default = JpegView::parse(&bytes).and_then(|view| view.restart_index());
+                check(
+                    &format!("{label} default"),
+                    &decode_tail(&marker_tail),
+                    by_default,
+                );
+                let extracted = extract_dct_blocks(&bytes, DctExtractOptions::quantized_only());
+                match (&decoded, extracted) {
+                    (Ok(()), Ok(extracted)) => {
+                        assert_eq!(extracted.components, coefficients.components, "{label}");
+                    }
+                    (Err(decoded), Err(error)) => {
+                        assert!(same_error(decoded, &error), "{label} extract: {error:?}");
+                    }
+                    (decoded, extracted) => panic!(
+                        "{label} extract: decode {decoded:?}, extract {:?}",
+                        extracted.map(|_| ())
+                    ),
+                }
+            }
+        }
+    }
+    assert!(refused_by_strict > 0 && accepted_by_lenient > refused_by_strict);
+}
+
+/// Decoding's error and another route's are the same error. Some decode
+/// routes report an unexpected marker's offset within the scan data rather
+/// than the input, so only its marker is compared.
+fn same_error(decoded: &JpegError, other: &JpegError) -> bool {
+    match (decoded, other) {
+        (
+            JpegError::UnexpectedMarker { found, .. },
+            JpegError::UnexpectedMarker { found: other, .. },
+        ) => found == other,
+        (decoded, other) => decoded == other,
+    }
+}
+
+/// A restart-coded scan short of restart markers fails the restart index
+/// with the error decoding reports for it, under both policies: where a
+/// marker ends the data, decoding meets it at the next restart boundary in
+/// place of the restart marker it expects; where the input ends, the MCUs
+/// run out. The index used to report a missing EOI, or an unexpected
+/// marker, whatever decoding said. Check the index's absolute marker
+/// offset separately from the decoder's scan-relative offset.
+#[test]
+fn a_scan_short_of_restart_markers_fails_the_index_as_decoding_does() {
+    use j2k_jpeg::transcode::{extract_dct_blocks, DctExtractOptions};
+    let seeds = [
+        (
+            "gray restart",
+            j2k_test_support::restart_coded_grayscale_jpeg(24, 8),
+            PixelFormat::Gray8,
+        ),
+        (
+            "4:2:0 restart",
+            baseline(j2k_jpeg::JpegSubsampling::Ybr420, (48, 32), Some(2)),
+            PixelFormat::Rgb8,
+        ),
+    ];
+    let same = |decoded: &JpegError, indexed: &JpegError| match (decoded, indexed) {
+        (
+            JpegError::RestartMismatch {
+                expected, found, ..
+            },
+            JpegError::RestartMismatch {
+                expected: indexed_expected,
+                found: indexed_found,
+                ..
+            },
+        ) => expected == indexed_expected && found == indexed_found,
+        (decoded, indexed) => decoded == indexed,
+    };
+    for (name, clean, fmt) in seeds {
+        let sos = clean
+            .windows(2)
+            .rposition(|pair| pair == [0xff, 0xda])
+            .expect("SOS");
+        let last_restart = clean
+            .windows(2)
+            .rposition(|pair| pair[0] == 0xff && (0xd0..=0xd7).contains(&pair[1]))
+            .filter(|&at| at > sos)
+            .expect("a restart marker");
+        let short = &clean[..last_restart];
+        for (tail_name, tail) in [
+            ("EOI", &[0xff, 0xd9][..]),
+            ("fill EOI", &[0xff, 0xff, 0xd9]),
+            ("COM", &[0xff, 0xfe, 0x00, 0x04, b'h', b'i', 0xff, 0xd9]),
+            ("APP1", &[0xff, 0xe1, 0x00, 0x04, b'h', b'i', 0xff, 0xd9]),
+            ("DNL", &[0xff, 0xdc, 0x00, 0x04, 0x00, 0x08, 0xff, 0xd9]),
+            ("DHT", &[0xff, 0xc4, 0x00, 0x04, 0x00, 0x00, 0xff, 0xd9]),
+            ("end", &[]),
+        ] {
+            let bytes = [short, tail].concat();
+            for strict in [true, false] {
+                let label = format!("{name} {tail_name} strict={strict}");
+                let decoded = decode(&bytes, strict, DecodeRequest::full(fmt))
+                    .map(|_| ())
+                    .expect_err(&label);
+                assert!(
+                    matches!(
+                        decoded,
+                        JpegError::RestartMismatch { .. } | JpegError::UnexpectedEoi { .. }
+                    ),
+                    "{label}: {decoded:?}"
+                );
+                let options = DecodeOptions::default().with_strict(strict);
+                let indexed = JpegView::parse_with_options(&bytes, options)
+                    .and_then(|view| view.restart_index())
+                    .expect_err(&label);
+                assert!(same(&decoded, &indexed), "{label}: {decoded:?} {indexed:?}");
+                if let JpegError::RestartMismatch { offset, .. } = indexed {
+                    let code = tail
+                        .iter()
+                        .position(|&byte| byte != 0xff)
+                        .expect("marker code");
+                    assert_eq!(offset, last_restart + code - 1, "{label}");
+                }
+            }
+            let extracted = extract_dct_blocks(&bytes, DctExtractOptions::quantized_only())
+                .map(|_| ())
+                .expect_err(tail_name);
+            let decoded = decode(&bytes, true, DecodeRequest::full(fmt))
+                .map(|_| ())
+                .expect_err(tail_name);
+            assert!(
+                same(&decoded, &extracted),
+                "{name} {tail_name} extract: {decoded:?} {extracted:?}"
+            );
+        }
+    }
+}
+
+/// The scan endings the review named, under each policy: a COM segment
+/// before EOI is accepted by both; a stray restart marker after the last
+/// MCU, and DNL there, only by lenient decoding.
+#[test]
+fn restart_coded_extraction_refuses_what_strict_decoding_refuses() {
+    use j2k_jpeg::transcode::{extract_dct_blocks, DctExtractOptions};
+    let clean = j2k_test_support::restart_coded_grayscale_jpeg(24, 8);
+    let com = [0xff, 0xfe, 0x00, 0x04, b'h', b'i'];
+    let dnl = [0xff, 0xdc, 0x00, 0x04, 0x00, 0x08];
+    let tail = |segment: &[u8]| with_jpeg_scan_tail(&clean, &[segment, &[0xff, 0xd9]].concat());
+    for (name, bytes, recovery) in [
+        ("COM", tail(&com), None),
+        ("stray RST0", tail(&[0xff, 0xd0]), Some(0xd0)),
+        ("DNL", tail(&dnl), Some(0xdc)),
+    ] {
+        let refusal = recovery.map(|marker| JpegError::RecoveryRequired {
+            warning: Warning::ExtraneousData {
+                bytes: 0,
+                marker: Some(marker),
+            },
+        });
+        let extracted = extract_dct_blocks(&bytes, DctExtractOptions::quantized_only());
+        assert_eq!(extracted.err(), refusal, "{name} extract");
+        let strict = JpegView::parse(&bytes).and_then(|view| view.restart_index());
+        assert_eq!(strict.err(), refusal, "{name} strict index");
+        let lenient = DecodeOptions::default().with_strict(false);
+        let index = JpegView::parse_with_options(&bytes, lenient)
+            .and_then(|view| view.restart_index())
+            .unwrap_or_else(|error| panic!("{name} lenient index: {error}"));
+        assert!(index.is_some(), "{name} lenient index");
+    }
+}
+
+#[test]
+fn tile_preparation_requires_a_scan_even_without_restart_validation() {
+    use j2k_jpeg::{find_scan_ranges, prepare_tiff_jpeg_tile, JpegTilePrepareOptions, MarkerKind};
+
+    let mut tile = baseline(j2k_jpeg::JpegSubsampling::Gray, (24, 16), None);
+    let scan = find_scan_ranges(&tile).expect("clean ranges");
+    tile.truncate(scan.sos_marker_offset);
+    tile.extend_from_slice(&[0xff, 0xd9]);
+    assert_eq!(
+        prepare_tiff_jpeg_tile(&tile, None, JpegTilePrepareOptions::default()).unwrap_err(),
+        JpegError::MissingMarker {
+            marker: MarkerKind::Sos
+        }
+    );
+}
+
+/// TIFF tile preparation and `find_scan_ranges` end a scan's data where
+/// decoding does: at the first `0xFF` fill byte before the marker after it
+/// (T.81 B.1.1.2), and an input that ends inside fill bytes has no EOI.
+/// They used to end it at the last fill byte, so `FF FF D9` failed restart
+/// validation, and fill bytes at the end of the input failed preparation
+/// under every option.
+#[test]
+fn tile_preparation_ends_the_scan_data_where_decoding_does() {
+    use j2k_jpeg::{
+        find_scan_ranges, iter_segments, prepare_tiff_jpeg_tile, JpegTilePrepareOptions,
+    };
+    let seeds = [
+        (
+            "gray",
+            baseline(j2k_jpeg::JpegSubsampling::Gray, (24, 16), None),
+            PixelFormat::Gray8,
+        ),
+        (
+            "gray restart",
+            j2k_test_support::restart_coded_grayscale_jpeg(24, 8),
+            PixelFormat::Gray8,
+        ),
+        (
+            "4:2:0 restart",
+            baseline(j2k_jpeg::JpegSubsampling::Ybr420, (48, 32), Some(2)),
+            PixelFormat::Rgb8,
+        ),
+    ];
+    for (name, clean, fmt) in seeds {
+        let data_end = clean.len() - 2;
+        let ranges = find_scan_ranges(&clean).expect("clean ranges");
+        assert_eq!(ranges.entropy_range.end, data_end, "{name}");
+        for case in jpeg_scan_tail_cases() {
+            let label = format!("{name} {}", case.name);
+            let bytes = with_jpeg_scan_tail(&clean, &case.tail);
+            if decode(&bytes, false, DecodeRequest::full(fmt)).is_err() {
+                continue;
+            }
+            // Every tile lenient decoding accepts is prepared, and every
+            // tile strict decoding accepts passes restart validation too.
+            let strict = decode(&bytes, true, DecodeRequest::full(fmt)).is_ok();
+            for validate_restart_markers in [false, true] {
+                let options = JpegTilePrepareOptions {
+                    validate_restart_markers,
+                    ..JpegTilePrepareOptions::default()
+                };
+                let prepared = prepare_tiff_jpeg_tile(&bytes, None, options);
+                if strict || !validate_restart_markers {
+                    let tile = prepared.unwrap_or_else(|error| {
+                        panic!(
+                            "{label} validate_restart_markers={validate_restart_markers}: {error}"
+                        )
+                    });
+                    assert_eq!(tile.as_bytes(), bytes, "{label}");
+                }
+            }
+            // The segment iterator ends a scan's data the same way; after a
+            // segment that follows the scan it still needs a marker.
+            let has_segment = case
+                .tail
+                .windows(2)
+                .any(|pair| pair[0] == 0xff && matches!(pair[1], 0xdc | 0xe0..=0xef | 0xfe));
+            if !has_segment {
+                assert!(
+                    iter_segments(&bytes).all(|segment| segment.is_ok()),
+                    "{label}: segments"
+                );
+            }
+            let ranges =
+                find_scan_ranges(&bytes).unwrap_or_else(|error| panic!("{label}: {error}"));
+            // Fill bytes, a marker, or the end of the input straight after
+            // the data end it there. Restart markers belong to the scan's
+            // data as the ranges report it; only its geometry tells one past
+            // the last MCU apart.
+            let first_code = case.tail.iter().find(|&&byte| byte != 0xff);
+            if case.tail.first().is_none_or(|&byte| byte == 0xff)
+                && !matches!(first_code, Some(0xd0..=0xd7))
+            {
+                assert_eq!(ranges.entropy_range.end, data_end, "{label}");
+            }
+            let eoi = bytes.len() - 2;
+            let ends_in_eoi = bytes[eoi..] == [0xff, 0xd9] && ranges.entropy_range.end == data_end;
+            if ends_in_eoi && case.tail.iter().skip_while(|&&byte| byte == 0xff).count() == 1 {
+                assert_eq!(ranges.eoi_marker_offset, Some(eoi), "{label}");
+            }
+        }
+    }
 }
 
 fn restart_seeds() -> [(&'static str, Vec<u8>, PixelFormat); 2] {
@@ -727,19 +1061,6 @@ fn restart_coded_extraction_matches_strict_decode_at_the_end_of_the_scan() {
     }
 }
 
-/// Decoding's error and another route's are the same error. Some decode
-/// routes report an unexpected marker's offset within the scan data rather
-/// than the input, so only its marker is compared.
-fn same_error(decoded: &JpegError, other: &JpegError) -> bool {
-    match (decoded, other) {
-        (
-            JpegError::UnexpectedMarker { found, .. },
-            JpegError::UnexpectedMarker { found: other, .. },
-        ) => found == other,
-        (decoded, other) => decoded == other,
-    }
-}
-
 #[test]
 fn restart_index_reports_missing_restarts_at_the_marker_offset() {
     for (name, clean, fmt) in restart_seeds() {
@@ -797,93 +1118,6 @@ fn restart_index_reports_missing_restarts_at_the_marker_offset() {
                     }
                     _ => assert_eq!(decoded, indexed, "{label}"),
                 }
-            }
-        }
-    }
-}
-
-#[test]
-fn tile_preparation_requires_a_scan_even_without_restart_validation() {
-    use j2k_jpeg::{find_scan_ranges, prepare_tiff_jpeg_tile, JpegTilePrepareOptions, MarkerKind};
-
-    let mut tile = baseline(j2k_jpeg::JpegSubsampling::Gray, (24, 16), None);
-    let scan = find_scan_ranges(&tile).expect("clean ranges");
-    tile.truncate(scan.sos_marker_offset);
-    tile.extend_from_slice(&[0xff, 0xd9]);
-    assert_eq!(
-        prepare_tiff_jpeg_tile(&tile, None, JpegTilePrepareOptions::default()).unwrap_err(),
-        JpegError::MissingMarker {
-            marker: MarkerKind::Sos
-        }
-    );
-}
-
-#[test]
-fn tile_preparation_ends_the_scan_data_where_decoding_does() {
-    use j2k_jpeg::{
-        find_scan_ranges, iter_segments, prepare_tiff_jpeg_tile, JpegTilePrepareOptions,
-    };
-    let gray = (
-        "gray without restarts",
-        baseline(j2k_jpeg::JpegSubsampling::Gray, (24, 16), None),
-        PixelFormat::Gray8,
-    );
-    for (name, clean, fmt) in restart_seeds().into_iter().chain([gray]) {
-        let data_end = clean.len() - 2;
-        let ranges = find_scan_ranges(&clean).expect("clean ranges");
-        assert_eq!(ranges.entropy_range.end, data_end, "{name}");
-        for case in jpeg_scan_tail_cases() {
-            let label = format!("{name} {}", case.name);
-            let bytes = with_jpeg_scan_tail(&clean, &case.tail);
-            if decode(&bytes, false, DecodeRequest::full(fmt)).is_err() {
-                continue;
-            }
-            // Every tile lenient decoding accepts is prepared, and every
-            // tile strict decoding accepts passes restart validation too.
-            let strict = decode(&bytes, true, DecodeRequest::full(fmt)).is_ok();
-            for validate_restart_markers in [false, true] {
-                let options = JpegTilePrepareOptions {
-                    validate_restart_markers,
-                    ..JpegTilePrepareOptions::default()
-                };
-                let prepared = prepare_tiff_jpeg_tile(&bytes, None, options);
-                if strict || !validate_restart_markers {
-                    let tile = prepared.unwrap_or_else(|error| {
-                        panic!(
-                            "{label} validate_restart_markers={validate_restart_markers}: {error}"
-                        )
-                    });
-                    assert_eq!(tile.as_bytes(), bytes, "{label}");
-                }
-            }
-            // The segment iterator ends a scan's data the same way; after a
-            // segment that follows the scan it still needs a marker.
-            let has_segment = case
-                .tail
-                .windows(2)
-                .any(|pair| pair[0] == 0xff && matches!(pair[1], 0xdc | 0xe0..=0xef | 0xfe));
-            if !has_segment {
-                assert!(
-                    iter_segments(&bytes).all(|segment| segment.is_ok()),
-                    "{label}: segments"
-                );
-            }
-            let ranges =
-                find_scan_ranges(&bytes).unwrap_or_else(|error| panic!("{label}: {error}"));
-            // Fill bytes, a marker, or the end of the input straight after
-            // the data end it there. Restart markers belong to the scan's
-            // data as the ranges report it; only its geometry tells one past
-            // the last MCU apart.
-            let first_code = case.tail.iter().find(|&&byte| byte != 0xff);
-            if case.tail.first().is_none_or(|&byte| byte == 0xff)
-                && !matches!(first_code, Some(0xd0..=0xd7))
-            {
-                assert_eq!(ranges.entropy_range.end, data_end, "{label}");
-            }
-            let eoi = bytes.len() - 2;
-            let ends_in_eoi = bytes[eoi..] == [0xff, 0xd9] && ranges.entropy_range.end == data_end;
-            if ends_in_eoi && case.tail.iter().skip_while(|&&byte| byte == 0xff).count() == 1 {
-                assert_eq!(ranges.eoi_marker_offset, Some(eoi), "{label}");
             }
         }
     }

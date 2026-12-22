@@ -152,21 +152,52 @@ fn restart_index_classifies_marker_failures() {
     }
 }
 
+/// The scan ends where decoding ends it, under the caller's policy: a
+/// missing EOI, trailing fill bytes, or a COM segment before EOI leave every
+/// segment indexed under both policies; a restart marker past the last MCU
+/// only under the lenient one, as strict decoding refuses it.
 #[test]
-fn restart_index_rejects_more_markers_than_geometry_allows_in_strict_mode() {
+fn restart_index_ends_the_scan_as_decoding_does() {
+    let mut info = baseline_info();
+    info.mcu_geometry.count = 2;
+    let stray = |marker| JpegError::RecoveryRequired {
+        warning: Warning::ExtraneousData {
+            bytes: 0,
+            marker: Some(marker),
+        },
+    };
+    for (bytes, strict_error) in [
+        (&[0x11, 0xff, 0xd0, 0x22][..], None),
+        (&[0x11, 0xff, 0xd0, 0x22, 0xff, 0xff], None),
+        (
+            &[0x11, 0xff, 0xd0, 0x22, 0xff, 0xd1, 0xff, 0xd9],
+            Some(stray(0xd1)),
+        ),
+        (
+            &[0x11, 0xff, 0xd0, 0x22, 0xff, 0xfe, 0x00, 0x02, 0xff, 0xd9],
+            None,
+        ),
+    ] {
+        for (policy, expected_error) in [(strict(), strict_error), (lenient(), None)] {
+            let result = restart_index_for_stream(bytes, Some(0), &info, Some(1), policy);
+            if let Some(error) = expected_error {
+                assert_eq!(result, Err(error), "{bytes:02x?}");
+                continue;
+            }
+            let index = result
+                .unwrap_or_else(|error| panic!("{bytes:02x?}: {error}"))
+                .expect("restart index");
+            assert_eq!(index.segments.len(), 2, "{bytes:02x?}");
+            assert_eq!(index.segments[1].entropy_offset, 3, "{bytes:02x?}");
+        }
+    }
     let info = baseline_info();
-    let bytes = &[0xff, 0xd0];
     assert_eq!(
-        restart_index_for_stream(bytes, Some(0), &info, Some(1), strict()),
-        Err(JpegError::RecoveryRequired {
-            warning: Warning::ExtraneousData {
-                bytes: 0,
-                marker: Some(0xd0),
-            },
-        })
+        restart_index_for_stream(&[0xff, 0xd0], Some(0), &info, Some(1), strict()),
+        Err(stray(0xd0))
     );
-    let index = restart_index_for_stream(bytes, Some(0), &info, Some(1), lenient())
-        .expect("lenient indexing accepts the trailing marker")
+    let index = restart_index_for_stream(&[0xff, 0xd0], Some(0), &info, Some(1), lenient())
+        .expect("a restart marker past the last MCU ends the scan")
         .expect("restart index");
     assert_eq!(index.segments.len(), 1);
 }

@@ -647,6 +647,81 @@ fn single_component_frames_decode_alike_whatever_their_sampling_factors() {
     }
 }
 
+/// `parse_sof_info` reports the sampling factors a frame declares, while the
+/// decoder decodes a lone component as 1x1 on the 8x8 grid (T.81 A.2.2), so
+/// a grayscale frame decodes the same whatever factors it declares. Both
+/// come from one SOF parser; only the decoder applies the lone-component rule.
+#[test]
+fn a_lone_component_reports_declared_sampling_and_decodes_on_the_8x8_grid() {
+    use j2k_jpeg::{
+        encode_jpeg_baseline, iter_segments, parse_sof_info, DecodeRequest, JpegBackend,
+        JpegEncodeOptions, JpegSamples, JpegSubsampling, McuGeometry,
+    };
+    let (width, height) = (32_u32, 16_u32);
+    let gray: Vec<u8> = (0..width * height)
+        .map(|i| u8::try_from((i * 11 + i / width * 5) % 253).expect("byte"))
+        .collect();
+    let jpeg = encode_jpeg_baseline(
+        JpegSamples::Gray8 {
+            data: &gray,
+            width,
+            height,
+        },
+        JpegEncodeOptions {
+            quality: 90,
+            subsampling: JpegSubsampling::Gray,
+            restart_interval: None,
+            backend: JpegBackend::Cpu,
+        },
+    )
+    .expect("encode 32x16 gray")
+    .data;
+    let request = DecodeRequest::full(PixelFormat::Gray8);
+    let reference = with_first_component_sampling(&jpeg, 0x11);
+    let expected = Decoder::new(&reference)
+        .expect("1x1 decoder")
+        .decode_request(request)
+        .expect("1x1 decode")
+        .0;
+    let grid = McuGeometry {
+        width: 8,
+        height: 8,
+        columns: 4,
+        rows: 2,
+        count: 8,
+    };
+    for (sampling, declared) in [(0x22_u8, (2, 2)), (0x41, (4, 1)), (0x14, (1, 4))] {
+        let bytes = with_first_component_sampling(&jpeg, sampling);
+        let sof = iter_segments(&bytes)
+            .map(|segment| segment.expect("segment"))
+            .find(|segment| segment.marker == 0xc0)
+            .expect("SOF0");
+        let info = parse_sof_info(sof.marker, sof.payload).expect("parse_sof_info");
+        assert_eq!(info.sampling.components(), [declared], "{sampling:#04x}");
+        assert_eq!(
+            (info.sampling.max_h, info.sampling.max_v),
+            declared,
+            "{sampling:#04x}"
+        );
+
+        let inspected = Decoder::inspect(&bytes).expect("inspect");
+        let decoder = Decoder::new(&bytes).expect("decoder");
+        for (route, decoded) in [("inspect", &inspected), ("new", decoder.info())] {
+            assert_eq!(
+                decoded.sampling.components(),
+                [(1, 1)],
+                "{sampling:#04x} {route}"
+            );
+            assert_eq!(decoded.mcu_geometry, grid, "{sampling:#04x} {route}");
+        }
+        let pixels = decoder.decode_request(request).expect("decode").0;
+        assert!(
+            pixels == expected,
+            "{sampling:#04x}: pixels differ from 0x11"
+        );
+    }
+}
+
 /// What follows a scan's last MCU is judged wherever it lies. Before, a
 /// bogus marker beyond the bit reader's prefetch went unseen: full decode
 /// reported a missing EOI and returned the image, while the same marker a

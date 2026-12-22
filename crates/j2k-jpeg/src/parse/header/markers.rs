@@ -73,11 +73,3 @@ pub(crate) fn count_scan_markers(bytes: &[u8], mut position: usize) -> u16 {
     }
     count
 }
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "validated JPEG segment lengths fit the 16-bit marker grammar"
-)]
-pub(super) fn segment_length(payload: &[u8]) -> u16 {
-    (payload.len() + 2) as u16
-}

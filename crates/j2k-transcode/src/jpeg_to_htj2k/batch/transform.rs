@@ -7,7 +7,7 @@ use super::super::canonical97::{
 use super::{
     batch_component_groups, dct_blocks_to_8x8_f64, float97_batch_component_groups,
     integer_dct_job_for_component, integer_direct_wavelet_from_component,
-    integer_wavelet_from_first_level, store_float97_batch_wavelet, store_integer_batch_wavelet,
+    integer_wavelets_from_jobs, store_float97_batch_wavelet, store_integer_batch_wavelet,
     try_store_grouped_i16_preencoded_float97_batches, try_store_prequantized_float97_batch_group,
     validate_component_block_grid, BatchComponentRef, DctGridI16ToHtj2k97CodeBlockJob,
     DctGridToDwt97Job, DctToWaveletStageAccelerator, Float97BatchTile, Htj2k97CodeBlockOptions,
@@ -97,48 +97,23 @@ pub(in super::super) fn integer_wavelets_for_batch_group<A: DctToWaveletStageAcc
             &tiles[component_ref.tile_index].jpeg.components[component_ref.component_index],
         )?);
     }
-    record_batch_attempt(timings, group.len());
-    let accelerator_start = Instant::now();
-    let accelerated = accelerator
-        .dct_grid_to_reversible_dwt53_batch(&jobs)
-        .map_err(JpegToHtj2kError::Accelerator)?;
-    timings.dct_to_wavelet_accelerator_us = timings
-        .dct_to_wavelet_accelerator_us
-        .saturating_add(accelerator_start.elapsed().as_micros());
-
-    if let Some(first_levels) = accelerated {
-        if first_levels.len() != group.len() {
-            return Err(JpegToHtj2kError::Validation(
-                "reversible 5/3 batch accelerator returned wrong component count",
-            ));
-        }
-        timings.component_count = timings.component_count.saturating_add(group.len());
-        record_accelerator_dispatch(timings, group.len());
-        let decompose_start = Instant::now();
-        let mut wavelets = try_vec_with_capacity(first_levels.len())?;
-        for (first_level, component_ref) in first_levels.into_iter().zip(group.iter().copied()) {
-            wavelets.push(integer_wavelet_from_first_level(
-                first_level,
+    integer_wavelets_from_jobs(
+        &jobs,
+        |index| tiles[group[index].tile_index].decomposition_levels,
+        |index, scratch, accelerator, timings| {
+            let component_ref = group[index];
+            integer_direct_wavelet_from_component(
+                &tiles[component_ref.tile_index].jpeg.components[component_ref.component_index],
                 tiles[component_ref.tile_index].decomposition_levels,
-            )?);
-        }
-        timings.dwt_decompose_us = timings
-            .dwt_decompose_us
-            .saturating_add(decompose_start.elapsed().as_micros());
-        return Ok(wavelets);
-    }
-
-    let mut wavelets = try_vec_with_capacity(group.len())?;
-    for component_ref in group {
-        wavelets.push(integer_direct_wavelet_from_component(
-            &tiles[component_ref.tile_index].jpeg.components[component_ref.component_index],
-            tiles[component_ref.tile_index].decomposition_levels,
-            scratch,
-            accelerator,
-            timings,
-        )?);
-    }
-    Ok(wavelets)
+                scratch,
+                accelerator,
+                timings,
+            )
+        },
+        scratch,
+        accelerator,
+        timings,
+    )
 }
 
 pub(in super::super) fn i16_htj2k97_jobs_for_batch_group<'a>(
@@ -267,8 +242,6 @@ pub(in super::super) fn float97_wavelets_for_batch_group<A: DctToWaveletStageAcc
     Ok(wavelets)
 }
 
-/// Read timings only for a handled dispatch. An accelerator can keep
-/// the previous timings when it declines a job or a hook is skipped.
 pub(in super::super) fn add_dwt97_batch_stage_timings(
     timings: &mut TranscodeTimingReport,
     accelerator: &impl DctToWaveletStageAccelerator,

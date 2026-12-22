@@ -11,41 +11,15 @@ use j2k_codec_math::dwt::{
 };
 
 use crate::allocation::{
-    checked_add_allocation_bytes, checked_allocation_bytes, checked_allocation_len,
-    checked_capacity_bytes, try_vec_filled, try_vec_reserve_len, try_vec_resize_with,
-    try_vec_with_capacity, TranscodeAllocationError,
+    allocation_product_bytes, checked_add_allocation_bytes, checked_allocation_bytes,
+    checked_allocation_len, checked_capacity_bytes, try_vec_filled, try_vec_reserve_len,
+    try_vec_resize_with, try_vec_with_capacity, TranscodeAllocationError,
 };
 use crate::dct_grid::{high_len, idct8_basis, low_len, validate_dct_block_grid};
 use crate::{DctTransformError, Dwt53TwoDimensional};
 
 #[cfg(test)]
-impl Dwt53TwoDimensional<f64> {
-    /// Maximum absolute coefficient difference across matching bands.
-    #[must_use]
-    pub(crate) fn max_abs_diff(&self, other: &Self) -> f64 {
-        assert_eq!(self.low_width, other.low_width);
-        assert_eq!(self.low_height, other.low_height);
-        assert_eq!(self.high_width, other.high_width);
-        assert_eq!(self.high_height, other.high_height);
-
-        let mut max_diff = 0.0_f64;
-        for (actual, expected, sample_count) in [
-            (&self.ll, &other.ll, self.low_width * self.low_height),
-            (&self.hl, &other.hl, self.high_width * self.low_height),
-            (&self.lh, &other.lh, self.low_width * self.high_height),
-            (&self.hh, &other.hh, self.high_width * self.high_height),
-        ] {
-            assert_eq!(actual.len(), sample_count, "actual DWT band length");
-            assert_eq!(expected.len(), sample_count, "reference DWT band length");
-            for (&actual, &expected) in actual.iter().zip(expected) {
-                assert!(actual.is_finite(), "nonfinite actual DWT coefficient");
-                assert!(expected.is_finite(), "nonfinite reference DWT coefficient");
-                max_diff = max_diff.max((actual - expected).abs());
-            }
-        }
-        max_diff
-    }
-}
+impl_dwt_max_abs_diff!(Dwt53TwoDimensional<f64>);
 
 /// Scratch storage for repeated DCT-grid to 5/3 projection calls.
 ///
@@ -105,7 +79,7 @@ pub(crate) fn dct8x8_blocks_to_dwt53_float_linear_with_scratch(
     height: usize,
     scratch: &mut Dct53GridScratch,
 ) -> Result<Dwt53TwoDimensional<f64>, DctTransformError> {
-    validate_grid(blocks.len(), block_cols, block_rows, width, height)?;
+    validate_dct_block_grid(blocks.len(), block_cols, block_rows, width, height)?;
     validate_direct_workspace(width, height)?;
 
     if scratch.geometry != Some((width, height)) {
@@ -186,7 +160,7 @@ pub fn dct8x8_blocks_then_dwt53_float(
     width: usize,
     height: usize,
 ) -> Result<Dwt53TwoDimensional<f64>, DctTransformError> {
-    validate_grid(blocks.len(), block_cols, block_rows, width, height)?;
+    validate_dct_block_grid(blocks.len(), block_cols, block_rows, width, height)?;
     let sample_count = checked_allocation_len::<f64>(width, height)?;
     validate_reference_workspace(sample_count, height)?;
 
@@ -367,17 +341,6 @@ fn linearized_53_into(samples: &[f64], output: &mut Dwt53OneDimensional) {
     }
 }
 
-fn validate_grid(
-    block_count: usize,
-    block_cols: usize,
-    block_rows: usize,
-    width: usize,
-    height: usize,
-) -> Result<(), DctTransformError> {
-    validate_dct_block_grid(block_count, block_cols, block_rows, width, height)?;
-    Ok(())
-}
-
 fn validate_direct_workspace(width: usize, height: usize) -> Result<(), DctTransformError> {
     let sample_count = checked_allocation_len::<f64>(width, height)?;
     let x_weight_bytes = weight_workspace_bytes(width)?;
@@ -422,11 +385,6 @@ fn weight_workspace_bytes(sample_len: usize) -> Result<usize, DctTransformError>
     )?;
     let tap_bytes = checked_add_allocation_bytes(low_tap_bytes, high_tap_bytes)?;
     Ok(checked_add_allocation_bytes(row_bytes, tap_bytes)?)
-}
-
-fn allocation_product_bytes<T>(left: usize, right: usize) -> Result<usize, DctTransformError> {
-    let element_count = checked_allocation_len::<T>(left, right)?;
-    Ok(checked_allocation_bytes::<T>(element_count)?)
 }
 
 #[derive(Debug, Default)]

@@ -7,6 +7,10 @@ use crate::info::SofKind;
 use crate::parse::scan::ParsedScan;
 use crate::parse::sof::ParsedSof;
 
+/// Validates the spectral and approximation fields of a sequential DCT scan:
+/// T.81 B.2.3 fixes them at Ss=0, Se=63, Ah=Al=0 for every sequential DCT
+/// frame, 8-bit or 12-bit, one scan or split across several. Progressive and
+/// lossless scans have their own rules.
 pub(super) fn validate_scan_parameters(
     sof_kind: SofKind,
     scan: &ParsedScan,
@@ -17,22 +21,31 @@ pub(super) fn validate_scan_parameters(
         SofKind::Baseline8 | SofKind::Extended8 | SofKind::Extended12
     ) && (scan.ss != 0 || scan.se != 63 || scan.ah != 0 || scan.al != 0)
     {
-        return Err(JpegError::InvalidScanParameters {
-            offset,
-            ss: scan.ss,
-            se: scan.se,
-            ah: scan.ah,
-            al: scan.al,
-        });
+        return Err(invalid_scan_parameters(scan, offset));
     }
     Ok(())
 }
 
-/// A DRI payload holds a two-byte interval in MCUs. Zero disables restarts.
-pub(crate) fn parse_dri_payload(payload: &[u8], offset: usize) -> Result<Option<u16>, JpegError> {
+fn invalid_scan_parameters(scan: &ParsedScan, offset: usize) -> JpegError {
+    JpegError::InvalidScanParameters {
+        offset,
+        ss: scan.ss,
+        se: scan.se,
+        ah: scan.ah,
+        al: scan.al,
+    }
+}
+
+/// Reads a DRI payload (T.81 B.2.4.4): exactly two bytes holding the
+/// restart interval in MCUs, where zero means restart markers are off.
+/// `marker_offset` locates a wrong-length segment in the error.
+pub(crate) fn parse_dri_payload(
+    payload: &[u8],
+    marker_offset: usize,
+) -> Result<Option<u16>, JpegError> {
     let &[high, low] = payload else {
         return Err(JpegError::InvalidSegmentLength {
-            offset,
+            offset: marker_offset,
             marker: 0xdd,
             length: u16::try_from(payload.len().saturating_add(2)).unwrap_or(u16::MAX),
         });
@@ -80,28 +93,22 @@ pub(super) fn is_split_frame_scan(sof: &ParsedSof, scan: &ParsedScan) -> bool {
 }
 
 /// Validates one scan of a split frame over known, unique components:
-/// sequential scans code the full spectrum with no successive
-/// approximation; lossless scans select predictor 1..=7 with a point
-/// transform below the precision.
+/// sequential scans follow [`validate_scan_parameters`]; lossless scans
+/// select predictor 1..=7 with a point transform below the precision.
 pub(super) fn validate_split_scan(
     sof: &ParsedSof,
     scan: &ParsedScan,
     offset: usize,
 ) -> Result<(), JpegError> {
-    let invalid = if sof.sof_kind == SofKind::Lossless {
-        !(1..=7).contains(&scan.ss) || scan.se != 0 || scan.ah != 0 || scan.al >= sof.bit_depth
-    } else {
-        scan.ss != 0 || scan.se != 63 || scan.ah != 0 || scan.al != 0
-    };
-    if scan.components.is_empty() || invalid {
-        return Err(JpegError::InvalidScanParameters {
-            offset,
-            ss: scan.ss,
-            se: scan.se,
-            ah: scan.ah,
-            al: scan.al,
-        });
+    let invalid_lossless = sof.sof_kind == SofKind::Lossless
+        && (!(1..=7).contains(&scan.ss)
+            || scan.se != 0
+            || scan.ah != 0
+            || scan.al >= sof.bit_depth);
+    if scan.components.is_empty() || invalid_lossless {
+        return Err(invalid_scan_parameters(scan, offset));
     }
+    validate_scan_parameters(sof.sof_kind, scan, offset)?;
     validate_known_unique_components(sof, scan, offset)
 }
 

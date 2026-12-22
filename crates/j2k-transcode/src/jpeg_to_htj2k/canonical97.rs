@@ -12,16 +12,19 @@ use j2k_codec_math::transcode97::{quantize97, quantize97_inv_delta};
 use super::batch::htj2k97_codeblock_options;
 use super::component_plan::PrecomputedComponent;
 use super::float_output::round_f64_to_i32;
+use super::native_rules::packet_route_accepts;
+use super::validation::htj2k97_codeblock_options_error;
 use super::{
     dct97_transform_error, record_accelerator_attempt, record_accelerator_dispatch,
     record_cpu_fallback, DctGridToDwt97Job, DctToWaveletStageAccelerator, Dwt97TwoDimensional,
-    Instant, J2kForwardDwt97Level, J2kForwardDwt97Output, JpegDctComponent,
-    JpegToHtj2kEncodeOptions, JpegToHtj2kError, JpegToHtj2kOptions, JpegToHtj2kScratch,
-    PrecomputedHtj2k97Component, TranscodeTimingReport,
+    Instant, J2kForwardDwt97Level, J2kForwardDwt97Output, JpegDctComponent, JpegToHtj2kError,
+    JpegToHtj2kOptions, JpegToHtj2kScratch, PrecomputedHtj2k97Component, TranscodeTimingReport,
 };
 use crate::allocation::{try_vec_from_slice, try_vec_with_capacity};
 use crate::dct97_f32::{dct_blocks_then_dwt97_f32, lift97_plane_f32, HostTranscode97Arithmetic};
-use crate::htj2k97_codeblock_oracle::{htj2k97_level_delta, htj2k97_level_total_bitplanes};
+use crate::htj2k97_codeblock_oracle::{
+    htj2k97_level_delta, htj2k97_level_total_bitplanes, validate_htj2k97_levels,
+};
 use crate::{
     Htj2k97CodeBlockOptions, J2kSubBandType, PrequantizedHtj2k97CodeBlock,
     PrequantizedHtj2k97Component, PrequantizedHtj2k97Resolution, PrequantizedHtj2k97Subband,
@@ -35,17 +38,9 @@ pub(super) struct ComponentWavelet97F32 {
     pub(super) levels: Vec<Dwt97TwoDimensional<f32>>,
 }
 
-/// Whether the native prequantized route accepts these encode options. Other
-/// options hand the canonical bands to the native precomputed encoder.
-pub(super) fn canonical_prequantized_route(options: &JpegToHtj2kEncodeOptions) -> bool {
-    options.num_layers == 1
-        && options.quality_layer_byte_targets.is_empty()
-        && options.tile_size.is_none()
-}
-
 /// Encoder input for one canonical component: canonical quantization into
-/// code blocks when the prequantized route applies, otherwise the canonical
-/// bands for the native precomputed encoder.
+/// code blocks when the native prequantized route accepts the options,
+/// otherwise the canonical bands for the native precomputed encoder.
 pub(super) fn canonical_encode_component(
     wavelet: &ComponentWavelet97F32,
     component: &JpegDctComponent,
@@ -53,7 +48,7 @@ pub(super) fn canonical_encode_component(
     y_rsiz: u8,
     options: &JpegToHtj2kOptions,
 ) -> Result<PrecomputedComponent, JpegToHtj2kError> {
-    if canonical_prequantized_route(&options.encode_options) {
+    if packet_route_accepts(&options.encode_options) {
         return Ok(PrecomputedComponent::Prequantized97(
             prequantized_component_from_wavelet_f32(
                 wavelet,
@@ -229,47 +224,19 @@ pub(super) fn decompose_97_f32_from_first_level(
     Ok(wavelet)
 }
 
-/// Canonical bands in the native precomputed coefficient ABI.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "validated JPEG component geometry fits u32"
-)]
-pub(super) fn j2k_dwt97_from_wavelet_f32(
-    wavelet: &ComponentWavelet97F32,
-    width: usize,
-    height: usize,
-) -> Result<J2kForwardDwt97Output, JpegToHtj2kError> {
-    let mut current_width = width;
-    let mut current_height = height;
-    let mut levels = try_vec_with_capacity(wavelet.levels.len())?;
-    for level in &wavelet.levels {
-        levels.push(J2kForwardDwt97Level {
-            hl: try_vec_from_slice(&level.hl)?,
-            lh: try_vec_from_slice(&level.lh)?,
-            hh: try_vec_from_slice(&level.hh)?,
-            width: current_width as u32,
-            height: current_height as u32,
-            low_width: level.low_width as u32,
-            low_height: level.low_height as u32,
-            high_width: level.high_width as u32,
-            high_height: level.high_height as u32,
-        });
-        current_width = level.low_width;
-        current_height = level.low_height;
-    }
-    levels.reverse();
-    Ok(J2kForwardDwt97Output {
-        ll: try_vec_from_slice(&wavelet.final_ll)?,
-        ll_width: wavelet.final_ll_width as u32,
-        ll_height: wavelet.final_ll_height as u32,
-        levels,
-    })
-}
+super::float_output::j2k_dwt_from_float_wavelet!(
+    j2k_dwt97_from_wavelet_f32,
+    ComponentWavelet97F32,
+    J2kForwardDwt97Level,
+    J2kForwardDwt97Output,
+    crate::allocation::try_vec_from_slice
+);
 
 /// Quantize a canonical wavelet into native prequantized code-block layout.
 ///
 /// Resolution 0 holds the deepest LL band; resolution `r` holds HL, LH and HH
-/// of decomposition level `levels - r + 1`.
+/// of decomposition level `levels - r + 1`. The options pass the validator
+/// the GPU backends use, so the CPU and the GPUs accept the same options.
 pub(super) fn prequantized_component_from_wavelet_f32(
     wavelet: &ComponentWavelet97F32,
     x_rsiz: u8,
@@ -278,6 +245,8 @@ pub(super) fn prequantized_component_from_wavelet_f32(
 ) -> Result<PrequantizedHtj2k97Component, JpegToHtj2kError> {
     let levels = u8::try_from(wavelet.levels.len())
         .map_err(|_| JpegToHtj2kError::Unsupported("9/7 decomposition level count exceeds u8"))?;
+    let code_block =
+        validate_htj2k97_levels(options, levels).map_err(htj2k97_codeblock_options_error)?;
     let mut resolutions = try_vec_with_capacity(wavelet.levels.len() + 1)?;
     let mut low_low = try_vec_with_capacity(1)?;
     low_low.push(quantize_band(
@@ -290,6 +259,7 @@ pub(super) fn prequantized_component_from_wavelet_f32(
         },
         levels,
         options,
+        code_block,
     )?);
     resolutions.push(PrequantizedHtj2k97Resolution { subbands: low_low });
     for (level_number, level) in (1..=levels).rev().zip(wavelet.levels.iter().rev()) {
@@ -324,6 +294,7 @@ pub(super) fn prequantized_component_from_wavelet_f32(
                 },
                 levels,
                 options,
+                code_block,
             )?);
         }
         resolutions.push(PrequantizedHtj2k97Resolution { subbands });
@@ -348,6 +319,7 @@ fn quantize_band(
     band: BandRef<'_>,
     levels: u8,
     options: Htj2k97CodeBlockOptions,
+    (cb_width, cb_height): (usize, usize),
 ) -> Result<PrequantizedHtj2k97Subband, JpegToHtj2kError> {
     let BandRef {
         values,
@@ -356,8 +328,6 @@ fn quantize_band(
         sub_band_type,
         level,
     } = band;
-    let cb_width = code_block_dim(options.code_block_width_exp)?;
-    let cb_height = code_block_dim(options.code_block_height_exp)?;
     let num_cbs_x = width.div_ceil(cb_width);
     let num_cbs_y = height.div_ceil(cb_height);
     let block_count = num_cbs_x
@@ -406,14 +376,6 @@ fn quantize_band(
         total_bitplanes,
         code_blocks,
     })
-}
-
-fn code_block_dim(exp_minus_two: u8) -> Result<usize, JpegToHtj2kError> {
-    1usize
-        .checked_shl(u32::from(exp_minus_two) + 2)
-        .ok_or(JpegToHtj2kError::Unsupported(
-            "9/7 code-block dimension exponent is unsupported",
-        ))
 }
 
 fn dimension_u32(value: usize) -> Result<u32, JpegToHtj2kError> {

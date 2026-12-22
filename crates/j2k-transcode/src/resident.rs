@@ -7,6 +7,16 @@ use core::marker::PhantomData;
 
 use j2k_core::{BackendKind, DeviceMemoryRange};
 
+macro_rules! require_backend_method {
+    () => {
+        /// Validate this descriptor is backed by the expected backend.
+        pub fn require_backend(self, backend: BackendKind) -> Result<Self, ResidentHandoffError> {
+            self.buffer.require_backend(backend)?;
+            Ok(self)
+        }
+    };
+}
+
 /// Error returned by resident transcode handoff descriptor constructors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResidentHandoffError {
@@ -286,11 +296,7 @@ impl<'a> ResidentJpegDctGrid<'a> {
         })
     }
 
-    /// Validate this descriptor is backed by the expected backend.
-    pub fn require_backend(self, backend: BackendKind) -> Result<Self, ResidentHandoffError> {
-        self.buffer.require_backend(backend)?;
-        Ok(self)
-    }
+    require_backend_method!();
 }
 
 /// Layout metadata for a resident JPEG DCT-grid descriptor.
@@ -382,11 +388,7 @@ impl<'a> ResidentDwtSubband<'a> {
         })
     }
 
-    /// Validate this descriptor is backed by the expected backend.
-    pub fn require_backend(self, backend: BackendKind) -> Result<Self, ResidentHandoffError> {
-        self.buffer.require_backend(backend)?;
-        Ok(self)
-    }
+    require_backend_method!();
 }
 
 fn validate_row_layout_fits_buffer(
@@ -461,9 +463,5 @@ impl<'a> ResidentCodestreamBuffer<'a> {
         })
     }
 
-    /// Validate this descriptor is backed by the expected backend.
-    pub fn require_backend(self, backend: BackendKind) -> Result<Self, ResidentHandoffError> {
-        self.buffer.require_backend(backend)?;
-        Ok(self)
-    }
+    require_backend_method!();
 }
