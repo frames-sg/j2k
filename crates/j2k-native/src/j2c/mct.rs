@@ -6,9 +6,17 @@ use super::decode::TileDecodeContext;
 use super::idwt::{pack_last_level, LastLevel};
 use crate::color::round_to_u8;
 use crate::error::{bail, err, ColorError, DecodingError, Result};
-use crate::math::{dispatch, f32x8, floor_f32, mul_add, round_ties_even_then_add, Level, Simd};
+use crate::math::{
+    dispatch, f32x8, floor_div_i64, floor_f32, mul_add, round_ties_even_then_add, Level, Simd,
+};
 use crate::{HtCodeBlockDecoder, J2kInverseMctJob, J2kWaveletTransform};
 use j2k_codec_math::mct;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum NativePackTransform {
+    Gray(SampleShift),
+    Rgb { mct: bool },
+}
 
 /// Apply the inverse multi-component transform, as specified in G.2 and G.3.
 /// `parallel` lets the CPU transform run on the Rayon pool.
@@ -737,22 +745,6 @@ fn apply_inverse_i64(
     }
 
     Ok(())
-}
-
-#[expect(
-    clippy::inline_always,
-    reason = "this scalar primitive is intentionally inlined into the reversible color-transform hot loop"
-)]
-#[inline(always)]
-fn floor_div_i64(numerator: i64, denominator: i64) -> i64 {
-    debug_assert!(denominator > 0);
-    let quotient = numerator / denominator;
-    let remainder = numerator % denominator;
-    if remainder != 0 && remainder < 0 {
-        quotient - 1
-    } else {
-        quotient
-    }
 }
 
 pub(crate) fn apply_inner(

@@ -61,28 +61,7 @@ where
     R: fmt::Display,
     F: fmt::Display,
 {
-    let (op, request, pixel_format, decision) = route;
-    let (mut fields, mut budget) = bounded_field_vec()?;
-    push_field(&mut fields, &mut budget, ProfileField::label("op", op)?)?;
-    push_field(
-        &mut fields,
-        &mut budget,
-        ProfileField::label("request", request)?,
-    )?;
-    push_field(
-        &mut fields,
-        &mut budget,
-        ProfileField::label("fmt", pixel_format)?,
-    )?;
-    push_field(
-        &mut fields,
-        &mut budget,
-        ProfileField::label("decision", decision)?,
-    )?;
-    for field in extra_fields {
-        push_field(&mut fields, &mut budget, field)?;
-    }
-    Ok(fields)
+    gpu_route_fields(route, None, extra_fields)
 }
 
 #[cfg(any(feature = "std", test))]
@@ -95,6 +74,15 @@ where
     R: fmt::Display,
     F: fmt::Display,
 {
+    gpu_route_fields(route, Some(dimensions), extra_fields)
+}
+
+#[cfg(any(feature = "std", test))]
+fn gpu_route_fields<R: fmt::Display, F: fmt::Display>(
+    route: (&str, R, F, &str),
+    dimensions: Option<(u32, u32)>,
+    extra_fields: impl IntoIterator<Item = ProfileField>,
+) -> ProfileResult<Vec<ProfileField>> {
     let (op, request, pixel_format, decision) = route;
     let (mut fields, mut budget) = bounded_field_vec()?;
     push_field(&mut fields, &mut budget, ProfileField::label("op", op)?)?;
@@ -108,16 +96,18 @@ where
         &mut budget,
         ProfileField::label("fmt", pixel_format)?,
     )?;
-    push_field(
-        &mut fields,
-        &mut budget,
-        ProfileField::label("width", dimensions.0)?,
-    )?;
-    push_field(
-        &mut fields,
-        &mut budget,
-        ProfileField::label("height", dimensions.1)?,
-    )?;
+    if let Some(dimensions) = dimensions {
+        push_field(
+            &mut fields,
+            &mut budget,
+            ProfileField::label("width", dimensions.0)?,
+        )?;
+        push_field(
+            &mut fields,
+            &mut budget,
+            ProfileField::label("height", dimensions.1)?,
+        )?;
+    }
     push_field(
         &mut fields,
         &mut budget,

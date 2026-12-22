@@ -234,75 +234,55 @@ trait PublicDwtOutputAdapter {
     ) -> Self::Output;
 }
 
-struct Dwt53OutputAdapter;
+macro_rules! impl_public_dwt_adapter {
+    ($adapter:ident, $level:ident, $output:ident) => {
+        struct $adapter;
 
-impl PublicDwtOutputAdapter for Dwt53OutputAdapter {
-    type Level = J2kForwardDwt53Level;
-    type Output = J2kForwardDwt53Output;
+        impl PublicDwtOutputAdapter for $adapter {
+            type Level = $level;
+            type Output = $output;
 
-    fn level(level: j2c::fdwt::DwtLevel) -> Self::Level {
-        J2kForwardDwt53Level {
-            hl: level.hl,
-            lh: level.lh,
-            hh: level.hh,
-            width: level.low_width + level.high_width,
-            height: level.low_height + level.high_height,
-            low_width: level.low_width,
-            low_height: level.low_height,
-            high_width: level.high_width,
-            high_height: level.high_height,
+            fn level(level: j2c::fdwt::DwtLevel) -> Self::Level {
+                $level {
+                    hl: level.hl,
+                    lh: level.lh,
+                    hh: level.hh,
+                    width: level.low_width + level.high_width,
+                    height: level.low_height + level.high_height,
+                    low_width: level.low_width,
+                    low_height: level.low_height,
+                    high_width: level.high_width,
+                    high_height: level.high_height,
+                }
+            }
+
+            fn output(
+                ll: Vec<f32>,
+                ll_width: u32,
+                ll_height: u32,
+                levels: Vec<Self::Level>,
+            ) -> Self::Output {
+                $output {
+                    ll,
+                    ll_width,
+                    ll_height,
+                    levels,
+                }
+            }
         }
-    }
-
-    fn output(
-        ll: Vec<f32>,
-        ll_width: u32,
-        ll_height: u32,
-        levels: Vec<Self::Level>,
-    ) -> Self::Output {
-        J2kForwardDwt53Output {
-            ll,
-            ll_width,
-            ll_height,
-            levels,
-        }
-    }
+    };
 }
 
-struct Dwt97OutputAdapter;
-
-impl PublicDwtOutputAdapter for Dwt97OutputAdapter {
-    type Level = J2kForwardDwt97Level;
-    type Output = J2kForwardDwt97Output;
-
-    fn level(level: j2c::fdwt::DwtLevel) -> Self::Level {
-        J2kForwardDwt97Level {
-            hl: level.hl,
-            lh: level.lh,
-            hh: level.hh,
-            width: level.low_width + level.high_width,
-            height: level.low_height + level.high_height,
-            low_width: level.low_width,
-            low_height: level.low_height,
-            high_width: level.high_width,
-            high_height: level.high_height,
-        }
-    }
-
-    fn output(
-        ll: Vec<f32>,
-        ll_width: u32,
-        ll_height: u32,
-        levels: Vec<Self::Level>,
-    ) -> Self::Output {
-        J2kForwardDwt97Output {
-            ll,
-            ll_width,
-            ll_height,
-            levels,
-        }
-    }
-}
+impl_public_dwt_adapter!(
+    Dwt53OutputAdapter,
+    J2kForwardDwt53Level,
+    J2kForwardDwt53Output
+);
+impl_public_dwt_adapter!(
+    Dwt97OutputAdapter,
+    J2kForwardDwt97Level,
+    J2kForwardDwt97Output
+);
 
 fn try_public_dwt_output<A: PublicDwtOutputAdapter>(
     decomposition: j2c::fdwt::DwtDecomposition,

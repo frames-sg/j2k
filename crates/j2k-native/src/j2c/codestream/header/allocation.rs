@@ -10,7 +10,8 @@ use super::super::{
     CodingStyleComponent, CodingStyleDefault, ComponentInfo, ComponentSizeInfo, ProgressionChange,
     QuantizationInfo, StepSize,
 };
-use crate::error::{DecodeError, MarkerError, Result, ValidationError};
+use crate::error::{DecodeError, Result, ValidationError};
+use crate::reader::BitReader;
 use crate::{try_reserve_decode_elements, DEFAULT_MAX_DECODE_BYTES};
 
 const HEADER_ALLOCATION_WHAT: &str = "native codestream header metadata";
@@ -65,24 +66,6 @@ impl HeaderMarkerBudget {
         DEFAULT_MAX_DECODE_BYTES - self.owned_bytes
     }
 
-    /// PLM and PPM segments have one-byte indexes. Grow each table
-    /// geometrically and reject excess segments before allocating for them.
-    pub(super) fn try_reserve_segment<T>(
-        &mut self,
-        segments: &mut Vec<T>,
-        marker: &'static str,
-    ) -> Result<()> {
-        let limit = usize::from(u8::MAX) + 1;
-        let len = segments.len();
-        if len >= limit {
-            return Err(MarkerError::ParseFailure(marker).into());
-        }
-        if len == segments.capacity() {
-            self.try_reserve_len(segments, (2 * len).clamp(1, limit))?;
-        }
-        Ok(())
-    }
-
     pub(super) fn try_reserve_next<T>(&mut self, values: &mut Vec<T>) -> Result<()> {
         let target_len = values
             .len()
@@ -115,6 +98,21 @@ impl HeaderMarkerBudget {
             return Err(allocation_too_large(self.owned_bytes));
         }
         Ok(())
+    }
+
+    /// Make room for one more element in `values`, doubling its capacity
+    /// when it is full, up to `max_len` elements.
+    pub(super) fn try_reserve_one_more<T>(
+        &mut self,
+        values: &mut Vec<T>,
+        max_len: usize,
+    ) -> Result<()> {
+        let len = values.len();
+        if len < values.capacity() {
+            return Ok(());
+        }
+        let next_len = len.checked_add(1).ok_or_else(allocation_overflow)?;
+        self.try_reserve_len(values, len.saturating_mul(2).min(max_len).max(next_len))
     }
 
     pub(super) fn account_capacity<T>(&mut self, capacity: usize) -> Result<()> {
@@ -188,13 +186,11 @@ pub(super) fn account_component_metadata_peak(
     let component_count = component_sizes.len();
     budget.account_elements::<ComponentInfo>(component_count)?;
     for idx in 0..component_count {
-        let coding = super::components::component_coding_source(
-            coding_overrides.get(idx).and_then(Option::as_ref),
-            coding_default,
-        );
-        let quantization = quantization_overrides
-            .get(idx)
-            .and_then(Option::as_ref)
+        let coding = coding_overrides[idx]
+            .as_ref()
+            .unwrap_or(&coding_default.component_parameters);
+        let quantization = quantization_overrides[idx]
+            .as_ref()
             .unwrap_or(quantization_default);
         budget.account_elements::<(u8, u8)>(coding.parameters.precinct_exponents.len())?;
         budget.account_elements::<StepSize>(quantization.step_sizes.len())?;
@@ -224,11 +220,12 @@ pub(super) fn try_extend_progression_changes(
 /// [`count_plm_packet_lengths`]).
 pub(super) fn try_collect_plm_packet_lengths(
     mut segments: Vec<PlmSegment<'_>>,
-    tile_parts: &crate::reader::BitReader<'_>,
+    tile_parts: &BitReader<'_>,
     budget: &mut HeaderMarkerBudget,
 ) -> Result<Vec<u32>> {
     let segment_capacity = segments.capacity();
-    let packet_count = count_plm_packet_lengths(&mut segments, tile_parts)?;
+    let packet_count =
+        count_plm_packet_lengths(&mut segments, tile_parts).map_err(|failure| failure.error)?;
     let mut packet_lengths = Vec::new();
     budget.try_reserve_len(&mut packet_lengths, packet_count)?;
     let mut beyond_count = false;

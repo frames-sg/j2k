@@ -218,6 +218,8 @@ fn map_header_error(error: J2kCodestreamHeaderError) -> J2kError {
         J2kCodestreamHeaderError::Unsupported { what } => {
             J2kError::Unsupported(Unsupported { what })
         }
+        // Malformed segments other than SIZ and COD, CAP and CPF faults, and
+        // allocation failures keep the native error as their source.
         source => J2kError::CodestreamHeader {
             context: "JPEG 2000 codestream header inspection failed",
             source: crate::NativeBackendError::codestream_header(source),

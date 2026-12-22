@@ -15,7 +15,8 @@ use crate::error::{bail, DecodingError, ValidationError};
 use crate::j2c::rect::IntRect;
 use crate::j2c::Header;
 use crate::{
-    checked_decode_usize_product2, try_reserve_decode_elements, HtCodeBlockDecoder, Result,
+    checked_decode_usize_product2, try_reserve_decode_elements, HtCodeBlockDecoder, J2kIdwtBand,
+    J2kRect, Result,
 };
 
 /// Apply the inverse discrete wavelet transform (see Annex F). The output
@@ -85,6 +86,56 @@ pub(crate) fn apply(
     } else {
         None
     };
+
+    // All components leave the final level to the same row reconstruction and
+    // packing code that handles retained plans.
+    if tile_ctx.fused_last_level.is_some()
+        && transform == WaveletTransform::Reversible53
+        && !decompositions.is_empty()
+    {
+        let operation_control = &tile_ctx.operation_control;
+        let mut levels = [super::CodestreamPyramidLevel::EMPTY; 32];
+        let level_count = decompositions.len();
+        let slots = levels
+            .get_mut(..level_count)
+            .ok_or(ValidationError::ImageTooLarge)?;
+        for (slot, decomposition) in slots.iter_mut().zip(decompositions) {
+            let [hl, lh, hh] = decomposition
+                .sub_bands
+                .map(|index| &storage.sub_bands[index]);
+            *slot = super::CodestreamPyramidLevel {
+                rect: J2kRect::from(decomposition.rect),
+                high: [hl, lh, hh].map(|band| J2kIdwtBand {
+                    rect: J2kRect::from(band.rect),
+                    coefficients: &storage.coefficients[band.coefficients.clone()],
+                }),
+            };
+        }
+        let initial_ll = J2kIdwtBand {
+            rect: J2kRect::from(ll_sub_band.rect),
+            coefficients: &storage.coefficients[ll_sub_band.coefficients.clone()],
+        };
+        let target = match prefix.as_deref_mut() {
+            Some(samples) => super::direct::PyramidTarget::Prefix(samples),
+            None => super::direct::PyramidTarget::Vector(&mut output.coefficients),
+        };
+        let (rect, written) = super::direct::reconstruct_pyramid(
+            initial_ll,
+            slots,
+            target,
+            scratch_buf,
+            band_scratch,
+            parallel,
+            || operation_control.check(),
+        )?;
+        output.rect = IntRect::from_ltrb(rect.x0, rect.y0, rect.x1, rect.y1);
+        output.shift_applied = false;
+        tile_ctx.debug_counters.idwt_output_samples = tile_ctx
+            .debug_counters
+            .idwt_output_samples
+            .saturating_add(written);
+        return Ok(());
+    }
 
     if decompositions.is_empty() {
         // Single decomposition, just copy the coefficients from the sub-band.

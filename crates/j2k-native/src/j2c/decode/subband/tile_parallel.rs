@@ -24,10 +24,10 @@ use std::sync::Mutex;
 use rayon::prelude::*;
 
 use super::{
-    add_roi_shift_to_bitplanes, classic_decode_job_parameters, code_block_required_by_index,
-    ht_code_block_has_decodable_passes, stored_placement, sub_band_decode_parameters,
-    BlockPlacement, ClassicJobParameters, CpuDecodeParallelism, DecodeAllocationBudget,
-    DecompositionStorage, Header, HtCodeBlockDecodeJob, HtCodeBlockDecoder,
+    add_roi_shift_to_bitplanes, charge_actual_workspace, classic_decode_job_parameters,
+    code_block_required_by_index, ht_code_block_has_decodable_passes, stored_placement,
+    sub_band_decode_parameters, BlockPlacement, ClassicJobParameters, CpuDecodeParallelism,
+    DecodeAllocationBudget, DecompositionStorage, Header, HtCodeBlockDecodeJob, HtCodeBlockDecoder,
     J2kCodeBlockDecodeWorkspace, Result, Tile, TileDecodeContext, MAX_BITPLANE_COUNT,
 };
 use crate::error::{DecodingError, ValidationError};
@@ -1255,18 +1255,6 @@ fn gather_payload<'s>(
         return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     Ok(scratch)
-}
-
-fn charge_actual_workspace(
-    budget: &mut DecodeAllocationBudget,
-    planned: usize,
-    actual: usize,
-) -> Result<()> {
-    if actual > planned {
-        budget.include_bytes(actual - planned)
-    } else {
-        budget.release_bytes(planned - actual)
-    }
 }
 
 /// Make the first `count` retained workspaces fit `width` x `height` blocks,

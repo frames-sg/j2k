@@ -35,25 +35,37 @@ where
     limits.validate()?;
     ensure_limit(fields.len(), limits.max_fields(), "field count")?;
 
-    let mut input_bytes = 0_usize;
-    let mut output_bytes = 0_usize;
-    for (key, value) in fields {
-        let key = key.as_ref();
-        let value = value.as_ref();
+    format_fields(
+        fields
+            .iter()
+            .map(|(key, value)| (key.as_ref(), value.as_ref())),
+        0,
+        0,
+        limits,
+        "formatted field output",
+        |_| {},
+    )
+}
+
+fn format_fields<'a>(
+    fields: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+    mut input_bytes: usize,
+    mut output_bytes: usize,
+    limits: ProfileLimits,
+    allocation: &'static str,
+    prefix: impl FnOnce(&mut String),
+) -> ProfileResult<String> {
+    for (key, value) in fields.clone() {
         validate_key(key, limits)?;
         validate_value(value, limits)?;
         include_input_bytes(&mut input_bytes, key.len(), limits)?;
         include_input_bytes(&mut input_bytes, value.len(), limits)?;
         output_bytes = field_output_len(output_bytes, key.len(), value.len())?;
     }
-
-    let mut output = try_output_string(
-        output_bytes,
-        limits.max_output_bytes(),
-        "formatted field output",
-    )?;
+    let mut output = try_output_string(output_bytes, limits.max_output_bytes(), allocation)?;
+    prefix(&mut output);
     for (key, value) in fields {
-        push_field(&mut output, key.as_ref(), value.as_ref());
+        push_field(&mut output, key, value);
     }
     Ok(output)
 }
@@ -74,29 +86,18 @@ where
     let codec = codec.as_ref();
     let op = op.as_ref();
     let path = path.as_ref();
-    let mut output_bytes = validate_prefix(codec, op, path, fields.len(), limits)?;
-    let mut input_bytes = prefix_input_bytes(codec, op, path, limits)?;
-
-    for (key, value) in fields {
-        let key = key.as_ref();
-        let value = value.as_ref();
-        validate_key(key, limits)?;
-        validate_value(value, limits)?;
-        include_input_bytes(&mut input_bytes, key.len(), limits)?;
-        include_input_bytes(&mut input_bytes, value.len(), limits)?;
-        output_bytes = field_output_len(output_bytes, key.len(), value.len())?;
-    }
-
-    let mut output = try_output_string(
+    let output_bytes = validate_prefix(codec, op, path, fields.len(), limits)?;
+    let input_bytes = prefix_input_bytes(codec, op, path, limits)?;
+    format_fields(
+        fields
+            .iter()
+            .map(|(key, value)| (key.as_ref(), value.as_ref())),
+        input_bytes,
         output_bytes,
-        limits.max_output_bytes(),
+        limits,
         "formatted profile row",
-    )?;
-    push_prefix(&mut output, codec, op, path);
-    for (key, value) in fields {
-        push_field(&mut output, key.as_ref(), value.as_ref());
-    }
-    Ok(output)
+        |out| push_prefix(out, codec, op, path),
+    )
 }
 
 /// Formats a profiling row from typed fields.
@@ -111,27 +112,16 @@ pub(crate) fn format_profile_fields(
     let codec = codec.as_ref();
     let op = op.as_ref();
     let path = path.as_ref();
-    let mut output_bytes = validate_prefix(codec, op, path, fields.len(), limits)?;
-    let mut input_bytes = prefix_input_bytes(codec, op, path, limits)?;
-
-    for field in fields {
-        validate_key(field.key(), limits)?;
-        validate_value(field.value(), limits)?;
-        include_input_bytes(&mut input_bytes, field.key().len(), limits)?;
-        include_input_bytes(&mut input_bytes, field.value().len(), limits)?;
-        output_bytes = field_output_len(output_bytes, field.key().len(), field.value().len())?;
-    }
-
-    let mut output = try_output_string(
+    let output_bytes = validate_prefix(codec, op, path, fields.len(), limits)?;
+    let input_bytes = prefix_input_bytes(codec, op, path, limits)?;
+    format_fields(
+        fields.iter().map(|field| (field.key(), field.value())),
+        input_bytes,
         output_bytes,
-        limits.max_output_bytes(),
+        limits,
         "formatted typed profile row",
-    )?;
-    push_prefix(&mut output, codec, op, path);
-    for field in fields {
-        push_field(&mut output, field.key(), field.value());
-    }
-    Ok(output)
+        |out| push_prefix(out, codec, op, path),
+    )
 }
 
 /// Formats a profiling row from integer fields.

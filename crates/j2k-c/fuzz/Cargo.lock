@@ -113,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "j2k"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "bytemuck",
  "j2k-core",
@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "j2k-c"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "j2k",
  "j2k-jpegls",
@@ -144,30 +144,31 @@ dependencies = [
 
 [[package]]
 name = "j2k-codec-math"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "j2k-types",
 ]
 
 [[package]]
 name = "j2k-core"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "libc",
+ "rayon",
  "thiserror",
  "windows-sys",
 ]
 
 [[package]]
 name = "j2k-jpegls"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "j2k-native"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "bytemuck",
  "fearless_simd",
@@ -180,11 +181,11 @@ dependencies = [
 
 [[package]]
 name = "j2k-profile"
-version = "0.15.0"
+version = "0.15.1"
 
 [[package]]
 name = "j2k-tilecodec"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "flate2",
  "j2k-core",
@@ -195,7 +196,7 @@ dependencies = [
 
 [[package]]
 name = "j2k-types"
-version = "0.15.0"
+version = "0.15.1"
 
 [[package]]
 name = "jobserver"

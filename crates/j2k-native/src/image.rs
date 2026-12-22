@@ -28,6 +28,10 @@ pub use self::output_api::RegionRowsBlocker;
 pub(crate) mod packet_directory;
 use self::allocation::retained_metadata_bytes;
 pub(crate) use self::allocation::{retained_container_metadata_bytes, DecodeOwnerBudget};
+pub(crate) use self::native::{
+    direct_rgb_pack_scratch_elements, pack_direct_gray_native, pack_direct_gray_window_row,
+    pack_direct_rgb_native, NativeRgbFormat,
+};
 use self::native::{try_clone_color_space, NativeOutputBudget};
 
 /// Planes and any work left for the interleaved 8-bit pack.
@@ -447,7 +451,7 @@ impl<'a> Image<'a> {
     pub fn new(data: &'a [u8], settings: &DecodeSettings) -> Result<Self> {
         if data.starts_with(JP2_MAGIC) {
             jp2::parse(data, *settings, None)
-        } else if data.starts_with(CODESTREAM_MAGIC) {
+        } else if crate::looks_like_j2k_codestream(data) {
             j2c::parse(data, settings, None)
         } else {
             Err(unrecognized_signature(data, settings))
@@ -501,7 +505,7 @@ impl<'a> Image<'a> {
                 retained_baseline_bytes,
                 Some(reduction_levels),
             )
-        } else if data.starts_with(CODESTREAM_MAGIC) {
+        } else if crate::looks_like_j2k_codestream(data) {
             j2c::parse_with_retained_baseline(
                 data,
                 settings,
@@ -534,7 +538,7 @@ impl<'a> Image<'a> {
         }
         if data.starts_with(JP2_MAGIC) {
             jp2::parse_with_retained_baseline(data, *settings, retained_baseline_bytes, None)
-        } else if data.starts_with(CODESTREAM_MAGIC) {
+        } else if crate::looks_like_j2k_codestream(data) {
             j2c::parse_with_retained_baseline(data, settings, retained_baseline_bytes, None)
         } else {
             Err(unrecognized_signature(data, settings))
@@ -813,7 +817,10 @@ impl<'a> Image<'a> {
         )
     }
 
-    /// Whether the main header's default coding style selects HT block coding.
+    /// Whether the main-header COD selects HT block coding (code-block style
+    /// bit 0x40). This reads the main COD only: not CAP, a main-header COC
+    /// or a tile-part COD or COC, so it is not whether the codestream is
+    /// HTJ2K; [`crate::J2kCodestreamHeaderMetadata::high_throughput`] is.
     #[doc(hidden)]
     #[must_use]
     pub fn uses_high_throughput_block_coding(&self) -> bool {
@@ -1011,20 +1018,22 @@ impl<'a> Image<'a> {
                 // the pool packs on this thread, its fused last level included.
                 let parallel =
                     self.decode_parallelism(decoder_context, None) == CpuDecodeParallelism::Auto;
-                let defer_gray = self.permits_line_region_idwt()
-                    && self.header.component_infos.len() == 1
-                    && !self.has_alpha;
-                decoder_context.set_defer_gray_last_level(defer_gray);
+                let defer_native = self.permits_line_region_idwt()
+                    && !self.has_alpha
+                    && (self.header.component_infos.len() == 1
+                        || (self.header.component_infos.len() == 3
+                            && matches!(self.color_space, ColorSpace::RGB)));
+                decoder_context.set_defer_native_last_level(defer_native);
                 let decoded =
                     self.run_decode(decoder_context, None, None, true, retained_baseline_bytes);
-                decoder_context.set_defer_gray_last_level(false);
+                decoder_context.set_defer_native_last_level(false);
                 let retained_baseline_bytes = decoded?;
                 let tile_ctx = &mut decoder_context.tile_decode_context;
                 #[cfg(all(test, feature = "parallel"))]
                 {
                     tile_ctx.debug_counters.native_pack_on_pool = parallel;
                 }
-                let fused_gray = tile_ctx.deferred_gray_last_level.take();
+                let final_level = tile_ctx.deferred_native_last_level.take();
                 let decoded_image = self.finish_decoded_image(
                     &mut tile_ctx.channel_data,
                     retained_baseline_bytes,
@@ -1035,22 +1044,23 @@ impl<'a> Image<'a> {
                     boxes: _,
                 } = decoded_image;
                 let component_owner_capacity = decoded_components.capacity();
-                let fused_gray = fused_gray.map(|(level, shift)| native::FusedGrayLastLevel {
-                    level,
-                    shift,
-                    ll: tile_ctx.idwt_output.coefficients.as_slice(),
-                    scratch: [
-                        tile_ctx.idwt_scratch_buffer.as_mut_slice(),
-                        tile_ctx.idwt_band_scratch.as_mut_slice(),
-                    ],
-                });
+                let final_level =
+                    final_level.map(|(level, transform)| native::FusedNativeLastLevel {
+                        level,
+                        transform,
+                        ll: tile_ctx.idwt_output.coefficients.as_slice(),
+                        scratch: [
+                            tile_ctx.idwt_scratch_buffer.as_mut_slice(),
+                            tile_ctx.idwt_band_scratch.as_mut_slice(),
+                        ],
+                    });
                 self.pack_native_component_planes(
                     decoded_components,
                     component_owner_capacity,
                     (self.width(), self.height()),
                     retained_baseline_bytes,
                     parallel,
-                    fused_gray,
+                    final_level,
                 )
             })
         })
@@ -1373,7 +1383,7 @@ impl<'a> Image<'a> {
                     && info.wavelet_transform() == j2c::codestream::WaveletTransform::Irreversible97);
         #[cfg(feature = "parallel")]
         let defer_gray = defer_gray && rayon::current_num_threads() > 1;
-        decoder_context.set_defer_gray_last_level(defer_gray);
+        decoder_context.set_defer_native_last_level(defer_gray);
         let decoded = self.run_decode(
             decoder_context,
             output_region,
@@ -1382,7 +1392,7 @@ impl<'a> Image<'a> {
             retained_baseline_bytes,
         );
         decoder_context.set_defer_mct(false);
-        decoder_context.set_defer_gray_last_level(false);
+        decoder_context.set_defer_native_last_level(false);
         let retained_bytes = decoded?;
         let tile_ctx = &mut decoder_context.tile_decode_context;
         let image = self.finish_decoded_image(
@@ -1390,11 +1400,19 @@ impl<'a> Image<'a> {
             retained_bytes,
             tile_ctx.straight_alpha_output,
         )?;
+        // Only a one-component image defers its last level here.
+        let gray = match tile_ctx.deferred_native_last_level.take() {
+            Some((level, j2c::mct::NativePackTransform::Gray(shift))) => Some((level, shift)),
+            Some((_, j2c::mct::NativePackTransform::Rgb { .. })) => {
+                return Err(DecodingError::IncompletePlaneStore.into());
+            }
+            None => None,
+        };
         Ok(DecodedForU8 {
             image,
             retained_bytes,
             mct: tile_ctx.deferred_mct.take(),
-            gray: tile_ctx.deferred_gray_last_level.take(),
+            gray,
             first_ll: &tile_ctx.idwt_output.coefficients,
             scratch: [
                 &mut tile_ctx.idwt_scratch_buffer,

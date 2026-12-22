@@ -270,9 +270,9 @@ pub(super) struct Measurement {
     pub(super) samples_us: Vec<f64>,
 }
 
-pub(super) struct ActiveMeasurement {
+pub(super) struct ActiveMeasurement<I> {
     pub(super) decoder: DecoderKind,
-    pub(super) batch_inputs: BatchInputs,
+    pub(super) batch_inputs: I,
     pub(super) samples_us: Vec<f64>,
     pub(super) decoded_bytes_per_repeat: Option<usize>,
 }
@@ -282,12 +282,6 @@ pub(super) struct MixedFixtureBatch {
     pub(super) cases: Vec<FixtureCase>,
     pub(super) format: PixelFormat,
     pub(super) operation_class: OperationClass,
-}
-
-pub(super) struct ActiveMixedMeasurement {
-    pub(super) decoder: DecoderKind,
-    pub(super) samples_us: Vec<f64>,
-    pub(super) decoded_bytes_per_repeat: Option<usize>,
 }
 
 #[derive(Clone, Copy)]

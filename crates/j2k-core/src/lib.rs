@@ -7,6 +7,8 @@
 #![no_std]
 #![warn(unreachable_pub)]
 extern crate alloc;
+#[cfg(feature = "batch-runtime")]
+extern crate std;
 
 #[doc(hidden)]
 #[macro_export]
@@ -71,15 +73,23 @@ pub use accelerator::{
     AcceleratorSession, DeviceMemoryRange, ExecutionStats, SurfaceMetadata, SurfaceResidency,
 };
 pub use backend::{BackendCapabilities, BackendKind, BackendRequest, CpuFeatures};
+#[cfg(feature = "batch-runtime")]
+#[doc(hidden)]
 pub use batch::{
-    checked_batch_count_product, checked_batch_count_sum, tile_batch_worker_count,
-    try_batch_reserve_for_push, try_batch_reserve_to, try_collect_indexed_batch_results,
-    try_collect_ordered_batch_results_with_limits, BatchAllocationBudget, BatchAllocationRequest,
-    BatchDecodeError, BatchInfrastructureError, BatchLayout, BatchResultSlot, HtGpuJobChunk,
-    HtGpuJobChunkEntry, HtGpuJobChunkLimit, HtGpuJobChunkLimits, HtGpuJobChunkPlan,
-    HtGpuJobChunkPlanError, HtGpuJobChunkRequest, HtGpuJobPassBucket, IndexedBatchResult,
-    TileBatchError, TileBatchOptions, TileDecodeJob, TileRegionDecodeJob,
-    TileRegionScaledDecodeJob, TileRegionScaledDeviceDecodeRequest, TileScaledDecodeJob,
+    batch_pool_threads, DynamicBatchClaim, DynamicBatchJobs, RetainedBatchPoolLease,
+    RetainedBatchPools,
+};
+pub use batch::{
+    checked_batch_count_product, checked_batch_count_sum, checked_batch_size_product,
+    checked_batch_size_sum, tile_batch_worker_count, try_batch_reserve_for_push,
+    try_batch_reserve_to, try_collect_indexed_batch_results,
+    try_collect_ordered_batch_results_with_limits, validate_ordered_result_count,
+    BatchAllocationBudget, BatchAllocationRequest, BatchDecodeError, BatchInfrastructureError,
+    BatchLayout, BatchResultSlot, HtGpuJobChunk, HtGpuJobChunkEntry, HtGpuJobChunkLimit,
+    HtGpuJobChunkLimits, HtGpuJobChunkPlan, HtGpuJobChunkPlanError, HtGpuJobChunkRequest,
+    HtGpuJobPassBucket, IndexedBatchResult, TileBatchError, TileBatchOptions, TileDecodeJob,
+    TileRegionDecodeJob, TileRegionScaledDecodeJob, TileRegionScaledDeviceDecodeRequest,
+    TileScaledDecodeJob,
 };
 #[doc(hidden)]
 pub use batch::{plan_ht_gpu_job_chunks, plan_ht_gpu_job_chunks_with_external_live_bytes};

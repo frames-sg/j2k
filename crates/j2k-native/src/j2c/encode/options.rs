@@ -3,9 +3,7 @@
 //! JPEG 2000 encode option and request types.
 
 use alloc::vec::Vec;
-use j2k_types::encode_geometry::{
-    code_block_dimension, code_block_dimensions, CodeBlockGeometryError, EncodeCodeBlockDimensions,
-};
+use j2k_types::encode_geometry::EncodeCodeBlockDimensions;
 
 use super::super::quantize;
 use crate::IrreversibleQuantizationSubbandScales;
@@ -259,48 +257,33 @@ pub(super) fn validate_irreversible_quantization_profile(
 pub(super) fn validate_common_encode_options(
     options: &EncodeOptions,
 ) -> super::NativeEncodePipelineResult<()> {
-    use super::NativeEncodePipelineError;
-    if options.guard_bits > j2k_types::MAX_QUANTIZATION_GUARD_BITS {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "guard bits exceed the JPEG 2000 quantization marker field",
-        ));
+    crate::encode_rules::validate_common_encode_rules(encode_rule_options(options))
+        .map_err(encode_rule_error)
+}
+
+pub(in crate::j2c::encode) fn encode_rule_error(
+    error: crate::encode_rules::EncodeRuleError,
+) -> super::NativeEncodePipelineError {
+    match error {
+        crate::encode_rules::EncodeRuleError::InvalidInput(what) => {
+            super::NativeEncodePipelineError::invalid_input(what)
+        }
+        crate::encode_rules::EncodeRuleError::Unsupported(what) => {
+            super::NativeEncodePipelineError::unsupported(what)
+        }
     }
-    if options.num_layers == 0 {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "quality layer count must be non-zero",
-        ));
+}
+
+fn encode_rule_options(options: &EncodeOptions) -> crate::encode_rules::EncodeRuleOptions<'_> {
+    crate::encode_rules::EncodeRuleOptions {
+        guard_bits: options.guard_bits,
+        num_layers: options.num_layers,
+        quality_layer_byte_targets: &options.quality_layer_byte_targets,
+        write_ppm: options.write_ppm,
+        write_ppt: options.write_ppt,
+        tile_size: options.tile_size,
+        tile_part_packet_limit: options.tile_part_packet_limit,
     }
-    if options.num_layers > 32 {
-        return Err(NativeEncodePipelineError::unsupported(
-            "quality layer count exceeds the encoder limit",
-        ));
-    }
-    if options.write_ppm && options.write_ppt {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "PPM and PPT packet header markers are mutually exclusive",
-        ));
-    }
-    if matches!(options.tile_part_packet_limit, Some(0)) {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "tile-part packet limit must be non-zero",
-        ));
-    }
-    if !options.quality_layer_byte_targets.is_empty()
-        && options.quality_layer_byte_targets.len() != usize::from(options.num_layers)
-    {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "quality layer byte target count must match quality layer count",
-        ));
-    }
-    if options
-        .tile_size
-        .is_some_and(|(width, height)| width == 0 || height == 0)
-    {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "invalid tile dimensions",
-        ));
-    }
-    Ok(())
 }
 
 /// Validated Part 1 code-block dimensions derived from COD's stored
@@ -312,21 +295,9 @@ pub(super) type CodeBlockGeometry = EncodeCodeBlockDimensions;
 pub(super) fn validate_code_block_geometry(
     options: &EncodeOptions,
 ) -> Result<CodeBlockGeometry, &'static str> {
-    code_block_dimension(options.code_block_width_exp)
-        .map_err(|_| "code-block width exponent exceeds supported range")?;
-    code_block_dimension(options.code_block_height_exp)
-        .map_err(|_| "code-block height exponent exceeds supported range")?;
-    code_block_dimensions(options.code_block_width_exp, options.code_block_height_exp).map_err(
-        |error| match error {
-            CodeBlockGeometryError::AreaTooLarge => {
-                "code-block dimensions exceed JPEG 2000 Part 1 area limit"
-            }
-            CodeBlockGeometryError::DimensionTooSmall
-            | CodeBlockGeometryError::DimensionNotPowerOfTwo
-            | CodeBlockGeometryError::StoredExponentTooLarge => {
-                "code-block exponent exceeds supported range"
-            }
-        },
+    crate::encode_rules::validate_code_block_geometry(
+        options.code_block_width_exp,
+        options.code_block_height_exp,
     )
 }
 
@@ -335,55 +306,11 @@ pub(super) fn validate_precinct_exponents_for_options(
     num_decomposition_levels: u8,
 ) -> Result<(), &'static str> {
     validate_code_block_geometry(options)?;
-    if options.precinct_exponents.is_empty() {
-        return Ok(());
-    }
-
-    let expected = usize::from(num_decomposition_levels) + 1;
-    if options.precinct_exponents.len() != expected {
-        return Err("precinct exponent count must match resolution level count");
-    }
-    if options
-        .precinct_exponents
-        .iter()
-        .any(|&(horizontal_exponent, vertical_exponent)| {
-            horizontal_exponent > 15 || vertical_exponent > 15
-        })
-    {
-        return Err("precinct exponents must fit in COD marker nybbles");
-    }
-    let code_block_horizontal_exponent = options
-        .code_block_width_exp
-        .checked_add(2)
-        .ok_or("code-block width exponent exceeds supported range")?;
-    let code_block_vertical_exponent = options
-        .code_block_height_exp
-        .checked_add(2)
-        .ok_or("code-block height exponent exceeds supported range")?;
-    for (resolution, &(horizontal_exponent, vertical_exponent)) in
-        options.precinct_exponents.iter().enumerate()
-    {
-        let minimum_horizontal_exponent = if resolution == 0 {
-            code_block_horizontal_exponent
-        } else {
-            code_block_horizontal_exponent
-                .checked_add(1)
-                .ok_or("code-block width exponent exceeds supported range")?
-        };
-        let minimum_vertical_exponent = if resolution == 0 {
-            code_block_vertical_exponent
-        } else {
-            code_block_vertical_exponent
-                .checked_add(1)
-                .ok_or("code-block height exponent exceeds supported range")?
-        };
-        if horizontal_exponent < minimum_horizontal_exponent
-            || vertical_exponent < minimum_vertical_exponent
-        {
-            return Err("precinct exponents must not reduce encoder code-block dimensions");
-        }
-    }
-    Ok(())
+    crate::encode_rules::validate_precinct_exponents(
+        &options.precinct_exponents,
+        num_decomposition_levels,
+        (options.code_block_width_exp, options.code_block_height_exp),
+    )
 }
 
 impl EncodeOptions {

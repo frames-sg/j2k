@@ -8,7 +8,9 @@ mod magnitude;
 pub(crate) use magnitude::encode_magnitude_bound;
 pub use magnitude::required_magnitude_bound;
 
-const HTJ2K_PCAP_MASK: u32 = 1 << 17;
+/// `Pcap` bit 17 (`Pcap15`): the codestream uses ITU-T T.814 capabilities.
+pub(crate) const HTJ2K_PCAP_MASK: u32 = 1 << 17;
+/// `Rsiz` bit 14: the codestream uses ITU-T T.814 capabilities.
 pub(crate) const HTJ2K_RSIZ_MASK: u16 = 1 << 14;
 const CCAP15_RESERVED_MASK: u16 = 0x07C0;
 
@@ -196,6 +198,12 @@ impl<'a> CapabilityMarkerState<'a> {
         Ok(())
     }
 
+    /// Whether the main header's CAP declares Part 15 (`Pcap15`, ITU-T T.814
+    /// A.3).
+    pub(crate) const fn declares_part15(&self) -> bool {
+        self.htj2k.is_some()
+    }
+
     pub(crate) fn validate_rsiz(&self, rsiz: u16) -> Result<(), CapabilityMarkerError> {
         // Pcap15 without the Rsiz bit is accepted: CAP and the COD/COC block
         // style fully describe HT decoding, and encoders before mid-2026
@@ -212,10 +220,6 @@ impl<'a> CapabilityMarkerState<'a> {
             ));
         }
         Ok(())
-    }
-
-    pub(crate) fn high_throughput(&self) -> bool {
-        self.htj2k.is_some()
     }
 
     pub(crate) fn to_public(

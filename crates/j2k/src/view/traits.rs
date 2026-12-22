@@ -32,58 +32,13 @@ impl<'a> ImageDecode<'a> for J2kDecoder<'a> {
         Self::from_view(view)
     }
 
-    fn decode_into(
-        &mut self,
-        out: &mut [u8],
-        stride: usize,
-        fmt: PixelFormat,
-    ) -> Result<j2k_core::DecodeOutcome<Self::Warning>, Self::Error> {
-        J2kDecoder::decode_into(self, out, stride, fmt)
-    }
-
-    fn decode_into_with_scratch(
-        &mut self,
-        pool: &mut Self::Pool,
-        out: &mut [u8],
-        stride: usize,
-        fmt: PixelFormat,
-    ) -> Result<j2k_core::DecodeOutcome<Self::Warning>, Self::Error> {
-        J2kDecoder::decode_into_with_scratch(self, pool, out, stride, fmt)
-    }
-
-    fn decode_region_into(
-        &mut self,
-        pool: &mut Self::Pool,
-        out: &mut [u8],
-        stride: usize,
-        fmt: PixelFormat,
-        roi: Rect,
-    ) -> Result<j2k_core::DecodeOutcome<Self::Warning>, Self::Error> {
-        J2kDecoder::decode_region_into(self, pool, out, stride, fmt, roi)
-    }
-
-    fn decode_scaled_into(
-        &mut self,
-        pool: &mut Self::Pool,
-        out: &mut [u8],
-        stride: usize,
-        fmt: PixelFormat,
-        scale: Downscale,
-    ) -> Result<j2k_core::DecodeOutcome<Self::Warning>, Self::Error> {
-        J2kDecoder::decode_scaled_into(self, pool, out, stride, fmt, scale)
-    }
-
-    fn decode_region_scaled_into(
-        &mut self,
-        pool: &mut Self::Pool,
-        out: &mut [u8],
-        stride: usize,
-        fmt: PixelFormat,
-        roi: Rect,
-        scale: Downscale,
-    ) -> Result<j2k_core::DecodeOutcome<Self::Warning>, Self::Error> {
-        J2kDecoder::decode_region_scaled_into(self, pool, out, stride, fmt, roi, scale)
-    }
+    j2k_core::forward_image_decode_methods!(
+        full: |decoder, out, stride, fmt| J2kDecoder::decode_into(decoder, out, stride, fmt);
+        scratch: |decoder, pool, out, stride, fmt| J2kDecoder::decode_into_with_scratch(decoder, pool, out, stride, fmt);
+        region: |decoder, pool, out, stride, fmt, roi| J2kDecoder::decode_region_into(decoder, pool, out, stride, fmt, roi);
+        scaled: |decoder, pool, out, stride, fmt, scale| J2kDecoder::decode_scaled_into(decoder, pool, out, stride, fmt, scale);
+        region_scaled: |decoder, pool, out, stride, fmt, roi, scale| J2kDecoder::decode_region_scaled_into(decoder, pool, out, stride, fmt, roi, scale);
+    );
 }
 
 #[doc(hidden)]

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use crate::direct_cpu::plan_view::ReferencedPlanView;
 use crate::error::{bail, DecodingError, Result};
-use crate::J2kReferencedHtj2kPlan;
+use crate::J2kReferencedTilePlan;
 
 use super::super::{DirectComponentPlane, J2kDirectCpuScratch};
 
@@ -64,88 +65,22 @@ impl J2kDirectDecodedComponents<'_> {
 }
 
 pub(in crate::direct_cpu) fn decoded_components<'scratch>(
-    plan: &J2kReferencedHtj2kPlan,
+    plan: ReferencedPlanView<'_>,
     scratch: &'scratch J2kDirectCpuScratch,
 ) -> Result<J2kDirectDecodedComponents<'scratch>> {
-    let dimensions = (plan.output_rect().width(), plan.output_rect().height());
-    let first = plan
-        .tiles()
-        .first()
+    let dimensions = plan.output_dimensions();
+    let component_count = plan.component_count();
+    let tiles = plan.geometry().tiles();
+    let (first, rest) = tiles
+        .split_first()
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-    match plan {
-        J2kReferencedHtj2kPlan::Grayscale { .. } => {
-            let geometry = first
-                .grayscale_geometry()
-                .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-            for tile in plan.tiles() {
-                let current = tile
-                    .grayscale_geometry()
-                    .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-                if current.dimensions != dimensions || current.bit_depth != geometry.bit_depth {
-                    bail!(DecodingError::CodeBlockDecodeFailure);
-                }
-            }
-            let plane = decoded_plane(
-                scratch
-                    .component_planes
-                    .first()
-                    .ok_or(DecodingError::CodeBlockDecodeFailure)?,
-                dimensions,
-                geometry.bit_depth,
-            )?;
-            Ok(J2kDirectDecodedComponents {
-                dimensions,
-                planes: [Some(plane), None, None, None],
-                component_count: 1,
-            })
-        }
-        J2kReferencedHtj2kPlan::Color { .. } => {
-            let geometry = first
-                .color_geometry()
-                .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-            for tile in plan.tiles() {
-                let current = tile
-                    .color_geometry()
-                    .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-                if current.dimensions != dimensions
-                    || current.bit_depths != geometry.bit_depths
-                    || current.component_plans.len() != 3
-                {
-                    bail!(DecodingError::CodeBlockDecodeFailure);
-                }
-            }
-            decoded_color_components(dimensions, &geometry.bit_depths, 3, scratch)
-        }
-        J2kReferencedHtj2kPlan::Rgba { .. } => {
-            let geometry = first
-                .rgba_geometry()
-                .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-            for tile in plan.tiles() {
-                let current = tile
-                    .rgba_geometry()
-                    .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-                if current.dimensions != dimensions
-                    || current.bit_depths != geometry.bit_depths
-                    || current.component_plans.len() != 4
-                {
-                    bail!(DecodingError::CodeBlockDecodeFailure);
-                }
-            }
-            decoded_color_components(dimensions, &geometry.bit_depths, 4, scratch)
+    let bit_depths = output_bit_depths(first, component_count, dimensions)?;
+    for tile in rest {
+        if output_bit_depths(tile, component_count, dimensions)? != bit_depths {
+            bail!(DecodingError::CodeBlockDecodeFailure);
         }
     }
-}
-
-pub(in crate::direct_cpu) fn decoded_color_components<'scratch>(
-    dimensions: (u32, u32),
-    bit_depths: &[u8],
-    component_count: usize,
-    scratch: &'scratch J2kDirectCpuScratch,
-) -> Result<J2kDirectDecodedComponents<'scratch>> {
-    if !matches!(component_count, 3 | 4)
-        || bit_depths.len() != component_count
-        || scratch.component_planes.len() < component_count
-    {
+    if scratch.component_planes.len() < component_count {
         bail!(DecodingError::CodeBlockDecodeFailure);
     }
     let mut planes = [None, None, None, None];
@@ -163,7 +98,30 @@ pub(in crate::direct_cpu) fn decoded_color_components<'scratch>(
     })
 }
 
-pub(in crate::direct_cpu) fn decoded_plane(
+fn output_bit_depths(
+    tile: &J2kReferencedTilePlan,
+    count: usize,
+    dimensions: (u32, u32),
+) -> Result<&[u8]> {
+    let depths = match count {
+        1 => tile
+            .grayscale_geometry()
+            .filter(|g| g.dimensions == dimensions)
+            .map(|g| core::slice::from_ref(&g.bit_depth)),
+        3 => tile
+            .color_geometry()
+            .filter(|g| g.dimensions == dimensions && g.component_plans.len() == count)
+            .map(|g| g.bit_depths.as_slice()),
+        4 => tile
+            .rgba_geometry()
+            .filter(|g| g.dimensions == dimensions && g.component_plans.len() == count)
+            .map(|g| g.bit_depths.as_slice()),
+        _ => None,
+    };
+    depths.ok_or_else(|| DecodingError::CodeBlockDecodeFailure.into())
+}
+
+fn decoded_plane(
     plane: &DirectComponentPlane,
     dimensions: (u32, u32),
     bit_depth: u8,

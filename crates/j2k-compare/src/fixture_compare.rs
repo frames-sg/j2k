@@ -41,11 +41,11 @@ use self::gates::{publication_blockers, publication_gate_skipped_comparators_lab
 use self::manifest::{external_fixture_metadata, fixture_manifest_from_env};
 use self::rows::{measurement_row, mixed_measurement_row, mixed_skip_row, skip_row};
 use self::types::{
-    ActiveMeasurement, ActiveMixedMeasurement, BatchInputs, BenchmarkMode, Codec, Container,
-    DecoderKind, FixtureCase, FixtureManifest, FixtureMetadata, ManifestEntry, Measurement,
-    MetadataContext, MixedFixtureBatch, Operation, OperationClass, BATCH_INPUT_COPY_LIMIT,
-    DEFAULT_BENCHMARK_MODE, DEFAULT_CASE_BATCH_SIZES, DEFAULT_MIXED_BATCH_SIZES, DEFAULT_REPEATS,
-    LARGE_SIDE, MIN_PUBLICATION_EXTERNAL_CASES, MIN_PUBLICATION_EXTERNAL_INPUTS,
+    ActiveMeasurement, BatchInputs, BenchmarkMode, Codec, Container, DecoderKind, FixtureCase,
+    FixtureManifest, FixtureMetadata, ManifestEntry, Measurement, MetadataContext,
+    MixedFixtureBatch, Operation, OperationClass, BATCH_INPUT_COPY_LIMIT, DEFAULT_BENCHMARK_MODE,
+    DEFAULT_CASE_BATCH_SIZES, DEFAULT_MIXED_BATCH_SIZES, DEFAULT_REPEATS, LARGE_SIDE,
+    MIN_PUBLICATION_EXTERNAL_CASES, MIN_PUBLICATION_EXTERNAL_INPUTS,
     MIN_PUBLICATION_MIXED_DISTINCT_INPUTS, SMALL_SIDE,
 };
 

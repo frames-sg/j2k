@@ -149,7 +149,7 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "j2k"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "bytemuck",
  "j2k-core",
@@ -162,16 +162,17 @@ dependencies = [
 
 [[package]]
 name = "j2k-codec-math"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "j2k-types",
 ]
 
 [[package]]
 name = "j2k-core"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "libc",
+ "rayon",
  "thiserror",
  "windows-sys",
 ]
@@ -187,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "j2k-native"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "bytemuck",
  "fearless_simd",
@@ -200,15 +201,16 @@ dependencies = [
 
 [[package]]
 name = "j2k-profile"
-version = "0.15.0"
+version = "0.15.1"
 
 [[package]]
 name = "j2k-test-support"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "j2k-codec-math",
  "j2k-core",
  "j2k-native",
+ "j2k-types",
  "serde",
  "serde_json",
  "sha2",
@@ -216,7 +218,7 @@ dependencies = [
 
 [[package]]
 name = "j2k-types"
-version = "0.15.0"
+version = "0.15.1"
 
 [[package]]
 name = "jobserver"

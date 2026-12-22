@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "j2k"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "bytemuck",
  "j2k-core",
@@ -108,23 +108,24 @@ dependencies = [
 
 [[package]]
 name = "j2k-codec-math"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "j2k-types",
 ]
 
 [[package]]
 name = "j2k-core"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "libc",
+ "rayon",
  "thiserror",
  "windows-sys",
 ]
 
 [[package]]
 name = "j2k-jpeg"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "fearless_simd",
  "j2k-codec-math",
@@ -137,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "j2k-native"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "bytemuck",
  "fearless_simd",
@@ -150,11 +151,11 @@ dependencies = [
 
 [[package]]
 name = "j2k-profile"
-version = "0.15.0"
+version = "0.15.1"
 
 [[package]]
 name = "j2k-transcode"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "j2k",
  "j2k-codec-math",
@@ -162,6 +163,7 @@ dependencies = [
  "j2k-jpeg",
  "j2k-native",
  "j2k-profile",
+ "j2k-types",
  "rayon",
 ]
 
@@ -176,7 +178,7 @@ dependencies = [
 
 [[package]]
 name = "j2k-types"
-version = "0.15.0"
+version = "0.15.1"
 
 [[package]]
 name = "jobserver"

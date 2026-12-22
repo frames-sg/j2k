@@ -138,7 +138,8 @@ fn try_ordered_vec<T, E>(
         .map_err(|error| BatchDecodeError::Infrastructure(batch_host_allocation_error(what, error)))
 }
 
-fn validate_ordered_result_count(
+#[doc(hidden)]
+pub fn validate_ordered_result_count(
     job_count: usize,
     result_count: usize,
 ) -> Result<(), BatchInfrastructureError> {

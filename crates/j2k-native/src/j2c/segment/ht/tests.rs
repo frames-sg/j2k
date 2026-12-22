@@ -52,17 +52,11 @@ fn parse_packet(
     result
 }
 
-#[test]
-fn mixed_length_without_ht_discriminator_selects_classic() {
-    let mut writer = BitWriter::new();
-    writer.write_bit(0);
-    writer.write_bits(5, 3);
-    let data = writer.finish();
-    let mut reader = BitReader::new(&data);
+fn parse_mixed_length(data: &[u8]) -> (CodeBlock, Vec<Segment<'static>>) {
+    let mut reader = BitReader::new(data);
     let mut allocation_error = None;
     let mut block = code_block(1);
     let mut segments = Vec::new();
-
     parse_segment_lengths(
         &mut reader,
         1,
@@ -79,6 +73,17 @@ fn mixed_length_without_ht_discriminator_selects_classic() {
         },
     )
     .unwrap();
+    assert!(allocation_error.is_none());
+    (block, segments)
+}
+
+#[test]
+fn mixed_length_without_ht_discriminator_selects_classic() {
+    let mut writer = BitWriter::new();
+    writer.write_bit(0);
+    writer.write_bits(5, 3);
+    let data = writer.finish();
+    let (block, segments) = parse_mixed_length(&data);
 
     assert_eq!(block.coding, Some(CodeBlockCoding::Classic));
     assert_eq!(block.number_of_coding_passes, 1);
@@ -93,27 +98,7 @@ fn mixed_length_with_zero_msb_selects_ht_cleanup() {
     writer.write_bits(0b10, 2);
     writer.write_bits(5, 4);
     let data = writer.finish();
-    let mut reader = BitReader::new(&data);
-    let mut allocation_error = None;
-    let mut block = code_block(1);
-    let mut segments = Vec::new();
-
-    parse_segment_lengths(
-        &mut reader,
-        1,
-        CodeBlockStyle {
-            high_throughput_block_coding: true,
-            mixed_block_coding: true,
-            ..Default::default()
-        },
-        &mut block,
-        &mut SegmentSink::Record {
-            segments: &mut segments,
-            structural_workspace_bytes: 0,
-            packet_workspace_error: &mut allocation_error,
-        },
-    )
-    .unwrap();
+    let (block, segments) = parse_mixed_length(&data);
 
     assert_eq!(block.coding, Some(CodeBlockCoding::HighThroughput));
     assert_eq!(block.ht_first_cleanup_pass, Some(0));

@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 
 use super::super::build::SubBandType;
-use crate::error::{err, Result, ValidationError};
+use crate::error::{err, DecodeError, Result, ValidationError};
 
 mod size;
 pub(crate) use size::{ComponentSizeInfo, SizeData};
@@ -19,8 +19,9 @@ pub(crate) struct Header<'a> {
     pub(crate) plm_packet_lengths: Vec<u32>,
     pub(crate) ppm_packets: Vec<PpmPacket<'a>>,
     pub(crate) skipped_resolution_levels: u8,
-    /// The CAP marker declares Part 15, even if all code blocks use Part 1.
-    pub(crate) declares_part15: bool,
+    /// Whether the codestream is HTJ2K, as
+    /// [`super::MainHeaderSegments::is_htj2k`] decides from the main header.
+    pub(crate) htj2k: bool,
     /// Whether strict mode is enabled for decoding.
     pub(crate) strict: bool,
     /// Whether the codestream may be cut off after its main header; see
@@ -28,8 +29,18 @@ pub(crate) struct Header<'a> {
     pub(crate) partial: bool,
 }
 
+/// Why a series of marker segments read together, PLM or PPM, was rejected,
+/// and the offset of the `L` field of the segment the reading stopped in.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SegmentFailure {
+    pub(crate) length_offset: usize,
+    pub(crate) error: DecodeError,
+}
+
 #[derive(Debug)]
 pub(crate) struct PpmMarkerData<'a> {
+    /// The offset of the segment's `Lppm` in the codestream.
+    pub(crate) length_offset: usize,
     pub(crate) sequence_idx: u8,
     pub(crate) data: &'a [u8],
 }
@@ -215,16 +226,6 @@ pub(crate) struct ProgressionChange {
 }
 
 impl ProgressionOrder {
-    pub(crate) const fn code(self) -> u8 {
-        match self {
-            Self::LayerResolutionComponentPosition => 0,
-            Self::ResolutionLayerComponentPosition => 1,
-            Self::ResolutionPositionComponentLayer => 2,
-            Self::PositionComponentResolutionLayer => 3,
-            Self::ComponentPositionResolutionLayer => 4,
-        }
-    }
-
     pub(super) fn from_u8(value: u8) -> Result<Self> {
         match value {
             0 => Ok(Self::LayerResolutionComponentPosition),
@@ -233,6 +234,17 @@ impl ProgressionOrder {
             3 => Ok(Self::PositionComponentResolutionLayer),
             4 => Ok(Self::ComponentPositionResolutionLayer),
             _ => err!(ValidationError::InvalidProgressionOrder),
+        }
+    }
+
+    /// The Table A.16 value [`Self::from_u8`] reads.
+    pub(crate) const fn code(self) -> u8 {
+        match self {
+            Self::LayerResolutionComponentPosition => 0,
+            Self::ResolutionLayerComponentPosition => 1,
+            Self::ResolutionPositionComponentLayer => 2,
+            Self::PositionComponentResolutionLayer => 3,
+            Self::ComponentPositionResolutionLayer => 4,
         }
     }
 }
@@ -358,6 +370,13 @@ impl CodeBlockStyle {
     }
 }
 
+/// Whether every one of `components` uses the reversible 5/3 wavelet.
+pub(crate) fn every_component_is_reversible<'c>(
+    mut components: impl Iterator<Item = &'c CodingStyleParameters>,
+) -> bool {
+    components.all(|parameters| parameters.transformation == WaveletTransform::Reversible53)
+}
+
 /// Quantization style (Table A.28).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuantizationStyle {
@@ -420,7 +439,7 @@ pub(crate) struct CodingStyleParameters {
     pub(crate) precinct_exponents: Vec<(u8, u8)>,
 }
 
-crate::move_only::assert_move_only!(
+j2k_types::assert_move_only!(
     PpmMarkerData<'static>,
     PacketLengthMarker,
     ComponentInfo,

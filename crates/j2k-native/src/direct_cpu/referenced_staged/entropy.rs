@@ -1,23 +1,19 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::error::{bail, DecodingError, Result};
-use crate::scalar::decode_j2k_code_block_scalar_with_workspace_midpoint;
 use crate::{
-    decode_ht_code_block_scalar_with_workspace,
-    decode_ht_code_block_scalar_with_workspace_midpoint,
-    decode_j2k_code_block_scalar_with_workspace, HtCodeBlockDecodeJob, HtCodeBlockPayloadRanges,
-    J2kCodeBlockDecodeJob, J2kDirectGrayscaleStep, J2kReferencedClassicPlan,
+    HtCodeBlockPayloadRanges, J2kDirectGrayscaleStep, J2kReferencedClassicPlan,
     J2kReferencedHtj2kPlan,
 };
 
 use super::super::referenced::payload_slice;
 use super::super::{
-    checked_sub_band_job_output_range, DirectComponentBandScratch, DirectCpuBand,
+    checked_sub_band_job_output_range, code_block, DirectComponentBandScratch, DirectCpuBand,
     J2kDirectCpuScratch, StagedDirectRoute, SubBandJobOutputRange,
 };
-use super::plan_access::{classic_tile_components, ht_tile_components};
 use super::state::validate_active_tile;
 use super::{J2kDirectCodeBlockIndex, J2kDirectCpuEntropyWorkspace};
+use crate::direct_cpu::plan_view::ReferencedPlanView;
 
 /// Execute one flattened HT code block into its prepared image coefficient owner.
 #[doc(hidden)]
@@ -30,7 +26,7 @@ pub fn execute_referenced_htj2k_entropy_job(
     worker_workspace: &mut J2kDirectCpuEntropyWorkspace,
 ) -> Result<()> {
     validate_active_tile(image_scratch, StagedDirectRoute::Htj2k, index.tile)?;
-    let components = ht_tile_components(plan, index.tile)?;
+    let components = ReferencedPlanView::Htj2k(plan).tile_components(index.tile)?;
     let component_plan = components
         .get(index.component)
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
@@ -60,27 +56,10 @@ pub fn execute_referenced_htj2k_entropy_job(
         job.width,
         job.height,
     )?;
-    let decode = if sub_band.irreversible_midpoint {
-        decode_ht_code_block_scalar_with_workspace_midpoint
-    } else {
-        decode_ht_code_block_scalar_with_workspace
-    };
-    decode(
-        HtCodeBlockDecodeJob {
-            data,
-            cleanup_length: job.cleanup_length,
-            refinement_length: job.refinement_length,
-            width: job.width,
-            height: job.height,
-            output_stride: job.output_stride,
-            missing_bit_planes: job.missing_bit_planes,
-            number_of_coding_passes: job.number_of_coding_passes,
-            num_bitplanes: job.num_bitplanes,
-            roi_shift: job.roi_shift,
-            stripe_causal: job.stripe_causal,
-            strict: job.strict,
-            dequantization_step: job.dequantization_step,
-        },
+    code_block::decode_ht(
+        job,
+        data,
+        sub_band.irreversible_midpoint,
         output,
         &mut worker_workspace.ht,
     )
@@ -97,7 +76,7 @@ pub fn execute_referenced_classic_entropy_job(
     worker_workspace: &mut J2kDirectCpuEntropyWorkspace,
 ) -> Result<()> {
     validate_active_tile(image_scratch, StagedDirectRoute::Classic, index.tile)?;
-    let components = classic_tile_components(plan, index.tile)?;
+    let components = ReferencedPlanView::Classic(plan).tile_components(index.tile)?;
     let component_plan = components
         .get(index.component)
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
@@ -126,27 +105,10 @@ pub fn execute_referenced_classic_entropy_job(
         job.width,
         job.height,
     )?;
-    let decode = if sub_band.irreversible_midpoint {
-        decode_j2k_code_block_scalar_with_workspace_midpoint
-    } else {
-        decode_j2k_code_block_scalar_with_workspace
-    };
-    decode(
-        J2kCodeBlockDecodeJob {
-            data,
-            segments: &job.segments,
-            width: job.width,
-            height: job.height,
-            output_stride: job.output_stride,
-            missing_bit_planes: job.missing_bit_planes,
-            number_of_coding_passes: job.number_of_coding_passes,
-            total_bitplanes: job.total_bitplanes,
-            roi_shift: job.roi_shift,
-            sub_band_type: job.sub_band_type,
-            style: job.style,
-            strict: job.strict,
-            dequantization_step: job.dequantization_step,
-        },
+    code_block::decode_classic(
+        job,
+        data,
+        sub_band.irreversible_midpoint,
         output,
         &mut worker_workspace.classic,
     )

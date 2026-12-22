@@ -678,3 +678,91 @@ fn malformed_marker_reports_its_codestream_offset() {
     ));
     assert!(error.to_string().contains(&format!("offset {offset}")));
 }
+
+/// `codestream` with `segment` right after its SIZ, and the offset of the
+/// segment's length field.
+fn with_segment_after_siz(codestream: &[u8], segment: &[u8]) -> (Vec<u8>, usize) {
+    let siz = codestream
+        .windows(2)
+        .position(|window| window == [0xFF, 0x51])
+        .expect("SIZ");
+    let siz_end = siz
+        + 2
+        + usize::from(u16::from_be_bytes([
+            codestream[siz + 2],
+            codestream[siz + 3],
+        ]));
+    let mut patched = codestream.to_vec();
+    patched.splice(siz_end..siz_end, segment.iter().copied());
+    (patched, siz_end + 2)
+}
+
+/// A malformed main-header segment of a raw codestream is a codestream
+/// header error that names the segment's offset and fault, not a JP2 box
+/// error.
+#[test]
+fn malformed_main_header_segments_are_codestream_header_errors() {
+    let codestream = classic_lossless_codestream();
+    // A QCD with one step size, too few for its levels, in place of the QCD.
+    let qcd = codestream
+        .windows(2)
+        .position(|window| window == [0xFF, 0x5C])
+        .expect("QCD");
+    let qcd_end = qcd
+        + 2
+        + usize::from(u16::from_be_bytes([
+            codestream[qcd + 2],
+            codestream[qcd + 3],
+        ]));
+    let mut short_qcd = codestream[..qcd].to_vec();
+    short_qcd.extend_from_slice(&[
+        0xFF,
+        0x5C,
+        0x00,
+        0x04,
+        codestream[qcd + 4],
+        codestream[qcd + 5],
+    ]);
+    short_qcd.extend_from_slice(&codestream[qcd_end..]);
+    let (open_plm, plm_offset) =
+        with_segment_after_siz(&codestream, &[0xFF, 0x57, 0x00, 0x05, 0x00, 0x03, 0x05]);
+    let (ppm_gap, ppm_offset) = with_segment_after_siz(
+        &codestream,
+        &[0xFF, 0x60, 0x00, 0x07, 0x01, 0x00, 0x00, 0x00, 0x00],
+    );
+
+    for (bytes, offset, what) in [
+        (
+            short_qcd,
+            qcd + 2,
+            "QCD or QCC lacks step sizes for the decomposition levels",
+        ),
+        (
+            open_plm,
+            plm_offset,
+            "PLM segments do not list whole packet lengths for each tile-part",
+        ),
+        (
+            ppm_gap,
+            ppm_offset,
+            "PPM segments are out of sequence, or a packet header runs past them",
+        ),
+    ] {
+        let error = J2kDecoder::inspect(&bytes).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "JPEG 2000 codestream header inspection failed: invalid marker segment at \
+                 offset {offset}: {what}"
+            )
+        );
+        let J2kError::CodestreamHeader { source, .. } = error else {
+            panic!("{what}: {error:?}");
+        };
+        assert_eq!(
+            std::error::Error::source(&source)
+                .and_then(|source| source.downcast_ref::<j2k_native::J2kCodestreamHeaderError>()),
+            Some(&j2k_native::J2kCodestreamHeaderError::InvalidSegment { offset, what })
+        );
+    }
+}

@@ -19,7 +19,10 @@ use core::mem::size_of;
 mod referenced;
 pub(super) use self::referenced::{
     max_referenced_classic_dimensions, max_referenced_ht_dimensions,
-    planned_referenced_classic_execution_bytes, planned_referenced_htj2k_execution_bytes,
+    planned_referenced_classic_execution_bytes,
+    planned_referenced_classic_native_output_execution_bytes,
+    planned_referenced_htj2k_execution_bytes,
+    planned_referenced_htj2k_native_output_execution_bytes, prepare_native_output_scratch,
     prepare_referenced_classic_scratch, prepare_referenced_classic_staged_scratch,
     prepare_referenced_direct_scratch, prepare_referenced_htj2k_staged_scratch,
 };

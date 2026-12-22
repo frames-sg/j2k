@@ -5,8 +5,8 @@ use alloc::vec::Vec;
 use super::super::build::CodeBlock;
 use super::pipeline::prepare_scratch;
 use crate::error::{Result, ValidationError};
+use crate::j2c::allocation::include_elements;
 use crate::{checked_decode_sample_count, try_reserve_decode_elements, try_resize_decode_elements};
-use core::mem::size_of;
 
 #[expect(
     clippy::cast_possible_wrap,
@@ -205,24 +205,14 @@ impl HtBlockDecodeScratch {
 
     pub(crate) fn allocated_bytes(&self) -> Result<usize> {
         let mut bytes = 0usize;
-        include_capacity::<u16>(&mut bytes, self.cleanup.capacity())?;
-        include_capacity::<u32>(&mut bytes, self.v_n.capacity())?;
-        include_capacity::<u16>(&mut bytes, self.sigma.capacity())?;
-        include_capacity::<u16>(&mut bytes, self.prev_row_sig.capacity())?;
-        include_capacity::<u8>(&mut bytes, self.magsgn.capacity())?;
-        include_capacity::<u8>(&mut bytes, self.vlc.capacity())?;
+        include_elements::<u16>(&mut bytes, self.cleanup.capacity())?;
+        include_elements::<u32>(&mut bytes, self.v_n.capacity())?;
+        include_elements::<u16>(&mut bytes, self.sigma.capacity())?;
+        include_elements::<u16>(&mut bytes, self.prev_row_sig.capacity())?;
+        include_elements::<u8>(&mut bytes, self.magsgn.capacity())?;
+        include_elements::<u8>(&mut bytes, self.vlc.capacity())?;
         Ok(bytes)
     }
-}
-
-fn include_capacity<T>(bytes: &mut usize, capacity: usize) -> Result<()> {
-    let additional = capacity
-        .checked_mul(size_of::<T>())
-        .ok_or(ValidationError::ImageTooLarge)?;
-    *bytes = bytes
-        .checked_add(additional)
-        .ok_or(ValidationError::ImageTooLarge)?;
-    Ok(())
 }
 
 #[cfg(test)]

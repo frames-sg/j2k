@@ -3,8 +3,8 @@
 //! Aggregate fallible allocations owned by facade recode paths.
 
 use alloc::vec::Vec;
-use core::mem::size_of;
 
+use crate::allocation::element_bytes;
 use crate::J2kError;
 use j2k_core::{try_host_vec_with_capacity, BufferError, DEFAULT_MAX_HOST_ALLOCATION_BYTES};
 
@@ -122,12 +122,6 @@ pub(super) fn checked_add_owned_bytes(
 #[cfg(test)]
 pub(super) const fn bit_vector_capacity_bytes(capacity_bits: usize) -> usize {
     capacity_bits.div_ceil(8)
-}
-
-fn element_bytes<T>(count: usize, what: &'static str) -> Result<usize, J2kError> {
-    count
-        .checked_mul(size_of::<T>())
-        .ok_or(J2kError::Buffer(BufferError::SizeOverflow { what }))
 }
 
 #[cfg(test)]

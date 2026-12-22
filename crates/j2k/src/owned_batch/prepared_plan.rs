@@ -45,80 +45,118 @@ pub struct PreparedClassicPlan {
     cpu: Arc<ClassicPreparedGeometry>,
 }
 
+trait PreparedGeometryOwner: Sized {
+    fn retained_bytes(&self) -> Result<usize, j2k_types::DecodePlanAllocationError>;
+}
+
+impl PreparedGeometryOwner for ClassicPreparedGeometry {
+    fn retained_bytes(&self) -> Result<usize, j2k_types::DecodePlanAllocationError> {
+        self.retained_allocation_bytes()
+    }
+}
+
+impl PreparedGeometryOwner for Htj2kPreparedGeometry {
+    fn retained_bytes(&self) -> Result<usize, j2k_types::DecodePlanAllocationError> {
+        self.retained_allocation_bytes()
+    }
+}
+
+fn retained_plan_bytes<T: PreparedGeometryOwner>(
+    plan: &Arc<T>,
+    cpu: &Arc<T>,
+) -> Result<usize, j2k_types::DecodePlanAllocationError> {
+    let bytes = plan
+        .retained_bytes()?
+        .checked_add(arc_owner_bytes::<T>())
+        .ok_or(j2k_types::DecodePlanAllocationError)?;
+    if Arc::ptr_eq(plan, cpu) {
+        Ok(bytes)
+    } else {
+        bytes
+            .checked_add(cpu.retained_bytes()?)
+            .and_then(|bytes| bytes.checked_add(arc_owner_bytes::<T>()))
+            .ok_or(j2k_types::DecodePlanAllocationError)
+    }
+}
+
+fn prepare_plan<T: PreparedGeometryOwner>(
+    plan: T,
+    retained_bytes: usize,
+    window: impl FnOnce(&T, usize) -> j2k_native::Result<Option<T>>,
+) -> j2k_native::Result<(Arc<T>, Arc<T>)> {
+    let cpu = window(&plan, retained_bytes)?;
+    let mut bytes = plan
+        .retained_bytes()?
+        .saturating_add(arc_owner_bytes::<T>());
+    if let Some(cpu) = &cpu {
+        bytes = bytes
+            .saturating_add(cpu.retained_bytes()?)
+            .saturating_add(arc_owner_bytes::<T>());
+    }
+    check_plan_owners(retained_bytes, bytes)?;
+    let plan = Arc::new(plan);
+    let cpu = cpu.map_or_else(|| Arc::clone(&plan), Arc::new);
+    Ok((plan, cpu))
+}
+
+macro_rules! prepared_plan_geometry_methods {
+    ($geometry:ty) => {
+        pub(crate) fn cpu_plan(&self) -> &$geometry {
+            &self.cpu
+        }
+
+        /// Borrow the immutable execution geometry shared by all decode backends.
+        #[must_use]
+        pub fn geometry(&self) -> &$geometry {
+            &self.plan
+        }
+
+        /// Borrow image-level geometry independent of block-coding mode.
+        #[must_use]
+        pub fn image_geometry(&self) -> PreparedImageGeometry<'_> {
+            self.plan.image_geometry()
+        }
+
+        /// Whether the retained geometry decodes one grayscale component.
+        #[must_use]
+        pub fn is_grayscale(&self) -> bool {
+            self.image_geometry().is_grayscale()
+        }
+
+        /// Whether the retained geometry decodes three color components.
+        #[must_use]
+        pub fn is_color(&self) -> bool {
+            self.image_geometry().is_color()
+        }
+
+        /// Whether the retained geometry decodes four RGBA components.
+        #[must_use]
+        pub fn is_rgba(&self) -> bool {
+            self.image_geometry().is_rgba()
+        }
+    };
+}
+
 impl PreparedClassicPlan {
     pub(super) fn retained_allocation_bytes(
         &self,
     ) -> Result<usize, j2k_types::DecodePlanAllocationError> {
-        let bytes = self
-            .plan
-            .retained_allocation_bytes()?
-            .checked_add(arc_owner_bytes::<ClassicPreparedGeometry>())
-            .ok_or(j2k_types::DecodePlanAllocationError)?;
-        if Arc::ptr_eq(&self.plan, &self.cpu) {
-            Ok(bytes)
-        } else {
-            bytes
-                .checked_add(self.cpu.retained_allocation_bytes()?)
-                .and_then(|bytes| bytes.checked_add(arc_owner_bytes::<ClassicPreparedGeometry>()))
-                .ok_or(j2k_types::DecodePlanAllocationError)
-        }
+        retained_plan_bytes(&self.plan, &self.cpu)
     }
 
     pub(super) fn from_native(
         plan: ClassicPreparedGeometry,
         retained_bytes: usize,
     ) -> j2k_native::Result<Self> {
-        let cpu = j2k_native::window_referenced_classic_plan_to_stores_with_retained_baseline(
-            &plan,
-            retained_bytes,
-        )?;
-        let mut bytes = plan
-            .retained_allocation_bytes()?
-            .saturating_add(arc_owner_bytes::<ClassicPreparedGeometry>());
-        if let Some(cpu) = &cpu {
-            bytes = bytes
-                .saturating_add(cpu.retained_allocation_bytes()?)
-                .saturating_add(arc_owner_bytes::<ClassicPreparedGeometry>());
-        }
-        check_plan_owners(retained_bytes, bytes)?;
-        let plan = Arc::new(plan);
-        let cpu = cpu.map_or_else(|| Arc::clone(&plan), Arc::new);
+        let (plan, cpu) = prepare_plan(plan, retained_bytes, |plan, retained| {
+            j2k_native::window_referenced_classic_plan_to_stores_with_retained_baseline(
+                plan, retained,
+            )
+        })?;
         Ok(Self { plan, cpu })
     }
 
-    pub(crate) fn cpu_plan(&self) -> &ClassicPreparedGeometry {
-        &self.cpu
-    }
-
-    /// Borrow the immutable execution geometry shared by all decode backends.
-    #[must_use]
-    pub fn geometry(&self) -> &ClassicPreparedGeometry {
-        &self.plan
-    }
-
-    /// Borrow image-level geometry whose semantics are independent of block coding mode.
-    #[must_use]
-    pub fn image_geometry(&self) -> PreparedImageGeometry<'_> {
-        self.plan.image_geometry()
-    }
-
-    /// Whether the retained geometry decodes one grayscale component.
-    #[must_use]
-    pub fn is_grayscale(&self) -> bool {
-        self.image_geometry().is_grayscale()
-    }
-
-    /// Whether the retained geometry decodes three color components.
-    #[must_use]
-    pub fn is_color(&self) -> bool {
-        self.image_geometry().is_color()
-    }
-
-    /// Whether the retained geometry decodes four components in R, G, B, A order.
-    #[must_use]
-    pub fn is_rgba(&self) -> bool {
-        self.image_geometry().is_rgba()
-    }
+    prepared_plan_geometry_methods!(ClassicPreparedGeometry);
 
     /// Number of referenced classic code-block payloads.
     #[must_use]
@@ -179,76 +217,22 @@ impl PreparedHtj2kPlan {
     pub(super) fn retained_allocation_bytes(
         &self,
     ) -> Result<usize, j2k_types::DecodePlanAllocationError> {
-        let bytes = self
-            .plan
-            .retained_allocation_bytes()?
-            .checked_add(arc_owner_bytes::<Htj2kPreparedGeometry>())
-            .ok_or(j2k_types::DecodePlanAllocationError)?;
-        if Arc::ptr_eq(&self.plan, &self.cpu) {
-            Ok(bytes)
-        } else {
-            bytes
-                .checked_add(self.cpu.retained_allocation_bytes()?)
-                .and_then(|bytes| bytes.checked_add(arc_owner_bytes::<Htj2kPreparedGeometry>()))
-                .ok_or(j2k_types::DecodePlanAllocationError)
-        }
+        retained_plan_bytes(&self.plan, &self.cpu)
     }
 
     pub(super) fn from_native(
         plan: Htj2kPreparedGeometry,
         retained_bytes: usize,
     ) -> j2k_native::Result<Self> {
-        let cpu = j2k_native::window_referenced_htj2k_plan_to_stores_with_retained_baseline(
-            &plan,
-            retained_bytes,
-        )?;
-        let mut bytes = plan
-            .retained_allocation_bytes()?
-            .saturating_add(arc_owner_bytes::<Htj2kPreparedGeometry>());
-        if let Some(cpu) = &cpu {
-            bytes = bytes
-                .saturating_add(cpu.retained_allocation_bytes()?)
-                .saturating_add(arc_owner_bytes::<Htj2kPreparedGeometry>());
-        }
-        check_plan_owners(retained_bytes, bytes)?;
-        let plan = Arc::new(plan);
-        let cpu = cpu.map_or_else(|| Arc::clone(&plan), Arc::new);
+        let (plan, cpu) = prepare_plan(plan, retained_bytes, |plan, retained| {
+            j2k_native::window_referenced_htj2k_plan_to_stores_with_retained_baseline(
+                plan, retained,
+            )
+        })?;
         Ok(Self { plan, cpu })
     }
 
-    pub(crate) fn cpu_plan(&self) -> &Htj2kPreparedGeometry {
-        &self.cpu
-    }
-
-    /// Borrow the immutable execution geometry shared by all decode backends.
-    #[must_use]
-    pub fn geometry(&self) -> &Htj2kPreparedGeometry {
-        &self.plan
-    }
-
-    /// Borrow image-level geometry whose semantics are independent of block coding mode.
-    #[must_use]
-    pub fn image_geometry(&self) -> PreparedImageGeometry<'_> {
-        self.plan.image_geometry()
-    }
-
-    /// Whether the retained geometry decodes one grayscale component.
-    #[must_use]
-    pub fn is_grayscale(&self) -> bool {
-        self.image_geometry().is_grayscale()
-    }
-
-    /// Whether the retained geometry decodes three color components.
-    #[must_use]
-    pub fn is_color(&self) -> bool {
-        self.image_geometry().is_color()
-    }
-
-    /// Whether the retained geometry decodes four components in R, G, B, A order.
-    #[must_use]
-    pub fn is_rgba(&self) -> bool {
-        self.image_geometry().is_rgba()
-    }
+    prepared_plan_geometry_methods!(Htj2kPreparedGeometry);
 
     /// Number of referenced HTJ2K payload records, including refinement continuations.
     #[must_use]

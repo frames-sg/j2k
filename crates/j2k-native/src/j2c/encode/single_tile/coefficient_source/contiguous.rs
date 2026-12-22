@@ -52,46 +52,31 @@ impl DwtComponentSource for DwtDecomposition {
     }
 }
 
-impl DwtComponentSource for PrecomputedHtj2k53Component {
-    fn ll(&self) -> NativeEncodePipelineResult<DwtBandView<'_>> {
-        Ok(band(&self.dwt.ll, self.dwt.ll_width, self.dwt.ll_height))
-    }
+macro_rules! impl_precomputed_dwt_source {
+    ($component:ty) => {
+        impl DwtComponentSource for $component {
+            fn ll(&self) -> NativeEncodePipelineResult<DwtBandView<'_>> {
+                Ok(band(&self.dwt.ll, self.dwt.ll_width, self.dwt.ll_height))
+            }
 
-    fn level_count(&self) -> usize {
-        self.dwt.levels.len()
-    }
+            fn level_count(&self) -> usize {
+                self.dwt.levels.len()
+            }
 
-    fn level(&self, index: usize) -> NativeEncodePipelineResult<Option<DwtLevelView<'_>>> {
-        Ok(self.dwt.levels.get(index).map(|level| {
-            level_view(
-                &level.hl,
-                &level.lh,
-                &level.hh,
-                (level.low_width, level.low_height),
-                (level.high_width, level.high_height),
-            )
-        }))
-    }
+            fn level(&self, index: usize) -> NativeEncodePipelineResult<Option<DwtLevelView<'_>>> {
+                Ok(self.dwt.levels.get(index).map(|level| {
+                    level_view(
+                        &level.hl,
+                        &level.lh,
+                        &level.hh,
+                        (level.low_width, level.low_height),
+                        (level.high_width, level.high_height),
+                    )
+                }))
+            }
+        }
+    };
 }
 
-impl DwtComponentSource for PrecomputedHtj2k97Component {
-    fn ll(&self) -> NativeEncodePipelineResult<DwtBandView<'_>> {
-        Ok(band(&self.dwt.ll, self.dwt.ll_width, self.dwt.ll_height))
-    }
-
-    fn level_count(&self) -> usize {
-        self.dwt.levels.len()
-    }
-
-    fn level(&self, index: usize) -> NativeEncodePipelineResult<Option<DwtLevelView<'_>>> {
-        Ok(self.dwt.levels.get(index).map(|level| {
-            level_view(
-                &level.hl,
-                &level.lh,
-                &level.hh,
-                (level.low_width, level.low_height),
-                (level.high_width, level.high_height),
-            )
-        }))
-    }
-}
+impl_precomputed_dwt_source!(PrecomputedHtj2k53Component);
+impl_precomputed_dwt_source!(PrecomputedHtj2k97Component);

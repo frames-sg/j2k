@@ -4,7 +4,6 @@
 
 mod entropy;
 mod finish;
-mod plan_access;
 mod prepare;
 mod state;
 

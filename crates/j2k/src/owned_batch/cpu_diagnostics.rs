@@ -15,6 +15,7 @@ pub struct CpuBatchWorkspaceStats {
     pub(super) preparation_worker_reuses: u64,
     pub(super) decode_calls: u64,
     pub(super) prepared_plan_decode_calls: u64,
+    pub(super) native_output_plan_decode_calls: u64,
     pub(super) component_owner_reuses: u64,
     pub(super) tier1_owner_reuses: u64,
     pub(super) idwt_owner_reuses: u64,
@@ -63,6 +64,12 @@ impl CpuBatchWorkspaceStats {
     #[must_use]
     pub const fn prepared_plan_decode_calls(self) -> u64 {
         self.prepared_plan_decode_calls
+    }
+
+    /// Prepared-plan decodes that used shared native Gray/RGB reconstruction.
+    #[must_use]
+    pub const fn native_output_plan_decode_calls(self) -> u64 {
+        self.native_output_plan_decode_calls
     }
 
     /// Number of image decodes that reused an existing component owner.

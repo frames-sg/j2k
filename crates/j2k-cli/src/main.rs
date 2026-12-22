@@ -182,6 +182,8 @@ enum InspectFormat {
     J2k,
 }
 
+/// JPEG 2000 for a JP2/JPH signature box or a raw codestream's SOC, so that a
+/// damaged one gets the JPEG 2000 parser's error; JPEG otherwise.
 fn detect_inspect_format(bytes: &[u8]) -> InspectFormat {
     match j2k::ImageSignature::detect(bytes) {
         j2k::ImageSignature::Jpeg2000 | j2k::ImageSignature::Jpeg2000Prefix => InspectFormat::J2k,
@@ -272,6 +274,14 @@ mod tests {
     #[test]
     fn detects_jp2_magic() {
         assert_eq!(detect_inspect_format(&minimal_jp2()), InspectFormat::J2k);
+    }
+
+    #[test]
+    fn a_codestream_without_siz_after_soc_reports_a_jpeg_2000_error() {
+        let mut com_first = vec![0xFF, 0x4F, 0xFF, 0x64, 0x00, 0x04, 0xAA, 0xBB];
+        com_first.extend_from_slice(&minimal_j2k_codestream()[2..]);
+        assert_eq!(detect_inspect_format(&com_first), InspectFormat::J2k);
+        assert!(inspect_bytes(&com_first).is_err());
     }
 
     #[test]

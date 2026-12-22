@@ -1,52 +1,146 @@
 use super::{
-    bail, decode_ht_code_block_scalar_with_workspace,
-    decode_ht_code_block_scalar_with_workspace_midpoint,
-    decode_j2k_code_block_scalar_with_workspace,
-    decode_j2k_code_block_scalar_with_workspace_midpoint, idwt, try_resize_decode_elements,
-    DecodingError, DirectComponentBandScratch, DirectComponentPlane, DirectCpuBand,
-    DirectWorkspaceBudget, HtCodeBlockDecodeJob, HtCodeBlockDecodeWorkspace, HtOwnedSubBandPlan,
-    J2kCodeBlockDecodeJob, J2kCodeBlockDecodeWorkspace, J2kDirectBandId, J2kDirectGrayscalePlan,
+    bail, code_block, idwt, try_resize_decode_elements, DecodingError, DirectComponentBandScratch,
+    DirectComponentPlane, DirectCpuBand, DirectWorkspaceBudget, HtCodeBlockDecodeWorkspace,
+    HtOwnedSubBandPlan, J2kCodeBlockDecodeWorkspace, J2kDirectBandId, J2kDirectGrayscalePlan,
     J2kDirectGrayscaleStep, J2kDirectIdwtStep, J2kDirectStoreStep, J2kIdwtBand,
     J2kOwnedSubBandPlan, J2kRect, J2kSingleDecompositionIdwtJob, Range, Result, Vec,
 };
 use crate::j2c::mct::SampleShift;
 
-pub(super) fn execute_component_plan(
+#[derive(Clone, Copy)]
+pub(super) struct NativeGrayFinish<'a> {
+    pub(super) prefix: &'a [J2kDirectGrayscaleStep],
+    pub(super) idwt: &'a J2kDirectIdwtStep,
+    pub(super) store: &'a J2kDirectStoreStep,
+}
+
+pub(super) fn native_gray_finish(
+    plan: &J2kDirectGrayscalePlan,
+    signed: bool,
+) -> Option<NativeGrayFinish<'_>> {
+    let [prefix @ .., J2kDirectGrayscaleStep::Idwt(idwt), J2kDirectGrayscaleStep::Store(store)] =
+        plan.steps.as_slice()
+    else {
+        return None;
+    };
+    let mut previous_idwt: Option<&J2kDirectIdwtStep> = None;
+    for step in prefix
+        .iter()
+        .filter_map(|step| match step {
+            J2kDirectGrayscaleStep::Idwt(step) => Some(step),
+            _ => None,
+        })
+        .chain(core::iter::once(idwt))
+    {
+        if let Some(previous) = previous_idwt {
+            if step.ll_band_id != previous.output_band_id || step.ll != previous.rect {
+                return None;
+            }
+        }
+        previous_idwt = Some(step);
+    }
+    if !(1..=16).contains(&plan.bit_depth)
+        || (signed && plan.bit_depth <= 8)
+        || plan.signed != signed
+        || prefix.iter().any(|step| match step {
+            J2kDirectGrayscaleStep::ClassicSubBand(band) => band.irreversible_midpoint,
+            J2kDirectGrayscaleStep::HtSubBand(band) => band.irreversible_midpoint,
+            J2kDirectGrayscaleStep::Idwt(step) => {
+                step.transform != crate::J2kWaveletTransform::Reversible53
+            }
+            J2kDirectGrayscaleStep::Store(_) => true,
+        })
+        || !idwt::can_pack_direct_gray_step(idwt)
+        || store.input_band_id != idwt.output_band_id
+        || store.input_rect != idwt.rect
+        || store.source_x != 0
+        || store.source_y != 0
+        || store.copy_width != idwt.rect.width()
+        || store.copy_height != idwt.rect.height()
+        || (store.output_width, store.output_height) != plan.dimensions
+        || (store.output_x, store.output_y) != (0, 0)
+        || (store.copy_width, store.copy_height) != plan.dimensions
+    {
+        return None;
+    }
+    Some(NativeGrayFinish {
+        prefix,
+        idwt,
+        store,
+    })
+}
+
+pub(super) enum SubBand<'a> {
+    Classic(&'a J2kOwnedSubBandPlan),
+    Ht(&'a HtOwnedSubBandPlan),
+}
+
+pub(super) struct ComponentStore<'a> {
+    pub(super) plane: &'a mut DirectComponentPlane,
+    pub(super) initialized: &'a mut bool,
+    pub(super) round_before_shift: bool,
+    pub(super) parallel: bool,
+}
+
+/// Read coefficient bands in plan order. A plane destination reconstructs and
+/// stores them here; a native writer consumes them afterward in its fused pass.
+#[inline]
+pub(super) fn execute_component_steps(
     plan: &J2kDirectGrayscalePlan,
     bands: &mut DirectComponentBandScratch,
-    output: &mut DirectComponentPlane,
-    workspace_budget: DirectWorkspaceBudget,
-    round_irreversible_output: bool,
+    mut output: Option<ComponentStore<'_>>,
+    mut read_band: impl FnMut(SubBand<'_>, &mut DirectComponentBandScratch) -> Result<()>,
 ) -> Result<()> {
-    bands.reset();
-    let mut output_written = false;
-
+    let mut stored = false;
     for step in &plan.steps {
         match step {
-            J2kDirectGrayscaleStep::ClassicSubBand(sub_band) => {
-                execute_classic_sub_band(sub_band, bands, workspace_budget)?;
+            J2kDirectGrayscaleStep::ClassicSubBand(band) => {
+                read_band(SubBand::Classic(band), bands)?;
             }
-            J2kDirectGrayscaleStep::HtSubBand(sub_band) => {
-                execute_ht_sub_band(sub_band, bands, workspace_budget)?;
+            J2kDirectGrayscaleStep::HtSubBand(band) => read_band(SubBand::Ht(band), bands)?,
+            J2kDirectGrayscaleStep::Idwt(step) => {
+                if let Some(out) = &output {
+                    execute_idwt_step(step, bands, out.parallel)?;
+                }
             }
-            J2kDirectGrayscaleStep::Idwt(step) => execute_idwt_step(step, bands, false)?,
             J2kDirectGrayscaleStep::Store(store) => {
-                store_component(
-                    store,
-                    bands.active(),
-                    output,
-                    &mut output_written,
-                    round_irreversible_output,
-                )?;
+                if let Some(out) = &mut output {
+                    store_component(
+                        store,
+                        bands.active(),
+                        out.plane,
+                        out.initialized,
+                        out.round_before_shift,
+                    )?;
+                    stored = true;
+                }
             }
         }
     }
-
-    if output_written {
-        Ok(())
-    } else {
-        Err(DecodingError::CodeBlockDecodeFailure.into())
+    if output.is_some() && !stored {
+        bail!(DecodingError::CodeBlockDecodeFailure);
     }
+    Ok(())
+}
+
+pub(super) fn execute_owned_component(
+    plan: &J2kDirectGrayscalePlan,
+    bands: &mut DirectComponentBandScratch,
+    plane: &mut DirectComponentPlane,
+    budget: DirectWorkspaceBudget,
+    round_before_shift: bool,
+) -> Result<()> {
+    bands.reset();
+    let output = ComponentStore {
+        plane,
+        initialized: &mut false,
+        round_before_shift,
+        parallel: false,
+    };
+    execute_component_steps(plan, bands, Some(output), |band, bands| match band {
+        SubBand::Classic(band) => execute_classic_sub_band(band, bands, budget),
+        SubBand::Ht(band) => execute_ht_sub_band(band, bands, budget),
+    })
 }
 
 fn execute_classic_sub_band(
@@ -75,27 +169,13 @@ fn execute_classic_sub_band(
             output_len: output.len(),
         })?;
 
-        let code_block = J2kCodeBlockDecodeJob {
-            data: &job.data,
-            segments: &job.segments,
-            width: job.width,
-            height: job.height,
-            output_stride: job.output_stride,
-            missing_bit_planes: job.missing_bit_planes,
-            number_of_coding_passes: job.number_of_coding_passes,
-            total_bitplanes: job.total_bitplanes,
-            roi_shift: job.roi_shift,
-            sub_band_type: job.sub_band_type,
-            style: job.style,
-            strict: job.strict,
-            dequantization_step: job.dequantization_step,
-        };
-        let decode = if plan.irreversible_midpoint {
-            decode_j2k_code_block_scalar_with_workspace_midpoint
-        } else {
-            decode_j2k_code_block_scalar_with_workspace
-        };
-        decode(code_block, &mut output[output_range], &mut workspace)?;
+        code_block::decode_classic(
+            job,
+            &job.data,
+            plan.irreversible_midpoint,
+            &mut output[output_range],
+            &mut workspace,
+        )?;
     }
     Ok(())
 }
@@ -126,27 +206,13 @@ fn execute_ht_sub_band(
             output_len: output.len(),
         })?;
 
-        let code_block = HtCodeBlockDecodeJob {
-            data: &job.data,
-            cleanup_length: job.cleanup_length,
-            refinement_length: job.refinement_length,
-            width: job.width,
-            height: job.height,
-            output_stride: job.output_stride,
-            missing_bit_planes: job.missing_bit_planes,
-            number_of_coding_passes: job.number_of_coding_passes,
-            num_bitplanes: job.num_bitplanes,
-            roi_shift: job.roi_shift,
-            stripe_causal: job.stripe_causal,
-            strict: job.strict,
-            dequantization_step: job.dequantization_step,
-        };
-        let decode = if plan.irreversible_midpoint {
-            decode_ht_code_block_scalar_with_workspace_midpoint
-        } else {
-            decode_ht_code_block_scalar_with_workspace
-        };
-        decode(code_block, &mut output[output_range], &mut workspace)?;
+        code_block::decode_ht(
+            job,
+            &job.data,
+            plan.irreversible_midpoint,
+            &mut output[output_range],
+            &mut workspace,
+        )?;
     }
     Ok(())
 }
@@ -194,19 +260,141 @@ pub(super) fn execute_idwt_step(
     let output_index = bands.prepare_band(step.output_band_id, step.rect, 0)?;
     let (input_bands, output_bands) = bands.bands.split_at_mut(output_index);
     let output = &mut output_bands[0].coefficients;
-    let ll = find_idwt_band(input_bands, step.ll_band_id)?;
-    let hl = find_idwt_band(input_bands, step.hl_band_id)?;
-    let lh = find_idwt_band(input_bands, step.lh_band_id)?;
-    let hh = find_idwt_band(input_bands, step.hh_band_id)?;
-    let job = J2kSingleDecompositionIdwtJob {
+    let job = idwt_job(step, input_bands)?;
+    idwt::apply_codestream_single_decomposition_idwt_job(job, output, parallel)
+}
+
+fn idwt_job<'a>(
+    step: &J2kDirectIdwtStep,
+    bands: &'a [DirectCpuBand],
+) -> Result<J2kSingleDecompositionIdwtJob<'a>> {
+    Ok(J2kSingleDecompositionIdwtJob {
         rect: step.rect,
         transform: step.transform,
-        ll,
-        hl,
-        lh,
-        hh,
+        ll: find_idwt_band(bands, step.ll_band_id)?,
+        hl: find_idwt_band(bands, step.hl_band_id)?,
+        lh: find_idwt_band(bands, step.lh_band_id)?,
+        hh: find_idwt_band(bands, step.hh_band_id)?,
+    })
+}
+
+pub(super) fn pack_native_gray_finish(
+    finish: &NativeGrayFinish<'_>,
+    bands: &mut DirectComponentBandScratch,
+    plane_scratch: &mut DirectComponentPlane,
+    output: &mut [u8],
+    bit_depth: u8,
+    signed: bool,
+    parallel: bool,
+) -> Result<()> {
+    let active_len = bands.active_len;
+    let (active, spare) = bands.bands.split_at_mut(active_len);
+    let [level_scratch, band_scratch, ..] = spare else {
+        return Err(DecodingError::HostAllocationFailed.into());
     };
-    idwt::apply_codestream_single_decomposition_idwt_job(job, output, parallel)
+
+    let job = reconstruct_native_finish_job(
+        finish,
+        active,
+        level_scratch,
+        band_scratch,
+        plane_scratch,
+        parallel,
+    )?;
+    let pack_scratch = idwt::direct_gray_pack_scratch_elements(finish.idwt, parallel)?;
+    crate::try_resize_decode_elements(&mut level_scratch.coefficients, pack_scratch, 0.0)?;
+    crate::image::pack_direct_gray_native(
+        job,
+        SampleShift::new(finish.store.addend, false),
+        [
+            level_scratch.coefficients.as_mut_slice(),
+            band_scratch.coefficients.as_mut_slice(),
+        ],
+        output,
+        bit_depth,
+        signed,
+        parallel,
+    )
+}
+
+pub(super) fn reconstruct_native_finish_job<'a>(
+    finish: &NativeGrayFinish<'_>,
+    active: &'a [DirectCpuBand],
+    level_scratch: &mut DirectCpuBand,
+    band_scratch: &mut DirectCpuBand,
+    plane_scratch: &'a mut DirectComponentPlane,
+    parallel: bool,
+) -> Result<J2kSingleDecompositionIdwtJob<'a>> {
+    let mut levels = [idwt::CodestreamPyramidLevel::EMPTY; 32];
+    let mut level_count = 0;
+    let mut initial_ll = None;
+    for step in finish.prefix {
+        let J2kDirectGrayscaleStep::Idwt(step) = step else {
+            continue;
+        };
+        let slot = levels
+            .get_mut(level_count)
+            .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+        if initial_ll.is_none() {
+            initial_ll = Some(find_idwt_band(active, step.ll_band_id)?);
+        }
+        *slot = idwt::CodestreamPyramidLevel {
+            rect: step.rect,
+            high: [
+                find_idwt_band(active, step.hl_band_id)?,
+                find_idwt_band(active, step.lh_band_id)?,
+                find_idwt_band(active, step.hh_band_id)?,
+            ],
+        };
+        level_count += 1;
+    }
+    let initial_ll = match initial_ll {
+        Some(initial_ll) => initial_ll,
+        None => find_idwt_band(active, finish.idwt.ll_band_id)?,
+    };
+    idwt::apply_codestream_pyramid(
+        initial_ll,
+        &levels[..level_count],
+        &mut plane_scratch.samples,
+        &mut level_scratch.coefficients,
+        &mut band_scratch.coefficients,
+        parallel,
+        || Ok(()),
+    )?;
+
+    let final_ll = J2kIdwtBand {
+        rect: finish.idwt.ll,
+        coefficients: &plane_scratch.samples,
+    };
+    Ok(J2kSingleDecompositionIdwtJob {
+        rect: finish.idwt.rect,
+        transform: finish.idwt.transform,
+        ll: final_ll,
+        hl: find_idwt_band(active, finish.idwt.hl_band_id)?,
+        lh: find_idwt_band(active, finish.idwt.lh_band_id)?,
+        hh: find_idwt_band(active, finish.idwt.hh_band_id)?,
+    })
+}
+
+pub(super) fn reconstruct_native_finish<'a>(
+    finish: &NativeGrayFinish<'_>,
+    bands: &'a mut DirectComponentBandScratch,
+    plane_scratch: &'a mut DirectComponentPlane,
+    parallel: bool,
+) -> Result<J2kSingleDecompositionIdwtJob<'a>> {
+    let active_len = bands.active_len;
+    let (active, spare) = bands.bands.split_at_mut(active_len);
+    let [level_scratch, band_scratch, ..] = spare else {
+        return Err(DecodingError::HostAllocationFailed.into());
+    };
+    reconstruct_native_finish_job(
+        finish,
+        active,
+        level_scratch,
+        band_scratch,
+        plane_scratch,
+        parallel,
+    )
 }
 
 fn find_idwt_band(bands: &[DirectCpuBand], band_id: J2kDirectBandId) -> Result<J2kIdwtBand<'_>> {

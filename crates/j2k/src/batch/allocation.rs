@@ -5,6 +5,9 @@
 use alloc::vec::Vec;
 use core::mem::size_of;
 
+pub(super) use j2k_core::{
+    checked_batch_size_product as checked_mul, checked_batch_size_sum as checked_add,
+};
 use j2k_core::{try_host_vec_with_capacity, BatchInfrastructureError, HostAllocationError};
 
 use super::planning::BatchPlan;
@@ -218,34 +221,6 @@ fn vector_capacity_bytes<T>(
         what,
         J2K_BATCH_METADATA_ALLOWANCE_BYTES,
     )
-}
-
-pub(super) fn checked_add(
-    left: usize,
-    right: usize,
-    what: &'static str,
-    cap: usize,
-) -> Result<usize, BatchInfrastructureError> {
-    left.checked_add(right)
-        .ok_or(BatchInfrastructureError::AllocationTooLarge {
-            what,
-            requested: usize::MAX,
-            cap,
-        })
-}
-
-pub(super) fn checked_mul(
-    left: usize,
-    right: usize,
-    what: &'static str,
-    cap: usize,
-) -> Result<usize, BatchInfrastructureError> {
-    left.checked_mul(right)
-        .ok_or(BatchInfrastructureError::AllocationTooLarge {
-            what,
-            requested: usize::MAX,
-            cap,
-        })
 }
 
 fn host_allocation_error(

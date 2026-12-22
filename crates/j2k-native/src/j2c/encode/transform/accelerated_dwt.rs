@@ -111,39 +111,29 @@ pub(in crate::j2c::encode) fn encode_forward_dwt(
     }))
 }
 
-pub(in crate::j2c::encode) fn convert_forward_dwt53_output(
-    output: J2kForwardDwt53Output,
-    session: &NativeEncodeSession<'_>,
-    retained_base_bytes: usize,
-    operation: &'static str,
-) -> NativeEncodePipelineResult<DwtDecomposition> {
-    convert_accelerated_dwt_output(
-        output.ll,
-        output.ll_width,
-        output.ll_height,
-        output.levels,
-        session,
-        retained_base_bytes,
-        operation,
-    )
+macro_rules! convert_forward_dwt_output {
+    ($name:ident, $output:ty) => {
+        pub(in crate::j2c::encode) fn $name(
+            output: $output,
+            session: &NativeEncodeSession<'_>,
+            retained_base_bytes: usize,
+            operation: &'static str,
+        ) -> NativeEncodePipelineResult<DwtDecomposition> {
+            convert_accelerated_dwt_output(
+                output.ll,
+                output.ll_width,
+                output.ll_height,
+                output.levels,
+                session,
+                retained_base_bytes,
+                operation,
+            )
+        }
+    };
 }
 
-pub(in crate::j2c::encode) fn convert_forward_dwt97_output(
-    output: J2kForwardDwt97Output,
-    session: &NativeEncodeSession<'_>,
-    retained_base_bytes: usize,
-    operation: &'static str,
-) -> NativeEncodePipelineResult<DwtDecomposition> {
-    convert_accelerated_dwt_output(
-        output.ll,
-        output.ll_width,
-        output.ll_height,
-        output.levels,
-        session,
-        retained_base_bytes,
-        operation,
-    )
-}
+convert_forward_dwt_output!(convert_forward_dwt53_output, J2kForwardDwt53Output);
+convert_forward_dwt_output!(convert_forward_dwt97_output, J2kForwardDwt97Output);
 
 trait AcceleratedDwtLevel: Sized {
     fn validate(&self) -> Result<(), &'static str>;
@@ -151,49 +141,34 @@ trait AcceleratedDwtLevel: Sized {
     fn into_internal(self) -> fdwt::DwtLevel;
 }
 
-impl AcceleratedDwtLevel for J2kForwardDwt53Level {
-    fn validate(&self) -> Result<(), &'static str> {
-        validate_dwt53_level(self)
-    }
+macro_rules! impl_accelerated_dwt_level {
+    ($level:ty, $validate:ident) => {
+        impl AcceleratedDwtLevel for $level {
+            fn validate(&self) -> Result<(), &'static str> {
+                $validate(self)
+            }
 
-    fn band_capacities(&self) -> [usize; 3] {
-        [self.hl.capacity(), self.lh.capacity(), self.hh.capacity()]
-    }
+            fn band_capacities(&self) -> [usize; 3] {
+                [self.hl.capacity(), self.lh.capacity(), self.hh.capacity()]
+            }
 
-    fn into_internal(self) -> fdwt::DwtLevel {
-        fdwt::DwtLevel {
-            hl: self.hl,
-            lh: self.lh,
-            hh: self.hh,
-            low_width: self.low_width,
-            low_height: self.low_height,
-            high_width: self.high_width,
-            high_height: self.high_height,
+            fn into_internal(self) -> fdwt::DwtLevel {
+                fdwt::DwtLevel {
+                    hl: self.hl,
+                    lh: self.lh,
+                    hh: self.hh,
+                    low_width: self.low_width,
+                    low_height: self.low_height,
+                    high_width: self.high_width,
+                    high_height: self.high_height,
+                }
+            }
         }
-    }
+    };
 }
 
-impl AcceleratedDwtLevel for J2kForwardDwt97Level {
-    fn validate(&self) -> Result<(), &'static str> {
-        validate_dwt97_level(self)
-    }
-
-    fn band_capacities(&self) -> [usize; 3] {
-        [self.hl.capacity(), self.lh.capacity(), self.hh.capacity()]
-    }
-
-    fn into_internal(self) -> fdwt::DwtLevel {
-        fdwt::DwtLevel {
-            hl: self.hl,
-            lh: self.lh,
-            hh: self.hh,
-            low_width: self.low_width,
-            low_height: self.low_height,
-            high_width: self.high_width,
-            high_height: self.high_height,
-        }
-    }
-}
+impl_accelerated_dwt_level!(J2kForwardDwt53Level, validate_dwt53_level);
+impl_accelerated_dwt_level!(J2kForwardDwt97Level, validate_dwt97_level);
 
 fn convert_accelerated_dwt_output<L: AcceleratedDwtLevel>(
     ll: Vec<f32>,

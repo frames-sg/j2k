@@ -13,27 +13,60 @@ use super::Image;
 
 mod referenced;
 
-impl<'a> Image<'a> {
-    /// A precision limit applies to every plan, even when the caller
-    /// requested the wrong layout. Use the caller's memory and cancellation
-    /// limits for this check on the rejection path.
-    fn refuse_plan_layout<T>(
-        &self,
-        context: &DecoderContext<'a>,
-        reason: DirectPlanUnsupportedReason,
-    ) -> Result<T> {
-        let control = context.operation_control();
-        if !j2c::reversible_transforms_fit_f32(
-            self.codestream,
-            &self.header,
-            control.baseline(self.retained_planning_bytes()?)?,
-            control,
-        )? {
+#[derive(Clone, Copy)]
+enum DirectPlanLayout {
+    Gray,
+    Color,
+}
+
+impl Image<'_> {
+    /// Refuses a plan of this image for its colour space or alpha, `reason`,
+    /// unless its header doesn't prove the `f32` reversible transforms exact:
+    /// no plan takes such a stream, whatever its layout, and the plan
+    /// builders report that first. An image whose tiles don't parse keeps the
+    /// layout refusal.
+    fn refuse_plan_layout<T>(&self, reason: DirectPlanUnsupportedReason) -> Result<T> {
+        if self.reversible_transforms_fit_f32().is_ok_and(|fits| !fits) {
             bail!(DecodingError::UnsupportedFeature(
                 j2c::PLAN_TRANSFORMS_NOT_EXACT
             ));
         }
         bail!(DecodingError::DirectPlanUnsupported(reason));
+    }
+}
+
+impl<'a> Image<'a> {
+    fn build_direct_plan<T>(
+        &self,
+        decoder_context: &mut DecoderContext<'a>,
+        layout: DirectPlanLayout,
+        output_region: Option<(u32, u32, u32, u32)>,
+        build: impl Fn(&mut DecoderContext<'a>, usize) -> Result<T>,
+    ) -> Result<T> {
+        self.with_packet_cache_retry(|| {
+            let valid_layout = match layout {
+                DirectPlanLayout::Gray => matches!(self.color_space, ColorSpace::Gray),
+                DirectPlanLayout::Color => matches!(self.color_space, ColorSpace::RGB),
+            } && !self.has_alpha;
+            if !valid_layout {
+                let reason = match layout {
+                    DirectPlanLayout::Gray => {
+                        DirectPlanUnsupportedReason::GrayscaleImageWithoutAlpha
+                    }
+                    DirectPlanLayout::Color => {
+                        DirectPlanUnsupportedReason::ColorRgbImageWithoutAlpha
+                    }
+                };
+                return self.refuse_plan_layout(reason);
+            }
+            let retained = decoder_context
+                .operation_control()
+                .baseline(self.retained_planning_bytes()?)?;
+            decoder_context.set_output_region(output_region);
+            let result = build(decoder_context, retained);
+            decoder_context.set_output_region(None);
+            result
+        })
     }
 
     /// Build full-image RGB component plans on their native sampling grids.
@@ -57,22 +90,19 @@ impl<'a> Image<'a> {
         &self,
         decoder_context: &mut DecoderContext<'a>,
     ) -> Result<(J2kDirectColorPlan, [(u8, u8); 3])> {
-        self.with_packet_cache_retry(|| {
-            if !matches!(self.color_space, ColorSpace::RGB) || self.has_alpha {
-                return self.refuse_plan_layout(
+        self.build_direct_plan(
+            decoder_context,
+            DirectPlanLayout::Color,
+            None,
+            |decoder_context, retained| {
+                j2c::build_component_grid_color_plan(
+                    self.codestream,
+                    &self.header,
+                    retained,
                     decoder_context,
-                    DirectPlanUnsupportedReason::ColorRgbImageWithoutAlpha,
-                );
-            }
-            j2c::build_component_grid_color_plan(
-                self.codestream,
-                &self.header,
-                decoder_context
-                    .operation_control()
-                    .baseline(self.retained_planning_bytes()?)?,
-                decoder_context,
-            )
-        })
+                )
+            },
+        )
     }
 
     /// Build an adapter grayscale direct device plan without materializing host component planes.
@@ -81,23 +111,19 @@ impl<'a> Image<'a> {
         &self,
         decoder_context: &mut DecoderContext<'a>,
     ) -> Result<J2kDirectGrayscalePlan> {
-        self.with_packet_cache_retry(|| {
-            if !matches!(self.color_space, ColorSpace::Gray) || self.has_alpha {
-                return self.refuse_plan_layout(
+        self.build_direct_plan(
+            decoder_context,
+            DirectPlanLayout::Gray,
+            None,
+            |decoder_context, retained| {
+                j2c::build_direct_grayscale_plan(
+                    self.codestream,
+                    &self.header,
+                    retained,
                     decoder_context,
-                    DirectPlanUnsupportedReason::GrayscaleImageWithoutAlpha,
-                );
-            }
-
-            j2c::build_direct_grayscale_plan(
-                self.codestream,
-                &self.header,
-                decoder_context
-                    .operation_control()
-                    .baseline(self.retained_planning_bytes()?)?,
-                decoder_context,
-            )
-        })
+                )
+            },
+        )
     }
 
     /// Build an adapter grayscale direct device plan for an output-space region.
@@ -107,27 +133,19 @@ impl<'a> Image<'a> {
         decoder_context: &mut DecoderContext<'a>,
         output_region: (u32, u32, u32, u32),
     ) -> Result<J2kDirectGrayscalePlan> {
-        self.with_packet_cache_retry(|| {
-            if !matches!(self.color_space, ColorSpace::Gray) || self.has_alpha {
-                return self.refuse_plan_layout(
+        self.build_direct_plan(
+            decoder_context,
+            DirectPlanLayout::Gray,
+            Some(output_region),
+            |decoder_context, retained| {
+                j2c::build_direct_grayscale_plan(
+                    self.codestream,
+                    &self.header,
+                    retained,
                     decoder_context,
-                    DirectPlanUnsupportedReason::GrayscaleImageWithoutAlpha,
-                );
-            }
-
-            let retained_planning_bytes = decoder_context
-                .operation_control()
-                .baseline(self.retained_planning_bytes()?)?;
-            decoder_context.set_output_region(Some(output_region));
-            let result = j2c::build_direct_grayscale_plan(
-                self.codestream,
-                &self.header,
-                retained_planning_bytes,
-                decoder_context,
-            );
-            decoder_context.set_output_region(None);
-            result
-        })
+                )
+            },
+        )
     }
 
     /// Build an adapter RGB direct device plan without materializing host component planes.
@@ -136,23 +154,19 @@ impl<'a> Image<'a> {
         &self,
         decoder_context: &mut DecoderContext<'a>,
     ) -> Result<J2kDirectColorPlan> {
-        self.with_packet_cache_retry(|| {
-            if !matches!(self.color_space, ColorSpace::RGB) || self.has_alpha {
-                return self.refuse_plan_layout(
+        self.build_direct_plan(
+            decoder_context,
+            DirectPlanLayout::Color,
+            None,
+            |decoder_context, retained| {
+                j2c::build_direct_color_plan(
+                    self.codestream,
+                    &self.header,
+                    retained,
                     decoder_context,
-                    DirectPlanUnsupportedReason::ColorRgbImageWithoutAlpha,
-                );
-            }
-
-            j2c::build_direct_color_plan(
-                self.codestream,
-                &self.header,
-                decoder_context
-                    .operation_control()
-                    .baseline(self.retained_planning_bytes()?)?,
-                decoder_context,
-            )
-        })
+                )
+            },
+        )
     }
 
     /// Build an adapter RGB direct device plan for an output-space region.
@@ -162,26 +176,18 @@ impl<'a> Image<'a> {
         decoder_context: &mut DecoderContext<'a>,
         output_region: (u32, u32, u32, u32),
     ) -> Result<J2kDirectColorPlan> {
-        self.with_packet_cache_retry(|| {
-            if !matches!(self.color_space, ColorSpace::RGB) || self.has_alpha {
-                return self.refuse_plan_layout(
+        self.build_direct_plan(
+            decoder_context,
+            DirectPlanLayout::Color,
+            Some(output_region),
+            |decoder_context, retained| {
+                j2c::build_direct_color_plan(
+                    self.codestream,
+                    &self.header,
+                    retained,
                     decoder_context,
-                    DirectPlanUnsupportedReason::ColorRgbImageWithoutAlpha,
-                );
-            }
-
-            let retained_planning_bytes = decoder_context
-                .operation_control()
-                .baseline(self.retained_planning_bytes()?)?;
-            decoder_context.set_output_region(Some(output_region));
-            let result = j2c::build_direct_color_plan(
-                self.codestream,
-                &self.header,
-                retained_planning_bytes,
-                decoder_context,
-            );
-            decoder_context.set_output_region(None);
-            result
-        })
+                )
+            },
+        )
     }
 }

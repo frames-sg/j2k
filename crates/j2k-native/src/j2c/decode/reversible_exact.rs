@@ -177,9 +177,7 @@ pub(crate) fn store_integer_bits(integers: &[i32], out: &mut [f32]) {
 
 /// The integers [`store_integer_bits`] kept in `row`.
 #[cfg(feature = "parallel")]
-pub(crate) fn integer_bits(row: &[f32]) -> &[i32] {
-    bytemuck::cast_slice(row)
-}
+pub(crate) use crate::math::stored_i32_bits as integer_bits;
 
 /// Round the integers [`store_integer_bits`] kept in `row` to `f32` in
 /// place: exact up to 2^24, where an integer output clamps what lies past
@@ -382,11 +380,7 @@ impl StreamedSamples {
 /// doesn't prove them exact, so that its decoded coefficients are checked
 /// before each component's transform.
 pub(crate) fn tile_needs_data_check(tile: &Tile<'_>) -> bool {
-    !tile
-        .component_infos
-        .iter()
-        .any(ComponentInfo::requires_exact_integer_decode)
-        && !reversible_range::tile_header_fits_f32(tile)
+    reversible_range::tile_reversible_route(tile) == reversible_range::ReversibleRoute::DataChecked
 }
 
 /// A tile whose inverse RCT runs in integers.

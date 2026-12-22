@@ -3,9 +3,9 @@
 //! CPU output allocation, exact sample conversion, and fallback materialization.
 
 use super::{
-    backend, decode_prepared_plan_samples, size_of, BatchDecodeOptions, BatchGroupInfo,
-    BatchInfrastructureError, BatchLayout, BatchWorker, CpuDecodeParallelism, CpuExecution,
-    CpuPreparedImage, J2kError, Rect, Vec,
+    backend, decode_prepared_native_output, decode_prepared_plan_samples, size_of,
+    BatchDecodeOptions, BatchGroupInfo, BatchInfrastructureError, BatchLayout, BatchWorker,
+    CpuDecodeParallelism, CpuExecution, CpuPreparedImage, J2kError, Rect, Vec,
 };
 
 pub(super) fn ensure_batch_output_within_cap(
@@ -137,10 +137,7 @@ pub(super) fn decode_image_u8<'image>(
     }
 }
 
-/// [`decode_image_u8`] for the only image of a Gray8 group: an image that may
-/// stream or decode its plan decodes its plan, which spreads one component's
-/// code-block rows over every core while nothing else is in flight.
-pub(super) fn decode_lone_gray_u8<'image>(
+pub(super) fn decode_planned_u8<'image>(
     image: &'image CpuPreparedImage,
     options: BatchDecodeOptions,
     info: &BatchGroupInfo,
@@ -149,41 +146,9 @@ pub(super) fn decode_lone_gray_u8<'image>(
     worker: &mut BatchWorker,
     (out, output_bytes): (&mut [u8], usize),
 ) -> Result<(), J2kError> {
-    if matches!(
-        image.cpu_execution(),
-        CpuExecution::StreamedRowsOrPlan { .. }
-    ) {
-        decode_planned_u8(
-            image,
-            options,
-            info,
-            parallelism,
-            context,
-            worker,
-            (out, output_bytes),
-        )
-    } else {
-        decode_image_u8(
-            image,
-            options,
-            info,
-            parallelism,
-            context,
-            worker,
-            (out, output_bytes),
-        )
+    if decode_prepared_native_output(image, info, worker, out)? {
+        return Ok(());
     }
-}
-
-fn decode_planned_u8<'image>(
-    image: &'image CpuPreparedImage,
-    options: BatchDecodeOptions,
-    info: &BatchGroupInfo,
-    parallelism: CpuDecodeParallelism,
-    context: &mut j2k_native::DecoderContext<'image>,
-    worker: &mut BatchWorker,
-    (out, output_bytes): (&mut [u8], usize),
-) -> Result<(), J2kError> {
     if decode_prepared_plan_samples(image, info, worker, out, |sample, precision| {
         u8::try_from(round_unsigned(sample, precision)).unwrap_or(u8::MAX)
     })? {
@@ -195,14 +160,14 @@ fn decode_planned_u8<'image>(
     })
 }
 
-pub(super) fn decode_image_u16<'image>(
+pub(super) fn decode_image_16<'image, T: BatchSample16>(
     image: &'image CpuPreparedImage,
     options: BatchDecodeOptions,
     info: &BatchGroupInfo,
     parallelism: CpuDecodeParallelism,
     context: &mut j2k_native::DecoderContext<'image>,
     worker: &mut BatchWorker,
-    (out, output_bytes): (&mut [u16], usize),
+    (out, output_bytes): (&mut [T], usize),
 ) -> Result<(), J2kError> {
     match image.cpu_execution() {
         CpuExecution::ExceedsDecodeBound => return Err(CpuExecution::decode_bound_error()),
@@ -214,51 +179,24 @@ pub(super) fn decode_image_u16<'image>(
                 parallelism,
                 context,
                 (out, output_bytes),
-                convert_u16_row,
+                convert_16_row::<T>,
             );
         }
         CpuExecution::OffsetPlan { .. } | CpuExecution::ComponentPlanes => {}
     }
-    if decode_prepared_plan_samples(image, info, worker, out, |sample, precision| {
-        u16::try_from(round_unsigned(sample, precision)).unwrap_or(u16::MAX)
-    })? {
-        return Ok(());
-    }
-    let components = image_components(image, options, parallelism, context, output_bytes)?;
-    write_decoded_samples(&components, info, out, |sample, precision| {
-        u16::try_from(round_unsigned(sample, precision)).unwrap_or(u16::MAX)
-    })
-}
-
-pub(super) fn decode_image_i16<'image>(
-    image: &'image CpuPreparedImage,
-    options: BatchDecodeOptions,
-    info: &BatchGroupInfo,
-    parallelism: CpuDecodeParallelism,
-    context: &mut j2k_native::DecoderContext<'image>,
-    worker: &mut BatchWorker,
-    (out, output_bytes): (&mut [i16], usize),
-) -> Result<(), J2kError> {
-    match image.cpu_execution() {
-        CpuExecution::ExceedsDecodeBound => return Err(CpuExecution::decode_bound_error()),
-        CpuExecution::StreamedRows | CpuExecution::StreamedRowsOrPlan { .. } => {
-            return decode_streamed_samples(
-                image,
-                options,
-                info,
-                parallelism,
-                context,
-                (out, output_bytes),
-                convert_i16_row,
-            );
+    let native_output = bytemuck::cast_slice_mut(out);
+    if decode_prepared_native_output(image, info, worker, native_output)? {
+        #[cfg(target_endian = "big")]
+        for word in bytemuck::cast_slice_mut::<T, u16>(out) {
+            *word = u16::from_le(*word);
         }
-        CpuExecution::OffsetPlan { .. } | CpuExecution::ComponentPlanes => {}
+        return Ok(());
     }
-    if decode_prepared_plan_samples(image, info, worker, out, round_signed)? {
+    if decode_prepared_plan_samples(image, info, worker, out, T::from_sample)? {
         return Ok(());
     }
     let components = image_components(image, options, parallelism, context, output_bytes)?;
-    write_decoded_samples(&components, info, out, round_signed)
+    write_decoded_samples(&components, info, out, T::from_sample)
 }
 
 /// Decode `image` through the bounded region decode, which hands over its
@@ -624,51 +562,55 @@ fn convert_u8_row(destination: &mut [u8], stride: usize, samples: &[f32], precis
     );
 }
 
-pub(super) fn convert_u16(sample: f32, precision: u8) -> u16 {
-    u16::try_from(round_unsigned(sample, precision)).unwrap_or(u16::MAX)
+pub(super) trait BatchSample16: bytemuck::Pod {
+    fn from_sample(sample: f32, precision: u8) -> Self;
 }
 
-/// [`convert_u16`] for a row of `samples`, written `stride` apart from the
-/// start of `destination`: the planned route's conversion, sample by sample.
-fn convert_u16_row(destination: &mut [u16], stride: usize, samples: &[f32], precision: u8) {
-    for (destination, &sample) in destination.iter_mut().step_by(stride).zip(samples) {
-        *destination = convert_u16(sample, precision);
+impl BatchSample16 for u16 {
+    fn from_sample(sample: f32, precision: u8) -> Self {
+        Self::try_from(round_unsigned(sample, precision)).unwrap_or(Self::MAX)
     }
 }
 
-/// [`round_signed`] for a row of `samples`, written `stride` apart from the
-/// start of `destination`: the planned route's conversion, sample by sample.
-fn convert_i16_row(destination: &mut [i16], stride: usize, samples: &[f32], precision: u8) {
-    for (destination, &sample) in destination.iter_mut().step_by(stride).zip(samples) {
-        *destination = round_signed(sample, precision);
+impl BatchSample16 for i16 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "sample is rounded only after clamping to the declared signed precision"
+    )]
+    fn from_sample(sample: f32, precision: u8) -> Self {
+        let magnitude_bits = u32::from(precision.saturating_sub(1));
+        let min = -(1_i32 << magnitude_bits);
+        let max = (1_i32 << magnitude_bits) - 1;
+        let sample = f64::from(sample);
+        let rounded = if sample.is_nan() {
+            0
+        } else if sample <= f64::from(min) {
+            min
+        } else if sample >= f64::from(max) {
+            max
+        } else if sample >= 0.0 {
+            (sample + 0.5) as i32
+        } else {
+            (sample - 0.5) as i32
+        };
+        Self::try_from(rounded).unwrap_or(if rounded.is_negative() {
+            Self::MIN
+        } else {
+            Self::MAX
+        })
     }
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "sample is rounded only after clamping to the declared signed precision"
-)]
-pub(super) fn round_signed(sample: f32, precision: u8) -> i16 {
-    let magnitude_bits = u32::from(precision.saturating_sub(1));
-    let min = -(1_i32 << magnitude_bits);
-    let max = (1_i32 << magnitude_bits) - 1;
-    let sample = f64::from(sample);
-    let rounded = if sample.is_nan() {
-        0
-    } else if sample <= f64::from(min) {
-        min
-    } else if sample >= f64::from(max) {
-        max
-    } else if sample >= 0.0 {
-        (sample + 0.5) as i32
-    } else {
-        (sample - 0.5) as i32
-    };
-    i16::try_from(rounded).unwrap_or(if rounded.is_negative() {
-        i16::MIN
-    } else {
-        i16::MAX
-    })
+/// Use the same conversion for streamed rows and reconstructed planes.
+fn convert_16_row<T: BatchSample16>(
+    destination: &mut [T],
+    stride: usize,
+    samples: &[f32],
+    precision: u8,
+) {
+    for (destination, &sample) in destination.iter_mut().step_by(stride).zip(samples) {
+        *destination = T::from_sample(sample, precision);
+    }
 }
 
 #[cfg(test)]

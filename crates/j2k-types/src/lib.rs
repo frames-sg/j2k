@@ -57,7 +57,8 @@ pub use limits::{
     MAX_HTJ2K_CODED_BITPLANES, MAX_JPEG2000_PART1_COMPONENTS, MAX_JPEG2000_PART1_SAMPLE_BIT_DEPTH,
     MAX_QUANTIZATION_EXPONENT, MAX_QUANTIZATION_GUARD_BITS,
 };
-mod move_only;
+#[doc(hidden)]
+pub mod move_only;
 
 mod packetization;
 pub use packetization::{

@@ -6,82 +6,365 @@ use super::super::{
     J2kDirectGrayscalePlan, J2kDirectGrayscaleStep, J2kReferencedClassicPlan,
     J2kReferencedHtj2kPlan, Result, ValidationError,
 };
+use crate::direct_cpu::plan_view::ReferencedPlanView;
 
 #[derive(Clone, Copy)]
-pub(super) enum ReferencedPlanView<'a> {
-    Htj2k(&'a J2kReferencedHtj2kPlan),
-    Classic(&'a J2kReferencedClassicPlan),
+pub(super) struct NativeGrayScratchLayout {
+    pub(super) entropy_bands: usize,
+    pub(super) pyramid_samples: usize,
+    pub(super) level_scratch_samples: usize,
+    pub(super) band_scratch_samples: usize,
 }
 
-impl<'a> ReferencedPlanView<'a> {
-    pub(super) const fn component_count(self) -> usize {
+#[derive(Clone, Copy)]
+pub(super) struct NativeWindowScratchLayout {
+    pub(super) entropy_bands: usize,
+    pub(super) workspace_samples: usize,
+    pub(super) metadata_bytes: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum NativeScratchLayout {
+    Gray(NativeGrayScratchLayout),
+    Rgb {
+        components: [NativeGrayScratchLayout; 3],
+        pack_scratch_samples: usize,
+    },
+    Windowed {
+        components: [NativeWindowScratchLayout; 3],
+        component_count: usize,
+    },
+}
+
+impl NativeScratchLayout {
+    pub(super) const fn component_count(&self) -> usize {
         match self {
-            Self::Htj2k(J2kReferencedHtj2kPlan::Grayscale { .. })
-            | Self::Classic(J2kReferencedClassicPlan::Grayscale { .. }) => 1,
-            Self::Htj2k(J2kReferencedHtj2kPlan::Color { .. })
-            | Self::Classic(J2kReferencedClassicPlan::Color { .. }) => 3,
-            Self::Htj2k(J2kReferencedHtj2kPlan::Rgba { .. })
-            | Self::Classic(J2kReferencedClassicPlan::Rgba { .. }) => 4,
+            Self::Gray(_) => 1,
+            Self::Rgb { .. } => 3,
+            Self::Windowed {
+                component_count, ..
+            } => *component_count,
         }
     }
 
-    pub(super) fn tile_count(self) -> usize {
+    pub(super) const fn plane_count(&self) -> usize {
         match self {
-            Self::Htj2k(plan) => plan.tiles().len(),
-            Self::Classic(plan) => plan.tiles().len(),
+            Self::Gray(_) => 1,
+            Self::Rgb { .. } => 4,
+            Self::Windowed {
+                component_count, ..
+            } => *component_count,
         }
     }
 
-    pub(super) fn output_dimensions(self) -> (u32, u32) {
-        let rect = match self {
-            Self::Htj2k(plan) => plan.output_rect(),
-            Self::Classic(plan) => plan.output_rect(),
-        };
-        (rect.width(), rect.height())
-    }
-
-    pub(super) fn component_plan(
-        self,
-        tile_index: usize,
-        component_index: usize,
-    ) -> Result<&'a J2kDirectGrayscalePlan> {
+    pub(super) const fn plane_samples(&self, index: usize) -> Option<usize> {
         match self {
-            Self::Htj2k(plan) => match plan {
-                J2kReferencedHtj2kPlan::Grayscale { .. } if component_index == 0 => plan
-                    .tiles()
-                    .get(tile_index)
-                    .and_then(crate::J2kReferencedTilePlan::grayscale_geometry),
-                J2kReferencedHtj2kPlan::Color { .. } => plan
-                    .tiles()
-                    .get(tile_index)
-                    .and_then(crate::J2kReferencedTilePlan::color_geometry)
-                    .and_then(|geometry| geometry.component_plans.get(component_index)),
-                J2kReferencedHtj2kPlan::Rgba { .. } => plan
-                    .tiles()
-                    .get(tile_index)
-                    .and_then(crate::J2kReferencedTilePlan::rgba_geometry)
-                    .and_then(|geometry| geometry.component_plans.get(component_index)),
-                J2kReferencedHtj2kPlan::Grayscale { .. } => None,
+            Self::Gray(component) if index == 0 => Some(component.pyramid_samples),
+            Self::Rgb {
+                components,
+                pack_scratch_samples,
+            } => match index {
+                0..=2 => Some(components[index].pyramid_samples),
+                3 => Some(*pack_scratch_samples),
+                _ => None,
             },
-            Self::Classic(plan) => match plan {
-                J2kReferencedClassicPlan::Grayscale { .. } if component_index == 0 => plan
-                    .tiles()
-                    .get(tile_index)
-                    .and_then(crate::J2kReferencedTilePlan::grayscale_geometry),
-                J2kReferencedClassicPlan::Color { .. } => plan
-                    .tiles()
-                    .get(tile_index)
-                    .and_then(crate::J2kReferencedTilePlan::color_geometry)
-                    .and_then(|geometry| geometry.component_plans.get(component_index)),
-                J2kReferencedClassicPlan::Rgba { .. } => plan
-                    .tiles()
-                    .get(tile_index)
-                    .and_then(crate::J2kReferencedTilePlan::rgba_geometry)
-                    .and_then(|geometry| geometry.component_plans.get(component_index)),
-                J2kReferencedClassicPlan::Grayscale { .. } => None,
-            },
+            Self::Gray(_) => None,
+            Self::Windowed {
+                components,
+                component_count,
+            } => {
+                if index < *component_count {
+                    Some(components[index].workspace_samples)
+                } else {
+                    None
+                }
+            }
         }
-        .ok_or_else(|| DecodingError::CodeBlockDecodeFailure.into())
+    }
+
+    pub(super) const fn band_count(&self, component: usize) -> Option<usize> {
+        match self {
+            Self::Gray(layout) if component == 0 => Some(layout.entropy_bands + 2),
+            Self::Rgb { components, .. } if component < 3 => {
+                Some(components[component].entropy_bands + 2)
+            }
+            Self::Windowed {
+                components,
+                component_count,
+            } if component < *component_count => Some(components[component].entropy_bands),
+            _ => None,
+        }
+    }
+
+    pub(super) const fn metadata_bytes(&self) -> usize {
+        match self {
+            Self::Windowed {
+                components,
+                component_count,
+            } => {
+                let mut total = 0usize;
+                let mut index = 0usize;
+                while index < *component_count {
+                    total = total.saturating_add(components[index].metadata_bytes);
+                    index += 1;
+                }
+                total
+            }
+            Self::Gray(_) | Self::Rgb { .. } => 0,
+        }
+    }
+}
+
+/// One owner shape used by accounting, retained-buffer normalization, and
+/// reservation. Keeping target lookup here makes all three phases size the
+/// same component, band, and plane owners.
+#[derive(Clone, Copy)]
+pub(super) struct ReferencedScratchLayout<'a> {
+    plan: ReferencedPlanView<'a>,
+    native: Option<&'a NativeScratchLayout>,
+}
+
+impl<'a> ReferencedScratchLayout<'a> {
+    pub(super) const fn new(
+        plan: ReferencedPlanView<'a>,
+        native: Option<&'a NativeScratchLayout>,
+    ) -> Self {
+        Self { plan, native }
+    }
+
+    pub(super) fn component_count(self) -> usize {
+        self.native.map_or_else(
+            || self.plan.component_count(),
+            NativeScratchLayout::component_count,
+        )
+    }
+
+    pub(super) fn plane_count(self) -> usize {
+        self.native
+            .map_or_else(|| self.component_count(), NativeScratchLayout::plane_count)
+    }
+
+    #[inline]
+    pub(super) fn band_count(self, component_index: usize) -> Result<usize> {
+        self.native.map_or_else(
+            || referenced_component_band_count(self.plan, component_index),
+            |native| {
+                native
+                    .band_count(component_index)
+                    .ok_or_else(|| DecodingError::CodeBlockDecodeFailure.into())
+            },
+        )
+    }
+
+    #[inline]
+    pub(super) fn band_samples(self, component_index: usize, band_index: usize) -> Result<usize> {
+        match self.native {
+            Some(NativeScratchLayout::Windowed { .. }) => {
+                native_window_band_target(self.plan, component_index, band_index)
+            }
+            Some(native) => native_band_target(
+                self.plan.component_plan(0, component_index)?,
+                native,
+                component_index,
+                band_index,
+            ),
+            None => referenced_band_target(self.plan, component_index, band_index),
+        }
+    }
+
+    #[inline]
+    pub(super) fn plane_samples(self, plane_index: usize) -> Result<usize> {
+        match self.native {
+            Some(native) => native
+                .plane_samples(plane_index)
+                .ok_or_else(|| DecodingError::CodeBlockDecodeFailure.into()),
+            None => referenced_component_plane_len(self.plan, plane_index),
+        }
+    }
+
+    pub(super) const fn is_native(self) -> bool {
+        self.native.is_some()
+    }
+
+    /// A full native component keeps its last two band buffers as IDWT scratch.
+    pub(super) const fn is_pyramid_scratch(self, band: usize, band_count: usize) -> bool {
+        self.is_native() && !self.is_windowed() && band >= band_count.saturating_sub(2)
+    }
+
+    pub(super) const fn is_windowed(self) -> bool {
+        matches!(self.native, Some(NativeScratchLayout::Windowed { .. }))
+    }
+}
+
+pub(super) fn native_window_scratch_layout(
+    plan: ReferencedPlanView<'_>,
+) -> Result<Option<NativeScratchLayout>> {
+    let component_count = plan.component_count();
+    if component_count == 0 || component_count > 3 || plan.tile_count() == 0 {
+        return Ok(None);
+    }
+    let empty = NativeWindowScratchLayout {
+        entropy_bands: 0,
+        workspace_samples: 0,
+        metadata_bytes: 0,
+    };
+    let mut layouts = [empty; 3];
+    for (component_index, current) in layouts.iter_mut().enumerate().take(component_count) {
+        for tile_index in 0..plan.tile_count() {
+            let component = plan.component_plan(tile_index, component_index)?;
+            let Some(size) =
+                crate::j2c::idwt::window::WindowedLinePlan::direct_scratch_size(component)?
+            else {
+                return Ok(None);
+            };
+            let mut entropy_bands = 0usize;
+            for_each_entropy_band_target(component, |_, _| {
+                entropy_bands = entropy_bands
+                    .checked_add(1)
+                    .ok_or(ValidationError::ImageTooLarge)?;
+                Ok(())
+            })?;
+            current.entropy_bands = current.entropy_bands.max(entropy_bands);
+            current.workspace_samples = current.workspace_samples.max(size.samples);
+            current.metadata_bytes = current.metadata_bytes.max(size.metadata_bytes);
+        }
+    }
+    Ok(Some(NativeScratchLayout::Windowed {
+        components: layouts,
+        component_count,
+    }))
+}
+
+pub(super) fn native_window_band_target(
+    plan: ReferencedPlanView<'_>,
+    component_index: usize,
+    band_index: usize,
+) -> Result<usize> {
+    let mut maximum = None;
+    for tile_index in 0..plan.tile_count() {
+        let component = plan.component_plan(tile_index, component_index)?;
+        for_each_entropy_band_target(component, |index, len| {
+            if index == band_index {
+                maximum = Some(maximum.map_or(len, |current: usize| current.max(len)));
+            }
+            Ok(())
+        })?;
+    }
+    maximum.ok_or_else(|| DecodingError::CodeBlockDecodeFailure.into())
+}
+
+pub(super) fn native_gray_scratch_layout(
+    component: &J2kDirectGrayscalePlan,
+    finish: crate::direct_cpu::component::NativeGrayFinish<'_>,
+    parallel: bool,
+) -> Result<NativeScratchLayout> {
+    native_component_scratch_layout(component, finish, parallel).map(NativeScratchLayout::Gray)
+}
+
+#[expect(
+    clippy::similar_names,
+    reason = "three RGB component plans and their shared layout use indexed names"
+)]
+pub(super) fn native_rgb_scratch_layout(
+    rgb: crate::direct_cpu::ReferencedNativeRgb<'_>,
+    parallel: bool,
+) -> Result<NativeScratchLayout> {
+    let [component0, component1, component2] = rgb.color.component_plans.as_slice() else {
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
+    };
+    let components = [component0, component1, component2];
+    let mut layouts =
+        [native_component_scratch_layout(components[0], rgb.finishes[0], parallel)?; 3];
+    for index in 1..3 {
+        layouts[index] =
+            native_component_scratch_layout(components[index], rgb.finishes[index], parallel)?;
+    }
+    let steps = rgb.finishes.map(|finish| *finish.idwt);
+    let pack_scratch_samples = crate::image::direct_rgb_pack_scratch_elements(&steps, parallel)?;
+    Ok(NativeScratchLayout::Rgb {
+        components: layouts,
+        pack_scratch_samples,
+    })
+}
+
+fn native_component_scratch_layout(
+    component: &J2kDirectGrayscalePlan,
+    finish: crate::direct_cpu::component::NativeGrayFinish<'_>,
+    parallel: bool,
+) -> Result<NativeGrayScratchLayout> {
+    let mut entropy_bands = 0usize;
+    for_each_entropy_band_target(component, |_, _| {
+        entropy_bands = entropy_bands
+            .checked_add(1)
+            .ok_or(ValidationError::ImageTooLarge)?;
+        Ok(())
+    })?;
+    let pyramid_samples = checked_area(finish.idwt.ll.width(), finish.idwt.ll.height())?;
+    let pack_scratch = crate::j2c::idwt::direct_gray_pack_scratch_elements(finish.idwt, parallel)?;
+    let band_scratch_bytes = component_banded_idwt_scratch_bytes(component, parallel)?;
+    let mut band_scratch_samples = band_scratch_bytes
+        .checked_div(core::mem::size_of::<f32>())
+        .ok_or(ValidationError::ImageTooLarge)?;
+    let mut inner = None;
+    let mut outer = None;
+    for step in finish.prefix.iter().filter_map(|step| match step {
+        J2kDirectGrayscaleStep::Idwt(step) => Some(step),
+        _ => None,
+    }) {
+        inner = outer;
+        outer = Some(step.rect);
+    }
+    if let (Some(inner), Some(outer)) = (inner, outer) {
+        if let Some(pair) =
+            crate::j2c::idwt::gray_pyramid_pair_scratch_elements(inner, outer, parallel)?
+        {
+            band_scratch_samples = band_scratch_samples.max(pair);
+        }
+    }
+    Ok(NativeGrayScratchLayout {
+        entropy_bands,
+        pyramid_samples,
+        level_scratch_samples: pyramid_samples.max(pack_scratch),
+        band_scratch_samples,
+    })
+}
+
+pub(super) fn native_band_target(
+    component: &J2kDirectGrayscalePlan,
+    layout: &NativeScratchLayout,
+    component_index: usize,
+    band_index: usize,
+) -> Result<usize> {
+    let mut target = None;
+    for_each_entropy_band_target(component, |index, len| {
+        if index == band_index {
+            target = Some(len);
+        }
+        Ok(())
+    })?;
+    if let Some(target) = target {
+        return Ok(target);
+    }
+    match layout {
+        NativeScratchLayout::Gray(component) if component_index == 0 => {
+            match band_index.checked_sub(component.entropy_bands) {
+                Some(0) => Ok(component.level_scratch_samples),
+                Some(1) => Ok(component.band_scratch_samples),
+                _ => Err(DecodingError::CodeBlockDecodeFailure.into()),
+            }
+        }
+        NativeScratchLayout::Rgb { components, .. } if component_index < 3 => {
+            let component = &components[component_index];
+            match band_index.checked_sub(component.entropy_bands) {
+                Some(0) => Ok(component.level_scratch_samples),
+                Some(1) => Ok(component.band_scratch_samples),
+                _ => Err(DecodingError::CodeBlockDecodeFailure.into()),
+            }
+        }
+        NativeScratchLayout::Windowed { .. } => Err(DecodingError::CodeBlockDecodeFailure.into()),
+        NativeScratchLayout::Gray(_) | NativeScratchLayout::Rgb { .. } => {
+            Err(DecodingError::CodeBlockDecodeFailure.into())
+        }
     }
 }
 
@@ -185,6 +468,38 @@ fn for_each_staged_band_target(
     Ok(())
 }
 
+fn for_each_entropy_band_target(
+    plan: &J2kDirectGrayscalePlan,
+    mut visit: impl FnMut(usize, usize) -> Result<()>,
+) -> Result<()> {
+    let mut band_index = 0usize;
+    let mut previous_entropy_band = None;
+    for step in &plan.steps {
+        let (target_len, entropy_band) = match step {
+            J2kDirectGrayscaleStep::ClassicSubBand(sub_band) => (
+                Some(checked_area(sub_band.width, sub_band.height)?),
+                Some(sub_band.band_id),
+            ),
+            J2kDirectGrayscaleStep::HtSubBand(sub_band) => (
+                Some(checked_area(sub_band.width, sub_band.height)?),
+                Some(sub_band.band_id),
+            ),
+            J2kDirectGrayscaleStep::Idwt(_) | J2kDirectGrayscaleStep::Store(_) => (None, None),
+        };
+        if entropy_band.is_some() && entropy_band == previous_entropy_band {
+            continue;
+        }
+        if let Some(target_len) = target_len {
+            visit(band_index, target_len)?;
+            band_index = band_index
+                .checked_add(1)
+                .ok_or(ValidationError::ImageTooLarge)?;
+        }
+        previous_entropy_band = entropy_band;
+    }
+    Ok(())
+}
+
 pub(super) fn referenced_temporary_workspace_bytes(
     plan: ReferencedPlanView<'_>,
     parallel: bool,
@@ -211,6 +526,21 @@ pub(super) fn referenced_temporary_workspace_bytes(
         .max(idwt)
         .max(ht_dispatch)
         .max(classic_dispatch))
+}
+
+pub(super) fn referenced_entropy_temporary_workspace_bytes(
+    plan: ReferencedPlanView<'_>,
+    parallel: bool,
+) -> Result<usize> {
+    let classic = max_referenced_dimensions(plan, false).map_or(Ok(0), |(width, height)| {
+        bitplane::classic_decode_workspace_bytes(width, height)
+    })?;
+    let ht = max_referenced_dimensions(plan, true).map_or(Ok(0), |(width, height)| {
+        ht_block_decode::ht_decode_workspace_bytes(width, height)
+    })?;
+    let ht_dispatch = referenced_parallel_ht_dispatch_bytes(plan, parallel)?;
+    let classic_dispatch = referenced_parallel_classic_dispatch_bytes(plan, parallel)?;
+    Ok(classic.max(ht).max(ht_dispatch).max(classic_dispatch))
 }
 
 /// Row-dispatch bytes of parallel referenced classic execution. Classic

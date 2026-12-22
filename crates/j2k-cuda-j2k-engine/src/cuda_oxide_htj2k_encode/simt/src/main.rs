@@ -37,10 +37,7 @@ const HT_MAX_CODEBLOCK_SAMPLES: u32 = 4096;
 const HT_COMPACT_ASSEMBLE_FLAG: u32 = 0x8000_0000;
 const HT_COMPACT_LENGTH_MASK: u32 = 0x7fff;
 
-const SIGPROP_SPREAD_MASKS: [u32; 16] = [
-    0x33, 0x76, 0xEC, 0xC8, 0x330, 0x760, 0xEC0, 0xC80, 0x3300, 0x7600, 0xEC00, 0xC800, 0x33000,
-    0x76000, 0xEC000, 0xC8000,
-];
+use j2k_codec_math::htj2k::SIGPROP_SPREAD_MASKS;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

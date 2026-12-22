@@ -35,6 +35,39 @@ pub(in crate::j2c) const MU_THIS: u32 = 1 << 20;
 pub(in crate::j2c) const PI_THIS: u32 = 1 << 21;
 /// All four rows' `PI_THIS` bits.
 pub(in crate::j2c) const PI_ALL: u32 = PI_THIS | PI_THIS << 3 | PI_THIS << 6 | PI_THIS << 9;
+/// Bit 0 of each of a stripe's four row windows.
+pub(in crate::j2c) const ROW_BITS: u32 = 0x249;
+
+/// Rows neither significant nor coded in this bitplane's significance pass.
+#[expect(clippy::inline_always, reason = "Tier-1 coefficient-loop hot path")]
+#[inline(always)]
+pub(in crate::j2c) fn uncoded_rows(own: u32) -> u32 {
+    !(own >> SIGMA_THIS.trailing_zeros() | own >> PI_THIS.trailing_zeros()) & ROW_BITS
+}
+
+/// Uncoded rows with a significant neighbour.
+#[expect(clippy::inline_always, reason = "Tier-1 coefficient-loop hot path")]
+#[inline(always)]
+pub(in crate::j2c) fn propagation_rows(own: u32) -> u32 {
+    let any_in_row = own | own >> 1 | own >> 2;
+    let neighbors = any_in_row | any_in_row >> 6 | own >> 3 | own >> 5;
+    neighbors & uncoded_rows(own)
+}
+
+/// Flag and top-row coefficient indices of column 0 in `stripe`, and the
+/// [`ROW_BITS`] of the rows the stripe holds.
+pub(in crate::j2c) fn stripe_start(
+    height: usize,
+    row_stride: usize,
+    stripe_index: usize,
+) -> (usize, usize, u32) {
+    let rows = (height - 4 * stripe_index).min(4);
+    (
+        (stripe_index + 1) * row_stride + 1,
+        (4 * stripe_index + 1) * row_stride + 1,
+        ROW_BITS & ((1 << (3 * rows)) - 1),
+    )
+}
 
 /// Zero-coding context label for a row-aligned 3x3 window (bits 0-8, the
 /// centre ignored), derived from the byte-indexed Table D.1 lookups.

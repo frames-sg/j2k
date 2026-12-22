@@ -113,8 +113,8 @@ change.
 j2k-codec-math -> j2k-types
 j2k -> j2k-core, j2k-native, j2k-types
 j2k-native -> j2k-codec-math, j2k-types, j2k-profile
-j2k-test-support -> j2k-codec-math, j2k-core, j2k-native, j2k-types
-j2k-transcode-test-support -> j2k-codec-math, j2k-jpeg, j2k-test-support, j2k-transcode, j2k-types
+j2k-test-support -> j2k-codec-math, j2k-core, j2k, j2k-jpeg, j2k-native, j2k-types
+j2k-transcode-test-support -> j2k-codec-math, j2k-jpeg, j2k-native, j2k-test-support, j2k-transcode, j2k-types
 j2k-cuda -> j2k-core, j2k-cuda-j2k-engine, j2k-cuda-runtime, j2k, j2k-native, j2k-profile
 j2k-metal -> j2k-codec-math, j2k-core, j2k, j2k-native, j2k-metal-support, j2k-profile, j2k-types
 j2k-jpeg -> j2k-codec-math, j2k-core, j2k-profile
@@ -123,7 +123,7 @@ j2k-jpeg-metal -> j2k-core, j2k-jpeg, j2k-metal-support, j2k-profile
 j2k-tilecodec -> j2k-core
 j2k-compare -> j2k-core, j2k, j2k-native, j2k-test-support
 j2k-t803 -> j2k, j2k-codec-math, j2k-compare, j2k-core, j2k-cuda, j2k-cuda-runtime, j2k-metal, j2k-native
-j2k-transcode -> j2k-codec-math, j2k-core, j2k, j2k-native, j2k-jpeg, j2k-profile
+j2k-transcode -> j2k-codec-math, j2k-core, j2k, j2k-native, j2k-jpeg, j2k-profile, j2k-types
 j2k-metal-support -> j2k-core
 j2k-cuda-runtime -> j2k-core
 j2k-cuda-j2k-engine -> j2k-codec-math, j2k-core, j2k-cuda-runtime, j2k-types
@@ -165,6 +165,15 @@ Supported inputs prepare one of two immutable plans owned by `j2k`:
 Both refer to the original `Arc<[u8]>` by offset, so sessions can reuse them
 without parsing or copying the codestream again. Other inputs keep only
 metadata and use the general CPU decoder.
+
+For reversible grayscale and RGB, the prepared CPU decoder reads the stored
+block ranges and reconstructs compatible components with the native wavelet
+decoder. On a full single-tile image, including a whole reduced image, the
+last wavelet level can write native samples directly into the caller's
+interleaved or planar output. For a region the native row decoder reconstructs
+the requested window and its wavelet halo. A request covering several tiles
+places their rows in the same output and reuses scratch between tiles. Batch
+admission accounts for the selected reconstruction and its live buffers.
 
 ### Scheduling
 

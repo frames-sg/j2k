@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::{DecodeSettings, J2kError};
-use j2k_core::{Colorspace, Downscale, Info};
+use j2k_core::Downscale;
 
 pub(crate) use j2k_native::{Bitmap, ColorSpace, DecodedComponents, Image, RawBitmap};
 
@@ -64,35 +64,4 @@ pub(crate) fn image_at_scale(
         return image(bytes, settings, None);
     }
     image_with_reduction(bytes, settings, levels)
-}
-
-pub(crate) fn inspect_info(bytes: &[u8]) -> Result<Info, J2kError> {
-    let image = image(bytes, DecodeSettings::strict(), None)?;
-    Ok(inspect_info_from_image(&image))
-}
-
-/// The summary of `image`, a native image at full resolution, as the header
-/// parser reports it: `dimensions` is the image area, not the smaller grid
-/// decodes write when every component shares one sampling.
-pub(crate) fn inspect_info_from_image(image: &Image<'_>) -> Info {
-    let components = image.color_space().num_channels() + u16::from(image.has_alpha());
-    Info {
-        dimensions: image.image_area_size(),
-        components,
-        colorspace: map_colorspace(image.color_space()),
-        bit_depth: image.original_bit_depth(),
-        tile_layout: None,
-        coded_unit_layout: None,
-        restart_interval: None,
-        resolution_levels: 1,
-    }
-}
-
-pub(crate) fn map_colorspace(color_space: &ColorSpace) -> Colorspace {
-    match color_space {
-        ColorSpace::Gray => Colorspace::SGray,
-        ColorSpace::RGB => Colorspace::Rgb,
-        ColorSpace::CMYK => Colorspace::Cmyk,
-        ColorSpace::Unknown { .. } | ColorSpace::Icc { .. } => Colorspace::IccTagged,
-    }
 }

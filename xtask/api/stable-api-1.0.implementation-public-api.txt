@@ -180,17 +180,21 @@ pub use j2k::PrequantizedHtj2k97Subband
 
 ```text
 #[non_exhaustive] pub enum j2k_core::HtGpuJobChunkPlanError
+impl core::ops::drop::Drop for j2k_core::RetainedBatchPoolLease
 impl j2k_core::BatchAllocationBudget
 impl j2k_core::BatchAllocationRequest
 impl j2k_core::HostAllocationBudget
 impl j2k_core::HostAllocationError
 impl j2k_core::HostAllocationLimitError
 impl j2k_core::HostPhaseBudget
+impl j2k_core::HostPhaseError
 impl j2k_core::HtGpuJobChunk
 impl j2k_core::HtGpuJobChunkEntry
 impl j2k_core::HtGpuJobChunkLimits
 impl j2k_core::HtGpuJobChunkPlan
 impl j2k_core::HtGpuJobChunkRequest
+impl j2k_core::RetainedBatchPoolLease
+impl j2k_core::RetainedBatchPools
 impl j2k_core::accelerator::GpuAbi for f32
 impl j2k_core::accelerator::GpuAbi for f64
 impl j2k_core::accelerator::GpuAbi for i16
@@ -201,6 +205,7 @@ impl j2k_core::accelerator::GpuAbi for u16
 impl j2k_core::accelerator::GpuAbi for u32
 impl j2k_core::accelerator::GpuAbi for u64
 impl j2k_core::accelerator::GpuAbi for u8
+impl<'a, J, R> j2k_core::DynamicBatchJobs<'a, J, R>
 impl<'a, T> j2k_core::ImageDecode<'a> for T where T: j2k_core::CpuBackedImageDecode<'a>, <<T as j2k_core::CpuBackedImageDecode>::Cpu as j2k_core::ImageCodec>::Error: core::convert::Into<<T as j2k_core::ImageCodec>::Error>
 impl<T, E> j2k_core::DeviceSubmission for j2k_core::ReadySubmission<T, E>
 impl<T, E> j2k_core::ReadySubmission<T, E>
@@ -238,6 +243,7 @@ pub const fn j2k_core::HtGpuJobChunkRequest::descriptor_bytes(self) -> usize
 pub const fn j2k_core::HtGpuJobChunkRequest::new(usize, u8, usize, usize) -> Self
 pub const fn j2k_core::HtGpuJobChunkRequest::payload_bytes(self) -> usize
 pub const fn j2k_core::HtGpuJobChunkRequest::source_index(self) -> usize
+pub const fn j2k_core::RetainedBatchPools::new(&'static str, usize) -> Self
 pub const fn j2k_core::host_capacity_bytes<T>(usize) -> usize
 pub const fn j2k_core::validate_cuda_surface_backend_request(j2k_core::BackendRequest) -> core::result::Result<(), j2k_core::BackendRequest>
 pub const i16::NAME: &'static str
@@ -290,6 +296,11 @@ pub fn j2k_core::CpuBackedImageDecode::inspect_cpu(&'a [u8]) -> core::result::Re
 pub fn j2k_core::CpuBackedImageDecode::map_cpu_outcome(j2k_core::DecodeOutcome<<Self::Cpu as j2k_core::ImageCodec>::Warning>) -> j2k_core::DecodeOutcome<Self::Warning>
 pub fn j2k_core::CpuBackedImageDecode::parse_cpu(&'a [u8]) -> core::result::Result<Self::View, Self::Error>
 pub fn j2k_core::DeviceSubmitSession::record_submit(&mut self)
+pub fn j2k_core::DynamicBatchJobs<'a, J, R>::claim(&self) -> core::option::Option<j2k_core::DynamicBatchClaim<'a, J, R>>
+pub fn j2k_core::DynamicBatchJobs<'a, J, R>::fail(&self, usize, j2k_core::BatchInfrastructureError)
+pub fn j2k_core::DynamicBatchJobs<'a, J, R>::finish(self) -> core::result::Result<(), j2k_core::BatchInfrastructureError>
+pub fn j2k_core::DynamicBatchJobs<'a, J, R>::has_unclaimed(&self) -> bool
+pub fn j2k_core::DynamicBatchJobs<'a, J, R>::new(&'a mut [J], &'a mut [R], usize) -> core::result::Result<Self, j2k_core::BatchInfrastructureError>
 pub fn j2k_core::HostAllocationBudget::account_bytes(&mut self, usize) -> core::result::Result<(), j2k_core::HostAllocationLimitError>
 pub fn j2k_core::HostAllocationBudget::account_capacity<T>(&mut self, usize) -> core::result::Result<usize, j2k_core::HostAllocationLimitError>
 pub fn j2k_core::HostAllocationBudget::account_vec<T>(&mut self, &alloc::vec::Vec<T>) -> core::result::Result<usize, j2k_core::HostAllocationLimitError>
@@ -313,18 +324,26 @@ pub fn j2k_core::HostPhaseBudget::try_vec_reserve<T>(&mut self, &mut alloc::vec:
 pub fn j2k_core::HostPhaseBudget::try_vec_with_capacity<T>(&mut self, usize) -> core::result::Result<alloc::vec::Vec<T>, j2k_core::HostPhaseError>
 pub fn j2k_core::HostPhaseBudget::try_vec_with_capacity_named<T>(&mut self, usize, &'static str) -> core::result::Result<alloc::vec::Vec<T>, j2k_core::HostPhaseError>
 pub fn j2k_core::HostPhaseBudget::with_live_bytes(&'static str, usize) -> core::result::Result<Self, j2k_core::HostPhaseError>
+pub fn j2k_core::HostPhaseError::map<T>(self, impl core::ops::function::FnOnce(usize, &'static str) -> T, impl core::ops::function::FnOnce(usize, usize, &'static str) -> T) -> T
 pub fn j2k_core::HtGpuJobChunkPlan::chunk_entries(&self, usize) -> core::option::Option<&[j2k_core::HtGpuJobChunkEntry]>
 pub fn j2k_core::HtGpuJobChunkPlan::chunks(&self) -> &[j2k_core::HtGpuJobChunk]
 pub fn j2k_core::HtGpuJobChunkPlan::entries(&self) -> &[j2k_core::HtGpuJobChunkEntry]
 pub fn j2k_core::HtGpuJobChunkPlan::retained_host_bytes(&self) -> usize
 pub fn j2k_core::ReadySubmission<T, E>::from_result(core::result::Result<T, E>) -> Self
 pub fn j2k_core::ReadySubmission<T, E>::wait(self) -> core::result::Result<Self::Output, Self::Error>
+pub fn j2k_core::RetainedBatchPoolLease::drop(&mut self)
+pub fn j2k_core::RetainedBatchPoolLease::from_pool(rayon_core::thread_pool::ThreadPool) -> Self
+pub fn j2k_core::RetainedBatchPoolLease::pool(&self) -> core::option::Option<&rayon_core::thread_pool::ThreadPool>
+pub fn j2k_core::RetainedBatchPools::checkout(&'static self) -> core::option::Option<j2k_core::RetainedBatchPoolLease>
 pub fn j2k_core::adapter_error_is_buffer_error(&impl j2k_core::AdapterErrorParts) -> bool
 pub fn j2k_core::adapter_error_is_not_implemented(&impl j2k_core::AdapterErrorParts) -> bool
 pub fn j2k_core::adapter_error_is_truncated(&impl j2k_core::AdapterErrorParts) -> bool
 pub fn j2k_core::adapter_error_is_unsupported(&impl j2k_core::AdapterErrorParts) -> bool
+pub fn j2k_core::batch_pool_threads() -> usize
 pub fn j2k_core::checked_batch_count_product(usize, usize, &'static str) -> core::result::Result<usize, j2k_core::BatchInfrastructureError>
 pub fn j2k_core::checked_batch_count_sum(impl core::iter::traits::collect::IntoIterator<Item = usize>, &'static str) -> core::result::Result<usize, j2k_core::BatchInfrastructureError>
+pub fn j2k_core::checked_batch_size_product(usize, usize, &'static str, usize) -> core::result::Result<usize, j2k_core::BatchInfrastructureError>
+pub fn j2k_core::checked_batch_size_sum(usize, usize, &'static str, usize) -> core::result::Result<usize, j2k_core::BatchInfrastructureError>
 pub fn j2k_core::checked_host_phase_product(&[usize], &'static str) -> core::result::Result<usize, j2k_core::HostPhaseError>
 pub fn j2k_core::checked_host_phase_sum(&[usize], &'static str) -> core::result::Result<usize, j2k_core::HostPhaseError>
 pub fn j2k_core::checked_surface_len((u32, u32), usize, usize, &'static str) -> core::result::Result<(usize, usize), j2k_core::BufferError>
@@ -345,6 +364,7 @@ pub fn j2k_core::try_host_vec_filled<T: core::clone::Clone>(usize, T) -> core::r
 pub fn j2k_core::try_host_vec_from_slice<T: core::marker::Copy>(&[T]) -> core::result::Result<alloc::vec::Vec<T>, j2k_core::HostAllocationError>
 pub fn j2k_core::try_host_vec_resize<T: core::clone::Clone>(&mut alloc::vec::Vec<T>, usize, T) -> core::result::Result<(), j2k_core::HostAllocationError>
 pub fn j2k_core::try_host_vec_with_capacity<T>(usize) -> core::result::Result<alloc::vec::Vec<T>, j2k_core::HostAllocationError>
+pub fn j2k_core::validate_ordered_result_count(usize, usize) -> core::result::Result<(), j2k_core::BatchInfrastructureError>
 pub fn j2k_core::validate_strided_output_buffer((u32, u32), usize, usize, j2k_core::PixelFormat) -> core::result::Result<(), j2k_core::BufferError>
 pub fn u16::as_bytes(&Self) -> &[u8]
 pub fn u16::slice_as_bytes(&[Self]) -> &[u8]
@@ -358,6 +378,11 @@ pub fn u64::slice_as_bytes_mut(&mut [Self]) -> &mut [u8]
 pub fn u8::as_bytes(&Self) -> &[u8]
 pub fn u8::slice_as_bytes(&[Self]) -> &[u8]
 pub fn u8::slice_as_bytes_mut(&mut [Self]) -> &mut [u8]
+pub j2k_core::DynamicBatchClaim::index: usize
+pub j2k_core::DynamicBatchClaim::jobs: &'a mut [J]
+pub j2k_core::DynamicBatchClaim::results: &'a mut [R]
+pub j2k_core::DynamicBatchClaim::start: usize
+pub j2k_core::DynamicBatchClaim::unclaimed: usize
 pub j2k_core::HostPhaseError::AllocationFailed
 pub j2k_core::HostPhaseError::AllocationFailed::requested_bytes: usize
 pub j2k_core::HostPhaseError::AllocationFailed::what: &'static str
@@ -384,8 +409,12 @@ pub j2k_core::HtGpuJobPassBucket::SigProp
 pub macro j2k_core::__j2k_fnv1a64_bytes!
 pub macro j2k_core::__j2k_fnv1a64_init!
 pub macro j2k_core::__j2k_fnv1a64_update!
+pub macro j2k_core::forward_image_decode_methods!
+pub macro j2k_core::forward_tile_submit_methods!
 pub struct j2k_core::BatchAllocationBudget
 pub struct j2k_core::BatchAllocationRequest
+pub struct j2k_core::DynamicBatchClaim<'a, J, R>
+pub struct j2k_core::DynamicBatchJobs<'a, J, R>
 pub struct j2k_core::HostAllocationBudget
 pub struct j2k_core::HostAllocationError
 pub struct j2k_core::HostAllocationLimitError
@@ -396,6 +425,8 @@ pub struct j2k_core::HtGpuJobChunkLimits
 pub struct j2k_core::HtGpuJobChunkPlan
 pub struct j2k_core::HtGpuJobChunkRequest
 pub struct j2k_core::ReadySubmission<T, E>(_)
+pub struct j2k_core::RetainedBatchPoolLease
+pub struct j2k_core::RetainedBatchPools
 pub trait j2k_core::CpuBackedImageDecode<'a>: j2k_core::ImageCodec + core::marker::Sized + 'a
 pub trait j2k_core::DeviceSubmitSession
 pub type T::View = <T as j2k_core::CpuBackedImageDecode<'a>>::View
@@ -2583,6 +2614,7 @@ impl j2k_native::Jp2OutputMetadata<'_>
 impl j2k_native::ParsedCodestreamHeader<'_>
 impl j2k_native::PreparedRegionDecoder<'_, '_, '_>
 impl j2k_native::Reversible53CoefficientImage
+impl j2k_native::encode_rules::EncodeRuleError
 impl j2k_native::packet_math::HtSegmentLengthError
 impl<'a> core::ops::deref::Deref for j2k_native::TileOperation<'_, 'a>
 impl<'a> j2k_native::IrreversibleScaleEncoder<'a>
@@ -2599,6 +2631,7 @@ pub const fn j2k_native::J2kRequiredBandRegion::full(u32, u32) -> Self
 pub const fn j2k_native::J2kRequiredBandRegion::to_rect(self) -> j2k_types::decode_plan::J2kRect
 pub const fn j2k_native::Jp2ChannelDefinition::association_raw(&self) -> u16
 pub const fn j2k_native::Jp2ChannelDefinition::channel_type_raw(&self) -> u16
+pub const fn j2k_native::encode_rules::EncodeRuleError::reason(self) -> &'static str
 pub const fn j2k_native::idwt_required_output_margin(j2k_types::decode_plan::J2kWaveletTransform) -> u32
 pub const fn j2k_native::packet_math::HtSegmentLengthError::reason(self) -> &'static str
 pub enum j2k_native::HtCodeBlockDecodePhaseLimit
@@ -2607,6 +2640,7 @@ pub enum j2k_native::Jp2ChannelType
 pub enum j2k_native::Jp2ColorSpec
 pub enum j2k_native::Jp2ComponentMappingType
 pub enum j2k_native::Jp2FileKind
+pub enum j2k_native::encode_rules::EncodeRuleError
 pub fn j2k_native::ComponentPlane<'a>::into_parts(self) -> j2k_native::ComponentPlaneParts<'a>
 pub fn j2k_native::ComponentRowSink::rgb8_region(&mut self, u32, u32) -> core::option::Option<&mut [u8]>
 pub fn j2k_native::ComponentRowSink::stopped(&self) -> bool
@@ -2792,14 +2826,24 @@ pub fn j2k_native::encode_prequantized_htj2k_97(&j2k_types::prepared_plan::Prequ
 pub fn j2k_native::encode_prequantized_htj2k_97_with_accelerator(&j2k_types::prepared_plan::PrequantizedHtj2k97Image, &j2k_native::EncodeOptions, &mut impl j2k_types::dispatch::accelerator::J2kEncodeStageAccelerator) -> j2k_native::EncodeResult<alloc::vec::Vec<u8>>
 pub fn j2k_native::encode_prequantized_htj2k_97_with_accelerator_and_max_host_bytes(&j2k_types::prepared_plan::PrequantizedHtj2k97Image, &j2k_native::EncodeOptions, &mut impl j2k_types::dispatch::accelerator::J2kEncodeStageAccelerator, usize) -> j2k_native::EncodeResult<alloc::vec::Vec<u8>>
 pub fn j2k_native::encode_resident_htj2k_with_accelerator(j2k_types::resident::J2kResidentEncodeInput, &j2k_native::EncodeOptions, &mut impl j2k_types::dispatch::accelerator::J2kEncodeStageAccelerator) -> core::result::Result<alloc::vec::Vec<u8>, j2k_native::ResidentHtj2kEncodeError>
+pub fn j2k_native::encode_rules::compact_route_accepts(bool, bool, core::option::Option<u16>) -> bool
+pub fn j2k_native::encode_rules::packet_route_accepts(u8, &[u64], core::option::Option<(u32, u32)>) -> bool
+pub fn j2k_native::encode_rules::validate_code_block_geometry(u8, u8) -> core::result::Result<j2k_types::encode_geometry::EncodeCodeBlockDimensions, &'static str>
+pub fn j2k_native::encode_rules::validate_common_encode_rules(j2k_native::encode_rules::EncodeRuleOptions<'_>) -> core::result::Result<(), j2k_native::encode_rules::EncodeRuleError>
+pub fn j2k_native::encode_rules::validate_component_sampling(core::option::Option<&[(u8, u8)]>, &[(u8, u8)]) -> core::result::Result<(), j2k_native::encode_rules::EncodeRuleError>
+pub fn j2k_native::encode_rules::validate_precinct_exponents(&[(u8, u8)], u8, (u8, u8)) -> core::result::Result<(), &'static str>
+pub fn j2k_native::encode_rules::validate_precomputed_tile(core::option::Option<(u32, u32)>, (u32, u32), &[(u8, u8)]) -> core::result::Result<(), j2k_native::encode_rules::EncodeRuleError>
+pub fn j2k_native::encode_rules::validate_quality_layer_targets(&[u64]) -> core::result::Result<(), j2k_native::encode_rules::EncodeRuleError>
 pub fn j2k_native::encode_with_accelerator(&[u8], u32, u32, u16, u8, bool, &j2k_native::EncodeOptions, &mut impl j2k_types::dispatch::accelerator::J2kEncodeStageAccelerator) -> j2k_native::EncodeResult<alloc::vec::Vec<u8>>
 pub fn j2k_native::encode_with_accelerator_and_roi_regions(&[u8], u32, u32, u16, u8, bool, &j2k_native::EncodeOptions, &[j2k_native::EncodeRoiRegion], &mut impl j2k_types::dispatch::accelerator::J2kEncodeStageAccelerator) -> j2k_native::EncodeResult<alloc::vec::Vec<u8>>
 pub fn j2k_native::execute_direct_color_plan_rgb8_into(&j2k_types::decode_plan::J2kDirectColorPlan, j2k_types::decode_plan::J2kRect, &mut j2k_native::J2kDirectCpuScratch, &mut [u8], usize) -> j2k_native::Result<()>
 pub fn j2k_native::execute_direct_color_plan_rgba8_into(&j2k_types::decode_plan::J2kDirectColorPlan, j2k_types::decode_plan::J2kRect, &mut j2k_native::J2kDirectCpuScratch, &mut [u8], usize) -> j2k_native::Result<()>
 pub fn j2k_native::execute_referenced_classic_entropy_job(&j2k_types::decode_plan::referenced::J2kReferencedClassicPlan, j2k_native::J2kDirectCodeBlockIndex, &[u8], j2k_types::decode_payload::J2kCodestreamRange, &mut j2k_native::J2kDirectCpuScratch, &mut j2k_native::J2kDirectCpuEntropyWorkspace) -> j2k_native::Result<()>
+pub fn j2k_native::execute_referenced_classic_native(&j2k_types::decode_plan::referenced::J2kReferencedClassicPlan, &[u8], bool, bool, &mut [u8], &mut j2k_native::J2kDirectCpuScratch) -> j2k_native::Result<bool>
 pub fn j2k_native::execute_referenced_classic_plan<'scratch>(&j2k_types::decode_plan::referenced::J2kReferencedClassicPlan, &[u8], bool, &'scratch mut j2k_native::J2kDirectCpuScratch) -> j2k_native::Result<j2k_native::J2kDirectDecodedComponents<'scratch>>
 pub fn j2k_native::execute_referenced_classic_plan_from_payloads<'scratch>(&j2k_types::decode_plan::referenced::J2kReferencedClassicPlan, &[u8], &[j2k_types::decode_payload::J2kClassicCodeBlockPayload], &[j2k_types::decode_payload::J2kCodestreamRange], bool, &'scratch mut j2k_native::J2kDirectCpuScratch) -> j2k_native::Result<j2k_native::J2kDirectDecodedComponents<'scratch>>
 pub fn j2k_native::execute_referenced_htj2k_entropy_job(&j2k_types::decode_plan::referenced::J2kReferencedHtj2kPlan, j2k_native::J2kDirectCodeBlockIndex, &[u8], j2k_types::decode_payload::HtCodeBlockPayloadRanges, &mut j2k_native::J2kDirectCpuScratch, &mut j2k_native::J2kDirectCpuEntropyWorkspace) -> j2k_native::Result<()>
+pub fn j2k_native::execute_referenced_htj2k_native(&j2k_types::decode_plan::referenced::J2kReferencedHtj2kPlan, &[u8], bool, bool, &mut [u8], &mut j2k_native::J2kDirectCpuScratch) -> j2k_native::Result<bool>
 pub fn j2k_native::execute_referenced_htj2k_plan<'scratch>(&j2k_types::decode_plan::referenced::J2kReferencedHtj2kPlan, &[u8], bool, &'scratch mut j2k_native::J2kDirectCpuScratch) -> j2k_native::Result<j2k_native::J2kDirectDecodedComponents<'scratch>>
 pub fn j2k_native::execute_referenced_htj2k_plan_from_payloads<'scratch>(&j2k_types::decode_plan::referenced::J2kReferencedHtj2kPlan, &[u8], &[j2k_types::decode_payload::HtCodeBlockPayloadRanges], bool, &'scratch mut j2k_native::J2kDirectCpuScratch) -> j2k_native::Result<j2k_native::J2kDirectDecodedComponents<'scratch>>
 pub fn j2k_native::extract_jp2_codestream_payload(&[u8]) -> j2k_native::Result<(j2k_native::Jp2FileKind, usize, &[u8])>
@@ -2824,6 +2868,7 @@ pub fn j2k_native::idwt_band_index(u32, u32, bool) -> u32
 pub fn j2k_native::idwt_required_input_window_for_rects(j2k_native::J2kRequiredBandRegion, j2k_types::decode_plan::J2kRect, j2k_types::decode_plan::J2kRect, bool, bool) -> j2k_native::J2kRequiredBandRegion
 pub fn j2k_native::idwt_required_input_windows(&j2k_types::decode_plan::J2kDirectIdwtStep, j2k_native::J2kRequiredBandRegion) -> j2k_native::J2kIdwtRequiredInputWindows
 pub fn j2k_native::idwt_required_regions(&j2k_types::decode_plan::J2kDirectIdwtStep, j2k_native::J2kRequiredBandRegion) -> (j2k_native::J2kRequiredBandRegion, [(j2k_types::decode_plan::J2kDirectBandId, j2k_native::J2kRequiredBandRegion); 4])
+pub fn j2k_native::input_transforms_proven_exact(&[u8]) -> bool
 pub fn j2k_native::inspect_jp2_container(&[u8]) -> j2k_native::Result<j2k_native::Jp2Container<'_>>
 pub fn j2k_native::inspect_jp2_container_with_operation_control<'a>(&'a [u8], &j2k_native::DecodeSettings, &j2k_native::DecodeOperationControl) -> j2k_native::Result<j2k_native::Jp2Container<'a>>
 pub fn j2k_native::inspect_jp2_container_with_settings<'a>(&'a [u8], &j2k_native::DecodeSettings) -> j2k_native::Result<j2k_native::Jp2Container<'a>>
@@ -2849,7 +2894,9 @@ pub fn j2k_native::prepare_referenced_htj2k_staged(&j2k_types::decode_plan::refe
 pub fn j2k_native::prepare_referenced_htj2k_tile_staged(&j2k_types::decode_plan::referenced::J2kReferencedHtj2kPlan, usize, &mut j2k_native::J2kDirectCpuScratch) -> j2k_native::Result<()>
 pub fn j2k_native::quantize_reversible_reference(&[f32], u16, u16, u8, bool) -> alloc::vec::Vec<i32>
 pub fn j2k_native::quantize_subband_reference(&[f32], u16, u16, u8, bool) -> alloc::vec::Vec<i32>
+pub fn j2k_native::referenced_classic_native_output_execution_bytes(&j2k_types::decode_plan::referenced::J2kReferencedClassicPlan, bool, bool) -> j2k_native::Result<core::option::Option<usize>>
 pub fn j2k_native::referenced_classic_plan_execution_bytes(&j2k_types::decode_plan::referenced::J2kReferencedClassicPlan, bool) -> j2k_native::Result<usize>
+pub fn j2k_native::referenced_htj2k_native_output_execution_bytes(&j2k_types::decode_plan::referenced::J2kReferencedHtj2kPlan, bool, bool) -> j2k_native::Result<core::option::Option<usize>>
 pub fn j2k_native::referenced_htj2k_plan_execution_bytes(&j2k_types::decode_plan::referenced::J2kReferencedHtj2kPlan, bool) -> j2k_native::Result<usize>
 pub fn j2k_native::round_clamped_native(f32, f32, f32) -> u32
 pub fn j2k_native::sample_as_u8_native(f32, u8) -> u8
@@ -3072,6 +3119,15 @@ pub j2k_native::ResidentHtj2kEncodeError::Declined
 pub j2k_native::ResidentHtj2kEncodeError::InvalidInput(&'static str)
 pub j2k_native::ResidentHtj2kEncodeError::Resource(j2k_native::EncodeError)
 pub j2k_native::ResidentHtj2kEncodeError::Unsupported(&'static str)
+pub j2k_native::encode_rules::EncodeRuleError::InvalidInput(&'static str)
+pub j2k_native::encode_rules::EncodeRuleError::Unsupported(&'static str)
+pub j2k_native::encode_rules::EncodeRuleOptions::guard_bits: u8
+pub j2k_native::encode_rules::EncodeRuleOptions::num_layers: u8
+pub j2k_native::encode_rules::EncodeRuleOptions::quality_layer_byte_targets: &'a [u64]
+pub j2k_native::encode_rules::EncodeRuleOptions::tile_part_packet_limit: core::option::Option<u16>
+pub j2k_native::encode_rules::EncodeRuleOptions::tile_size: core::option::Option<(u32, u32)>
+pub j2k_native::encode_rules::EncodeRuleOptions::write_ppm: bool
+pub j2k_native::encode_rules::EncodeRuleOptions::write_ppt: bool
 pub j2k_native::packet_math::HtSegmentLengthError::CleanupLengthOutOfRange
 pub j2k_native::packet_math::HtSegmentLengthError::CleanupLengthOutOfRange::cleanup_length: u32
 pub j2k_native::packet_math::HtSegmentLengthError::ContributionLengthExceedsU32
@@ -3098,6 +3154,7 @@ pub j2k_native::packet_math::HtSegmentLengthError::SinglePassLengthMismatch
 pub j2k_native::packet_math::HtSegmentLengthError::SinglePassLengthMismatch::cleanup_length: u32
 pub j2k_native::packet_math::HtSegmentLengthError::SinglePassLengthMismatch::data_len: u32
 pub macro j2k_native::__j2k_component_plane_metadata_accessors!
+pub mod j2k_native::encode_rules
 pub mod j2k_native::packet_math
 pub struct j2k_native::ComponentPlaneParts<'a>
 pub struct j2k_native::DecodeOperationControl
@@ -3140,6 +3197,7 @@ pub struct j2k_native::NativeComponentPlaneParts
 pub struct j2k_native::ParsedCodestreamHeader<'a>
 pub struct j2k_native::PreparedRegionDecoder<'image, 'context, 'a>
 pub struct j2k_native::TileOperation<'s, 'a>(_)
+pub struct j2k_native::encode_rules::EncodeRuleOptions<'a>
 pub trait j2k_native::ComponentRowSink
 pub trait j2k_native::HtCodeBlockDecoder
 pub type j2k_native::TileOperation<'_, 'a>::Target = j2k_native::Image<'a>
@@ -3241,6 +3299,8 @@ impl core::iter::traits::iterator::Iterator for j2k_types::encode_geometry::Enco
 impl j2k_types::J2kEncodeStageAccelerator for j2k_types::CpuOnlyJ2kEncodeStageAccelerator
 impl j2k_types::J2kResidentEncodeInput
 impl j2k_types::J2kResidentEncodeInputError
+impl<T: ?core::marker::Sized> j2k_types::move_only::AmbiguousIfClone<()> for T
+impl<T: core::clone::Clone> j2k_types::move_only::AmbiguousIfClone<j2k_types::move_only::CloneMarker> for T
 pub const fn j2k_types::J2kResidentEncodeInput::bit_depth(self) -> u8
 pub const fn j2k_types::J2kResidentEncodeInput::height(self) -> u32
 pub const fn j2k_types::J2kResidentEncodeInput::num_components(self) -> u16
@@ -3342,7 +3402,10 @@ pub j2k_types::encode_geometry::EncodeDwtLevelDimensions::high_height: u32
 pub j2k_types::encode_geometry::EncodeDwtLevelDimensions::high_width: u32
 pub j2k_types::encode_geometry::EncodeDwtLevelDimensions::low_height: u32
 pub j2k_types::encode_geometry::EncodeDwtLevelDimensions::low_width: u32
+pub macro j2k_types::assert_move_only!
+pub macro j2k_types::move_only::assert_move_only!
 pub mod j2k_types::encode_geometry
+pub mod j2k_types::move_only
 pub struct j2k_types::EncodedHtJ2kCodeBlockSet
 pub struct j2k_types::J2kHtCodeBlockSetEncodeJob<'a>
 pub struct j2k_types::J2kResidentEncodeInput
@@ -3350,6 +3413,9 @@ pub struct j2k_types::J2kResidentHtj2kTileEncodeJob<'a>
 pub struct j2k_types::encode_geometry::EncodeCodeBlockDimensions
 pub struct j2k_types::encode_geometry::EncodeDwtLevelDimensions
 pub struct j2k_types::encode_geometry::EncodeDwtLevelDimensionsIter
+pub struct j2k_types::move_only::CloneMarker
+pub struct j2k_types::move_only::RequireUnambiguous<T: ?core::marker::Sized + j2k_types::move_only::AmbiguousIfClone<Marker>, Marker>(_)
+pub trait j2k_types::move_only::AmbiguousIfClone<Marker>
 pub type j2k_types::encode_geometry::EncodeDwtLevelDimensionsIter::Item = j2k_types::encode_geometry::EncodeDwtLevelDimensions
 ```
 

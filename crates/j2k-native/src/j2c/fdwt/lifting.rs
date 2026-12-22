@@ -15,7 +15,10 @@ use alloc::vec::Vec;
 use super::packed::{usize_from_u32, LevelRegion};
 use super::{ALPHA, BETA, DELTA, GAMMA, INV_KAPPA, KAPPA};
 use crate::j2c::idwt::{lift_rows, scale_samples};
-use crate::math::{f32x8, floor_f32, floor_half_sum_f32, mul_add, Simd, SIMD_WIDTH};
+use crate::math::{
+    f32x8, floor_f32, floor_half_sum_f32, mul_add, simd_lift_mirror, simd_lift_predict,
+    simd_lift_update, Simd, SIMD_WIDTH,
+};
 use crate::{EncodeError, EncodeResult};
 
 /// Columns per vertical strip: one 128-byte cache line of `f32` per row. Rows
@@ -637,50 +640,23 @@ fn lift_row_97<S: Simd>(simd: S, row: &mut [f32], high: &mut [f32]) {
         let (first, second) = samples.split_at(SIMD_WIDTH);
         f32x8::from_slice(simd, first).deinterleave(f32x8::from_slice(simd, second))
     }
-    // High sample `k` lies between low samples `k` and `k + 1`.
-    #[expect(
-        clippy::inline_always,
-        reason = "inlined into each SIMD dispatch target"
-    )]
-    #[inline(always)]
-    fn predict<S: Simd>(low: f32x8<S>, next: f32x8<S>, high: f32x8<S>, c: f32x8<S>) -> f32x8<S> {
-        (low + low.slide::<1>(next)).mul_add(c, high)
-    }
-    #[expect(
-        clippy::inline_always,
-        reason = "inlined into each SIMD dispatch target"
-    )]
-    #[inline(always)]
-    fn update<S: Simd>(previous: f32x8<S>, high: f32x8<S>, low: f32x8<S>, c: f32x8<S>) -> f32x8<S> {
-        (previous.slide::<7>(high) + high).mul_add(c, low)
-    }
-    // T.800 F.4.7: low sample 0 mirrors onto high sample 0, which a block
-    // rotated by one lane holds in its last lane.
-    #[expect(
-        clippy::inline_always,
-        reason = "inlined into each SIMD dispatch target"
-    )]
-    #[inline(always)]
-    fn mirror<S: Simd>(high: f32x8<S>) -> f32x8<S> {
-        high.slide::<1>(high)
-    }
     let alpha = f32x8::splat(simd, ALPHA);
     let beta = f32x8::splat(simd, BETA);
     let gamma = f32x8::splat(simd, GAMMA);
     let delta = f32x8::splat(simd, DELTA);
     let (first_low, first_high) = split(simd, row, 0);
     let (mut low0, mut high0) = split(simd, row, 1);
-    let mut high1 = predict(first_low, low0, first_high, alpha);
-    let mut low1 = update(mirror(high1), high1, first_low, beta);
+    let mut high1 = simd_lift_predict(first_low, low0, first_high, alpha);
+    let mut low1 = simd_lift_update(simd_lift_mirror(high1), high1, first_low, beta);
     // Lane 0 of the first gamma output reads only lanes 0 and 1 of `low1`.
-    let mut high2 = mirror(predict(low1, low1, high1, gamma));
+    let mut high2 = simd_lift_mirror(simd_lift_predict(low1, low1, high1, gamma));
     let (low_scale, high_scale) = (f32x8::splat(simd, INV_KAPPA), f32x8::splat(simd, KAPPA));
     for (index, high_out) in high.as_chunks_mut::<SIMD_WIDTH>().0.iter_mut().enumerate() {
         let (next_low0, next_high0) = split(simd, row, index + 2);
-        let next_high1 = predict(low0, next_low0, high0, alpha);
-        let next_low1 = update(high1, next_high1, low0, beta);
-        let block_high2 = predict(low1, next_low1, high1, gamma);
-        let block_low2 = update(high2, block_high2, low1, delta);
+        let next_high1 = simd_lift_predict(low0, next_low0, high0, alpha);
+        let next_low1 = simd_lift_update(high1, next_high1, low0, beta);
+        let block_high2 = simd_lift_predict(low1, next_low1, high1, gamma);
+        let block_low2 = simd_lift_update(high2, block_high2, low1, delta);
         (block_low2 * low_scale).store(&mut row[index * SIMD_WIDTH..]);
         (block_high2 * high_scale).store(high_out);
         (low0, high0, high1, low1, high2) =

@@ -18,8 +18,12 @@ targets = []
 name = "j2k_core"
 path = "src/lib.rs"
 
+[features]
+batch-runtime = ["dep:rayon"]
+
 [dependencies]
 thiserror = { workspace = true }
+rayon = { workspace = true, optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios", target_os = "freebsd"))'.dependencies]
 libc = { workspace = true }

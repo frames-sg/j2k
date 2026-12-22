@@ -7,10 +7,10 @@ use alloc::vec::Vec;
 use super::super::super::tier1_allocation::{segmented_block_ownership, Tier1PhaseTracker};
 use super::super::super::{
     bitplane_encode, classic_multilayer_code_block_style,
-    classic_unbudgeted_segment_layers_accounted, ClassicSegmentAssignmentCandidate,
-    ClassicSegmentLocation, LayeredPreparedBlock, LayeredPreparedPacket, LayeredPreparedSubband,
-    NativeEncodePipelineError, NativeEncodePipelineResult, PreparedCodeBlockCoefficients,
-    PreparedEncodeSubband,
+    classic_unbudgeted_segment_layers_accounted, LayeredPreparedBlock, LayeredPreparedPacket,
+    LayeredPreparedSubband, NativeEncodePipelineError, NativeEncodePipelineResult,
+    PreparedCodeBlockCoefficients, PreparedEncodeSubband, SegmentAssignmentCandidate,
+    SegmentLocation,
 };
 use super::ownership::{checked_sum, layered_block_build_owner_bytes};
 use super::state::LayeredRateControlState;
@@ -179,13 +179,13 @@ fn classic_segment_layers(
     for (segment_idx, segment) in encoded.segments.iter().enumerate() {
         rate_control
             .classic_candidates
-            .push(ClassicSegmentAssignmentCandidate {
+            .push(SegmentAssignmentCandidate {
                 block_index: rate_control.classic_block_index,
                 segment_index: segment_idx,
                 rate: u64::from(segment.data_length),
                 distortion_delta: segment.distortion_delta,
             });
-        rate_control.classic_locations.push(ClassicSegmentLocation {
+        rate_control.classic_locations.push(SegmentLocation {
             packet_idx: context.packet_idx,
             subband_idx: context.subband_idx,
             block_idx: context.block_idx,

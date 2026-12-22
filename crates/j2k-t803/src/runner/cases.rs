@@ -527,6 +527,80 @@ fn error_report(
     }
 }
 
+#[cfg(any(
+    feature = "cuda-runner",
+    all(feature = "metal-runner", target_os = "macos")
+))]
+pub(super) fn decode_adapter<D, E>(
+    decoder: &mut D,
+    input: &std::sync::Arc<[u8]>,
+    reduction: u8,
+    prepare: impl FnOnce(&D, Vec<j2k::EncodedImage>) -> Result<j2k::PreparedBatch, E>,
+    readback: impl FnOnce(
+        D::Output,
+        &BatchGroupInfo,
+        CodestreamRequirements,
+    ) -> Result<DecodedImage, DecodeFailure>,
+) -> Result<DecodedImage, DecodeFailure>
+where
+    D: j2k::BatchDecoder,
+    D::Error: std::fmt::Display,
+    E: std::fmt::Display,
+{
+    let Some(request) = reduction_request(reduction) else {
+        return decode_cpu(input, reduction);
+    };
+    let rejected = |message| DecodeFailure::new(message, parse_only_route());
+    let requirements = codestream_requirements(input).map_err(rejected)?;
+    let prepared = prepare(
+        decoder,
+        Vec::from([j2k::EncodedImage::new(
+            std::sync::Arc::clone(input),
+            request,
+        )]),
+    )
+    .map_err(|error| rejected(error.to_string()))?;
+    if prepared_requires_cpu(&prepared).map_err(rejected)? {
+        return decode_cpu(input, reduction);
+    }
+    let info = prepared.groups()[0].info();
+    let output = decoder
+        .decode_prepared(&prepared)
+        .map_err(|error| rejected(error.to_string()))?;
+    readback(output, info, requirements)
+}
+
+#[cfg(any(
+    feature = "cuda-runner",
+    all(feature = "metal-runner", target_os = "macos")
+))]
+pub(super) fn single_adapter_group<'a, G, E: ToString, F: ToString>(
+    groups: &'a [G],
+    errors: &[E],
+    group_errors: &[F],
+    backend: &str,
+) -> Result<&'a G, DecodeFailure> {
+    if !errors.is_empty() || !group_errors.is_empty() {
+        let message = errors
+            .iter()
+            .map(ToString::to_string)
+            .chain(group_errors.iter().map(ToString::to_string))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(DecodeFailure::new(message, parse_only_route()));
+    }
+    match groups {
+        [group] => Ok(group),
+        _ => Err(DecodeFailure::new(
+            format!(
+                "{backend} T.803 adapter produced {} groups for one input",
+                groups.len()
+            ),
+            parse_only_route(),
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use j2k::{

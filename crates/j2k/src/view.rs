@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::{
-    backend::{image as backend_image, inspect_info, inspect_info_from_image, Image},
+    backend::{image as backend_image, Image},
     decode::{
         decode_full_image_on_route, decode_image_region_into_with_native_context,
         decode_native_components_with_native_context, decode_warnings_for_image, full_image_route,
@@ -21,6 +21,7 @@ mod control;
 mod deep_scale;
 mod device;
 pub use completeness::J2kCodestreamCompleteness;
+pub(crate) use control::check_cancellation;
 pub use control::{J2kCancellationToken, J2kDecodeControl};
 #[doc(hidden)]
 pub use device::DevicePlanSource;
@@ -177,6 +178,12 @@ pub struct J2kDecoder<'a> {
     full_decode_planes_budget: Option<usize>,
 }
 
+// `native_output` can hold an error whose source is a trait object, which hides
+// these traits. The decoder never changes that error, so a caught panic can't
+// leave it half written.
+impl core::panic::UnwindSafe for J2kDecoder<'_> {}
+impl core::panic::RefUnwindSafe for J2kDecoder<'_> {}
+
 /// Options for bounded J2K row decoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct J2kRowDecodeOptions {
@@ -195,11 +202,7 @@ impl<'a> J2kDecoder<'a> {
     /// Returns [`J2kError`] when the input cannot be parsed or inspected as a
     /// supported JPEG 2000 / HTJ2K image.
     pub fn inspect(input: &'a [u8]) -> Result<Info, J2kError> {
-        match parse_info(input) {
-            Ok(info) => Ok(info),
-            Err(error) if should_retry_with_backend(&error) => inspect_info(input),
-            Err(error) => Err(error),
-        }
+        parse_info(input)
     }
 
     /// Read header metadata and the tile-specific reduction limit in one open.
@@ -254,17 +257,7 @@ impl<'a> J2kDecoder<'a> {
     /// Returns [`J2kError`] when the input is not a raw codestream or JP2/JPH
     /// file, or its main header is malformed.
     pub fn inspect_reference_grid(input: &'a [u8]) -> Result<J2kReferenceGrid, J2kError> {
-        match crate::parse::parse_reference_grid(input) {
-            Ok(grid) => Ok(grid),
-            // The decoder reads such headers with the native parser; so does
-            // this, for the same grid.
-            Err(error) if should_retry_with_backend(&error) => {
-                let image = backend_image(input, DecodeSettings::default(), None)?;
-                let info = inspect_info_from_image(&image);
-                Ok(J2kReferenceGrid::of_native(&image, info.dimensions))
-            }
-            Err(error) => Err(error),
-        }
+        crate::parse::parse_reference_grid(input)
     }
 
     /// Inspect the progression order, quality layers, decomposition levels
@@ -984,9 +977,6 @@ impl<'a> J2kDecoder<'a> {
             Some(control),
         )?);
         self.image_reduction_levels = levels;
-        if levels == 0 && self.info.tile_layout.is_none() {
-            self.info = inspect_info_from_image(self.cached_image()?);
-        }
         Ok(())
     }
 
@@ -1111,31 +1101,6 @@ fn component_handoff_image_bytes(image: &Image<'_>) -> Result<usize, J2kError> {
     image
         .retained_allocation_bytes()
         .map_err(J2kError::from_native_decode_error)
-}
-
-fn should_retry_with_backend(error: &J2kError) -> bool {
-    matches!(
-        error,
-        J2kError::InvalidMarker {
-            marker: 0x50
-                | 0x53
-                | 0x55
-                | 0x57
-                | 0x58
-                | 0x59
-                | 0x5C
-                | 0x5D
-                | 0x5E
-                | 0x5F
-                | 0x60
-                | 0x61
-                | 0x63
-                | 0x64
-                | 0x91
-                | 0x92,
-            ..
-        }
-    )
 }
 
 #[cfg(test)]

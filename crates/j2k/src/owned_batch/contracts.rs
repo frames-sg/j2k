@@ -264,6 +264,21 @@ impl BatchGroupInfo {
         super::prepare::image::batch_group_info(support, dimensions, options)
     }
 
+    /// Both admission and execution must select the same scratch layout. Gray8
+    /// keeps its group-size-dependent choice of streamed rows or a parallel plan.
+    pub(super) fn supports_prepared_native_output(&self) -> bool {
+        self.transform == BatchWaveletTransform::Reversible53
+            && matches!(
+                (self.color, self.sample_type, self.precision),
+                (PixelLayout::Rgb, SampleType::U8, 1..=8)
+                    | (
+                        PixelLayout::Gray | PixelLayout::Rgb,
+                        SampleType::I16 | SampleType::U16,
+                        9..=16
+                    )
+            )
+    }
+
     /// Number of samples in one image in this group.
     #[must_use]
     pub fn samples_per_image(&self) -> Option<usize> {

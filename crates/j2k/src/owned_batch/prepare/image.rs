@@ -2,6 +2,7 @@
 
 //! Per-image metadata validation and retained native plan construction.
 
+use super::super::batch_preparation_error as prepare_error;
 use super::super::{
     Arc, BatchAlpha, BatchCodecRoute, BatchColor, BatchDecodeOptions, BatchErrorStage,
     BatchExecutionShape, BatchGroupInfo, BatchItemError, BatchWaveletTransform, BatchWorker,
@@ -85,6 +86,7 @@ pub(super) fn prepare_image(
         &info,
         region_streams_rows,
         options.planned_decode_bound(planned_decode_bound()),
+        true,
     );
     let preparation_depth = codec_plan.preparation_depth();
     let execution_shape = batch_execution_shape(&support, plan, preparation_depth);
@@ -116,11 +118,11 @@ fn check_planned_output(
     control: Option<&J2kDecodeControl>,
 ) -> Result<(), BatchItemError> {
     if info.dimensions.0 == 0 || info.dimensions.1 == 0 {
-        return Err(prepare_error(J2kError::Unsupported(
-            j2k_core::Unsupported {
+        return Err(super::super::batch_preparation_error(
+            J2kError::Unsupported(j2k_core::Unsupported {
                 what: "region has no samples at the requested reduction",
-            },
-        )));
+            }),
+        ));
     }
     if let Some(control) = control {
         control
@@ -141,6 +143,7 @@ pub(in crate::owned_batch) fn cpu_execution_for(
         info,
         image.inner.region_streams_rows,
         options.planned_decode_bound(planned_decode_bound()),
+        true,
     )
 }
 
@@ -166,19 +169,44 @@ pub(in crate::owned_batch) fn choose_cpu_execution(
     info: &BatchGroupInfo,
     region_streams_rows: bool,
     decode_bound: usize,
+    allow_native_output: bool,
 ) -> CpuExecution {
-    let planned = |parallel| match codec_plan {
-        PreparedCodecPlan::Classic(plan) => {
-            j2k_native::referenced_classic_plan_execution_bytes(plan.cpu_plan(), parallel)
-        }
-        PreparedCodecPlan::Htj2k(plan) => {
-            j2k_native::referenced_htj2k_plan_execution_bytes(plan.cpu_plan(), parallel)
-        }
-        PreparedCodecPlan::MetadataOnly => Ok(0),
-    };
     if matches!(codec_plan, PreparedCodecPlan::MetadataOnly) {
         return CpuExecution::ComponentPlanes;
     }
+    let planned = |parallel| {
+        if allow_native_output && info.supports_prepared_native_output() {
+            let native = match codec_plan {
+                PreparedCodecPlan::Classic(plan) => {
+                    j2k_native::referenced_classic_native_output_execution_bytes(
+                        plan.cpu_plan(),
+                        info.signed,
+                        parallel,
+                    )?
+                }
+                PreparedCodecPlan::Htj2k(plan) => {
+                    j2k_native::referenced_htj2k_native_output_execution_bytes(
+                        plan.cpu_plan(),
+                        info.signed,
+                        parallel,
+                    )?
+                }
+                PreparedCodecPlan::MetadataOnly => None,
+            };
+            if let Some(bytes) = native {
+                return Ok(bytes);
+            }
+        }
+        match codec_plan {
+            PreparedCodecPlan::Classic(plan) => {
+                j2k_native::referenced_classic_plan_execution_bytes(plan.cpu_plan(), parallel)
+            }
+            PreparedCodecPlan::Htj2k(plan) => {
+                j2k_native::referenced_htj2k_plan_execution_bytes(plan.cpu_plan(), parallel)
+            }
+            PreparedCodecPlan::MetadataOnly => Ok(0),
+        }
+    };
     let streams_rows = region_streams_rows && has_streamed_output(info);
     // Only 8-bit outputs stream by preference, where the streamed route is
     // measured to be the better one; 16-bit outputs stream only in place of
@@ -363,13 +391,6 @@ pub(in crate::owned_batch) fn prepare_htj2k_offset_plan(
             Ok(None)
         }
         Err(source) => Err(plan_error(source, control)),
-    }
-}
-
-fn prepare_error(source: J2kError) -> BatchItemError {
-    BatchItemError::Codec {
-        stage: BatchErrorStage::Prepare,
-        source: Arc::new(source),
     }
 }
 

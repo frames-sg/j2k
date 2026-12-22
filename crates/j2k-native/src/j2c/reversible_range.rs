@@ -22,22 +22,65 @@ pub(crate) const F32_EXACT_INTEGER_LIMIT: u64 = 1 << 24;
 /// The most coefficient bits `f32` holds exactly.
 const F32_EXACT_COEFFICIENT_BITS: u32 = 24;
 
+/// The error a decode plan's builder returns for a tile whose `f32`
+/// reversible transforms [`tile_reversible_route`] doesn't prove exact.
+/// Plans have no data check and no integer transforms, so their executors
+/// would return other samples than the image decoder; the image decoder
+/// takes such streams instead.
 pub(crate) const PLAN_TRANSFORMS_NOT_EXACT: &str =
     "reversible transform values may exceed 2^24; the f32 plan transforms are not exact for this stream";
 
-/// Plans have neither the image decoder's integer path nor its check of
-/// decoded coefficients. The header alone must prove every step exact.
-pub(crate) fn tile_transforms_proven_f32_exact(tile: &Tile<'_>) -> bool {
-    !tile
+/// How the image decoder runs the reversible transforms of a tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReversibleRoute {
+    /// The header bounds every transform value within
+    /// [`F32_EXACT_INTEGER_LIMIT`] whatever the code blocks hold: `f32`.
+    ProvenF32,
+    /// `f32`, after a check of the decoded coefficients that switches a
+    /// component's IDWT, or the tile's colour transform, to integers where
+    /// it fails (see `decode::reversible_exact`).
+    DataChecked,
+    /// Integers from Tier-1 on: a component's samples are too deep, or its
+    /// coefficients may be integers `f32` doesn't hold (see
+    /// `ComponentInfo::requires_exact_integer_decode`).
+    Integer,
+}
+
+/// How the image decoder runs the reversible transforms of `tile`. Decode
+/// plans, which run them in `f32` with no check, take only
+/// [`ReversibleRoute::ProvenF32`] tiles (see
+/// [`tile_transforms_proven_f32_exact`]).
+pub(crate) fn tile_reversible_route(tile: &Tile<'_>) -> ReversibleRoute {
+    if tile
         .component_infos
         .iter()
         .any(ComponentInfo::requires_exact_integer_decode)
-        && tile_header_fits_f32(tile)
+    {
+        ReversibleRoute::Integer
+    } else if tile_header_fits_f32(tile) {
+        ReversibleRoute::ProvenF32
+    } else {
+        ReversibleRoute::DataChecked
+    }
 }
 
-/// Whether every reversible transform value of every tile-component of the
-/// codestream stays within [`F32_EXACT_INTEGER_LIMIT`] for any code-block
-/// data, with tile-part coding and quantization overrides applied.
+/// Whether the `f32` reversible transforms of `tile` are exact whatever its
+/// code blocks hold, as the image decoder decides for it: the condition
+/// under which a decode plan, which has no data check, may take the tile.
+pub(crate) fn tile_transforms_proven_f32_exact(tile: &Tile<'_>) -> bool {
+    tile_reversible_route(tile) == ReversibleRoute::ProvenF32
+}
+
+/// Whether every tile of `tiles` passes [`tile_transforms_proven_f32_exact`]:
+/// whether the stream's `f32` reversible transforms are proven exact, as
+/// automatic GPU selection and every decode plan builder decide it.
+pub(crate) fn tiles_transforms_proven_f32_exact(tiles: &[Tile<'_>]) -> bool {
+    tiles.iter().all(tile_transforms_proven_f32_exact)
+}
+
+/// Whether every tile of the codestream passes
+/// [`tile_transforms_proven_f32_exact`], with tile-part coding and
+/// quantization overrides applied.
 pub(crate) fn reversible_transforms_fit_f32(
     data: &[u8],
     header: &Header<'_>,
@@ -48,12 +91,7 @@ pub(crate) fn reversible_transforms_fit_f32(
     let mut reader = BitReader::with_cancellation(data, control.cancellation());
     let tiles = super::tile::parse(&mut reader, header, retained_baseline_bytes)?;
     control.check()?;
-    for tile in tiles.iter() {
-        if !tile_transforms_proven_f32_exact(tile) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    Ok(tiles_transforms_proven_f32_exact(&tiles))
 }
 
 /// Whether the header bounds prove every reversible transform value of

@@ -1,11 +1,34 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use alloc::vec::Vec;
+use j2k_codec_math::htj2k::MEL_EXPONENTS;
 
 use crate::j2c::encode::allocation::try_untracked_vec_filled;
 use crate::EncodeResult;
 
-const MEL_EXP: [usize; 13] = [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5];
+macro_rules! encode_masked_reservoir {
+    ($encoder:ident, $codeword:ident, $codeword_len:ident, $available:expr, $add:expr) => {{
+        if $codeword_len == 0 {
+            return Ok(());
+        }
+        loop {
+            let available = $available;
+            if $codeword_len <= available {
+                $encoder.tmp |= $codeword << $encoder.used_bits;
+                $add;
+                return Ok(());
+            }
+            if available > 0 {
+                $encoder.tmp |= $codeword << $encoder.used_bits;
+                $encoder.used_bits = 64;
+                $codeword >>= available;
+                $codeword_len -= available;
+            }
+            $encoder.drain()?;
+        }
+    }};
+}
+
 pub(super) const MEL_SIZE: usize = 192;
 pub(super) const VLC_SIZE: usize = 3072 - MEL_SIZE;
 pub(super) const MS_SIZE: usize = (16384usize * 16).div_ceil(15);
@@ -92,18 +115,18 @@ impl MelEncoder {
     #[inline(always)]
     pub(super) fn encode(&mut self, bit: bool) -> Result<(), &'static str> {
         if bit {
-            let t = MEL_EXP[self.k];
-            self.emit_bits((self.run & ((1 << t) - 1)) as u8, (t + 1) as u8)?;
+            let t = MEL_EXPONENTS[self.k];
+            self.emit_bits((self.run & ((1 << t) - 1)) as u8, t + 1)?;
             self.run = 0;
             self.k = self.k.saturating_sub(1);
-            self.threshold = 1 << MEL_EXP[self.k];
+            self.threshold = 1 << MEL_EXPONENTS[self.k];
         } else {
             self.run += 1;
             if self.run >= self.threshold {
                 self.emit_bit(true)?;
                 self.run = 0;
-                self.k = (self.k + 1).min(MEL_EXP.len() - 1);
-                self.threshold = 1 << MEL_EXP[self.k];
+                self.k = (self.k + 1).min(MEL_EXPONENTS.len() - 1);
+                self.threshold = 1 << MEL_EXPONENTS[self.k];
             }
         }
 
@@ -158,24 +181,13 @@ impl VlcEncoder {
         mut codeword: u64,
         mut codeword_len: u8,
     ) -> Result<(), &'static str> {
-        if codeword_len == 0 {
-            return Ok(());
-        }
-        loop {
-            let available = 64 - self.used_bits;
-            if codeword_len <= available {
-                self.tmp |= codeword << self.used_bits;
-                self.used_bits += codeword_len;
-                return Ok(());
-            }
-            if available > 0 {
-                self.tmp |= codeword << self.used_bits;
-                self.used_bits = 64;
-                codeword >>= available;
-                codeword_len -= available;
-            }
-            self.drain()?;
-        }
+        encode_masked_reservoir!(
+            self,
+            codeword,
+            codeword_len,
+            64 - self.used_bits,
+            self.used_bits += codeword_len
+        )
     }
 
     #[cfg(test)]
@@ -294,24 +306,13 @@ impl MagSgnEncoder {
         mut codeword: u64,
         mut codeword_len: u32,
     ) -> Result<(), &'static str> {
-        if codeword_len == 0 {
-            return Ok(());
-        }
-        loop {
-            let available = 64 - u32::from(self.used_bits);
-            if codeword_len <= available {
-                self.tmp |= codeword << self.used_bits;
-                self.used_bits += codeword_len as u8;
-                return Ok(());
-            }
-            if available > 0 {
-                self.tmp |= codeword << self.used_bits;
-                self.used_bits = 64;
-                codeword >>= available;
-                codeword_len -= available;
-            }
-            self.drain()?;
-        }
+        encode_masked_reservoir!(
+            self,
+            codeword,
+            codeword_len,
+            64 - u32::from(self.used_bits),
+            self.used_bits += codeword_len as u8
+        )
     }
 
     #[cfg(test)]

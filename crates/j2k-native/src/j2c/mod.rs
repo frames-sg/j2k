@@ -1,3 +1,4 @@
+mod allocation;
 mod arithmetic_decoder;
 pub(crate) mod arithmetic_encoder;
 pub(crate) mod bitplane;
@@ -62,12 +63,9 @@ pub(crate) use decode::is_capacity_error;
 pub(crate) use decode::should_decode_classic_sub_band_in_parallel;
 pub(crate) use decode::{
     build_component_grid_color_plan, build_direct_color_plan, build_direct_grayscale_plan,
-    build_referenced_classic_color_plan, build_referenced_classic_grayscale_plan,
-    build_referenced_classic_rgba_plan, build_referenced_htj2k_color_plan,
-    build_referenced_htj2k_grayscale_plan, build_referenced_htj2k_rgba_plan,
     decode_preparsed_with_capacity_retry as decode_preparsed,
     decode_rows_with_capacity_retry as decode_rows, full_decode_planes_floor, image_streams_rows,
-    prepare_region_tiles, region_rows_plan,
+    prepare_region_tiles, region_rows_plan, ReferencedLayout, ReferencedPlanInput,
 };
 pub use decode::{CpuDecodeParallelism, DecoderContext, DecoderWorkspace, DecoderWorkspaceStats};
 pub use recode::Reversible53CoefficientImage;
@@ -83,6 +81,15 @@ pub(crate) use tile::{
 pub(crate) struct ParsedCodestream<'a> {
     pub(crate) header: Header<'a>,
     pub(crate) data: &'a [u8],
+}
+
+/// Segment containing classic coding pass `pass_idx` in selective-bypass mode.
+pub(crate) fn bypass_segment_index(pass_idx: u8) -> u8 {
+    if pass_idx < 10 {
+        0
+    } else {
+        1 + (2 * ((pass_idx - 10) / 3)) + u8::from(((pass_idx - 10) % 3) == 2)
+    }
 }
 
 #[cfg(test)]
@@ -105,7 +112,7 @@ pub(crate) struct ComponentData {
     pub(crate) signed: bool,
 }
 
-crate::move_only::assert_move_only!(ComponentData);
+j2k_types::assert_move_only!(ComponentData);
 
 pub(crate) fn parse<'a>(
     stream: &'a [u8],

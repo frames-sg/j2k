@@ -3,18 +3,18 @@
 //! Retained-owner orchestration for compact preencoded 9/7 HTJ2K images.
 
 use super::allocation::{add_capacity, encode_params_retained_bytes};
-use super::options::validate_single_layer_packet_input;
+use super::api97::validate_common_image;
+use super::orchestrator::validate_legacy_packet_options;
 use super::{
     codestream_write, compact_payload_slice, count_compact_code_blocks, packet_encode,
-    preencoded_compact_97_level_count, quantize, validate_irreversible_quantization_profile,
-    validate_precinct_exponents_for_options, validate_preencoded_compact_htj2k97_image,
-    BlockCodingMode, EncodeOptions, EncodeParams, EncodeProgressionOrder,
-    J2kEncodeStageAccelerator, J2kPacketizationEncodeJob, NativeEncodePhase,
-    NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeRetainedInput,
-    NativeEncodeSession, PreencodedHtj2k97CompactCodeBlock, PreencodedHtj2k97CompactComponent,
-    PreencodedHtj2k97CompactImage, PreencodedHtj2k97CompactResolution,
-    PreencodedHtj2k97CompactSubband, PreparedCompactCodeBlock, PreparedCompactResolutionPacket,
-    PreparedCompactSubband, QuantStepSize, Vec, MAX_J2K_SPEC_COMPONENTS,
+    preencoded_compact_97_level_count, quantize, validate_precinct_exponents_for_options,
+    validate_preencoded_compact_htj2k97_image, BlockCodingMode, EncodeOptions, EncodeParams,
+    EncodeProgressionOrder, J2kEncodeStageAccelerator, J2kPacketizationEncodeJob,
+    NativeEncodePhase, NativeEncodePipelineError, NativeEncodePipelineResult,
+    NativeEncodeRetainedInput, NativeEncodeSession, PreencodedHtj2k97CompactCodeBlock,
+    PreencodedHtj2k97CompactComponent, PreencodedHtj2k97CompactImage,
+    PreencodedHtj2k97CompactResolution, PreencodedHtj2k97CompactSubband, PreparedCompactCodeBlock,
+    PreparedCompactResolutionPacket, PreparedCompactSubband, QuantStepSize, Vec,
 };
 use crate::j2c::encode::allocation::{checked_add_bytes, checked_element_bytes};
 use crate::{
@@ -26,7 +26,6 @@ const CONSTRUCTION: &str = "retained compact preencoded 9/7 construction owners"
 const ACCELERATOR_OUTPUT: &str = "compact preencoded 9/7 accelerator packet output";
 const SCALAR_OUTPUT: &str = "compact preencoded 9/7 scalar packet output";
 const FINAL_HIGH_WATER: &str = "compact preencoded 9/7 final codestream high-water";
-const MAX_QUANTIZATION_GUARD_BITS: u8 = 7;
 
 mod construction;
 mod magnitude;
@@ -223,54 +222,27 @@ impl<'a> Compact97PacketPlan<'a> {
     }
 }
 
+/// The compact route accepts what the packet-input routes accept, except
+/// packet markers and tile-part limits: its packetizer writes plain packets
+/// into one tile-part.
 fn validate_compact_request(
     image: &PreencodedHtj2k97CompactImage,
     options: &EncodeOptions,
 ) -> NativeEncodePipelineResult<()> {
-    if image.width == 0 || image.height == 0 {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "invalid dimensions",
-        ));
-    }
-    if image.components.is_empty() {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "component set must be non-empty",
-        ));
-    }
-    if image.components.len() > usize::from(MAX_J2K_SPEC_COMPONENTS) {
-        return Err(NativeEncodePipelineError::unsupported(
-            "component count exceeds the JPEG 2000 Part 1 limit",
-        ));
-    }
-    if image.bit_depth == 0 {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "bit depth must be non-zero",
-        ));
-    }
-    if image.bit_depth > 16 {
-        return Err(NativeEncodePipelineError::unsupported(
-            "compact preencoded HTJ2K bit depth exceeds 16 bits",
-        ));
-    }
-    if options.guard_bits > MAX_QUANTIZATION_GUARD_BITS {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "guard bits exceed the JPEG 2000 quantization marker field",
-        ));
-    }
-    validate_single_layer_packet_input(
-        options,
-        "compact preencoded HTJ2K encode supports one quality layer",
+    let sampling = || {
+        image
+            .components
+            .iter()
+            .map(|component| (component.x_rsiz, component.y_rsiz))
+    };
+    validate_common_image(
+        image.width,
+        image.height,
+        image.bit_depth,
+        image.components.len(),
+        sampling(),
     )?;
-    if options.write_ppm && options.write_ppt {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "PPM and PPT packet header markers are mutually exclusive",
-        ));
-    }
-    if matches!(options.tile_part_packet_limit, Some(0)) {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "tile-part packet limit must be non-zero",
-        ));
-    }
+    validate_legacy_packet_options(options, sampling())?;
     if options.write_plt
         || options.write_plm
         || options.write_ppm
@@ -281,37 +253,6 @@ fn validate_compact_request(
     {
         return Err(NativeEncodePipelineError::unsupported(
             "compact preencoded HTJ2K encode does not support packet marker or tile-part options",
-        ));
-    }
-    if options.tile_size.is_some() {
-        return Err(NativeEncodePipelineError::unsupported(
-            "compact preencoded HTJ2K encode does not support explicit tile sizes",
-        ));
-    }
-    if !options.roi_component_shifts.is_empty() {
-        return Err(NativeEncodePipelineError::unsupported(
-            "compact preencoded HTJ2K encode does not support ROI shifts",
-        ));
-    }
-    if options.component_sampling.is_some() {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "compact preencoded HTJ2K sampling comes from the compact image",
-        ));
-    }
-    if options.irreversible_quantization_profile.is_some() {
-        return Err(NativeEncodePipelineError::unsupported(
-            "component quantization profiles are not supported for precomputed coefficient input",
-        ));
-    }
-    validate_irreversible_quantization_profile(options)
-        .map_err(NativeEncodePipelineError::invalid_input)?;
-    if image
-        .components
-        .iter()
-        .any(|component| component.x_rsiz == 0 || component.y_rsiz == 0)
-    {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "component sampling factors must be non-zero",
         ));
     }
     Ok(())

@@ -4,7 +4,9 @@
 
 use alloc::vec::Vec;
 
-use super::super::allocation::{checked_add_bytes, checked_element_bytes};
+use super::super::allocation::{
+    checked_add_bytes, checked_add_capacity as add_capacity, checked_element_bytes,
+};
 use super::super::{ComponentRoiEncodePlan, QuantStepSize};
 use super::plan::{CodestreamFinalPlan, SingleTilePlan};
 use crate::EncodeResult;
@@ -73,8 +75,4 @@ pub(super) fn codestream_final_plan_retained_bytes(
         )?,
         "final tile marker plan",
     )
-}
-
-fn add_capacity<T>(bytes: usize, capacity: usize, what: &'static str) -> EncodeResult<usize> {
-    checked_add_bytes(bytes, checked_element_bytes::<T>(capacity, what)?, what)
 }

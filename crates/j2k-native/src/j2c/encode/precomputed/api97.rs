@@ -342,7 +342,7 @@ fn try_packet_metadata(
     height: u32,
     bit_depth: u8,
     signed: bool,
-    sampling: impl ExactSizeIterator<Item = (u8, u8)>,
+    sampling: impl ExactSizeIterator<Item = (u8, u8)> + Clone,
     num_levels: u8,
     options: &EncodeOptions,
     tracker: &mut ConstructionTracker<'_, '_>,
@@ -352,7 +352,13 @@ fn try_packet_metadata(
     )
 }
 
-fn validate_common_image(
+/// The deepest component precision any 9/7 coefficient-input route encodes:
+/// precomputed bands, single or batched, prequantized and preencoded code
+/// blocks, and compact preencoded payloads.
+const MAX_COEFFICIENT_97_BIT_DEPTH: u8 = 16;
+
+/// Image header checks shared by every 9/7 coefficient-input route.
+pub(in crate::j2c::encode) fn validate_common_image(
     width: u32,
     height: u32,
     bit_depth: u8,
@@ -379,7 +385,7 @@ fn validate_common_image(
             "bit depth must be non-zero",
         ));
     }
-    if bit_depth > 16 {
+    if bit_depth > MAX_COEFFICIENT_97_BIT_DEPTH {
         return Err(NativeEncodePipelineError::unsupported(
             "precomputed 9/7 bit depth exceeds 16 bits",
         ));

@@ -300,7 +300,7 @@ impl ParsedImageInfo {
 /// [`j2k_native::J2kCodestreamHeaderMetadata::high_throughput`] reports it,
 /// JP2 otherwise. Native decoding applies the same rule to the files it
 /// opens.
-const fn file_kind_for_codestream(high_throughput: bool) -> CompressedPayloadKind {
+pub(crate) const fn file_kind_for_codestream(high_throughput: bool) -> CompressedPayloadKind {
     if high_throughput {
         CompressedPayloadKind::JphFile
     } else {

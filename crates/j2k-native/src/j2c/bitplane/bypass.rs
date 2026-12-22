@@ -10,6 +10,7 @@ use super::state::{
     BitPlaneDecodeContext, COEFFICIENTS_PADDING, HAS_MAGNITUDE_REFINEMENT_MASK,
     HAS_ZERO_CODING_MASK, SIGNIFICANCE_MASK,
 };
+use super::visit_magnitude_refinement_candidates;
 use crate::reader::BitReader;
 
 // Bypass bit reads can fail in strict mode when byte stuffing is malformed.
@@ -232,50 +233,15 @@ impl SafeScalarTier1 {
         ctx: &mut BitPlaneDecodeContext,
         decoder: &mut BypassDecoder<'_>,
     ) -> Option<()> {
-        let width = ctx.width as usize;
-        let height = ctx.height as usize;
-        let padded_width = ctx.padded_width as usize;
-
-        for (stripe, base_y) in (0..height).step_by(4).enumerate() {
-            let stripe_height = (base_y + 4).min(height) - base_y;
-            let scan_unit_row = stripe * width;
-
-            for x in 0..width {
-                let mut mask = ctx.significant_scan_masks[scan_unit_row + x]
-                    & !ctx.zero_coding_scan_masks[scan_unit_row + x];
-                if mask == 0 {
-                    continue;
-                }
-
-                let top_idx = (base_y + COEFFICIENTS_PADDING as usize) * padded_width
-                    + x
-                    + COEFFICIENTS_PADDING as usize;
-
-                while mask != 0 {
-                    let bit_y = mask.trailing_zeros() as usize;
-                    mask &= mask - 1;
-                    if bit_y >= stripe_height {
-                        continue;
-                    }
-
-                    let y = base_y + bit_y;
-                    let idx = top_idx + bit_y * padded_width;
-                    let state = ctx.coefficient_states[idx].0;
-
-                    debug_assert!(state & SIGNIFICANCE_MASK != 0);
-                    debug_assert_eq!(state & HAS_ZERO_CODING_MASK, 0);
-
-                    let neighbors = ctx.neighborhood_significance_states_index(idx, y);
-                    let ctx_label =
-                        context_label_magnitude_refinement_coding_from_state(state, neighbors);
-                    let bit = decoder.read_bit(ctx.arithmetic_decoder_context(ctx_label))?;
-                    ctx.push_magnitude_bit_index(idx, bit);
-                    ctx.coefficient_states[idx].0 |= HAS_MAGNITUDE_REFINEMENT_MASK;
-                }
-            }
-        }
-
-        Some(())
+        visit_magnitude_refinement_candidates(ctx, |ctx, idx, y, state| {
+            debug_assert_eq!(state & HAS_ZERO_CODING_MASK, 0);
+            let neighbors = ctx.neighborhood_significance_states_index(idx, y);
+            let ctx_label = context_label_magnitude_refinement_coding_from_state(state, neighbors);
+            let bit = decoder.read_bit(ctx.arithmetic_decoder_context(ctx_label))?;
+            ctx.push_magnitude_bit_index(idx, bit);
+            ctx.coefficient_states[idx].0 |= HAS_MAGNITUDE_REFINEMENT_MASK;
+            Some(())
+        })
     }
 }
 

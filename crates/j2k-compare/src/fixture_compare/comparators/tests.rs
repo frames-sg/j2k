@@ -6,9 +6,9 @@ use std::{fs, path::PathBuf, sync::atomic::Ordering};
 use std::{cell::RefCell, marker::PhantomData, os::unix::fs::PermissionsExt, path::Path, rc::Rc};
 
 use super::{
-    cleanup_cli_staging, cleanup_cli_temp, command_is_runnable, kakadu_temp_dir,
-    openjph_input_extension, openjph_output_extension, openjph_temp_dir, read_cli_pnm_output,
-    reduce_factor, Container, Downscale, PixelFormat, OPENJPH_TEMP_COUNTER,
+    cleanup_cli_staging, cleanup_cli_temp, cli_temp_dir, command_is_runnable,
+    openjph_input_extension, openjph_output_extension, read_cli_pnm_output, reduce_factor,
+    Container, Downscale, ExpandTool, PixelFormat, OPENJPH_TEMP_COUNTER,
 };
 #[cfg(unix)]
 use super::{
@@ -195,10 +195,10 @@ fn comparator_extensions_and_reduce_factors_cover_supported_contracts() {
 
 #[test]
 fn cli_pnm_readback_validates_format_and_cleanup() {
-    let directory = openjph_temp_dir().expect("OpenJPH temp dir");
+    let directory = cli_temp_dir(ExpandTool::OpenJph).expect("OpenJPH temp dir");
     assert_eq!(
         directory,
-        kakadu_temp_dir()
+        cli_temp_dir(ExpandTool::Kakadu)
             .expect("Kakadu temp dir")
             .with_file_name("j2k-openjph-expand")
     );

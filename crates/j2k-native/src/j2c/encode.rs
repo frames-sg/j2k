@@ -165,13 +165,11 @@ use self::rate_control::{
     ht_layer_contributions,
 };
 use self::rate_control::{
-    assign_classic_segment_layers_by_slope_accounted, assign_ht_segment_layers_by_budget_accounted,
-    classic_layer_contributions_accounted, classic_multilayer_code_block_style,
-    classic_unbudgeted_segment_layers_accounted, enforce_classic_segment_layer_monotonicity,
-    enforce_ht_segment_layer_monotonicity, ht_layer_contributions_accounted, ht_segment_count,
-    ht_segment_rate, ht_unbudgeted_segment_layers_accounted, ClassicSegmentAssignmentCandidate,
-    ClassicSegmentLocation, HtSegmentAssignmentCandidate, HtSegmentLocation, LayeredPreparedBlock,
-    LayeredPreparedPacket, LayeredPreparedSubband,
+    assign_segment_layers, classic_layer_contributions_accounted,
+    classic_multilayer_code_block_style, classic_unbudgeted_segment_layers_accounted,
+    enforce_segment_layer_monotonicity, ht_layer_contributions_accounted, ht_segment_count,
+    ht_segment_rate, ht_unbudgeted_segment_layers_accounted, LayeredPreparedBlock,
+    LayeredPreparedPacket, LayeredPreparedSubband, SegmentAssignmentCandidate, SegmentLocation,
 };
 mod roi_plan;
 use self::roi_plan::{
@@ -523,23 +521,16 @@ fn encode_with_accelerator_and_mode_for_session(
     )
     .map_err(NativeEncodePipelineError::into_encode_error)?;
 
-    if block_coding_mode == BlockCodingMode::HighThroughput
-        && options.validate_high_throughput_codestream
-    {
-        validate_htj2k_codestream(
-            &codestream,
-            codestream.capacity(),
-            pixels,
-            width,
-            height,
-            num_components,
-            bit_depth,
-            signed,
-            options.reversible,
-        )?;
-    }
-
-    Ok(codestream)
+    finish_encoded_codestream(
+        codestream,
+        pixels,
+        (width, height),
+        num_components,
+        bit_depth,
+        signed,
+        options,
+        block_coding_mode,
+    )
 }
 
 /// Encode pixel data into a JPEG 2000 codestream with rectangular ROI maxshift.
@@ -617,6 +608,32 @@ pub fn encode_with_accelerator_and_roi_regions(
     )
     .map_err(NativeEncodePipelineError::into_encode_error)?;
 
+    finish_encoded_codestream(
+        codestream,
+        pixels,
+        (width, height),
+        num_components,
+        bit_depth,
+        signed,
+        options,
+        block_coding_mode,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "self-validation needs the original sample representation and encode policy"
+)]
+fn finish_encoded_codestream(
+    codestream: Vec<u8>,
+    pixels: &[u8],
+    dimensions: (u32, u32),
+    num_components: u16,
+    bit_depth: u8,
+    signed: bool,
+    options: &EncodeOptions,
+    block_coding_mode: BlockCodingMode,
+) -> crate::EncodeResult<Vec<u8>> {
     if block_coding_mode == BlockCodingMode::HighThroughput
         && options.validate_high_throughput_codestream
     {
@@ -624,15 +641,14 @@ pub fn encode_with_accelerator_and_roi_regions(
             &codestream,
             codestream.capacity(),
             pixels,
-            width,
-            height,
+            dimensions.0,
+            dimensions.1,
             num_components,
             bit_depth,
             signed,
             options.reversible,
         )?;
     }
-
     Ok(codestream)
 }
 

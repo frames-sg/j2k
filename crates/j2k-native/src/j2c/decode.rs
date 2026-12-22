@@ -59,9 +59,7 @@ pub(crate) use self::allocation::DecodeAllocationBudget;
 use self::direct_plan::collect_classic_code_block_data;
 pub(crate) use self::direct_plan::{
     build_component_grid_color_plan, build_direct_color_plan, build_direct_grayscale_plan,
-    build_referenced_classic_color_plan, build_referenced_classic_grayscale_plan,
-    build_referenced_classic_rgba_plan, build_referenced_htj2k_color_plan,
-    build_referenced_htj2k_grayscale_plan, build_referenced_htj2k_rgba_plan,
+    ReferencedLayout, ReferencedPlanInput,
 };
 pub(crate) use self::peak::{record_workspace, WorkspaceBytes, WorkspacePeak};
 pub(crate) use self::planes_floor::full_decode_planes_floor;
@@ -327,7 +325,7 @@ fn finalize_deferred_last_level(
     let Some(level) = tile_ctx.fused_last_level.take() else {
         return Ok(());
     };
-    if tile_ctx.defer_gray_last_level
+    if tile_ctx.defer_native_last_level
         && tiles.len() == 1
         && !tiles[0].mct
         && tile_ctx.channel_data.len() == 1
@@ -338,7 +336,14 @@ fn finalize_deferred_last_level(
             info.wavelet_transform(),
             tile_ctx.round_irreversible_output,
         );
-        tile_ctx.deferred_gray_last_level = Some((level, shift));
+        tile_ctx.deferred_native_last_level = Some((level, mct::NativePackTransform::Gray(shift)));
+        Ok(())
+    } else if tile_ctx.defer_native_last_level
+        && tiles.len() == 1
+        && tile_ctx.channel_data.len() == 3
+    {
+        tile_ctx.deferred_native_last_level =
+            Some((level, mct::NativePackTransform::Rgb { mct: tiles[0].mct }));
         Ok(())
     } else {
         bail!(DecodingError::IncompletePlaneStore);
@@ -451,9 +456,12 @@ fn decode_parsed_tiles<'a>(
     tile_ctx.ensure_unzeroed_planes_overwritten()?;
 
     tile_ctx.deferred_mct = None;
-    tile_ctx.deferred_gray_last_level = None;
+    tile_ctx.deferred_native_last_level = None;
     // Streamed rows were transformed on the way to the sink.
-    if tiles.iter().any(|tile| tile.mct) && !stream_rows {
+    let native_rgb_pack = tile_ctx.defer_native_last_level
+        && tile_ctx.fused_last_level.is_some()
+        && tile_ctx.channel_data.len() == 3;
+    if tiles.iter().any(|tile| tile.mct) && !stream_rows && !native_rgb_pack {
         let stage_start = profile::profile_now(profile_enabled);
         let parallel = cpu_decode_parallelism == CpuDecodeParallelism::Auto;
         apply_inverse_mct(tile_ctx, header, tiles, ht_decoder, parallel)?;
@@ -1365,7 +1373,16 @@ fn decode_components<'a>(
     // Unlike before, we interleave the apply_idwt and store stages
     // for each component tile so we can reuse allocations better.
     tile_ctx.fused_last_level = (matches!(output, TileOutput::Planes) && !data_check)
-        .then(|| fused_last_level(tile, header, tile_ctx, storage, ht_decoder.is_some()))
+        .then(|| {
+            fused_last_level(
+                tile,
+                header,
+                tile_ctx,
+                storage,
+                ht_decoder.is_some(),
+                cpu_decode_parallelism == CpuDecodeParallelism::Auto,
+            )
+        })
         .flatten();
     let fused = tile_ctx.fused_last_level.is_some();
     if !fused {
@@ -1610,9 +1627,17 @@ pub(crate) fn decode_component_tile_bit_planes_budgeted<'a>(
 }
 
 fn tile_requires_exact_integer_decode(tile: &Tile<'_>) -> bool {
-    tile.component_infos
-        .iter()
-        .any(ComponentInfo::requires_exact_integer_decode)
+    super::reversible_range::tile_reversible_route(tile)
+        == super::reversible_range::ReversibleRoute::Integer
+}
+
+/// Whether this decoder takes `tile` with integers or with its check of the
+/// decoded coefficients, as `decode_tile` and `decode_components` decide:
+/// whether its header leaves the `f32` transforms unproven. Tests
+/// compare it with what decode plans take.
+#[cfg(test)]
+pub(crate) fn decodes_without_header_proof(tile: &Tile<'_>) -> bool {
+    tile_requires_exact_integer_decode(tile) || reversible_exact::tile_needs_data_check(tile)
 }
 
 pub(crate) fn decode_selected_wavelet_bands<'a>(

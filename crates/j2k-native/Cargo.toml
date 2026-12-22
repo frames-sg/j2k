@@ -31,18 +31,20 @@ fearless_simd = { workspace = true, optional = true }
 libm = { workspace = true }
 log = { workspace = true, optional = true }
 rayon = { workspace = true, optional = true }
-j2k-profile = { path = "../j2k-profile", version = "=0.15.0", default-features = false }
-j2k-codec-math = { path = "../j2k-codec-math", version = "=0.15.0" }
-j2k-types = { path = "../j2k-types", version = "=0.15.0" }
+j2k-profile = { path = "../j2k-profile", version = "=0.15.1", default-features = false }
+j2k-codec-math = { path = "../j2k-codec-math", version = "=0.15.1" }
+j2k-types = { path = "../j2k-types", version = "=0.15.1" }
 
 [dev-dependencies]
 criterion = { workspace = true }
 # Counts the bytes the band executor allocates, against what it charges.
 j2k-alloc-probe = { path = "../j2k-alloc-probe" }
-# Keep native fixtures off so tests use the requested feature set.
-j2k-test-support = { path = "../j2k-test-support" }
 # Lets SIMD kernel tests also run on the portable fallback level.
 fearless_simd = { workspace = true, features = ["force_support_fallback"] }
+# Reversible streams past the f32 range, shared with the GPU crates' tests.
+# Without `j2k-native-fixtures`, which would build this crate's tests with its
+# default features whatever features they were asked for.
+j2k-test-support = { path = "../j2k-test-support" }
 
 [[bench]]
 name = "tier1_bitplane"

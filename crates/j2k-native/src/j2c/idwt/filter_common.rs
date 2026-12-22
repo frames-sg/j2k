@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+pub(super) use crate::math::floor_div_i64;
+
 /// Part of the `1D_EXTR` procedure, defined in F.3.7.
 ///
 /// Applies the period symmetric extension on the left side.
@@ -64,20 +66,4 @@ pub(super) fn reversible_53_predict(s: f32, left: f32, right: f32) -> f32 {
 #[inline(always)]
 pub(super) fn reversible_53_update(s: f32, left: f32, right: f32) -> f32 {
     s + ((left as i64 + right as i64) >> 1) as f32
-}
-
-#[expect(
-    clippy::inline_always,
-    reason = "the reversible lifting division primitive is intentionally inlined into IDWT hot loops"
-)]
-#[inline(always)]
-pub(super) fn floor_div_i64(numerator: i64, denominator: i64) -> i64 {
-    debug_assert!(denominator > 0);
-    let quotient = numerator / denominator;
-    let remainder = numerator % denominator;
-    if remainder != 0 && remainder < 0 {
-        quotient - 1
-    } else {
-        quotient
-    }
 }

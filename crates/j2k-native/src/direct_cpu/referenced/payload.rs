@@ -19,8 +19,8 @@ pub(super) fn validate_payload_ranges(
     Ok(())
 }
 
-pub(super) struct ReferencedPayloadCursor<'input> {
-    encoded_input: &'input [u8],
+pub(in crate::direct_cpu) struct ReferencedPayloadCursor<'input> {
+    pub(super) encoded_input: &'input [u8],
     payloads: &'input [HtCodeBlockPayloadRanges],
     next: usize,
 }
@@ -122,15 +122,29 @@ impl<'input> ReferencedPayloadCursor<'input> {
         Ok(combined)
     }
 
+    pub(super) fn ensure_exhausted(&self) -> Result<()> {
+        super::super::ensure_payload_cursor_exhausted(self.next, self.payloads.len())
+    }
+}
+
+#[cfg(feature = "parallel")]
+impl<'input> super::rows::RowPayloads for ReferencedPayloadCursor<'input> {
+    type Job = crate::HtOwnedCodeBlockBatchJob;
+    type Data = &'input [u8];
+
+    fn position(&self) -> usize {
+        self.next
+    }
+    fn rewind(&mut self, checkpoint: usize) {
+        self.next = checkpoint;
+    }
+
     /// The next payload as one slice of the input when its cleanup and
     /// refinement bytes are adjacent there; `None` (without advancing) when
     /// they must be gathered, or when [`Self::next_data`] would reject them.
-    #[cfg(feature = "parallel")]
-    pub(super) fn next_contiguous(
-        &mut self,
-        cleanup_length: u32,
-        refinement_length: u32,
-    ) -> Result<Option<&'input [u8]>> {
+    fn next_for_row(&mut self, job: &Self::Job) -> Result<Option<Self::Data>> {
+        let cleanup_length = job.cleanup_length;
+        let refinement_length = job.refinement_length;
         let Some(&payload) = self.payloads.get(self.next) else {
             return Ok(None);
         };
@@ -159,24 +173,6 @@ impl<'input> ReferencedPayloadCursor<'input> {
         };
         self.next += 1;
         Ok(Some(data))
-    }
-
-    #[cfg(feature = "parallel")]
-    pub(super) const fn position(&self) -> usize {
-        self.next
-    }
-
-    #[cfg(feature = "parallel")]
-    pub(super) fn rewind(&mut self, position: usize) {
-        self.next = position;
-    }
-
-    pub(super) fn ensure_exhausted(&self) -> Result<()> {
-        if self.next == self.payloads.len() {
-            Ok(())
-        } else {
-            Err(DecodingError::CodeBlockDecodeFailure.into())
-        }
     }
 }
 

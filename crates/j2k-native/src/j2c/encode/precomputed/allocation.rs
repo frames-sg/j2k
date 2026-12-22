@@ -11,6 +11,7 @@ use super::{
     PreencodedHtj2k97Resolution, PreencodedHtj2k97Subband, PrequantizedHtj2k97Component,
     PrequantizedHtj2k97Image, PrequantizedHtj2k97Resolution, PrequantizedHtj2k97Subband,
 };
+pub(in crate::j2c::encode) use crate::j2c::encode::allocation::checked_add_capacity as add_capacity;
 use crate::j2c::encode::allocation::{
     checked_add_bytes, checked_element_bytes, host_allocation_failed,
 };
@@ -22,29 +23,53 @@ pub(in crate::j2c::encode) struct ConstructionTracker<'session, 'input> {
     live_bytes: usize,
 }
 
-pub(super) fn precomputed_53_image_retained_bytes(
-    image: &PrecomputedHtj2k53Image,
-) -> EncodeResult<usize> {
-    let mut bytes = add_capacity::<PrecomputedHtj2k53Component>(
-        0,
-        image.components.capacity(),
-        "precomputed 5/3 component owners",
-    )?;
-    for component in &image.components {
-        bytes = add_capacity::<f32>(bytes, component.dwt.ll.capacity(), "precomputed 5/3 LL")?;
-        bytes = add_capacity::<crate::J2kForwardDwt53Level>(
-            bytes,
-            component.dwt.levels.capacity(),
-            "precomputed 5/3 level owners",
-        )?;
-        for level in &component.dwt.levels {
-            bytes = add_capacity::<f32>(bytes, level.hl.capacity(), "precomputed 5/3 HL")?;
-            bytes = add_capacity::<f32>(bytes, level.lh.capacity(), "precomputed 5/3 LH")?;
-            bytes = add_capacity::<f32>(bytes, level.hh.capacity(), "precomputed 5/3 HH")?;
+macro_rules! precomputed_image_retained_bytes {
+    ($name:ident, $image:ty, $component:ty, $level:ty, $label:literal) => {
+        pub(in crate::j2c::encode) fn $name(image: &$image) -> EncodeResult<usize> {
+            let mut bytes = add_capacity::<$component>(
+                0,
+                image.components.capacity(),
+                concat!($label, " component owners"),
+            )?;
+            for component in &image.components {
+                bytes = add_capacity::<f32>(
+                    bytes,
+                    component.dwt.ll.capacity(),
+                    concat!($label, " LL"),
+                )?;
+                bytes = add_capacity::<$level>(
+                    bytes,
+                    component.dwt.levels.capacity(),
+                    concat!($label, " level owners"),
+                )?;
+                for level in &component.dwt.levels {
+                    bytes =
+                        add_capacity::<f32>(bytes, level.hl.capacity(), concat!($label, " HL"))?;
+                    bytes =
+                        add_capacity::<f32>(bytes, level.lh.capacity(), concat!($label, " LH"))?;
+                    bytes =
+                        add_capacity::<f32>(bytes, level.hh.capacity(), concat!($label, " HH"))?;
+                }
+            }
+            Ok(bytes)
         }
-    }
-    Ok(bytes)
+    };
 }
+
+precomputed_image_retained_bytes!(
+    precomputed_53_image_retained_bytes,
+    PrecomputedHtj2k53Image,
+    PrecomputedHtj2k53Component,
+    crate::J2kForwardDwt53Level,
+    "precomputed 5/3"
+);
+precomputed_image_retained_bytes!(
+    precomputed_97_image_retained_bytes,
+    PrecomputedHtj2k97Image,
+    PrecomputedHtj2k97Component,
+    crate::J2kForwardDwt97Level,
+    "precomputed 9/7"
+);
 
 impl<'session, 'input> ConstructionTracker<'session, 'input> {
     pub(in crate::j2c::encode) const fn new(
@@ -112,20 +137,6 @@ impl<'session, 'input> ConstructionTracker<'session, 'input> {
     }
 }
 
-pub(in crate::j2c::encode) fn precomputed_97_image_retained_bytes(
-    image: &PrecomputedHtj2k97Image,
-) -> EncodeResult<usize> {
-    let mut bytes = add_capacity::<PrecomputedHtj2k97Component>(
-        0,
-        image.components.capacity(),
-        "precomputed 9/7 component owners",
-    )?;
-    for component in &image.components {
-        bytes = add_precomputed_component(bytes, component)?;
-    }
-    Ok(bytes)
-}
-
 pub(in crate::j2c::encode) fn precomputed_97_images_retained_bytes(
     images: &[PrecomputedHtj2k97Image],
     outer_capacity: usize,
@@ -145,143 +156,114 @@ pub(in crate::j2c::encode) fn precomputed_97_images_retained_bytes(
     Ok(bytes)
 }
 
-fn add_precomputed_component(
-    mut bytes: usize,
-    component: &PrecomputedHtj2k97Component,
-) -> EncodeResult<usize> {
-    bytes = add_capacity::<f32>(bytes, component.dwt.ll.capacity(), "precomputed 9/7 LL")?;
-    bytes = add_capacity::<crate::J2kForwardDwt97Level>(
-        bytes,
-        component.dwt.levels.capacity(),
-        "precomputed 9/7 level owners",
-    )?;
-    for level in &component.dwt.levels {
-        bytes = add_capacity::<f32>(bytes, level.hl.capacity(), "precomputed 9/7 HL")?;
-        bytes = add_capacity::<f32>(bytes, level.lh.capacity(), "precomputed 9/7 LH")?;
-        bytes = add_capacity::<f32>(bytes, level.hh.capacity(), "precomputed 9/7 HH")?;
-    }
-    Ok(bytes)
-}
-
-pub(in crate::j2c::encode) fn prequantized_97_image_retained_bytes(
-    image: &PrequantizedHtj2k97Image,
-) -> EncodeResult<usize> {
-    let mut bytes = add_capacity::<PrequantizedHtj2k97Component>(
-        0,
-        image.components.capacity(),
-        "prequantized 9/7 component owners",
-    )?;
-    for component in &image.components {
-        bytes = add_capacity::<PrequantizedHtj2k97Resolution>(
-            bytes,
-            component.resolutions.capacity(),
-            "prequantized 9/7 resolution owners",
-        )?;
-        for resolution in &component.resolutions {
-            bytes = add_capacity::<PrequantizedHtj2k97Subband>(
-                bytes,
-                resolution.subbands.capacity(),
-                "prequantized 9/7 subband owners",
+macro_rules! packet_image_retained_bytes {
+    (
+        $name:ident, $image:ty, $component:ty, $resolution:ty, $subband:ty,
+        $block:ty, $payload:ty, $label:literal, $($payload_field:ident).+
+    ) => {
+        pub(in crate::j2c::encode) fn $name(image: &$image) -> EncodeResult<usize> {
+            let mut bytes = add_capacity::<$component>(
+                0, image.components.capacity(), concat!($label, " component owners"),
             )?;
-            for subband in &resolution.subbands {
-                bytes = add_capacity::<crate::PrequantizedHtj2k97CodeBlock>(
-                    bytes,
-                    subband.code_blocks.capacity(),
-                    "prequantized 9/7 code-block owners",
+            for component in &image.components {
+                bytes = add_capacity::<$resolution>(
+                    bytes, component.resolutions.capacity(), concat!($label, " resolution owners"),
                 )?;
-                for block in &subband.code_blocks {
-                    bytes = add_capacity::<i32>(
-                        bytes,
-                        block.coefficients.capacity(),
-                        "prequantized 9/7 coefficient payloads",
+                for resolution in &component.resolutions {
+                    bytes = add_capacity::<$subband>(
+                        bytes, resolution.subbands.capacity(), concat!($label, " subband owners"),
                     )?;
+                    for subband in &resolution.subbands {
+                        bytes = add_capacity::<$block>(
+                            bytes, subband.code_blocks.capacity(), concat!($label, " code-block owners"),
+                        )?;
+                        for block in &subband.code_blocks {
+                            bytes = add_capacity::<$payload>(
+                                bytes, block$(.$payload_field)+.capacity(), concat!($label, " payloads"),
+                            )?;
+                        }
+                    }
                 }
             }
+            Ok(bytes)
         }
-    }
-    Ok(bytes)
+    };
 }
 
-pub(in crate::j2c::encode) fn preencoded_97_image_retained_bytes(
-    image: &PreencodedHtj2k97Image,
-) -> EncodeResult<usize> {
-    let mut bytes = add_capacity::<PreencodedHtj2k97Component>(
-        0,
-        image.components.capacity(),
-        "preencoded 9/7 component owners",
-    )?;
-    for component in &image.components {
-        bytes = add_capacity::<PreencodedHtj2k97Resolution>(
-            bytes,
-            component.resolutions.capacity(),
-            "preencoded 9/7 resolution owners",
-        )?;
-        for resolution in &component.resolutions {
-            bytes = add_capacity::<PreencodedHtj2k97Subband>(
-                bytes,
-                resolution.subbands.capacity(),
-                "preencoded 9/7 subband owners",
-            )?;
-            for subband in &resolution.subbands {
-                bytes = add_capacity::<crate::PreencodedHtj2k97CodeBlock>(
-                    bytes,
-                    subband.code_blocks.capacity(),
-                    "preencoded 9/7 code-block owners",
-                )?;
-                for block in &subband.code_blocks {
-                    bytes = add_capacity::<u8>(
-                        bytes,
-                        block.encoded.data.capacity(),
-                        "preencoded 9/7 payloads",
-                    )?;
-                }
-            }
-        }
-    }
-    Ok(bytes)
-}
+packet_image_retained_bytes!(
+    prequantized_97_image_retained_bytes,
+    PrequantizedHtj2k97Image,
+    PrequantizedHtj2k97Component,
+    PrequantizedHtj2k97Resolution,
+    PrequantizedHtj2k97Subband,
+    crate::PrequantizedHtj2k97CodeBlock,
+    i32,
+    "prequantized 9/7",
+    coefficients
+);
+packet_image_retained_bytes!(
+    preencoded_97_image_retained_bytes,
+    PreencodedHtj2k97Image,
+    PreencodedHtj2k97Component,
+    PreencodedHtj2k97Resolution,
+    PreencodedHtj2k97Subband,
+    crate::PreencodedHtj2k97CodeBlock,
+    u8,
+    "preencoded 9/7",
+    encoded.data
+);
 
 pub(in crate::j2c::encode) fn encode_params_retained_bytes(
     params: &EncodeParams,
 ) -> EncodeResult<usize> {
+    encode_params_retained_bytes_with_labels(
+        params,
+        &EncodeParamsRetentionLabels {
+            component_samples: "precomputed 9/7 component sample metadata",
+            quantization_owners: "precomputed 9/7 component quantization owners",
+            quantization_values: "precomputed 9/7 component quantization values",
+            sampling: "precomputed 9/7 component sampling",
+            roi_shifts: "precomputed 9/7 ROI shifts",
+            precincts: "precomputed 9/7 precinct exponents",
+        },
+    )
+}
+
+pub(in crate::j2c::encode) struct EncodeParamsRetentionLabels {
+    pub(in crate::j2c::encode) component_samples: &'static str,
+    pub(in crate::j2c::encode) quantization_owners: &'static str,
+    pub(in crate::j2c::encode) quantization_values: &'static str,
+    pub(in crate::j2c::encode) sampling: &'static str,
+    pub(in crate::j2c::encode) roi_shifts: &'static str,
+    pub(in crate::j2c::encode) precincts: &'static str,
+}
+
+pub(in crate::j2c::encode) fn encode_params_retained_bytes_with_labels(
+    params: &EncodeParams,
+    labels: &EncodeParamsRetentionLabels,
+) -> EncodeResult<usize> {
     let mut bytes = add_capacity::<EncodeComponentSampleInfo>(
         0,
         params.component_sample_info.capacity(),
-        "precomputed 9/7 component sample metadata",
+        labels.component_samples,
     )?;
     bytes = add_capacity::<Vec<(u16, u16)>>(
         bytes,
         params.component_quantization_step_sizes.capacity(),
-        "precomputed 9/7 component quantization owners",
+        labels.quantization_owners,
     )?;
     for steps in &params.component_quantization_step_sizes {
-        bytes = add_capacity::<(u16, u16)>(
-            bytes,
-            steps.capacity(),
-            "precomputed 9/7 component quantization values",
-        )?;
+        bytes = add_capacity::<(u16, u16)>(bytes, steps.capacity(), labels.quantization_values)?;
     }
-    bytes = add_capacity::<(u8, u8)>(
-        bytes,
-        params.component_sampling.capacity(),
-        "precomputed 9/7 component sampling",
-    )?;
+    bytes = add_capacity::<(u8, u8)>(bytes, params.component_sampling.capacity(), labels.sampling)?;
     bytes = add_capacity::<u8>(
         bytes,
         params.roi_component_shifts.capacity(),
-        "precomputed 9/7 ROI shifts",
+        labels.roi_shifts,
     )?;
     add_capacity::<(u8, u8)>(
         bytes,
         params.precinct_exponents.capacity(),
-        "precomputed 9/7 precinct exponents",
+        labels.precincts,
     )
-}
-
-pub(in crate::j2c::encode) fn add_capacity<T>(
-    bytes: usize,
-    capacity: usize,
-    what: &'static str,
-) -> EncodeResult<usize> {
-    checked_add_bytes(bytes, checked_element_bytes::<T>(capacity, what)?, what)
 }

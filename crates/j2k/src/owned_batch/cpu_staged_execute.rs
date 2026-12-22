@@ -19,6 +19,81 @@ struct StagedWindowContext<'a> {
     image_range: Range<usize>,
 }
 
+struct StagedTileJobContext<'a> {
+    image_scratch: &'a [std::sync::Mutex<j2k_native::J2kDirectCpuScratch>],
+    failed: &'a [core::sync::atomic::AtomicBool],
+    route: BatchCodecRoute,
+    window_start: usize,
+    image_count: usize,
+    tile_index: usize,
+}
+
+impl<'a> StagedTileJobContext<'a> {
+    fn new(
+        execution: &super::cpu_staged::CpuStagedExecution<'a>,
+        route: BatchCodecRoute,
+        window_start: usize,
+        image_count: usize,
+        tile_index: usize,
+    ) -> Self {
+        Self {
+            image_scratch: execution.image_scratch,
+            failed: execution.failed,
+            route,
+            window_start,
+            image_count,
+            tile_index,
+        }
+    }
+}
+
+fn process_staged_tile_jobs<T: Copy>(
+    context: &StagedTileJobContext<'_>,
+    jobs: &mut [CpuTypedDecodeJob<'_, '_, T>],
+    results: &mut [Option<Result<(), J2kError>>],
+    process: impl Fn(
+        &CpuTypedDecodeJob<'_, '_, T>,
+        &mut j2k_native::J2kDirectCpuScratch,
+    ) -> Result<(), J2kError>,
+) -> Result<(), BatchInfrastructureError> {
+    for (job, result) in jobs.iter_mut().zip(results) {
+        if result.as_ref().is_some_and(Result::is_err) {
+            continue;
+        }
+        let scratch_index = job.slot.checked_sub(context.window_start).ok_or(
+            BatchInfrastructureError::ResultIndexOutOfBounds {
+                index: job.slot,
+                job_count: context.image_count,
+            },
+        )?;
+        let tile_count = match staged_tile_count(job.image, context.route) {
+            Ok(count) => count,
+            Err(error) => {
+                context.failed[scratch_index].store(true, Ordering::Release);
+                *result = Some(Err(error));
+                continue;
+            }
+        };
+        if context.tile_index >= tile_count {
+            continue;
+        }
+        let scratch = context.image_scratch.get(scratch_index).ok_or(
+            BatchInfrastructureError::ResultIndexOutOfBounds {
+                index: scratch_index,
+                job_count: context.image_scratch.len(),
+            },
+        )?;
+        let mut scratch = scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Err(error) = process(job, &mut scratch) {
+            context.failed[scratch_index].store(true, Ordering::Release);
+            *result = Some(Err(error));
+        }
+    }
+    Ok(())
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "the staged group boundary keeps retained workers, image owners, flattened payloads, and dense output slots explicit"
@@ -188,17 +263,14 @@ fn execute_staged_window_tiles<T: Copy + Send>(
     let image_range = window.image_range.clone();
     let window_start = image_range.start;
     for tile_index in 0..tile_count {
-        prepare_staged_tile_window(
+        run_staged_tile_window(
             workers,
-            window.group,
             staged,
-            window.route,
-            window.tile_options,
-            window_start,
-            image_range.clone(),
+            window,
             tile_index,
             image_jobs,
             image_results,
+            |job, scratch| prepare_staged_tile(job.image, window.route, tile_index, scratch),
         )?;
         staged.prepare_tile_jobs(flattened, image_range.clone(), tile_index)?;
         let entropy_job_count = execute_staged_tile_entropy(
@@ -213,17 +285,22 @@ fn execute_staged_window_tiles<T: Copy + Send>(
             image_results,
         )?;
         flattened.record_entropy_dispatch(entropy_job_count, image_range.len());
-        finish_staged_tile_window(
+        run_staged_tile_window(
             workers,
-            window.group,
             staged,
-            window.route,
-            window.tile_options,
-            window_start,
-            image_range.clone(),
+            window,
             tile_index,
             image_jobs,
             image_results,
+            |job, scratch| {
+                finish_staged_tile(
+                    job.image,
+                    window.route,
+                    tile_index,
+                    window.group.info.signed,
+                    scratch,
+                )
+            },
         )?;
     }
     Ok(())
@@ -278,67 +355,34 @@ fn materialize_staged_window<T: Copy + Send>(
     )
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the tile-window preparation boundary keeps retained workers, indexed image outputs, and scratch owners explicit"
-)]
-fn prepare_staged_tile_window<T: Copy + Send>(
+fn run_staged_tile_window<T: Copy + Send>(
     workers: &mut [BatchWorker],
-    _group: PreparedBatchGroupRef<'_>,
     staged: &mut CpuStagedWorkspace,
-    route: BatchCodecRoute,
-    tile_options: TileBatchOptions,
-    window_start: usize,
-    image_range: Range<usize>,
+    window: &StagedWindowContext<'_>,
     tile_index: usize,
     image_jobs: &mut [CpuTypedDecodeJob<'_, '_, T>],
     image_results: &mut [Option<Result<(), J2kError>>],
+    process: impl Fn(
+            &CpuTypedDecodeJob<'_, '_, T>,
+            &mut j2k_native::J2kDirectCpuScratch,
+        ) -> Result<(), J2kError>
+        + Sync,
 ) -> Result<(), BatchInfrastructureError> {
+    let image_range = window.image_range.clone();
     let execution = staged.execution();
+    let context = StagedTileJobContext::new(
+        &execution,
+        window.route,
+        image_range.start,
+        image_range.len(),
+        tile_index,
+    );
     run_retained_chunks(
         workers,
         &mut image_jobs[image_range.clone()],
         &mut image_results[image_range.clone()],
-        tile_options,
-        |_worker, jobs, results| {
-            for (job, result) in jobs.iter_mut().zip(results) {
-                if result.as_ref().is_some_and(Result::is_err) {
-                    continue;
-                }
-                let scratch_index = job.slot.checked_sub(window_start).ok_or(
-                    BatchInfrastructureError::ResultIndexOutOfBounds {
-                        index: job.slot,
-                        job_count: image_range.len(),
-                    },
-                )?;
-                let tile_count = match staged_tile_count(job.image, route) {
-                    Ok(count) => count,
-                    Err(error) => {
-                        execution.failed[scratch_index].store(true, Ordering::Release);
-                        *result = Some(Err(error));
-                        continue;
-                    }
-                };
-                if tile_index >= tile_count {
-                    continue;
-                }
-                let scratch = execution.image_scratch.get(scratch_index).ok_or(
-                    BatchInfrastructureError::ResultIndexOutOfBounds {
-                        index: scratch_index,
-                        job_count: execution.image_scratch.len(),
-                    },
-                )?;
-                let mut scratch = scratch
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Err(error) = prepare_staged_tile(job.image, route, tile_index, &mut scratch)
-                {
-                    execution.failed[scratch_index].store(true, Ordering::Release);
-                    *result = Some(Err(error));
-                }
-            }
-            Ok(())
-        },
+        window.tile_options,
+        |_worker, jobs, results| process_staged_tile_jobs(&context, jobs, results, &process),
     )
 }
 
@@ -437,75 +481,6 @@ fn execute_staged_tile_entropy(
         }
     }
     Ok(entropy_job_count)
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the tile Store boundary keeps retained workers, dense output metadata, indexed results, and scratch retirement explicit"
-)]
-fn finish_staged_tile_window<T: Copy + Send>(
-    workers: &mut [BatchWorker],
-    group: PreparedBatchGroupRef<'_>,
-    staged: &mut CpuStagedWorkspace,
-    route: BatchCodecRoute,
-    tile_options: TileBatchOptions,
-    window_start: usize,
-    image_range: Range<usize>,
-    tile_index: usize,
-    image_jobs: &mut [CpuTypedDecodeJob<'_, '_, T>],
-    image_results: &mut [Option<Result<(), J2kError>>],
-) -> Result<(), BatchInfrastructureError> {
-    let execution = staged.execution();
-    run_retained_chunks(
-        workers,
-        &mut image_jobs[image_range.clone()],
-        &mut image_results[image_range.clone()],
-        tile_options,
-        |_worker, jobs, results| {
-            for (job, result) in jobs.iter_mut().zip(results) {
-                if result.as_ref().is_some_and(Result::is_err) {
-                    continue;
-                }
-                let scratch_index = job.slot.checked_sub(window_start).ok_or(
-                    BatchInfrastructureError::ResultIndexOutOfBounds {
-                        index: job.slot,
-                        job_count: execution.image_scratch.len(),
-                    },
-                )?;
-                let tile_count = match staged_tile_count(job.image, route) {
-                    Ok(count) => count,
-                    Err(error) => {
-                        execution.failed[scratch_index].store(true, Ordering::Release);
-                        *result = Some(Err(error));
-                        continue;
-                    }
-                };
-                if tile_index >= tile_count {
-                    continue;
-                }
-                let scratch = execution.image_scratch.get(scratch_index).ok_or(
-                    BatchInfrastructureError::ResultIndexOutOfBounds {
-                        index: scratch_index,
-                        job_count: execution.image_scratch.len(),
-                    },
-                )?;
-                let mut scratch = scratch
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Err(error) = finish_staged_tile(
-                    job.image,
-                    route,
-                    tile_index,
-                    group.info.signed,
-                    &mut scratch,
-                ) {
-                    execution.failed[scratch_index].store(true, Ordering::Release);
-                    *result = Some(Err(error));
-                }
-            }
-            Ok(())
-        },
-    )
 }
 
 #[cfg(test)]

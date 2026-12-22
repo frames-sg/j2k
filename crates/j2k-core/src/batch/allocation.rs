@@ -214,6 +214,38 @@ pub fn checked_batch_count_product(
         })
 }
 
+/// Add two batch byte or element counts against a caller-defined cap.
+#[doc(hidden)]
+pub fn checked_batch_size_sum(
+    left: usize,
+    right: usize,
+    what: &'static str,
+    cap: usize,
+) -> Result<usize, BatchInfrastructureError> {
+    left.checked_add(right)
+        .ok_or(BatchInfrastructureError::AllocationTooLarge {
+            what,
+            requested: usize::MAX,
+            cap,
+        })
+}
+
+/// Multiply two batch byte or element counts against a caller-defined cap.
+#[doc(hidden)]
+pub fn checked_batch_size_product(
+    left: usize,
+    right: usize,
+    what: &'static str,
+    cap: usize,
+) -> Result<usize, BatchInfrastructureError> {
+    left.checked_mul(right)
+        .ok_or(BatchInfrastructureError::AllocationTooLarge {
+            what,
+            requested: usize::MAX,
+            cap,
+        })
+}
+
 /// Grow a batch vector geometrically before a push, with checked bytes and typed failure.
 #[doc(hidden)]
 pub fn try_batch_reserve_for_push<T>(

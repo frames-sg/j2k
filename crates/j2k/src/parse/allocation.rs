@@ -3,8 +3,8 @@
 //! Aggregate, fallible ownership accounting for inspection metadata handoffs.
 
 use alloc::vec::Vec;
-use core::mem::size_of;
 
+use crate::allocation::element_bytes;
 use crate::J2kError;
 use j2k_core::{try_host_vec_with_capacity, BufferError, DEFAULT_MAX_HOST_ALLOCATION_BYTES};
 
@@ -100,12 +100,6 @@ pub(super) fn checked_add_bytes(
 
 pub(super) fn capacity_bytes<T>(capacity: usize, what: &'static str) -> Result<usize, J2kError> {
     element_bytes::<T>(capacity, what)
-}
-
-fn element_bytes<T>(count: usize, what: &'static str) -> Result<usize, J2kError> {
-    count
-        .checked_mul(size_of::<T>())
-        .ok_or(J2kError::Buffer(BufferError::SizeOverflow { what }))
 }
 
 #[cfg(test)]

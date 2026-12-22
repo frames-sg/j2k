@@ -5,7 +5,7 @@
 use alloc::vec::Vec;
 use core::mem::size_of;
 
-use super::super::PacketLengthMarker;
+use super::super::{PacketLengthMarker, SegmentFailure};
 use crate::error::{MarkerError, Result, ValidationError};
 use crate::reader::BitReader;
 use crate::try_reserve_decode_elements;
@@ -38,20 +38,20 @@ pub(crate) fn plm_segment<'a>(reader: &mut BitReader<'a>) -> Result<PlmSegment<'
         .split_first()
         .ok_or(MarkerError::ParseFailure("PLM"))?;
     Ok(PlmSegment {
-        legacy: false,
         length_offset,
         sequence_idx,
+        legacy: false,
         payload,
     })
 }
 
 /// Put `segments` in increasing `Zplm` order, repeated indexes in codestream
 /// order, and count the packet lengths they list together (see
-/// [`visit_plm_runs`]).
+/// [`visit_plm_runs`]). On failure, the segment the reading stopped in.
 pub(crate) fn count_plm_packet_lengths(
     segments: &mut [PlmSegment<'_>],
     tile_parts: &BitReader<'_>,
-) -> Result<usize> {
+) -> core::result::Result<usize, SegmentFailure> {
     // Codestream offsets differ, so this order is the stable one by Zplm.
     segments.sort_unstable_by_key(|segment| (segment.sequence_idx, segment.length_offset));
     // Below 256 bytes the three zero bytes before a legacy count are
@@ -60,7 +60,14 @@ pub(crate) fn count_plm_packet_lengths(
         .iter()
         .any(|s| s.payload.len() > 4 + usize::from(u8::MAX))
         && segments.iter().all(|s| legacy_plm_run(s.payload).is_some());
-    if ambiguous && !standard_entries_match_tiles(segments, tile_parts.clone())? {
+    if ambiguous
+        && !standard_entries_match_tiles(segments, tile_parts.clone()).map_err(|error| {
+            SegmentFailure {
+                length_offset: segments.first().map_or(0, |segment| segment.length_offset),
+                error,
+            }
+        })?
+    {
         for segment in &mut *segments {
             segment.legacy = true;
         }
@@ -85,11 +92,12 @@ pub(crate) fn visit_plm_packet_lengths(
         visit_packet_lengths(run, "PLM", &mut visit)?;
         Ok(())
     })
+    .map_err(|failure| failure.error)
 }
 
 /// Pass `visit` the packet-length bytes of `segments`, in order, a run at a
 /// time. Their bytes after `Zplm` make one series of entries (T.800 A.7.2,
-/// Table A.35): a one-byte count `Nplm`, then that many bytes of packet
+/// Table A.36): a one-byte count `Nplm`, then that many bytes of packet
 /// lengths for one tile-part. An entry may continue into the next segment,
 /// which then starts with its lengths rather than an `Nplm`. Each run lies
 /// in one entry and one segment, and must end on a complete length: an
@@ -101,11 +109,18 @@ pub(crate) fn visit_plm_packet_lengths(
 fn visit_plm_runs<'a>(
     segments: &[PlmSegment<'a>],
     mut visit: impl FnMut(&'a [u8]) -> Result<()>,
-) -> Result<()> {
+) -> core::result::Result<(), SegmentFailure> {
     let mut entry_left = 0_usize;
     for segment in segments {
+        let fail = |error| SegmentFailure {
+            length_offset: segment.length_offset,
+            error,
+        };
         if segment.legacy {
-            visit(legacy_plm_run(segment.payload).ok_or(MarkerError::ParseFailure("PLM"))?)?;
+            legacy_plm_run(segment.payload)
+                .ok_or_else(|| MarkerError::ParseFailure("PLM").into())
+                .and_then(&mut visit)
+                .map_err(fail)?;
             continue;
         }
         let mut rest = segment.payload;
@@ -117,12 +132,15 @@ fn visit_plm_runs<'a>(
                 let (run, after_run) = rest.split_at(entry_left.min(rest.len()));
                 entry_left -= run.len();
                 rest = after_run;
-                visit(run)?;
+                visit(run).map_err(fail)?;
             }
         }
     }
     if entry_left != 0 {
-        return Err(MarkerError::ParseFailure("PLM").into());
+        return Err(SegmentFailure {
+            length_offset: segments.last().map_or(0, |segment| segment.length_offset),
+            error: MarkerError::ParseFailure("PLM").into(),
+        });
     }
     Ok(())
 }
@@ -315,7 +333,7 @@ mod tests {
             assert_eq!(reader.read_marker()?, 0x57, "fixture holds PLM segments");
             segments.push(plm_segment(&mut reader)?);
         }
-        count_plm_packet_lengths(&mut segments, &reader)?;
+        count_plm_packet_lengths(&mut segments, &reader).map_err(|failure| failure.error)?;
         let mut lengths = Vec::new();
         visit_plm_packet_lengths(&segments, |length| lengths.push(length))?;
         Ok(lengths)

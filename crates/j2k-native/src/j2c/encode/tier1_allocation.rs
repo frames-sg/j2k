@@ -152,25 +152,7 @@ pub(super) fn resolution_packet_ownership(
             "encoded subband owners",
         )?;
         for subband in &packet.subbands {
-            bytes = checked_add_bytes(
-                bytes,
-                checked_element_bytes::<CodeBlockPacketData>(
-                    subband.code_blocks.capacity(),
-                    "encoded packet code-block owners",
-                )?,
-                "encoded packet code-block owners",
-            )?;
-            for block in &subband.code_blocks {
-                bytes = checked_add_bytes(bytes, block.data.capacity(), "Tier-1 packet payload")?;
-                bytes = checked_add_bytes(
-                    bytes,
-                    checked_element_bytes::<u32>(
-                        block.classic_segment_lengths.capacity(),
-                        "classic segment-length metadata",
-                    )?,
-                    "classic segment-length metadata",
-                )?;
-            }
+            add_subband_precinct_ownership(&mut bytes, subband)?;
         }
     }
     Ok(bytes)
@@ -182,27 +164,35 @@ pub(super) fn subband_precincts_ownership(
 ) -> EncodeResult<usize> {
     let mut bytes = checked_element_bytes::<SubbandPrecinct>(capacity, "encoded subband owners")?;
     for subband in subbands {
-        bytes = checked_add_bytes(
-            bytes,
-            checked_element_bytes::<CodeBlockPacketData>(
-                subband.code_blocks.capacity(),
-                "encoded packet code-block owners",
-            )?,
-            "encoded packet code-block owners",
-        )?;
-        for block in &subband.code_blocks {
-            bytes = checked_add_bytes(bytes, block.data.capacity(), "Tier-1 packet payload")?;
-            bytes = checked_add_bytes(
-                bytes,
-                checked_element_bytes::<u32>(
-                    block.classic_segment_lengths.capacity(),
-                    "classic segment-length metadata",
-                )?,
-                "classic segment-length metadata",
-            )?;
-        }
+        add_subband_precinct_ownership(&mut bytes, subband)?;
     }
     Ok(bytes)
+}
+
+fn add_subband_precinct_ownership(
+    bytes: &mut usize,
+    subband: &SubbandPrecinct,
+) -> EncodeResult<()> {
+    *bytes = checked_add_bytes(
+        *bytes,
+        checked_element_bytes::<CodeBlockPacketData>(
+            subband.code_blocks.capacity(),
+            "encoded packet code-block owners",
+        )?,
+        "encoded packet code-block owners",
+    )?;
+    for block in &subband.code_blocks {
+        *bytes = checked_add_bytes(*bytes, block.data.capacity(), "Tier-1 packet payload")?;
+        *bytes = checked_add_bytes(
+            *bytes,
+            checked_element_bytes::<u32>(
+                block.classic_segment_lengths.capacity(),
+                "classic segment-length metadata",
+            )?,
+            "classic segment-length metadata",
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn segmented_block_ownership(

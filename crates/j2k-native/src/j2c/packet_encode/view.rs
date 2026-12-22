@@ -77,43 +77,75 @@ impl CodeBlockView for CodeBlockPacketData {
     }
 }
 
-impl SubbandView for SubbandPrecinct {
-    type CodeBlock = CodeBlockPacketData;
-
-    fn code_blocks(&self) -> &[Self::CodeBlock] {
-        &self.code_blocks
-    }
-
-    fn num_cbs_x(&self) -> u32 {
-        self.num_cbs_x
-    }
-
-    fn num_cbs_y(&self) -> u32 {
-        self.num_cbs_y
-    }
+macro_rules! impl_subband_view {
+    ($subband:ty, $block:ty) => {
+        impl SubbandView for $subband {
+            type CodeBlock = $block;
+            fn code_blocks(&self) -> &[Self::CodeBlock] {
+                &self.code_blocks
+            }
+            fn num_cbs_x(&self) -> u32 {
+                self.num_cbs_x
+            }
+            fn num_cbs_y(&self) -> u32 {
+                self.num_cbs_y
+            }
+        }
+    };
+    (@borrowed $subband:ident, $block:ident) => {
+        impl<'a> SubbandView for $subband<'a> {
+            type CodeBlock = $block<'a>;
+            fn code_blocks(&self) -> &[Self::CodeBlock] {
+                &self.code_blocks
+            }
+            fn num_cbs_x(&self) -> u32 {
+                self.num_cbs_x
+            }
+            fn num_cbs_y(&self) -> u32 {
+                self.num_cbs_y
+            }
+        }
+    };
 }
 
-impl ResolutionView for ResolutionPacket {
-    type Subband = SubbandPrecinct;
-
-    fn subbands(&self) -> &[Self::Subband] {
-        &self.subbands
-    }
+macro_rules! impl_resolution_view {
+    ($resolution:ty, $subband:ty) => {
+        impl ResolutionView for $resolution {
+            type Subband = $subband;
+            fn subbands(&self) -> &[Self::Subband] {
+                &self.subbands
+            }
+        }
+    };
+    (@borrowed $resolution:ident, $subband:ident) => {
+        impl<'a> ResolutionView for $resolution<'a> {
+            type Subband = $subband<'a>;
+            fn subbands(&self) -> &[Self::Subband] {
+                &self.subbands
+            }
+        }
+    };
 }
 
-impl DescriptorView for PacketDescriptor {
-    fn packet_index(&self) -> u32 {
-        self.packet_index
-    }
-
-    fn state_index(&self) -> u32 {
-        self.state_index
-    }
-
-    fn layer(&self) -> u8 {
-        self.layer
-    }
+macro_rules! impl_descriptor_view {
+    ($descriptor:ty) => {
+        impl DescriptorView for $descriptor {
+            fn packet_index(&self) -> u32 {
+                self.packet_index
+            }
+            fn state_index(&self) -> u32 {
+                self.state_index
+            }
+            fn layer(&self) -> u8 {
+                self.layer
+            }
+        }
+    };
 }
+
+impl_subband_view!(SubbandPrecinct, CodeBlockPacketData);
+impl_resolution_view!(ResolutionPacket, SubbandPrecinct);
+impl_descriptor_view!(PacketDescriptor);
 
 impl CodeBlockView for J2kPacketizationCodeBlock<'_> {
     fn data(&self) -> &[u8] {
@@ -156,40 +188,6 @@ impl CodeBlockView for J2kPacketizationCodeBlock<'_> {
     }
 }
 
-impl<'a> SubbandView for J2kPacketizationSubband<'a> {
-    type CodeBlock = J2kPacketizationCodeBlock<'a>;
-
-    fn code_blocks(&self) -> &[Self::CodeBlock] {
-        &self.code_blocks
-    }
-
-    fn num_cbs_x(&self) -> u32 {
-        self.num_cbs_x
-    }
-
-    fn num_cbs_y(&self) -> u32 {
-        self.num_cbs_y
-    }
-}
-
-impl DescriptorView for J2kPacketizationPacketDescriptor {
-    fn packet_index(&self) -> u32 {
-        self.packet_index
-    }
-
-    fn state_index(&self) -> u32 {
-        self.state_index
-    }
-
-    fn layer(&self) -> u8 {
-        self.layer
-    }
-}
-
-impl<'a> ResolutionView for J2kPacketizationResolution<'a> {
-    type Subband = J2kPacketizationSubband<'a>;
-
-    fn subbands(&self) -> &[Self::Subband] {
-        &self.subbands
-    }
-}
+impl_subband_view!(@borrowed J2kPacketizationSubband, J2kPacketizationCodeBlock);
+impl_descriptor_view!(J2kPacketizationPacketDescriptor);
+impl_resolution_view!(@borrowed J2kPacketizationResolution, J2kPacketizationSubband);

@@ -164,7 +164,7 @@ struct PacketLengthMetadata {
     lengths: Vec<u32>,
 }
 
-crate::move_only::assert_move_only!(
+j2k_types::assert_move_only!(
     Tile<'static>,
     MergedTilePart<'static>,
     SeparatedTilePart<'static>,
@@ -1202,7 +1202,7 @@ mod tests {
             ppm_packets: vec![],
             skipped_resolution_levels: 0,
             planning_tiles: None,
-            declares_part15: false,
+            htj2k: false,
             strict: false,
             partial: false,
         };

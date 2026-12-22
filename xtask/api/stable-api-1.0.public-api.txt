@@ -55,6 +55,8 @@ impl core::fmt::Display for j2k::BatchErrorStage
 impl core::fmt::Display for j2k::J2kDecodeWarning
 impl core::fmt::Display for j2k::NativeBackendError
 impl core::fmt::Display for j2k::NonRepresentableReason
+impl core::panic::unwind_safe::RefUnwindSafe for j2k::J2kDecoder<'_>
+impl core::panic::unwind_safe::UnwindSafe for j2k::J2kDecoder<'_>
 impl j2k::BackendError
 impl j2k::BatchDecoder for j2k::CpuBatchDecoder
 impl j2k::BatchGroupInfo
@@ -121,6 +123,7 @@ pub const fn j2k::CpuBatchWorkspaceStats::flattened_magref_jobs(self) -> u64
 pub const fn j2k::CpuBatchWorkspaceStats::flattened_payload_jobs(self) -> u64
 pub const fn j2k::CpuBatchWorkspaceStats::flattened_sigprop_jobs(self) -> u64
 pub const fn j2k::CpuBatchWorkspaceStats::idwt_owner_reuses(self) -> u64
+pub const fn j2k::CpuBatchWorkspaceStats::native_output_plan_decode_calls(self) -> u64
 pub const fn j2k::CpuBatchWorkspaceStats::output_compaction_copied_samples(self) -> u64
 pub const fn j2k::CpuBatchWorkspaceStats::output_group_allocations(self) -> u64
 pub const fn j2k::CpuBatchWorkspaceStats::preparation_calls(self) -> u64
@@ -1571,6 +1574,9 @@ pub const j2k_codec_math::generated::HTJ2K_CONSTANTS_METAL: &str
 pub const j2k_codec_math::generated::MCT_CONSTANTS_METAL: &str
 pub const j2k_codec_math::htj2k::HT_MAX_SCRATCH: usize
 pub const j2k_codec_math::htj2k::MEL_EXPONENTS: [u8; 13]
+pub const j2k_codec_math::htj2k::SIGPROP_SPREAD_MASKS: [u32; 16]
+pub const j2k_codec_math::jpeg::ANNEX_K_CHROMA_QUANTIZATION: [u8; 64]
+pub const j2k_codec_math::jpeg::ANNEX_K_LUMA_QUANTIZATION: [u8; 64]
 pub const j2k_codec_math::jpeg::ZIGZAG: [u8; 64]
 pub const j2k_codec_math::jpeg::fdct::BASIS_HIGH: [i16; 1024]
 pub const j2k_codec_math::jpeg::fdct::BASIS_LOW: [u16; 1024]

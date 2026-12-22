@@ -23,7 +23,7 @@ use self::packet_markers::{PACKET_HEADER_MARKER_PAYLOAD_LIMIT, PPM_PACKET_HEADER
 use super::encode::allocation::host_allocation_failed;
 use crate::{EncodeError, EncodeResult};
 
-const HT_RSIZ_CAPABILITY: u16 = 0x4000;
+use super::capabilities::{HTJ2K_PCAP_MASK, HTJ2K_RSIZ_MASK};
 
 /// Per-component SIZ sample metadata for codestream writing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +80,7 @@ pub(crate) struct EncodeParams {
     pub(crate) precinct_exponents: Vec<(u8, u8)>,
 }
 
-crate::move_only::assert_move_only!(EncodeParams);
+j2k_types::assert_move_only!(EncodeParams);
 
 impl Default for EncodeParams {
     fn default() -> Self {
@@ -402,7 +402,7 @@ fn write_siz_marker(out: &mut Vec<u8>, params: &EncodeParams) {
     // HT capability bit so strict HTJ2K decoders recognize the codestream.
     let rsiz = match params.block_coding_mode {
         BlockCodingMode::Classic => 0,
-        BlockCodingMode::HighThroughput => HT_RSIZ_CAPABILITY,
+        BlockCodingMode::HighThroughput => HTJ2K_RSIZ_MASK,
     };
     out.extend_from_slice(&rsiz.to_be_bytes());
     // Xsiz (reference grid width)
@@ -460,7 +460,7 @@ fn write_siz_marker(out: &mut Vec<u8>, params: &EncodeParams) {
 fn write_cap_marker(out: &mut Vec<u8>, params: &EncodeParams) {
     write_marker(out, markers::CAP);
     out.extend_from_slice(&8u16.to_be_bytes());
-    out.extend_from_slice(&0x0002_0000u32.to_be_bytes());
+    out.extend_from_slice(&HTJ2K_PCAP_MASK.to_be_bytes());
     out.extend_from_slice(&ht_capability_word(params).to_be_bytes());
 }
 
@@ -584,48 +584,13 @@ fn write_qcd_marker(
     params: &EncodeParams,
     step_sizes: &[(u16, u16)],
 ) -> Result<(), &'static str> {
-    if params.reversible {
-        // No quantization: Sqcd = 0x00, then exponent bytes
-        let step_count = u16::try_from(step_sizes.len())
-            .map_err(|_| "QCD step-size count exceeds marker capacity")?;
-        let marker_len = 3u16
-            .checked_add(step_count)
-            .ok_or("QCD marker length exceeds u16")?;
-        if step_sizes.iter().any(|&(exponent, _)| exponent > 0x1f) {
-            return Err("QCD exponent exceeds five bits");
-        }
-        write_marker(out, markers::QCD);
-        out.extend_from_slice(&marker_len.to_be_bytes());
-
-        // Sqcd: no quantization (style 0), guard bits in upper 3 bits
-        out.push(params.guard_bits << 5);
-
-        // SPqcd: one byte per subband (exponent in upper 5 bits, mantissa = 0)
-        for &(exp, _) in step_sizes {
-            let exponent = u8::try_from(exp).map_err(|_| "QCD exponent exceeds eight bits")?;
-            out.push(exponent << 3);
-        }
-    } else {
-        // Scalar expounded: Sqcd = 0x02, then 2 bytes per subband
-        let step_bytes = u16::try_from(step_sizes.len())
-            .map_err(|_| "QCD step-size count exceeds marker capacity")?
-            .checked_mul(2)
-            .ok_or("QCD step-size byte length exceeds u16")?;
-        let marker_len = 3u16
-            .checked_add(step_bytes)
-            .ok_or("QCD marker length exceeds u16")?;
-        write_marker(out, markers::QCD);
-        out.extend_from_slice(&marker_len.to_be_bytes());
-
-        // Sqcd: scalar expounded quantization, guard bits
-        out.push((params.guard_bits << 5) | 0x02);
-
-        // SPqcd: two bytes per subband (5-bit exponent + 11-bit mantissa)
-        for &(exp, mant) in step_sizes {
-            let val = ((exp & 0x1F) << 11) | (mant & 0x7FF);
-            out.extend_from_slice(&val.to_be_bytes());
-        }
-    }
+    let step_bytes = quantization_step_bytes(params, step_sizes, QuantizationMarkerKind::Qcd)?;
+    let marker_len = 3u16
+        .checked_add(step_bytes)
+        .ok_or("QCD marker length exceeds u16")?;
+    write_marker(out, markers::QCD);
+    out.extend_from_slice(&marker_len.to_be_bytes());
+    write_quantization_payload(out, params, step_sizes, QuantizationMarkerKind::Qcd)?;
     Ok(())
 }
 
@@ -652,22 +617,11 @@ fn write_qcc_marker(
     step_sizes: &[(u16, u16)],
 ) -> Result<(), &'static str> {
     let component_index_len = component_index_bytes(params.num_components);
-    let step_count = u16::try_from(step_sizes.len())
-        .map_err(|_| "QCC step-size count exceeds marker capacity")?;
-    let step_bytes = if params.reversible {
-        step_count
-    } else {
-        step_count
-            .checked_mul(2)
-            .ok_or("QCC step-size byte length exceeds u16")?
-    };
+    let step_bytes = quantization_step_bytes(params, step_sizes, QuantizationMarkerKind::Qcc)?;
     let marker_len = 3u16
         .checked_add(component_index_len)
         .and_then(|length| length.checked_add(step_bytes))
         .ok_or("QCC marker length exceeds u16")?;
-    if params.reversible && step_sizes.iter().any(|&(exponent, _)| exponent > 0x1f) {
-        return Err("QCC exponent exceeds five bits");
-    }
     write_marker(out, markers::QCC);
     out.extend_from_slice(&marker_len.to_be_bytes());
     if component_index_bytes(params.num_components) == 1 {
@@ -676,10 +630,61 @@ fn write_qcc_marker(
         out.extend_from_slice(&component_index.to_be_bytes());
     }
 
+    write_quantization_payload(out, params, step_sizes, QuantizationMarkerKind::Qcc)
+}
+
+#[derive(Clone, Copy)]
+enum QuantizationMarkerKind {
+    Qcd,
+    Qcc,
+}
+
+impl QuantizationMarkerKind {
+    const fn errors(self) -> (&'static str, &'static str, &'static str, &'static str) {
+        match self {
+            Self::Qcd => (
+                "QCD step-size count exceeds marker capacity",
+                "QCD step-size byte length exceeds u16",
+                "QCD exponent exceeds five bits",
+                "QCD exponent exceeds eight bits",
+            ),
+            Self::Qcc => (
+                "QCC step-size count exceeds marker capacity",
+                "QCC step-size byte length exceeds u16",
+                "QCC exponent exceeds five bits",
+                "QCC exponent exceeds eight bits",
+            ),
+        }
+    }
+}
+
+fn quantization_step_bytes(
+    params: &EncodeParams,
+    step_sizes: &[(u16, u16)],
+    kind: QuantizationMarkerKind,
+) -> Result<u16, &'static str> {
+    let errors = kind.errors();
+    let count = u16::try_from(step_sizes.len()).map_err(|_| errors.0)?;
+    if params.reversible {
+        if step_sizes.iter().any(|&(exponent, _)| exponent > 0x1f) {
+            return Err(errors.2);
+        }
+        Ok(count)
+    } else {
+        count.checked_mul(2).ok_or(errors.1)
+    }
+}
+
+fn write_quantization_payload(
+    out: &mut Vec<u8>,
+    params: &EncodeParams,
+    step_sizes: &[(u16, u16)],
+    kind: QuantizationMarkerKind,
+) -> Result<(), &'static str> {
     if params.reversible {
         out.push(params.guard_bits << 5);
         for &(exp, _) in step_sizes {
-            let exponent = u8::try_from(exp).map_err(|_| "QCC exponent exceeds eight bits")?;
+            let exponent = u8::try_from(exp).map_err(|_| kind.errors().3)?;
             out.push(exponent << 3);
         }
     } else {
@@ -1023,7 +1028,7 @@ mod tests {
         let siz_offset = find_marker_offset(&codestream, markers::SIZ).expect("SIZ marker");
         assert_eq!(
             &codestream[siz_offset + 4..siz_offset + 6],
-            &HT_RSIZ_CAPABILITY.to_be_bytes()
+            &HTJ2K_RSIZ_MASK.to_be_bytes()
         );
 
         let cap_offset = find_marker_offset(&codestream, markers::CAP).expect("CAP marker");

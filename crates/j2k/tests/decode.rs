@@ -13,9 +13,10 @@ use j2k_core::{
 };
 use j2k_native::{
     encode, encode_htj2k, encode_precomputed_htj2k_53, DecodeError, DecodeSettings, EncodeOptions,
-    EncodeProgressionOrder, Image, J2kForwardDwt53Level, J2kForwardDwt53Output, MarkerError,
-    PrecomputedHtj2k53Component, PrecomputedHtj2k53Image,
+    EncodeProgressionOrder, Image, MarkerError, PrecomputedHtj2k53Component,
+    PrecomputedHtj2k53Image,
 };
+use j2k_test_support::coefficient_fixtures::zero_dwt53;
 use j2k_test_support::{
     crop_interleaved_bytes, openhtj2k_refinement_fixture, openhtj2k_refinement_odd_fixture,
     openhtj2k_refinement_odd_pixels, openhtj2k_refinement_pixels, wrap_jp2_codestream,
@@ -1997,30 +1998,6 @@ fn tile_batch_decode_matches_borrowed_decoder_for_htj2k() {
     )
     .expect("tile decode");
     assert_eq!(out, expected);
-}
-
-fn zero_dwt53(width: u32, height: u32) -> J2kForwardDwt53Output {
-    let low_width = width.div_ceil(2);
-    let low_height = height.div_ceil(2);
-    let high_width = width / 2;
-    let high_height = height / 2;
-
-    J2kForwardDwt53Output {
-        ll: vec![0.0; (low_width * low_height) as usize],
-        ll_width: low_width,
-        ll_height: low_height,
-        levels: vec![J2kForwardDwt53Level {
-            hl: vec![0.0; (high_width * low_height) as usize],
-            lh: vec![0.0; (low_width * high_height) as usize],
-            hh: vec![0.0; (high_width * high_height) as usize],
-            width,
-            height,
-            low_width,
-            low_height,
-            high_width,
-            high_height,
-        }],
-    }
 }
 
 fn masked_fixture_byte(value: u32) -> u8 {

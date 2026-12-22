@@ -8,7 +8,9 @@ use super::super::{
     CpuBatchDecoder, CpuBatchSamples, CpuDecodeParallelism, CpuExecution, DecodeRequest,
     EncodedImage, IndexedBatchError, PreparedBatch,
 };
-use super::image::{PLANNED_DECODE_BOUND, STREAM_ABOVE_OVERRIDE, STREAM_ABOVE_PLANNED_BYTES};
+use super::image::{
+    choose_cpu_execution, PLANNED_DECODE_BOUND, STREAM_ABOVE_OVERRIDE, STREAM_ABOVE_PLANNED_BYTES,
+};
 use j2k_core::Downscale;
 
 fn classic_fixture(width: u32, height: u32, components: u16, precision: u8) -> Arc<[u8]> {
@@ -62,6 +64,30 @@ fn seeded_fixture(
 
 fn classic_rgb8(width: u32, height: u32) -> Arc<[u8]> {
     classic_fixture(width, height, 3, 8)
+}
+
+#[test]
+fn native_gray_plan_admission_accepts_its_exact_specialized_peak() {
+    let prepared = prepare_batch(
+        vec![EncodedImage::full(classic_fixture(257, 193, 1, 12))],
+        single_worker_options(),
+    )
+    .expect("prepare gray12");
+    let group = &prepared.groups()[0];
+    let image = &group.images()[0];
+    let plan = image.classic_plan().expect("classic offset plan");
+    let exact =
+        j2k_native::referenced_classic_native_output_execution_bytes(plan.cpu_plan(), false, false)
+            .expect("native gray peak")
+            .expect("native gray eligible");
+    assert!(matches!(
+        choose_cpu_execution(image.codec_plan(), group.info(), true, exact, true),
+        CpuExecution::OffsetPlan { .. }
+    ));
+    assert_eq!(
+        choose_cpu_execution(image.codec_plan(), group.info(), true, exact - 1, true,),
+        CpuExecution::StreamedRows
+    );
 }
 
 /// One worker keeps preparation and decode on this thread, where the

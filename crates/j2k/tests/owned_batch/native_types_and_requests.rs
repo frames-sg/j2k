@@ -10,6 +10,124 @@ use j2k::{
 use super::fixtures::{htj2k_native_fixture, with_raised_qcd_exponents};
 use super::oracles::{decoded_samples_for_source, native_request_oracle};
 
+fn assert_tile_round_trip(encoded: &[u8], expected: &[u8], width: u32, fmt: j2k::PixelFormat) {
+    let mut output = vec![0; expected.len()];
+    let job = j2k::TileDecodeJob {
+        input: encoded,
+        out: &mut output,
+        stride: width as usize * fmt.bytes_per_pixel(),
+    };
+    j2k::decode_tiles_into(&mut [job], fmt, j2k::TileBatchOptions::default()).unwrap();
+    assert_eq!(output, expected);
+}
+
+#[test]
+fn reversible_prepared_samples_match_tiles_and_native_windows() {
+    use j2k::PixelFormat;
+    use j2k_native::{encode, encode_htj2k, EncodeOptions};
+
+    let (width, height) = (257u32, 193u32);
+    let roi = Rect {
+        x: 27,
+        y: 39,
+        w: 101,
+        h: 77,
+    };
+    let requests = [
+        DecodeRequest::Full,
+        DecodeRequest::Region { roi },
+        DecodeRequest::Reduced {
+            scale: Downscale::Half,
+        },
+        DecodeRequest::RegionReduced {
+            roi,
+            scale: Downscale::Half,
+        },
+    ];
+    for encoder in [encode, encode_htj2k] {
+        for (channels, signed, mct, fmt, tile_size) in [
+            (1u16, false, false, PixelFormat::Gray16, None),
+            (1, true, false, PixelFormat::Gray16, None),
+            (3, false, true, PixelFormat::Rgb8, None),
+            (3, false, true, PixelFormat::Rgb16, None),
+            (3, true, true, PixelFormat::Rgb16, None),
+            (3, false, false, PixelFormat::Rgb16, None),
+            (3, false, true, PixelFormat::Rgb16, Some((72, 65))),
+            (1, true, false, PixelFormat::Gray16, Some((72, 65))),
+        ] {
+            let samples = (0..width * height * u32::from(channels))
+                .map(|i| u16::try_from(i & 0xffff).unwrap().wrapping_mul(977));
+            let (depth, bytes): (_, Vec<u8>) = if fmt == PixelFormat::Rgb8 {
+                (8, samples.map(|s| s.to_le_bytes()[0]).collect())
+            } else {
+                (16, samples.flat_map(u16::to_le_bytes).collect())
+            };
+            let encoded: Arc<[u8]> = encoder(
+                &bytes,
+                width,
+                height,
+                channels,
+                depth,
+                signed,
+                &EncodeOptions {
+                    reversible: true,
+                    use_mct: mct,
+                    tile_size,
+                    num_decomposition_levels: 3,
+                    ..EncodeOptions::default()
+                },
+            )
+            .unwrap()
+            .into();
+
+            assert_tile_round_trip(&encoded, &bytes, width, fmt);
+
+            for layout in [BatchLayout::Nhwc, BatchLayout::Nchw] {
+                let mut options = BatchDecodeOptions::default();
+                options.layout = layout;
+                let mut decoder = CpuBatchDecoder::new(options);
+                let prepared = decoder
+                    .prepare(
+                        requests
+                            .iter()
+                            .map(|&request| EncodedImage::new(encoded.clone(), request))
+                            .collect(),
+                    )
+                    .unwrap();
+                assert!(prepared.errors().is_empty(), "{:?}", prepared.errors());
+                let expected: Vec<_> =
+                    prepared
+                        .groups()
+                        .iter()
+                        .flat_map(|group| {
+                            group.source_indices().iter().zip(group.images()).map(
+                                |(&source, image)| (source, native_request_oracle(image, layout)),
+                            )
+                        })
+                        .collect();
+                assert_eq!(expected.len(), requests.len());
+                for _ in 0..2 {
+                    let result = decoder.decode_prepared(&prepared).unwrap();
+                    assert!(result.errors().is_empty(), "{:?}", result.errors());
+                    for (source, samples) in &expected {
+                        assert_eq!(
+                            &decoded_samples_for_source(&result, *source),
+                            samples,
+                            "{channels} channels, signed={signed}, MCT={mct}, {layout:?}, {:?}",
+                            requests[*source]
+                        );
+                    }
+                }
+                assert_eq!(
+                    decoder.workspace_stats().native_output_plan_decode_calls(),
+                    (2 * requests.len()) as u64,
+                    "selected native output route for {channels} channels, signed={signed}, MCT={mct}, {layout:?}, tile_size={tile_size:?}",
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn exact_operations_preserve_native_samples_and_independent_sessions() {
     use super::fixtures::htj2k_native_fixture_with_levels;

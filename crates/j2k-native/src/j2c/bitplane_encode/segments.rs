@@ -11,6 +11,7 @@ use super::super::coefficient_view::{CoefficientBlockView, SignedCoefficient};
 use super::super::encode::allocation::{
     try_reserve_untracked, try_reserve_untracked_bounded, try_untracked_vec,
 };
+use crate::j2c::bypass_segment_index;
 use crate::{EncodeError, EncodeResult};
 
 use super::allocation::classic_worker_allocation;
@@ -119,7 +120,7 @@ fn segment_index(style: &CodeBlockStyle, coding_pass: u8) -> u8 {
     if style.termination_on_each_pass {
         coding_pass
     } else if style.selective_arithmetic_coding_bypass {
-        bypass_segment_idx(coding_pass)
+        bypass_segment_index(coding_pass)
     } else {
         0
     }
@@ -148,15 +149,6 @@ pub(super) fn encode_segmentation_symbols(
     encoder.encode(0, &mut contexts[18]);
     encoder.encode(1, &mut contexts[18]);
     encoder.encode(0, &mut contexts[18]);
-}
-
-#[inline]
-fn bypass_segment_idx(pass_idx: u8) -> u8 {
-    if pass_idx < 10 {
-        0
-    } else {
-        1 + (2 * ((pass_idx - 10) / 3)) + u8::from(((pass_idx - 10) % 3) == 2)
-    }
 }
 
 pub(super) struct PendingSegment {

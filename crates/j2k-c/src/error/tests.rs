@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
+use j2k::{encode_j2k_lossless, BackendError, J2kLosslessEncodeOptions, J2kLosslessSamples};
 
 #[test]
 fn buffer_status_survives_each_codec_wrapper() {
@@ -68,6 +69,28 @@ fn buffer_status_survives_each_codec_wrapper() {
         #[cfg(feature = "metal")]
         assert_eq!(Error::metal(&j2k_metal::Error::Buffer(buffer)).code, status);
     }
+}
+
+#[test]
+fn backend_status_uses_the_underlying_error_class() {
+    for (backend, status) in [
+        (BackendError::truncated("header"), J2K_INVALID_INPUT),
+        (BackendError::unsupported("format"), J2K_UNSUPPORTED),
+        (BackendError::not_implemented("format"), J2K_UNSUPPORTED),
+        (BackendError::buffer("stride"), J2K_INVALID_ARGUMENT),
+        (BackendError::decode("tile"), J2K_DECODE_FAILED),
+    ] {
+        assert_eq!(Error::codec(&J2kError::Backend(backend)).code, status);
+    }
+}
+
+#[test]
+fn native_encoder_failure_reports_encode_failed() {
+    let samples = J2kLosslessSamples::new(&[7; 256], 16, 16, 1, 8, false).expect("valid samples");
+    let options = J2kLosslessEncodeOptions::default().with_quality_layers(0);
+    let error = encode_j2k_lossless(samples, &options).expect_err("no quality layers");
+    assert!(matches!(error, J2kError::NativeEncode { .. }), "{error}");
+    assert_eq!(Error::codec(&error).code, J2K_ENCODE_FAILED);
 }
 
 #[cfg(feature = "metal")]

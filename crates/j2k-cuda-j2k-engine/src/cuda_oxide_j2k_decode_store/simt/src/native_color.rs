@@ -3,9 +3,9 @@
 use crate::{
     abi::{CudaJ2kStoreRgbNativeJob, CudaJ2kStoreRgbaNativeJob},
     layout::{output_pixel_index, pixel_coords, source_index},
-    memory::{load_f32, store_i16, store_u8, store_u16},
+    memory::{load_f32, store_i16, store_u16, store_u8},
     sample::{
-        round_ties_even_f32, sample_as_native_i16, sample_as_native_u8, sample_as_native_u16,
+        round_ties_even_f32, sample_as_native_i16, sample_as_native_u16, sample_as_native_u8,
     },
     transform::inverse_mct_sample,
 };
@@ -79,6 +79,70 @@ pub(crate) fn exact_rgb_destination(
     }
 }
 
+trait NativeSample: Copy {
+    fn from_sample(sample: f32, bit_depth: u32) -> Self;
+    fn store(output: *mut Self, index: u32, sample: Self);
+}
+
+impl NativeSample for u8 {
+    #[inline(always)]
+    fn from_sample(sample: f32, bit_depth: u32) -> Self {
+        sample_as_native_u8(sample, bit_depth)
+    }
+
+    #[inline(always)]
+    fn store(output: *mut Self, index: u32, sample: Self) {
+        store_u8(output, index, sample);
+    }
+}
+
+impl NativeSample for u16 {
+    #[inline(always)]
+    fn from_sample(sample: f32, bit_depth: u32) -> Self {
+        sample_as_native_u16(sample, bit_depth)
+    }
+
+    #[inline(always)]
+    fn store(output: *mut Self, index: u32, sample: Self) {
+        store_u16(output, index, sample);
+    }
+}
+
+impl NativeSample for i16 {
+    #[inline(always)]
+    fn from_sample(sample: f32, bit_depth: u32) -> Self {
+        sample_as_native_i16(sample, bit_depth)
+    }
+
+    #[inline(always)]
+    fn store(output: *mut Self, index: u32, sample: Self) {
+        store_i16(output, index, sample);
+    }
+}
+
+#[inline(always)]
+fn store_rgb_native<T: NativeSample>(
+    planes: (*const f32, *const f32, *const f32),
+    output: *mut T,
+    job: CudaJ2kStoreRgbNativeJob,
+    gid: u32,
+) {
+    let (row, col) = pixel_coords(gid, job.copy_width);
+    let pixel = output_pixel_index(job.output_width, job.output_x, job.output_y, row, col);
+    let samples = exact_rgb_samples(planes.0, planes.1, planes.2, job, row, col);
+    for (channel, sample, bit_depth) in [
+        (0, samples.0, job.bit_depth0),
+        (1, samples.1, job.bit_depth1),
+        (2, samples.2, job.bit_depth2),
+    ] {
+        T::store(
+            output,
+            exact_rgb_destination(job, pixel, channel),
+            T::from_sample(sample, bit_depth),
+        );
+    }
+}
+
 #[inline(always)]
 pub(crate) fn store_rgb8_native_sample(
     plane0: *const f32,
@@ -88,24 +152,7 @@ pub(crate) fn store_rgb8_native_sample(
     job: CudaJ2kStoreRgbNativeJob,
     gid: u32,
 ) {
-    let (row, col) = pixel_coords(gid, job.copy_width);
-    let pixel = output_pixel_index(job.output_width, job.output_x, job.output_y, row, col);
-    let samples = exact_rgb_samples(plane0, plane1, plane2, job, row, col);
-    store_u8(
-        output,
-        exact_rgb_destination(job, pixel, 0),
-        sample_as_native_u8(samples.0, job.bit_depth0),
-    );
-    store_u8(
-        output,
-        exact_rgb_destination(job, pixel, 1),
-        sample_as_native_u8(samples.1, job.bit_depth1),
-    );
-    store_u8(
-        output,
-        exact_rgb_destination(job, pixel, 2),
-        sample_as_native_u8(samples.2, job.bit_depth2),
-    );
+    store_rgb_native((plane0, plane1, plane2), output, job, gid);
 }
 
 #[inline(always)]
@@ -117,24 +164,7 @@ pub(crate) fn store_rgb16_native_sample(
     job: CudaJ2kStoreRgbNativeJob,
     gid: u32,
 ) {
-    let (row, col) = pixel_coords(gid, job.copy_width);
-    let pixel = output_pixel_index(job.output_width, job.output_x, job.output_y, row, col);
-    let samples = exact_rgb_samples(plane0, plane1, plane2, job, row, col);
-    store_u16(
-        output,
-        exact_rgb_destination(job, pixel, 0),
-        sample_as_native_u16(samples.0, job.bit_depth0),
-    );
-    store_u16(
-        output,
-        exact_rgb_destination(job, pixel, 1),
-        sample_as_native_u16(samples.1, job.bit_depth1),
-    );
-    store_u16(
-        output,
-        exact_rgb_destination(job, pixel, 2),
-        sample_as_native_u16(samples.2, job.bit_depth2),
-    );
+    store_rgb_native((plane0, plane1, plane2), output, job, gid);
 }
 
 #[inline(always)]
@@ -146,24 +176,7 @@ pub(crate) fn store_rgbi16_native_sample(
     job: CudaJ2kStoreRgbNativeJob,
     gid: u32,
 ) {
-    let (row, col) = pixel_coords(gid, job.copy_width);
-    let pixel = output_pixel_index(job.output_width, job.output_x, job.output_y, row, col);
-    let samples = exact_rgb_samples(plane0, plane1, plane2, job, row, col);
-    store_i16(
-        output,
-        exact_rgb_destination(job, pixel, 0),
-        sample_as_native_i16(samples.0, job.bit_depth0),
-    );
-    store_i16(
-        output,
-        exact_rgb_destination(job, pixel, 1),
-        sample_as_native_i16(samples.1, job.bit_depth1),
-    );
-    store_i16(
-        output,
-        exact_rgb_destination(job, pixel, 2),
-        sample_as_native_i16(samples.2, job.bit_depth2),
-    );
+    store_rgb_native((plane0, plane1, plane2), output, job, gid);
 }
 
 #[inline(always)]
@@ -217,6 +230,30 @@ pub(crate) fn exact_rgba_destination(
 }
 
 #[inline(always)]
+fn store_rgba_native<T: NativeSample>(
+    planes: (*const f32, *const f32, *const f32, *const f32),
+    output: *mut T,
+    job: CudaJ2kStoreRgbaNativeJob,
+    gid: u32,
+) {
+    let (row, col) = pixel_coords(gid, job.copy_width);
+    let pixel = output_pixel_index(job.output_width, job.output_x, job.output_y, row, col);
+    let samples = exact_rgba_samples(planes.0, planes.1, planes.2, planes.3, job, row, col);
+    for (channel, sample, bit_depth) in [
+        (0, samples.0, job.bit_depth0),
+        (1, samples.1, job.bit_depth1),
+        (2, samples.2, job.bit_depth2),
+        (3, samples.3, job.bit_depth3),
+    ] {
+        T::store(
+            output,
+            exact_rgba_destination(job, pixel, channel),
+            T::from_sample(sample, bit_depth),
+        );
+    }
+}
+
+#[inline(always)]
 pub(crate) fn store_rgba8_native_sample(
     plane0: *const f32,
     plane1: *const f32,
@@ -226,29 +263,7 @@ pub(crate) fn store_rgba8_native_sample(
     job: CudaJ2kStoreRgbaNativeJob,
     gid: u32,
 ) {
-    let (row, col) = pixel_coords(gid, job.copy_width);
-    let pixel = output_pixel_index(job.output_width, job.output_x, job.output_y, row, col);
-    let samples = exact_rgba_samples(plane0, plane1, plane2, plane3, job, row, col);
-    store_u8(
-        output,
-        exact_rgba_destination(job, pixel, 0),
-        sample_as_native_u8(samples.0, job.bit_depth0),
-    );
-    store_u8(
-        output,
-        exact_rgba_destination(job, pixel, 1),
-        sample_as_native_u8(samples.1, job.bit_depth1),
-    );
-    store_u8(
-        output,
-        exact_rgba_destination(job, pixel, 2),
-        sample_as_native_u8(samples.2, job.bit_depth2),
-    );
-    store_u8(
-        output,
-        exact_rgba_destination(job, pixel, 3),
-        sample_as_native_u8(samples.3, job.bit_depth3),
-    );
+    store_rgba_native((plane0, plane1, plane2, plane3), output, job, gid);
 }
 
 #[inline(always)]
@@ -261,29 +276,7 @@ pub(crate) fn store_rgba16_native_sample(
     job: CudaJ2kStoreRgbaNativeJob,
     gid: u32,
 ) {
-    let (row, col) = pixel_coords(gid, job.copy_width);
-    let pixel = output_pixel_index(job.output_width, job.output_x, job.output_y, row, col);
-    let samples = exact_rgba_samples(plane0, plane1, plane2, plane3, job, row, col);
-    store_u16(
-        output,
-        exact_rgba_destination(job, pixel, 0),
-        sample_as_native_u16(samples.0, job.bit_depth0),
-    );
-    store_u16(
-        output,
-        exact_rgba_destination(job, pixel, 1),
-        sample_as_native_u16(samples.1, job.bit_depth1),
-    );
-    store_u16(
-        output,
-        exact_rgba_destination(job, pixel, 2),
-        sample_as_native_u16(samples.2, job.bit_depth2),
-    );
-    store_u16(
-        output,
-        exact_rgba_destination(job, pixel, 3),
-        sample_as_native_u16(samples.3, job.bit_depth3),
-    );
+    store_rgba_native((plane0, plane1, plane2, plane3), output, job, gid);
 }
 
 #[inline(always)]
@@ -296,27 +289,5 @@ pub(crate) fn store_rgbai16_native_sample(
     job: CudaJ2kStoreRgbaNativeJob,
     gid: u32,
 ) {
-    let (row, col) = pixel_coords(gid, job.copy_width);
-    let pixel = output_pixel_index(job.output_width, job.output_x, job.output_y, row, col);
-    let samples = exact_rgba_samples(plane0, plane1, plane2, plane3, job, row, col);
-    store_i16(
-        output,
-        exact_rgba_destination(job, pixel, 0),
-        sample_as_native_i16(samples.0, job.bit_depth0),
-    );
-    store_i16(
-        output,
-        exact_rgba_destination(job, pixel, 1),
-        sample_as_native_i16(samples.1, job.bit_depth1),
-    );
-    store_i16(
-        output,
-        exact_rgba_destination(job, pixel, 2),
-        sample_as_native_i16(samples.2, job.bit_depth2),
-    );
-    store_i16(
-        output,
-        exact_rgba_destination(job, pixel, 3),
-        sample_as_native_i16(samples.3, job.bit_depth3),
-    );
+    store_rgba_native((plane0, plane1, plane2, plane3), output, job, gid);
 }

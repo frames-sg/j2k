@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use alloc::vec::Vec;
-use core::mem::size_of;
 
 use super::super::arithmetic_decoder::ArithmeticDecoderContext;
 use super::super::build::{CodeBlock, SubBandType};
 use super::super::codestream::CodeBlockStyle;
-use crate::error::{bail, DecodingError, Result, ValidationError};
+use crate::error::{bail, DecodingError, Result};
+use crate::j2c::allocation::include_elements;
+pub(super) use crate::j2c::allocation::push_preallocated;
 use crate::try_reserve_decode_elements;
 
 mod model;
@@ -50,9 +51,9 @@ impl BitPlaneDecodeBuffers {
 
     pub(crate) fn allocated_bytes(&self) -> Result<usize> {
         let mut bytes = 0usize;
-        include_capacity::<u8>(&mut bytes, self.combined_layers.capacity())?;
-        include_capacity::<usize>(&mut bytes, self.segment_ranges.capacity())?;
-        include_capacity::<u8>(&mut bytes, self.segment_coding_passes.capacity())?;
+        include_elements::<u8>(&mut bytes, self.combined_layers.capacity())?;
+        include_elements::<usize>(&mut bytes, self.segment_ranges.capacity())?;
+        include_elements::<u8>(&mut bytes, self.segment_coding_passes.capacity())?;
         Ok(bytes)
     }
 
@@ -65,14 +66,6 @@ impl BitPlaneDecodeBuffers {
     }
 }
 
-pub(super) fn push_preallocated<T>(values: &mut Vec<T>, value: T) -> Option<()> {
-    if values.len() == values.capacity() {
-        return None;
-    }
-    values.push(value);
-    Some(())
-}
-
 pub(super) fn extend_preallocated<T: Copy>(values: &mut Vec<T>, source: &[T]) -> Option<()> {
     let required_len = values.len().checked_add(source.len())?;
     if required_len > values.capacity() {
@@ -80,16 +73,6 @@ pub(super) fn extend_preallocated<T: Copy>(values: &mut Vec<T>, source: &[T]) ->
     }
     values.extend_from_slice(source);
     Some(())
-}
-
-fn include_capacity<T>(bytes: &mut usize, capacity: usize) -> Result<()> {
-    let additional = capacity
-        .checked_mul(size_of::<T>())
-        .ok_or(ValidationError::ImageTooLarge)?;
-    *bytes = bytes
-        .checked_add(additional)
-        .ok_or(ValidationError::ImageTooLarge)?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -188,15 +171,15 @@ impl BitPlaneDecodeContext {
 
     pub(crate) fn allocated_bytes(&self) -> Result<usize> {
         let mut bytes = 0usize;
-        include_capacity::<Coefficient>(&mut bytes, self.coefficients.capacity())?;
-        include_capacity::<NeighborSignificances>(
+        include_elements::<Coefficient>(&mut bytes, self.coefficients.capacity())?;
+        include_elements::<NeighborSignificances>(
             &mut bytes,
             self.neighbor_significances.capacity(),
         )?;
-        include_capacity::<CoefficientState>(&mut bytes, self.coefficient_states.capacity())?;
-        include_capacity::<u8>(&mut bytes, self.significant_scan_masks.capacity())?;
-        include_capacity::<u8>(&mut bytes, self.zero_coding_scan_masks.capacity())?;
-        include_capacity::<u32>(&mut bytes, self.flags.capacity())?;
+        include_elements::<CoefficientState>(&mut bytes, self.coefficient_states.capacity())?;
+        include_elements::<u8>(&mut bytes, self.significant_scan_masks.capacity())?;
+        include_elements::<u8>(&mut bytes, self.zero_coding_scan_masks.capacity())?;
+        include_elements::<u32>(&mut bytes, self.flags.capacity())?;
         Ok(bytes)
     }
 

@@ -51,7 +51,7 @@ pub(super) fn context_label_sign_coding_index(
     reason = "Tier-1 context lookup is a measured coefficient-loop hot path"
 )]
 #[inline(always)]
-pub(super) fn context_label_zero_coding_from_neighbors(
+pub(in crate::j2c) fn context_label_zero_coding_from_neighbors(
     neighbors: u8,
     sub_band_type: SubBandType,
 ) -> u8 {

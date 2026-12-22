@@ -5,7 +5,7 @@
 use alloc::vec::Vec;
 
 use super::allocation::{add_capacity, encode_params_retained_bytes, ConstructionTracker};
-use super::options::validate_single_layer_packet_input;
+use super::options::{validate_coefficient_input_options, validate_single_layer_packet_input};
 use super::{
     encode_prepared_resolution_packets_for_session,
     ordered_prepared_resolution_packets_for_session, packet_descriptors_for_session, packet_encode,
@@ -22,8 +22,6 @@ use crate::j2c::encode::magnitude::required_ht_magnitude_bound;
 use crate::j2c::encode::tier1_allocation::prepared_packets_ownership;
 use crate::j2c::encode::validate_common_encode_options;
 use crate::EncodeResult;
-
-const MAX_QUANTIZATION_GUARD_BITS: u8 = 7;
 
 pub(in crate::j2c::encode) struct Prepared97Metadata {
     pub(in crate::j2c::encode) params: EncodeParams,
@@ -74,21 +72,19 @@ impl Prepared97PacketPlan {
     }
 }
 
+/// The options the 9/7 packet-input routes accept: prequantized and
+/// preencoded code blocks, and precomputed bands encoded as a batch. The
+/// compact preencoded route calls this and adds its own restrictions.
+///
+/// Beyond the checks every coefficient route shares, a packet-input image is
+/// one whole-image tile with one quality layer and no ROI shift.
 pub(in crate::j2c::encode) fn validate_legacy_packet_options(
     options: &EncodeOptions,
+    image_sampling: impl ExactSizeIterator<Item = (u8, u8)>,
 ) -> NativeEncodePipelineResult<()> {
-    if options.irreversible_quantization_profile.is_some() {
-        return Err(NativeEncodePipelineError::unsupported(
-            "component quantization profiles are not supported for precomputed coefficient input",
-        ));
-    }
+    validate_coefficient_input_options(options, image_sampling)?;
     validate_irreversible_quantization_profile(options)
         .map_err(NativeEncodePipelineError::invalid_input)?;
-    if options.guard_bits > MAX_QUANTIZATION_GUARD_BITS {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "guard bits exceed the JPEG 2000 quantization marker field",
-        ));
-    }
     validate_single_layer_packet_input(
         options,
         "precomputed 9/7 packet input supports one quality layer",
@@ -101,11 +97,6 @@ pub(in crate::j2c::encode) fn validate_legacy_packet_options(
     if !options.roi_component_shifts.is_empty() {
         return Err(NativeEncodePipelineError::unsupported(
             "precomputed 9/7 packet input does not support ROI shifts",
-        ));
-    }
-    if options.component_sampling.is_some() {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "precomputed 9/7 sampling comes from the coefficient image",
         ));
     }
     // After the route's own checks, so their errors keep precedence: the
@@ -122,12 +113,12 @@ pub(in crate::j2c::encode) fn try_metadata(
     height: u32,
     bit_depth: u8,
     signed: bool,
-    sampling: impl ExactSizeIterator<Item = (u8, u8)>,
+    sampling: impl ExactSizeIterator<Item = (u8, u8)> + Clone,
     num_levels: u8,
     options: &EncodeOptions,
     tracker: &mut ConstructionTracker<'_, '_>,
 ) -> NativeEncodePipelineResult<Prepared97Metadata> {
-    validate_legacy_packet_options(options)?;
+    validate_legacy_packet_options(options, sampling.clone())?;
     validate_precinct_exponents_for_options(options, num_levels)
         .map_err(NativeEncodePipelineError::invalid_input)?;
     let sampling_count = sampling.len();

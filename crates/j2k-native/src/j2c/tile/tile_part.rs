@@ -11,8 +11,8 @@ use super::metadata::{
 use super::{MergedTilePart, PacketLengthMetadata, SeparatedTilePart, Tile, TilePart, TilePartEnd};
 use crate::error::{bail, err, DecodingError, MarkerError, Result, TileError, ValidationError};
 use crate::j2c::codestream::{
-    self, markers, skip_marker_segment, CodingStyleDefault, Header, PacketLengthMarker,
-    QuantizationInfo,
+    self, markers, skip_marker_segment, CodingStyleComponent, CodingStyleDefault, Header,
+    PacketLengthMarker, QuantizationInfo,
 };
 use crate::reader::BitReader;
 
@@ -56,65 +56,44 @@ pub(super) fn parse_tile_part<'a>(
     let mut packet_length_markers = Vec::new();
     let mut packet_lengths_present = false;
     let mut ppt_headers = Vec::new();
+    let mut coding = TilePartCoding::default();
 
-    if !matches!(reader.peek_bytes(2), Some([0xff, markers::SOD])) {
-        apply_tile_part_defaults(reader.clone(), tile, &mut allocations)?;
-    }
     loop {
         reader.check_cancelled()?;
-        let Some(&[0xff, marker]) = reader.peek_bytes(2) else {
+        let Some(marker) = reader.peek_marker() else {
             return if main_header.strict {
                 err!(MarkerError::Invalid)
             } else {
+                coding.apply(tile, &mut allocations)?;
                 Ok(TilePartEnd::Complete)
             };
         };
 
-        if marker == markers::EOC {
-            break;
-        }
-        reader.skip_bytes(2).ok_or(MarkerError::Invalid)?;
         match marker {
-            markers::SOD => break,
+            markers::SOD => {
+                reader.read_marker()?;
+                break;
+            }
             // COD, COC, QCD and QCC should only be used in the _first_
             // tile-part header, if they appear at all.
-            markers::COD | markers::QCD => {
-                // `apply_tile_part_defaults` applied them already.
-                skip_marker_segment(reader).ok_or(MarkerError::ParseFailure("COD/QCD"))?;
+            markers::COD => {
+                reader.read_marker()?;
+                coding.read_cod(reader, &mut allocations)?;
+            }
+            markers::QCD => {
+                reader.read_marker()?;
+                coding.read_qcd(reader, &mut allocations)?;
             }
             markers::COC => {
-                let (component_index, coc) = codestream::coc_marker(
-                    &mut codestream::declared_segment(reader, "COC")?,
-                    num_components,
-                )?;
-                allocations.track_temporary_vec(&coc.parameters.precinct_exponents)?;
-
-                let component_index = component_index as usize;
-                let component = tile
-                    .component_infos
-                    .get_mut(component_index)
-                    .ok_or(ValidationError::InvalidComponentMetadata)?;
-                allocations.replace_coding_parameters(
-                    &mut component.coding_style.parameters,
-                    coc.parameters,
-                )?;
-                component.coding_style.flags.raw |= coc.flags.raw;
+                reader.read_marker()?;
+                coding.read_coc(reader, num_components, &mut allocations)?;
             }
             markers::QCC => {
-                let (component_index, qcc) = codestream::qcc_marker(
-                    &mut codestream::declared_segment(reader, "QCC")?,
-                    num_components,
-                )?;
-                allocations.track_temporary_vec(&qcc.step_sizes)?;
-
-                let component_index = component_index as usize;
-                let component = tile
-                    .component_infos
-                    .get_mut(component_index)
-                    .ok_or(ValidationError::InvalidComponentMetadata)?;
-                allocations.replace_quantization(&mut component.quantization_info, qcc)?;
+                reader.read_marker()?;
+                coding.read_qcc(reader, num_components, &mut allocations)?;
             }
             markers::POC => {
+                reader.read_marker()?;
                 let progression_changes = codestream::poc_marker(
                     reader,
                     num_components,
@@ -124,6 +103,7 @@ pub(super) fn parse_tile_part<'a>(
                 allocations.append_temporary(&mut tile.progression_changes, progression_changes)?;
             }
             markers::RGN => {
+                reader.read_marker()?;
                 let rgn = codestream::rgn_marker(reader, num_components)
                     .ok_or(MarkerError::ParseFailure("RGN"))?;
                 if rgn.style != 0 {
@@ -134,11 +114,13 @@ pub(super) fn parse_tile_part<'a>(
                     .ok_or(ValidationError::InvalidComponentMetadata)?
                     .roi_shift = rgn.shift;
             }
+            markers::EOC => break,
             markers::PPT => {
                 if !main_header.ppm_packets.is_empty() {
                     bail!(TileError::PpmPptConflict);
                 }
 
+                reader.read_marker()?;
                 let target_len = ppt_headers
                     .len()
                     .checked_add(1)
@@ -147,6 +129,7 @@ pub(super) fn parse_tile_part<'a>(
                 ppt_headers.push(ppt_marker(reader).ok_or(MarkerError::ParseFailure("PPT"))?);
             }
             markers::PLT => {
+                reader.read_marker()?;
                 packet_lengths_present = true;
                 let target_len = packet_length_markers
                     .len()
@@ -158,10 +141,12 @@ pub(super) fn parse_tile_part<'a>(
                 packet_length_markers.push(marker);
             }
             markers::COM => {
+                reader.read_marker()?;
                 skip_marker_segment(reader).ok_or(MarkerError::ParseFailure("COM"))?;
             }
             (0x30..=0x3F) => {
                 // Reserved marker codes without marker segment parameters.
+                reader.read_marker()?;
             }
             _ => {
                 bail!(MarkerError::Unsupported);
@@ -169,6 +154,7 @@ pub(super) fn parse_tile_part<'a>(
         }
     }
 
+    coding.apply(tile, &mut allocations)?;
     if tile
         .component_infos
         .iter()
@@ -361,67 +347,178 @@ fn open_ended_packet_length(reader: &BitReader<'_>, strict: bool) -> Result<(usi
     }
 }
 
-/// Apply the COD and QCD of the tile-part header `reader` starts in to every
-/// component of `tile`. The header loop then applies its COC and QCC, which
-/// take precedence over them for their components wherever they appear in
-/// the header (T.800 Annex A). Stops at a segment it cannot skip, for the
-/// loop to reject.
-fn apply_tile_part_defaults(
-    mut reader: BitReader<'_>,
-    tile: &mut Tile<'_>,
+/// The COD, QCD, COC and QCC segments of one tile-part header, read in the
+/// header's one walk and applied when it ends: COD and QCD to every
+/// component, then COC and QCC, which take precedence for their components
+/// wherever they appear in the header (T.800 Annex A). Of several COCs or
+/// QCCs for one component the last is used, so one slot per component holds
+/// them. Each segment is read inside its declared length: its fields must
+/// fit in it, and bytes after them are skipped. The main header reads COD,
+/// COC, QCD and QCC by their fields, whatever their lengths say, as earlier
+/// releases did.
+#[derive(Default)]
+struct TilePartCoding {
+    cod: Option<CodingStyleDefault>,
+    qcd: Option<QuantizationInfo>,
+    /// Empty until the header holds a COC, then one slot per component.
+    cocs: Vec<Option<CodingStyleComponent>>,
+    /// Empty until the header holds a QCC, then one slot per component.
+    qccs: Vec<Option<QuantizationInfo>>,
+}
+
+impl TilePartCoding {
+    fn read_cod(
+        &mut self,
+        reader: &mut BitReader<'_>,
+        allocations: &mut TileMetadataTransaction<'_>,
+    ) -> Result<()> {
+        let cod = codestream::cod_marker(&mut codestream::declared_segment(reader, "COD")?)?;
+        allocations.track_temporary_vec(&cod.component_parameters.parameters.precinct_exponents)?;
+        if let Some(replaced) = self.cod.replace(cod) {
+            release_coding_style(&replaced.component_parameters, allocations)?;
+        }
+        Ok(())
+    }
+
+    fn read_qcd(
+        &mut self,
+        reader: &mut BitReader<'_>,
+        allocations: &mut TileMetadataTransaction<'_>,
+    ) -> Result<()> {
+        let qcd = codestream::qcd_marker(&mut codestream::declared_segment(reader, "QCD")?)?;
+        allocations.track_temporary_vec(&qcd.step_sizes)?;
+        if let Some(replaced) = self.qcd.replace(qcd) {
+            release_quantization(&replaced, allocations)?;
+        }
+        Ok(())
+    }
+
+    fn read_coc(
+        &mut self,
+        reader: &mut BitReader<'_>,
+        num_components: u16,
+        allocations: &mut TileMetadataTransaction<'_>,
+    ) -> Result<()> {
+        let (component_index, mut coc) = codestream::coc_marker(
+            &mut codestream::declared_segment(reader, "COC")?,
+            num_components,
+        )?;
+        allocations.track_temporary_vec(&coc.parameters.precinct_exponents)?;
+        let slot = component_slot(&mut self.cocs, num_components, component_index, allocations)?;
+        if let Some(replaced) = slot.take() {
+            // Every COC's Scoc flags apply, as when each was applied in turn.
+            coc.flags.raw |= replaced.flags.raw;
+            release_coding_style(&replaced, allocations)?;
+        }
+        *slot = Some(coc);
+        Ok(())
+    }
+
+    fn read_qcc(
+        &mut self,
+        reader: &mut BitReader<'_>,
+        num_components: u16,
+        allocations: &mut TileMetadataTransaction<'_>,
+    ) -> Result<()> {
+        let (component_index, qcc) = codestream::qcc_marker(
+            &mut codestream::declared_segment(reader, "QCC")?,
+            num_components,
+        )?;
+        allocations.track_temporary_vec(&qcc.step_sizes)?;
+        let slot = component_slot(&mut self.qccs, num_components, component_index, allocations)?;
+        if let Some(replaced) = slot.replace(qcc) {
+            release_quantization(&replaced, allocations)?;
+        }
+        Ok(())
+    }
+
+    fn apply(
+        self,
+        tile: &mut Tile<'_>,
+        allocations: &mut TileMetadataTransaction<'_>,
+    ) -> Result<()> {
+        let Self {
+            cod,
+            qcd,
+            cocs,
+            qccs,
+        } = self;
+        if let Some(cod) = cod {
+            apply_tile_cod(cod, tile, allocations)?;
+        }
+        if let Some(qcd) = qcd {
+            apply_tile_qcd(qcd, tile, allocations)?;
+        }
+        let coc_capacity = cocs.capacity();
+        for (component_index, coc) in cocs.into_iter().enumerate() {
+            let Some(coc) = coc else {
+                continue;
+            };
+            let component = tile
+                .component_infos
+                .get_mut(component_index)
+                .ok_or(ValidationError::InvalidComponentMetadata)?;
+            allocations.replace_coding_parameters(
+                &mut component.coding_style.parameters,
+                coc.parameters,
+            )?;
+            component.coding_style.flags.raw |= coc.flags.raw;
+        }
+        allocations.release_temporary_capacity::<Option<CodingStyleComponent>>(coc_capacity)?;
+        let qcc_capacity = qccs.capacity();
+        for (component_index, qcc) in qccs.into_iter().enumerate() {
+            let Some(qcc) = qcc else {
+                continue;
+            };
+            let component = tile
+                .component_infos
+                .get_mut(component_index)
+                .ok_or(ValidationError::InvalidComponentMetadata)?;
+            allocations.replace_quantization(&mut component.quantization_info, qcc)?;
+        }
+        allocations.release_temporary_capacity::<Option<QuantizationInfo>>(qcc_capacity)?;
+        Ok(())
+    }
+}
+
+/// The slot of component `index` in `slots`, which hold one per component
+/// once the first is needed.
+fn component_slot<'s, T>(
+    slots: &'s mut Vec<Option<T>>,
+    num_components: u16,
+    index: u16,
+    allocations: &mut TileMetadataTransaction<'_>,
+) -> Result<&'s mut Option<T>> {
+    if index >= num_components {
+        bail!(ValidationError::InvalidComponentMetadata);
+    }
+    if slots.is_empty() {
+        let len = usize::from(num_components);
+        allocations.try_reserve_temporary(slots, len)?;
+        slots.resize_with(len, || None);
+    }
+    slots
+        .get_mut(usize::from(index))
+        .ok_or_else(|| ValidationError::InvalidComponentMetadata.into())
+}
+
+/// Release the precinct sizes of a coding style that another replaced.
+fn release_coding_style(
+    style: &CodingStyleComponent,
     allocations: &mut TileMetadataTransaction<'_>,
 ) -> Result<()> {
-    // Validate every segment. Only the last default of each kind applies,
-    // so repeated markers need not copy tables into every component.
-    let mut last_cod = None;
-    let mut last_qcd = None;
-    loop {
-        reader.check_cancelled()?;
-        let Some(&[0xff, marker]) = reader.read_bytes(2) else {
-            break;
-        };
-        match marker {
-            markers::COD => {
-                let cod =
-                    codestream::cod_marker(&mut codestream::declared_segment(&mut reader, "COD")?)?;
-                allocations
-                    .track_temporary_vec(&cod.component_parameters.parameters.precinct_exponents)?;
-                if let Some(old) = last_cod.replace(cod) {
-                    allocations.release_temporary_capacity::<(u8, u8)>(
-                        old.component_parameters
-                            .parameters
-                            .precinct_exponents
-                            .capacity(),
-                    )?;
-                }
-            }
-            markers::QCD => {
-                let qcd =
-                    codestream::qcd_marker(&mut codestream::declared_segment(&mut reader, "QCD")?)?;
-                allocations.track_temporary_vec(&qcd.step_sizes)?;
-                if let Some(old) = last_qcd.replace(qcd) {
-                    allocations.release_temporary_capacity::<codestream::StepSize>(
-                        old.step_sizes.capacity(),
-                    )?;
-                }
-            }
-            markers::SOD | markers::EOC => break,
-            // Reserved marker codes without marker segment parameters.
-            0x30..=0x3F => {}
-            _ => {
-                if skip_marker_segment(&mut reader).is_none() {
-                    break;
-                }
-            }
-        }
-    }
-    if let Some(cod) = last_cod {
-        apply_tile_cod(cod, tile, allocations)?;
-    }
-    if let Some(qcd) = last_qcd {
-        apply_tile_qcd(qcd, tile, allocations)?;
-    }
-    Ok(())
+    allocations
+        .release_temporary_capacity::<(u8, u8)>(style.parameters.precinct_exponents.capacity())
+}
+
+/// Release the step sizes of a quantization that another replaced.
+fn release_quantization(
+    quantization: &QuantizationInfo,
+    allocations: &mut TileMetadataTransaction<'_>,
+) -> Result<()> {
+    allocations.release_temporary_capacity::<crate::j2c::codestream::StepSize>(
+        quantization.step_sizes.capacity(),
+    )
 }
 
 fn apply_tile_cod(

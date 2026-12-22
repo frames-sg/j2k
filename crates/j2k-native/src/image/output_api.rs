@@ -12,8 +12,8 @@ use crate::j2c::{self, ComponentData, DecoderContext, Reversible53CoefficientIma
 use crate::jp2::DecodedImage;
 use crate::CpuDecodeParallelism;
 use crate::{
-    checked_decode_byte_len3, checked_decode_byte_len4, checked_decode_sample_count,
-    native_bytes_per_sample, try_reserve_decode_elements, validate_roi, HtCodeBlockDecoder,
+    checked_decode_byte_len3, checked_decode_sample_count, native_bytes_per_sample,
+    try_reserve_decode_elements, validate_roi, HtCodeBlockDecoder,
 };
 
 use super::native::{try_clone_color_space, NativeOutputBudget};
@@ -72,7 +72,7 @@ impl<'a> Image<'a> {
                 Some(reduction_levels),
                 control,
             )
-        } else if data.starts_with(super::CODESTREAM_MAGIC) {
+        } else if crate::looks_like_j2k_codestream(data) {
             j2c::parse_with_control(data, settings, baseline, Some(reduction_levels), control)
         } else {
             Err(super::unrecognized_signature(data, settings))
@@ -244,70 +244,13 @@ impl<'a> Image<'a> {
                 self.run_decode(decoder_context, None, None, true, retained_baseline_bytes)?;
             self.drop_ignored_components(&mut decoder_context.tile_decode_context.channel_data);
 
-            let components = &decoder_context.tile_decode_context.channel_data;
-            let component_owner_capacity = components.capacity();
-            let num_components =
-                u16::try_from(components.len()).map_err(|_| ValidationError::TooManyChannels)?;
-            let width = self.width();
-            let height = self.height();
-            let pixel_count = checked_decode_sample_count(width, height)?;
-            let bytes_per_sample = native_bytes_per_sample(bit_depth)?;
-            let capacity = checked_decode_byte_len3(
-                pixel_count,
-                usize::from(num_components),
-                bytes_per_sample,
-            )?;
-            let mut budget = NativeOutputBudget::for_decoded_channels(
+            Self::pack_native_components(
+                &decoder_context.tile_decode_context.channel_data,
                 retained_baseline_bytes,
-                components,
-                component_owner_capacity,
-            )?;
-            budget.include_bit_capacity(components.len())?;
-            budget.include_elements::<u8>(capacity)?;
-            let component_signed = Self::try_component_signedness(components)?;
-            budget.include_bit_capacity_overage(components.len(), component_signed.capacity())?;
-            let signed = component_signed.iter().all(|signed| *signed);
-            let mut data = Vec::new();
-            try_reserve_decode_elements(&mut data, capacity)?;
-            budget.include_capacity_overage::<u8>(capacity, data.capacity())?;
-            if let [component] = components.as_slice() {
-                Self::extend_component_native_sample_bytes(
-                    &mut data,
-                    component,
-                    0..pixel_count,
-                    bit_depth,
-                    parallel,
-                );
-            } else {
-                Self::extend_interleaved_native_sample_bytes(
-                    &mut data,
-                    components,
-                    pixel_count,
-                    bit_depth,
-                    parallel,
-                );
-            }
-            if data.len() != capacity {
-                bail!(DecodingError::CodeBlockDecodeFailure);
-            }
-            let bitmap = RawBitmap {
-                data,
-                width,
-                height,
+                (self.width(), self.height()),
                 bit_depth,
-                signed,
-                component_signed,
-                num_components,
-                bytes_per_sample: u8::try_from(bytes_per_sample)
-                    .map_err(|_| ValidationError::ImageTooLarge)?,
-            };
-            NativeOutputBudget::validate_raw_pack(
-                retained_baseline_bytes,
-                components,
-                component_owner_capacity,
-                &bitmap,
-            )?;
-            Ok(bitmap)
+                parallel,
+            )
         })
     }
 
@@ -333,75 +276,74 @@ impl<'a> Image<'a> {
                     self.run_decode(decoder_context, Some(roi), None, true, retained_image_bytes)?;
                 self.drop_ignored_components(&mut decoder_context.tile_decode_context.channel_data);
 
-                let components = &decoder_context.tile_decode_context.channel_data;
-                let component_owner_capacity = components.capacity();
-                let num_components = u16::try_from(components.len())
-                    .map_err(|_| ValidationError::TooManyChannels)?;
-                let bytes_per_sample = native_bytes_per_sample(bit_depth)?;
-                let (_x, _y, width, height) = roi;
-                let capacity = checked_decode_byte_len4(
-                    width as usize,
-                    height as usize,
-                    usize::from(num_components),
-                    bytes_per_sample,
-                )?;
-                let mut budget = NativeOutputBudget::for_decoded_channels(
+                Self::pack_native_components(
+                    &decoder_context.tile_decode_context.channel_data,
                     retained_image_bytes,
-                    components,
-                    component_owner_capacity,
-                )?;
-                budget.include_bit_capacity(components.len())?;
-                budget.include_elements::<u8>(capacity)?;
-                let mut data = Vec::new();
-                let component_signed = Self::try_component_signedness(components)?;
-                budget
-                    .include_bit_capacity_overage(components.len(), component_signed.capacity())?;
-                try_reserve_decode_elements(&mut data, capacity)?;
-                budget.include_capacity_overage::<u8>(capacity, data.capacity())?;
-                let signed = component_signed.iter().all(|signed| *signed);
-
-                let pixel_count = width as usize * height as usize;
-                if let [component] = components.as_slice() {
-                    Self::extend_component_native_sample_bytes(
-                        &mut data,
-                        component,
-                        0..pixel_count,
-                        bit_depth,
-                        parallel,
-                    );
-                } else {
-                    Self::extend_interleaved_native_sample_bytes(
-                        &mut data,
-                        components,
-                        pixel_count,
-                        bit_depth,
-                        parallel,
-                    );
-                }
-                if data.len() != capacity {
-                    bail!(DecodingError::CodeBlockDecodeFailure);
-                }
-
-                let bitmap = RawBitmap {
-                    data,
-                    width,
-                    height,
+                    (roi.2, roi.3),
                     bit_depth,
-                    signed,
-                    component_signed,
-                    num_components,
-                    bytes_per_sample: u8::try_from(bytes_per_sample)
-                        .map_err(|_| ValidationError::ImageTooLarge)?,
-                };
-                NativeOutputBudget::validate_raw_pack(
-                    retained_image_bytes,
-                    components,
-                    component_owner_capacity,
-                    &bitmap,
-                )?;
-                Ok(bitmap)
+                    parallel,
+                )
             })
         })
+    }
+
+    fn pack_native_components(
+        components: &Vec<ComponentData>,
+        retained_bytes: usize,
+        dimensions: (u32, u32),
+        bit_depth: u8,
+        parallel: bool,
+    ) -> Result<RawBitmap> {
+        let owner_capacity = components.capacity();
+        let num_components =
+            u16::try_from(components.len()).map_err(|_| ValidationError::TooManyChannels)?;
+        let pixel_count = checked_decode_sample_count(dimensions.0, dimensions.1)?;
+        let bytes_per_sample = native_bytes_per_sample(bit_depth)?;
+        let capacity =
+            checked_decode_byte_len3(pixel_count, usize::from(num_components), bytes_per_sample)?;
+        let mut budget =
+            NativeOutputBudget::for_decoded_channels(retained_bytes, components, owner_capacity)?;
+        budget.include_bit_capacity(components.len())?;
+        budget.include_elements::<u8>(capacity)?;
+        let component_signed = Self::try_component_signedness(components)?;
+        budget.include_bit_capacity_overage(components.len(), component_signed.capacity())?;
+        let signed = component_signed.iter().all(|signed| *signed);
+        let mut data = Vec::new();
+        try_reserve_decode_elements(&mut data, capacity)?;
+        budget.include_capacity_overage::<u8>(capacity, data.capacity())?;
+        if let [component] = components.as_slice() {
+            Self::extend_component_native_sample_bytes(
+                &mut data,
+                component,
+                0..pixel_count,
+                bit_depth,
+                parallel,
+            );
+        } else {
+            Self::extend_interleaved_native_sample_bytes(
+                &mut data,
+                components,
+                pixel_count,
+                bit_depth,
+                parallel,
+            );
+        }
+        if data.len() != capacity {
+            bail!(DecodingError::CodeBlockDecodeFailure);
+        }
+        let bitmap = RawBitmap {
+            data,
+            width: dimensions.0,
+            height: dimensions.1,
+            bit_depth,
+            signed,
+            component_signed,
+            num_components,
+            bytes_per_sample: u8::try_from(bytes_per_sample)
+                .map_err(|_| ValidationError::ImageTooLarge)?,
+        };
+        NativeOutputBudget::validate_raw_pack(retained_bytes, components, owner_capacity, &bitmap)?;
+        Ok(bitmap)
     }
 
     fn try_component_signedness(components: &[ComponentData]) -> Result<Vec<bool>> {
@@ -819,7 +761,14 @@ impl<'a> Image<'a> {
     /// quantization exponents, guard bits and ROI shift of every tile
     /// (tile-part overrides included), through each lifting step. Encoders
     /// stay within it for samples of 16 bits and fewer; a crafted exponent
-    /// can leave it. Components coded otherwise count as within it.
+    /// can leave it. Components coded otherwise count as within it;
+    /// reversible components of more than 20 bits, which the decoder takes
+    /// with integers, don't.
+    ///
+    /// Decode plans run these transforms in `f32` with no check of the
+    /// decoded coefficients, so their builders refuse a tile that fails it,
+    /// with an unsupported-feature error; the image decoder decodes such
+    /// streams exactly.
     ///
     /// # Errors
     /// Returns a header/tile validation or resource-limit error.

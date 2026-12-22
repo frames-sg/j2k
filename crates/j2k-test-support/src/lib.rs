@@ -10,13 +10,18 @@ use std::{
 
 mod adobe_app14;
 mod auto_routing;
+pub mod coefficient_fixtures;
 mod corpus;
 mod cuda;
 mod dicom_matrix;
 mod dwt53;
 mod fixtures;
 mod gpu_gate;
+#[cfg(feature = "j2k-reference")]
+pub mod j2k_reference;
 mod jpeg_encode_matrix;
+#[cfg(feature = "jpeg-reference")]
+pub mod jpeg_encode_reference;
 mod jpeg_entropy_stage;
 mod jpeg_fixtures;
 mod jpeg_scan_tails;
@@ -29,6 +34,8 @@ mod pixels;
 #[cfg(feature = "j2k-native-fixtures")]
 pub mod reversible_cases;
 mod reversible_streams;
+#[cfg(feature = "j2k-reference")]
+pub mod rgba;
 mod scaled_matrix;
 
 #[cfg(feature = "j2k-native-fixtures")]

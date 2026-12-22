@@ -39,3 +39,25 @@ fn simt_mut_ptr_at<T>(ptr: *mut T, index: usize) -> *mut T {
     // base device buffer and index range for the active kernel job.
     unsafe { ptr.add(index) }
 }
+
+#[inline(always)]
+#[allow(
+    dead_code,
+    reason = "shared SIMT prelude: exact binary32 FMA is used by J2K transform kernels"
+)]
+fn fused_mul_add_f32(multiplicand: f32, multiplier: f32, addend: f32) -> f32 {
+    let output: f32;
+    // SAFETY: this is a pure register-only IEEE binary32 FMA with no memory,
+    // control-flow, or lane-participation contract.
+    unsafe {
+        cuda_device::ptx_asm!(
+            "fma.rn.f32 %0, %1, %2, %3;",
+            out("=f") output,
+            in("f") multiplicand,
+            in("f") multiplier,
+            in("f") addend,
+            options(register_only),
+        );
+    }
+    output
+}

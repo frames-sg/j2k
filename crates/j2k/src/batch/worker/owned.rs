@@ -216,6 +216,60 @@ impl BatchWorker {
         )
     }
 
+    pub(crate) fn execute_prepared_htj2k_native(
+        &mut self,
+        plan: &j2k_native::J2kReferencedHtj2kPlan,
+        encoded_input: &[u8],
+        signed: bool,
+        planar: bool,
+        output: &mut [u8],
+    ) -> j2k_native::Result<bool> {
+        self.execute_prepared_native_plan(|scratch| {
+            j2k_native::execute_referenced_htj2k_native(
+                plan,
+                encoded_input,
+                signed,
+                planar,
+                output,
+                scratch,
+            )
+        })
+    }
+
+    pub(crate) fn execute_prepared_classic_native(
+        &mut self,
+        plan: &j2k_native::J2kReferencedClassicPlan,
+        encoded_input: &[u8],
+        signed: bool,
+        planar: bool,
+        output: &mut [u8],
+    ) -> j2k_native::Result<bool> {
+        self.execute_prepared_native_plan(|scratch| {
+            j2k_native::execute_referenced_classic_native(
+                plan,
+                encoded_input,
+                signed,
+                planar,
+                output,
+                scratch,
+            )
+        })
+    }
+
+    fn execute_prepared_native_plan(
+        &mut self,
+        execute: impl FnOnce(&mut j2k_native::J2kDirectCpuScratch) -> j2k_native::Result<bool>,
+    ) -> j2k_native::Result<bool> {
+        self.prepare_plan_parallelism();
+        let used = execute(&mut self.prepared_plan_scratch)?;
+        if used {
+            self.prepared_plan_decode_calls = self.prepared_plan_decode_calls.saturating_add(1);
+            self.native_output_plan_decode_calls =
+                self.native_output_plan_decode_calls.saturating_add(1);
+        }
+        Ok(used)
+    }
+
     /// Nested parallelism of the next offset-plan execution: only where the
     /// owned scheduler allowed it for this worker's decodes.
     fn prepare_plan_parallelism(&mut self) {
@@ -235,6 +289,10 @@ impl BatchWorker {
 
     pub(crate) const fn prepared_plan_decode_calls(&self) -> u64 {
         self.prepared_plan_decode_calls
+    }
+
+    pub(crate) const fn native_output_plan_decode_calls(&self) -> u64 {
+        self.native_output_plan_decode_calls
     }
 
     pub(crate) fn prepare_staged_htj2k_plan(

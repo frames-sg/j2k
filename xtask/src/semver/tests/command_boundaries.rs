@@ -76,7 +76,7 @@ fn committed_candidate_semver_inputs_match_the_pinned_workspace_contract() {
     assert!(hidden.starts_with("# J2K 1.0 Rustdoc-Hidden Public API Snapshot"));
 
     let versions = workspace_package_versions().expect("workspace package versions");
-    assert_eq!(versions.get("j2k").map(String::as_str), Some("0.15.0"));
+    assert_eq!(versions.get("j2k").map(String::as_str), Some("0.15.1"));
     assert!(versions.keys().collect::<BTreeSet<_>>().len() > 10);
 }
 
@@ -91,15 +91,34 @@ fn baseline_revision_validation_accepts_only_the_pinned_commit() {
 #[test]
 fn committed_review_config_covers_the_exact_release_scope() {
     let config = load_review_config().expect("load committed API review config");
-    assert_eq!(config.candidate_version, "0.15.0");
+    assert_eq!(config.candidate_version, "0.15.1");
+    assert!(config.break_ledger.is_empty());
+    let expected_packages = SEMVER_BASELINE_PACKAGES
+        .iter()
+        .chain(SEMVER_NEW_PACKAGES)
+        .map(|package| (*package).to_string())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        config.reviews.keys().cloned().collect::<BTreeSet<_>>(),
+        expected_packages
+    );
+}
+
+#[test]
+fn published_015_review_preserves_the_three_behavior_breaks() {
+    let source = include_str!("../../../release-evidence/public-api/public-api-review-0.15.0.yml");
+    let value = serde_yaml_ng::from_str(source).expect("published release review");
+    let previous =
+        super::super::review::parse_review_config_for_baseline(&value, "v0.14.0", "0.14.0")
+            .expect("published review entries");
     // A minor release may consume reviewed breaks. 0.15.0 carries three that
     // remove no item: new public fields on j2k_native::DecodeSettings and
     // j2k_native::EncodeOptions break struct literals, and two variants added
     // to the exhaustive hidden JpegFastPacketState break downstream matches.
-    let [decode, encode, packet] = config.break_ledger.as_slice() else {
+    let [decode, encode, packet] = previous.break_ledger.as_slice() else {
         panic!(
             "0.15.0 records exactly three reviewed breaks: {:?}",
-            config.break_ledger
+            previous.break_ledger
         );
     };
     for (entry, id, package) in [
@@ -115,15 +134,6 @@ fn committed_review_config_covers_the_exact_release_scope() {
         );
         assert!(entry.removed_items.is_empty());
     }
-    let expected_packages = SEMVER_BASELINE_PACKAGES
-        .iter()
-        .chain(SEMVER_NEW_PACKAGES)
-        .map(|package| (*package).to_string())
-        .collect::<BTreeSet<_>>();
-    assert_eq!(
-        config.reviews.keys().cloned().collect::<BTreeSet<_>>(),
-        expected_packages
-    );
 }
 
 #[test]
@@ -174,7 +184,7 @@ fn semver_check_command_uses_the_computed_candidate_release_type() {
             "--package",
             "j2k-core",
             "--baseline-version",
-            "0.14.0",
+            "0.15.0",
             "--release-type",
             "major",
             "--color",

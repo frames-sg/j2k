@@ -19,39 +19,8 @@ impl<'a> Image<'a> {
         decoder_context: &mut DecoderContext<'a>,
         output_region: (u32, u32, u32, u32),
     ) -> Result<J2kReferencedClassicPlan> {
-        self.with_packet_cache_retry(|| {
-            self.validate_referenced_color_shape(decoder_context)?;
-            let retained_planning_bytes = decoder_context
-                .operation_control()
-                .baseline(self.retained_planning_bytes()?)?;
-            decoder_context.set_output_region(Some(output_region));
-            let result = if matches!(self.color_space, ColorSpace::Gray) {
-                j2c::build_referenced_classic_grayscale_plan(
-                    self.codestream,
-                    self.encoded_input,
-                    &self.header,
-                    retained_planning_bytes,
-                    decoder_context,
-                )
-            } else if self.has_alpha {
-                j2c::build_referenced_classic_rgba_plan(
-                    self.codestream,
-                    self.encoded_input,
-                    &self.header,
-                    retained_planning_bytes,
-                    decoder_context,
-                )
-            } else {
-                j2c::build_referenced_classic_color_plan(
-                    self.codestream,
-                    self.encoded_input,
-                    &self.header,
-                    retained_planning_bytes,
-                    decoder_context,
-                )
-            };
-            decoder_context.set_output_region(None);
-            result
+        self.with_referenced_plan(decoder_context, output_region, |input, ctx| {
+            input.classic(ctx)
         })
     }
 
@@ -63,52 +32,52 @@ impl<'a> Image<'a> {
         decoder_context: &mut DecoderContext<'a>,
         output_region: (u32, u32, u32, u32),
     ) -> Result<J2kReferencedHtj2kPlan> {
-        self.with_packet_cache_retry(|| {
-            self.validate_referenced_color_shape(decoder_context)?;
-            let retained_planning_bytes = decoder_context
-                .operation_control()
-                .baseline(self.retained_planning_bytes()?)?;
-            decoder_context.set_output_region(Some(output_region));
-            let result = if matches!(self.color_space, ColorSpace::Gray) {
-                j2c::build_referenced_htj2k_grayscale_plan(
-                    self.codestream,
-                    self.encoded_input,
-                    &self.header,
-                    retained_planning_bytes,
-                    decoder_context,
-                )
-            } else if self.has_alpha {
-                j2c::build_referenced_htj2k_rgba_plan(
-                    self.codestream,
-                    self.encoded_input,
-                    &self.header,
-                    retained_planning_bytes,
-                    decoder_context,
-                )
-            } else {
-                j2c::build_referenced_htj2k_color_plan(
-                    self.codestream,
-                    self.encoded_input,
-                    &self.header,
-                    retained_planning_bytes,
-                    decoder_context,
-                )
-            };
-            decoder_context.set_output_region(None);
-            result
+        self.with_referenced_plan(decoder_context, output_region, |input, ctx| {
+            input.htj2k(ctx)
         })
     }
 
-    fn validate_referenced_color_shape(&self, context: &DecoderContext<'a>) -> Result<()> {
+    fn with_referenced_plan<T>(
+        &self,
+        ctx: &mut DecoderContext<'a>,
+        output_region: (u32, u32, u32, u32),
+        build: impl Fn(j2c::ReferencedPlanInput<'_, 'a>, &mut DecoderContext<'a>) -> Result<T>,
+    ) -> Result<T> {
+        self.with_packet_cache_retry(|| {
+            let layout = self.referenced_layout()?;
+            let retained_image_bytes = ctx
+                .operation_control()
+                .baseline(self.retained_planning_bytes()?)?;
+            ctx.set_output_region(Some(output_region));
+            let result = build(
+                j2c::ReferencedPlanInput {
+                    data: self.codestream,
+                    payload_owner: self.encoded_input,
+                    header: &self.header,
+                    retained_image_bytes,
+                    layout,
+                },
+                ctx,
+            );
+            ctx.set_output_region(None);
+            result
+        })
+    }
+}
+
+impl Image<'_> {
+    fn referenced_layout(&self) -> Result<j2c::ReferencedLayout> {
         match (&self.color_space, self.has_alpha) {
-            (ColorSpace::Gray, false) | (ColorSpace::RGB, _) => Ok(()),
-            (_, true) => {
-                self.refuse_plan_layout(context, DirectPlanUnsupportedReason::RgbaRgbImageWithAlpha)
-            }
-            (_, false) => self.refuse_plan_layout(
-                context,
-                DirectPlanUnsupportedReason::ColorRgbImageWithoutAlpha,
-            ),
+            (ColorSpace::Gray, false) => return Ok(j2c::ReferencedLayout::Grayscale),
+            (ColorSpace::RGB, false) => return Ok(j2c::ReferencedLayout::Rgb),
+            (ColorSpace::RGB, true) => return Ok(j2c::ReferencedLayout::Rgba),
+            _ => {}
         }
+        let reason = if self.has_alpha {
+            DirectPlanUnsupportedReason::RgbaRgbImageWithAlpha
+        } else {
+            DirectPlanUnsupportedReason::ColorRgbImageWithoutAlpha
+        };
+        self.refuse_plan_layout(reason)
     }
 }

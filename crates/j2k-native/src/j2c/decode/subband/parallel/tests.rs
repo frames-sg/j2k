@@ -2,7 +2,7 @@
 
 use super::{
     balanced_task_plan, decode_ht_sub_band_blocks_parallel, install_decoded_blocks,
-    prepare_coefficient_slab, prepare_ht_outputs, prepare_ht_task_workspaces,
+    prepare_block_outputs, prepare_coefficient_slab, prepare_ht_task_workspaces,
     prepare_ht_task_workspaces_with_coefficients, try_prepare_ht_task_workspaces,
     validate_pending_blocks, HtParallelParameters,
 };
@@ -395,8 +395,10 @@ fn descriptor_preflight_rejects_a_late_invalid_block_before_touching_retained_sl
     let mut stats = super::super::super::ParallelCoefficientStats::default();
     let mut budget = DecodeAllocationBudget::from_live_bytes(retained_bytes).unwrap();
 
-    let result = prepare_ht_outputs(
-        &pending,
+    let result = prepare_block_outputs(
+        pending
+            .iter()
+            .map(|block| (block.placement, block.width, block.height)),
         &sub_band,
         &mut coefficients,
         &mut structural,
@@ -440,8 +442,10 @@ fn descriptor_reservation_releases_an_oversized_retained_slab_under_a_tight_cap(
     let mut stats = super::super::super::ParallelCoefficientStats::default();
     let mut budget = DecodeAllocationBudget::from_live_bytes_with_cap(old_bytes, cap).unwrap();
 
-    let (mut decoded, _) = prepare_ht_outputs(
-        &pending,
+    let (mut decoded, _) = prepare_block_outputs(
+        pending
+            .iter()
+            .map(|block| (block.placement, block.width, block.height)),
         &sub_band,
         &mut coefficients,
         &mut structural,

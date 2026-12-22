@@ -179,3 +179,10 @@ fn region_decode_leaves_no_decode_buffers_in_the_decoder() {
         );
     }
 }
+
+/// Callers may hold a decoder across `catch_unwind`, as 0.15.0 allowed.
+#[test]
+fn a_decoder_can_cross_catch_unwind() {
+    fn check<T: core::panic::UnwindSafe + core::panic::RefUnwindSafe>() {}
+    check::<J2kDecoder<'static>>();
+}

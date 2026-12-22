@@ -12,11 +12,10 @@ use super::super::decode::{
 use super::super::rect::IntRect;
 use super::super::reversible_range::HeaderLevels;
 use super::horizontal::{filter_horizontal_codestream, filter_horizontal_i64};
-use super::lines::{
-    checked_row_samples, ring_samples, LineReconstruction, StoredRows, SubBandRows,
-};
+use super::lines::{ring_samples, LineReconstruction, StoredRows, SubBandRows};
 use super::model::{CoefficientSource, IdwtPlacement};
 use super::vertical::{filter_vertical_codestream, filter_vertical_i64};
+use super::window::WindowedLinePlan;
 use crate::error::{DecodingError, ValidationError};
 use crate::j2c::decode::StreamedSamples;
 use crate::j2c::roi::output_region_rect;
@@ -446,14 +445,7 @@ pub(crate) struct ComponentLines {
 
 /// The geometry of one component's streamed reconstruction.
 pub(crate) struct LinePlan {
-    windows: Vec<IntRect>,
-    sub_bands: Vec<[usize; 3]>,
-    ll_sub_band: usize,
-    transform: WaveletTransform,
-    /// With the data check (see `decode::reversible_exact`), the levels the
-    /// header proves exact, and the decomposition of the first window.
-    checked: Option<(HeaderLevels, usize)>,
-    last_window: IntRect,
+    reconstruction: WindowedLinePlan,
     /// The last level's rows the output receives.
     pub(crate) copy: IntRect,
     /// The output region, in the same coordinates as `copy`.
@@ -515,13 +507,16 @@ impl LinePlan {
         ) else {
             return Ok(None);
         };
-        Ok(Some(Self {
+        let reconstruction = WindowedLinePlan::new(
             windows,
             sub_bands,
-            ll_sub_band: tile_decompositions.first_ll_sub_band,
+            tile_decompositions.first_ll_sub_band,
             transform,
-            checked: checked.map(|levels| (*levels, first_level)),
-            last_window,
+            last_window.intersect(final_window),
+            checked.map(|levels| (levels, first_level)),
+        )?;
+        Ok(Some(Self {
+            reconstruction,
             copy: last_window.intersect(final_window),
             region: output_region_rect(&header.size_data, output_region),
         }))
@@ -530,29 +525,13 @@ impl LinePlan {
     /// Samples the levels' rings hold together, with a checked
     /// reconstruction's row for its integer rows.
     pub(crate) fn ring_len(&self) -> Result<usize> {
-        let rings = ring_samples(self.windows.iter().copied(), self.transform)?;
-        if self.checked.is_none() {
-            return Ok(rings);
-        }
-        rings
-            .checked_add(checked_row_samples(&self.windows))
-            .ok_or(ValidationError::ImageTooLarge.into())
+        self.reconstruction.workspace_elements()
     }
 
     /// Start the reconstruction, with `ring` holding at least
     /// [`Self::ring_len`] samples.
     pub(crate) fn reconstruction<'r>(&self, ring: &'r mut [f32]) -> Result<LineReconstruction<'r>> {
-        LineReconstruction::build(
-            &self.sub_bands,
-            &self.windows,
-            self.ll_sub_band,
-            self.transform,
-            ring,
-            self.copy,
-            self.checked
-                .as_ref()
-                .map(|(levels, first)| (levels, *first)),
-        )
+        self.reconstruction.reconstruction(ring)
     }
 }
 
@@ -672,7 +651,7 @@ impl ComponentLines {
             .add_integer_line_switches(self.integer_switches);
         tile_ctx.checked_line_samples = self.samples;
         result?;
-        tile_ctx.idwt_output.rect = self.plan.last_window;
+        tile_ctx.idwt_output.rect = self.plan.reconstruction.output_window();
         tile_ctx.idwt_output.placement = IdwtPlacement::ChannelPlane;
         Ok(())
     }

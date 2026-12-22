@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use criterion::{criterion_group, criterion_main, Criterion};
+use std::sync::Arc;
+
+use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
 use j2k::{
     decode_tiles_region_scaled_into, encode_j2k_lossless, recode_j2k_to_htj2k_lossless,
-    wrap_j2k_codestream, CpuDecodeParallelism, Downscale, EncodeBackendPreference, ImageDecodeRows,
-    J2kBlockCodingMode, J2kCodec, J2kContext, J2kDecoder, J2kEncodeValidation, J2kFileWrapOptions,
-    J2kLosslessEncodeOptions, J2kLosslessSamples, J2kScratchPool, J2kToHtj2kOptions, PixelFormat,
-    Rect, RowSink, TileBatchDecode, TileBatchOptions, TileRegionScaledDecodeJob,
+    wrap_j2k_codestream, CpuBatchDecoder, CpuDecodeParallelism, Downscale, EncodeBackendPreference,
+    EncodedImage, ImageDecodeRows, J2kBlockCodingMode, J2kCodec, J2kContext, J2kDecoder,
+    J2kEncodeValidation, J2kFileWrapOptions, J2kLosslessEncodeOptions, J2kLosslessSamples,
+    J2kScratchPool, J2kToHtj2kOptions, PixelFormat, Rect, RowSink, TileBatchDecode,
+    TileBatchOptions, TileDecodeJob, TileRegionScaledDecodeJob,
 };
 use j2k_test_support::{patterned_gray8, patterned_rgb8};
 
@@ -51,18 +54,27 @@ fn encode_gray8_codestream(width: u32, height: u32) -> Vec<u8> {
     encode_gray8_codestream_from_pixels(width, height, &pixels, bench_encode_options())
 }
 
-fn encode_gray16_codestream(width: u32, height: u32) -> Vec<u8> {
-    let mut pixels = Vec::with_capacity(width as usize * height as usize * 2);
+fn encode_native16_codestream(
+    width: u32,
+    height: u32,
+    components: u16,
+    offset: u16,
+    options: &J2kLosslessEncodeOptions,
+) -> Vec<u8> {
+    let mut pixels =
+        Vec::with_capacity(width as usize * height as usize * usize::from(components) * 2);
     for y in 0..height {
         for x in 0..width {
-            let sample = ((x * 257 + y * 911) & 0xffff) as u16;
-            pixels.extend_from_slice(&sample.to_le_bytes());
+            let sample = (((x * 257 + y * 911) & 0xffff) as u16).wrapping_add(offset);
+            for channel in 0..components {
+                pixels.extend_from_slice(&sample.wrapping_add(channel * 193).to_le_bytes());
+            }
         }
     }
-    let samples = J2kLosslessSamples::new(&pixels, width, height, 1, 16, false)
-        .expect("valid gray16 samples");
-    encode_j2k_lossless(samples, &bench_encode_options())
-        .expect("encode gray16 codestream")
+    let samples = J2kLosslessSamples::new(&pixels, width, height, components, 16, false)
+        .expect("valid native-width samples");
+    encode_j2k_lossless(samples, options)
+        .expect("encode native-width codestream")
         .codestream
 }
 
@@ -445,7 +457,8 @@ fn bench_mixed_scale_reuse(c: &mut Criterion) {
 
 fn bench_rows(c: &mut Criterion) {
     let codestream = encode_gray8_codestream(TILE_SIDE, TILE_SIDE);
-    let gray16_codestream = encode_gray16_codestream(TILE_SIDE, TILE_SIDE);
+    let gray16_codestream =
+        encode_native16_codestream(TILE_SIDE, TILE_SIDE, 1, 0, &bench_encode_options());
     let mut group = c.benchmark_group("j2k_public_decode_rows");
     group.bench_function("gray8_rows_128x128", |b| {
         b.iter(|| {
@@ -475,6 +488,104 @@ fn bench_rows(c: &mut Criterion) {
         });
     });
     group.finish();
+}
+
+fn bench_native_batch_decode(c: &mut Criterion) {
+    let side = CPU_MATRIX_SIDE;
+    let crop = Rect {
+        x: 73,
+        y: 51,
+        w: 115,
+        h: 101,
+    };
+    for (codec, options) in [
+        ("classic", bench_encode_options()),
+        ("ht", ht_encode_options()),
+    ] {
+        for (channels, format, color) in [
+            (1, PixelFormat::Gray16, "gray16"),
+            (3, PixelFormat::Rgb16, "rgb16"),
+        ] {
+            let frames: Vec<Arc<[u8]>> = (0..4)
+                .map(|index| {
+                    encode_native16_codestream(side, side, channels, index * 1343, &options).into()
+                })
+                .collect();
+            for (name, roi) in [("full", None), ("crop", Some(crop))] {
+                let request = roi.map_or(j2k::DecodeRequest::Full, |roi| {
+                    j2k::DecodeRequest::Region { roi }
+                });
+                let inputs: Vec<_> = frames
+                    .iter()
+                    .cloned()
+                    .map(|bytes| EncodedImage::new(bytes, request))
+                    .collect();
+                let session = CpuBatchDecoder::new(j2k::BatchDecodeOptions::default());
+                let prepared = session
+                    .prepare(inputs.clone())
+                    .expect("prepare native batch");
+                assert!(prepared.errors().is_empty(), "{:?}", prepared.errors());
+                let mut worker = CpuBatchDecoder::new(j2k::BatchDecodeOptions::default());
+                let mut group =
+                    c.benchmark_group(format!("j2k_native_batch/{codec}/{color}/{name}"));
+                group.bench_function("prepare", |b| {
+                    b.iter_batched(
+                        || inputs.clone(),
+                        |inputs| {
+                            let batch = session.prepare(inputs).expect("prepare native batch");
+                            assert!(batch.errors().is_empty(), "{:?}", batch.errors());
+                            batch
+                        },
+                        BatchSize::PerIteration,
+                    );
+                });
+                group.bench_function("decode_prepared", |b| {
+                    b.iter(|| {
+                        let result = worker
+                            .decode_prepared(&prepared)
+                            .expect("decode native batch");
+                        assert!(result.errors().is_empty(), "{:?}", result.errors());
+                        result
+                    });
+                });
+                let (w, h) = prepared.groups()[0].info().dimensions;
+                let stride = w as usize * usize::from(channels) * 2;
+                let mut buffers = vec![vec![0; stride * h as usize]; frames.len()];
+                let pairs = frames.iter().zip(&mut buffers);
+                if let Some(roi) = roi {
+                    let mut jobs: Vec<_> = pairs
+                        .map(|(input, out)| j2k::TileRegionDecodeJob {
+                            input,
+                            out,
+                            stride,
+                            roi,
+                        })
+                        .collect();
+                    group.bench_function("decode_tiles_region_into", |b| {
+                        b.iter(|| {
+                            j2k::decode_tiles_region_into(
+                                &mut jobs,
+                                format,
+                                TileBatchOptions::default(),
+                            )
+                            .expect("decode native regions")
+                        });
+                    });
+                } else {
+                    let mut jobs: Vec<_> = pairs
+                        .map(|(input, out)| TileDecodeJob { input, out, stride })
+                        .collect();
+                    group.bench_function("decode_tiles_into", |b| {
+                        b.iter(|| {
+                            j2k::decode_tiles_into(&mut jobs, format, TileBatchOptions::default())
+                                .expect("decode native tiles")
+                        });
+                    });
+                }
+                group.finish();
+            }
+        }
+    }
 }
 
 fn bench_tile_batch(c: &mut Criterion) {
@@ -990,6 +1101,7 @@ criterion_group!(
     bench_mixed_scale_reuse,
     bench_rows,
     bench_tile_batch,
+    bench_native_batch_decode,
     bench_tile_batch_region_scaled_rgb,
     bench_decode_gray_setup,
     bench_cpu_encode_matrix,

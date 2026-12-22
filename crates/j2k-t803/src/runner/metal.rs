@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::{process::Command, sync::Arc};
 
 #[cfg(target_os = "macos")]
-use j2k::{BatchDecodeOptions, BatchLayout, EncodedImage};
+use j2k::{BatchDecodeOptions, BatchLayout};
 #[cfg(target_os = "macos")]
 use j2k_core::SurfaceResidency;
 #[cfg(target_os = "macos")]
@@ -96,85 +96,57 @@ impl MetalIut {
         input: &Arc<[u8]>,
         reduction_levels: u8,
     ) -> Result<cases::DecodedImage, cases::DecodeFailure> {
-        let Some(request) = cases::reduction_request(reduction_levels) else {
-            return cases::decode_cpu(input, reduction_levels);
-        };
-        let requirements = cases::codestream_requirements(input)
-            .map_err(|error| cases::DecodeFailure::new(error, cases::parse_only_route()))?;
-        let component_transform = requirements.component_transform;
-        let prepared = self
-            .decoder
-            .prepare(Vec::from([EncodedImage::new(Arc::clone(input), request)]))
-            .map_err(|error| {
-                cases::DecodeFailure::new(error.to_string(), cases::parse_only_route())
-            })?;
-        match cases::prepared_requires_cpu(&prepared) {
-            Ok(true) => return cases::decode_cpu(input, reduction_levels),
-            Ok(false) => {}
-            Err(error) => {
-                return Err(cases::DecodeFailure::new(error, cases::parse_only_route()));
-            }
-        }
-        let info = prepared.groups()[0].info().clone();
-        let decoded = self.decoder.decode_prepared(&prepared).map_err(|error| {
-            cases::DecodeFailure::new(error.to_string(), cases::parse_only_route())
-        })?;
-        if !decoded.errors().is_empty() || !decoded.group_errors().is_empty() {
-            let errors = decoded
-                .errors()
-                .iter()
-                .map(ToString::to_string)
-                .chain(decoded.group_errors().iter().map(ToString::to_string))
-                .collect::<Vec<_>>()
-                .join("; ");
-            return Err(cases::DecodeFailure::new(errors, cases::parse_only_route()));
-        }
-        let [group] = decoded.groups() else {
-            return Err(cases::DecodeFailure::new(
-                format!(
-                    "Metal T.803 adapter produced {} groups for one input",
-                    decoded.groups().len()
-                ),
-                cases::parse_only_route(),
-            ));
-        };
-        let route = metal_route_from_dispatch(
-            group.dispatch_report(),
-            component_transform.is_some(),
-            requirements.high_throughput,
-            false,
+        cases::decode_adapter(
+            &mut self.decoder,
+            input,
+            reduction_levels,
+            MetalBatchDecoder::prepare,
+            |decoded, info, requirements| {
+                let group = cases::single_adapter_group(
+                    decoded.groups(),
+                    decoded.errors(),
+                    decoded.group_errors(),
+                    "Metal",
+                )?;
+                let route = metal_route_from_dispatch(
+                    group.dispatch_report(),
+                    requirements.component_transform.is_some(),
+                    requirements.high_throughput,
+                    false,
+                )
+                .map_err(|error| cases::DecodeFailure::new(error, cases::parse_only_route()))?;
+                let [surface] = group.surfaces() else {
+                    return Err(cases::DecodeFailure::new(
+                        format!(
+                            "Metal T.803 adapter produced {} NHWC surfaces for one input",
+                            group.surfaces().len()
+                        ),
+                        route,
+                    ));
+                };
+                if surface.residency() != SurfaceResidency::MetalResidentDecode {
+                    return Err(cases::DecodeFailure::new(
+                        format!(
+                            "Metal T.803 adapter returned unexpected {:?} residency",
+                            surface.residency()
+                        ),
+                        route,
+                    ));
+                }
+                let bytes = surface
+                    .as_bytes()
+                    .map_err(|error| cases::DecodeFailure::new(error.to_string(), route.clone()))?;
+                let route = metal_route_from_dispatch(
+                    group.dispatch_report(),
+                    requirements.component_transform.is_some(),
+                    requirements.high_throughput,
+                    true,
+                )
+                .map_err(|error| cases::DecodeFailure::new(error, route))?;
+                cases::decoded_interleaved(info, bytes.as_ref(), requirements, route.clone())
+                    .map_err(|error| cases::DecodeFailure::new(error, route))
+            },
         )
-        .map_err(|error| cases::DecodeFailure::new(error, cases::parse_only_route()))?;
-        let [surface] = group.surfaces() else {
-            return Err(cases::DecodeFailure::new(
-                format!(
-                    "Metal T.803 adapter produced {} NHWC surfaces for one input",
-                    group.surfaces().len()
-                ),
-                route,
-            ));
-        };
-        if surface.residency() != SurfaceResidency::MetalResidentDecode {
-            return Err(cases::DecodeFailure::new(
-                format!(
-                    "Metal T.803 adapter returned unexpected {:?} residency",
-                    surface.residency()
-                ),
-                route,
-            ));
-        }
-        let bytes = surface
-            .as_bytes()
-            .map_err(|error| cases::DecodeFailure::new(error.to_string(), route.clone()))?;
-        let route = metal_route_from_dispatch(
-            group.dispatch_report(),
-            component_transform.is_some(),
-            requirements.high_throughput,
-            true,
-        )
-        .map_err(|error| cases::DecodeFailure::new(error, route))?;
-        cases::decoded_interleaved(&info, bytes.as_ref(), requirements, route.clone())
-            .map_err(|error| cases::DecodeFailure::new(error, route))
     }
 }
 

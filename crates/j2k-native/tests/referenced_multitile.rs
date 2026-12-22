@@ -6,6 +6,11 @@ use j2k_native::{
     execute_referenced_htj2k_plan, prepare_referenced_htj2k_staged, DecodeSettings, DecoderContext,
     Image, J2kDirectCpuEntropyWorkspace, J2kDirectCpuScratch, J2kDirectGrayscaleStep, J2kRect,
 };
+#[cfg(feature = "parallel")]
+use j2k_native::{
+    execute_referenced_htj2k_plan_from_payloads, DecodeError, HtCodeBlockPayloadRanges,
+    J2kCodestreamRange, J2kDirectDecodedComponents, J2kReferencedHtj2kPlan,
+};
 
 const OPENJPH_GRAY_U12_53: &[u8] = include_bytes!("../fixtures/htj2k/gray_u12_53.j2c");
 const OPENJPH_GRAY_U12_53_ORACLE: &[u8] =
@@ -296,6 +301,45 @@ fn referenced_htj2k_reduced_roi_stores_are_disjoint_and_cover_the_destination() 
 }
 
 #[cfg(feature = "parallel")]
+fn plane_bits(decoded: &J2kDirectDecodedComponents<'_>) -> Vec<Vec<u32>> {
+    (0..decoded.component_count())
+        .map(|index| {
+            decoded
+                .plane(index)
+                .expect("decoded plane")
+                .samples()
+                .iter()
+                .map(|sample| sample.to_bits())
+                .collect()
+        })
+        .collect()
+}
+
+#[cfg(feature = "parallel")]
+fn row_fallback_payloads(
+    plan: &J2kReferencedHtj2kPlan,
+    input_len: usize,
+) -> (Vec<HtCodeBlockPayloadRanges>, usize) {
+    let mut payloads = plan.payloads().to_vec();
+    let mut malformed = None;
+    for (index, payload) in payloads.iter_mut().enumerate().skip(1).step_by(2) {
+        if payload.refinement.is_none() && payload.cleanup.length > 0 {
+            if malformed.is_none() && payload.cleanup.end().is_some_and(|end| end < input_len) {
+                malformed = Some(index);
+            }
+            payload.refinement = Some(J2kCodestreamRange {
+                offset: 0,
+                length: 0,
+            });
+        }
+    }
+    (
+        payloads,
+        malformed.expect("fixture must exercise a later in-bounds row fallback"),
+    )
+}
+
+#[cfg(feature = "parallel")]
 #[test]
 fn referenced_htj2k_parallel_execution_matches_serial_execution() {
     use j2k_native::{encode_htj2k, EncodeOptions};
@@ -328,18 +372,14 @@ fn referenced_htj2k_parallel_execution_matches_serial_execution() {
         let serial_planes = {
             let decoded = execute_referenced_htj2k_plan(&plan, &codestream, false, &mut serial)
                 .expect("serial referenced execution");
-            (0..decoded.component_count())
-                .map(|index| {
-                    decoded
-                        .plane(index)
-                        .expect("serial plane")
-                        .samples()
-                        .iter()
-                        .map(|sample| sample.to_bits())
-                        .collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>()
+            plane_bits(&decoded)
         };
+
+        // An empty refinement stored away from its cleanup bytes represents
+        // the same cleanup-only block, but makes row-parallel collection
+        // decline after earlier records have already been consumed.
+        let (mut fallback_payloads, malformed_index) =
+            row_fallback_payloads(&plan, codestream.len());
 
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(4)
@@ -352,20 +392,31 @@ fn referenced_htj2k_parallel_execution_matches_serial_execution() {
                 let decoded =
                     execute_referenced_htj2k_plan(&plan, &codestream, false, &mut parallel)
                         .expect("parallel referenced execution");
-                for (index, expected) in serial_planes.iter().enumerate() {
-                    let actual = decoded
-                        .plane(index)
-                        .expect("parallel plane")
-                        .samples()
-                        .iter()
-                        .map(|sample| sample.to_bits())
-                        .collect::<Vec<_>>();
-                    assert_eq!(
-                        &actual, expected,
-                        "components={components} reversible={reversible} plane={index}"
-                    );
-                }
+                assert_eq!(plane_bits(&decoded), serial_planes);
             }
+
+            let mut decode_payloads = |payloads: &[HtCodeBlockPayloadRanges]| {
+                execute_referenced_htj2k_plan_from_payloads(
+                    &plan,
+                    &codestream,
+                    payloads,
+                    false,
+                    &mut parallel,
+                )
+                .map(|decoded| plane_bits(&decoded))
+            };
+            assert_eq!(
+                decode_payloads(&fallback_payloads).expect("row fallback"),
+                serial_planes
+            );
+
+            fallback_payloads[malformed_index].cleanup.length += 1;
+            let error =
+                decode_payloads(&fallback_payloads).expect_err("malformed cleanup after fallback");
+            assert_eq!(
+                error,
+                DecodeError::Decoding(j2k_native::DecodingError::CodeBlockDecodeFailure)
+            );
         });
         assert!(
             parallel.retained_ht_workspace_bytes() > serial.retained_ht_workspace_bytes(),

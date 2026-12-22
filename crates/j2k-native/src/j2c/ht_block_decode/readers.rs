@@ -20,12 +20,11 @@ const MEL_SYMBOLS: [u16; 16 * 64] = mel_symbols();
 
 #[expect(clippy::cast_possible_truncation, reason = "table fields below 64")]
 const fn mel_symbols() -> [u16; 16 * 64] {
-    const MEL_EXP: [u16; 13] = [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5];
     let mut table = [0; 16 * 64];
     let mut index = 0;
     while index < 13 * 64 {
         let (k, bits) = (index / 64, (index % 64) as u16);
-        let eval = MEL_EXP[k];
+        let eval = j2k_codec_math::htj2k::MEL_EXPONENTS[k] as u16;
         table[index] = if bits & 0x20 != 0 {
             // A one: 2^eval zero events, and the next state up.
             let next = if k < 12 { k + 1 } else { 12 };

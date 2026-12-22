@@ -7,6 +7,7 @@ use super::{
     resolve_code_block_inclusion, PacketResult, PacketSkips, SegmentSink, MAX_BITPLANE_COUNT,
 };
 use crate::j2c::build::{CodeBlock, CodeBlockCoding, Layer, Segment};
+use crate::j2c::bypass_segment_index;
 use crate::j2c::codestream::{CodeBlockStyle, ComponentInfo};
 use crate::j2c::decode::DecompositionStorage;
 use crate::j2c::progression::ProgressionData;
@@ -137,7 +138,7 @@ pub(super) fn parse_contribution_lengths(
         if style.termination_on_each_pass {
             pass_idx
         } else if style.selective_arithmetic_coding_bypass {
-            segment_idx_for_bypass(pass_idx)
+            bypass_segment_index(pass_idx)
         } else {
             code_block.non_empty_layer_count
         }
@@ -188,12 +189,4 @@ pub(super) fn parse_contribution_lengths(
     }
     code_block.number_of_coding_passes = cumulative_passes;
     Ok(())
-}
-
-fn segment_idx_for_bypass(pass_idx: u8) -> u8 {
-    if pass_idx < 10 {
-        0
-    } else {
-        1 + (2 * ((pass_idx - 10) / 3)) + u8::from(((pass_idx - 10) % 3) == 2)
-    }
 }

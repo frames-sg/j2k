@@ -5,16 +5,11 @@
 use alloc::vec;
 
 use super::super::super::Vec;
-use super::super::{
-    ClassicLayerBudgetAllocator, ClassicSegmentAssignmentCandidate, HtSegmentAssignmentCandidate,
-};
-use super::{
-    compare_classic_segment_candidates, compare_ht_segment_candidates,
-    enforce_classic_assignment_monotonicity, enforce_ht_assignment_monotonicity,
-};
+use super::super::{ClassicLayerBudgetAllocator, SegmentAssignmentCandidate};
+use super::{compare_segment_candidates, enforce_assignment_monotonicity};
 
 pub(in crate::j2c::encode) fn assign_classic_segment_layers_by_slope(
-    candidates: &[ClassicSegmentAssignmentCandidate],
+    candidates: &[SegmentAssignmentCandidate],
     layer_count: usize,
     cumulative_targets: &[u64],
 ) -> Result<Vec<usize>, &'static str> {
@@ -49,7 +44,7 @@ pub(in crate::j2c::encode) fn assign_classic_segment_layers_by_slope(
             .iter()
             .enumerate()
             .filter_map(|(block_idx, block)| block.get(next_block_segment[block_idx]).copied())
-            .min_by(|&left, &right| compare_classic_segment_candidates(candidates, left, right))
+            .min_by(|&left, &right| compare_segment_candidates(candidates, left, right))
             .ok_or("classic PCRD candidate queue underflow")?;
         let candidate = candidates[candidate_idx];
         let min_layer = *block_min_layers
@@ -68,12 +63,12 @@ pub(in crate::j2c::encode) fn assign_classic_segment_layers_by_slope(
         remaining -= 1;
     }
 
-    enforce_classic_assignment_monotonicity(candidates, &mut assignments);
+    enforce_assignment_monotonicity(candidates, &mut assignments);
     Ok(assignments)
 }
 
 pub(in crate::j2c::encode) fn assign_ht_segment_layers_by_budget(
-    candidates: &[HtSegmentAssignmentCandidate],
+    candidates: &[SegmentAssignmentCandidate],
     layer_count: usize,
     cumulative_targets: &[u64],
 ) -> Result<Vec<usize>, &'static str> {
@@ -101,7 +96,7 @@ pub(in crate::j2c::encode) fn assign_ht_segment_layers_by_budget(
             .iter()
             .enumerate()
             .filter_map(|(block_idx, block)| block.get(next_block_segment[block_idx]).copied())
-            .min_by(|&left, &right| compare_ht_segment_candidates(candidates, left, right))
+            .min_by(|&left, &right| compare_segment_candidates(candidates, left, right))
             .ok_or("HTJ2K PCRD candidate queue underflow")?;
         let candidate = candidates[candidate_idx];
         let min_layer = *block_min_layers
@@ -116,6 +111,6 @@ pub(in crate::j2c::encode) fn assign_ht_segment_layers_by_budget(
             *next = next.checked_add(1).ok_or("HTJ2K segment index overflow")?;
         }
     }
-    enforce_ht_assignment_monotonicity(candidates, &mut assignments);
+    enforce_assignment_monotonicity(candidates, &mut assignments);
     Ok(assignments)
 }

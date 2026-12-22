@@ -4,35 +4,38 @@ use core::ops::Range;
 use crate::error::{bail, DecodingError, Result};
 use crate::j2c::idwt;
 use crate::math::{dispatch, Level};
-use crate::scalar::decode_j2k_code_block_scalar_with_workspace_midpoint;
 use crate::{
-    decode_ht_code_block_scalar_with_workspace,
-    decode_ht_code_block_scalar_with_workspace_midpoint,
-    decode_j2k_code_block_scalar_with_workspace, try_resize_decode_elements, HtCodeBlockDecodeJob,
-    HtCodeBlockDecodeWorkspace, HtOwnedSubBandPlan, J2kCodeBlockDecodeJob,
+    try_resize_decode_elements, HtCodeBlockDecodeWorkspace, HtOwnedSubBandPlan,
     J2kCodeBlockDecodeWorkspace, J2kDirectBandId, J2kDirectColorPlan, J2kDirectGrayscalePlan,
     J2kDirectGrayscaleStep, J2kDirectIdwtStep, J2kDirectStoreStep, J2kIdwtBand,
-    J2kOwnedSubBandPlan, J2kRect, J2kSingleDecompositionIdwtJob, J2kWaveletTransform,
+    J2kOwnedSubBandPlan, J2kRect, J2kReferencedImageGeometry, J2kSingleDecompositionIdwtJob,
+    J2kWaveletTransform,
 };
 
 mod allocation;
+mod code_block;
+mod native_output;
+mod plan_view;
 use allocation::{
-    planned_referenced_classic_execution_bytes, planned_referenced_htj2k_execution_bytes,
-    prepare_direct_scratch, DirectWorkspaceBudget,
+    planned_referenced_classic_execution_bytes,
+    planned_referenced_classic_native_output_execution_bytes,
+    planned_referenced_htj2k_execution_bytes,
+    planned_referenced_htj2k_native_output_execution_bytes, prepare_direct_scratch,
+    DirectWorkspaceBudget,
 };
 mod color;
 use color::apply_inverse_mct_region;
 pub use color::{execute_direct_color_plan_rgb8_into, execute_direct_color_plan_rgba8_into};
 mod component;
 use component::{
-    checked_area, checked_sub_band_job_output_range, execute_component_plan, execute_idwt_step,
-    prepare_sub_band_output, resize_and_zero, rounds_at_store, store_component,
+    checked_area, checked_sub_band_job_output_range, execute_owned_component, native_gray_finish,
+    prepare_sub_band_output, resize_and_zero, rounds_at_store, NativeGrayFinish,
     SubBandJobOutputRange,
 };
 mod referenced;
 pub use referenced::{
-    execute_referenced_htj2k_plan, execute_referenced_htj2k_plan_from_payloads,
-    J2kDirectDecodedComponents, J2kDirectDecodedPlane,
+    execute_referenced_htj2k_native, execute_referenced_htj2k_plan,
+    execute_referenced_htj2k_plan_from_payloads, J2kDirectDecodedComponents, J2kDirectDecodedPlane,
 };
 mod referenced_staged;
 pub use referenced_staged::{
@@ -46,8 +49,112 @@ pub use referenced_staged::{
 };
 mod referenced_classic;
 pub use referenced_classic::{
-    execute_referenced_classic_plan, execute_referenced_classic_plan_from_payloads,
+    execute_referenced_classic_native, execute_referenced_classic_plan,
+    execute_referenced_classic_plan_from_payloads,
 };
+mod windowed;
+
+#[derive(Clone, Copy)]
+struct ReferencedNativeGray<'a> {
+    component: &'a J2kDirectGrayscalePlan,
+    finish: NativeGrayFinish<'a>,
+}
+
+#[derive(Clone, Copy)]
+struct ReferencedNativeRgb<'a> {
+    color: &'a J2kDirectColorPlan,
+    finishes: [NativeGrayFinish<'a>; 3],
+    bit_depth: u8,
+    signed: bool,
+}
+
+fn full_reversible_tile(
+    geometry: J2kReferencedImageGeometry<'_>,
+) -> Option<&crate::J2kReferencedTilePlan> {
+    let [tile] = geometry.tiles() else {
+        return None;
+    };
+    let dimensions = geometry.full_dimensions();
+    let full = J2kRect {
+        x0: 0,
+        y0: 0,
+        x1: dimensions.0,
+        y1: dimensions.1,
+    };
+    (geometry.output_rect() == full
+        && tile.destination_rect() == full
+        && tile.wavelet_transform() == J2kWaveletTransform::Reversible53)
+        .then_some(tile)
+}
+
+fn referenced_native_gray(
+    geometry: J2kReferencedImageGeometry<'_>,
+    signed: bool,
+) -> Option<ReferencedNativeGray<'_>> {
+    let component = full_reversible_tile(geometry)?.grayscale_geometry()?;
+    if component.dimensions != geometry.full_dimensions() {
+        return None;
+    }
+    Some(ReferencedNativeGray {
+        component,
+        finish: native_gray_finish(component, signed)?,
+    })
+}
+
+fn referenced_native_rgb(
+    geometry: J2kReferencedImageGeometry<'_>,
+    signed: bool,
+) -> Option<ReferencedNativeRgb<'_>> {
+    let color = full_reversible_tile(geometry)?.color_geometry()?;
+    let [component0, component1, component2] = color.component_plans.as_slice() else {
+        return None;
+    };
+    let bit_depth = color.bit_depths[0];
+    let dimensions = geometry.full_dimensions();
+    let finishes = [
+        native_gray_finish(component0, signed)?,
+        native_gray_finish(component1, signed)?,
+        native_gray_finish(component2, signed)?,
+    ];
+    let expected_addend = canonical_rgb_store_addend(bit_depth, signed, color.mct);
+    if color.transform != J2kWaveletTransform::Reversible53
+        || color.bit_depths != [bit_depth; 3]
+        || [component0, component1, component2]
+            .iter()
+            .any(|component| component.dimensions != dimensions || component.bit_depth != bit_depth)
+        || finishes
+            .iter()
+            .any(|finish| finish.store.addend.to_bits() != expected_addend.to_bits())
+    {
+        return None;
+    }
+    Some(ReferencedNativeRgb {
+        color,
+        finishes,
+        bit_depth,
+        signed,
+    })
+}
+
+fn canonical_rgb_store_addend(bit_depth: u8, signed: bool, mct: bool) -> f32 {
+    if signed || mct {
+        0.0
+    } else {
+        f32::from(
+            1_u16
+                .checked_shl(u32::from(bit_depth.saturating_sub(1)))
+                .unwrap_or(0),
+        )
+    }
+}
+
+fn ensure_payload_cursor_exhausted(next: usize, payload_count: usize) -> Result<()> {
+    if next == payload_count {
+        Ok(())
+    } else {
+        Err(crate::DecodingError::CodeBlockDecodeFailure.into())
+    }
+}
 
 /// Planned peak bytes one execution of `plan` allocates into empty
 /// [`J2kDirectCpuScratch`], including the retained plan, computed without
@@ -80,6 +187,28 @@ pub fn referenced_classic_plan_execution_bytes(
     parallel: bool,
 ) -> Result<usize> {
     planned_referenced_classic_execution_bytes(plan, parallel)
+}
+
+/// Planned peak of any supported shared native Gray/RGB output path, or
+/// `None` when the referenced plan retains its general execution route.
+#[doc(hidden)]
+pub fn referenced_classic_native_output_execution_bytes(
+    plan: &crate::J2kReferencedClassicPlan,
+    signed: bool,
+    parallel: bool,
+) -> Result<Option<usize>> {
+    planned_referenced_classic_native_output_execution_bytes(plan, signed, parallel)
+}
+
+/// Planned peak of any supported shared native Gray/RGB output path, or
+/// `None` when the referenced plan retains its general execution route.
+#[doc(hidden)]
+pub fn referenced_htj2k_native_output_execution_bytes(
+    plan: &crate::J2kReferencedHtj2kPlan,
+    signed: bool,
+    parallel: bool,
+) -> Result<Option<usize>> {
+    planned_referenced_htj2k_native_output_execution_bytes(plan, signed, parallel)
 }
 
 /// Adapter reusable scratch for executing direct J2K RGB plans on the CPU.
@@ -356,7 +485,7 @@ struct DirectComponentPlane {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{encode_htj2k, DecodeSettings, DecoderContext, EncodeOptions, Image};
+    use crate::{encode, encode_htj2k, DecodeSettings, DecoderContext, EncodeOptions, Image};
     use alloc::vec;
 
     const EMPTY_DIRECT_CPU_SCRATCH: J2kDirectCpuScratch = J2kDirectCpuScratch::new();
@@ -500,6 +629,461 @@ mod tests {
         );
         assert_eq!(scratch.component_band_sets.capacity(), 0);
         assert_eq!(scratch.component_planes.capacity(), 0);
+    }
+
+    fn gray12_source(width: u32, height: u32, signed: bool) -> Vec<u8> {
+        let mut source = Vec::with_capacity(width as usize * height as usize * 2);
+        for index in 0..width * height {
+            let value = (index.wrapping_mul(73) ^ index.rotate_left(7)) & 0x0fff;
+            if signed {
+                let sample = value as i16 - 2048;
+                source.extend_from_slice(&sample.to_le_bytes());
+            } else {
+                source.extend_from_slice(&(value as u16).to_le_bytes());
+            }
+        }
+        source
+    }
+
+    fn rgb12_source(width: u32, height: u32) -> Vec<u8> {
+        let mut source = Vec::with_capacity(width as usize * height as usize * 6);
+        for pixel in 0..width * height {
+            for component in 0..3 {
+                let sample =
+                    (pixel.wrapping_mul(73) + component * 977 + pixel.rotate_left(component + 1))
+                        & 0x0fff;
+                source.extend_from_slice(&(sample as u16).to_le_bytes());
+            }
+        }
+        source
+    }
+
+    fn planar_rgb16(source: &[u8]) -> Vec<u8> {
+        let pixels = source.len() / 6;
+        let mut planar = vec![0_u8; source.len()];
+        for pixel in 0..pixels {
+            for component in 0..3 {
+                let src = 6 * pixel + 2 * component;
+                let dst = 2 * (component * pixels + pixel);
+                planar[dst..dst + 2].copy_from_slice(&source[src..src + 2]);
+            }
+        }
+        planar
+    }
+
+    fn crop_rgb16(source: &[u8], width: usize, region: (usize, usize, usize, usize)) -> Vec<u8> {
+        let (x, y, w, h) = region;
+        let mut cropped = Vec::with_capacity(w * h * 6);
+        for row in y..y + h {
+            let start = 6 * (row * width + x);
+            cropped.extend_from_slice(&source[start..start + 6 * w]);
+        }
+        cropped
+    }
+
+    fn declare_ht_over_classic_blocks(mut codestream: Vec<u8>) -> Vec<u8> {
+        let cod = codestream
+            .windows(2)
+            .position(|marker| marker == [0xff, 0x52])
+            .expect("classic fixture COD marker");
+        // CAP: Pcap selects Part 15 and Ccap15 selects HtDeclared, while the
+        // unchanged COD keeps the actual code blocks classic.
+        codestream.splice(
+            cod..cod,
+            [0xff, 0x50, 0x00, 0x08, 0x00, 0x02, 0x00, 0x00, 0x80, 0x00],
+        );
+        codestream
+    }
+
+    #[test]
+    fn referenced_ht_general_executes_multitile_ht_and_tile_local_classic_payloads() {
+        let (width, height) = (67_u32, 53_u32);
+        let source = (0..width * height)
+            .map(|index| {
+                let (x, y) = (index % width, index / width);
+                u8::try_from((x * 17 + y * 29 + (x ^ y) * 3) & 0xff)
+                    .expect("fixture sample is masked")
+            })
+            .collect::<Vec<_>>();
+        let options = EncodeOptions {
+            reversible: true,
+            num_decomposition_levels: 2,
+            tile_size: Some((32, 28)),
+            ..EncodeOptions::default()
+        };
+        let pure_ht = encode_htj2k(&source, width, height, 1, 8, false, &options)
+            .expect("encode multi-tile HT fixture");
+        let declared = declare_ht_over_classic_blocks(
+            encode(&source, width, height, 1, 8, false, &options)
+                .expect("encode multi-tile classic fixture"),
+        );
+
+        for (label, encoded, tile_local_classic) in [
+            ("HT blocks", pure_ht, false),
+            ("HtDeclared classic blocks", declared, true),
+        ] {
+            let image = Image::new(&encoded, &DecodeSettings::default()).expect(label);
+            let plan = image
+                .build_referenced_htj2k_plan_region_with_context(
+                    &mut DecoderContext::default(),
+                    (0, 0, width, height),
+                )
+                .expect("multi-tile HT referenced plan");
+            assert!(plan.tiles().len() > 1, "{label}: one tile");
+            if tile_local_classic {
+                assert!(plan.payloads().is_empty(), "{label}: global HT records");
+                assert!(
+                    plan.tiles()
+                        .iter()
+                        .filter(|tile| !tile.classic_payloads().is_empty())
+                        .count()
+                        > 1,
+                    "{label}: classic payloads did not span tiles"
+                );
+                assert!(
+                    plan.tiles().iter().all(|tile| {
+                        !tile.classic_payloads().is_empty() && !tile.classic_ranges().is_empty()
+                    }),
+                    "{label}: a tile has no local classic cursor"
+                );
+            } else {
+                assert!(!plan.payloads().is_empty(), "{label}: no HT records");
+                assert!(
+                    plan.tiles()
+                        .iter()
+                        .filter(|tile| tile.payload_records().record_count > 0)
+                        .count()
+                        > 1,
+                    "{label}: HT records did not span tiles"
+                );
+                assert!(
+                    plan.tiles()
+                        .iter()
+                        .all(|tile| tile.classic_payloads().is_empty()),
+                    "{label}: unexpected classic records"
+                );
+            }
+
+            let mut scratch = J2kDirectCpuScratch::new();
+            let decoded = execute_referenced_htj2k_plan(&plan, &encoded, false, &mut scratch)
+                .expect("execute multi-tile HT referenced plan");
+            let actual = decoded.plane(0).expect("grayscale plane").samples();
+            assert_eq!(actual.len(), source.len(), "{label}: output length");
+            for (index, (&actual, &expected)) in actual.iter().zip(&source).enumerate() {
+                assert_eq!(actual, f32::from(expected), "{label}: sample {index}");
+            }
+        }
+    }
+
+    fn assert_ht_gray_case(
+        image: &Image<'_>,
+        encoded: &[u8],
+        source: &[u8],
+        dimensions: (u32, u32),
+        signed: bool,
+    ) {
+        let plan = image
+            .build_referenced_htj2k_plan_region_with_context(
+                &mut DecoderContext::default(),
+                (0, 0, dimensions.0, dimensions.1),
+            )
+            .expect("HT referenced plan");
+        for parallel in [false, true] {
+            let specialized =
+                referenced_htj2k_native_output_execution_bytes(&plan, signed, parallel)
+                    .expect("HT native gray peak")
+                    .expect("HT native gray eligibility");
+            assert!(specialized <= referenced_htj2k_plan_execution_bytes(&plan, parallel).unwrap());
+        }
+        let mut output = vec![0_u8; source.len()];
+        let mut scratch = J2kDirectCpuScratch::new();
+        let mut first_profile = None;
+        for pass in 0..2 {
+            assert!(execute_referenced_htj2k_native(
+                &plan,
+                encoded,
+                signed,
+                false,
+                &mut output,
+                &mut scratch,
+            )
+            .expect("HT native gray execute"));
+            assert_eq!(output, source, "signed={signed} HT pass={pass}");
+            let profile = scratch.allocation_profile_for_tests();
+            if let Some(first) = first_profile {
+                assert_eq!(profile, first);
+            } else {
+                first_profile = Some(profile);
+            }
+            output.fill(0);
+        }
+        assert!(
+            first_profile.unwrap().component_sample_capacity
+                < dimensions.0 as usize * dimensions.1 as usize
+        );
+    }
+
+    fn assert_classic_gray_case(
+        image: &Image<'_>,
+        encoded: &[u8],
+        source: &[u8],
+        dimensions: (u32, u32),
+        signed: bool,
+    ) {
+        let plan = image
+            .build_referenced_classic_plan_region_with_context(
+                &mut DecoderContext::default(),
+                (0, 0, dimensions.0, dimensions.1),
+            )
+            .expect("classic referenced plan");
+        for parallel in [false, true] {
+            let specialized =
+                referenced_classic_native_output_execution_bytes(&plan, signed, parallel)
+                    .expect("classic native gray peak")
+                    .expect("classic native gray eligibility");
+            assert!(
+                specialized <= referenced_classic_plan_execution_bytes(&plan, parallel).unwrap()
+            );
+        }
+        let mut output = vec![0_u8; source.len()];
+        let mut scratch = J2kDirectCpuScratch::new();
+        let mut first_profile = None;
+        for pass in 0..2 {
+            assert!(execute_referenced_classic_native(
+                &plan,
+                encoded,
+                signed,
+                false,
+                &mut output,
+                &mut scratch,
+            )
+            .expect("classic native gray execute"));
+            assert_eq!(output, source, "signed={signed} classic pass={pass}");
+            let profile = scratch.allocation_profile_for_tests();
+            if let Some(first) = first_profile {
+                assert_eq!(profile, first);
+            } else {
+                first_profile = Some(profile);
+            }
+            output.fill(0);
+        }
+        assert!(
+            first_profile.unwrap().component_sample_capacity
+                < dimensions.0 as usize * dimensions.1 as usize
+        );
+    }
+
+    fn assert_rgb_full_case(
+        image: &Image<'_>,
+        encoded: &[u8],
+        source: &[u8],
+        dimensions: (u32, u32),
+        ht: bool,
+        planar: bool,
+    ) {
+        let mut output = vec![0_u8; source.len()];
+        if ht {
+            let plan = image
+                .build_referenced_htj2k_plan_region_with_context(
+                    &mut DecoderContext::default(),
+                    (0, 0, dimensions.0, dimensions.1),
+                )
+                .expect("HT RGB plan");
+            let specialized = referenced_htj2k_native_output_execution_bytes(&plan, false, false)
+                .expect("HT RGB peak")
+                .expect("HT RGB eligibility");
+            assert!(specialized <= referenced_htj2k_plan_execution_bytes(&plan, false).unwrap());
+            assert!(execute_referenced_htj2k_native(
+                &plan,
+                encoded,
+                false,
+                planar,
+                &mut output,
+                &mut J2kDirectCpuScratch::new(),
+            )
+            .expect("HT RGB native execute"));
+        } else {
+            let plan = image
+                .build_referenced_classic_plan_region_with_context(
+                    &mut DecoderContext::default(),
+                    (0, 0, dimensions.0, dimensions.1),
+                )
+                .expect("classic RGB plan");
+            let specialized = referenced_classic_native_output_execution_bytes(&plan, false, false)
+                .expect("classic RGB peak")
+                .expect("classic RGB eligibility");
+            assert!(specialized <= referenced_classic_plan_execution_bytes(&plan, false).unwrap());
+            assert!(execute_referenced_classic_native(
+                &plan,
+                encoded,
+                false,
+                planar,
+                &mut output,
+                &mut J2kDirectCpuScratch::new(),
+            )
+            .expect("classic RGB native execute"));
+        }
+        assert_eq!(
+            output,
+            if planar {
+                planar_rgb16(source)
+            } else {
+                source.to_vec()
+            },
+            "ht={ht} planar={planar}",
+        );
+    }
+
+    #[test]
+    fn referenced_gray_native_reuses_production_pyramid_for_classic_and_ht() {
+        let (width, height) = (257, 193);
+        let options = EncodeOptions {
+            reversible: true,
+            num_decomposition_levels: 3,
+            ..EncodeOptions::default()
+        };
+        for signed in [false, true] {
+            let source = gray12_source(width, height, signed);
+            for ht in [false, true] {
+                let encoded = if ht {
+                    encode_htj2k(&source, width, height, 1, 12, signed, &options)
+                } else {
+                    encode(&source, width, height, 1, 12, signed, &options)
+                }
+                .expect("encode reversible grayscale");
+                let image = Image::new(&encoded, &DecodeSettings::default()).expect("image");
+                if ht {
+                    assert_ht_gray_case(&image, &encoded, &source, (width, height), signed);
+                } else {
+                    assert_classic_gray_case(&image, &encoded, &source, (width, height), signed);
+                }
+            }
+        }
+
+        let source = gray12_source(width, height, false);
+        let one_level = EncodeOptions {
+            reversible: true,
+            num_decomposition_levels: 1,
+            ..EncodeOptions::default()
+        };
+        let encoded = encode_htj2k(&source, width, height, 1, 12, false, &one_level)
+            .expect("encode one-level HT grayscale");
+        let image = Image::new(&encoded, &DecodeSettings::default()).expect("one-level image");
+        let plan = image
+            .build_referenced_htj2k_plan_region_with_context(
+                &mut DecoderContext::default(),
+                (0, 0, width, height),
+            )
+            .expect("one-level HT referenced plan");
+        let mut output = vec![0_u8; source.len()];
+        assert!(execute_referenced_htj2k_native(
+            &plan,
+            &encoded,
+            false,
+            false,
+            &mut output,
+            &mut J2kDirectCpuScratch::new(),
+        )
+        .expect("one-level native gray execute"));
+        assert_eq!(output, source);
+
+        let encoded = encode_htj2k(&source, width, height, 1, 12, false, &options)
+            .expect("encode reduced HT grayscale");
+        let image = Image::new_with_reduction(&encoded, &DecodeSettings::default(), 1)
+            .expect("reduced image");
+        let reduced_dimensions = (image.width(), image.height());
+        let oracle = image
+            .decode_native_components()
+            .expect("ordinary reduced native decode");
+        let expected = oracle.planes()[0].data();
+        let plan = image
+            .build_referenced_htj2k_plan_region_with_context(
+                &mut DecoderContext::default(),
+                (0, 0, reduced_dimensions.0, reduced_dimensions.1),
+            )
+            .expect("reduced HT referenced plan");
+        assert_eq!(plan.full_dimensions(), reduced_dimensions);
+        assert!(
+            referenced_htj2k_native_output_execution_bytes(&plan, false, false)
+                .expect("reduced native gray peak")
+                .is_some()
+        );
+        let mut output = vec![0_u8; expected.len()];
+        assert!(execute_referenced_htj2k_native(
+            &plan,
+            &encoded,
+            false,
+            false,
+            &mut output,
+            &mut J2kDirectCpuScratch::new(),
+        )
+        .expect("reduced native gray execute"));
+        assert_eq!(output, expected);
+    }
+
+    #[test]
+    fn referenced_rgb_native_preserves_full_reversible_samples_and_layouts() {
+        let (width, height) = (129, 97);
+        let source = rgb12_source(width, height);
+        let options = EncodeOptions {
+            reversible: true,
+            num_decomposition_levels: 2,
+            use_mct: true,
+            ..EncodeOptions::default()
+        };
+        for ht in [false, true] {
+            let encoded = if ht {
+                encode_htj2k(&source, width, height, 3, 12, false, &options)
+            } else {
+                encode(&source, width, height, 3, 12, false, &options)
+            }
+            .expect("encode reversible RGB");
+            let image = Image::new(&encoded, &DecodeSettings::default()).expect("RGB image");
+            for planar in [false, true] {
+                assert_rgb_full_case(&image, &encoded, &source, (width, height), ht, planar);
+            }
+        }
+
+        let encoded = encode(&source, width, height, 3, 12, false, &options)
+            .expect("encode cropped classic RGB");
+        let image = Image::new(&encoded, &DecodeSettings::default()).expect("cropped RGB image");
+        let region = (13, 9, 77, 61);
+        let plan = image
+            .build_referenced_classic_plan_region_with_context(
+                &mut DecoderContext::default(),
+                region,
+            )
+            .expect("cropped classic RGB plan");
+        let expected = crop_rgb16(
+            &source,
+            width as usize,
+            (
+                region.0 as usize,
+                region.1 as usize,
+                region.2 as usize,
+                region.3 as usize,
+            ),
+        );
+        for planar in [false, true] {
+            let mut output = vec![0_u8; expected.len()];
+            assert!(execute_referenced_classic_native(
+                &plan,
+                &encoded,
+                false,
+                planar,
+                &mut output,
+                &mut J2kDirectCpuScratch::new(),
+            )
+            .expect("cropped classic RGB native execute"));
+            assert_eq!(
+                output,
+                if planar {
+                    planar_rgb16(&expected)
+                } else {
+                    expected.clone()
+                }
+            );
+        }
     }
 
     #[test]

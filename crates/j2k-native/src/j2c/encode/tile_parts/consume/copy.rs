@@ -5,9 +5,7 @@
 use alloc::vec::Vec;
 
 use super::super::{encoded_tile_parts_retained_bytes, EncodedTilePart};
-use crate::j2c::encode::allocation::{
-    checked_add_bytes, checked_element_bytes, host_allocation_failed,
-};
+use crate::j2c::encode::allocation::{checked_add_bytes, checked_element_bytes, EncodeVecTracker};
 use crate::j2c::encode::{
     NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession,
 };
@@ -176,21 +174,6 @@ impl<'session, 'input> PartCopyTracker<'session, 'input> {
         Ok(())
     }
 
-    fn try_vec<T>(
-        &mut self,
-        count: usize,
-        what: &'static str,
-    ) -> NativeEncodePipelineResult<Vec<T>> {
-        let requested = checked_element_bytes::<T>(count, what)?;
-        self.before(requested, what)?;
-        let mut values = Vec::new();
-        values
-            .try_reserve_exact(count)
-            .map_err(|_| host_allocation_failed(what, requested))?;
-        self.retain(checked_element_bytes::<T>(values.capacity(), what)?, what)?;
-        Ok(values)
-    }
-
     fn try_copy_slice<T: Copy>(
         &mut self,
         values: &[T],
@@ -199,5 +182,23 @@ impl<'session, 'input> PartCopyTracker<'session, 'input> {
         let mut copy = self.try_vec(values.len(), what)?;
         copy.extend_from_slice(values);
         Ok(copy)
+    }
+}
+
+impl EncodeVecTracker for PartCopyTracker<'_, '_> {
+    fn before_vec(
+        &self,
+        requested_bytes: usize,
+        what: &'static str,
+    ) -> NativeEncodePipelineResult<()> {
+        self.before(requested_bytes, what)
+    }
+
+    fn retain_vec(
+        &mut self,
+        actual_bytes: usize,
+        what: &'static str,
+    ) -> NativeEncodePipelineResult<()> {
+        self.retain(actual_bytes, what)
     }
 }

@@ -243,7 +243,8 @@ impl CpuBatchDecoder {
             .len()
     }
 
-    /// Aggregate native workspace reuse counters for this session.
+    /// Aggregate native workspace reuse counters for the session's current workers.
+    /// A replacement worker starts with fresh counters after a panic.
     #[must_use]
     pub fn workspace_stats(&self) -> CpuBatchWorkspaceStats {
         let mut aggregate = self
@@ -263,6 +264,9 @@ impl CpuBatchDecoder {
                     aggregate.prepared_plan_decode_calls = aggregate
                         .prepared_plan_decode_calls
                         .saturating_add(worker.prepared_plan_decode_calls());
+                    aggregate.native_output_plan_decode_calls = aggregate
+                        .native_output_plan_decode_calls
+                        .saturating_add(worker.native_output_plan_decode_calls());
                     aggregate.retained_prepared_plan_ht_workspace_bytes = aggregate
                         .retained_prepared_plan_ht_workspace_bytes
                         .saturating_add(worker.prepared_plan_ht_workspace_bytes());

@@ -6,14 +6,16 @@ use j2k_types::encode_geometry::code_block_dimension;
 
 use super::precomputed::allocation::ConstructionTracker;
 use super::precomputed::orchestrator::{self, Prepared97PacketPlan};
-use super::precomputed::{precomputed_97_level_count, validate_precomputed_dwt97_geometry};
+use super::precomputed::{
+    precomputed_97_level_count, validate_common_image, validate_precomputed_dwt97_geometry,
+};
 use super::tier1_allocation::prepared_subbands_ownership;
 use super::{
     prepare_subband_for_session, BlockCodingMode, CpuOnlyJ2kEncodeStageAccelerator, EncodeOptions,
     F32SubbandEncodeRequest, NativeEncodePipelineError, NativeEncodePipelineResult,
     NativeEncodeSession, PrecomputedHtj2k97Component, PrecomputedHtj2k97Image,
     PreparedEncodeSubband, PreparedResolutionPacket, QuantStepSize, SubBandType, SubbandSamples,
-    Vec, MAX_J2K_SPEC_COMPONENTS,
+    Vec,
 };
 
 pub(super) fn prepare_precomputed_htj2k97_image_for_batch(
@@ -75,41 +77,16 @@ pub(super) fn prepare_precomputed_htj2k97_image_for_batch(
 }
 
 fn validate_precomputed_request(image: &PrecomputedHtj2k97Image) -> NativeEncodePipelineResult<()> {
-    if image.width == 0 || image.height == 0 {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "invalid dimensions",
-        ));
-    }
-    if image.components.is_empty() {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "component set must be non-empty",
-        ));
-    }
-    if image.components.len() > usize::from(MAX_J2K_SPEC_COMPONENTS) {
-        return Err(NativeEncodePipelineError::unsupported(
-            "component count exceeds the JPEG 2000 Part 1 limit",
-        ));
-    }
-    if image.bit_depth == 0 {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "bit depth must be non-zero",
-        ));
-    }
-    if image.bit_depth > 16 {
-        return Err(NativeEncodePipelineError::unsupported(
-            "precomputed 9/7 bit depth exceeds 16 bits",
-        ));
-    }
-    if image
-        .components
-        .iter()
-        .any(|component| component.x_rsiz == 0 || component.y_rsiz == 0)
-    {
-        return Err(NativeEncodePipelineError::invalid_input(
-            "component sampling factors must be non-zero",
-        ));
-    }
-    Ok(())
+    validate_common_image(
+        image.width,
+        image.height,
+        image.bit_depth,
+        image.components.len(),
+        image
+            .components
+            .iter()
+            .map(|component| (component.x_rsiz, component.y_rsiz)),
+    )
 }
 
 #[expect(

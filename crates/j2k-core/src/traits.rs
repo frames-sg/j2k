@@ -262,6 +262,81 @@ pub trait CpuBackedImageDecode<'a>: ImageCodec + Sized + 'a {
     ) -> DecodeOutcome<Self::Warning>;
 }
 
+/// Generate the five standard caller-buffer decode forwarding methods.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! forward_image_decode_methods {
+    (
+        full: |$full_self:ident, $full_out:ident, $full_stride:ident, $full_fmt:ident| $full:expr;
+        scratch: |$scratch_self:ident, $pool:ident, $scratch_out:ident, $scratch_stride:ident, $scratch_fmt:ident| $scratch:expr;
+        region: |$region_self:ident, $region_pool:ident, $region_out:ident, $region_stride:ident, $region_fmt:ident, $roi:ident| $region:expr;
+        scaled: |$scaled_self:ident, $scaled_pool:ident, $scaled_out:ident, $scaled_stride:ident, $scaled_fmt:ident, $scale:ident| $scaled:expr;
+        region_scaled: |$rs_self:ident, $rs_pool:ident, $rs_out:ident, $rs_stride:ident, $rs_fmt:ident, $rs_roi:ident, $rs_scale:ident| $region_scaled:expr;
+    ) => {
+        fn decode_into(
+            &mut self,
+            out: &mut [u8],
+            stride: usize,
+            fmt: $crate::PixelFormat,
+        ) -> Result<$crate::DecodeOutcome<Self::Warning>, Self::Error> {
+            let ($full_self, $full_out, $full_stride, $full_fmt) = (self, out, stride, fmt);
+            $full
+        }
+
+        fn decode_into_with_scratch(
+            &mut self,
+            pool: &mut Self::Pool,
+            out: &mut [u8],
+            stride: usize,
+            fmt: $crate::PixelFormat,
+        ) -> Result<$crate::DecodeOutcome<Self::Warning>, Self::Error> {
+            let ($scratch_self, $pool, $scratch_out, $scratch_stride, $scratch_fmt) =
+                (self, pool, out, stride, fmt);
+            $scratch
+        }
+
+        fn decode_region_into(
+            &mut self,
+            pool: &mut Self::Pool,
+            out: &mut [u8],
+            stride: usize,
+            fmt: $crate::PixelFormat,
+            roi: $crate::Rect,
+        ) -> Result<$crate::DecodeOutcome<Self::Warning>, Self::Error> {
+            let ($region_self, $region_pool, $region_out, $region_stride, $region_fmt, $roi) =
+                (self, pool, out, stride, fmt, roi);
+            $region
+        }
+
+        fn decode_scaled_into(
+            &mut self,
+            pool: &mut Self::Pool,
+            out: &mut [u8],
+            stride: usize,
+            fmt: $crate::PixelFormat,
+            scale: $crate::Downscale,
+        ) -> Result<$crate::DecodeOutcome<Self::Warning>, Self::Error> {
+            let ($scaled_self, $scaled_pool, $scaled_out, $scaled_stride, $scaled_fmt, $scale) =
+                (self, pool, out, stride, fmt, scale);
+            $scaled
+        }
+
+        fn decode_region_scaled_into(
+            &mut self,
+            pool: &mut Self::Pool,
+            out: &mut [u8],
+            stride: usize,
+            fmt: $crate::PixelFormat,
+            roi: $crate::Rect,
+            scale: $crate::Downscale,
+        ) -> Result<$crate::DecodeOutcome<Self::Warning>, Self::Error> {
+            let ($rs_self, $rs_pool, $rs_out, $rs_stride, $rs_fmt, $rs_roi, $rs_scale) =
+                (self, pool, out, stride, fmt, roi, scale);
+            $region_scaled
+        }
+    };
+}
+
 #[doc(hidden)]
 impl<'a, T> ImageDecode<'a> for T
 where
@@ -282,78 +357,28 @@ where
         T::from_cpu_view(view)
     }
 
-    fn decode_into(
-        &mut self,
-        out: &mut [u8],
-        stride: usize,
-        fmt: PixelFormat,
-    ) -> Result<DecodeOutcome<Self::Warning>, Self::Error> {
-        let outcome = self
-            .cpu_decoder_mut()
-            .decode_into(out, stride, fmt)
-            .map_err(Into::into)?;
-        Ok(T::map_cpu_outcome(outcome))
-    }
-
-    fn decode_into_with_scratch(
-        &mut self,
-        pool: &mut Self::Pool,
-        out: &mut [u8],
-        stride: usize,
-        fmt: PixelFormat,
-    ) -> Result<DecodeOutcome<Self::Warning>, Self::Error> {
-        let outcome = self
-            .cpu_decoder_mut()
-            .decode_into_with_scratch(pool, out, stride, fmt)
-            .map_err(Into::into)?;
-        Ok(T::map_cpu_outcome(outcome))
-    }
-
-    fn decode_region_into(
-        &mut self,
-        pool: &mut Self::Pool,
-        out: &mut [u8],
-        stride: usize,
-        fmt: PixelFormat,
-        roi: Rect,
-    ) -> Result<DecodeOutcome<Self::Warning>, Self::Error> {
-        let outcome = self
-            .cpu_decoder_mut()
-            .decode_region_into(pool, out, stride, fmt, roi)
-            .map_err(Into::into)?;
-        Ok(T::map_cpu_outcome(outcome))
-    }
-
-    fn decode_scaled_into(
-        &mut self,
-        pool: &mut Self::Pool,
-        out: &mut [u8],
-        stride: usize,
-        fmt: PixelFormat,
-        scale: Downscale,
-    ) -> Result<DecodeOutcome<Self::Warning>, Self::Error> {
-        let outcome = self
-            .cpu_decoder_mut()
-            .decode_scaled_into(pool, out, stride, fmt, scale)
-            .map_err(Into::into)?;
-        Ok(T::map_cpu_outcome(outcome))
-    }
-
-    fn decode_region_scaled_into(
-        &mut self,
-        pool: &mut Self::Pool,
-        out: &mut [u8],
-        stride: usize,
-        fmt: PixelFormat,
-        roi: Rect,
-        scale: Downscale,
-    ) -> Result<DecodeOutcome<Self::Warning>, Self::Error> {
-        let outcome = self
-            .cpu_decoder_mut()
-            .decode_region_scaled_into(pool, out, stride, fmt, roi, scale)
-            .map_err(Into::into)?;
-        Ok(T::map_cpu_outcome(outcome))
-    }
+    crate::forward_image_decode_methods!(
+        full: |decoder, out, stride, fmt| {
+            decoder.cpu_decoder_mut().decode_into(out, stride, fmt)
+                .map(T::map_cpu_outcome).map_err(Into::into)
+        };
+        scratch: |decoder, pool, out, stride, fmt| {
+            decoder.cpu_decoder_mut().decode_into_with_scratch(pool, out, stride, fmt)
+                .map(T::map_cpu_outcome).map_err(Into::into)
+        };
+        region: |decoder, pool, out, stride, fmt, roi| {
+            decoder.cpu_decoder_mut().decode_region_into(pool, out, stride, fmt, roi)
+                .map(T::map_cpu_outcome).map_err(Into::into)
+        };
+        scaled: |decoder, pool, out, stride, fmt, scale| {
+            decoder.cpu_decoder_mut().decode_scaled_into(pool, out, stride, fmt, scale)
+                .map(T::map_cpu_outcome).map_err(Into::into)
+        };
+        region_scaled: |decoder, pool, out, stride, fmt, roi, scale| {
+            decoder.cpu_decoder_mut().decode_region_scaled_into(pool, out, stride, fmt, roi, scale)
+                .map(T::map_cpu_outcome).map_err(Into::into)
+        };
+    );
 }
 
 /// Decode API for implementations that can submit work to a device backend.
@@ -843,6 +868,64 @@ pub trait TileBatchDecodeSubmit: ImageCodec {
         pool: &mut Self::Pool,
         request: TileRegionScaledDeviceDecodeRequest<'_>,
     ) -> Result<Self::SubmittedSurface, Self::Error>;
+}
+
+/// Implement the four tile submission entry points through a codec's typed operation dispatcher.
+/// The operation constructors preserve each adapter's native request representation.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! forward_tile_submit_methods {
+    ($submit:expr; full = $full:expr, region = $region:expr, scaled = $scaled:expr,
+        region_scaled = $both:expr $(,)?) => {
+        fn submit_tile_to_device(
+            ctx: &mut Self::Context,
+            session: &mut Self::Session,
+            pool: &mut Self::Pool,
+            input: &[u8],
+            fmt: $crate::PixelFormat,
+            backend: $crate::BackendRequest,
+        ) -> Result<Self::SubmittedSurface, Self::Error> {
+            ($submit)(ctx, session, pool, input, fmt, backend, $full)
+        }
+        fn submit_tile_region_to_device(
+            ctx: &mut Self::Context,
+            session: &mut Self::Session,
+            pool: &mut Self::Pool,
+            input: &[u8],
+            fmt: $crate::PixelFormat,
+            roi: $crate::Rect,
+            backend: $crate::BackendRequest,
+        ) -> Result<Self::SubmittedSurface, Self::Error> {
+            ($submit)(ctx, session, pool, input, fmt, backend, ($region)(roi))
+        }
+        fn submit_tile_scaled_to_device(
+            ctx: &mut Self::Context,
+            session: &mut Self::Session,
+            pool: &mut Self::Pool,
+            input: &[u8],
+            fmt: $crate::PixelFormat,
+            scale: $crate::Downscale,
+            backend: $crate::BackendRequest,
+        ) -> Result<Self::SubmittedSurface, Self::Error> {
+            ($submit)(ctx, session, pool, input, fmt, backend, ($scaled)(scale))
+        }
+        fn submit_tile_region_scaled_to_device(
+            ctx: &mut Self::Context,
+            session: &mut Self::Session,
+            pool: &mut Self::Pool,
+            request: $crate::TileRegionScaledDeviceDecodeRequest<'_>,
+        ) -> Result<Self::SubmittedSurface, Self::Error> {
+            ($submit)(
+                ctx,
+                session,
+                pool,
+                request.input,
+                request.fmt,
+                request.backend,
+                ($both)(request.roi, request.scale),
+            )
+        }
+    };
 }
 
 /// Tile payload decompression API for container codecs such as Deflate, Zstd,

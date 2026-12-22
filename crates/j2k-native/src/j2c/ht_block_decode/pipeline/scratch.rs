@@ -9,8 +9,7 @@ use super::super::readers::flat_vlc_capacity;
 use super::super::significance::sigma_stride;
 use super::super::state::HtBlockDecodeScratch;
 use crate::error::{Result, ValidationError};
-use crate::{try_reserve_decode_elements, DEFAULT_MAX_DECODE_BYTES};
-use core::mem::size_of;
+use crate::{include_decode_elements, try_reserve_decode_elements};
 
 #[derive(Clone, Copy)]
 struct HtWorkspaceLayout {
@@ -63,27 +62,14 @@ fn workspace_layout(width: u32, height: u32) -> Result<HtWorkspaceLayout> {
 pub(crate) fn ht_decode_workspace_bytes(width: u32, height: u32) -> Result<usize> {
     let layout = workspace_layout(width, height)?;
     let mut bytes = 0usize;
-    include_elements::<u32>(&mut bytes, layout.coefficients)?;
-    include_elements::<u16>(&mut bytes, layout.cleanup_symbols)?;
-    include_elements::<u32>(&mut bytes, layout.v_n_words)?;
-    include_elements::<u16>(&mut bytes, layout.sigma_symbols)?;
-    include_elements::<u16>(&mut bytes, layout.previous_row_symbols)?;
-    include_elements::<u8>(&mut bytes, layout.magsgn_bytes)?;
-    include_elements::<u8>(&mut bytes, layout.vlc_bytes)?;
+    include_decode_elements::<u32>(&mut bytes, layout.coefficients)?;
+    include_decode_elements::<u16>(&mut bytes, layout.cleanup_symbols)?;
+    include_decode_elements::<u32>(&mut bytes, layout.v_n_words)?;
+    include_decode_elements::<u16>(&mut bytes, layout.sigma_symbols)?;
+    include_decode_elements::<u16>(&mut bytes, layout.previous_row_symbols)?;
+    include_decode_elements::<u8>(&mut bytes, layout.magsgn_bytes)?;
+    include_decode_elements::<u8>(&mut bytes, layout.vlc_bytes)?;
     Ok(bytes)
-}
-
-fn include_elements<T>(bytes: &mut usize, count: usize) -> Result<()> {
-    let additional = count
-        .checked_mul(size_of::<T>())
-        .ok_or(ValidationError::ImageTooLarge)?;
-    *bytes = bytes
-        .checked_add(additional)
-        .ok_or(ValidationError::ImageTooLarge)?;
-    if *bytes > DEFAULT_MAX_DECODE_BYTES {
-        return Err(ValidationError::ImageTooLarge.into());
-    }
-    Ok(())
 }
 
 pub(crate) fn prepare_scratch(
