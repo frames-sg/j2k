@@ -20,16 +20,13 @@ fn applies_mct(transform: u32) -> bool {
     transform == TRANSFORM_RCT || transform == TRANSFORM_ICT
 }
 
-// Every 9/7 selector rounds the centered sample ties-to-even before the level
-// shift, as the CPU store does, whether or not an ICT ran.
+// Every selector rounds the centered sample ties-to-even before the level
+// shift, as the CPU store does, whether or not a colour transform ran: 5/3
+// samples are integers unless the filter runs with scalar quantization,
+// whose fractional samples round like 9/7 ones.
 #[inline(always)]
-fn add_native_level_shift(sample: f32, addend: f32, transform: u32) -> f32 {
-    let centered = if transform >= TRANSFORM_ICT {
-        round_ties_even_f32(sample)
-    } else {
-        sample
-    };
-    centered + addend
+fn add_native_level_shift(sample: f32, addend: f32) -> f32 {
+    round_ties_even_f32(sample) + addend
 }
 
 #[inline(always)]
@@ -60,9 +57,9 @@ pub(crate) fn exact_rgb_samples(
         samples
     };
     (
-        add_native_level_shift(out0, job.addend0, job.transform),
-        add_native_level_shift(out1, job.addend1, job.transform),
-        add_native_level_shift(out2, job.addend2, job.transform),
+        add_native_level_shift(out0, job.addend0),
+        add_native_level_shift(out1, job.addend1),
+        add_native_level_shift(out2, job.addend2),
     )
 }
 
@@ -209,10 +206,10 @@ pub(crate) fn exact_rgba_samples(
         rgb
     };
     (
-        add_native_level_shift(out0, job.addend0, job.transform),
-        add_native_level_shift(out1, job.addend1, job.transform),
-        add_native_level_shift(out2, job.addend2, job.transform),
-        add_native_level_shift(load_f32(plane3, src3), job.addend3, job.transform),
+        add_native_level_shift(out0, job.addend0),
+        add_native_level_shift(out1, job.addend1),
+        add_native_level_shift(out2, job.addend2),
+        add_native_level_shift(load_f32(plane3, src3), job.addend3),
     )
 }
 

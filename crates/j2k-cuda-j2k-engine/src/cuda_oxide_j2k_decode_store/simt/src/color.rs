@@ -13,14 +13,13 @@ use crate::{
     transform::inverse_mct_sample,
 };
 
+// Integer output rounds the centered sample ties-to-even before the level
+// shift, as the CPU store does, after either transform: 5/3 samples are
+// integers unless the filter runs with scalar quantization, whose fractional
+// samples round like 9/7 ones.
 #[inline(always)]
-fn add_mct_level_shift(sample: f32, addend: f32, irreversible97: u32) -> f32 {
-    let centered = if irreversible97 != 0 {
-        round_ties_even_f32(sample)
-    } else {
-        sample
-    };
-    centered + addend
+fn add_mct_level_shift(sample: f32, addend: f32) -> f32 {
+    round_ties_even_f32(sample) + addend
 }
 
 #[inline(always)]
@@ -165,7 +164,7 @@ pub(crate) fn store_rgb8_mct_values(
         output,
         dst,
         sample_as_u8(
-            add_mct_level_shift(out0, job.addend0, mct_job.irreversible97),
+            add_mct_level_shift(out0, job.addend0),
             job.bit_depth0,
         ),
     );
@@ -173,7 +172,7 @@ pub(crate) fn store_rgb8_mct_values(
         output,
         dst + 1,
         sample_as_u8(
-            add_mct_level_shift(out1, job.addend1, mct_job.irreversible97),
+            add_mct_level_shift(out1, job.addend1),
             job.bit_depth1,
         ),
     );
@@ -181,7 +180,7 @@ pub(crate) fn store_rgb8_mct_values(
         output,
         dst + 2,
         sample_as_u8(
-            add_mct_level_shift(out2, job.addend2, mct_job.irreversible97),
+            add_mct_level_shift(out2, job.addend2),
             job.bit_depth2,
         ),
     );
@@ -217,7 +216,7 @@ pub(crate) fn store_rgb16_mct_sample(
         output,
         dst,
         sample_as_u16(
-            add_mct_level_shift(out0, job.addend0, mct_job.irreversible97),
+            add_mct_level_shift(out0, job.addend0),
             job.bit_depth0,
             job.signed != 0,
         ),
@@ -226,7 +225,7 @@ pub(crate) fn store_rgb16_mct_sample(
         output,
         dst + 1,
         sample_as_u16(
-            add_mct_level_shift(out1, job.addend1, mct_job.irreversible97),
+            add_mct_level_shift(out1, job.addend1),
             job.bit_depth1,
             job.signed != 0,
         ),
@@ -235,7 +234,7 @@ pub(crate) fn store_rgb16_mct_sample(
         output,
         dst + 2,
         sample_as_u16(
-            add_mct_level_shift(out2, job.addend2, mct_job.irreversible97),
+            add_mct_level_shift(out2, job.addend2),
             job.bit_depth2,
             job.signed != 0,
         ),
