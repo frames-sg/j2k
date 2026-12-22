@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use alloc::vec::Vec;
+
 use super::super::build::{Decomposition, SubBand};
 use super::super::codestream::WaveletTransform;
 use super::super::decode::{DecompositionStorage, TileDecodeContext};
@@ -37,6 +39,23 @@ fn active_levels<'s>(
         &decompositions[..decompositions.len().saturating_sub(skipped)],
         &storage.sub_bands[tile_decompositions.first_ll_sub_band],
     )
+}
+
+/// Give `buffer` room for the largest level it will hold, which covers `rect`.
+///
+/// When fresh buffers come zeroed from the allocator, an empty one is
+/// allocated zeroed here, so that `try_grow_level_buffer` doesn't zero-fill it
+/// on this thread before parallel workers write it.
+fn prepare_level_buffer(buffer: &mut Vec<f32>, rect: IntRect) -> Result<()> {
+    let (s_min, s_max) = idwt_buffer_size(rect)?;
+    if buffer.len() >= s_min {
+        return Ok(());
+    }
+    if buffer.is_empty() && buffer.capacity() < s_max && crate::fresh_decode_buffers_come_zeroed() {
+        super::try_grow_level_buffer(buffer, s_max)
+    } else {
+        try_reserve_decode_elements(buffer, s_max)
+    }
 }
 
 /// Whether [`apply`] reconstructs component `component_idx` in `i32` lanes
@@ -230,38 +249,19 @@ pub(crate) fn apply(
     let writes = decompositions.len() - usize::from(pair);
 
     // The coefficient array will always be the one that holds the coefficients
-    // from the highest decomposition. Therefore, reserve as much. When fresh
-    // buffers come zeroed from the allocator, allocate zeroed directly so
-    // `try_grow_level_buffer` does not serially zero-fill an uninitialized
-    // `try_reserve_exact` buffer before parallel workers write it.
-    let (s_min, s_max) = idwt_buffer_size(decompositions.last().unwrap().rect)?;
-    if prefix.is_none() && output.coefficients.len() < s_min {
-        if output.coefficients.is_empty()
-            && output.coefficients.capacity() < s_max
-            && crate::fresh_decode_buffers_come_zeroed()
-        {
-            super::try_grow_level_buffer(&mut output.coefficients, s_max)?;
-        } else {
-            try_reserve_decode_elements(&mut output.coefficients, s_max)?;
-        }
+    // from the highest decomposition. Therefore, reserve as much.
+    if prefix.is_none() {
+        prepare_level_buffer(
+            &mut output.coefficients,
+            decompositions.last().unwrap().rect,
+        )?;
     }
 
     if writes > 1 {
         // Due to the above, the intermediate buffer will never need more than
         // the level written before the last: the second-highest
         // decomposition, or the third-highest below a paired pass.
-        let (s_min, s_max) = idwt_buffer_size(decompositions[writes - 2].rect)?;
-
-        if scratch_buf.len() < s_min {
-            if scratch_buf.is_empty()
-                && scratch_buf.capacity() < s_max
-                && crate::fresh_decode_buffers_come_zeroed()
-            {
-                super::try_grow_level_buffer(scratch_buf, s_max)?;
-            } else {
-                try_reserve_decode_elements(scratch_buf, s_max)?;
-            }
-        }
+        prepare_level_buffer(scratch_buf, decompositions[writes - 2].rect)?;
     }
 
     // Determine which buffer we should use first, such that the `coefficients`
@@ -513,15 +513,9 @@ fn apply_lanes(
     let last = decompositions
         .last()
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-    let (s_min, s_max) = idwt_buffer_size(last.rect)?;
-    if output.coefficients.len() < s_min {
-        try_reserve_decode_elements(&mut output.coefficients, s_max)?;
-    }
+    prepare_level_buffer(&mut output.coefficients, last.rect)?;
     if writes > 1 {
-        let (s_min, s_max) = idwt_buffer_size(decompositions[writes - 2].rect)?;
-        if scratch_buf.len() < s_min {
-            try_reserve_decode_elements(scratch_buf, s_max)?;
-        }
+        prepare_level_buffer(scratch_buf, decompositions[writes - 2].rect)?;
     }
 
     let mut use_scratch = writes.is_multiple_of(2);
