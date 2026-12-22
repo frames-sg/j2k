@@ -15,6 +15,8 @@ use super::super::decode_profile::add_decode_report;
 #[cfg(feature = "cuda-runtime")]
 use super::super::grayscale_batch::decode_grayscale_cuda_resident_batch_surfaces_with_profile;
 #[cfg(feature = "cuda-runtime")]
+use super::super::plan::map_cached_error;
+#[cfg(feature = "cuda-runtime")]
 use super::super::{precision_rejection, MAX_CUDA_DECODE_PRECISION};
 use super::super::{
     profile, CudaHtj2kProfileReport, CudaSession, DeviceDecodePlan, DeviceDecodeRequest, Downscale,
@@ -26,13 +28,48 @@ use super::surface::decode_grayscale_cuda_resident_surface_with_plan_profile;
 #[cfg(feature = "cuda-runtime")]
 use crate::allocation::try_vec_with_capacity;
 
-/// Reject a decoder whose widest component CUDA cannot decode exactly.
+/// Reject, before any device work, a decoder whose widest component CUDA
+/// cannot decode exactly, and 16-bit output the CPU decoder refuses.
 #[cfg(feature = "cuda-runtime")]
-fn check_precision(decoder: &J2kDecoder<'_>) -> Result<(), Error> {
+fn check_precision(decoder: &mut J2kDecoder<'_>, fmt: PixelFormat) -> Result<(), Error> {
     if decoder.inner.info().bit_depth > MAX_CUDA_DECODE_PRECISION {
         return Err(precision_rejection());
     }
-    Ok(())
+    if fmt.bytes_per_sample() == 2 {
+        if let Some(source) = decoder.inner.cached_device_source(Downscale::None) {
+            return source
+                .validate_samples()
+                .map_err(|error| map_cached_error(error, cpu_native_error));
+        }
+    }
+    check_cpu_sample_layout(decoder.bytes, fmt)
+}
+
+/// The CPU decoder's rejection of `input` decoded into `fmt`, if it rejects
+/// it for its component precisions: the CPU writes 16-bit output from the
+/// native interleaved samples, which need one precision for every component.
+/// The decode itself reports an input that doesn't parse.
+#[cfg(feature = "cuda-runtime")]
+fn check_cpu_sample_layout(input: &[u8], fmt: PixelFormat) -> Result<(), Error> {
+    if fmt.bytes_per_sample() != 2 {
+        return Ok(());
+    }
+    j2k_native::Image::new(input, &j2k_native::DecodeSettings::default()).map_or(Ok(()), |image| {
+        image
+            .validate_region_sample_layout(false)
+            .map_err(cpu_native_error)
+    })
+}
+
+/// A native decode error as the CPU decoder reports an unsupported one.
+#[cfg(feature = "cuda-runtime")]
+fn cpu_native_error(error: j2k_native::DecodeError) -> Error {
+    match error.classify() {
+        j2k_native::DecodeErrorClass::Unsupported { what } => {
+            Error::Decode(j2k_core::Unsupported { what }.into())
+        }
+        _ => crate::error::native_decode_error(error),
+    }
 }
 
 #[cfg(feature = "cuda-runtime")]
@@ -61,7 +98,7 @@ fn decode_to_cuda_resident_surface_with_profile_control(
     fmt: PixelFormat,
     collect_stage_timings: bool,
 ) -> Result<(Surface, CudaHtj2kProfileReport), Error> {
-    check_precision(decoder)?;
+    check_precision(decoder, fmt)?;
     decode_single(
         decoder,
         session,
@@ -103,6 +140,9 @@ pub(in crate::decoder) fn decode_batch_to_cuda_resident_surface_with_profile_con
             .is_ok_and(|support| support.info.bit_depth > MAX_CUDA_DECODE_PRECISION)
     }) {
         return Err(precision_rejection());
+    }
+    for input in distinct {
+        check_cpu_sample_layout(input, fmt)?;
     }
     match fmt {
         PixelFormat::Gray8 | PixelFormat::Gray16 | PixelFormat::GrayI16 => {
@@ -194,7 +234,7 @@ pub(in crate::decoder) fn decode_region_to_cuda_resident_surface_impl(
     fmt: PixelFormat,
     roi: Rect,
 ) -> Result<Surface, Error> {
-    check_precision(decoder)?;
+    check_precision(decoder, fmt)?;
     let plan = DeviceDecodePlan::for_reference_grid(
         decoder.inner.reference_grid(),
         DeviceDecodeRequest::Region { roi },
@@ -218,7 +258,7 @@ pub(in crate::decoder) fn decode_scaled_to_cuda_resident_surface_impl(
     fmt: PixelFormat,
     scale: Downscale,
 ) -> Result<Surface, Error> {
-    check_precision(decoder)?;
+    check_precision(decoder, fmt)?;
     if scale == Downscale::None {
         return decode_to_cuda_resident_surface_impl(decoder, session, fmt);
     }
@@ -238,7 +278,7 @@ pub(in crate::decoder) fn decode_region_scaled_to_cuda_resident_surface_impl(
     roi: Rect,
     scale: Downscale,
 ) -> Result<Surface, Error> {
-    check_precision(decoder)?;
+    check_precision(decoder, fmt)?;
     if scale == Downscale::None {
         return decode_region_to_cuda_resident_surface_impl(decoder, session, fmt, roi);
     }
@@ -332,4 +372,59 @@ pub(in crate::decoder) fn decode_batch_to_cuda_resident_surface_with_profile_con
     _collect_stage_timings: bool,
 ) -> Result<(Vec<Surface>, CudaHtj2kProfileReport), Error> {
     Err(Error::CudaUnavailable)
+}
+
+#[cfg(all(test, feature = "cuda-runtime"))]
+mod tests {
+    use super::{check_precision, J2kDecoder, PixelFormat};
+    use crate::Error;
+
+    /// The check runs on the host: 16-bit output of components of 12, 10 and
+    /// 12 bits is the CPU decoder's own error, with and without a cached
+    /// image, and 8-bit output, which scales each component by its own
+    /// precision, passes.
+    #[test]
+    fn sixteen_bit_output_of_mixed_precision_is_the_cpu_error() {
+        let samples = [0_u8; 16 * 16 * 2];
+        let planes = [12_u8, 10, 12].map(|bit_depth| j2k_native::EncodeTypedComponentPlane {
+            data: &samples,
+            x_rsiz: 1,
+            y_rsiz: 1,
+            bit_depth,
+            signed: false,
+        });
+        let bytes = j2k_native::encode_typed_component_planes_53(
+            &planes,
+            16,
+            16,
+            &j2k_native::EncodeOptions::default(),
+        )
+        .expect("encode mixed-precision source");
+        let mut output = [0_u8; 16 * 16 * 6];
+        let expected = j2k::J2kDecoder::new(&bytes)
+            .expect("CPU decoder")
+            .decode_into(&mut output, 16 * 6, PixelFormat::Rgb16)
+            .expect_err("the CPU refuses RGB16 of mixed precisions");
+
+        let mut decoder = J2kDecoder::new(&bytes).expect("decoder");
+        for _ in 0..2 {
+            match check_precision(&mut decoder, PixelFormat::Rgb16) {
+                Err(Error::Decode(error)) => assert_eq!(error, expected),
+                other => panic!("expected the CPU's error, got {other:?}"),
+            }
+            assert!(check_precision(&mut decoder, PixelFormat::Rgb8).is_ok());
+            // A reduced decode replaces the cached full-resolution image.
+            let mut reduced = [0_u8; 16 * 16 * 3];
+            decoder
+                .inner
+                .decode_scaled_into(
+                    &mut j2k::J2kScratchPool::new(),
+                    &mut reduced,
+                    16 * 3,
+                    PixelFormat::Rgb8,
+                    super::Downscale::Half,
+                )
+                .expect("reduced CPU decode");
+        }
+    }
 }

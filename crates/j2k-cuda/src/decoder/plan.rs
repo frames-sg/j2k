@@ -269,12 +269,21 @@ pub(super) fn parse_with_host_cap<'a>(
 }
 
 fn cached_plan_error(error: j2k::NativeBackendError) -> Error {
+    map_cached_error(error, native_decode_error)
+}
+
+/// An error of the decoder's cached device source, with the native decode
+/// error behind it, if there is one, converted by `native`.
+pub(in crate::decoder) fn map_cached_error(
+    error: j2k::NativeBackendError,
+    native: impl FnOnce(j2k_native::DecodeError) -> Error,
+) -> Error {
     use std::error::Error as _;
     if let Some(source) = error
         .source()
         .and_then(|e| e.downcast_ref::<j2k_native::DecodeError>())
     {
-        return native_decode_error(*source);
+        return native(*source);
     }
     Error::Decode(j2k::J2kError::NativeDecode {
         context: "device planning failed",

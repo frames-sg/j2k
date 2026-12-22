@@ -323,3 +323,139 @@ fn cuda_batch_of_signed_and_unsigned_sources_matches_cpu() {
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
+
+/// Three lossless components of 12, 10 and 12 bits.
+fn mixed_precision_codestream(ht: bool, offset: u32) -> Vec<u8> {
+    let depths = [12_u8, 10, 12];
+    let data: Vec<Vec<u8>> = depths
+        .iter()
+        .zip(0_u32..)
+        .map(|(&depth, component)| {
+            let mask = (1_u32 << depth) - 1;
+            (0..SIZE * SIZE)
+                .flat_map(|index| {
+                    let value = (index * 37 + component * 500 + offset) & mask;
+                    u16::try_from(value).expect("sample fits u16").to_le_bytes()
+                })
+                .collect()
+        })
+        .collect();
+    let planes: Vec<_> = data
+        .iter()
+        .zip(depths)
+        .map(|(data, bit_depth)| j2k_native::EncodeTypedComponentPlane {
+            data,
+            x_rsiz: 1,
+            y_rsiz: 1,
+            bit_depth,
+            signed: false,
+        })
+        .collect();
+    let options = EncodeOptions {
+        reversible: true,
+        num_decomposition_levels: 2,
+        use_ht_block_coding: ht,
+        ..EncodeOptions::default()
+    };
+    j2k_native::encode_typed_component_planes_53(&planes, SIZE, SIZE, &options)
+        .expect("encode mixed-precision source")
+}
+
+/// The CPU decoder writes RGB16 from native interleaved samples, which need
+/// one precision for every component, and refuses components of different
+/// precisions. Explicit CUDA once returned RGB16 for them; every CUDA route
+/// now fails with the CPU's error before device work, while RGB8, which
+/// scales each component by its own precision, still matches the CPU.
+#[test]
+fn cuda_sixteen_bit_output_of_mixed_precision_fails_like_the_cpu() {
+    if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
+        return;
+    }
+
+    let mut session = CudaSession::default();
+    let region = Rect {
+        x: 8,
+        y: 8,
+        w: 32,
+        h: 32,
+    };
+    for ht in [false, true] {
+        let source = mixed_precision_codestream(ht, 0);
+        let other = mixed_precision_codestream(ht, 1);
+        let stride = SIZE as usize * 6;
+        let cpu = j2k::J2kDecoder::new(&source)
+            .expect("CPU decoder")
+            .decode_into(
+                &mut vec![0; stride * SIZE as usize],
+                stride,
+                PixelFormat::Rgb16,
+            )
+            .expect_err("the CPU refuses RGB16 of mixed precisions");
+        let assert_cpu_error = |result: Result<_, j2k_cuda::Error>, label: &str| match result {
+            Err(j2k_cuda::Error::Decode(error)) => {
+                assert_eq!(error, cpu, "ht={ht} {label}");
+            }
+            Err(error) => panic!("ht={ht} {label}: CUDA {error:?}, CPU {cpu:?}"),
+            Ok(()) => panic!("ht={ht} {label}: CUDA decoded RGB16 of mixed precisions"),
+        };
+        let decoder = || J2kDecoder::new(&source).expect("decoder");
+        assert_cpu_error(
+            decoder()
+                .decode_to_device(PixelFormat::Rgb16, BackendRequest::Cuda)
+                .map(drop),
+            "full",
+        );
+        for request in [
+            DeviceDecodeRequest::Region { roi: region },
+            DeviceDecodeRequest::Scaled {
+                scale: Downscale::Half,
+            },
+        ] {
+            assert_cpu_error(
+                decoder()
+                    .decode_request_to_device_with_session(
+                        PixelFormat::Rgb16,
+                        request,
+                        &mut session,
+                    )
+                    .map(drop),
+                &format!("{request:?}"),
+            );
+        }
+        for second in [&source, &other] {
+            let inputs = [source.as_slice(), second.as_slice()];
+            assert_cpu_error(
+                J2kDecoder::decode_batch_to_device_with_session(
+                    &inputs,
+                    PixelFormat::Rgb16,
+                    &mut session,
+                )
+                .map(drop),
+                "batch",
+            );
+            let mut ctx = J2kContext::default();
+            let mut pool = J2kScratchPool::new();
+            assert_cpu_error(
+                Codec::decode_tiles_to_device(
+                    &mut ctx,
+                    &mut pool,
+                    &inputs,
+                    PixelFormat::Rgb16,
+                    BackendRequest::Cuda,
+                )
+                .map(drop),
+                "tile batch",
+            );
+        }
+
+        let surface = decoder()
+            .decode_to_device(PixelFormat::Rgb8, BackendRequest::Cuda)
+            .expect("explicit CUDA RGB8 decode");
+        assert_eq!(surface.residency(), SurfaceResidency::CudaResidentDecode);
+        assert_eq!(
+            compare_with_cpu(&surface, &source, PixelFormat::Rgb8),
+            (0, true),
+            "ht={ht} RGB8"
+        );
+    }
+}

@@ -272,6 +272,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### GPU
 
+- Explicit CUDA decodes into Gray16 or RGB16, including batches, now fail with
+  the CPU decoder's error, before any GPU work, for images whose components
+  have different precisions. They returned samples the CPU decoder refuses to
+  produce. Metal already did this.
+
 - Metal no longer decodes a corrupt classic JPEG 2000 file in which a code
   block claims coding passes but holds no data. `MetalBatchDecoder` and other
   prepared decodes returned an image with that block empty. They now return
