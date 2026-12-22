@@ -5,7 +5,9 @@
 //! level shift (`round_ties_even_then_add`). Adding the shift first costs one
 //! bit of f32 precision, so `k + 0.5 - ulp` becomes a tie and rounds up: Metal
 //! was one code value high on roughly ten samples per million. Integer output
-//! of wider samples, including their scaling to `U8`, must match it too.
+//! of wider samples, including their scaling to `U8`, must match it too, as
+//! must the output of 5/3 components with scalar quantization, whose
+//! coefficients dequantize to fractions.
 
 use super::*;
 
@@ -354,6 +356,69 @@ fn explicit_metal_irreversible_wide_output_matches_cpu() {
             let bytes = lossy_wide_fixture(components, bit_depth, ht);
             compare_requests(
                 &format!("{bit_depth}-bit {components}-component ht={ht}"),
+                &bytes,
+                components,
+                roi,
+                &session,
+                &mut failures,
+            );
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `bytes`, a 9/7 codestream, with its COD marker relabelled to the 5/3
+/// filter. Its step sizes then dequantize the 5/3 coefficients to fractions,
+/// as in T.803 codestreams that pair the 5/3 filter with scalar quantization.
+fn relabelled_53(mut bytes: Vec<u8>) -> Vec<u8> {
+    let cod = bytes
+        .windows(2)
+        .position(|window| window == [0xFF, 0x52])
+        .expect("COD marker");
+    // The marker, Lcod, Scod, SGcod and the SPcod bytes before the
+    // transform (T.800 A.6.1).
+    let transform = cod + 13;
+    assert_eq!(bytes[transform], 0, "the fixture codes 9/7");
+    bytes[transform] = 1;
+    bytes
+}
+
+/// The 5/3 lifting of fractional coefficients floors their sums (T.800
+/// F.3.8.1), and their fractional samples round to integers before they
+/// scale to the output. The CPU once truncated each neighbor first in the
+/// samples its SIMD lanes leave, so Metal, which floors the sums, differed by
+/// up to four code values; and Metal scaled the unrounded samples of a colour
+/// transform to 16 bits.
+#[test]
+fn explicit_metal_scalar_quantized_53_output_matches_cpu() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+
+    let session = MetalBackendSession::system_default().expect("Metal session");
+    let mut failures = Vec::new();
+    for case in CASES {
+        let bytes = relabelled_53(lossy_fixture(case));
+        compare_requests(
+            &format!("5/3 {case:?}"),
+            &bytes,
+            case.components,
+            ROI,
+            &session,
+            &mut failures,
+        );
+    }
+    let roi = Rect {
+        x: WIDE_SIZE / 4,
+        y: WIDE_SIZE / 4,
+        w: WIDE_SIZE / 2,
+        h: WIDE_SIZE / 2,
+    };
+    for bit_depth in [12_u8, 16] {
+        for (components, ht) in [(3_u16, true), (1, false)] {
+            let bytes = relabelled_53(lossy_wide_fixture(components, bit_depth, ht));
+            compare_requests(
+                &format!("5/3 {bit_depth}-bit {components}-component ht={ht}"),
                 &bytes,
                 components,
                 roi,

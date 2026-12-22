@@ -57,7 +57,8 @@ inline float j2k_round_ties_even_centered(float value) {
 // Integer output follows the CPU's `round_ties_even_then_add`: round the
 // centered sample ties-to-even, then add the unsigned level shift. Adding the
 // shift first loses one bit of precision, so `k + 0.5 - ulp` becomes a tie and
-// rounds up. Reversible (5/3) samples are integral and pass through unchanged.
+// rounds up. Unquantized 5/3 samples are integral and pass through unchanged;
+// those of the 5/3 filter with scalar quantization round like 9/7 ones.
 inline float j2k_shift_centered_sample(float centered, float addend, bool round_centered) {
     return (round_centered ? j2k_round_ties_even_centered(centered) : centered) + addend;
 }
@@ -163,9 +164,9 @@ inline void j2k_store_mct_rgb8_pixel(
 
     if (params.transform == 0u) {
         const float i1 = y0 - floor((y2 + y1) * 0.25f);
-        rgb0 = y2 + i1 + params.addends[0];
-        rgb1 = i1 + params.addends[1];
-        rgb2 = y1 + i1 + params.addends[2];
+        rgb0 = j2k_shift_centered_sample(y2 + i1, params.addends[0], true);
+        rgb1 = j2k_shift_centered_sample(i1, params.addends[1], true);
+        rgb2 = j2k_shift_centered_sample(y1 + i1, params.addends[2], true);
     } else {
         const float3 centered = j2k_inverse_ict_centered(y0, y1, y2);
         rgb0 = j2k_shift_centered_sample(centered[0], params.addends[0], true);
@@ -219,9 +220,9 @@ kernel void j2k_pack_mct_rgb8_batched(
 
     if (params.transform == 0u) {
         const float i1 = y0 - floor((y2 + y1) * 0.25f);
-        rgb0 = y2 + i1 + params.addends[0];
-        rgb1 = i1 + params.addends[1];
-        rgb2 = y1 + i1 + params.addends[2];
+        rgb0 = j2k_shift_centered_sample(y2 + i1, params.addends[0], true);
+        rgb1 = j2k_shift_centered_sample(i1, params.addends[1], true);
+        rgb2 = j2k_shift_centered_sample(y1 + i1, params.addends[2], true);
     } else {
         const float3 centered = j2k_inverse_ict_centered(y0, y1, y2);
         rgb0 = j2k_shift_centered_sample(centered[0], params.addends[0], true);

@@ -105,8 +105,14 @@ inline float3 j2k_native_color_samples(
             float(1u << (bit_depth2 - 1u))
         );
     if (transform == J2K_MCT_TRANSFORM_REVERSIBLE53) {
+        // Fractional samples, of the 5/3 filter with scalar quantization,
+        // round like 9/7 ones; integer samples pass unchanged.
         const float green = value0 - floor((value2 + value1) * 0.25f);
-        return float3(value2 + green, green, value1 + green) + addends;
+        return float3(
+            j2k_round_ties_even_centered(value2 + green),
+            j2k_round_ties_even_centered(green),
+            j2k_round_ties_even_centered(value1 + green)
+        ) + addends;
     }
     const float3 centered = j2k_inverse_ict_centered(value0, value1, value2);
     return float3(

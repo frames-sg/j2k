@@ -73,7 +73,11 @@ pub(crate) fn apply_inverse(
         component_infos[1].unsigned_level_shift(),
         component_infos[2].unsigned_level_shift(),
     ];
-    let output = DeferredMct::new(transform, addends, round_irreversible_output);
+    let output = DeferredMct::new(
+        transform,
+        addends,
+        round_irreversible_output && has_fractional_samples(component_infos),
+    );
 
     if tile_ctx.defer_mct && backend.is_none() {
         tile_ctx.deferred_mct = Some(DeferredMct {
@@ -111,6 +115,15 @@ pub(crate) fn apply_inverse(
     }
 
     Ok(())
+}
+
+/// Whether any of the first three of `component_infos`, which the colour
+/// transform mixes, has samples that can be fractional.
+fn has_fractional_samples(component_infos: &[ComponentInfo]) -> bool {
+    component_infos
+        .iter()
+        .take(3)
+        .any(ComponentInfo::has_fractional_samples)
 }
 
 /// The CPU transform [`apply_inverse`] applies to the first three planes,
@@ -251,24 +264,24 @@ impl DeferredMct {
         Self::new(
             component_infos[0].wavelet_transform(),
             addends,
-            round_irreversible_output,
+            round_irreversible_output && has_fractional_samples(component_infos),
         )
     }
 
     /// The inverse transform of samples decoded with `transform`, then
-    /// their level shifts `addends`, rounding centered 9/7 output to whole
-    /// numbers before the shift when `round_irreversible_output`.
+    /// their level shifts `addends`, rounding the centered output to whole
+    /// numbers, ties to even, before the shift when `round_centered`: for
+    /// integer output of samples that can be fractional (see
+    /// [`ComponentInfo::has_fractional_samples`]).
     pub(crate) fn new(
         transform: WaveletTransform,
         addends: [f32; 3],
-        round_irreversible_output: bool,
+        round_centered: bool,
     ) -> Self {
-        let centered_output =
-            round_irreversible_output && transform == WaveletTransform::Irreversible97;
         Self {
             transform,
-            addends: if centered_output { [0.0; 3] } else { addends },
-            rounding: centered_output.then_some(addends),
+            addends: if round_centered { [0.0; 3] } else { addends },
+            rounding: round_centered.then_some(addends),
             last_level: None,
         }
     }
@@ -634,16 +647,17 @@ impl SampleShift {
         }
     }
 
-    /// The step for samples decoded with `transform`: centered 9/7 output
-    /// rounds when `round_irreversible_output`.
-    pub(crate) fn for_transform(
+    /// The step for the samples of `component`: centered output that can be
+    /// fractional rounds when `round_irreversible_output` (see
+    /// [`ComponentInfo::has_fractional_samples`]).
+    pub(crate) fn for_component(
         addend: f32,
-        transform: WaveletTransform,
+        component: &ComponentInfo,
         round_irreversible_output: bool,
     ) -> Self {
         Self::new(
             addend,
-            round_irreversible_output && transform == WaveletTransform::Irreversible97,
+            round_irreversible_output && component.has_fractional_samples(),
         )
     }
 

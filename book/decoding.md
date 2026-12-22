@@ -64,7 +64,8 @@ way:
   decoding](#batch-decoding)) keeps sample values and signedness.
 - Alpha the decoder adds is the output's maximum value (above 8 bits, the
   native maximum). Alpha from the file is converted like any other component.
-- Irreversible 9/7 output rounds ties to even before the level shift.
+- Irreversible 9/7 output, and 5/3 output with scalar quantization, rounds
+  ties to even before the level shift.
 
 ## Regions and reduced resolutions
 

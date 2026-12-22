@@ -29,6 +29,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- Integer output of 5/3 images with scalar quantization now rounds ties to
+  even before the level shift, like 9/7 output, on every CPU route. Samples
+  close to a half can change by one. Ordinary lossless images are unaffected.
+
 - Lenient HTJ2K decoding of a damaged block that signals refinement passes
   below bitplane 0 now decodes its cleanup pass alone. Debug builds used to
   panic on it.
@@ -271,6 +275,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   other than 1x1. It failed its own round-trip check.
 
 ### GPU
+
+- Metal output of 5/3 images with scalar quantization now matches the CPU,
+  which decides rounding the same way on every route. RGB16 output of 8-bit
+  images differed in about a fifth of its bytes, and 8-bit output of deeper
+  images in about one byte in a hundred.
 
 - With `J2K_METAL_PROFILE_STAGES` on, each resident Metal encode batch now
   writes its stage times and counters as the `metal_encode_stage_durations_us`

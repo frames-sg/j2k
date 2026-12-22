@@ -50,6 +50,7 @@ pub(super) fn native_gray_finish(
             }
             J2kDirectGrayscaleStep::Store(_) => true,
         })
+        || has_quantized_steps(plan)
         || !idwt::can_pack_direct_gray_step(idwt)
         || store.input_band_id != idwt.output_band_id
         || store.input_rect != idwt.rect
@@ -410,6 +411,35 @@ fn find_idwt_band(bands: &[DirectCpuBand], band_id: J2kDirectBandId) -> Result<J
 /// instead; every other component, including alpha, rounds at its store.
 pub(super) const fn rounds_at_store(mct: bool, component_index: usize) -> bool {
     !(mct && component_index < 3)
+}
+
+/// Whether the planes of `plans`, decoded with `transform`, can hold
+/// fractional samples: those of the 9/7 filter, and those of 5/3 bands whose
+/// scalar quantization step isn't one. Integer output rounds them before the
+/// level shift, as the image decoder does
+/// (`ComponentInfo::has_fractional_samples`).
+pub(super) fn plans_have_fractional_samples(
+    transform: crate::J2kWaveletTransform,
+    plans: &[J2kDirectGrayscalePlan],
+) -> bool {
+    transform == crate::J2kWaveletTransform::Irreversible97 || plans.iter().any(has_quantized_steps)
+}
+
+/// Whether a code block of `plan` dequantizes with a step other than one, so
+/// that even 5/3 samples can be fractional.
+pub(super) fn has_quantized_steps(plan: &J2kDirectGrayscalePlan) -> bool {
+    let unit_step = |step: f32| step.to_bits() == 1.0_f32.to_bits();
+    plan.steps.iter().any(|step| match step {
+        J2kDirectGrayscaleStep::ClassicSubBand(band) => band
+            .jobs
+            .iter()
+            .any(|job| !unit_step(job.dequantization_step)),
+        J2kDirectGrayscaleStep::HtSubBand(band) => band
+            .jobs
+            .iter()
+            .any(|job| !unit_step(job.dequantization_step)),
+        J2kDirectGrayscaleStep::Idwt(_) | J2kDirectGrayscaleStep::Store(_) => false,
+    })
 }
 
 pub(super) fn store_component(

@@ -331,9 +331,9 @@ fn finalize_deferred_last_level(
         && tile_ctx.channel_data.len() == 1
     {
         let info = &tiles[0].component_infos[0];
-        let shift = mct::SampleShift::for_transform(
+        let shift = mct::SampleShift::for_component(
             info.unsigned_level_shift(),
-            info.wavelet_transform(),
+            info,
             tile_ctx.round_irreversible_output,
         );
         tile_ctx.deferred_native_last_level = Some((level, mct::NativePackTransform::Gray(shift)));
@@ -1448,9 +1448,9 @@ fn decode_components<'a>(
                     && component_info.size_info.horizontal_resolution == 1
                     && component_info.size_info.vertical_resolution == 1
                 {
-                    mct::SampleShift::for_transform(
+                    mct::SampleShift::for_component(
                         component_info.unsigned_level_shift(),
-                        component_info.wavelet_transform(),
+                        component_info,
                         tile_ctx.round_irreversible_output,
                     )
                 } else {

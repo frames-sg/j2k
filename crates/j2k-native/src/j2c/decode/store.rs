@@ -37,12 +37,8 @@ pub(super) fn apply_sign_shift_after_mct(
             }
         } else {
             let addend = component_info.unsigned_level_shift();
-            SampleShift::for_transform(
-                addend,
-                component_info.wavelet_transform(),
-                round_irreversible_output,
-            )
-            .apply(&mut channel_data.container);
+            SampleShift::for_component(addend, component_info, round_irreversible_output)
+                .apply(&mut channel_data.container);
         }
     }
 }
@@ -145,9 +141,9 @@ pub(super) fn apply_inverse_mct_per_tile(
                 mct::apply_inverse_rows(infos, round_irreversible_output, rows);
             }
             for (plane, info) in extra.iter_mut().zip(&infos[3..]) {
-                SampleShift::for_transform(
+                SampleShift::for_component(
                     info.unsigned_level_shift(),
-                    info.wavelet_transform(),
+                    info,
                     round_irreversible_output,
                 )
                 .apply(plane_row(plane, &row)?);
@@ -213,9 +209,9 @@ pub(super) fn transform_streamed_rows(
 ) -> Result<()> {
     if !tile.mct {
         for (row, component_info) in rows.iter_mut().zip(&tile.component_infos) {
-            SampleShift::for_transform(
+            SampleShift::for_component(
                 component_info.unsigned_level_shift(),
-                component_info.wavelet_transform(),
+                component_info,
                 round_irreversible_output,
             )
             .apply(row);
@@ -231,9 +227,9 @@ pub(super) fn transform_streamed_rows(
         (&mut **r, &mut **g, &mut **b),
     );
     for (row, component_info) in extra.iter_mut().zip(&tile.component_infos[3..]) {
-        SampleShift::for_transform(
+        SampleShift::for_component(
             component_info.unsigned_level_shift(),
-            component_info.wavelet_transform(),
+            component_info,
             round_irreversible_output,
         )
         .apply(row);
@@ -263,9 +259,9 @@ pub(super) fn transform_streamed_rows_exact(
         [*r_wide, *g_wide, *b_wide],
     );
     for (row, component_info) in extra.iter_mut().zip(&tile.component_infos[3..]) {
-        SampleShift::for_transform(
+        SampleShift::for_component(
             component_info.unsigned_level_shift(),
-            component_info.wavelet_transform(),
+            component_info,
             round_irreversible_output,
         )
         .apply(row);
@@ -310,9 +306,9 @@ pub(super) fn transform_streamed_rows_held(
         if *held {
             super::reversible_exact::round_integer_bits(row);
         }
-        SampleShift::for_transform(
+        SampleShift::for_component(
             component_info.unsigned_level_shift(),
-            component_info.wavelet_transform(),
+            component_info,
             round_irreversible_output,
         )
         .apply(row);
@@ -404,9 +400,7 @@ pub(super) fn store<'a>(
             return Ok(());
         }
 
-        let handled = if !round_irreversible_output
-            || component_info.wavelet_transform() != WaveletTransform::Irreversible97
-        {
+        let handled = if !round_irreversible_output || !component_info.has_fractional_samples() {
             if let Some(backend) = backend.as_deref_mut() {
                 backend.decode_store_component(J2kStoreComponentJob {
                     input: &idwt_output.coefficients,
@@ -454,11 +448,7 @@ pub(super) fn store<'a>(
         let shift = if idwt_output.shift_applied {
             SampleShift::Copy
         } else {
-            SampleShift::for_transform(
-                sign_shift,
-                component_info.wavelet_transform(),
-                round_irreversible_output,
-            )
+            SampleShift::for_component(sign_shift, component_info, round_irreversible_output)
         };
         // Each row returns the samples it wrote, so a reused plane's coverage
         // is counted from what was actually stored.
@@ -522,12 +512,8 @@ pub(super) fn store<'a>(
             .sum::<usize>();
         tile_ctx.stored_plane_samples = tile_ctx.stored_plane_samples.saturating_add(stored);
     } else {
-        SampleShift::for_transform(
-            sign_shift,
-            component_info.wavelet_transform(),
-            round_irreversible_output,
-        )
-        .apply(&mut idwt_output.coefficients);
+        SampleShift::for_component(sign_shift, component_info, round_irreversible_output)
+            .apply(&mut idwt_output.coefficients);
         let image_width = header.size_data.image_width();
         let image_height = header.size_data.image_height();
 
@@ -868,9 +854,9 @@ pub(super) fn store_rows(
     } else {
         component_info.unsigned_level_shift()
     };
-    let shift = SampleShift::for_transform(
+    let shift = SampleShift::for_component(
         sign_shift,
-        component_info.wavelet_transform(),
+        component_info,
         *round_irreversible_output && !tile.mct,
     );
     let copy_row = |output_row: &mut [f32], input_row: &[f32]| {
@@ -1109,11 +1095,8 @@ fn store_region<'a>(
                 .checked_sub(window)
                 .ok_or(DecodingError::CodeBlockDecodeFailure)
         };
-        let shift = SampleShift::for_transform(
-            sign_shift,
-            component_info.wavelet_transform(),
-            round_irreversible_output,
-        );
+        let shift =
+            SampleShift::for_component(sign_shift, component_info, round_irreversible_output);
         channel_data
             .container
             .compact_from_padding(
@@ -1159,11 +1142,8 @@ fn store_region<'a>(
 
         if idwt_output.placement == IdwtPlacement::ChannelPlane {
             // The row-streamed IDWT already wrote this overlap into the plane.
-            let shift = SampleShift::for_transform(
-                sign_shift,
-                component_info.wavelet_transform(),
-                round_irreversible_output,
-            );
+            let shift =
+                SampleShift::for_component(sign_shift, component_info, round_irreversible_output);
             if copy_x0 < copy_x1 && copy_y0 < copy_y1 {
                 let copy_width = (copy_x1 - copy_x0) as usize;
                 for y in copy_y0..copy_y1 {
@@ -1176,9 +1156,7 @@ fn store_region<'a>(
             return Ok(());
         }
 
-        let handled = if !round_irreversible_output
-            || component_info.wavelet_transform() != WaveletTransform::Irreversible97
-        {
+        let handled = if !round_irreversible_output || !component_info.has_fractional_samples() {
             if let Some(backend) = backend.as_deref_mut() {
                 copy_x0 < copy_x1
                     && copy_y0 < copy_y1
@@ -1206,12 +1184,8 @@ fn store_region<'a>(
             return Ok(());
         }
 
-        SampleShift::for_transform(
-            sign_shift,
-            component_info.wavelet_transform(),
-            round_irreversible_output,
-        )
-        .apply(&mut idwt_output.coefficients);
+        SampleShift::for_component(sign_shift, component_info, round_irreversible_output)
+            .apply(&mut idwt_output.coefficients);
 
         if copy_x0 < copy_x1 && copy_y0 < copy_y1 {
             let input_width = idwt_output.rect.width() as usize;
@@ -1229,12 +1203,8 @@ fn store_region<'a>(
         return Ok(());
     }
 
-    SampleShift::for_transform(
-        sign_shift,
-        component_info.wavelet_transform(),
-        round_irreversible_output,
-    )
-    .apply(&mut idwt_output.coefficients);
+    SampleShift::for_component(sign_shift, component_info, round_irreversible_output)
+        .apply(&mut idwt_output.coefficients);
 
     let sample_rect = resolution_tile.rect.intersect(idwt_output.rect);
     for y in sample_rect.y0..sample_rect.y1 {
@@ -1283,7 +1253,45 @@ fn store_region<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{SampleShift, WaveletTransform};
+    use super::SampleShift;
+    use crate::j2c::codestream::{
+        CodeBlockStyle, CodingStyleComponent, CodingStyleFlags, CodingStyleParameters,
+        ComponentInfo, ComponentSizeInfo, QuantizationInfo, QuantizationStyle, WaveletTransform,
+    };
+
+    /// An 8-bit component decoded with `transformation` and
+    /// `quantization_style`.
+    fn component(
+        transformation: WaveletTransform,
+        quantization_style: QuantizationStyle,
+    ) -> ComponentInfo {
+        ComponentInfo {
+            size_info: ComponentSizeInfo {
+                precision: 8,
+                signed: false,
+                horizontal_resolution: 1,
+                vertical_resolution: 1,
+            },
+            coding_style: CodingStyleComponent {
+                flags: CodingStyleFlags::default(),
+                parameters: CodingStyleParameters {
+                    num_decomposition_levels: 1,
+                    num_resolution_levels: 2,
+                    code_block_width: 6,
+                    code_block_height: 6,
+                    code_block_style: CodeBlockStyle::default(),
+                    transformation,
+                    precinct_exponents: alloc::vec![(15, 15); 2],
+                },
+            },
+            quantization_info: QuantizationInfo {
+                quantization_style,
+                guard_bits: 2,
+                step_sizes: alloc::vec![],
+            },
+            roi_shift: 0,
+        }
+    }
 
     #[test]
     fn integer_store_uses_region_stride_and_reference_grid_offsets() {
@@ -1325,38 +1333,66 @@ mod tests {
 
     #[test]
     fn irreversible_level_shift_rounds_in_the_centered_domain() {
+        let irreversible = component(
+            WaveletTransform::Irreversible97,
+            QuantizationStyle::ScalarExpounded,
+        );
         let mut samples = [f32::from_bits(0xc117_fffc), -9.5, -8.5];
-        SampleShift::for_transform(128.0, WaveletTransform::Irreversible97, true)
-            .apply(&mut samples);
+        SampleShift::for_component(128.0, &irreversible, true).apply(&mut samples);
         assert_eq!(
             samples.map(f32::to_bits),
             [119.0, 118.0, 120.0].map(f32::to_bits)
         );
 
         let mut signed_samples = [-9.5, -8.5];
-        SampleShift::for_transform(0.0, WaveletTransform::Irreversible97, true)
-            .apply(&mut signed_samples);
+        SampleShift::for_component(0.0, &irreversible, true).apply(&mut signed_samples);
         assert_eq!(
             signed_samples.map(f32::to_bits),
             [-10.0, -8.0].map(f32::to_bits)
         );
     }
 
+    /// The 5/3 filter with scalar quantization dequantizes to fractions,
+    /// which integer output rounds as it rounds 9/7 output: ties to even in
+    /// the centered domain, so `k + 0.5 - ulp` never becomes a tie when the
+    /// shift is added. It once added the shift first and rounded half away.
+    #[test]
+    fn quantized_reversible_level_shift_rounds_in_the_centered_domain() {
+        let quantized = component(
+            WaveletTransform::Reversible53,
+            QuantizationStyle::ScalarExpounded,
+        );
+        let mut samples = [f32::from_bits(0xc117_fffc), -9.5, -8.5];
+        SampleShift::for_component(128.0, &quantized, true).apply(&mut samples);
+        assert_eq!(
+            samples.map(f32::to_bits),
+            [119.0, 118.0, 120.0].map(f32::to_bits)
+        );
+    }
+
     #[test]
     fn component_output_preserves_irreversible_fractional_samples() {
+        let irreversible = component(
+            WaveletTransform::Irreversible97,
+            QuantizationStyle::ScalarExpounded,
+        );
         let mut samples = [f32::from_bits(0xc117_fffc), -9.5, -8.5];
-        SampleShift::for_transform(128.0, WaveletTransform::Irreversible97, false)
-            .apply(&mut samples);
+        SampleShift::for_component(128.0, &irreversible, false).apply(&mut samples);
         assert_eq!(
             samples.map(f32::to_bits),
             [118.5, 118.5, 119.5].map(f32::to_bits)
         );
     }
 
+    /// Unquantized 5/3 samples are integers, so their shift doesn't round.
     #[test]
     fn reversible_level_shift_preserves_fractional_samples() {
+        let reversible = component(
+            WaveletTransform::Reversible53,
+            QuantizationStyle::NoQuantization,
+        );
         let mut samples = [-9.5, -8.5];
-        SampleShift::for_transform(128.0, WaveletTransform::Reversible53, true).apply(&mut samples);
+        SampleShift::for_component(128.0, &reversible, true).apply(&mut samples);
         assert_eq!(samples.map(f32::to_bits), [118.5, 119.5].map(f32::to_bits));
     }
 }
