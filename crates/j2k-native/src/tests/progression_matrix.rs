@@ -285,3 +285,48 @@ fn write_progression_matrix_codestreams() {
             .unwrap_or_else(|err| panic!("write {}: {err}", path.display()));
     }
 }
+
+/// `codestream`, one LRCP layer of `packets` packets in one tile-part, with
+/// its COD declaring `layers` layers whose added packets are all empty.
+fn with_empty_layers(codestream: &[u8], packets: usize, layers: u16) -> Vec<u8> {
+    let find = |marker: [u8; 2]| {
+        codestream
+            .windows(2)
+            .position(|bytes| bytes == marker)
+            .expect("marker is present")
+    };
+    let (cod, sot) = (find([0xff, 0x52]), find([0xff, 0x90]));
+    let empty = packets * (usize::from(layers) - 1);
+    let mut output = codestream.to_vec();
+    output[cod + 6..cod + 8].copy_from_slice(&layers.to_be_bytes());
+    let psot = u32::from_be_bytes(output[sot + 6..sot + 10].try_into().expect("four bytes"));
+    let psot = psot + u32::try_from(empty).expect("small fixture");
+    output[sot + 6..sot + 10].copy_from_slice(&psot.to_be_bytes());
+    let eoc = output.len() - 2;
+    output.splice(eoc..eoc, core::iter::repeat_n(0, empty));
+    output
+}
+
+/// JJ2000 files stored in DICOM have 33 layers.
+#[test]
+fn more_than_32_quality_layers_decode() {
+    let pixels: Vec<u8> = (0_u16..64 * 48)
+        .flat_map(|i| i.wrapping_mul(997).to_le_bytes())
+        .collect();
+    let options = EncodeOptions {
+        reversible: true,
+        num_decomposition_levels: 3,
+        progression_order: Lrcp,
+        ..EncodeOptions::default()
+    };
+    let one_layer = encode(&pixels, 64, 48, 1, 16, false, &options).expect("encode");
+    for layers in [1, 32, 33, 255] {
+        let bytes = with_empty_layers(&one_layer, 4, layers);
+        let decoded = Image::new(&bytes, &DecodeSettings::default())
+            .and_then(|image| image.decode_native_components())
+            .unwrap_or_else(|error| panic!("{layers} layers: {error}"));
+        assert_eq!(decoded.planes()[0].data(), pixels, "{layers} layers");
+    }
+    let too_many = with_empty_layers(&one_layer, 4, 256);
+    assert!(Image::new(&too_many, &DecodeSettings::default()).is_err());
+}

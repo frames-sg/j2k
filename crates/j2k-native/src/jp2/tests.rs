@@ -269,6 +269,29 @@ fn implicit_mapping_allocation_counts_external_baseline_at_exact_boundary() {
     ));
 }
 
+/// DICOM pads encapsulated frames to an even length with a zero byte.
+#[test]
+fn zero_padding_after_the_codestream_box_is_not_a_box() {
+    let codestream = crate::encode(&[7], 1, 1, 1, 8, false, &EncodeOptions::default())
+        .expect("encode one-component JPEG 2000");
+    let colr = [1, 0, 0, 0, 0, 0, 17];
+    let jp2 = wrapper(*b"jp2 ", Some(&colr), None, &codestream);
+    let decode = |bytes: &[u8]| {
+        Image::new(bytes, &DecodeSettings::strict())
+            .and_then(|image| image.decode_native_components())
+            .map(|decoded| decoded.planes()[0].data().to_vec())
+    };
+    for padding in [0, 1, 7] {
+        let mut padded = jp2.clone();
+        padded.extend(core::iter::repeat_n(0, padding));
+        assert_eq!(decode(&padded).expect("padded JP2 decodes"), [7]);
+    }
+
+    let mut cut_off_box = jp2.clone();
+    cut_off_box.extend_from_slice(&[0, 0, 0, 9]);
+    assert!(decode(&cut_off_box).is_err());
+}
+
 fn required_header_prefix(color_payload: &[u8]) -> Vec<u8> {
     let mut header = Vec::new();
     let mut image_header = Vec::new();

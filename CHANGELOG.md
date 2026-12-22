@@ -444,6 +444,13 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   mammograms in 15 ms instead of 49 ms, faster than with any worker count
   chosen.
 
+- JPEG 2000 and HTJ2K images with up to 255 quality layers now open. The limit
+  was 32, which rejected DICOM frames written by JJ2000 with 33 layers.
+
+- A JP2 or JPH file followed by up to seven zero bytes now opens. DICOM pads
+  each frame to an even length, so a JP2 file of odd length stored in DICOM was
+  rejected as truncated.
+
 ### Encoding
 
 - JPEG-to-HTJ2K transcoding reuses admitted headers during extraction.

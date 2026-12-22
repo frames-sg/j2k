@@ -56,6 +56,8 @@ struct ParsedJp2Container<'a> {
     used_lenient_metadata_recovery: bool,
 }
 const JP2_SIGNATURE_PAYLOAD: [u8; 4] = [0x0D, 0x0A, 0x87, 0x0A];
+/// `LBox` and `TBox`, the shortest box header.
+const BOX_HEADER_BYTES: usize = 8;
 
 /// Parse JP2/JPH container boxes without decoding the codestream.
 ///
@@ -339,6 +341,9 @@ fn parse_jp2_container_with_strict_and_retained_baseline<'a>(
     let mut codestream = None;
     let mut used_lenient_metadata_recovery = false;
     while !reader.at_end() {
+        if codestream.is_some() && ends_in_padding(&reader) {
+            break;
+        }
         if policy.partial {
             if codestream.is_some() {
                 // A partial file ends at or after its codestream box; boxes
@@ -405,6 +410,15 @@ fn parse_jp2_container_with_strict_and_retained_baseline<'a>(
         boxes,
         used_lenient_metadata_recovery,
     })
+}
+
+/// Whether only zero bytes too few for a box header are left. DICOM pads each
+/// encapsulated frame to an even length, so a JP2 file of odd length stored in
+/// one gains a zero byte after its last box.
+fn ends_in_padding(reader: &BitReader<'_>) -> bool {
+    reader
+        .tail()
+        .is_some_and(|tail| tail.len() < BOX_HEADER_BYTES && tail.iter().all(|&byte| byte == 0))
 }
 
 fn read_recoverable_metadata_box<'a>(
