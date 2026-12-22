@@ -183,6 +183,140 @@ pub fn first_difference(actual: &[u8], expected: &[u8]) -> Option<String> {
     })
 }
 
+/// An image window of pitched rows inside a larger caller buffer whose other
+/// bytes hold a canary pattern, for checking that a decode into caller
+/// memory writes only the window.
+///
+/// The window is `rows` rows of `row_bytes` bytes, the first at `offset` and
+/// each `pitch` bytes after the last. Every other byte of the buffer, the
+/// padding past each row included, must keep its canary value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CanaryWindow {
+    buffer_len: usize,
+    offset: usize,
+    pitch: usize,
+    row_bytes: usize,
+    rows: usize,
+}
+
+impl CanaryWindow {
+    /// A window of `rows` rows of `row_bytes` bytes, `pitch` bytes apart from
+    /// `offset`, in a buffer of `buffer_len` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the window does not fit: a pitch shorter than a row, or
+    /// rows past the end of the buffer.
+    pub fn new(
+        buffer_len: usize,
+        offset: usize,
+        pitch: usize,
+        row_bytes: usize,
+        rows: usize,
+    ) -> Result<Self, String> {
+        if pitch < row_bytes {
+            return Err(format!(
+                "pitch {pitch} is shorter than a row of {row_bytes}"
+            ));
+        }
+        let end = rows
+            .checked_sub(1)
+            .map_or(Some(offset), |last| {
+                last.checked_mul(pitch)
+                    .and_then(|start| start.checked_add(offset))
+                    .and_then(|start| start.checked_add(row_bytes))
+            })
+            .ok_or_else(|| "window end overflows usize".to_string())?;
+        if end > buffer_len {
+            return Err(format!(
+                "window ends at byte {end}, past the buffer of {buffer_len}"
+            ));
+        }
+        Ok(Self {
+            buffer_len,
+            offset,
+            pitch,
+            row_bytes,
+            rows,
+        })
+    }
+
+    /// Bytes in the whole buffer.
+    #[must_use]
+    pub const fn buffer_len(&self) -> usize {
+        self.buffer_len
+    }
+
+    /// The canary value of buffer byte `at`: a pattern that varies with the
+    /// position, so a stray write of a constant rarely leaves it intact.
+    #[must_use]
+    pub const fn canary(at: usize) -> u8 {
+        let low = at.to_le_bytes()[0];
+        let high = (at >> 8).to_le_bytes()[0];
+        (low.wrapping_mul(0x9d) ^ high.wrapping_mul(0x3b)) ^ 0x5a
+    }
+
+    /// The whole buffer filled with the canary pattern.
+    #[must_use]
+    pub fn filled(&self) -> Vec<u8> {
+        (0..self.buffer_len).map(Self::canary).collect()
+    }
+
+    /// Where byte `at` lies relative to the window, or `None` inside it.
+    fn outside(&self, at: usize) -> Option<String> {
+        if at < self.offset {
+            return Some("before the image".to_string());
+        }
+        let relative = at - self.offset;
+        let row = relative / self.pitch.max(1);
+        if row >= self.rows {
+            return Some("after the image".to_string());
+        }
+        (relative % self.pitch.max(1) >= self.row_bytes)
+            .then(|| format!("in the padding of row {row}"))
+    }
+
+    /// The window's rows of `buffer`, tightly packed.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `buffer` is shorter than the window's buffer.
+    #[must_use]
+    pub fn window_bytes(&self, buffer: &[u8]) -> Vec<u8> {
+        (0..self.rows)
+            .flat_map(|row| {
+                let start = self.offset + row * self.pitch;
+                buffer[start..start + self.row_bytes].iter().copied()
+            })
+            .collect()
+    }
+
+    /// What changed outside the window of `buffer`, which was
+    /// [`Self::filled`] before the decode: the number of changed bytes and
+    /// the first one, or `None` when every byte outside kept its canary.
+    #[must_use]
+    pub fn writes_outside(&self, buffer: &[u8]) -> Option<String> {
+        if buffer.len() != self.buffer_len {
+            return Some(format!(
+                "the buffer read back holds {} bytes, not {}",
+                buffer.len(),
+                self.buffer_len
+            ));
+        }
+        let mut changed = buffer
+            .iter()
+            .enumerate()
+            .filter(|&(at, &byte)| byte != Self::canary(at))
+            .filter_map(|(at, &byte)| self.outside(at).map(|place| (at, byte, place)));
+        let (at, byte, place) = changed.next()?;
+        Some(format!(
+            "changed bytes outside the destination window: {}, the first at buffer byte {at} ({place}): {byte} instead of canary {}",
+            1 + changed.count(),
+            Self::canary(at)
+        ))
+    }
+}
+
 /// The message part of an error label `[stage:]Variant(message)`, for
 /// telling whether two rejections have the same cause.
 fn label_message(label: &str) -> &str {
@@ -363,6 +497,10 @@ pub enum FindingKind {
     /// A valid image decoded in the same batch as a malformed one was wrong,
     /// missing, or failed where the CPU decodes it.
     BatchContamination,
+    /// A decode into caller-owned memory changed bytes outside the image
+    /// window it was given: before or after the image, or in the padding
+    /// past a row (see [`CanaryWindow`]).
+    OutOfBoundsWrite,
     /// The session held more device memory than the limit.
     DeviceMemory,
     /// The process resident set grew by more than the limit.
@@ -616,5 +754,75 @@ impl MalformedTally {
                 .sort_by_key(|(elapsed, _)| std::cmp::Reverse(*elapsed));
             self.slowest.truncate(EXAMPLES);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CanaryWindow;
+
+    /// Two rows of 3 bytes, 5 bytes apart, from byte 4 of a 16-byte buffer:
+    /// bytes 4..7 and 9..12 are the window.
+    fn window() -> CanaryWindow {
+        CanaryWindow::new(16, 4, 5, 3, 2).expect("the window fits")
+    }
+
+    #[test]
+    fn a_window_that_does_not_fit_its_buffer_is_refused() {
+        assert!(CanaryWindow::new(16, 4, 2, 3, 2).is_err());
+        assert!(CanaryWindow::new(11, 4, 5, 3, 2).is_err());
+        assert!(CanaryWindow::new(usize::MAX, 4, usize::MAX, 3, 3).is_err());
+        assert!(CanaryWindow::new(12, 4, 5, 3, 2).is_ok());
+    }
+
+    #[test]
+    fn writes_inside_the_window_are_not_findings_and_read_back_packed() {
+        let window = window();
+        let mut buffer = window.filled();
+        assert_eq!(window.writes_outside(&buffer), None);
+        for (at, value) in [(4, 1), (5, 2), (6, 3), (9, 4), (10, 5), (11, 6)] {
+            buffer[at] = value;
+        }
+        assert_eq!(window.writes_outside(&buffer), None);
+        assert_eq!(window.window_bytes(&buffer), [1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn a_write_before_after_or_between_rows_is_reported_with_its_place() {
+        let window = window();
+        for (at, place) in [
+            (3, "before the image"),
+            (7, "in the padding of row 0"),
+            (8, "in the padding of row 0"),
+            (12, "in the padding of row 1"),
+            (15, "after the image"),
+        ] {
+            let mut buffer = window.filled();
+            buffer[at] = !CanaryWindow::canary(at);
+            let detail = window
+                .writes_outside(&buffer)
+                .unwrap_or_else(|| panic!("byte {at} is outside the window"));
+            assert!(
+                detail.starts_with("changed bytes outside the destination window: 1,")
+                    && detail.contains(place),
+                "byte {at}: {detail}"
+            );
+        }
+        let mut buffer = window.filled();
+        buffer[0] ^= 1;
+        buffer[13] ^= 1;
+        let detail = window.writes_outside(&buffer).expect("two stray writes");
+        assert!(detail.contains("window: 2,"), "{detail}");
+        assert!(detail.contains("buffer byte 0"), "{detail}");
+        assert!(window.writes_outside(&buffer[..15]).is_some());
+    }
+
+    #[test]
+    fn the_canary_pattern_varies_with_the_position() {
+        let values = (0..256)
+            .map(CanaryWindow::canary)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert!(values.len() > 200, "{} distinct canary bytes", values.len());
+        assert_ne!(CanaryWindow::canary(0), CanaryWindow::canary(256));
     }
 }

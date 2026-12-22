@@ -169,12 +169,23 @@ lists every finding with its case id and fails. Without a device it fails
 rather than skips.
 
 A case id such as `j2k/gen-ht-rgb8-53/ht-scup/41` always regenerates the
-same bytes. These variables control a run:
+same bytes and the same request. In the Metal JPEG 2000 single-image test,
+the id picks a full, region, or half-size decode, and the output: the seed's
+format, RGBA8 for a colour seed, or, for a full decode, `decode_into_metal`
+into a buffer filled with a canary pattern around the destination. A
+destination that is a row or column short, or misaligned, must be refused,
+and a changed byte outside the destination's rows is a finding. A separate
+ignored test, `banded::explicit_metal_banded_output_survives_malformed_inputs`,
+decodes mutations of two tiled images whose output is over 512 MiB, which
+Metal keeps in several buffers; it needs about 4 GiB of host memory.
+
+These variables control a run:
 
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `J2K_MALFORMED_CASE` | | Run only these comma-separated case ids |
 | `J2K_MALFORMED_CASES` | 2,000 single-image, 800 batch | Cases per test |
+| `J2K_MALFORMED_BANDED_CASES` | 32 | Cases of the Metal test of outputs over 512 MiB |
 | `J2K_MALFORMED_DUMP_DIR` | | Write the bytes of each case with a finding here |
 | `J2K_MALFORMED_TIMEOUT_SECS` | 30 | Longer calls are timeouts; the run abandons the call, starts a new session, and stops after three |
 | `J2K_MALFORMED_SLOW_SECS` | 5 | Longer GPU calls that still return are findings |

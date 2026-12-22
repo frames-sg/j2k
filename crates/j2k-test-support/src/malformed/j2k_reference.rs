@@ -157,20 +157,40 @@ pub fn seed_set() -> Arc<SeedSet> {
     })
 }
 
-/// The cases of a run: the ids `J2K_MALFORMED_CASE` names, or a generated
-/// schedule. A generated schedule also holds the regression cases, whose
-/// indices lie past the default counts.
+/// The cases of a run over `seeds`: the ids of `J2K_MALFORMED_CASE` that
+/// `keep` accepts, or `config.cases` generated cases when none are set.
+pub fn select_where(
+    config: &MalformedConfig,
+    seeds: &[J2kSeed],
+    keep: impl Fn(&str) -> bool,
+) -> Vec<MalformedCase> {
+    let mut config = config.clone();
+    if !config.only.is_empty() {
+        config.only.retain(|id| keep(id));
+        if config.only.is_empty() {
+            return Vec::new();
+        }
+    }
+    select_cases(
+        &config,
+        "j2k",
+        |count| j2k_cases(seeds, count),
+        |id| j2k_case_by_id(seeds, id),
+    )
+}
+
+/// [`select_where`] over a seed set. A generated schedule also holds the
+/// regression cases, whose indices lie past the default counts.
 ///
 /// # Panics
 ///
 /// Panics if a regression case names a seed that isn't in `seeds`.
-pub fn select(config: &MalformedConfig, seeds: &SeedSet) -> Vec<MalformedCase> {
-    let mut cases = select_cases(
-        config,
-        "j2k",
-        |count| j2k_cases(&seeds.mutation_seeds, count),
-        |id| j2k_case_by_id(&seeds.mutation_seeds, id),
-    );
+pub fn select_from(
+    config: &MalformedConfig,
+    seeds: &SeedSet,
+    keep: impl Fn(&str) -> bool,
+) -> Vec<MalformedCase> {
+    let mut cases = select_where(config, &seeds.mutation_seeds, keep);
     if config.only.is_empty() {
         let regressions = j2k_regression_cases(&seeds.mutation_seeds);
         assert_eq!(
@@ -185,6 +205,15 @@ pub fn select(config: &MalformedConfig, seeds: &SeedSet) -> Vec<MalformedCase> {
         }
     }
     cases
+}
+
+/// Every case of a run over a seed set (see [`select_from`]).
+///
+/// # Panics
+///
+/// Panics if a regression case names a seed that isn't in `seeds`.
+pub fn select(config: &MalformedConfig, seeds: &SeedSet) -> Vec<MalformedCase> {
+    select_from(config, seeds, |_| true)
 }
 
 /// The `rect.w` x `rect.h` pixels at the start of `out`, whose rows are

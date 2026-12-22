@@ -58,8 +58,9 @@ pub use j2k::{
 };
 pub use jpeg::{jpeg_case_by_id, jpeg_cases, JpegLayout, JpegMutation, JpegSeed, JpegSegment};
 pub use report::{
-    first_difference, CaseReport, CpuOutput, CpuReference, DecodeOutcome, DeviceMemory, ErrorStage,
-    Finding, FindingKind, GpuOutput, MalformedTally, Parity, SeedExclusion, SeedReach,
+    first_difference, CanaryWindow, CaseReport, CpuOutput, CpuReference, DecodeOutcome,
+    DeviceMemory, ErrorStage, Finding, FindingKind, GpuOutput, MalformedTally, Parity,
+    SeedExclusion, SeedReach,
 };
 #[cfg(feature = "j2k-native-fixtures")]
 pub use seeds::generated_j2k_seed_bytes;
