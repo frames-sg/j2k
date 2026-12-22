@@ -84,7 +84,7 @@ reviews:
     hidden_count: 704
     hidden_fingerprint: "fnv1a64:da41084853c0925c"
     rationale: "The public signatures match v0.15.0."
-    hidden_rationale: "The native encoder and transcoder share option validation. GPU adapters use the native reversible-transform exactness check. Prepared CPU batches use retained code-block ranges for native grayscale and RGB reconstruction and share workspace planning for whole and cropped outputs. The facade reads codestream and original file metadata from the parsed image. Planning and execution share parsed tile headers through a scoped tile operation, and device adapters share the inverse wavelet input windows."
+    hidden_rationale: "The native encoder and transcoder share option validation. GPU adapters use the native reversible-transform exactness check. Prepared CPU batches use retained code-block ranges for native grayscale and RGB reconstruction and share workspace planning for whole and cropped outputs. The facade reads codestream and original file metadata from the parsed image. Planning and execution share parsed tile headers through a scoped tile operation, and device adapters share the inverse wavelet input windows. Row sinks can take rows as integers beside their level shift, which saves the facade a conversion."
   j2k-jpeg:
     removed_fingerprint: "none"
     added_fingerprint: "none"

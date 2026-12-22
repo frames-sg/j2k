@@ -29,6 +29,25 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- Lossless 12- and 16-bit HTJ2K grayscale images, such as CT and radiograph
+  series, decode faster on the CPU. When the header shows that every value of
+  the inverse wavelet transform fits a 32-bit integer, it runs in integers,
+  and 8- and 16-bit gray output takes the samples without a conversion. On an
+  Apple M5 Max, 512×512 12-bit slices decode 4% faster on one thread and 11%
+  faster with 18, and 16-bit images 4-5% and 2-7%. Decoded pixels are
+  unchanged.
+
+- Lossless 8-bit RGB HTJ2K images decode 9-13% faster on an Apple M5 Max, and
+  a single 8-megapixel image spread over 18 threads 6% faster.
+  Code blocks of 8-bit images decode their samples in 16-bit SIMD lanes. When
+  one thread decodes an image, as each image of a batch is, its last wavelet
+  level, colour transform and RGB8 output also run in 16-bit integers.
+  Decoded pixels are unchanged.
+
+- On x86-64, HTJ2K code blocks of 8-bit images decode all their codewords
+  before their samples, and images that decode on one thread each zero only
+  the wavelet coefficients no code block covers. Decoded pixels are unchanged.
+
 - Full-image decoding can reuse the tile headers read to choose its output
   path. Metal can also share the headers across adjacent tile groups. The
   decoder releases the metadata at the end of the operation.
