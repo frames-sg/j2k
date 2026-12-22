@@ -219,16 +219,17 @@ pub(crate) fn decode_segments_validated_with_scratch_for_phase<const PHASE_LIMIT
     )
 }
 
+/// Whether an HT code-block has passes to decode, after checking its
+/// bitplane and pass counts as `decode::ht_code_block_has_decodable_passes`
+/// does, so every route accepts the same blocks. A band with no bitplanes
+/// holds nothing to decode, but under `strict` a block in it that claims
+/// missing bitplanes or coding passes is still an error.
 pub(super) fn validate_combined_decode(
     missing_bit_planes: u8,
     total_bitplanes: u8,
     number_of_coding_passes: u8,
     strict: bool,
 ) -> Result<bool> {
-    if total_bitplanes == 0 {
-        return Ok(false);
-    }
-
     if total_bitplanes > 31 {
         bail!(DecodingError::TooManyBitplanes);
     }

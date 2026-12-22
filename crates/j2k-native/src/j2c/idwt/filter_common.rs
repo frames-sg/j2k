@@ -36,34 +36,32 @@ pub(super) fn periodic_symmetric_extension_right(
     }
 }
 
-/// Equation (F-5) of the reversible 5-3 synthesis on integer-valued samples:
-/// `s - floor((left + right + 2) / 4)`, computed in integer arithmetic.
+/// Equation (F-5) of the reversible 5-3 synthesis,
+/// `s - floor((left + right + 2) / 4)`, with the sum rounded in `f32` as the
+/// SIMD lanes and the GPU kernels round it.
 ///
-/// The `f32` decode path holds integer-valued 5-3 coefficients, so integer
-/// operations give the exact result without floor or fused multiply-add
-/// instructions. Baseline x86-64 has neither, and each is a library call
-/// there.
+/// The neighbors are integers unless the component uses scalar quantization
+/// with the 5-3 filter, which dequantizes them to fractions; the floor
+/// applies to the whole sum (T.800 F.3.8.1), so truncating each neighbor to
+/// an integer first would change the result. The callers run inside a SIMD
+/// dispatch, so the floor is an instruction wherever the CPU has one (see
+/// `crate::math`).
 #[expect(
     clippy::inline_always,
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    reason = "inlined into the scalar 5-3 lifting loops; integer-valued f32 samples convert to i64 exactly, and the lifted sample is integer-valued in the same f32 range"
+    reason = "inlined into the scalar 5-3 lifting loops"
 )]
 #[inline(always)]
 pub(super) fn reversible_53_predict(s: f32, left: f32, right: f32) -> f32 {
-    s - ((left as i64 + right as i64 + 2) >> 2) as f32
+    s - crate::math::floor_f32((left + right + 2.0) * 0.25)
 }
 
-/// Equation (F-6) of the reversible 5-3 synthesis on integer-valued samples:
-/// `s + floor((left + right) / 2)`, computed in integer arithmetic as
-/// [`reversible_53_predict`] is.
+/// Equation (F-6) of the reversible 5-3 synthesis,
+/// `s + floor((left + right) / 2)`, rounded as [`reversible_53_predict`] is.
 #[expect(
     clippy::inline_always,
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    reason = "inlined into the scalar 5-3 lifting loops; integer-valued f32 samples convert to i64 exactly, and the lifted sample is integer-valued in the same f32 range"
+    reason = "inlined into the scalar 5-3 lifting loops"
 )]
 #[inline(always)]
 pub(super) fn reversible_53_update(s: f32, left: f32, right: f32) -> f32 {
-    s + ((left as i64 + right as i64) >> 1) as f32
+    s + crate::math::floor_half_sum_f32(left, right)
 }

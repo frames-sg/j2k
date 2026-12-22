@@ -598,10 +598,14 @@ fn segment_and_strict_validation_errors_remain_exact_and_non_mutating() {
         refinement: &[],
     };
     let mut decoded = [0xDEAD_BEEFu32];
+    // A band with no bitplanes is checked like any other: a block in it
+    // that claims missing bitplanes or passes is malformed.
     let invalid_cases = [
         (0, 32, 1, DecodingError::TooManyBitplanes),
         (2, 1, 1, DecodingError::InvalidBitplaneCount),
         (0, 1, 2, DecodingError::TooManyCodingPasses),
+        (16, 0, 1, DecodingError::InvalidBitplaneCount),
+        (0, 0, 1, DecodingError::TooManyCodingPasses),
     ];
 
     for (missing, total, passes, expected) in invalid_cases {
