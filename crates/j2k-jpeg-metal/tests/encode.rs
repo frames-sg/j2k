@@ -1,7 +1,6 @@
 use j2k_core::CodecError;
 #[cfg(target_os = "macos")]
-use j2k_jpeg::DecodeRequest;
-use j2k_jpeg::JpegBackend;
+use j2k_jpeg::{DecodeRequest, JpegBackend};
 use j2k_test_support::jpeg_encode_reference::encode_classification_cases;
 
 #[cfg(target_os = "macos")]
