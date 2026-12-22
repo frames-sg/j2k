@@ -1,22 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-pub(crate) use j2k_cuda_runtime::CudaContext;
+pub(crate) use j2k_cuda_runtime::{ensure_context_ownership, CudaContext};
 
 use crate::{error::CudaError, J2kCudaEngine};
 use std::ops::Range;
-
-pub(crate) fn ensure_context_ownership(
-    matches_context: impl IntoIterator<Item = bool>,
-    mismatch_message: &'static str,
-) -> Result<(), CudaError> {
-    if matches_context.into_iter().all(|matches| matches) {
-        Ok(())
-    } else {
-        Err(CudaError::InvalidArgument {
-            message: mismatch_message.to_string(),
-        })
-    }
-}
 
 pub(crate) fn cuda_idwt_trace_enabled() -> bool {
     std::env::var_os("J2K_CUDA_IDWT_TRACE").is_some()
@@ -114,6 +101,21 @@ impl J2kCudaEngine<'_> {
     ) -> Result<j2k_cuda_runtime::CudaDeviceBuffer, CudaError> {
         self.context
             .copy_device_range_to_device_with_kernel(src, range)
+    }
+
+    pub(crate) fn launch_kernel_in_mode(
+        &self,
+        spec: j2k_cuda_runtime::CudaKernelSpec,
+        geometry: j2k_cuda_runtime::CudaLaunchGeometry,
+        params: &mut [*mut std::ffi::c_void],
+        mode: crate::execution::CudaLaunchMode,
+    ) -> Result<(), CudaError> {
+        match mode {
+            crate::execution::CudaLaunchMode::Sync => self.launch_kernel(spec, geometry, params),
+            crate::execution::CudaLaunchMode::Async => {
+                self.launch_kernel_async(spec, geometry, params)
+            }
+        }
     }
 
     pub(crate) fn launch_kernel(

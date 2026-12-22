@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use super::batch_plan::{NativeSampleStorage, StoreBatchPlan};
+
 mod validation;
 
-use validation::{validate_external, validate_targets, NativeRgbaBatchPlan};
+use crate::j2k_decode::store_launch::BatchStoreKernel;
+use validation::{validate_external, validate_targets};
 
 use crate::{
     allocation::HostPhaseBudget,
     bytes::store_rgba_native_batch_jobs_as_bytes,
     error::CudaError,
-    execution::{CudaExecutionStats, CudaKernelContiguousBatchOutput},
+    execution::CudaKernelContiguousBatchOutput,
     memory::{CudaDeviceBuffer, CudaDeviceBufferRange, CudaExternalDeviceBufferViewMut},
 };
 
@@ -17,30 +20,6 @@ use crate::j2k_decode::types::{CudaJ2kStoreRgbaNativeBatchJob, CudaJ2kStoreRgbaN
 
 const RGBA_CHANNELS: usize = 4;
 
-#[derive(Clone, Copy)]
-enum NativeRgbaStorage {
-    U8,
-    U16,
-    I16,
-}
-
-impl NativeRgbaStorage {
-    const fn bytes_per_sample(self) -> usize {
-        match self {
-            Self::U8 => std::mem::size_of::<u8>(),
-            Self::U16 => std::mem::size_of::<u16>(),
-            Self::I16 => std::mem::size_of::<i16>(),
-        }
-    }
-
-    const fn max_precision(self) -> u32 {
-        match self {
-            Self::U8 => 8,
-            Self::U16 | Self::I16 => 16,
-        }
-    }
-}
-
 impl crate::J2kCudaEngine<'_> {
     /// Store exact-native RGBA U8 into one codec-owned allocation.
     #[doc(hidden)]
@@ -48,7 +27,7 @@ impl crate::J2kCudaEngine<'_> {
         &self,
         targets: &[CudaJ2kStoreRgbaNativeTarget<'_>],
     ) -> Result<CudaKernelContiguousBatchOutput, CudaError> {
-        self.store_rgba_native_batch(targets, NativeRgbaStorage::U8)
+        self.store_rgba_native_batch(targets, NativeSampleStorage::U8)
     }
 
     /// Store exact-native RGBA U16 into one codec-owned allocation.
@@ -57,7 +36,7 @@ impl crate::J2kCudaEngine<'_> {
         &self,
         targets: &[CudaJ2kStoreRgbaNativeTarget<'_>],
     ) -> Result<CudaKernelContiguousBatchOutput, CudaError> {
-        self.store_rgba_native_batch(targets, NativeRgbaStorage::U16)
+        self.store_rgba_native_batch(targets, NativeSampleStorage::U16)
     }
 
     /// Store exact-native signed RGBA I16 into one codec-owned allocation.
@@ -66,7 +45,7 @@ impl crate::J2kCudaEngine<'_> {
         &self,
         targets: &[CudaJ2kStoreRgbaNativeTarget<'_>],
     ) -> Result<CudaKernelContiguousBatchOutput, CudaError> {
-        self.store_rgba_native_batch(targets, NativeRgbaStorage::I16)
+        self.store_rgba_native_batch(targets, NativeSampleStorage::I16)
     }
 
     /// Enqueue exact-native RGBA U8 into one codec-owned allocation.
@@ -82,7 +61,7 @@ impl crate::J2kCudaEngine<'_> {
         ),
         CudaError,
     > {
-        self.enqueue_owned_rgba_native_batch(targets, NativeRgbaStorage::U8)
+        self.enqueue_owned_rgba_native_batch(targets, NativeSampleStorage::U8)
     }
 
     /// Enqueue exact-native RGBA U16 into one codec-owned allocation.
@@ -98,7 +77,7 @@ impl crate::J2kCudaEngine<'_> {
         ),
         CudaError,
     > {
-        self.enqueue_owned_rgba_native_batch(targets, NativeRgbaStorage::U16)
+        self.enqueue_owned_rgba_native_batch(targets, NativeSampleStorage::U16)
     }
 
     /// Enqueue exact-native signed RGBA I16 into one codec-owned allocation.
@@ -114,35 +93,22 @@ impl crate::J2kCudaEngine<'_> {
         ),
         CudaError,
     > {
-        self.enqueue_owned_rgba_native_batch(targets, NativeRgbaStorage::I16)
+        self.enqueue_owned_rgba_native_batch(targets, NativeSampleStorage::I16)
     }
 
     fn store_rgba_native_batch(
         &self,
         targets: &[CudaJ2kStoreRgbaNativeTarget<'_>],
-        storage: NativeRgbaStorage,
+        storage: NativeSampleStorage,
     ) -> Result<CudaKernelContiguousBatchOutput, CudaError> {
         let (output, ranges, queued) = self.enqueue_owned_rgba_native_batch(targets, storage)?;
-        let execution = match queued.finish() {
-            Ok(execution) => execution,
-            Err(error) => {
-                if error.completion_is_uncertain() {
-                    core::mem::forget(output);
-                }
-                return Err(error);
-            }
-        };
-        Ok(CudaKernelContiguousBatchOutput {
-            output,
-            ranges,
-            execution,
-        })
+        queued.finish_owned(output, ranges)
     }
 
     fn enqueue_owned_rgba_native_batch(
         &self,
         targets: &[CudaJ2kStoreRgbaNativeTarget<'_>],
-        storage: NativeRgbaStorage,
+        storage: NativeSampleStorage,
     ) -> Result<
         (
             CudaDeviceBuffer,
@@ -167,7 +133,7 @@ impl crate::J2kCudaEngine<'_> {
         destination: &mut CudaExternalDeviceBufferViewMut<'_>,
     ) -> Result<(Vec<CudaDeviceBufferRange>, CudaQueuedJ2kStoreBatch), CudaError> {
         // SAFETY: forwarded lifetime and exclusivity contract.
-        unsafe { self.enqueue_external_rgba_native(targets, destination, NativeRgbaStorage::U8) }
+        unsafe { self.enqueue_external_rgba_native(targets, destination, NativeSampleStorage::U8) }
     }
 
     /// Enqueue RGBA U16 into validated caller-owned CUDA storage.
@@ -178,7 +144,7 @@ impl crate::J2kCudaEngine<'_> {
         destination: &mut CudaExternalDeviceBufferViewMut<'_>,
     ) -> Result<(Vec<CudaDeviceBufferRange>, CudaQueuedJ2kStoreBatch), CudaError> {
         // SAFETY: forwarded lifetime and exclusivity contract.
-        unsafe { self.enqueue_external_rgba_native(targets, destination, NativeRgbaStorage::U16) }
+        unsafe { self.enqueue_external_rgba_native(targets, destination, NativeSampleStorage::U16) }
     }
 
     /// Enqueue signed RGBA I16 into validated caller-owned CUDA storage.
@@ -189,14 +155,14 @@ impl crate::J2kCudaEngine<'_> {
         destination: &mut CudaExternalDeviceBufferViewMut<'_>,
     ) -> Result<(Vec<CudaDeviceBufferRange>, CudaQueuedJ2kStoreBatch), CudaError> {
         // SAFETY: forwarded lifetime and exclusivity contract.
-        unsafe { self.enqueue_external_rgba_native(targets, destination, NativeRgbaStorage::I16) }
+        unsafe { self.enqueue_external_rgba_native(targets, destination, NativeSampleStorage::I16) }
     }
 
     unsafe fn enqueue_external_rgba_native(
         &self,
         targets: &[CudaJ2kStoreRgbaNativeTarget<'_>],
         destination: &mut CudaExternalDeviceBufferViewMut<'_>,
-        storage: NativeRgbaStorage,
+        storage: NativeSampleStorage,
     ) -> Result<(Vec<CudaDeviceBufferRange>, CudaQueuedJ2kStoreBatch), CudaError> {
         let plan = validate_targets(self.context, targets, storage)?;
         let output_base = validate_external(self.context, destination, &plan, storage)?;
@@ -208,82 +174,41 @@ impl crate::J2kCudaEngine<'_> {
     unsafe fn enqueue_rgba_native(
         &self,
         targets: &[CudaJ2kStoreRgbaNativeTarget<'_>],
-        plan: &NativeRgbaBatchPlan,
+        plan: &StoreBatchPlan,
         output_base: u64,
-        storage: NativeRgbaStorage,
+        storage: NativeSampleStorage,
     ) -> Result<CudaQueuedJ2kStoreBatch, CudaError> {
         if plan.active_count == 0 {
-            return Ok(CudaQueuedJ2kStoreBatch {
-                completion: None,
-                jobs: None,
-                execution: CudaExecutionStats::default(),
-            });
+            return Ok(CudaQueuedJ2kStoreBatch::empty());
         }
         let mut budget = HostPhaseBudget::new("CUDA exact-native RGBA batch job metadata");
         let mut jobs = budget.try_vec_with_capacity(plan.active_count)?;
-        for (target, item) in targets.iter().zip(&plan.items) {
-            if !item.active {
-                continue;
-            }
-            let range = plan.ranges[item.range_index];
-            let offset = u64::try_from(range.offset)
-                .map_err(|_| CudaError::LengthTooLarge { len: range.offset })?;
+        for entry in plan.active_targets(targets, output_base) {
+            let (target, output_ptr) = entry?;
             jobs.push(CudaJ2kStoreRgbaNativeBatchJob {
                 plane0_ptr: target.plane0.device_ptr(),
                 plane1_ptr: target.plane1.device_ptr(),
                 plane2_ptr: target.plane2.device_ptr(),
                 plane3_ptr: target.plane3.device_ptr(),
-                output_ptr: output_base
-                    .checked_add(offset)
-                    .ok_or(CudaError::LengthTooLarge { len: usize::MAX })?,
+                output_ptr,
                 job: target.job,
                 reserved_tail: 0,
             });
         }
-        let jobs = self.upload(store_rgba_native_batch_jobs_as_bytes(&jobs))?;
-        let launch = match storage {
-            // SAFETY: validated targets and the uploaded descriptor owner stay
-            // live until the recorded completion event is retired below.
-            NativeRgbaStorage::U8 => unsafe {
-                self.launch_j2k_store_rgba8_native_batch_enqueue(
-                    &jobs,
-                    plan.max_pixels,
-                    plan.active_count,
-                )
-            },
-            // SAFETY: the same validated ownership and completion contract
-            // applies to the two-byte unsigned store entrypoint.
-            NativeRgbaStorage::U16 => unsafe {
-                self.launch_j2k_store_rgba16_native_batch_enqueue(
-                    &jobs,
-                    plan.max_pixels,
-                    plan.active_count,
-                )
-            },
-            // SAFETY: the same validated ownership and completion contract
-            // applies to the two-byte signed store entrypoint.
-            NativeRgbaStorage::I16 => unsafe {
-                self.launch_j2k_store_rgbai16_native_batch_enqueue(
-                    &jobs,
-                    plan.max_pixels,
-                    plan.active_count,
-                )
-            },
+        let kernel = match storage {
+            NativeSampleStorage::U8 => BatchStoreKernel::Rgba8Native,
+            NativeSampleStorage::U16 => BatchStoreKernel::Rgba16Native,
+            NativeSampleStorage::I16 => BatchStoreKernel::RgbaI16Native,
         };
-        if let Err(error) = launch {
-            return self.synchronize_then_error(error);
+        // SAFETY: these records match the selected native kernel; the caller
+        // retains the planes and destination until completion.
+        unsafe {
+            self.enqueue_store_descriptors(
+                kernel,
+                store_rgba_native_batch_jobs_as_bytes(&jobs),
+                plan.max_pixels,
+                plan.active_count,
+            )
         }
-        let completion = match self.create_event().and_then(|event| {
-            event.record_default_stream()?;
-            Ok(event)
-        }) {
-            Ok(completion) => completion,
-            Err(error) => return self.synchronize_then_error(error),
-        };
-        Ok(CudaQueuedJ2kStoreBatch {
-            completion: Some(completion),
-            jobs: Some(jobs),
-            execution: CudaExecutionStats::new(1, 0, 1, false),
-        })
     }
 }

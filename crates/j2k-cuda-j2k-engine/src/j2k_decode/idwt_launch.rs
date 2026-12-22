@@ -102,10 +102,7 @@ impl crate::J2kCudaEngine<'_> {
                 height,
                 channels: 1,
             })?;
-        match mode {
-            CudaLaunchMode::Sync => self.launch_kernel(function, geometry, &mut params),
-            CudaLaunchMode::Async => self.launch_kernel_async(function, geometry, &mut params),
-        }
+        self.launch_kernel_in_mode(function, geometry, &mut params, mode)
     }
 
     pub(in crate::j2k_decode) fn launch_j2k_idwt_interleave_horizontal_multi_ptr(
@@ -184,10 +181,7 @@ impl crate::J2kCudaEngine<'_> {
         let mut params = cuda_kernel_params!(output_ptr, job_ptr);
         let geometry =
             j2k_forward_rct_launch_geometry(rows).ok_or(CudaError::LengthTooLarge { len: rows })?;
-        match mode {
-            CudaLaunchMode::Sync => self.launch_kernel(function, geometry, &mut params),
-            CudaLaunchMode::Async => self.launch_kernel_async(function, geometry, &mut params),
-        }
+        self.launch_kernel_in_mode(function, geometry, &mut params, mode)
     }
 
     pub(in crate::j2k_decode) fn launch_j2k_idwt_vertical(
@@ -204,10 +198,7 @@ impl crate::J2kCudaEngine<'_> {
         let mut params = cuda_kernel_params!(output_ptr, job_ptr);
         let geometry = j2k_forward_rct_launch_geometry(columns)
             .ok_or(CudaError::LengthTooLarge { len: columns })?;
-        match mode {
-            CudaLaunchMode::Sync => self.launch_kernel(function, geometry, &mut params),
-            CudaLaunchMode::Async => self.launch_kernel_async(function, geometry, &mut params),
-        }
+        self.launch_kernel_in_mode(function, geometry, &mut params, mode)
     }
 
     pub(in crate::j2k_decode) fn launch_j2k_idwt_vertical_multi_ptr(

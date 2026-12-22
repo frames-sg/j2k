@@ -17,90 +17,107 @@ use crate::{
 };
 
 use super::{
-    planning::{htj2k_encode_compact_jobs, htj2k_encode_compact_jobs_multi_input},
+    planning::compact::{htj2k_encode_compact_jobs_impl, Htj2kCompactPlanJob},
     types::{
-        CudaHtj2kEncodeCodeblocksLaunch, CudaHtj2kEncodeKernelJob,
+        CudaHtj2kEncodeCodeblocksLaunch, CudaHtj2kEncodeCompactJob, CudaHtj2kEncodeKernelJob,
         CudaHtj2kEncodeMultiInputKernelJob, CudaHtj2kEncodeMultiInputLaunch,
         CudaHtj2kEncodeResources, CudaHtj2kEncodeStageTimings, CudaHtj2kEncodeStatus,
         CudaHtj2kEncodedCodeBlock, CudaHtj2kEncodedCodeBlocks,
     },
 };
 
+struct EncodeCompletion {
+    host_budget: HostPhaseBudget,
+    statuses: Vec<CudaHtj2kEncodeStatus>,
+    compact_jobs: Vec<CudaHtj2kEncodeCompactJob>,
+    output: Vec<u8>,
+    compact_dispatched: bool,
+    stage_timings: CudaHtj2kEncodeStageTimings,
+}
+
+#[derive(Clone, Copy)]
+struct CompletionLabels {
+    phase: &'static str,
+    encode: &'static str,
+    status_readback: &'static str,
+    compact: &'static str,
+    output_readback: &'static str,
+    status_kernel: &'static str,
+}
+
+#[derive(Clone, Copy)]
+struct CompletionRequest<'a, J> {
+    kernel_jobs: &'a [J],
+    kernel_jobs_capacity: usize,
+    caller_live_host_bytes: usize,
+    pool: &'a CudaBufferPool,
+    jobs_bytes: &'a [u8],
+    labels: CompletionLabels,
+}
+
 impl crate::J2kCudaEngine<'_> {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "pooled HT encode keeps CUDA buffer lifetimes, compaction, and timings atomic"
-    )]
-    pub(super) fn encode_htj2k_kernel_jobs_device_with_resources_and_pool(
+    fn complete_encode<J: Htj2kCompactPlanJob>(
         &self,
-        coefficient_buffer: &CudaDeviceBuffer,
-        kernel_jobs: &[CudaHtj2kEncodeKernelJob],
-        kernel_jobs_capacity: usize,
-        caller_live_host_bytes: usize,
-        resources: &CudaHtj2kEncodeResources,
-        pool: &CudaBufferPool,
-    ) -> Result<CudaHtj2kEncodedCodeBlocks, CudaError> {
+        request: &CompletionRequest<'_, J>,
+        launch: impl FnOnce(
+            &CudaDeviceBuffer,
+            &CudaDeviceBuffer,
+            &CudaDeviceBuffer,
+        ) -> Result<(), CudaError>,
+    ) -> Result<EncodeCompletion, CudaError> {
+        let kernel_jobs = request.kernel_jobs;
+        let kernel_jobs_capacity = request.kernel_jobs_capacity;
+        let caller_live_host_bytes = request.caller_live_host_bytes;
+        let pool = request.pool;
+        let jobs_bytes = request.jobs_bytes;
+        let labels = request.labels;
         let output_bytes = kernel_jobs
             .last()
             .map(|job| {
-                (job.output_offset as usize)
-                    .checked_add(job.output_capacity as usize)
+                (job.output_offset() as usize)
+                    .checked_add(job.output_capacity() as usize)
                     .ok_or(CudaError::LengthTooLarge { len: usize::MAX })
             })
             .transpose()?
             .unwrap_or(0);
-
-        let jobs_buffer = pool.upload(htj2k_encode_jobs_as_bytes(kernel_jobs))?;
+        let jobs_buffer = pool.upload(jobs_bytes)?;
         let output_buffer = pool.take(output_bytes)?;
         let status_buffer = pool.take(htj2k_encode_statuses_byte_len(kernel_jobs.len())?)?;
-        let mut host_budget = HostPhaseBudget::with_live_bytes(
-            "CUDA HTJ2K code-block completion",
-            caller_live_host_bytes,
-        )?;
-        host_budget.account_capacity::<CudaHtj2kEncodeKernelJob>(kernel_jobs_capacity)?;
+        let mut host_budget =
+            HostPhaseBudget::with_live_bytes(labels.phase, caller_live_host_bytes)?;
+        host_budget.account_capacity::<J>(kernel_jobs_capacity)?;
         let mut statuses =
             host_budget.try_vec_filled(kernel_jobs.len(), CudaHtj2kEncodeStatus::default())?;
 
-        // The status readback below blocks behind the queued kernel on the
-        // default stream, so the kernel needs no wait of its own; every
-        // buffer it touches lives until this function returns.
-        let ht_encode = self.queue_timed_stage("j2k.htj2k.encode.codeblocks", || {
-            self.launch_htj2k_encode_codeblocks(&CudaHtj2kEncodeCodeblocksLaunch {
-                coefficients: coefficient_buffer,
-                output: pooled_device_buffer(&output_buffer)?,
-                jobs: pooled_device_buffer(&jobs_buffer)?,
-                tables: resources.launch_tables(),
-                statuses: pooled_device_buffer(&status_buffer)?,
-                job_count: kernel_jobs.len(),
-            })
+        let encode = self.queue_timed_stage(labels.encode, || {
+            launch(
+                pooled_device_buffer(&output_buffer)?,
+                pooled_device_buffer(&jobs_buffer)?,
+                pooled_device_buffer(&status_buffer)?,
+            )
         })?;
-        let ((), status_readback_us) = self.time_default_stream_named_us(
-            "j2k.htj2k.encode.codeblocks.status_readback",
-            || {
+        let ((), status_readback_us) =
+            self.time_default_stream_named_us(labels.status_readback, || {
                 status_buffer.copy_to_host(htj2k_encode_statuses_as_bytes_mut(&mut statuses))?;
                 if let Some(status) = statuses.iter().copied().find(|status| !status.is_ok()) {
                     return Err(CudaError::KernelStatus {
-                        kernel: "j2k_htj2k_encode_codeblocks",
+                        kernel: labels.status_kernel,
                         code: status.code,
                         detail: status.detail,
                     });
                 }
                 Ok(())
-            },
-        )?;
-        let ht_encode_us = ht_encode.elapsed_us()?;
+            })?;
+        let ht_encode_us = encode.elapsed_us()?;
 
         let (compact_jobs, compact_output_bytes) =
-            htj2k_encode_compact_jobs(&statuses, kernel_jobs, &mut host_budget)?;
+            htj2k_encode_compact_jobs_impl(&statuses, kernel_jobs, &mut host_budget)?;
         let compact_output_buffer = pool.take(compact_output_bytes)?;
         let compact_dispatched = compact_output_bytes != 0;
-        // The output readback blocks behind the queued compaction, and the
-        // compaction jobs buffer is held until then: a pooled buffer must not
-        // return to the pool while queued work still reads it.
         let compact = if compact_dispatched {
             let compact_jobs_buffer =
                 pool.upload(htj2k_encode_compact_jobs_as_bytes(&compact_jobs))?;
-            let timing = self.queue_timed_stage("j2k.htj2k.encode.codeblocks.compact", || {
+            let timing = self.queue_timed_stage(labels.compact, || {
                 self.launch_htj2k_compact_codeblocks(
                     pooled_device_buffer(&output_buffer)?,
                     pooled_device_buffer(&compact_output_buffer)?,
@@ -112,19 +129,16 @@ impl crate::J2kCudaEngine<'_> {
         } else {
             None
         };
-        let (output, output_readback_us) = if compact_output_bytes == 0 {
-            (Vec::new(), 0)
+        let (output, output_readback_us) = if compact_dispatched {
+            self.time_default_stream_named_us(labels.output_readback, || {
+                copy_pooled_bytes_to_vec_uninit_with_budget(
+                    &compact_output_buffer,
+                    compact_output_bytes,
+                    &mut host_budget,
+                )
+            })?
         } else {
-            self.time_default_stream_named_us(
-                "j2k.htj2k.encode.codeblocks.output_readback",
-                || {
-                    copy_pooled_bytes_to_vec_uninit_with_budget(
-                        &compact_output_buffer,
-                        compact_output_bytes,
-                        &mut host_budget,
-                    )
-                },
-            )?
+            (Vec::new(), 0)
         };
         let compact_us = match compact {
             Some((compact_jobs_buffer, timing)) => {
@@ -133,6 +147,67 @@ impl crate::J2kCudaEngine<'_> {
             }
             None => 0,
         };
+        Ok(EncodeCompletion {
+            host_budget,
+            statuses,
+            compact_jobs,
+            output,
+            compact_dispatched,
+            stage_timings: CudaHtj2kEncodeStageTimings::from_parts(
+                ht_encode_us,
+                status_readback_us,
+                compact_us,
+                output_readback_us,
+            ),
+        })
+    }
+}
+
+impl crate::J2kCudaEngine<'_> {
+    pub(super) fn encode_htj2k_kernel_jobs_device_with_resources_and_pool(
+        &self,
+        coefficient_buffer: &CudaDeviceBuffer,
+        kernel_jobs: &[CudaHtj2kEncodeKernelJob],
+        kernel_jobs_capacity: usize,
+        caller_live_host_bytes: usize,
+        resources: &CudaHtj2kEncodeResources,
+        pool: &CudaBufferPool,
+    ) -> Result<CudaHtj2kEncodedCodeBlocks, CudaError> {
+        let EncodeCompletion {
+            mut host_budget,
+            statuses,
+            compact_jobs,
+            output,
+            compact_dispatched,
+            stage_timings,
+        } = self.complete_encode(
+            &CompletionRequest {
+                kernel_jobs,
+                kernel_jobs_capacity,
+                caller_live_host_bytes,
+                pool,
+                jobs_bytes: htj2k_encode_jobs_as_bytes(kernel_jobs),
+                labels: CompletionLabels {
+                    phase: "CUDA HTJ2K code-block completion",
+                    encode: "j2k.htj2k.encode.codeblocks",
+                    status_readback: "j2k.htj2k.encode.codeblocks.status_readback",
+                    compact: "j2k.htj2k.encode.codeblocks.compact",
+                    output_readback: "j2k.htj2k.encode.codeblocks.output_readback",
+                    status_kernel: "j2k_htj2k_encode_codeblocks",
+                },
+            },
+            |output, jobs, statuses| {
+                self.launch_htj2k_encode_codeblocks(&CudaHtj2kEncodeCodeblocksLaunch {
+                    coefficients: coefficient_buffer,
+                    output,
+                    jobs,
+                    tables: resources.launch_tables(),
+                    statuses,
+                    job_count: kernel_jobs.len(),
+                })
+            },
+        )?;
+        let compact_output_bytes = output.len();
         let mut code_blocks = host_budget.try_vec_with_capacity(statuses.len())?;
         for ((status, job), compact_job) in statuses
             .into_iter()
@@ -164,12 +239,6 @@ impl crate::J2kCudaEngine<'_> {
                 stage_timings: CudaHtj2kEncodeStageTimings::default(),
             });
         }
-        let stage_timings = CudaHtj2kEncodeStageTimings::from_parts(
-            ht_encode_us,
-            status_readback_us,
-            compact_us,
-            output_readback_us,
-        );
         for block in &mut code_blocks {
             block.stage_timings = stage_timings;
         }
@@ -188,10 +257,6 @@ impl crate::J2kCudaEngine<'_> {
         })
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "multi-input HT compaction keeps job offsets and device buffers synchronized"
-    )]
     pub(super) fn encode_htj2k_multi_input_kernel_jobs_device_compact_with_resources_and_pool(
         &self,
         kernel_jobs: &[CudaHtj2kEncodeMultiInputKernelJob],
@@ -200,26 +265,6 @@ impl crate::J2kCudaEngine<'_> {
         resources: &CudaHtj2kEncodeResources,
         pool: &CudaBufferPool,
     ) -> Result<CudaHtj2kCompactEncodedCodeBlocks, CudaError> {
-        let output_bytes = kernel_jobs
-            .last()
-            .map(|job| {
-                (job.output_offset as usize)
-                    .checked_add(job.output_capacity as usize)
-                    .ok_or(CudaError::LengthTooLarge { len: usize::MAX })
-            })
-            .transpose()?
-            .unwrap_or(0);
-
-        let jobs_buffer = pool.upload(htj2k_encode_multi_input_jobs_as_bytes(kernel_jobs))?;
-        let output_buffer = pool.take(output_bytes)?;
-        let status_buffer = pool.take(htj2k_encode_statuses_byte_len(kernel_jobs.len())?)?;
-        let mut host_budget = HostPhaseBudget::with_live_bytes(
-            "CUDA HTJ2K multi-input code-block completion",
-            caller_live_host_bytes,
-        )?;
-        host_budget.account_capacity::<CudaHtj2kEncodeMultiInputKernelJob>(kernel_jobs_capacity)?;
-        let mut statuses =
-            host_budget.try_vec_filled(kernel_jobs.len(), CudaHtj2kEncodeStatus::default())?;
         let cleanup_only = kernel_jobs.iter().all(|job| job.target_coding_passes == 1);
         let cleanup_only_64 = cleanup_only
             && kernel_jobs
@@ -233,101 +278,47 @@ impl crate::J2kCudaEngine<'_> {
             "j2k_htj2k_encode_codeblocks_multi_input"
         };
 
-        // As in the single-input path, the status readback below blocks
-        // behind the queued kernel.
-        let ht_encode =
-            self.queue_timed_stage("j2k.htj2k.encode.codeblocks.multi_input", || {
+        let EncodeCompletion {
+            mut host_budget,
+            statuses,
+            compact_jobs,
+            output,
+            compact_dispatched,
+            stage_timings,
+        } = self.complete_encode(
+            &CompletionRequest {
+                kernel_jobs,
+                kernel_jobs_capacity,
+                caller_live_host_bytes,
+                pool,
+                jobs_bytes: htj2k_encode_multi_input_jobs_as_bytes(kernel_jobs),
+                labels: CompletionLabels {
+                    phase: "CUDA HTJ2K multi-input code-block completion",
+                    encode: "j2k.htj2k.encode.codeblocks.multi_input",
+                    status_readback: "j2k.htj2k.encode.codeblocks.multi_input.status_readback",
+                    compact: "j2k.htj2k.encode.codeblocks.multi_input.compact",
+                    output_readback: "j2k.htj2k.encode.codeblocks.multi_input.output_readback",
+                    status_kernel,
+                },
+            },
+            |output, jobs, statuses| {
+                let launch = CudaHtj2kEncodeMultiInputLaunch {
+                    output,
+                    jobs,
+                    tables: resources.launch_tables(),
+                    statuses,
+                    job_count: kernel_jobs.len(),
+                };
                 if cleanup_only_64 {
-                    self.launch_htj2k_encode_codeblocks_multi_input_cleanup_64(
-                        &CudaHtj2kEncodeMultiInputLaunch {
-                            output: pooled_device_buffer(&output_buffer)?,
-                            jobs: pooled_device_buffer(&jobs_buffer)?,
-                            tables: resources.launch_tables(),
-                            statuses: pooled_device_buffer(&status_buffer)?,
-                            job_count: kernel_jobs.len(),
-                        },
-                    )
+                    self.launch_htj2k_encode_codeblocks_multi_input_cleanup_64(&launch)
                 } else if cleanup_only {
-                    self.launch_htj2k_encode_codeblocks_multi_input_cleanup(
-                        &CudaHtj2kEncodeMultiInputLaunch {
-                            output: pooled_device_buffer(&output_buffer)?,
-                            jobs: pooled_device_buffer(&jobs_buffer)?,
-                            tables: resources.launch_tables(),
-                            statuses: pooled_device_buffer(&status_buffer)?,
-                            job_count: kernel_jobs.len(),
-                        },
-                    )
+                    self.launch_htj2k_encode_codeblocks_multi_input_cleanup(&launch)
                 } else {
-                    self.launch_htj2k_encode_codeblocks_multi_input(
-                        &CudaHtj2kEncodeMultiInputLaunch {
-                            output: pooled_device_buffer(&output_buffer)?,
-                            jobs: pooled_device_buffer(&jobs_buffer)?,
-                            tables: resources.launch_tables(),
-                            statuses: pooled_device_buffer(&status_buffer)?,
-                            job_count: kernel_jobs.len(),
-                        },
-                    )
+                    self.launch_htj2k_encode_codeblocks_multi_input(&launch)
                 }
-            })?;
-        let ((), status_readback_us) = self.time_default_stream_named_us(
-            "j2k.htj2k.encode.codeblocks.multi_input.status_readback",
-            || {
-                status_buffer.copy_to_host(htj2k_encode_statuses_as_bytes_mut(&mut statuses))?;
-                if let Some(status) = statuses.iter().copied().find(|status| !status.is_ok()) {
-                    return Err(CudaError::KernelStatus {
-                        kernel: status_kernel,
-                        code: status.code,
-                        detail: status.detail,
-                    });
-                }
-                Ok(())
             },
         )?;
-        let ht_encode_us = ht_encode.elapsed_us()?;
-
-        let (compact_jobs, compact_output_bytes) =
-            htj2k_encode_compact_jobs_multi_input(&statuses, kernel_jobs, &mut host_budget)?;
-        let compact_output_buffer = pool.take(compact_output_bytes)?;
-        let compact_dispatched = compact_output_bytes != 0;
-        // As in the single-input path, the output readback below blocks
-        // behind the queued compaction, which keeps its jobs buffer until then.
-        let compact = if compact_dispatched {
-            let compact_jobs_buffer =
-                pool.upload(htj2k_encode_compact_jobs_as_bytes(&compact_jobs))?;
-            let timing =
-                self.queue_timed_stage("j2k.htj2k.encode.codeblocks.multi_input.compact", || {
-                    self.launch_htj2k_compact_codeblocks(
-                        pooled_device_buffer(&output_buffer)?,
-                        pooled_device_buffer(&compact_output_buffer)?,
-                        pooled_device_buffer(&compact_jobs_buffer)?,
-                        compact_jobs.len(),
-                    )
-                })?;
-            Some((compact_jobs_buffer, timing))
-        } else {
-            None
-        };
-        let (output, output_readback_us) = if compact_output_bytes == 0 {
-            (Vec::new(), 0)
-        } else {
-            self.time_default_stream_named_us(
-                "j2k.htj2k.encode.codeblocks.multi_input.output_readback",
-                || {
-                    copy_pooled_bytes_to_vec_uninit_with_budget(
-                        &compact_output_buffer,
-                        compact_output_bytes,
-                        &mut host_budget,
-                    )
-                },
-            )?
-        };
-        let compact_us = match compact {
-            Some((compact_jobs_buffer, timing)) => {
-                drop(compact_jobs_buffer);
-                timing.elapsed_us()?
-            }
-            None => 0,
-        };
+        let compact_output_bytes = output.len();
         let mut code_blocks = host_budget.try_vec_with_capacity(statuses.len())?;
         for ((status, job), compact_job) in statuses
             .into_iter()
@@ -358,12 +349,6 @@ impl crate::J2kCudaEngine<'_> {
                 stage_timings: CudaHtj2kEncodeStageTimings::default(),
             });
         }
-        let stage_timings = CudaHtj2kEncodeStageTimings::from_parts(
-            ht_encode_us,
-            status_readback_us,
-            compact_us,
-            output_readback_us,
-        );
         for block in &mut code_blocks {
             block.stage_timings = stage_timings;
         }

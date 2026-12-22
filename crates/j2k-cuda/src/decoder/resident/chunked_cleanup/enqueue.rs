@@ -28,13 +28,13 @@ use super::super::cleanup_dequant::{
     retire_jobless_coefficient_clears, with_pending_coefficient_clears,
 };
 use super::planning::{chunk_requests, flatten_job_locations, Htj2kJobLocation};
-use super::{ChunkedHtj2kCleanup, Htj2kChunkJobIdentity};
+use super::{ChunkedHtj2kCleanup, Tier1JobIdentity};
 use crate::allocation::HostPhaseBudget;
 
 struct SubmittedHtj2kChunk {
     cleanup: CudaQueuedHtj2kCleanup,
     resources: CudaHtj2kDecodeResources,
-    identities: Vec<Htj2kChunkJobIdentity>,
+    identities: Vec<Tier1JobIdentity>,
 }
 
 fn chunk_plan_invariant_error() -> Error {

@@ -17,12 +17,42 @@ pub struct Decoder<'a> {
     inner: CpuDecoder<'a>,
 }
 
+#[derive(Clone, Copy)]
+enum SubmitOperation {
+    Full,
+    Region(Rect),
+    Scaled(Downscale),
+    RegionScaled(Rect, Downscale),
+}
+
 impl<'a> Decoder<'a> {
     /// Parse a JPEG byte slice into a CUDA-capable decoder wrapper.
     pub fn new(input: &'a [u8]) -> Result<Self, Error> {
         Ok(Self {
             inner: CpuDecoder::new(input)?,
         })
+    }
+
+    fn submit_op_to_device(
+        &mut self,
+        session: &mut CudaSession,
+        fmt: PixelFormat,
+        operation: SubmitOperation,
+        backend: BackendRequest,
+    ) -> Result<ReadySubmission<Surface, Error>, Error> {
+        validate_surface_request(backend)?;
+        Ok(submit_ready_device(session, |session| match operation {
+            SubmitOperation::Full => self.decode_to_surface_impl(session, fmt, backend),
+            SubmitOperation::Region(roi) => {
+                self.decode_region_to_surface_impl(session, fmt, roi, backend)
+            }
+            SubmitOperation::Scaled(scale) => {
+                self.decode_scaled_to_surface_impl(session, fmt, scale, backend)
+            }
+            SubmitOperation::RegionScaled(roi, scale) => {
+                self.decode_region_scaled_to_surface_impl(session, fmt, roi, scale, backend)
+            }
+        }))
     }
 
     fn decode_to_surface_impl(
@@ -235,10 +265,7 @@ impl<'a> ImageDecodeSubmit<'a> for Decoder<'a> {
         fmt: PixelFormat,
         backend: BackendRequest,
     ) -> Result<Self::SubmittedSurface, Self::Error> {
-        validate_surface_request(backend)?;
-        Ok(submit_ready_device(session, |session| {
-            self.decode_to_surface_impl(session, fmt, backend)
-        }))
+        self.submit_op_to_device(session, fmt, SubmitOperation::Full, backend)
     }
 
     fn submit_region_to_device(
@@ -248,10 +275,7 @@ impl<'a> ImageDecodeSubmit<'a> for Decoder<'a> {
         roi: Rect,
         backend: BackendRequest,
     ) -> Result<Self::SubmittedSurface, Self::Error> {
-        validate_surface_request(backend)?;
-        Ok(submit_ready_device(session, |session| {
-            self.decode_region_to_surface_impl(session, fmt, roi, backend)
-        }))
+        self.submit_op_to_device(session, fmt, SubmitOperation::Region(roi), backend)
     }
 
     fn submit_scaled_to_device(
@@ -261,10 +285,7 @@ impl<'a> ImageDecodeSubmit<'a> for Decoder<'a> {
         scale: Downscale,
         backend: BackendRequest,
     ) -> Result<Self::SubmittedSurface, Self::Error> {
-        validate_surface_request(backend)?;
-        Ok(submit_ready_device(session, |session| {
-            self.decode_scaled_to_surface_impl(session, fmt, scale, backend)
-        }))
+        self.submit_op_to_device(session, fmt, SubmitOperation::Scaled(scale), backend)
     }
 
     fn submit_region_scaled_to_device(
@@ -275,9 +296,11 @@ impl<'a> ImageDecodeSubmit<'a> for Decoder<'a> {
         scale: Downscale,
         backend: BackendRequest,
     ) -> Result<Self::SubmittedSurface, Self::Error> {
-        validate_surface_request(backend)?;
-        Ok(submit_ready_device(session, |session| {
-            self.decode_region_scaled_to_surface_impl(session, fmt, roi, scale, backend)
-        }))
+        self.submit_op_to_device(
+            session,
+            fmt,
+            SubmitOperation::RegionScaled(roi, scale),
+            backend,
+        )
     }
 }

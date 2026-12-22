@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    host_element_bytes, try_vec_defaulted, try_vec_filled, try_vec_from_slice,
+    host_element_bytes, try_vec_defaulted, try_vec_filled, try_vec_from_slice, try_vec_reserve,
     try_vec_with_capacity, HostPhaseBudget,
 };
 use crate::CudaError;
@@ -22,6 +22,35 @@ fn logically_oversized_capacities_are_rejected_before_allocation() {
             })
         ));
     }
+}
+
+#[test]
+fn growth_past_the_cap_is_refused_before_allocating() {
+    let cap = j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;
+    let mut values = Vec::<u8>::new();
+    assert!(matches!(
+        try_vec_reserve(&mut values, cap + cap / 2),
+        Err(CudaError::HostAllocationTooLarge {
+            requested,
+            cap: limit,
+            what: "CUDA host vector capacity",
+        }) if requested == cap + cap / 2 && limit == cap
+    ));
+    assert_eq!(values.capacity(), 0, "nothing was allocated");
+
+    // The cap covers the whole vector, not only its growth. Zeroed pages
+    // stay untouched, so this holds no real memory.
+    let mut values = vec![0_u8; cap / 2 + 1];
+    let before = values.capacity();
+    assert!(matches!(
+        try_vec_reserve(&mut values, cap / 2),
+        Err(CudaError::HostAllocationTooLarge { requested, .. }) if requested == cap + 1
+    ));
+    assert_eq!(values.capacity(), before, "nothing was reallocated");
+
+    let mut small = vec![1_u8];
+    try_vec_reserve(&mut small, 15).expect("growth under the cap");
+    assert!(small.capacity() >= 16);
 }
 
 #[test]

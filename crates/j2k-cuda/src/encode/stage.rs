@@ -58,6 +58,56 @@ macro_rules! emit_cuda_encode_route {
     }};
 }
 
+// Each wavelet supplies its typed device kernel and output conversion.
+macro_rules! forward_dwt_stage {
+    ($accelerator:ident, $job:ident, $origin:ident, $operation:ident,
+     $attempts:ident, $dispatches:ident, $kernel:ident, $convert:ident, $timer:literal, $error:literal) => {{
+        $accelerator.$attempts = $accelerator.$attempts.saturating_add(1);
+        if $job.num_levels == 0 {
+            emit_cuda_encode_route!(
+                ("op", stringify!($operation)),
+                ("decision", "cpu_fallback"),
+                ("reason", "zero_levels"),
+            );
+            return Ok(None);
+        }
+        #[cfg(feature = "cuda-runtime")]
+        if let Some(context) = $accelerator.cuda_context()? {
+            let (output, elapsed_us) =
+                time_cuda_stage($timer, &context, $accelerator.collect_profile, || {
+                    j2k_cuda_j2k_engine::J2kCudaEngine::new(&context).$kernel(
+                        $job.samples,
+                        $job.width,
+                        $job.height,
+                        $job.num_levels,
+                        $origin,
+                    )
+                })
+                .map_err(|error| runtime_error($error, error))?;
+            let dispatches = output.execution().kernel_dispatches();
+            $accelerator.$dispatches = $accelerator.$dispatches.saturating_add(dispatches);
+            $accelerator.dwt_us = $accelerator.dwt_us.saturating_add(elapsed_us);
+            emit_cuda_encode_route!(
+                ("op", stringify!($operation)),
+                ("decision", "cuda_dispatch"),
+                ("width", $job.width),
+                ("height", $job.height),
+                ("levels", $job.num_levels),
+                ("dispatches", dispatches),
+            );
+            return Ok(Some($convert(&output)?));
+        }
+        #[cfg(not(feature = "cuda-runtime"))]
+        let _ = ($job, $origin);
+        emit_cuda_encode_route!(
+            ("op", stringify!($operation)),
+            ("decision", "cpu_fallback"),
+            ("reason", "cuda_unavailable"),
+        );
+        Ok(None)
+    }};
+}
+
 pub(super) fn cuda_packetization_plan_fallback_reason(
     error: CudaHtj2kPacketizationPlanError,
 ) -> CudaStageResult<&'static str> {
@@ -293,6 +343,15 @@ impl CudaEncodeStageAccelerator {
         self.encode_pool
             .get_or_insert_with(|| context.best_fit_buffer_pool())
             .clone()
+    }
+
+    #[cfg(feature = "cuda-runtime")]
+    fn finish_ht_encode<T>(&mut self, dispatches: usize, elapsed_us: u128, output: T) -> T {
+        self.ht_code_block_dispatches = self.ht_code_block_dispatches.saturating_add(dispatches);
+        if self.collect_profile {
+            self.ht_encode_us = self.ht_encode_us.saturating_add(elapsed_us);
+        }
+        output
     }
 
     pub(super) fn encode_profile_report(
@@ -580,54 +639,18 @@ impl J2kEncodeStageAccelerator for CudaEncodeStageAccelerator {
         job: J2kForwardDwt53Job<'_>,
         origin: (u32, u32),
     ) -> CudaStageResult<Option<J2kForwardDwt53Output>> {
-        self.forward_dwt53_attempts = self.forward_dwt53_attempts.saturating_add(1);
-        if job.num_levels == 0 {
-            emit_cuda_encode_route!(
-                ("op", "encode_forward_dwt53"),
-                ("decision", "cpu_fallback"),
-                ("reason", "zero_levels"),
-            );
-            return Ok(None);
-        }
-        #[cfg(feature = "cuda-runtime")]
-        if let Some(context) = self.cuda_context()? {
-            let (output, elapsed_us) = time_cuda_stage(
-                "j2k.j2k.cuda.encode.dwt53",
-                &context,
-                self.collect_profile,
-                || {
-                    j2k_cuda_j2k_engine::J2kCudaEngine::new(&context).j2k_forward_dwt53_at_origin(
-                        job.samples,
-                        job.width,
-                        job.height,
-                        job.num_levels,
-                        origin,
-                    )
-                },
-            )
-            .map_err(|error| runtime_error("apply forward 5/3 DWT", error))?;
-            let dispatches = output.execution().kernel_dispatches();
-            self.forward_dwt53_dispatches =
-                self.forward_dwt53_dispatches.saturating_add(dispatches);
-            self.dwt_us = self.dwt_us.saturating_add(elapsed_us);
-            emit_cuda_encode_route!(
-                ("op", "encode_forward_dwt53"),
-                ("decision", "cuda_dispatch"),
-                ("width", job.width),
-                ("height", job.height),
-                ("levels", job.num_levels),
-                ("dispatches", dispatches),
-            );
-            return Ok(Some(cuda_dwt53_output_to_j2k(&output)?));
-        }
-        #[cfg(not(feature = "cuda-runtime"))]
-        let _ = (job, origin);
-        emit_cuda_encode_route!(
-            ("op", "encode_forward_dwt53"),
-            ("decision", "cpu_fallback"),
-            ("reason", "cuda_unavailable"),
-        );
-        Ok(None)
+        forward_dwt_stage!(
+            self,
+            job,
+            origin,
+            encode_forward_dwt53,
+            forward_dwt53_attempts,
+            forward_dwt53_dispatches,
+            j2k_forward_dwt53_at_origin,
+            cuda_dwt53_output_to_j2k,
+            "j2k.j2k.cuda.encode.dwt53",
+            "apply forward 5/3 DWT"
+        )
     }
 
     fn encode_forward_dwt97(
@@ -642,54 +665,18 @@ impl J2kEncodeStageAccelerator for CudaEncodeStageAccelerator {
         job: J2kForwardDwt97Job<'_>,
         origin: (u32, u32),
     ) -> CudaStageResult<Option<J2kForwardDwt97Output>> {
-        self.forward_dwt97_attempts = self.forward_dwt97_attempts.saturating_add(1);
-        if job.num_levels == 0 {
-            emit_cuda_encode_route!(
-                ("op", "encode_forward_dwt97"),
-                ("decision", "cpu_fallback"),
-                ("reason", "zero_levels"),
-            );
-            return Ok(None);
-        }
-        #[cfg(feature = "cuda-runtime")]
-        if let Some(context) = self.cuda_context()? {
-            let (output, elapsed_us) = time_cuda_stage(
-                "j2k.j2k.cuda.encode.dwt97",
-                &context,
-                self.collect_profile,
-                || {
-                    j2k_cuda_j2k_engine::J2kCudaEngine::new(&context).j2k_forward_dwt97_at_origin(
-                        job.samples,
-                        job.width,
-                        job.height,
-                        job.num_levels,
-                        origin,
-                    )
-                },
-            )
-            .map_err(|error| runtime_error("apply forward 9/7 DWT", error))?;
-            let dispatches = output.execution().kernel_dispatches();
-            self.forward_dwt97_dispatches =
-                self.forward_dwt97_dispatches.saturating_add(dispatches);
-            self.dwt_us = self.dwt_us.saturating_add(elapsed_us);
-            emit_cuda_encode_route!(
-                ("op", "encode_forward_dwt97"),
-                ("decision", "cuda_dispatch"),
-                ("width", job.width),
-                ("height", job.height),
-                ("levels", job.num_levels),
-                ("dispatches", dispatches),
-            );
-            return Ok(Some(cuda_dwt97_output_to_j2k(&output)?));
-        }
-        #[cfg(not(feature = "cuda-runtime"))]
-        let _ = (job, origin);
-        emit_cuda_encode_route!(
-            ("op", "encode_forward_dwt97"),
-            ("decision", "cpu_fallback"),
-            ("reason", "cuda_unavailable"),
-        );
-        Ok(None)
+        forward_dwt_stage!(
+            self,
+            job,
+            origin,
+            encode_forward_dwt97,
+            forward_dwt97_attempts,
+            forward_dwt97_dispatches,
+            j2k_forward_dwt97_at_origin,
+            cuda_dwt97_output_to_j2k,
+            "j2k.j2k.cuda.encode.dwt97",
+            "apply forward 9/7 DWT"
+        )
     }
 
     fn encode_quantize_subband(
@@ -775,11 +762,6 @@ impl J2kEncodeStageAccelerator for CudaEncodeStageAccelerator {
             let output = outputs.pop().ok_or_else(|| {
                 internal_invariant("CUDA HTJ2K code-block encode returned no output")
             })?;
-            self.ht_code_block_dispatches =
-                self.ht_code_block_dispatches.saturating_add(dispatches);
-            if self.collect_profile {
-                self.ht_encode_us = self.ht_encode_us.saturating_add(ht_encode_us);
-            }
             emit_cuda_encode_route!(
                 ("op", "encode_ht_code_block"),
                 ("decision", "cuda_dispatch"),
@@ -787,7 +769,11 @@ impl J2kEncodeStageAccelerator for CudaEncodeStageAccelerator {
                 ("height", job.height),
                 ("dispatches", dispatches),
             );
-            return Ok(Some(output));
+            return Ok(Some(self.finish_ht_encode(
+                dispatches,
+                ht_encode_us,
+                output,
+            )));
         }
         #[cfg(not(feature = "cuda-runtime"))]
         let _ = job;
@@ -811,18 +797,17 @@ impl J2kEncodeStageAccelerator for CudaEncodeStageAccelerator {
             let dispatches = encoded.execution().kernel_dispatches();
             let ht_encode_us = encoded.stage_timings().ht_encode_us;
             let outputs = encoded_ht_code_blocks_from_cuda(encoded)?;
-            self.ht_code_block_dispatches =
-                self.ht_code_block_dispatches.saturating_add(dispatches);
-            if self.collect_profile {
-                self.ht_encode_us = self.ht_encode_us.saturating_add(ht_encode_us);
-            }
             emit_cuda_encode_route!(
                 ("op", "encode_ht_code_blocks"),
                 ("decision", "cuda_dispatch"),
                 ("jobs", jobs.len()),
                 ("dispatches", dispatches),
             );
-            return Ok(Some(outputs));
+            return Ok(Some(self.finish_ht_encode(
+                dispatches,
+                ht_encode_us,
+                outputs,
+            )));
         }
         #[cfg(not(feature = "cuda-runtime"))]
         let _ = jobs;
@@ -849,18 +834,17 @@ impl J2kEncodeStageAccelerator for CudaEncodeStageAccelerator {
             let dispatches = encoded.execution().kernel_dispatches();
             let ht_encode_us = encoded.stage_timings().ht_encode_us;
             let outputs = encoded_ht_code_block_sets_from_cuda(encoded)?;
-            self.ht_code_block_dispatches =
-                self.ht_code_block_dispatches.saturating_add(dispatches);
-            if self.collect_profile {
-                self.ht_encode_us = self.ht_encode_us.saturating_add(ht_encode_us);
-            }
             emit_cuda_encode_route!(
                 ("op", "encode_ht_code_block_sets"),
                 ("decision", "cuda_dispatch"),
                 ("jobs", jobs.len()),
                 ("dispatches", dispatches),
             );
-            return Ok(Some(outputs));
+            return Ok(Some(self.finish_ht_encode(
+                dispatches,
+                ht_encode_us,
+                outputs,
+            )));
         }
         #[cfg(not(feature = "cuda-runtime"))]
         let _ = jobs;

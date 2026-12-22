@@ -39,6 +39,65 @@ fn component_ht_payloads<'p>(
     Ok((payloads, end))
 }
 
+fn component_classic_payloads<'p>(
+    component_plan: &J2kDirectGrayscalePlan,
+    payloads: &'p [J2kClassicCodeBlockPayload],
+    offset: usize,
+    mismatch: &'static str,
+) -> Result<(&'p [J2kClassicCodeBlockPayload], usize), Error> {
+    let count = component_plan
+        .steps
+        .iter()
+        .map(|step| match step {
+            J2kDirectGrayscaleStep::ClassicSubBand(subband) => subband.jobs.len(),
+            _ => 0,
+        })
+        .try_fold(0usize, usize::checked_add)
+        .ok_or(Error::capability_rejected(
+            j2k_core::CapabilityRejection::resource_limit(
+                super::super::super::CUDA_HTJ2K_BATCH_PAYLOAD_TOO_LARGE,
+            ),
+        ))?;
+    let end = offset.checked_add(count).ok_or(Error::capability_rejected(
+        j2k_core::CapabilityRejection::resource_limit(
+            super::super::super::CUDA_HTJ2K_BATCH_PAYLOAD_TOO_LARGE,
+        ),
+    ))?;
+    let records = payloads.get(offset..end).ok_or(Error::capability_rejected(
+        j2k_core::CapabilityRejection::geometry_mismatch(mismatch),
+    ))?;
+    Ok((records, end))
+}
+
+fn flatten_ht_components(
+    component_plans: &[J2kDirectGrayscalePlan],
+    ht_payloads: &[HtCodeBlockPayloadRanges],
+    encoded: &[u8],
+    host_budget: &mut HostPhaseBudget,
+    trailing_error: &'static str,
+    mut build: impl FnMut(
+        &J2kDirectGrayscalePlan,
+        &[HtCodeBlockPayloadRanges],
+        &mut HostPhaseBudget,
+    ) -> Result<CudaHtj2kDecodePlan, Error>,
+) -> Result<Vec<CudaHtj2kDecodePlan>, Error> {
+    super::super::validate_color_signedness(component_plans)?;
+    let mut components = host_budget.try_vec_with_capacity(component_plans.len())?;
+    let mut ht_payload_offset = 0usize;
+    for component_plan in component_plans {
+        let (payloads, end) =
+            component_ht_payloads(component_plan, ht_payloads, ht_payload_offset, encoded)?;
+        components.push(build(component_plan, payloads, host_budget)?);
+        ht_payload_offset = end;
+    }
+    if ht_payload_offset != ht_payloads.len() {
+        return Err(Error::capability_rejected(
+            j2k_core::CapabilityRejection::geometry_mismatch(trailing_error),
+        ));
+    }
+    Ok(components)
+}
+
 pub(in crate::decoder::plan) fn flatten_direct_source_cuda_color_tile_components(
     component_plans: &[J2kDirectGrayscalePlan],
     ht_payloads: &[HtCodeBlockPayloadRanges],
@@ -48,13 +107,13 @@ pub(in crate::decoder::plan) fn flatten_direct_source_cuda_color_tile_components
     output_dimensions: (u32, u32),
     host_budget: &mut HostPhaseBudget,
 ) -> Result<Vec<CudaHtj2kDecodePlan>, Error> {
-    super::super::validate_color_signedness(component_plans)?;
-    let mut components = host_budget.try_vec_with_capacity(component_plans.len())?;
-    let mut ht_payload_offset = 0usize;
-    for component_plan in component_plans {
-        let (payloads, end) =
-            component_ht_payloads(component_plan, ht_payloads, ht_payload_offset, encoded)?;
-        components.push(
+    flatten_ht_components(
+        component_plans,
+        ht_payloads,
+        encoded,
+        host_budget,
+        "direct-source CUDA color tile payload ranges contain trailing jobs",
+        |component_plan, payloads, host_budget| {
             CudaHtj2kDecodePlan::from_referenced_tile_grayscale_plan_direct_source(
                 component_plan,
                 payloads,
@@ -63,18 +122,9 @@ pub(in crate::decoder::plan) fn flatten_direct_source_cuda_color_tile_components
                 output_origin,
                 output_dimensions,
                 host_budget,
-            )?,
-        );
-        ht_payload_offset = end;
-    }
-    if ht_payload_offset != ht_payloads.len() {
-        return Err(Error::capability_rejected(
-            j2k_core::CapabilityRejection::geometry_mismatch(
-                "direct-source CUDA color tile payload ranges contain trailing jobs",
-            ),
-        ));
-    }
-    Ok(components)
+            )
+        },
+    )
 }
 
 #[expect(
@@ -93,41 +143,21 @@ pub(in crate::decoder::plan) fn flatten_referenced_cuda_color_tile_components(
     shared_payload: &mut Vec<u8>,
     host_budget: &mut HostPhaseBudget,
 ) -> Result<Vec<CudaHtj2kDecodePlan>, Error> {
-    super::super::validate_color_signedness(component_plans)?;
-    let mut components = host_budget.try_vec_with_capacity(component_plans.len())?;
-    let mut ht_payload_offset = 0usize;
     let mut classic_payload_offset = 0usize;
-    for component_plan in component_plans {
-        let (component_ht_payloads, ht_payload_end) =
-            component_ht_payloads(component_plan, ht_payloads, ht_payload_offset, encoded)?;
-        let component_classic_payload_count = component_plan
-            .steps
-            .iter()
-            .map(|step| match step {
-                J2kDirectGrayscaleStep::ClassicSubBand(subband) => subband.jobs.len(),
-                _ => 0,
-            })
-            .try_fold(0usize, usize::checked_add)
-            .ok_or(Error::capability_rejected(
-                j2k_core::CapabilityRejection::resource_limit(
-                    super::super::super::CUDA_HTJ2K_BATCH_PAYLOAD_TOO_LARGE,
-                ),
-            ))?;
-        let classic_payload_end = classic_payload_offset
-            .checked_add(component_classic_payload_count)
-            .ok_or(Error::capability_rejected(
-                j2k_core::CapabilityRejection::resource_limit(
-                    super::super::super::CUDA_HTJ2K_BATCH_PAYLOAD_TOO_LARGE,
-                ),
-            ))?;
-        let component_classic_payloads = classic_payloads
-            .get(classic_payload_offset..classic_payload_end)
-            .ok_or(Error::capability_rejected(
-                j2k_core::CapabilityRejection::geometry_mismatch(
-                    "prepared CUDA color tile classic payloads do not match component geometry",
-                ),
-            ))?;
-        components.push(
+    let components = flatten_ht_components(
+        component_plans,
+        ht_payloads,
+        encoded,
+        host_budget,
+        "prepared CUDA color tile payload ranges contain trailing jobs",
+        |component_plan, component_ht_payloads, host_budget| {
+            let (component_classic_payloads, classic_payload_end) = component_classic_payloads(
+                component_plan,
+                classic_payloads,
+                classic_payload_offset,
+                "prepared CUDA color tile classic payloads do not match component geometry",
+            )?;
+            classic_payload_offset = classic_payload_end;
             CudaHtj2kDecodePlan::from_referenced_tile_grayscale_plan_into_shared(
                 component_plan,
                 component_ht_payloads,
@@ -139,12 +169,10 @@ pub(in crate::decoder::plan) fn flatten_referenced_cuda_color_tile_components(
                 output_dimensions,
                 shared_payload,
                 host_budget,
-            )?,
-        );
-        ht_payload_offset = ht_payload_end;
-        classic_payload_offset = classic_payload_end;
-    }
-    if ht_payload_offset != ht_payloads.len() || classic_payload_offset != classic_payloads.len() {
+            )
+        },
+    )?;
+    if classic_payload_offset != classic_payloads.len() {
         return Err(Error::capability_rejected(
             j2k_core::CapabilityRejection::geometry_mismatch(
                 "prepared CUDA color tile payload ranges contain trailing jobs",
@@ -173,32 +201,12 @@ pub(in crate::decoder::plan) fn flatten_referenced_classic_cuda_color_tile_compo
     let mut components = host_budget.try_vec_with_capacity(component_plans.len())?;
     let mut payload_offset = 0usize;
     for component_plan in component_plans {
-        let component_payload_count = component_plan
-            .steps
-            .iter()
-            .map(|step| match step {
-                J2kDirectGrayscaleStep::ClassicSubBand(subband) => subband.jobs.len(),
-                _ => 0,
-            })
-            .try_fold(0usize, usize::checked_add)
-            .ok_or(Error::capability_rejected(
-                j2k_core::CapabilityRejection::resource_limit(
-                    super::super::super::CUDA_HTJ2K_BATCH_PAYLOAD_TOO_LARGE,
-                ),
-            ))?;
-        let payload_end = payload_offset.checked_add(component_payload_count).ok_or(
-            Error::capability_rejected(j2k_core::CapabilityRejection::resource_limit(
-                super::super::super::CUDA_HTJ2K_BATCH_PAYLOAD_TOO_LARGE,
-            )),
+        let (component_payloads, payload_end) = component_classic_payloads(
+            component_plan,
+            payloads,
+            payload_offset,
+            "prepared CUDA classic color tile payloads do not match component geometry",
         )?;
-        let component_payloads =
-            payloads
-                .get(payload_offset..payload_end)
-                .ok_or(Error::capability_rejected(
-                    j2k_core::CapabilityRejection::geometry_mismatch(
-                        "prepared CUDA classic color tile payloads do not match component geometry",
-                    ),
-                ))?;
         components.push(
             CudaHtj2kDecodePlan::from_referenced_classic_tile_grayscale_plan_into_shared(
                 component_plan,

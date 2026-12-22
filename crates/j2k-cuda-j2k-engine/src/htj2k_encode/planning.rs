@@ -8,11 +8,29 @@ use super::types::{
     HTJ2K_ENCODE_MAX_CODEBLOCK_SAMPLES, HTJ2K_ENCODE_MAX_CODEBLOCK_WIDTH,
 };
 
-mod compact;
+pub(super) mod compact;
 
+#[cfg(test)]
 pub(crate) use compact::{htj2k_encode_compact_jobs, htj2k_encode_compact_jobs_multi_input};
 
 pub(crate) const HTJ2K_ENCODE_OUTPUT_CAPACITY: usize = 24 * 1024;
+
+fn take_output_slot(output_offset: &mut usize) -> Result<(u32, u32), CudaError> {
+    let start = *output_offset;
+    let end = start
+        .checked_add(HTJ2K_ENCODE_OUTPUT_CAPACITY)
+        .ok_or(CudaError::LengthTooLarge { len: usize::MAX })?;
+    if end > u32::MAX as usize {
+        return Err(CudaError::LengthTooLarge { len: end });
+    }
+    *output_offset = end;
+    Ok((
+        u32::try_from(start).map_err(|_| CudaError::LengthTooLarge { len: start })?,
+        u32::try_from(HTJ2K_ENCODE_OUTPUT_CAPACITY).map_err(|_| CudaError::LengthTooLarge {
+            len: HTJ2K_ENCODE_OUTPUT_CAPACITY,
+        })?,
+    ))
+}
 
 pub(crate) fn htj2k_encode_kernel_jobs_with_live_host_bytes(
     jobs: &[CudaHtj2kEncodeCodeBlockJob],
@@ -39,28 +57,17 @@ pub(crate) fn htj2k_encode_kernel_jobs_with_live_host_bytes(
             });
         }
 
-        let output_end = output_offset
-            .checked_add(HTJ2K_ENCODE_OUTPUT_CAPACITY)
-            .ok_or(CudaError::LengthTooLarge { len: usize::MAX })?;
-        if output_end > u32::MAX as usize {
-            return Err(CudaError::LengthTooLarge { len: output_end });
-        }
+        let (job_output_offset, output_capacity) = take_output_slot(&mut output_offset)?;
         kernel_jobs.push(CudaHtj2kEncodeKernelJob {
             coefficient_offset: job.coefficient_offset,
             coefficient_stride: job.width,
             width: job.width,
             height: job.height,
             total_bitplanes: u32::from(job.total_bitplanes),
-            output_offset: u32::try_from(output_offset)
-                .map_err(|_| CudaError::LengthTooLarge { len: output_offset })?,
-            output_capacity: u32::try_from(HTJ2K_ENCODE_OUTPUT_CAPACITY).map_err(|_| {
-                CudaError::LengthTooLarge {
-                    len: HTJ2K_ENCODE_OUTPUT_CAPACITY,
-                }
-            })?,
+            output_offset: job_output_offset,
+            output_capacity,
             target_coding_passes: u32::from(job.target_coding_passes),
         });
-        output_offset = output_end;
     }
     Ok(kernel_jobs)
 }
@@ -108,12 +115,7 @@ pub(super) fn htj2k_encode_multi_input_kernel_jobs_with_live_host_bytes(
                 });
             }
 
-            let output_end = output_offset
-                .checked_add(HTJ2K_ENCODE_OUTPUT_CAPACITY)
-                .ok_or(CudaError::LengthTooLarge { len: usize::MAX })?;
-            if output_end > u32::MAX as usize {
-                return Err(CudaError::LengthTooLarge { len: output_end });
-            }
+            let (job_output_offset, output_capacity) = take_output_slot(&mut output_offset)?;
             kernel_jobs.push(CudaHtj2kEncodeMultiInputKernelJob {
                 coefficient_ptr: target.coefficients.device_ptr(),
                 coefficient_offset: job.coefficient_offset,
@@ -121,16 +123,10 @@ pub(super) fn htj2k_encode_multi_input_kernel_jobs_with_live_host_bytes(
                 width: job.width,
                 height: job.height,
                 total_bitplanes: u32::from(job.total_bitplanes),
-                output_offset: u32::try_from(output_offset)
-                    .map_err(|_| CudaError::LengthTooLarge { len: output_offset })?,
-                output_capacity: u32::try_from(HTJ2K_ENCODE_OUTPUT_CAPACITY).map_err(|_| {
-                    CudaError::LengthTooLarge {
-                        len: HTJ2K_ENCODE_OUTPUT_CAPACITY,
-                    }
-                })?,
+                output_offset: job_output_offset,
+                output_capacity,
                 target_coding_passes: u32::from(job.target_coding_passes),
             });
-            output_offset = output_end;
         }
     }
     Ok(kernel_jobs)
@@ -172,28 +168,17 @@ pub(crate) fn htj2k_encode_region_kernel_jobs_with_live_host_bytes(
             });
         }
 
-        let output_end = output_offset
-            .checked_add(HTJ2K_ENCODE_OUTPUT_CAPACITY)
-            .ok_or(CudaError::LengthTooLarge { len: usize::MAX })?;
-        if output_end > u32::MAX as usize {
-            return Err(CudaError::LengthTooLarge { len: output_end });
-        }
+        let (job_output_offset, output_capacity) = take_output_slot(&mut output_offset)?;
         kernel_jobs.push(CudaHtj2kEncodeKernelJob {
             coefficient_offset: job.coefficient_offset,
             coefficient_stride: job.coefficient_stride,
             width: job.width,
             height: job.height,
             total_bitplanes: u32::from(job.total_bitplanes),
-            output_offset: u32::try_from(output_offset)
-                .map_err(|_| CudaError::LengthTooLarge { len: output_offset })?,
-            output_capacity: u32::try_from(HTJ2K_ENCODE_OUTPUT_CAPACITY).map_err(|_| {
-                CudaError::LengthTooLarge {
-                    len: HTJ2K_ENCODE_OUTPUT_CAPACITY,
-                }
-            })?,
+            output_offset: job_output_offset,
+            output_capacity,
             target_coding_passes: u32::from(job.target_coding_passes),
         });
-        output_offset = output_end;
     }
     Ok(kernel_jobs)
 }

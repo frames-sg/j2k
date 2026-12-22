@@ -64,7 +64,7 @@ impl CudaTranscodeEngine<'_> {
             let bytes = count
                 .checked_mul(std::mem::size_of::<f32>())
                 .ok_or(CudaError::LengthTooLarge { len: count })?;
-            self.allocate(bytes)
+            self.context.allocate(bytes)
         };
         let spatial = alloc_f32(width * height)?;
         let row_low = alloc_f32(height * low_width)?;

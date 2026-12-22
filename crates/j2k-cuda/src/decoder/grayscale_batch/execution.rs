@@ -4,7 +4,7 @@
 
 use super::completion::{finish_submitted_grayscale_batch, finish_synchronous_grayscale_batch};
 use super::preparation::{grayscale_owner_budget, prepare_grayscale_batch, PreparedGrayscaleBatch};
-use super::store::{store_gray16_batch, store_gray8_batch, store_grayi16_batch};
+use super::store::store_grayscale_batch;
 use super::{
     cuda_error, decode_cuda_component_subbands_with_resources, enqueue_component_classic_batches,
     enqueue_component_cleanup_dequant_batches, finalize_color_batch_decode_report,
@@ -295,44 +295,15 @@ fn finish_grayscale_components_and_store(
     }
 
     let store_started = profile::profile_now(collect_stage_timings);
-    let stored = match fmt {
-        PixelFormat::Gray8 => store_gray8_batch(
-            &context,
-            &prepared.plans,
-            &prepared.output_indices,
-            &prepared.output_dimensions,
-            &decoded,
-            external,
-            enqueue_external,
-            conversion,
-        )?,
-        PixelFormat::Gray16 => store_gray16_batch(
-            &context,
-            &prepared.plans,
-            &prepared.output_indices,
-            &prepared.output_dimensions,
-            &decoded,
-            external,
-            enqueue_external,
-            conversion,
-        )?,
-        PixelFormat::GrayI16 => store_grayi16_batch(
-            &context,
-            &prepared.plans,
-            &prepared.output_indices,
-            &prepared.output_dimensions,
-            &decoded,
-            external,
-            enqueue_external,
-        )?,
-        _ => {
-            return Err(Error::capability_rejected(
-                j2k_core::CapabilityRejection::unsupported_format(
-                    CUDA_HTJ2K_OUTPUT_FORMAT_UNSUPPORTED,
-                ),
-            ));
-        }
-    };
+    let stored = store_grayscale_batch(
+        &context,
+        prepared,
+        &decoded,
+        fmt,
+        external,
+        enqueue_external,
+        conversion,
+    )?;
     let store_us = profile::elapsed_us(store_started);
     let store_dispatches = usize::from(!decoded.is_empty());
     for (index, (component, report)) in decoded.iter().zip(prepared.reports.iter_mut()).enumerate()

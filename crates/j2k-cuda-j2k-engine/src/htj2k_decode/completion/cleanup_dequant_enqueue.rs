@@ -1,26 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::{
-    allocation::HostPhaseBudget,
-    bytes::{htj2k_cleanup_multi_jobs_as_bytes, htj2k_statuses_byte_len},
-    error::CudaError,
-    execution::{CudaExecutionStats, CudaLaunchMode},
-    memory::{pooled_device_buffer, CudaBufferPool},
-};
+use crate::{error::CudaError, memory::CudaBufferPool};
 
 use super::super::{
-    context_validation::validate_cleanup_context,
-    launch::cleanup_scratch,
-    planning::{
-        htj2k_cleanup_multi_kernel_jobs_with_live_host_bytes,
-        htj2k_decode_multi_cleanup_dequant_route_for_jobs, Htj2kMultiDecodeRoute,
-    },
     queued::CudaQueuedHtj2kCleanup,
     status_group::CudaQueuedHtj2kCleanupGroup,
-    types::{
-        htj2k_decode_kernel_tables, CudaHtj2kCleanupTarget, CudaHtj2kDecodeResources,
-        Htj2kDecodeCodeblocksMultiLaunch,
-    },
+    types::{CudaHtj2kCleanupTarget, CudaHtj2kDecodeResources},
 };
 
 impl crate::J2kCudaEngine<'_> {
@@ -92,105 +77,17 @@ impl crate::J2kCudaEngine<'_> {
         live_host_bytes: usize,
         status_group: Option<(&CudaQueuedHtj2kCleanupGroup, usize)>,
     ) -> Result<CudaQueuedHtj2kCleanup, CudaError> {
-        validate_cleanup_context(self.context, resources, targets, pool)?;
-        let kernel_jobs = htj2k_cleanup_multi_kernel_jobs_with_live_host_bytes(
-            targets,
-            resources.payload_len,
-            live_host_bytes,
-        )?;
-        if kernel_jobs.is_empty() {
-            return Ok(CudaQueuedHtj2kCleanup {
-                context: self.context.clone(),
-                resources: Vec::new(),
-                status_buffer: None,
-                status_count: 0,
-                status_offset: status_group.map_or(0, |(_, offset)| offset),
-                uses_external_status_group: status_group.is_some(),
-                kernel_name: Htj2kMultiDecodeRoute::Cleanup { dequantize: true }
-                    .status_kernel_name(),
-                execution: CudaExecutionStats::default(),
-                pool_reuse_guard: None,
-                finish_host_live_bytes: 0,
-            });
+        // SAFETY: the shared implementation preserves the caller's target,
+        // resource, pool, and optional status-arena lifetime contract.
+        unsafe {
+            self.enqueue_htj2k_cleanup_multi_impl(
+                resources,
+                targets,
+                pool,
+                live_host_bytes,
+                status_group,
+                true,
+            )
         }
-        let Some(route) = htj2k_decode_multi_cleanup_dequant_route_for_jobs(&kernel_jobs) else {
-            return Err(CudaError::InvalidArgument {
-                message: "queued fused HTJ2K cleanup/dequantize requires cleanup-only jobs"
-                    .to_string(),
-            });
-        };
-        self.prepare_operation()?;
-        let tables = htj2k_decode_kernel_tables(resources)?;
-        let mut host_budget = HostPhaseBudget::with_live_bytes(
-            "CUDA queued fused HTJ2K cleanup/dequantize metadata",
-            live_host_bytes,
-        )?;
-        host_budget.account_vec(&kernel_jobs)?;
-        let mut queued_resources = host_budget.try_vec_with_capacity(2)?;
-        let jobs_buffer =
-            pool.upload_pinned_parts_enqueue(&[htj2k_cleanup_multi_jobs_as_bytes(&kernel_jobs)])?;
-        queued_resources.push(jobs_buffer);
-        let scratch_index = cleanup_scratch(route, kernel_jobs.len(), pool)?.map(|scratch| {
-            queued_resources.push(scratch);
-            queued_resources.len() - 1
-        });
-        let dispatches = 1 + usize::from(scratch_index.is_some());
-        let mut finish_budget = HostPhaseBudget::with_live_bytes(
-            "CUDA queued fused HTJ2K cleanup/dequantize retained metadata",
-            live_host_bytes,
-        )?;
-        finish_budget.account_vec(&queued_resources)?;
-        let status_buffer = status_group
-            .is_none()
-            .then(|| pool.take(htj2k_statuses_byte_len(kernel_jobs.len())?))
-            .transpose()?;
-        let payload_buffer = resources.payload.buffer()?;
-        let jobs_device_buffer = pooled_device_buffer(&queued_resources[0])?;
-        let (status_device_buffer, status_byte_offset, status_offset) = match status_group {
-            Some((group, offset)) => {
-                let (buffer, byte_offset) = group.status_destination(offset, kernel_jobs.len())?;
-                (buffer, byte_offset, offset)
-            }
-            None => (
-                pooled_device_buffer(status_buffer.as_ref().ok_or(
-                    CudaError::InternalInvariant {
-                        what: "owned fused HTJ2K status allocation disappeared before launch",
-                    },
-                )?)?,
-                0,
-                0,
-            ),
-        };
-        let pool_reuse_guard = pool.defer_reuse()?;
-        let launch_result =
-            self.launch_htj2k_decode_codeblocks_multi(Htj2kDecodeCodeblocksMultiLaunch {
-                scratch: scratch_index
-                    .map(|index| pooled_device_buffer(&queued_resources[index]))
-                    .transpose()?,
-                route,
-                payload: payload_buffer,
-                jobs: jobs_device_buffer,
-                tables,
-                statuses: status_device_buffer,
-                status_byte_offset,
-                job_count: kernel_jobs.len(),
-                mode: CudaLaunchMode::Async,
-            });
-        if let Err(error) = launch_result {
-            return pool_reuse_guard.synchronize_then_error(error);
-        }
-
-        Ok(CudaQueuedHtj2kCleanup {
-            context: self.context.clone(),
-            resources: queued_resources,
-            status_buffer,
-            status_count: kernel_jobs.len(),
-            status_offset,
-            uses_external_status_group: status_group.is_some(),
-            kernel_name: route.status_kernel_name(),
-            execution: CudaExecutionStats::new(dispatches, 0, dispatches, false),
-            pool_reuse_guard: Some(pool_reuse_guard),
-            finish_host_live_bytes: finish_budget.live_bytes(),
-        })
     }
 }

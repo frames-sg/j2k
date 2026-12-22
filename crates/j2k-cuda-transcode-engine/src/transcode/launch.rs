@@ -216,13 +216,12 @@ impl CudaTranscodeEngine<'_> {
         row_low: &CudaDeviceBuffer,
         row_high: &CudaDeviceBuffer,
     ) -> Result<(), CudaError> {
-        if dims.width <= DWT97_ROW_LIFT_MAX_WIDTH {
-            return self.launch_transcode_dwt97_row_lift_batch_coop(
-                dims, items, spatial, row_low, row_high,
-            );
-        }
-
-        let function = Self::transcode_kernel_function(CudaKernel::TranscodeDwt97RowLiftBatch)?;
+        let cooperative = dims.width <= DWT97_ROW_LIFT_MAX_WIDTH;
+        let function = Self::transcode_kernel_function(if cooperative {
+            CudaKernel::TranscodeDwt97RowLiftBatchCoop
+        } else {
+            CudaKernel::TranscodeDwt97RowLiftBatch
+        })?;
         let mut spatial_ptr = spatial.device_ptr();
         let mut width = dims.width;
         let mut height = dims.height;
@@ -241,54 +240,28 @@ impl CudaTranscodeEngine<'_> {
         );
         let rows =
             usize::try_from(dims.height).map_err(|_| CudaError::LengthTooLarge { len: 0 })?;
-        let base = copy_u8_launch_geometry(rows).ok_or(CudaError::LengthTooLarge { len: rows })?;
-        let geometry = with_grid_y(base, items).ok_or(CudaError::LengthTooLarge {
-            len: items as usize,
-        })?;
-        self.launch_kernel_async(function, geometry, &mut params)
-    }
-
-    pub(super) fn launch_transcode_dwt97_row_lift_batch_coop(
-        &self,
-        dims: Reversible53Dims,
-        items: u32,
-        spatial: &CudaDeviceBuffer,
-        row_low: &CudaDeviceBuffer,
-        row_high: &CudaDeviceBuffer,
-    ) -> Result<(), CudaError> {
-        let function = Self::transcode_kernel_function(CudaKernel::TranscodeDwt97RowLiftBatchCoop)?;
-        let mut spatial_ptr = spatial.device_ptr();
-        let mut width = dims.width;
-        let mut height = dims.height;
-        let mut low_width = dims.low_width;
-        let mut high_width = dims.high_width;
-        let mut low_ptr = row_low.device_ptr();
-        let mut high_ptr = row_high.device_ptr();
-        let mut params = cuda_kernel_params!(
-            spatial_ptr,
-            width,
-            height,
-            low_width,
-            high_width,
-            low_ptr,
-            high_ptr
-        );
-        let rows =
-            usize::try_from(dims.height).map_err(|_| CudaError::LengthTooLarge { len: 0 })?;
-        let rows_per_block = DWT97_ROW_LIFT_COOP_ROWS_PER_BLOCK as usize;
-        let grid_x = c_uint::try_from(rows.div_ceil(rows_per_block))
-            .map_err(|_| CudaError::LengthTooLarge { len: rows })?;
-        let geometry = kernels::CudaLaunchGeometry::new(
-            (grid_x, items, 1),
-            (
-                DWT97_ROW_LIFT_COOP_THREADS_X,
-                DWT97_ROW_LIFT_COOP_ROWS_PER_BLOCK,
-                1,
-            ),
-        )
-        .ok_or(CudaError::LengthTooLarge {
-            len: items as usize,
-        })?;
+        let geometry = if cooperative {
+            let rows_per_block = DWT97_ROW_LIFT_COOP_ROWS_PER_BLOCK as usize;
+            let grid_x = c_uint::try_from(rows.div_ceil(rows_per_block))
+                .map_err(|_| CudaError::LengthTooLarge { len: rows })?;
+            kernels::CudaLaunchGeometry::new(
+                (grid_x, items, 1),
+                (
+                    DWT97_ROW_LIFT_COOP_THREADS_X,
+                    DWT97_ROW_LIFT_COOP_ROWS_PER_BLOCK,
+                    1,
+                ),
+            )
+            .ok_or(CudaError::LengthTooLarge {
+                len: items as usize,
+            })?
+        } else {
+            let base =
+                copy_u8_launch_geometry(rows).ok_or(CudaError::LengthTooLarge { len: rows })?;
+            with_grid_y(base, items).ok_or(CudaError::LengthTooLarge {
+                len: items as usize,
+            })?
+        };
         self.launch_kernel_async(function, geometry, &mut params)
     }
 
@@ -336,46 +309,47 @@ impl CudaTranscodeEngine<'_> {
         let cb_width = to_i32(params.cb_width)?;
         let cb_height = to_i32(params.cb_height)?;
 
-        self.launch_transcode_dwt97_quantize_codeblocks(&Dwt97QuantizeCodeblocksLaunch {
-            band: pooled_device_buffer(&bands.ll)?,
-            output: outputs.ll,
-            width: low_width,
-            height: low_height,
-            cb_width,
-            cb_height,
-            inv_delta: params.inv_delta_ll,
-            items,
-        })?;
-        self.launch_transcode_dwt97_quantize_codeblocks(&Dwt97QuantizeCodeblocksLaunch {
-            band: pooled_device_buffer(&bands.hl)?,
-            output: outputs.hl,
-            width: high_width,
-            height: low_height,
-            cb_width,
-            cb_height,
-            inv_delta: params.inv_delta_hl,
-            items,
-        })?;
-        self.launch_transcode_dwt97_quantize_codeblocks(&Dwt97QuantizeCodeblocksLaunch {
-            band: pooled_device_buffer(&bands.lh)?,
-            output: outputs.lh,
-            width: low_width,
-            height: high_height,
-            cb_width,
-            cb_height,
-            inv_delta: params.inv_delta_lh,
-            items,
-        })?;
-        self.launch_transcode_dwt97_quantize_codeblocks(&Dwt97QuantizeCodeblocksLaunch {
-            band: pooled_device_buffer(&bands.hh)?,
-            output: outputs.hh,
-            width: high_width,
-            height: high_height,
-            cb_width,
-            cb_height,
-            inv_delta: params.inv_delta_hh,
-            items,
-        })?;
+        for (band, output, width, height, inv_delta) in [
+            (
+                &bands.ll,
+                outputs.ll,
+                low_width,
+                low_height,
+                params.inv_delta_ll,
+            ),
+            (
+                &bands.hl,
+                outputs.hl,
+                high_width,
+                low_height,
+                params.inv_delta_hl,
+            ),
+            (
+                &bands.lh,
+                outputs.lh,
+                low_width,
+                high_height,
+                params.inv_delta_lh,
+            ),
+            (
+                &bands.hh,
+                outputs.hh,
+                high_width,
+                high_height,
+                params.inv_delta_hh,
+            ),
+        ] {
+            self.launch_transcode_dwt97_quantize_codeblocks(&Dwt97QuantizeCodeblocksLaunch {
+                band: pooled_device_buffer(band)?,
+                output,
+                width,
+                height,
+                cb_width,
+                cb_height,
+                inv_delta,
+                items,
+            })?;
+        }
         Ok(())
     }
 

@@ -5,24 +5,15 @@
 use std::sync::Arc;
 
 use j2k::{
-    wrap_j2k_codestream, BatchDecodeOptions, BatchLayout, CpuBatchDecoder, CpuBatchSamples,
-    EncodedImage, J2kCancellationToken, J2kChannelAssociation, J2kChannelDefinition,
-    J2kChannelType, J2kDecodeControl, J2kFileBoxMetadata, J2kFileColorSpec, J2kFileWrapOptions,
-    PreparedBatch, PreparedImageOperation, Rect,
+    BatchLayout, J2kCancellationToken, J2kDecodeControl, PreparedBatch, PreparedImageOperation,
+    Rect,
 };
-use j2k_core::Colorspace;
 use j2k_cuda::{CudaBatchDecoder, CudaBatchError, CudaSession};
 use j2k_cuda_runtime::{CudaContext, CudaExternalDeviceBufferViewMut};
-use j2k_native::{encode, encode_htj2k, EncodeOptions};
-
-/// Decoded rectangle and native sample bytes of one operation.
-type Decoded = (Rect, Vec<u8>);
-
-fn options(layout: BatchLayout) -> BatchDecodeOptions {
-    let mut options = BatchDecodeOptions::default();
-    options.layout = layout;
-    options
-}
+use j2k_test_support::j2k_reference::{
+    batch_options as options, cpu_operations, deep_textured, exact_operations, prepare_single,
+    DecodedOperation as Decoded,
+};
 
 fn decoder(context: &CudaContext, layout: BatchLayout) -> CudaBatchDecoder {
     CudaBatchDecoder::with_session_and_options(
@@ -31,90 +22,8 @@ fn decoder(context: &CudaContext, layout: BatchLayout) -> CudaBatchDecoder {
     )
 }
 
-/// Odd-sized textured image with a five-level ladder and 16 x 16 code-blocks.
-/// Four components are wrapped as sRGB with straight alpha.
-fn deep_textured(components: u16, ht: bool, reversible: bool) -> Arc<[u8]> {
-    let (width, height) = (301_u32, 259_u32);
-    let pixels: Vec<u8> = (0..width * height * u32::from(components))
-        .map(|index| {
-            let pixel = index / u32::from(components);
-            let (x, y) = (pixel % width, pixel / width);
-            u8::try_from((x * 7 + y * 13 + (x * y) / 5 + index % 3 * 41) & 0xff).expect("masked")
-        })
-        .collect();
-    let options = EncodeOptions {
-        reversible,
-        use_mct: components == 3,
-        num_decomposition_levels: 5,
-        code_block_width_exp: 4,
-        code_block_height_exp: 4,
-        ..EncodeOptions::default()
-    };
-    let encoder = if ht { encode_htj2k } else { encode };
-    let codestream = encoder(&pixels, width, height, components, 8, false, &options)
-        .expect("encode deep textured fixture");
-    if components != 4 {
-        return codestream.into();
-    }
-    let definitions: Vec<_> = (0..4_u16)
-        .map(|channel| J2kChannelDefinition {
-            channel_index: channel,
-            channel_type: if channel == 3 {
-                J2kChannelType::Opacity
-            } else {
-                J2kChannelType::Color
-            },
-            association: if channel == 3 {
-                J2kChannelAssociation::WholeImage
-            } else {
-                J2kChannelAssociation::Color { index: channel + 1 }
-            },
-        })
-        .collect();
-    wrap_j2k_codestream(
-        &codestream,
-        if ht {
-            J2kFileWrapOptions::jph()
-        } else {
-            J2kFileWrapOptions::jp2()
-        }
-        .with_color(J2kFileColorSpec::Enumerated(Colorspace::SRgb))
-        .with_metadata(J2kFileBoxMetadata {
-            channel_definitions: &definitions,
-            ..J2kFileBoxMetadata::empty()
-        }),
-    )
-    .expect("wrap RGBA fixture")
-    .into()
-}
-
 fn prepare(bytes: Arc<[u8]>, layout: BatchLayout) -> PreparedBatch {
-    let prepared = j2k::prepare_batch(vec![EncodedImage::full(bytes)], options(layout))
-        .expect("prepare source");
-    assert!(prepared.errors().is_empty(), "{:?}", prepared.errors());
-    prepared
-}
-
-/// Per-operation samples and decoded rectangles from the CPU operation path.
-fn cpu_operations(operations: &[PreparedImageOperation<'_>], layout: BatchLayout) -> Vec<Decoded> {
-    let result = CpuBatchDecoder::new(options(layout))
-        .decode_operations(operations)
-        .expect("CPU operation oracle");
-    assert!(result.errors().is_empty(), "{:?}", result.errors());
-    let mut images = vec![(Rect::full((0, 0)), Vec::new()); operations.len()];
-    for group in result.groups() {
-        let CpuBatchSamples::U8(samples) = group.samples() else {
-            panic!("8-bit fixtures decode to U8");
-        };
-        let per_image = samples.len() / group.source_indices().len();
-        for (position, &index) in group.source_indices().iter().enumerate() {
-            images[index] = (
-                group.decoded_rects()[position],
-                samples[position * per_image..][..per_image].to_vec(),
-            );
-        }
-    }
-    images
+    prepare_single(bytes, layout)
 }
 
 /// Per-operation samples read back from each resident group's dense output.
@@ -167,35 +76,6 @@ fn assert_operations_match(actual: &[Decoded], expected: &[Decoded], label: &str
             .unwrap_or(0);
         assert_eq!(worst, 0, "{label} op={index}: samples differ by {worst}");
     }
-}
-
-fn exact_operations(prepared: &PreparedBatch) -> Vec<PreparedImageOperation<'_>> {
-    let image = &prepared.groups()[0].images()[0];
-    let full = Rect::full((301, 259));
-    let edge = Rect {
-        x: 260,
-        y: 200,
-        w: 41,
-        h: 59,
-    };
-    let interior = Rect {
-        x: 37,
-        y: 21,
-        w: 129,
-        h: 97,
-    };
-    [
-        (full, 0),
-        (full, 4),
-        (full, 5),
-        (edge, 0),
-        (edge, 4),
-        (interior, 2),
-        (interior, 5),
-    ]
-    .into_iter()
-    .map(|(roi, levels)| PreparedImageOperation::new(image, roi, levels))
-    .collect()
 }
 
 #[test]

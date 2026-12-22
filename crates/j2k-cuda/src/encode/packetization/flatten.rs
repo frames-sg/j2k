@@ -111,35 +111,14 @@ fn flatten_cuda_htj2k_job_packets(
         .map_err(packetization_plan_allocation_error)?;
     states.resize_with(state_count, || None);
     for descriptor in job.packet_descriptors {
-        if descriptor.layer >= job.num_layers {
-            return Err(CudaHtj2kPacketizationPlanError::Invalid(
-                "CUDA HTJ2K packetization descriptor layer exceeds layer count",
-            ));
-        }
-        let resolution = job
-            .resolutions
-            .get(descriptor.packet_index as usize)
-            .ok_or(CudaHtj2kPacketizationPlanError::Invalid(
-                "CUDA HTJ2K packet descriptor index out of range",
-            ))?;
-        let state = states.get_mut(descriptor.state_index as usize).ok_or(
-            CudaHtj2kPacketizationPlanError::Invalid(
-                "CUDA HTJ2K packet descriptor state index out of range",
-            ),
+        let (resolution, state) = packetization_descriptor_state(
+            job,
+            descriptor.packet_index,
+            descriptor.state_index,
+            descriptor.layer,
+            &mut states,
+            sink.host_budget,
         )?;
-        if let Some(existing) = state {
-            validate_cuda_htj2k_packetization_state_layout(existing, resolution)?;
-        } else {
-            *state = Some(seed_cuda_htj2k_packetization_state(
-                resolution,
-                sink.host_budget,
-            )?);
-        }
-        let state = state
-            .as_mut()
-            .ok_or(CudaHtj2kPacketizationPlanError::Invalid(
-                "CUDA HTJ2K packetization state initialization failed",
-            ))?;
         record_cuda_htj2k_packetization_first_inclusion_layers(
             state,
             resolution,
@@ -150,38 +129,55 @@ fn flatten_cuda_htj2k_job_packets(
         finalize_cuda_htj2k_packetization_tag_trees(state);
     }
     for descriptor in job.packet_descriptors {
-        if descriptor.layer >= job.num_layers {
-            return Err(CudaHtj2kPacketizationPlanError::Invalid(
-                "CUDA HTJ2K packetization descriptor layer exceeds layer count",
-            ));
-        }
-        let resolution = job
-            .resolutions
-            .get(descriptor.packet_index as usize)
-            .ok_or(CudaHtj2kPacketizationPlanError::Invalid(
-                "CUDA HTJ2K packet descriptor index out of range",
-            ))?;
-        let state = states.get_mut(descriptor.state_index as usize).ok_or(
-            CudaHtj2kPacketizationPlanError::Invalid(
-                "CUDA HTJ2K packet descriptor state index out of range",
-            ),
+        let (resolution, state) = packetization_descriptor_state(
+            job,
+            descriptor.packet_index,
+            descriptor.state_index,
+            descriptor.layer,
+            &mut states,
+            sink.host_budget,
         )?;
-        if let Some(existing) = state {
-            validate_cuda_htj2k_packetization_state_layout(existing, resolution)?;
-        } else {
-            *state = Some(seed_cuda_htj2k_packetization_state(
-                resolution,
-                sink.host_budget,
-            )?);
-        }
-        let state = state
-            .as_mut()
-            .ok_or(CudaHtj2kPacketizationPlanError::Invalid(
-                "CUDA HTJ2K packetization state initialization failed",
-            ))?;
         flatten_cuda_htj2k_packet_with_state(resolution, descriptor.layer, state, sink)?;
     }
     Ok(())
+}
+
+fn packetization_descriptor_state<'j, 'p, 's>(
+    job: &'j J2kPacketizationEncodeJob<'p>,
+    packet_index: u32,
+    state_index: u32,
+    layer: u8,
+    states: &'s mut [Option<CudaHtj2kPacketizationState>],
+    budget: &mut HostPhaseBudget,
+) -> PacketizationPlanResult<(
+    &'j J2kPacketizationResolution<'p>,
+    &'s mut CudaHtj2kPacketizationState,
+)> {
+    if layer >= job.num_layers {
+        return Err(CudaHtj2kPacketizationPlanError::Invalid(
+            "CUDA HTJ2K packetization descriptor layer exceeds layer count",
+        ));
+    }
+    let resolution = job.resolutions.get(packet_index as usize).ok_or(
+        CudaHtj2kPacketizationPlanError::Invalid("CUDA HTJ2K packet descriptor index out of range"),
+    )?;
+    let state =
+        states
+            .get_mut(state_index as usize)
+            .ok_or(CudaHtj2kPacketizationPlanError::Invalid(
+                "CUDA HTJ2K packet descriptor state index out of range",
+            ))?;
+    if let Some(existing) = state {
+        validate_cuda_htj2k_packetization_state_layout(existing, resolution)?;
+    } else {
+        *state = Some(seed_cuda_htj2k_packetization_state(resolution, budget)?);
+    }
+    state
+        .as_mut()
+        .map(|state| (resolution, state))
+        .ok_or(CudaHtj2kPacketizationPlanError::Invalid(
+            "CUDA HTJ2K packetization state initialization failed",
+        ))
 }
 
 fn flatten_cuda_htj2k_packet(

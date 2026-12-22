@@ -9,7 +9,7 @@ use super::{
 #[cfg(feature = "cuda-runtime")]
 use crate::allocation::HostPhaseBudget;
 #[cfg(feature = "cuda-runtime")]
-use j2k_native::{J2kReferencedClassicPlan, J2kReferencedHtj2kPlan};
+use j2k_native::{J2kReferencedClassicPlan, J2kReferencedHtj2kPlan, J2kReferencedTilePlan};
 #[cfg(feature = "cuda-runtime")]
 mod color_owners;
 #[cfg(feature = "cuda-runtime")]
@@ -27,6 +27,42 @@ mod color_decoder;
 #[cfg(feature = "cuda-runtime")]
 mod color_referenced;
 mod grayscale;
+
+#[cfg(feature = "cuda-runtime")]
+fn referenced_tile_payloads<'a, T>(
+    payloads: &'a [T],
+    tile: &J2kReferencedTilePlan,
+    next_payload: usize,
+    messages: [&'static str; 3],
+) -> Result<(usize, &'a [T]), Error> {
+    let (payload_end, range) =
+        referenced_tile_payload_range(payloads.len(), tile, next_payload, messages)?;
+    Ok((payload_end, &payloads[range]))
+}
+
+#[cfg(feature = "cuda-runtime")]
+fn referenced_tile_payload_range(
+    payload_count: usize,
+    tile: &J2kReferencedTilePlan,
+    next_payload: usize,
+    messages: [&'static str; 3],
+) -> Result<(usize, core::ops::Range<usize>), Error> {
+    let span = tile.payload_records();
+    if span.first_record != next_payload {
+        return Err(Error::capability_rejected(
+            j2k_core::CapabilityRejection::geometry_mismatch(messages[0]),
+        ));
+    }
+    let payload_end = span.end_record().ok_or(Error::capability_rejected(
+        j2k_core::CapabilityRejection::resource_limit(messages[1]),
+    ))?;
+    if payload_end > payload_count {
+        return Err(Error::capability_rejected(
+            j2k_core::CapabilityRejection::geometry_mismatch(messages[2]),
+        ));
+    }
+    Ok((payload_end, span.first_record..payload_end))
+}
 
 #[cfg(feature = "cuda-runtime")]
 pub(super) use self::color::{

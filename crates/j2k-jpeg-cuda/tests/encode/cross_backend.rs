@@ -11,48 +11,13 @@ use j2k_jpeg_cuda::{
     encode_jpeg_baseline_batch_from_cuda_buffers, CudaSession, JpegBaselineCudaEncodeTile,
 };
 use j2k_test_support::{
-    jpeg_encode_matrix_cases, jpeg_encode_matrix_digest, jpeg_encode_padded_cases,
-    jpeg_encode_transcode_fixtures, replicate_edges, JpegEncodeMatrixCase,
-    JpegEncodeMatrixSampling, JPEG_ENCODE_MATRIX_SHA256, JPEG_ENCODE_TRANSCODE_FIXTURES_SHA256,
+    jpeg_encode_padded_cases,
+    jpeg_encode_reference::{
+        assert_baseline_encode_matrix, assert_baseline_transcode_fixtures, cpu_baseline_frame,
+        jpeg_baseline_options,
+    },
+    replicate_edges, JpegEncodeMatrixCase, JpegEncodeMatrixSampling,
 };
-
-fn matrix_subsampling(sampling: JpegEncodeMatrixSampling) -> JpegSubsampling {
-    match sampling {
-        JpegEncodeMatrixSampling::Gray => JpegSubsampling::Gray,
-        JpegEncodeMatrixSampling::Ybr444 => JpegSubsampling::Ybr444,
-        JpegEncodeMatrixSampling::Ybr422 => JpegSubsampling::Ybr422,
-        JpegEncodeMatrixSampling::Ybr420 => JpegSubsampling::Ybr420,
-    }
-}
-
-fn options(case: JpegEncodeMatrixCase, backend: JpegBackend) -> JpegEncodeOptions {
-    JpegEncodeOptions {
-        quality: case.quality,
-        subsampling: matrix_subsampling(case.sampling),
-        restart_interval: case.restart_interval,
-        backend,
-    }
-}
-
-fn cpu_frame(case: JpegEncodeMatrixCase, data: &[u8]) -> Vec<u8> {
-    let (width, height) = (case.width, case.height);
-    let samples = if case.sampling == JpegEncodeMatrixSampling::Gray {
-        JpegSamples::Gray8 {
-            data,
-            width,
-            height,
-        }
-    } else {
-        JpegSamples::Rgb8 {
-            data,
-            width,
-            height,
-        }
-    };
-    encode_jpeg_baseline(samples, options(case, JpegBackend::Cpu))
-        .unwrap_or_else(|error| panic!("CPU {}: {error}", case.label()))
-        .data
-}
 
 /// The CUDA frame of `case`'s input `data`, coded as a frame of `output`
 /// size.
@@ -81,7 +46,7 @@ fn cuda_frame(
     };
     let mut frames = encode_jpeg_baseline_batch_from_cuda_buffers(
         &[tile],
-        options(case, JpegBackend::Cuda),
+        jpeg_baseline_options(case, JpegBackend::Cuda),
         session,
     )
     .unwrap_or_else(|error| panic!("CUDA {}: {error}", case.label()));
@@ -96,30 +61,9 @@ fn cuda_encoder_matches_the_cpu_encoder_and_the_cross_backend_golden() {
     }
     let context = j2k_cuda_runtime::CudaContext::system_default().expect("CUDA context");
     let mut session = CudaSession::default();
-    let frames = jpeg_encode_matrix_cases()
-        .into_iter()
-        .map(|case| {
-            let data = case.samples();
-            let cuda = cuda_frame(
-                case,
-                &data,
-                (case.width, case.height),
-                &context,
-                &mut session,
-            );
-            assert!(
-                cuda == cpu_frame(case, &data),
-                "{}: CUDA and CPU bytes differ",
-                case.label()
-            );
-            cuda
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        jpeg_encode_matrix_digest(frames.iter().map(Vec::as_slice)),
-        JPEG_ENCODE_MATRIX_SHA256,
-        "CUDA baseline JPEG bytes changed"
-    );
+    assert_baseline_encode_matrix("CUDA", |case, data, output| {
+        cuda_frame(case, data, output, &context, &mut session)
+    });
 }
 
 /// The transcode tests' synthetic inputs, which the CPU once encoded
@@ -131,25 +75,9 @@ fn cuda_encodes_the_transcode_fixtures_as_the_cpu_does() {
     }
     let context = j2k_cuda_runtime::CudaContext::system_default().expect("CUDA context");
     let mut session = CudaSession::default();
-    let frames = jpeg_encode_transcode_fixtures()
-        .into_iter()
-        .map(|fixture| {
-            let case = fixture.case;
-            let size = (case.width, case.height);
-            let cuda = cuda_frame(case, &fixture.samples, size, &context, &mut session);
-            assert!(
-                cuda == cpu_frame(case, &fixture.samples),
-                "{}: CUDA and CPU bytes differ",
-                fixture.name
-            );
-            cuda
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        jpeg_encode_matrix_digest(frames.iter().map(Vec::as_slice)),
-        JPEG_ENCODE_TRANSCODE_FIXTURES_SHA256,
-        "CUDA transcode fixture bytes changed"
-    );
+    assert_baseline_transcode_fixtures("CUDA", |case, data, output| {
+        cuda_frame(case, data, output, &context, &mut session)
+    });
 }
 
 /// Three 2048x2048 4:4:4 tiles of one buffer have a worst case of 192 MiB
@@ -222,7 +150,7 @@ fn cuda_padded_frames_match_the_cpu_encoding_of_the_edge_replicated_image() {
         let cuda = cuda_frame(case, &data, frame, &context, &mut session);
         let input = (case.width, case.height);
         let replicated = replicate_edges(&data, input, case.channels(), frame);
-        let cpu = cpu_frame(
+        let cpu = cpu_baseline_frame(
             JpegEncodeMatrixCase {
                 width: frame.0,
                 height: frame.1,

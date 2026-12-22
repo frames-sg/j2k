@@ -7,7 +7,7 @@ use super::super::types::{
     CudaHtj2kEncodeStatus,
 };
 
-trait Htj2kCompactPlanJob {
+pub(crate) trait Htj2kCompactPlanJob {
     fn output_offset(&self) -> u32;
     fn output_capacity(&self) -> u32;
 }
@@ -36,23 +36,25 @@ impl Htj2kCompactPlanJob for CudaHtj2kEncodeMultiInputKernelJob {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn htj2k_encode_compact_jobs(
     statuses: &[CudaHtj2kEncodeStatus],
-    kernel_jobs: &[CudaHtj2kEncodeKernelJob],
-    host_budget: &mut HostPhaseBudget,
+    jobs: &[CudaHtj2kEncodeKernelJob],
+    budget: &mut HostPhaseBudget,
 ) -> Result<(Vec<CudaHtj2kEncodeCompactJob>, usize), CudaError> {
-    htj2k_encode_compact_jobs_impl(statuses, kernel_jobs, host_budget)
+    htj2k_encode_compact_jobs_impl(statuses, jobs, budget)
 }
 
+#[cfg(test)]
 pub(crate) fn htj2k_encode_compact_jobs_multi_input(
     statuses: &[CudaHtj2kEncodeStatus],
-    kernel_jobs: &[CudaHtj2kEncodeMultiInputKernelJob],
-    host_budget: &mut HostPhaseBudget,
+    jobs: &[CudaHtj2kEncodeMultiInputKernelJob],
+    budget: &mut HostPhaseBudget,
 ) -> Result<(Vec<CudaHtj2kEncodeCompactJob>, usize), CudaError> {
-    htj2k_encode_compact_jobs_impl(statuses, kernel_jobs, host_budget)
+    htj2k_encode_compact_jobs_impl(statuses, jobs, budget)
 }
 
-fn htj2k_encode_compact_jobs_impl<J: Htj2kCompactPlanJob>(
+pub(crate) fn htj2k_encode_compact_jobs_impl<J: Htj2kCompactPlanJob>(
     statuses: &[CudaHtj2kEncodeStatus],
     kernel_jobs: &[J],
     host_budget: &mut HostPhaseBudget,

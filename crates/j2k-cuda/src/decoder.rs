@@ -10,9 +10,8 @@ use j2k::{
 #[cfg(feature = "cuda-runtime")]
 use j2k_core::BackendKind;
 use j2k_core::{
-    checked_surface_len, submit_ready_device, BackendRequest, CpuBackedImageDecode, DecodeOutcome,
-    Downscale, ImageCodec, ImageDecodeDevice, ImageDecodeSubmit, PixelFormat, ReadySubmission,
-    Rect, DEFAULT_MAX_HOST_ALLOCATION_BYTES,
+    submit_ready_device, BackendRequest, CpuBackedImageDecode, DecodeOutcome, Downscale,
+    ImageCodec, ImageDecodeDevice, ImageDecodeSubmit, PixelFormat, ReadySubmission, Rect,
 };
 #[cfg(feature = "cuda-runtime")]
 use j2k_cuda_j2k_engine::{
@@ -76,14 +75,15 @@ fn precision_rejection() -> Error {
     ))
 }
 
-/// A prepared batch may have withheld a plan because float transforms
-/// are insufficient. Preserve the original error on malformed input.
+/// Whether the header of `bytes` proves every `f32` reversible transform
+/// value of every tile exact, as decode plans require: `false` when the CPU
+/// decoder would decode a tile with integers or check its coefficients.
+/// Automatic selection keeps such images on the CPU; the plan builders
+/// reject them for an explicit CUDA request. Input that doesn't parse
+/// counts as proven, so that its route reports the error.
 #[cfg(feature = "cuda-runtime")]
 pub(crate) fn input_transforms_proven_exact(bytes: &[u8]) -> bool {
-    j2k_native::Image::new(bytes, &j2k_native::DecodeSettings::default())
-        .ok()
-        .and_then(|image| image.reversible_transforms_fit_f32().ok())
-        .unwrap_or(true)
+    j2k_native::input_transforms_proven_exact(bytes)
 }
 
 mod api;

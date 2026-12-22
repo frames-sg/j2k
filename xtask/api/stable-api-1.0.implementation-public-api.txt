@@ -3568,8 +3568,10 @@ pub fn j2k_cuda_runtime::CudaSynchronizationOutcome::completion_established(&sel
 pub fn j2k_cuda_runtime::CudaSynchronizationOutcome::into_result(self) -> core::result::Result<(), j2k_cuda_runtime::CudaError>
 pub fn j2k_cuda_runtime::checked_image_words(u32, u32, usize) -> core::result::Result<usize, j2k_cuda_runtime::CudaError>
 pub fn j2k_cuda_runtime::elapsed_event_us_ceil(&j2k_cuda_runtime::CudaEvent, &j2k_cuda_runtime::CudaEvent) -> core::result::Result<u128, j2k_cuda_runtime::CudaError>
+pub fn j2k_cuda_runtime::ensure_context_ownership(impl core::iter::traits::collect::IntoIterator<Item = bool>, &'static str) -> core::result::Result<(), j2k_cuda_runtime::CudaError>
 pub fn j2k_cuda_runtime::select_resource_release_error(j2k_cuda_runtime::CudaError, j2k_cuda_runtime::CudaError) -> j2k_cuda_runtime::CudaError
 pub fn j2k_cuda_runtime::select_uncertain_completion_error(j2k_cuda_runtime::CudaError, core::option::Option<j2k_cuda_runtime::CudaError>) -> j2k_cuda_runtime::CudaError
+pub fn j2k_cuda_runtime::x_blocks_launch_geometry(usize, usize, usize) -> core::option::Option<j2k_cuda_runtime::CudaLaunchGeometry>
 pub j2k_cuda_runtime::CudaBufferPoolDiagnostics::cached_buffers: usize
 pub j2k_cuda_runtime::CudaBufferPoolDiagnostics::cached_bytes: usize
 pub j2k_cuda_runtime::CudaBufferPoolDiagnostics::cached_size_buckets: usize

@@ -3,17 +3,14 @@
 use super::planning::{
     sort_selected_jobs_for_coalesced_targets, Htj2kJobLocation, SelectedHtj2kChunkJob,
 };
-use super::{map_chunk_status_error, Htj2kChunkJobIdentity};
+use super::{map_tier1_status_error, Tier1JobIdentity};
 use crate::Error;
 use j2k_cuda_runtime::CudaError;
 
 #[test]
 fn chunk_local_kernel_failure_maps_to_original_job_and_source() {
-    let identities = [
-        Htj2kChunkJobIdentity::new(11, 4),
-        Htj2kChunkJobIdentity::new(29, 8),
-    ];
-    let mapped = map_chunk_status_error(
+    let identities = [Tier1JobIdentity::new(11, 4), Tier1JobIdentity::new(29, 8)];
+    let mapped = map_tier1_status_error(
         CudaError::KernelJobStatus {
             kernel: "injected",
             job_index: 1,

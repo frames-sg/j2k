@@ -23,7 +23,7 @@ use j2k_jpeg::{EncodedJpeg, JpegEncodeOptions};
 
 #[cfg(feature = "cuda-runtime")]
 use crate::{
-    allocation::{checked_cuda_parameter_conversion_bytes, try_collect_exact},
+    allocation::{checked_cuda_parameter_conversion_bytes, HostPhaseBudget},
     runtime::cuda_error,
 };
 
@@ -250,10 +250,8 @@ impl<'a> JpegBaselineGpuEncodeHostAdapter<JpegBaselineCudaEncodeTile<'a>>
             JpegBaselineGpuEncodeParams,
             CudaJpegBaselineEncodeParams,
         >(neutral_param_capacity, tile_count)?;
-        let params = try_collect_exact(
-            plan.params.into_iter().map(cuda_encode_params),
-            "CUDA JPEG encode batch parameters",
-        )?;
+        let params = HostPhaseBudget::new("CUDA JPEG encode batch parameters")
+            .try_collect_exact(plan.params.into_iter().map(cuda_encode_params))?;
         checked_cuda_parameter_conversion_bytes::<
             JpegBaselineGpuEncodeParams,
             CudaJpegBaselineEncodeParams,

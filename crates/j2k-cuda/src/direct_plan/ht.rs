@@ -6,8 +6,9 @@ use j2k_native::{
 };
 
 use super::{
-    required_regions::RequiredBandRegions, shared::CudaPlanOwners, CudaHtj2kCodeBlock,
-    CudaHtj2kSubband, Error, PLAN_PAYLOAD_TOO_LARGE,
+    required_regions::RequiredBandRegions,
+    shared::{checked_u32, checked_u64, CudaPlanOwners},
+    CudaHtj2kCodeBlock, CudaHtj2kSubband, Error, PLAN_PAYLOAD_TOO_LARGE,
 };
 
 const PLAN_BLOCK_LENGTH_MISMATCH: &str =
@@ -26,11 +27,7 @@ pub(super) fn append_ht_subband(
     let subband_index = checked_u32(owners.subbands.len())?;
     let code_block_start = checked_u32(owners.code_blocks.len())?;
     for job in &subband.jobs {
-        if required_regions.is_some_and(|regions| {
-            !regions.get(subband.band_id).is_some_and(|required| {
-                required.intersects(job.output_x, job.output_y, job.width, job.height)
-            })
-        }) {
+        if !ht_job_intersects_required(required_regions, subband.band_id, job) {
             continue;
         }
         let payload_offset = checked_u64(owners.payload.len())?;
@@ -46,40 +43,85 @@ pub(super) fn append_ht_subband(
                 j2k_core::CapabilityRejection::geometry_mismatch(PLAN_BLOCK_LENGTH_MISMATCH),
             ));
         }
-        if job
-            .num_bitplanes
-            .checked_add(job.roi_shift)
-            .is_none_or(|coded_bitplanes| coded_bitplanes > 31)
-        {
-            return Err(Error::capability_rejected(
-                j2k_core::CapabilityRejection::unsupported_bit_depth(PLAN_BITPLANES_UNSUPPORTED),
-            ));
-        }
+        validate_ht_job_bitplanes(job)?;
         if job.number_of_coding_passes == 0 {
             continue;
         }
         let output_stride = checked_u32(job.output_stride)?;
         owners.payload.extend_from_slice(&job.data);
-        owners.code_blocks.push(CudaHtj2kCodeBlock {
+        push_ht_code_block(
+            owners,
             subband_index,
             payload_offset,
             payload_len,
-            cleanup_length: job.cleanup_length,
-            refinement_length: job.refinement_length,
-            output_x: job.output_x,
-            output_y: job.output_y,
-            width: job.width,
-            height: job.height,
             output_stride,
-            missing_bit_planes: job.missing_bit_planes,
-            number_of_coding_passes: job.number_of_coding_passes,
-            num_bitplanes: job.num_bitplanes,
-            roi_shift: job.roi_shift,
-            stripe_causal: u8::from(job.stripe_causal),
-            irreversible_midpoint: subband.irreversible_midpoint,
-            dequantization_step: job.dequantization_step,
-        });
+            subband,
+            job,
+        );
     }
+    finish_ht_subband(owners, subband, code_block_start)
+}
+
+fn ht_job_intersects_required(
+    required_regions: Option<&RequiredBandRegions>,
+    band_id: super::CudaHtj2kBandId,
+    job: &HtOwnedCodeBlockBatchJob,
+) -> bool {
+    !required_regions.is_some_and(|regions| {
+        !regions.get(band_id).is_some_and(|required| {
+            required.intersects(job.output_x, job.output_y, job.width, job.height)
+        })
+    })
+}
+
+fn validate_ht_job_bitplanes(job: &HtOwnedCodeBlockBatchJob) -> Result<(), Error> {
+    if job
+        .num_bitplanes
+        .checked_add(job.roi_shift)
+        .is_none_or(|coded_bitplanes| coded_bitplanes > 31)
+    {
+        return Err(Error::capability_rejected(
+            j2k_core::CapabilityRejection::unsupported_bit_depth(PLAN_BITPLANES_UNSUPPORTED),
+        ));
+    }
+    Ok(())
+}
+
+fn push_ht_code_block(
+    owners: &mut CudaPlanOwners,
+    subband_index: u32,
+    payload_offset: u64,
+    payload_len: u32,
+    output_stride: u32,
+    subband: &HtOwnedSubBandPlan,
+    job: &HtOwnedCodeBlockBatchJob,
+) {
+    owners.code_blocks.push(CudaHtj2kCodeBlock {
+        subband_index,
+        payload_offset,
+        payload_len,
+        cleanup_length: job.cleanup_length,
+        refinement_length: job.refinement_length,
+        output_x: job.output_x,
+        output_y: job.output_y,
+        width: job.width,
+        height: job.height,
+        output_stride,
+        missing_bit_planes: job.missing_bit_planes,
+        number_of_coding_passes: job.number_of_coding_passes,
+        num_bitplanes: job.num_bitplanes,
+        roi_shift: job.roi_shift,
+        stripe_causal: u8::from(job.stripe_causal),
+        irreversible_midpoint: subband.irreversible_midpoint,
+        dequantization_step: job.dequantization_step,
+    });
+}
+
+fn finish_ht_subband(
+    owners: &mut CudaPlanOwners,
+    subband: &HtOwnedSubBandPlan,
+    code_block_start: u32,
+) -> Result<(), Error> {
     owners.subbands.push(CudaHtj2kSubband {
         band_id: subband.band_id,
         x0: subband.rect.x0,
@@ -131,11 +173,7 @@ pub(super) fn append_referenced_ht_subband_with_mode<'a>(
     let code_block_start = checked_u32(owners.code_blocks.len())?;
     for job in &subband.jobs {
         let required = job.number_of_coding_passes != 0
-            && !required_regions.is_some_and(|regions| {
-                !regions.get(subband.band_id).is_some_and(|required| {
-                    required.intersects(job.output_x, job.output_y, job.width, job.height)
-                })
-            });
+            && ht_job_intersects_required(required_regions, subband.band_id, job);
         if !job.data.is_empty()
             || (job.number_of_coding_passes == 0
                 && (job.cleanup_length != 0 || job.refinement_length != 0))
@@ -144,15 +182,7 @@ pub(super) fn append_referenced_ht_subband_with_mode<'a>(
                 j2k_core::CapabilityRejection::geometry_mismatch(PLAN_BLOCK_LENGTH_MISMATCH),
             ));
         }
-        if job
-            .num_bitplanes
-            .checked_add(job.roi_shift)
-            .is_none_or(|coded_bitplanes| coded_bitplanes > 31)
-        {
-            return Err(Error::capability_rejected(
-                j2k_core::CapabilityRejection::unsupported_bit_depth(PLAN_BITPLANES_UNSUPPORTED),
-            ));
-        }
+        validate_ht_job_bitplanes(job)?;
         #[cfg(feature = "cuda-runtime")]
         if matches!(payload_mode, ReferencedHtPayloadMode::DirectSource)
             && (required_regions.is_some()
@@ -182,38 +212,17 @@ pub(super) fn append_referenced_ht_subband_with_mode<'a>(
             continue;
         }
         let payload_offset = checked_u64(compact_offset.unwrap_or(source_offset))?;
-        owners.code_blocks.push(CudaHtj2kCodeBlock {
+        push_ht_code_block(
+            owners,
             subband_index,
             payload_offset,
-            payload_len: checked_u32(payload_len)?,
-            cleanup_length: job.cleanup_length,
-            refinement_length: job.refinement_length,
-            output_x: job.output_x,
-            output_y: job.output_y,
-            width: job.width,
-            height: job.height,
-            output_stride: checked_u32(job.output_stride)?,
-            missing_bit_planes: job.missing_bit_planes,
-            number_of_coding_passes: job.number_of_coding_passes,
-            num_bitplanes: job.num_bitplanes,
-            roi_shift: job.roi_shift,
-            stripe_causal: u8::from(job.stripe_causal),
-            irreversible_midpoint: subband.irreversible_midpoint,
-            dequantization_step: job.dequantization_step,
-        });
+            checked_u32(payload_len)?,
+            checked_u32(job.output_stride)?,
+            subband,
+            job,
+        );
     }
-    owners.subbands.push(CudaHtj2kSubband {
-        band_id: subband.band_id,
-        x0: subband.rect.x0,
-        y0: subband.rect.y0,
-        x1: subband.rect.x1,
-        y1: subband.rect.y1,
-        width: subband.width,
-        height: subband.height,
-        code_block_start,
-        code_block_count: checked_u32(owners.code_blocks.len() - code_block_start as usize)?,
-    });
-    Ok(())
+    finish_ht_subband(owners, subband, code_block_start)
 }
 
 fn consume_referenced_ht_payload<'a>(
@@ -359,20 +368,4 @@ fn referenced_slice(encoded: &[u8], range: J2kCodestreamRange) -> Result<&[u8], 
         .ok_or(Error::capability_rejected(
             j2k_core::CapabilityRejection::geometry_mismatch(PLAN_BLOCK_LENGTH_MISMATCH),
         ))
-}
-
-fn checked_u32(value: usize) -> Result<u32, Error> {
-    u32::try_from(value).map_err(|_| {
-        Error::capability_rejected(j2k_core::CapabilityRejection::resource_limit(
-            PLAN_PAYLOAD_TOO_LARGE,
-        ))
-    })
-}
-
-fn checked_u64(value: usize) -> Result<u64, Error> {
-    u64::try_from(value).map_err(|_| {
-        Error::capability_rejected(j2k_core::CapabilityRejection::resource_limit(
-            PLAN_PAYLOAD_TOO_LARGE,
-        ))
-    })
 }

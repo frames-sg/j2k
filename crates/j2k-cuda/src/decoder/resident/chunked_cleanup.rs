@@ -10,32 +10,18 @@ pub(in crate::decoder) use enqueue::enqueue_chunked_htj2k_cleanup_dequant;
 
 use j2k_cuda_j2k_engine::{CudaHtj2kDecodeResources, CudaQueuedHtj2kCleanupGroup};
 
-use super::super::{combine_cuda_cleanup_errors, cuda_error, Error};
+use super::super::{combine_cuda_cleanup_errors, Error};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Htj2kChunkJobIdentity {
-    original_job_index: usize,
-    source_index: usize,
-}
-
-impl Htj2kChunkJobIdentity {
-    const fn new(original_job_index: usize, source_index: usize) -> Self {
-        Self {
-            original_job_index,
-            source_index,
-        }
-    }
-}
+use crate::decoder::pending_completion::{map_tier1_status_error, Tier1JobIdentity};
 
 /// Pending pass-homogeneous HTJ2K chunks retained through final-store completion.
 pub(in crate::decoder) struct ChunkedHtj2kCleanup {
     pub(super) group: Option<CudaQueuedHtj2kCleanupGroup>,
     pub(super) resources: Vec<CudaHtj2kDecodeResources>,
-    pub(super) identities: Vec<Htj2kChunkJobIdentity>,
+    pub(super) identities: Vec<Tier1JobIdentity>,
     pub(super) chunk_count: usize,
     pub(super) dequant_chunk_count: usize,
 }
-
 impl ChunkedHtj2kCleanup {
     pub(in crate::decoder) fn retained_host_bytes(&self) -> usize {
         let group_bytes = self
@@ -43,7 +29,7 @@ impl ChunkedHtj2kCleanup {
             .as_ref()
             .map_or(0, CudaQueuedHtj2kCleanupGroup::retained_host_bytes);
         j2k_core::host_capacity_bytes::<CudaHtj2kDecodeResources>(self.resources.capacity())
-            .saturating_add(j2k_core::host_capacity_bytes::<Htj2kChunkJobIdentity>(
+            .saturating_add(j2k_core::host_capacity_bytes::<Tier1JobIdentity>(
                 self.identities.capacity(),
             ))
             .saturating_add(group_bytes)
@@ -89,7 +75,7 @@ impl ChunkedHtj2kCleanup {
                 } else {
                     self.resources.clear();
                 }
-                Err(map_chunk_status_error(error, &self.identities))
+                Err(map_tier1_status_error(error, &self.identities))
             }
         }
     }
@@ -105,22 +91,5 @@ impl ChunkedHtj2kCleanup {
 impl Drop for ChunkedHtj2kCleanup {
     fn drop(&mut self) {
         let _ = self.finish_remaining();
-    }
-}
-
-fn map_chunk_status_error(
-    error: j2k_cuda_runtime::CudaError,
-    identities: &[Htj2kChunkJobIdentity],
-) -> Error {
-    let Some(job_index) = error.kernel_job_index() else {
-        return cuda_error(error);
-    };
-    let Some(identity) = identities.get(job_index) else {
-        return cuda_error(error);
-    };
-    Error::CudaTier1JobFailed {
-        source_index: identity.source_index,
-        original_job_index: identity.original_job_index,
-        source: error,
     }
 }

@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{map_classic_status_error, ClassicJobIdentity};
+use super::{map_tier1_status_error, Tier1JobIdentity};
 
 #[test]
 fn classic_kernel_failure_maps_to_responsible_source_index() {
     let identities = [
-        ClassicJobIdentity {
+        Tier1JobIdentity {
             source_index: 2,
             original_job_index: 0,
         },
-        ClassicJobIdentity {
+        Tier1JobIdentity {
             source_index: 6,
             original_job_index: 1,
         },
     ];
-    let mapped = map_classic_status_error(
+    let mapped = map_tier1_status_error(
         j2k_cuda_runtime::CudaError::KernelJobStatus {
             kernel: "injected",
             job_index: 1,

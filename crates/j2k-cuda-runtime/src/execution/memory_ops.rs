@@ -24,6 +24,17 @@ impl CudaContext {
         Ok(required != 0)
     }
 
+    fn validate_memset_words(
+        &self,
+        dst: &CudaDeviceBuffer,
+        words: usize,
+    ) -> Result<bool, CudaError> {
+        let required = words
+            .checked_mul(std::mem::size_of::<u32>())
+            .ok_or(CudaError::LengthTooLarge { len: words })?;
+        self.validate_memset_target(dst, required)
+    }
+
     /// Fill the first `bytes` of a device buffer with one byte value.
     ///
     /// The destination must belong to this context. A zero-length fill is a
@@ -63,10 +74,7 @@ impl CudaContext {
         value: c_uint,
         words: usize,
     ) -> Result<(), CudaError> {
-        let required = words
-            .checked_mul(std::mem::size_of::<u32>())
-            .ok_or(CudaError::LengthTooLarge { len: words })?;
-        if !self.validate_memset_target(dst, required)? {
+        if !self.validate_memset_words(dst, words)? {
             return Ok(());
         }
         self.inner.with_current_resource_operation(|| {
@@ -90,10 +98,7 @@ impl CudaContext {
         value: c_uint,
         words: usize,
     ) -> Result<(), CudaError> {
-        let required = words
-            .checked_mul(std::mem::size_of::<u32>())
-            .ok_or(CudaError::LengthTooLarge { len: words })?;
-        if !self.validate_memset_target(dst, required)? {
+        if !self.validate_memset_words(dst, words)? {
             return Ok(());
         }
         self.inner.with_current_resource_operation(|| {

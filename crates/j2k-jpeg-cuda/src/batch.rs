@@ -5,8 +5,9 @@
 use core::iter::FusedIterator;
 use core::ops::{Deref, DerefMut};
 
+use crate::allocation::HostPhaseBudget;
 #[cfg(feature = "cuda-runtime")]
-use crate::{allocation::HostPhaseBudget, session::HostOwnerLease};
+use crate::session::HostOwnerLease;
 use crate::{CudaSession, Error};
 
 /// Ordered CUDA JPEG batch results whose vector allocation remains charged to
@@ -46,7 +47,7 @@ impl<T> CudaJpegBatch<T> {
         {
             let _ = session;
             Ok(Self {
-                items: crate::allocation::try_vec_with_capacity(capacity, what)?,
+                items: HostPhaseBudget::new(what).try_vec_with_capacity(capacity)?,
                 what,
             })
         }

@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use j2k_core::accelerator::GpuAbi;
-use std::mem::{offset_of, size_of};
-
 use crate::j2k_decode::{
     CudaJ2kStoreRgbNativeBatchJob, CudaJ2kStoreRgbNativeJob, CudaJ2kStoreRgbaNativeBatchJob,
     CudaJ2kStoreRgbaNativeJob,
 };
 
-impl_cuda_gpu_abi! {
+impl_gpu_abi! {
     CudaJ2kStoreRgbNativeJob {
         input_width0: u32,
         input_width1: u32,

@@ -134,22 +134,14 @@ pub enum CudaError {
 
 impl From<j2k_core::HostPhaseError> for CudaError {
     fn from(error: j2k_core::HostPhaseError) -> Self {
-        match error {
-            j2k_core::HostPhaseError::AllocationFailed {
-                requested_bytes, ..
-            } => Self::HostAllocationFailed {
-                bytes: requested_bytes,
-            },
-            j2k_core::HostPhaseError::LimitExceeded {
-                requested_bytes,
-                cap_bytes,
-                what,
-            } => Self::HostAllocationTooLarge {
-                requested: requested_bytes,
-                cap: cap_bytes,
+        error.map(
+            |bytes, _| Self::HostAllocationFailed { bytes },
+            |requested, cap, what| Self::HostAllocationTooLarge {
+                requested,
+                cap,
                 what,
             },
-        }
+        )
     }
 }
 

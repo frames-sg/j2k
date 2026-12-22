@@ -29,12 +29,6 @@ pub(super) const CLASSIC_KERNEL_ENTRYPOINT: &[u8] = b"j2k_decode_classic_codeblo
 const CLASSIC_DECODE_CODEBLOCK_THREADS: u32 = 32;
 const STATUS_RESOURCE_INDEX: usize = 3;
 
-macro_rules! cuda_kernel_params {
-    ($($arg:ident),+ $(,)?) => {
-        [$(cuda_kernel_param(&mut $arg)),+]
-    };
-}
-
 impl J2kCudaEngine<'_> {
     /// Upload static classic Tier-1 lookup tables once for session reuse.
     #[doc(hidden)]

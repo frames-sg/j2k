@@ -22,6 +22,35 @@ pub struct CudaQueuedJ2kStoreBatch {
 }
 
 impl CudaQueuedJ2kStoreBatch {
+    pub(super) fn empty() -> Self {
+        Self {
+            completion: None,
+            jobs: None,
+            execution: CudaExecutionStats::default(),
+        }
+    }
+
+    pub(super) fn finish_owned(
+        self,
+        output: CudaDeviceBuffer,
+        ranges: Vec<crate::memory::CudaDeviceBufferRange>,
+    ) -> Result<crate::execution::CudaKernelContiguousBatchOutput, CudaError> {
+        let execution = match self.finish() {
+            Ok(execution) => execution,
+            Err(error) => {
+                if error.completion_is_uncertain() {
+                    core::mem::forget(output);
+                }
+                return Err(error);
+            }
+        };
+        Ok(crate::execution::CudaKernelContiguousBatchOutput {
+            output,
+            ranges,
+            execution,
+        })
+    }
+
     /// Query final-store completion without waiting on the host.
     pub fn is_complete(&self) -> Result<bool, CudaError> {
         self.completion
@@ -78,5 +107,42 @@ impl Drop for CudaQueuedJ2kStoreBatch {
             // rather than free metadata still reachable by the driver.
             std::mem::forget(jobs);
         }
+    }
+}
+
+impl crate::J2kCudaEngine<'_> {
+    /// # Safety
+    /// The descriptors must match the kernel. Source planes and destinations
+    /// must remain valid until the returned guard is retired.
+    pub(super) unsafe fn enqueue_store_descriptors(
+        &self,
+        kernel: super::super::store_launch::BatchStoreKernel,
+        bytes: &[u8],
+        max_pixels: usize,
+        active_count: usize,
+    ) -> Result<CudaQueuedJ2kStoreBatch, CudaError> {
+        if active_count == 0 {
+            return Ok(CudaQueuedJ2kStoreBatch::empty());
+        }
+        let jobs = self.upload(bytes)?;
+        // SAFETY: the caller supplies validated descriptors and their backing
+        // planes. The guard owns this upload through default-stream completion.
+        let launch =
+            unsafe { self.launch_store_batch_async(kernel, &jobs, max_pixels, active_count) };
+        if let Err(error) = launch {
+            return self.synchronize_then_error(error);
+        }
+        let completion = match self.create_event().and_then(|event| {
+            event.record_default_stream()?;
+            Ok(event)
+        }) {
+            Ok(event) => event,
+            Err(error) => return self.synchronize_then_error(error),
+        };
+        Ok(CudaQueuedJ2kStoreBatch {
+            completion: Some(completion),
+            jobs: Some(jobs),
+            execution: CudaExecutionStats::new(1, 0, 1, false),
+        })
     }
 }

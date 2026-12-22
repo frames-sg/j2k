@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use super::super::batch_plan::StoreBatchPlan;
+
 use super::{
-    plan::{
-        external_destination_base, gray16_geometry, gray8_geometry, grayi16_geometry,
-        validate_gray_targets,
-    },
+    plan::{external_destination_base, validate_gray_targets, GrayStoreGeometry},
     CudaQueuedJ2kStoreBatch,
 };
 use crate::{
@@ -44,22 +43,30 @@ fn retire_failed_zero_fill(
     context.error_after_synchronize(error)
 }
 
-fn finish_owned_store(
-    output: CudaDeviceBuffer,
-    queued: CudaQueuedJ2kStoreBatch,
-) -> Result<(CudaDeviceBuffer, CudaExecutionStats), CudaError> {
-    match queued.finish() {
-        Ok(execution) => Ok((output, execution)),
-        Err(error) => {
-            if error.completion_is_uncertain() {
-                core::mem::forget(output);
-            }
-            Err(error)
-        }
-    }
-}
-
 impl crate::J2kCudaEngine<'_> {
+    fn enqueue_owned_gray(
+        &self,
+        plan: StoreBatchPlan,
+        enqueue: impl FnOnce(&StoreBatchPlan, u64) -> Result<CudaQueuedJ2kStoreBatch, CudaError>,
+    ) -> Result<
+        (
+            CudaDeviceBuffer,
+            Vec<CudaDeviceBufferRange>,
+            CudaQueuedJ2kStoreBatch,
+        ),
+        CudaError,
+    > {
+        let output = self.allocate(plan.total_bytes)?;
+        let zero_fill_enqueued = plan.requires_zero_fill
+            && zero_unwritten_store_output(self.context, &output, plan.total_bytes, false)?;
+        let queued = enqueue(&plan, output.device_ptr())
+            .and_then(|queued| {
+                attach_zero_fill_completion(self.context, queued, zero_fill_enqueued)
+            })
+            .map_err(|error| retire_failed_zero_fill(self.context, error, zero_fill_enqueued))?;
+        Ok((output, plan.ranges, queued))
+    }
+
     /// Store a Gray8 batch into one J2K-owned contiguous device allocation.
     #[doc(hidden)]
     pub fn j2k_store_gray8_batch_contiguous_device(
@@ -68,12 +75,7 @@ impl crate::J2kCudaEngine<'_> {
     ) -> Result<CudaKernelContiguousBatchOutput, CudaError> {
         let (output, ranges, queued) =
             self.j2k_store_gray8_batch_contiguous_device_enqueue(targets)?;
-        let (output, execution) = finish_owned_store(output, queued)?;
-        Ok(CudaKernelContiguousBatchOutput {
-            output,
-            ranges,
-            execution,
-        })
+        queued.finish_owned(output, ranges)
     }
 
     /// Enqueue a Gray8 batch into one J2K-owned contiguous allocation.
@@ -95,19 +97,12 @@ impl crate::J2kCudaEngine<'_> {
             1,
             |target| target.input,
             |target| target.output_index,
-            gray8_geometry,
+            |target| target.job.geometry(),
             0,
         )?;
-        let output = self.allocate(plan.total_bytes)?;
-        let zero_fill_enqueued = plan.requires_zero_fill
-            && zero_unwritten_store_output(self.context, &output, plan.total_bytes, false)?;
-        let queued = self
-            .enqueue_gray8_batch(targets, &plan, output.device_ptr())
-            .and_then(|queued| {
-                attach_zero_fill_completion(self.context, queued, zero_fill_enqueued)
-            })
-            .map_err(|error| retire_failed_zero_fill(self.context, error, zero_fill_enqueued))?;
-        Ok((output, plan.ranges, queued))
+        self.enqueue_owned_gray(plan, |plan, base| {
+            self.enqueue_gray8_batch(targets, plan, base)
+        })
     }
 
     /// Store a Gray16 batch into one J2K-owned contiguous device allocation.
@@ -118,12 +113,7 @@ impl crate::J2kCudaEngine<'_> {
     ) -> Result<CudaKernelContiguousBatchOutput, CudaError> {
         let (output, ranges, queued) =
             self.j2k_store_gray16_batch_contiguous_device_enqueue(targets)?;
-        let (output, execution) = finish_owned_store(output, queued)?;
-        Ok(CudaKernelContiguousBatchOutput {
-            output,
-            ranges,
-            execution,
-        })
+        queued.finish_owned(output, ranges)
     }
 
     /// Enqueue a Gray16 batch into one J2K-owned contiguous allocation.
@@ -145,19 +135,12 @@ impl crate::J2kCudaEngine<'_> {
             std::mem::size_of::<u16>(),
             |target| target.input,
             |target| target.output_index,
-            gray16_geometry,
+            |target| target.job.geometry(),
             0,
         )?;
-        let output = self.allocate(plan.total_bytes)?;
-        let zero_fill_enqueued = plan.requires_zero_fill
-            && zero_unwritten_store_output(self.context, &output, plan.total_bytes, false)?;
-        let queued = self
-            .enqueue_gray16_batch(targets, &plan, output.device_ptr())
-            .and_then(|queued| {
-                attach_zero_fill_completion(self.context, queued, zero_fill_enqueued)
-            })
-            .map_err(|error| retire_failed_zero_fill(self.context, error, zero_fill_enqueued))?;
-        Ok((output, plan.ranges, queued))
+        self.enqueue_owned_gray(plan, |plan, base| {
+            self.enqueue_gray16_batch(targets, plan, base)
+        })
     }
 
     /// Store a signed GrayI16 batch into one J2K-owned contiguous device allocation.
@@ -168,12 +151,7 @@ impl crate::J2kCudaEngine<'_> {
     ) -> Result<CudaKernelContiguousBatchOutput, CudaError> {
         let (output, ranges, queued) =
             self.j2k_store_grayi16_batch_contiguous_device_enqueue(targets)?;
-        let (output, execution) = finish_owned_store(output, queued)?;
-        Ok(CudaKernelContiguousBatchOutput {
-            output,
-            ranges,
-            execution,
-        })
+        queued.finish_owned(output, ranges)
     }
 
     /// Enqueue a signed GrayI16 batch into one J2K-owned contiguous allocation.
@@ -195,19 +173,12 @@ impl crate::J2kCudaEngine<'_> {
             std::mem::size_of::<i16>(),
             |target| target.input,
             |target| target.output_index,
-            grayi16_geometry,
+            |target| target.job.geometry(),
             0,
         )?;
-        let output = self.allocate(plan.total_bytes)?;
-        let zero_fill_enqueued = plan.requires_zero_fill
-            && zero_unwritten_store_output(self.context, &output, plan.total_bytes, false)?;
-        let queued = self
-            .enqueue_grayi16_batch(targets, &plan, output.device_ptr())
-            .and_then(|queued| {
-                attach_zero_fill_completion(self.context, queued, zero_fill_enqueued)
-            })
-            .map_err(|error| retire_failed_zero_fill(self.context, error, zero_fill_enqueued))?;
-        Ok((output, plan.ranges, queued))
+        self.enqueue_owned_gray(plan, |plan, base| {
+            self.enqueue_grayi16_batch(targets, plan, base)
+        })
     }
 
     /// Store Gray8 samples directly into a validated caller-owned CUDA range.
@@ -258,7 +229,7 @@ impl crate::J2kCudaEngine<'_> {
             1,
             |target| target.input,
             |target| target.output_index,
-            gray8_geometry,
+            |target| target.job.geometry(),
             0,
         )?;
         let base = external_destination_base(self.context, destination, &plan, 1)?;
@@ -311,7 +282,7 @@ impl crate::J2kCudaEngine<'_> {
             std::mem::size_of::<u16>(),
             |target| target.input,
             |target| target.output_index,
-            gray16_geometry,
+            |target| target.job.geometry(),
             0,
         )?;
         let base = external_destination_base(
@@ -369,7 +340,7 @@ impl crate::J2kCudaEngine<'_> {
             std::mem::size_of::<i16>(),
             |target| target.input,
             |target| target.output_index,
-            grayi16_geometry,
+            |target| target.job.geometry(),
             0,
         )?;
         let base = external_destination_base(

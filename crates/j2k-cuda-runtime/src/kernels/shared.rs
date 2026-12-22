@@ -15,7 +15,9 @@ pub(super) const COPY_U8_THREADS_CUDA: c_uint = 256;
 const CUDA_OXIDE_COPY_U8_PTX: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/cuda_oxide_copy_u8.ptx"));
 
-pub(super) fn x_blocks_launch_geometry(
+/// Build a one-dimensional CUDA launch with an optional second grid axis.
+#[doc(hidden)]
+pub fn x_blocks_launch_geometry(
     work_items: usize,
     grid_y: usize,
     threads_per_block: usize,

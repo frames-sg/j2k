@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::*;
 use crate::j2k_decode::{
     CudaJ2kIdwtMultiKernelJob, CudaJ2kStoreGray16BatchJob, CudaJ2kStoreGray8BatchJob,
     CudaJ2kStoreGrayI16BatchJob, CudaJ2kStoreRgb8MctBatchJob, CudaJ2kStoreRgbNativeBatchJob,
     CudaJ2kStoreRgbNativeJob, CudaJ2kStoreRgbaNativeBatchJob, CudaJ2kStoreRgbaNativeJob,
 };
+use core::mem::{offset_of, size_of};
 
 #[test]
 fn explicit_tail_fields_preserve_cuda_host_abi_sizes_and_offsets() {

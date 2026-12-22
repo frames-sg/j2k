@@ -20,19 +20,20 @@
 //! Without a CUDA device, or without the `cuda-runtime` feature and real
 //! kernels, the tests fail rather than skip.
 
+use j2k_test_support::malformed::jpeg_reference::{cpu_request, seed_set, select, Seed, SeedSet};
+use j2k_test_support::malformed::reference::{cpu_output, error_label, op_for, region_of, Op};
 use std::sync::Arc;
 
 use j2k_core::{
     BackendKind, BackendRequest, CodecError, DeviceSubmission, DeviceSurface, Downscale,
-    ImageDecodeSubmit, PixelFormat, Rect, SurfaceResidency,
+    ImageDecodeSubmit, PixelFormat, SurfaceResidency,
 };
-use j2k_jpeg::DecodeRequest;
+
 use j2k_jpeg_cuda::{Codec, CudaSession, Decoder, Error, Surface};
 use j2k_test_support::malformed::{
-    first_difference, jpeg_case_by_id, jpeg_cases, jpeg_fixture_seed_bytes, run_malformed_cases,
-    select_cases, CaseReport, CpuOutput, CpuReference, DeviceMemory, ErrorStage, FindingKind,
-    GpuOutput, JpegSeed, MalformedCase, MalformedConfig, MalformedTarget, SeedExclusion,
-    SplitMix64, TargetFactory,
+    first_difference, run_malformed_cases, CaseReport, CpuOutput, CpuReference, DeviceMemory,
+    ErrorStage, FindingKind, GpuOutput, MalformedCase, MalformedConfig, MalformedTarget,
+    SeedExclusion, TargetFactory,
 };
 
 const DEFAULT_SINGLE_CASES: usize = 2_000;
@@ -45,178 +46,10 @@ const HEALTH_SEEDS: &[&str] = &[
     "baseline-444-restart-67x45",
 ];
 
-#[derive(Clone)]
-struct Seed {
-    name: String,
-    bytes: Vec<u8>,
-    fmt: PixelFormat,
-    /// CPU full decode in `fmt`.
-    expected: Option<Vec<u8>>,
-}
-
-struct SeedSet {
-    seeds: Vec<Seed>,
-    mutation_seeds: Vec<JpegSeed>,
-}
-
-impl SeedSet {
-    fn get(&self, name: &str) -> &Seed {
-        self.seeds
-            .iter()
-            .find(|seed| seed.name == name)
-            .unwrap_or_else(|| panic!("no seed named {name}"))
-    }
-}
-
-fn output_format(bytes: &[u8]) -> PixelFormat {
-    let Ok(decoder) = j2k_jpeg::Decoder::new(bytes) else {
-        return PixelFormat::Rgb8;
-    };
-    let info = decoder.info().to_core_info();
-    match (info.components, info.bit_depth > 8) {
-        (1, false) => PixelFormat::Gray8,
-        (1, true) => PixelFormat::Gray16,
-        (_, false) => PixelFormat::Rgb8,
-        (_, true) => PixelFormat::Rgb16,
-    }
-}
-
-fn cpu_decode(bytes: &[u8], fmt: PixelFormat) -> Option<Vec<u8>> {
-    cpu_request(bytes, Op::Full, fmt).ok()
-}
-
-/// The CPU decode of `op` on `bytes`, or the CPU's error label.
-fn cpu_request(bytes: &[u8], op: Op, fmt: PixelFormat) -> Result<Vec<u8>, String> {
-    let label =
-        |error: &j2k_jpeg::JpegError| numbers_replaced(&format!("{error:?}"), &error.to_string());
-    let decoder =
-        j2k_jpeg::Decoder::new(bytes).map_err(|error| format!("parse:{}", label(&error)))?;
-    let request = match op {
-        Op::Full => DecodeRequest::full(fmt),
-        Op::Region => {
-            let roi = region_of(decoder.info().dimensions);
-            DecodeRequest::region(
-                fmt,
-                j2k_jpeg::Rect {
-                    x: roi.x,
-                    y: roi.y,
-                    w: roi.w,
-                    h: roi.h,
-                },
-            )
-        }
-        Op::Scaled => DecodeRequest::scaled(fmt, Downscale::Half),
-    };
-    decoder
-        .decode_request(request)
-        .map(|(pixels, _)| pixels)
-        .map_err(|error| label(&error))
-}
-
-fn cpu_output(result: Result<Vec<u8>, String>) -> CpuOutput {
-    match result {
-        Ok(bytes) => CpuOutput::Decoded(bytes),
-        Err(label) => CpuOutput::Rejected(label),
-    }
-}
-
-/// The region a region case decodes: the middle half of each axis.
-const fn region_of(dims: (u32, u32)) -> Rect {
-    Rect {
-        x: dims.0 / 4,
-        y: dims.1 / 4,
-        w: if dims.0 / 2 > 0 { dims.0 / 2 } else { 1 },
-        h: if dims.1 / 2 > 0 { dims.1 / 2 } else { 1 },
-    }
-}
-
-/// Baseline JPEGs with more MCUs than the fixtures, with and without restart
-/// intervals, in each chroma layout the fast kernels handle.
-fn generated_seed_bytes() -> Vec<(String, Vec<u8>)> {
-    use j2k_jpeg::JpegSubsampling::{Ybr420, Ybr422, Ybr444};
-    let specs = [
-        ("gen-420-64x48", Ybr420, (64, 48), None),
-        ("gen-422-64x48", Ybr422, (64, 48), None),
-        ("gen-444-48x40", Ybr444, (48, 40), None),
-        ("gen-420-64x48-restart2", Ybr420, (64, 48), Some(2)),
-        ("gen-422-48x32-restart1", Ybr422, (48, 32), Some(1)),
-        ("gen-444-40x24-restart3", Ybr444, (40, 24), Some(3)),
-    ];
-    specs
-        .into_iter()
-        .map(|(name, subsampling, (width, height), restart_interval)| {
-            let rgb = j2k_test_support::gpu_bench_rgb8(width, height);
-            let encoded = j2k_jpeg::encode_jpeg_baseline(
-                j2k_jpeg::JpegSamples::Rgb8 {
-                    data: &rgb,
-                    width,
-                    height,
-                },
-                j2k_jpeg::JpegEncodeOptions {
-                    quality: 85,
-                    subsampling,
-                    restart_interval,
-                    backend: j2k_jpeg::JpegBackend::Cpu,
-                },
-            )
-            .unwrap_or_else(|error| panic!("encode seed {name}: {error}"));
-            (name.to_string(), encoded.data)
-        })
-        .collect()
-}
-
-fn seed_set() -> Arc<SeedSet> {
-    let mut seeds = Vec::new();
-    let mut mutation_seeds = Vec::new();
-    for (name, bytes) in jpeg_fixture_seed_bytes()
-        .into_iter()
-        .chain(generated_seed_bytes())
-    {
-        let fmt = output_format(&bytes);
-        let expected = cpu_decode(&bytes, fmt);
-        assert!(expected.is_some(), "seed {name} must decode on the CPU");
-        mutation_seeds.push(JpegSeed::new(name.clone(), bytes.clone()));
-        seeds.push(Seed {
-            name,
-            bytes,
-            fmt,
-            expected,
-        });
-    }
-    eprintln!("malformed-input JPEG seeds: {}", seeds.len());
-    Arc::new(SeedSet {
-        seeds,
-        mutation_seeds,
-    })
-}
-
 /// Variant name and message prefix with numbers replaced by `N`, so counts
 /// aggregate.
 fn short_label(error: &Error) -> String {
-    numbers_replaced(&format!("{error:?}"), &error.to_string())
-}
-
-/// `Variant(message prefix)` from an error's `Debug` and `Display` forms.
-fn numbers_replaced(debug: &str, message: &str) -> String {
-    let variant = debug
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .next()
-        .unwrap_or("Unknown");
-    let detail = message
-        .split(['(', '`'])
-        .next()
-        .unwrap_or_default()
-        .split_whitespace()
-        .map(|word| {
-            if word.chars().any(|c| c.is_ascii_digit()) {
-                "N"
-            } else {
-                word
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    format!("{variant}({detail})")
+    error_label(&format!("{error:?}"), &error.to_string(), &[])
 }
 
 /// `launched` comes from the session's kernel-launch counter, so the stage
@@ -266,22 +99,6 @@ fn memory(session: &CudaSession) -> Option<DeviceMemory> {
 #[cfg(not(feature = "cuda-runtime"))]
 fn memory(_session: &CudaSession) -> Option<DeviceMemory> {
     None
-}
-
-#[derive(Clone, Copy)]
-enum Op {
-    Full,
-    Region,
-    Scaled,
-}
-
-fn op_for(case: &MalformedCase) -> Op {
-    let mut rng = SplitMix64::from_id(&format!("{}#op", case.id));
-    match rng.below(8) {
-        0 | 1 => Op::Region,
-        2 => Op::Scaled,
-        _ => Op::Full,
-    }
 }
 
 fn surface_bytes(surface: &Surface) -> Result<Vec<u8>, String> {
@@ -550,20 +367,11 @@ fn cuda_seed_set(seeds: &SeedSet) -> (Arc<SeedSet>, Vec<SeedExclusion>) {
     )
 }
 
-fn select(config: &MalformedConfig, seeds: &SeedSet) -> Vec<MalformedCase> {
-    select_cases(
-        config,
-        "jpeg",
-        |count| jpeg_cases(&seeds.mutation_seeds, count),
-        |id| jpeg_case_by_id(&seeds.mutation_seeds, id),
-    )
-}
-
 #[test]
 #[ignore = "malformed-input GPU harness; needs a CUDA device and fails without one; run with --ignored --nocapture"]
 fn explicit_cuda_jpeg_decode_survives_malformed_inputs() {
     let config = MalformedConfig::from_env(DEFAULT_SINGLE_CASES);
-    let (seeds, excluded) = cuda_seed_set(&seed_set());
+    let (seeds, excluded) = cuda_seed_set(&seed_set(false));
     let cases = select(&config, &seeds);
     let factory: TargetFactory = Arc::new(move || {
         Ok(Box::new(SingleImage {
@@ -585,7 +393,7 @@ fn explicit_cuda_jpeg_decode_survives_malformed_inputs() {
 #[ignore = "malformed-input GPU harness; needs a CUDA device and fails without one; run with --ignored --nocapture"]
 fn explicit_cuda_jpeg_batch_decode_survives_malformed_inputs() {
     let config = MalformedConfig::from_env(DEFAULT_BATCH_CASES);
-    let (seeds, excluded) = cuda_seed_set(&seed_set());
+    let (seeds, excluded) = cuda_seed_set(&seed_set(false));
     let cases = select(&config, &seeds);
     let factory: TargetFactory = Arc::new(move || {
         Ok(Box::new(Batch {
