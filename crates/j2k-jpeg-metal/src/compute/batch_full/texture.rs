@@ -124,10 +124,18 @@ pub(super) fn try_submit_compatible_full_rgba_texture_batch<'runtime, P: FastSub
     let segment_count = first.entropy_checkpoints().len();
     let tile_count = family_packets.len();
     let shape = full_rgba_texture_batch_shape::<P>(first, tile_count, segment_count, family_mode)?;
-    validate_rgba_texture_batch_output(output, first.dimensions(), tile_count, shape.out_tile_len)?;
+    validate_rgba_texture_batch_output(
+        output,
+        first.dimensions(),
+        tile_count,
+        shape.geometry.tile_bytes(),
+    )?;
 
     #[cfg(test)]
-    let total_blocks = full_rgba_texture_total_blocks::<P>(shape.total_mcus, shape.tile_count)?;
+    let total_blocks = full_rgba_texture_total_blocks::<P>(
+        shape.total_mcus,
+        shape.geometry.params.tile_count as usize,
+    )?;
 
     let Some(entropy_buffers) = batch_entropy_buffers(
         runtime,
@@ -214,14 +222,17 @@ impl PendingTextureBatch<'_> {
         if let Some(results) = texture_batch_error_results(
             requests,
             &self.status_buffer,
-            self.shape.total_decode_threads,
+            self.shape.geometry.total_decode_threads,
         )? {
             return Ok(results);
         }
         texture_batch_success_results(
             requests,
             output,
-            (self.shape.width, self.shape.height),
+            (
+                self.shape.geometry.params.width,
+                self.shape.geometry.params.height,
+            ),
             requests.len(),
         )
     }
@@ -238,21 +249,9 @@ impl Drop for PendingTextureBatch<'_> {
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
 struct FullRgbaTextureBatchShape {
-    width: u32,
-    height: u32,
-    chroma_width: u32,
-    chroma_height: u32,
-    y_len: usize,
-    chroma_len: usize,
-    out_tile_len: usize,
+    geometry: super::FullBatchGeometry,
     total_mcus: usize,
     mcu_threads: Option<u32>,
-    tile_count: usize,
-    #[cfg(test)]
-    tile_count_u32: u32,
-    segment_count_u32: u32,
-    total_decode_threads: u32,
-    params: JpegFast420BatchParams,
     mode: PlaneMode,
 }
 
@@ -321,14 +320,14 @@ fn full_rgba_texture_repair_buffers<P: FastSubsampledMetal>(
         requests,
     )?;
     let statuses = budget.try_filled(
-        shape.total_decode_threads as usize,
+        shape.geometry.total_decode_threads as usize,
         JpegDecodeStatus::default(),
         "JPEG Metal full texture decode statuses",
     )?;
     let total_records = P::texture_repair_record_count(
-        shape.tile_count,
+        shape.geometry.params.tile_count as usize,
         shape.total_mcus,
-        shape.total_decode_threads,
+        shape.geometry.total_decode_threads,
     )?;
     let metadata_count = total_records
         .checked_mul(P::TEXTURE_BOUNDARY_META_WORDS)
@@ -379,65 +378,19 @@ fn full_rgba_texture_batch_shape<P: FastSubsampledMetal>(
     segment_count: usize,
     mode: PlaneMode,
 ) -> Result<FullRgbaTextureBatchShape, Error> {
-    let tile_count_u32 = checked_u32(
+    let geometry = super::FullBatchGeometry::new(
+        first,
         tile_count,
-        &format!("{} texture batch tile count", P::FAMILY_NAME),
-    )?;
-    let segment_count_u32 = checked_u32(
         segment_count,
-        &format!("{} texture batch segment count", P::FAMILY_NAME),
+        PixelFormat::Rgba8,
+        format_args!("{} texture batch", P::FAMILY_NAME),
     )?;
-    let total_decode_threads = checked_u32(
-        tile_count
-            .checked_mul(segment_count)
-            .ok_or_else(|| Error::MetalKernel {
-                message: format!(
-                    "JPEG Metal {} texture batch decode thread count overflowed",
-                    P::FAMILY_NAME
-                ),
-            })?,
-        &format!("{} texture batch decode thread count", P::FAMILY_NAME),
-    )?;
-    let width = first.dimensions().0;
-    let height = first.dimensions().1;
-    let chroma_width = P::chroma_width(width);
-    let chroma_height = P::chroma_height(height);
-    let y_len = width as usize * height as usize;
-    let chroma_len = chroma_width as usize * chroma_height as usize;
-    let out_stride = width as usize * PixelFormat::Rgba8.bytes_per_pixel();
-    let out_tile_len = out_stride * height as usize;
     let total_mcus = first.mcus_per_row() as usize * first.mcu_rows() as usize;
     let mcu_threads = P::texture_mcu_dispatch_threads(total_mcus)?;
     Ok(FullRgbaTextureBatchShape {
-        width,
-        height,
-        chroma_width,
-        chroma_height,
-        y_len,
-        chroma_len,
-        out_tile_len,
+        geometry,
         total_mcus,
         mcu_threads,
-        tile_count,
-        #[cfg(test)]
-        tile_count_u32,
-        segment_count_u32,
-        total_decode_threads,
-        params: JpegFast420BatchParams {
-            width,
-            height,
-            chroma_width,
-            chroma_height,
-            mcus_per_row: first.mcus_per_row(),
-            mcu_rows: first.mcu_rows(),
-            segment_count: segment_count_u32,
-            tile_count: tile_count_u32,
-            out_stride: checked_u32(
-                out_stride,
-                &format!("{} texture batch output stride", P::FAMILY_NAME),
-            )?,
-            alpha: u32::from(u8::MAX),
-        },
         mode,
     })
 }
@@ -478,13 +431,13 @@ fn full_rgba_texture_params_for_tile<P: FastSubsampledMetal>(
     tile_index_ctx: &str,
 ) -> Result<JpegFast420TextureBatchParams, Error> {
     Ok(JpegFast420TextureBatchParams {
-        width: shape.width,
-        height: shape.height,
-        chroma_width: shape.chroma_width,
-        chroma_height: shape.chroma_height,
+        width: shape.geometry.params.width,
+        height: shape.geometry.params.height,
+        chroma_width: shape.geometry.params.chroma_width,
+        chroma_height: shape.geometry.params.chroma_height,
         mcus_per_row: first.mcus_per_row(),
         mcu_rows: first.mcu_rows(),
-        segment_count: shape.segment_count_u32,
+        segment_count: shape.geometry.params.segment_count,
         tile_index: checked_u32(tile_index, tile_index_ctx)?,
         alpha: u32::from(u8::MAX),
     })
@@ -501,11 +454,11 @@ fn bind_full_rgba_texture_params_for_tile<P: FastSubsampledMetal>(
 ) -> Result<(), Error> {
     if P::USE_FAST444_TEXTURE_PARAMS {
         let decode_params = JpegFast444TextureBatchParams {
-            width: shape.width,
-            height: shape.height,
+            width: shape.geometry.params.width,
+            height: shape.geometry.params.height,
             mcus_per_row: first.mcus_per_row(),
             mcu_rows: first.mcu_rows(),
-            segment_count: shape.segment_count_u32,
+            segment_count: shape.geometry.params.segment_count,
             tile_index: checked_u32(tile_index, tile_index_ctx)?,
             alpha: u32::from(u8::MAX),
             mode: plane_mode_to_u32(shape.mode),
@@ -573,7 +526,7 @@ fn encode_fast_subsampled_full_rgba_texture_decode_tiles<P: FastSubsampledMetal>
 ) -> Result<(), Error> {
     let (dc_tables, ac_tables) = fast_packet_huffman_tables(pass.first);
     let texture_decode_pipeline = P::rgba_texture_batch_decode_pipeline(pass.runtime);
-    for index in 0..pass.shape.tile_count {
+    for index in 0..pass.shape.geometry.params.tile_count as usize {
         let texture = pass
             .output
             .texture_trusted(index)
@@ -614,7 +567,7 @@ fn encode_fast_subsampled_full_rgba_texture_decode_tiles<P: FastSubsampledMetal>
         dispatch_1d_pipeline(
             &decoder_encoder,
             texture_decode_pipeline,
-            pass.shape.segment_count_u32,
+            pass.shape.geometry.params.segment_count,
         );
         decoder_encoder.endEncoding();
     }
@@ -631,13 +584,15 @@ fn encode_fast_subsampled_full_rgba_texture_boundary_passes<P: FastSubsampledMet
     shape: FullRgbaTextureBatchShape,
     tile_index_ctx: &str,
 ) -> Result<(), Error> {
-    let Some(repair_threads) =
-        P::horizontal_repair_threads(first, shape.segment_count_u32, shape.mcu_threads)
-    else {
+    let Some(repair_threads) = P::horizontal_repair_threads(
+        first,
+        shape.geometry.params.segment_count,
+        shape.mcu_threads,
+    ) else {
         return Ok(());
     };
     let boundary_pipeline = P::rgba_texture_boundary_pipeline(runtime);
-    for index in 0..shape.tile_count {
+    for index in 0..shape.geometry.params.tile_count as usize {
         let texture = output
             .texture_trusted(index)
             .ok_or_else(|| Error::MetalKernel {
@@ -707,17 +662,17 @@ fn decode_fast_subsampled_full_rgba_fused_texture_batch<'runtime, P: FastSubsamp
             boundary_meta_buffer: &repair.boundary_meta,
             vertical_buffers: repair.vertical.as_ref(),
             decode_params: JpegFast420TextureBatchParams {
-                width: shape.width,
-                height: shape.height,
-                chroma_width: shape.chroma_width,
-                chroma_height: shape.chroma_height,
+                width: shape.geometry.params.width,
+                height: shape.geometry.params.height,
+                chroma_width: shape.geometry.params.chroma_width,
+                chroma_height: shape.geometry.params.chroma_height,
                 mcus_per_row: first.mcus_per_row(),
                 mcu_rows: first.mcu_rows(),
-                segment_count: shape.segment_count_u32,
+                segment_count: shape.geometry.params.segment_count,
                 tile_index: 0,
                 alpha: u32::from(u8::MAX),
             },
-            tile_count: shape.tile_count,
+            tile_count: shape.geometry.params.tile_count as usize,
             mcu_threads: shape.mcu_threads,
             tile_index_ctx: &tile_index_ctx,
         },

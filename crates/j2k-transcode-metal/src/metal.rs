@@ -184,8 +184,8 @@ use self::geometry::{
 mod buffers;
 use self::buffers::{
     buffer_with_slice, dwt97_batch_blocks_buffer, dwt97_block_value_count, dwt97_blocks_buffer,
-    dwt97_codeblock_batch_blocks_buffer, idct8_basis_table, output_buffer, output_i32_buffer,
-    private_f32_buffer, read_f32_buffer, read_f32_buffer_at, read_i32_buffer_at,
+    idct8_basis_table, output_buffer, output_i32_buffer, private_f32_buffer, read_f32_buffer,
+    read_f32_buffer_at, read_i32_buffer_at,
 };
 
 const METAL_DCT_KERNEL_FAILED: &str = "Metal DCT wavelet projection failed";

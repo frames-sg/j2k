@@ -4,22 +4,19 @@ use crate::metal_types::prelude::*;
 
 use crate::buffers::new_shared_buffer;
 use crate::buffers::MetalBatchScratch;
-use crate::compute::single_decode::scratch::{
-    packet_buffers as scratch_packet_buffers, status_buffer as scratch_status_buffer,
+use crate::compute::entropy_decode::{
+    encode_entropy, BufferSource, DecodedPlanes, EntropyDispatch,
 };
+use crate::compute::fast_packets::region_restarts;
 
 use super::super::{
-    batch, bind_fast_decode_entropy_inputs, bind_three_plane_pack, checked_entropy_segment_count,
-    core_rect_to_jpeg, decode_status_buffer, dispatch_1d_pipeline, dispatch_2d_pipeline,
-    entropy_checkpoints_buffer, entropy_decode_thread_count, fast_packet_huffman_tables,
+    batch, bind_three_plane_pack, core_rect_to_jpeg, dispatch_2d_pipeline,
     fast_subsampled_full_mcu_scaled_window, fast_subsampled_full_mcu_window,
     fast_subsampled_params, fast_subsampled_region_params, fast_subsampled_scaled_params,
     fast_subsampled_scaled_region_params, fast_subsampled_windowed_pack_params_for_dims,
-    mcu_range_for_rect, new_compute_command_encoder, new_decode_plane_buffer, new_private_buffer,
-    new_shared_buffer_with_data, pixel_format_to_out_format, restart_offsets_buffer,
-    restart_work_for_mcu_range, BatchedDecodeItem, CommandBufferRef, Error,
-    FastDecodeEntropyInputs, FastSubsampledMetal, JpegFast420Params, JpegFast420ScaledParams,
-    JpegFast420WindowedPackParams, MetalRuntime, PixelFormat, Rect, Surface,
+    new_compute_command_encoder, pixel_format_to_out_format, BatchedDecodeItem, CommandBufferRef,
+    Error, FastSubsampledMetal, JpegFast420Params, JpegFast420WindowedPackParams, MetalRuntime,
+    PixelFormat, Rect, Surface,
 };
 use super::conversion::checked_u32;
 use super::requests::{
@@ -27,46 +24,21 @@ use super::requests::{
 };
 
 #[cfg(target_os = "macos")]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the region encoder binds one ordered Metal command sequence and retains all buffers required until completion"
-)]
-#[expect(
-    clippy::similar_names,
-    reason = "Cb and Cr are normative JPEG component names"
-)]
 pub(in crate::compute) fn encode_fast_subsampled_region_batch_item<P: FastSubsampledMetal>(
     runtime: &MetalRuntime,
     command_buffer: &CommandBufferRef,
     packet: &P,
     fmt: PixelFormat,
     roi: Rect,
-    mut scratch: Option<&mut MetalBatchScratch>,
+    scratch: Option<&mut MetalBatchScratch>,
 ) -> Result<BatchedDecodeItem, Error> {
     let roi = core_rect_to_jpeg(roi);
     let source_window = fast_subsampled_full_mcu_window::<P>(packet.dimensions(), roi);
     let mut params = fast_subsampled_region_params(packet, fmt, source_window)?;
-    let (first_mcu, end_mcu) = mcu_range_for_rect(
-        source_window,
-        packet.mcus_per_row(),
-        packet.mcu_rows(),
-        P::MCU_WIDTH,
-        P::MCU_HEIGHT,
-    );
-    let total_mcus = packet.mcus_per_row() * packet.mcu_rows();
-    let (restart_start_mcu, restart_offsets) = restart_work_for_mcu_range(
-        packet.restart_offsets(),
-        packet.restart_interval_mcus(),
-        total_mcus,
-        first_mcu,
-        end_mcu,
-    );
-    params.restart_start_mcu = restart_start_mcu;
-    params.restart_offset_count = checked_entropy_segment_count(
-        packet.restart_interval_mcus(),
-        restart_offsets.len(),
-        packet.entropy_checkpoints().len(),
-    )?;
+    let (start, count, restart_offsets) =
+        region_restarts(packet, source_window, (P::MCU_WIDTH, P::MCU_HEIGHT))?;
+    params.restart_start_mcu = start;
+    params.restart_offset_count = count;
 
     let local_roi = j2k_jpeg::Rect {
         x: roi.x - source_window.x,
@@ -83,110 +55,31 @@ pub(in crate::compute) fn encode_fast_subsampled_region_batch_item<P: FastSubsam
     )?;
     let y_len = source_window.w as usize * source_window.h as usize;
     let chroma_len = chroma.plane_len();
-    let y_plane = if let Some(scratch) = scratch.as_deref_mut() {
-        scratch.private_buffer(&runtime.device, "single_decode_y", y_len)?
-    } else {
-        new_decode_plane_buffer(&runtime.device, y_len, false)?
-    };
-    let cb_plane = if let Some(scratch) = scratch.as_deref_mut() {
-        scratch.private_buffer(&runtime.device, "single_decode_cb", chroma_len)?
-    } else {
-        new_private_buffer(&runtime.device, chroma_len)?
-    };
-    let cr_plane = if let Some(scratch) = scratch.as_deref_mut() {
-        scratch.private_buffer(&runtime.device, "single_decode_cr", chroma_len)?
-    } else {
-        new_private_buffer(&runtime.device, chroma_len)?
-    };
-    let decode_threads = entropy_decode_thread_count(
-        packet.restart_interval_mcus(),
-        restart_offsets.len(),
-        packet.entropy_checkpoints().len(),
-    );
-    let (status_buffer, entropy_buffer, restart_offsets_buffer, entropy_checkpoints_buffer) =
-        if let Some(scratch) = scratch {
-            let packet_buffers = scratch_packet_buffers(
-                scratch,
-                &runtime.device,
-                packet.entropy_bytes(),
-                restart_offsets,
-                packet.entropy_checkpoints(),
-            )?;
-            (
-                scratch_status_buffer(scratch, &runtime.device, decode_threads)?,
-                packet_buffers.entropy,
-                packet_buffers.restart_offsets,
-                packet_buffers.checkpoints,
-            )
-        } else {
-            (
-                decode_status_buffer(&runtime.device, decode_threads)?,
-                new_shared_buffer_with_data(&runtime.device, packet.entropy_bytes())?,
-                restart_offsets_buffer(&runtime.device, restart_offsets)?,
-                entropy_checkpoints_buffer(&runtime.device, packet.entropy_checkpoints())?,
-            )
-        };
-
-    let (dc_tables, ac_tables) = fast_packet_huffman_tables(packet);
-
-    let decode_pipeline = P::region_decode_pipeline(runtime);
-    let decoder_encoder = new_compute_command_encoder(command_buffer)?;
-    decoder_encoder.setComputePipelineState(decode_pipeline);
-    bind_fast_decode_entropy_inputs::<JpegFast420Params>(
-        &decoder_encoder,
-        &FastDecodeEntropyInputs {
-            entropy_buffer: &entropy_buffer,
-            planes: [&y_plane, &cb_plane, &cr_plane],
+    let decoded = encode_entropy(
+        runtime,
+        command_buffer,
+        packet,
+        &EntropyDispatch {
+            pipeline: P::region_decode_pipeline(runtime),
             params: &params,
-            quants: [packet.y_quant(), packet.cb_quant(), packet.cr_quant()],
-            dc_tables: &dc_tables,
-            ac_tables: &ac_tables,
-            slot14_buffer: &restart_offsets_buffer,
-            slot15_buffer: &status_buffer,
-            slot16_buffer: &entropy_checkpoints_buffer,
+            restart_offsets,
+            luma_len: y_len,
+            chroma_len,
+            shared_luma: false,
         },
-    );
-    dispatch_1d_pipeline(&decoder_encoder, decode_pipeline, decode_threads);
-    decoder_encoder.endEncoding();
-
-    let out_len = crate::batch_allocation::checked_count_product(
-        pack_params.out_stride as usize,
-        roi.h as usize,
-        "JPEG Metal packed region output bytes",
+        scratch.map_or(BufferSource::New, BufferSource::Scratch),
     )?;
-    let out_buffer = new_shared_buffer(&runtime.device, out_len)?;
-    let pack_encoder = new_compute_command_encoder(command_buffer)?;
-    let pack_pipeline = P::pack_windowed_pipeline_for_format(runtime, fmt);
-    pack_encoder.setComputePipelineState(pack_pipeline);
-    bind_three_plane_pack::<JpegFast420WindowedPackParams>(
-        &pack_encoder,
-        [Some(&y_plane), Some(&cb_plane), Some(&cr_plane)],
-        &out_buffer,
+    pack_window::<P>(
+        runtime,
+        command_buffer,
+        decoded,
         &pack_params,
-    );
-    dispatch_2d_pipeline(&pack_encoder, pack_pipeline, (roi.w, roi.h));
-    pack_encoder.endEncoding();
-
-    Ok(BatchedDecodeItem {
-        surface: Surface::from_metal_buffer(out_buffer, (roi.w, roi.h), fmt)?,
-        status_buffer: status_buffer.clone(),
-        decode_threads,
-        _decode_resources: [
-            y_plane,
-            cb_plane,
-            cr_plane,
-            entropy_buffer,
-            restart_offsets_buffer,
-            entropy_checkpoints_buffer,
-            status_buffer,
-        ],
-    })
+        (roi.w, roi.h),
+        fmt,
+        "JPEG Metal packed region output bytes",
+    )
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the scaled encoder binds one ordered Metal command sequence and retains all buffers required until completion"
-)]
 #[expect(
     clippy::similar_names,
     reason = "Cb and Cr are normative JPEG component names"
@@ -197,7 +90,7 @@ pub(in crate::compute) fn encode_fast_subsampled_scaled_batch_item<P: FastSubsam
     packet: &P,
     fmt: PixelFormat,
     scale: j2k_core::Downscale,
-    mut scratch: Option<&mut MetalBatchScratch>,
+    scratch: Option<&mut MetalBatchScratch>,
 ) -> Result<BatchedDecodeItem, Error> {
     let Some(params) = fast_subsampled_scaled_params(packet, scale) else {
         return Err(Error::MetalKernel {
@@ -207,73 +100,21 @@ pub(in crate::compute) fn encode_fast_subsampled_scaled_batch_item<P: FastSubsam
 
     let y_len = params.scaled_width as usize * params.scaled_height as usize;
     let chroma_len = params.chroma_width as usize * params.chroma_height as usize;
-    let y_plane = if fmt == PixelFormat::Gray8 {
-        new_decode_plane_buffer(&runtime.device, y_len, true)?
-    } else if let Some(scratch) = scratch.as_deref_mut() {
-        scratch.private_buffer(&runtime.device, "single_decode_y", y_len)?
-    } else {
-        new_private_buffer(&runtime.device, y_len)?
-    };
-    let cb_plane = if let Some(scratch) = scratch.as_deref_mut() {
-        scratch.private_buffer(&runtime.device, "single_decode_cb", chroma_len)?
-    } else {
-        new_private_buffer(&runtime.device, chroma_len)?
-    };
-    let cr_plane = if let Some(scratch) = scratch.as_deref_mut() {
-        scratch.private_buffer(&runtime.device, "single_decode_cr", chroma_len)?
-    } else {
-        new_private_buffer(&runtime.device, chroma_len)?
-    };
-    let decode_threads = entropy_decode_thread_count(
-        packet.restart_interval_mcus(),
-        packet.restart_offsets().len(),
-        packet.entropy_checkpoints().len(),
-    );
-    let (status_buffer, entropy_buffer, restart_offsets_buffer, entropy_checkpoints_buffer) =
-        if let Some(scratch) = scratch {
-            let packet_buffers = scratch_packet_buffers(
-                scratch,
-                &runtime.device,
-                packet.entropy_bytes(),
-                packet.restart_offsets(),
-                packet.entropy_checkpoints(),
-            )?;
-            (
-                scratch_status_buffer(scratch, &runtime.device, decode_threads)?,
-                packet_buffers.entropy,
-                packet_buffers.restart_offsets,
-                packet_buffers.checkpoints,
-            )
-        } else {
-            (
-                decode_status_buffer(&runtime.device, decode_threads)?,
-                new_shared_buffer_with_data(&runtime.device, packet.entropy_bytes())?,
-                restart_offsets_buffer(&runtime.device, packet.restart_offsets())?,
-                entropy_checkpoints_buffer(&runtime.device, packet.entropy_checkpoints())?,
-            )
-        };
-
-    let (dc_tables, ac_tables) = fast_packet_huffman_tables(packet);
-
-    let decode_pipeline = P::scaled_decode_pipeline(runtime);
-    let decoder_encoder = new_compute_command_encoder(command_buffer)?;
-    decoder_encoder.setComputePipelineState(decode_pipeline);
-    bind_fast_decode_entropy_inputs::<JpegFast420ScaledParams>(
-        &decoder_encoder,
-        &FastDecodeEntropyInputs {
-            entropy_buffer: &entropy_buffer,
-            planes: [&y_plane, &cb_plane, &cr_plane],
+    let decoded = encode_entropy(
+        runtime,
+        command_buffer,
+        packet,
+        &EntropyDispatch {
+            pipeline: P::scaled_decode_pipeline(runtime),
             params: &params,
-            quants: [packet.y_quant(), packet.cb_quant(), packet.cr_quant()],
-            dc_tables: &dc_tables,
-            ac_tables: &ac_tables,
-            slot14_buffer: &restart_offsets_buffer,
-            slot15_buffer: &status_buffer,
-            slot16_buffer: &entropy_checkpoints_buffer,
+            restart_offsets: packet.restart_offsets(),
+            luma_len: y_len,
+            chroma_len,
+            shared_luma: fmt == PixelFormat::Gray8,
         },
-    );
-    dispatch_1d_pipeline(&decoder_encoder, decode_pipeline, decode_threads);
-    decoder_encoder.endEncoding();
+        scratch.map_or(BufferSource::New, BufferSource::Scratch),
+    )?;
+    let [y_plane, cb_plane, cr_plane] = &decoded.planes;
 
     let out_buffer = if fmt == PixelFormat::Gray8 {
         None
@@ -330,9 +171,9 @@ pub(in crate::compute) fn encode_fast_subsampled_scaled_batch_item<P: FastSubsam
         };
         let pack_encoder = new_compute_command_encoder(command_buffer)?;
         pack_encoder.setComputePipelineState(pack_pipeline);
-        pack_encoder.bind_buffer(0, Some(&y_plane), 0);
-        pack_encoder.bind_buffer(1, Some(&cb_plane), 0);
-        pack_encoder.bind_buffer(2, Some(&cr_plane), 0);
+        pack_encoder.bind_buffer(0, Some(y_plane), 0);
+        pack_encoder.bind_buffer(1, Some(cb_plane), 0);
+        pack_encoder.bind_buffer(2, Some(cr_plane), 0);
         pack_encoder.bind_buffer(3, Some(out_buffer), 0);
         pack_encoder.bind_bytes::<JpegFast420Params>(4, &pack_params);
         dispatch_2d_pipeline(
@@ -349,31 +190,10 @@ pub(in crate::compute) fn encode_fast_subsampled_scaled_batch_item<P: FastSubsam
         fmt,
     )?;
 
-    Ok(BatchedDecodeItem {
-        surface,
-        status_buffer: status_buffer.clone(),
-        decode_threads,
-        _decode_resources: [
-            y_plane,
-            cb_plane,
-            cr_plane,
-            entropy_buffer,
-            restart_offsets_buffer,
-            entropy_checkpoints_buffer,
-            status_buffer,
-        ],
-    })
+    Ok(decoded.finish(surface))
 }
 
 #[cfg(target_os = "macos")]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the scaled-region encoder binds one ordered Metal command sequence and returns every resource retained through completion"
-)]
-#[expect(
-    clippy::similar_names,
-    reason = "Cb and Cr are normative JPEG component names"
-)]
 pub(in crate::compute) fn encode_fast_subsampled_scaled_region_batch_item<
     P: FastSubsampledMetal,
 >(
@@ -393,13 +213,7 @@ pub(in crate::compute) fn encode_fast_subsampled_scaled_region_batch_item<
             message: format!("unsupported JPEG Metal {} scale {scale:?}", P::FAMILY_NAME),
         });
     };
-    let scaled_roi = roi.scaled_covering(scale);
-    let scaled_roi = j2k_jpeg::Rect {
-        x: scaled_roi.x,
-        y: scaled_roi.y,
-        w: scaled_roi.w,
-        h: scaled_roi.h,
-    };
+    let scaled_roi = core_rect_to_jpeg(roi.scaled_covering(scale));
     let source_window = fast_subsampled_full_mcu_scaled_window::<P>(
         (full_params.scaled_width, full_params.scaled_height),
         scaled_roi,
@@ -417,27 +231,10 @@ pub(in crate::compute) fn encode_fast_subsampled_scaled_region_batch_item<
     };
     let mcu_width = P::MCU_WIDTH >> decode_params.scale_shift;
     let mcu_height = P::MCU_HEIGHT >> decode_params.scale_shift;
-    let (first_mcu, end_mcu) = mcu_range_for_rect(
-        source_window,
-        packet.mcus_per_row(),
-        packet.mcu_rows(),
-        mcu_width,
-        mcu_height,
-    );
-    let total_mcus = packet.mcus_per_row() * packet.mcu_rows();
-    let (restart_start_mcu, restart_offsets) = restart_work_for_mcu_range(
-        packet.restart_offsets(),
-        packet.restart_interval_mcus(),
-        total_mcus,
-        first_mcu,
-        end_mcu,
-    );
-    decode_params.restart_start_mcu = restart_start_mcu;
-    decode_params.restart_offset_count = checked_entropy_segment_count(
-        packet.restart_interval_mcus(),
-        restart_offsets.len(),
-        packet.entropy_checkpoints().len(),
-    )?;
+    let (start, count, restart_offsets) =
+        region_restarts(packet, source_window, (mcu_width, mcu_height))?;
+    decode_params.restart_start_mcu = start;
+    decode_params.restart_offset_count = count;
     let local_roi = j2k_jpeg::Rect {
         x: scaled_roi.x - source_window.x,
         y: scaled_roi.y - source_window.y,
@@ -457,76 +254,58 @@ pub(in crate::compute) fn encode_fast_subsampled_scaled_region_batch_item<
     )?;
     let y_len = source_window.w as usize * source_window.h as usize;
     let chroma_len = chroma.plane_len();
-    let y_plane = new_decode_plane_buffer(&runtime.device, y_len, false)?;
-    let cb_plane = new_private_buffer(&runtime.device, chroma_len)?;
-    let cr_plane = new_private_buffer(&runtime.device, chroma_len)?;
-    let decode_threads = entropy_decode_thread_count(
-        packet.restart_interval_mcus(),
-        restart_offsets.len(),
-        packet.entropy_checkpoints().len(),
-    );
-    let status_buffer = decode_status_buffer(&runtime.device, decode_threads)?;
-    let restart_offsets_buffer = restart_offsets_buffer(&runtime.device, restart_offsets)?;
-    let (entropy_buffer, entropy_checkpoints_buffer) = device_buffer_cache.packet_buffers(
+    let decoded = encode_entropy(
         runtime,
-        packet.entropy_bytes(),
-        packet.entropy_checkpoints(),
-    )?;
-
-    let (dc_tables, ac_tables) = fast_packet_huffman_tables(packet);
-
-    let decode_pipeline = P::scaled_region_decode_pipeline(runtime);
-    let decoder_encoder = new_compute_command_encoder(command_buffer)?;
-    decoder_encoder.setComputePipelineState(decode_pipeline);
-    bind_fast_decode_entropy_inputs::<JpegFast420ScaledParams>(
-        &decoder_encoder,
-        &FastDecodeEntropyInputs {
-            entropy_buffer: &entropy_buffer,
-            planes: [&y_plane, &cb_plane, &cr_plane],
+        command_buffer,
+        packet,
+        &EntropyDispatch {
+            pipeline: P::scaled_region_decode_pipeline(runtime),
             params: &decode_params,
-            quants: [packet.y_quant(), packet.cb_quant(), packet.cr_quant()],
-            dc_tables: &dc_tables,
-            ac_tables: &ac_tables,
-            slot14_buffer: &restart_offsets_buffer,
-            slot15_buffer: &status_buffer,
-            slot16_buffer: &entropy_checkpoints_buffer,
+            restart_offsets,
+            luma_len: y_len,
+            chroma_len,
+            shared_luma: false,
         },
-    );
-    dispatch_1d_pipeline(&decoder_encoder, decode_pipeline, decode_threads);
-    decoder_encoder.endEncoding();
-
-    let out_len = crate::batch_allocation::checked_count_product(
-        pack_params.out_stride as usize,
-        scaled_roi.h as usize,
-        "JPEG Metal packed scaled-region output bytes",
+        BufferSource::PacketCache(device_buffer_cache),
     )?;
-    let out_buffer = new_shared_buffer(&runtime.device, out_len)?;
-    let pack_encoder = new_compute_command_encoder(command_buffer)?;
-    let pack_pipeline = P::pack_windowed_pipeline_for_format(runtime, fmt);
-    pack_encoder.setComputePipelineState(pack_pipeline);
-    bind_three_plane_pack::<JpegFast420WindowedPackParams>(
-        &pack_encoder,
-        [Some(&y_plane), Some(&cb_plane), Some(&cr_plane)],
-        &out_buffer,
+    pack_window::<P>(
+        runtime,
+        command_buffer,
+        decoded,
         &pack_params,
-    );
-    dispatch_2d_pipeline(&pack_encoder, pack_pipeline, (scaled_roi.w, scaled_roi.h));
-    pack_encoder.endEncoding();
+        (scaled_roi.w, scaled_roi.h),
+        fmt,
+        "JPEG Metal packed scaled-region output bytes",
+    )
+}
 
-    Ok(BatchedDecodeItem {
-        surface: Surface::from_metal_buffer(out_buffer, (scaled_roi.w, scaled_roi.h), fmt)?,
-        status_buffer: status_buffer.clone(),
-        decode_threads,
-        _decode_resources: [
-            y_plane,
-            cb_plane,
-            cr_plane,
-            entropy_buffer,
-            restart_offsets_buffer,
-            entropy_checkpoints_buffer,
-            status_buffer,
-        ],
-    })
+fn pack_window<P: FastSubsampledMetal>(
+    runtime: &MetalRuntime,
+    command_buffer: &CommandBufferRef,
+    decoded: DecodedPlanes,
+    params: &JpegFast420WindowedPackParams,
+    dimensions: (u32, u32),
+    fmt: PixelFormat,
+    allocation: &'static str,
+) -> Result<BatchedDecodeItem, Error> {
+    let out_len = crate::batch_allocation::checked_count_product(
+        params.out_stride as usize,
+        dimensions.1 as usize,
+        allocation,
+    )?;
+    let output = new_shared_buffer(&runtime.device, out_len)?;
+    let encoder = new_compute_command_encoder(command_buffer)?;
+    let pipeline = P::pack_windowed_pipeline_for_format(runtime, fmt);
+    encoder.setComputePipelineState(pipeline);
+    bind_three_plane_pack(
+        &encoder,
+        decoded.planes.each_ref().map(Some),
+        &output,
+        params,
+    );
+    dispatch_2d_pipeline(&encoder, pipeline, dimensions);
+    encoder.endEncoding();
+    Ok(decoded.finish(Surface::from_metal_buffer(output, dimensions, fmt)?))
 }
 
 #[cfg(target_os = "macos")]
@@ -543,41 +322,21 @@ pub(in crate::compute) fn encode_fast_subsampled_batch_item<P: FastSubsampledMet
     let params = fast_subsampled_params(packet, fmt)?;
     let y_len = params.width as usize * params.height as usize;
     let chroma_len = params.chroma_width as usize * params.chroma_height as usize;
-    let y_plane = new_decode_plane_buffer(&runtime.device, y_len, fmt == PixelFormat::Gray8)?;
-    let cb_plane = new_private_buffer(&runtime.device, chroma_len)?;
-    let cr_plane = new_private_buffer(&runtime.device, chroma_len)?;
-    let decode_threads = entropy_decode_thread_count(
-        packet.restart_interval_mcus(),
-        packet.restart_offsets().len(),
-        packet.entropy_checkpoints().len(),
-    );
-    let status_buffer = decode_status_buffer(&runtime.device, decode_threads)?;
-    let entropy_buffer = new_shared_buffer_with_data(&runtime.device, packet.entropy_bytes())?;
-    let restart_offsets_buffer = restart_offsets_buffer(&runtime.device, packet.restart_offsets())?;
-    let entropy_checkpoints_buffer =
-        entropy_checkpoints_buffer(&runtime.device, packet.entropy_checkpoints())?;
-
-    let (dc_tables, ac_tables) = fast_packet_huffman_tables(packet);
-
-    let decode_pipeline = P::decode_pipeline(runtime);
-    let decoder_encoder = new_compute_command_encoder(command_buffer)?;
-    decoder_encoder.setComputePipelineState(decode_pipeline);
-    bind_fast_decode_entropy_inputs::<JpegFast420Params>(
-        &decoder_encoder,
-        &FastDecodeEntropyInputs {
-            entropy_buffer: &entropy_buffer,
-            planes: [&y_plane, &cb_plane, &cr_plane],
+    let decoded = encode_entropy(
+        runtime,
+        command_buffer,
+        packet,
+        &EntropyDispatch {
+            pipeline: P::decode_pipeline(runtime),
             params: &params,
-            quants: [packet.y_quant(), packet.cb_quant(), packet.cr_quant()],
-            dc_tables: &dc_tables,
-            ac_tables: &ac_tables,
-            slot14_buffer: &restart_offsets_buffer,
-            slot15_buffer: &status_buffer,
-            slot16_buffer: &entropy_checkpoints_buffer,
+            restart_offsets: packet.restart_offsets(),
+            luma_len: y_len,
+            chroma_len,
+            shared_luma: fmt == PixelFormat::Gray8,
         },
-    );
-    dispatch_1d_pipeline(&decoder_encoder, decode_pipeline, decode_threads);
-    decoder_encoder.endEncoding();
+        BufferSource::New,
+    )?;
+    let [y_plane, cb_plane, cr_plane] = &decoded.planes;
 
     let surface = if fmt == PixelFormat::Gray8 {
         Surface::from_metal_buffer(y_plane.clone(), packet.dimensions(), fmt)
@@ -600,7 +359,7 @@ pub(in crate::compute) fn encode_fast_subsampled_batch_item<P: FastSubsampledMet
         pack_encoder.setComputePipelineState(pack_pipeline);
         bind_three_plane_pack::<JpegFast420Params>(
             &pack_encoder,
-            [Some(&y_plane), Some(&cb_plane), Some(&cr_plane)],
+            [Some(y_plane), Some(cb_plane), Some(cr_plane)],
             &out_buffer,
             &params,
         );
@@ -609,20 +368,7 @@ pub(in crate::compute) fn encode_fast_subsampled_batch_item<P: FastSubsampledMet
         Surface::from_metal_buffer(out_buffer, packet.dimensions(), fmt)
     }?;
 
-    Ok(BatchedDecodeItem {
-        surface,
-        status_buffer: status_buffer.clone(),
-        decode_threads,
-        _decode_resources: [
-            y_plane,
-            cb_plane,
-            cr_plane,
-            entropy_buffer,
-            restart_offsets_buffer,
-            entropy_checkpoints_buffer,
-            status_buffer,
-        ],
-    })
+    Ok(decoded.finish(surface))
 }
 
 /// Route one batch request to the family's encode item for its op.

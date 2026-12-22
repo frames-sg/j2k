@@ -6,11 +6,16 @@
 use std::sync::Arc;
 
 use j2k::{BatchDecodeOptions, BatchLayout, CpuBatchDecoder, CpuBatchSamples, EncodedImage};
-use j2k_core::PixelFormat;
 use j2k_metal_support::{MetalImageDestination, MetalImageLayout};
 use j2k_native::{encode, EncodeOptions};
 
 use super::{MetalBatchDecoder, PreparedBatch};
+
+pub(super) struct GroupDestination {
+    pub(super) output: crate::metal_types::Buffer,
+    pub(super) image_bytes: usize,
+    pub(super) destination: MetalImageDestination,
+}
 
 /// Textured RGB so code blocks carry many coding passes. 32x32 code blocks
 /// give 174 blocks per 256x192 image, so seven images reach the dense kernel.
@@ -41,7 +46,7 @@ fn classic_rgb(seed: u32, (width, height): (u32, u32)) -> Arc<[u8]> {
 
 /// Landscape and portrait images interleaved, so each prepared group holds
 /// non-contiguous sources.
-fn two_group_inputs() -> Vec<EncodedImage> {
+pub(super) fn two_group_inputs() -> Vec<EncodedImage> {
     (0..7)
         .map(|index| {
             let dimensions = if index % 2 == 0 {
@@ -59,6 +64,35 @@ fn options() -> BatchDecodeOptions {
         let mut options = BatchDecodeOptions::default();
         options.layout = BatchLayout::Nhwc;
         options
+    }
+}
+
+pub(super) fn group_destination(
+    decoder: &MetalBatchDecoder,
+    info: &j2k::BatchGroupInfo,
+    count: usize,
+) -> GroupDestination {
+    let fmt = info.native_pixel_format().expect("native output format");
+    let (width, height) = info.dimensions;
+    let row_bytes = width as usize * fmt.bytes_per_pixel();
+    let image_bytes = row_bytes * height as usize;
+    let output = j2k_metal_support::checked_shared_buffer_for_len::<u8>(
+        decoder.backend_session().device(),
+        image_bytes * count,
+    )
+    .expect("destination allocation");
+    let layout =
+        MetalImageLayout::new_batch(0, info.dimensions, row_bytes, fmt, count, image_bytes)
+            .expect("destination layout");
+    // SAFETY: the fresh allocation has one writer and is read only after its
+    // submission completes.
+    let destination = unsafe {
+        MetalImageDestination::from_exclusive_buffer(output.clone(), layout).expect("destination")
+    };
+    GroupDestination {
+        output,
+        image_bytes,
+        destination,
     }
 }
 
@@ -94,32 +128,13 @@ fn decode_into(
     let mut outputs = Vec::new();
     let mut requests = Vec::new();
     for group in prepared.groups() {
-        let (width, height) = group.info().dimensions;
-        let row_bytes = width as usize * 3;
-        let image_bytes = row_bytes * height as usize;
-        let count = group.images().len();
-        let buffer = j2k_metal_support::checked_shared_buffer_for_len::<u8>(
-            decoder.backend_session().device(),
-            image_bytes * count,
-        )
-        .expect("destination allocation");
-        let layout = MetalImageLayout::new_batch(
-            0,
-            (width, height),
-            row_bytes,
-            PixelFormat::Rgb8,
-            count,
-            image_bytes,
-        )
-        .expect("destination layout");
-        // SAFETY: the fresh allocation has one writer and is read only after
-        // its submission completes.
-        let destination = unsafe {
-            MetalImageDestination::from_exclusive_buffer(buffer.clone(), layout)
-                .expect("destination")
-        };
-        outputs.push((buffer, image_bytes, group.source_indices().to_vec()));
-        requests.push((group, destination));
+        let target = group_destination(decoder, group.info(), group.images().len());
+        outputs.push((
+            target.output,
+            target.image_bytes,
+            group.source_indices().to_vec(),
+        ));
+        requests.push((group, target.destination));
     }
     if together {
         let submitted = decoder

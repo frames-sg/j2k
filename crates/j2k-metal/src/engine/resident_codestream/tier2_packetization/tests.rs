@@ -54,7 +54,7 @@ fn tier2_metadata_plan_honors_exact_aggregate_cap() {
         + size_of::<(u32, u32, usize)>()
         + size_of::<J2kPacketStateBlock>()
         + 2 * size_of::<J2kPacketDescriptor>();
-    let requests = tier2_packet_allocation_requests(&counts);
+    let requests = counts.requests::<J2kPacketBlock>();
     crate::batch_allocation::BatchMetadataBudget::with_cap(
         "J2K Metal Tier-2 packet metadata",
         exact_cap,

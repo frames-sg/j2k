@@ -58,14 +58,8 @@ impl DctToWaveletStageAccelerator for MetalDctToWaveletStageAccelerator {
         }
         #[cfg(target_os = "macos")]
         {
-            match metal::dispatch_dct_grid_to_reversible_dwt53(self.metal_session(), job) {
-                Ok(output) => {
-                    self.counters
-                        .record(CounterEvent::ReversibleDwt53Dispatch, 1);
-                    Ok(Some(output))
-                }
-                Err(error) => self.recover(error),
-            }
+            let result = metal::dispatch_dct_grid_to_reversible_dwt53(self.metal_session(), job);
+            self.finish_dispatch(CounterEvent::ReversibleDwt53Dispatch, result)
         }
     }
 
@@ -92,13 +86,8 @@ impl DctToWaveletStageAccelerator for MetalDctToWaveletStageAccelerator {
         }
         #[cfg(target_os = "macos")]
         {
-            match metal::dispatch_dct_grid_to_dwt53(self.metal_session(), job) {
-                Ok(output) => {
-                    self.counters.record(CounterEvent::Dwt53Dispatch, 1);
-                    Ok(Some(output))
-                }
-                Err(error) => self.recover(error),
-            }
+            let result = metal::dispatch_dct_grid_to_dwt53(self.metal_session(), job);
+            self.finish_dispatch(CounterEvent::Dwt53Dispatch, result)
         }
     }
 
@@ -119,13 +108,8 @@ impl DctToWaveletStageAccelerator for MetalDctToWaveletStageAccelerator {
         }
         #[cfg(target_os = "macos")]
         {
-            match metal::dispatch_dct_grid_to_dwt97(self.metal_session(), job) {
-                Ok(output) => {
-                    self.counters.record(CounterEvent::Dwt97Dispatch, 1);
-                    Ok(Some(output))
-                }
-                Err(error) => self.recover(error),
-            }
+            let result = metal::dispatch_dct_grid_to_dwt97(self.metal_session(), job);
+            self.finish_dispatch(CounterEvent::Dwt97Dispatch, result)
         }
     }
 
@@ -157,7 +141,9 @@ impl DctToWaveletStageAccelerator for MetalDctToWaveletStageAccelerator {
                     self.last_dwt97_batch_stage_timings = Some(timings);
                     Ok(Some(output))
                 }
-                Err(error) => self.recover(error),
+                Err(error) => self
+                    .mode
+                    .recover(error, crate::MetalTranscodeError::is_recoverable),
             }
         }
     }
@@ -199,7 +185,9 @@ impl DctToWaveletStageAccelerator for MetalDctToWaveletStageAccelerator {
                     self.last_dwt97_batch_stage_timings = Some(timings);
                     Ok(Some(output))
                 }
-                Err(error) => self.recover(error),
+                Err(error) => self
+                    .mode
+                    .recover(error, crate::MetalTranscodeError::is_recoverable),
             }
         }
     }
@@ -212,21 +200,18 @@ impl DctToWaveletStageAccelerator for MetalDctToWaveletStageAccelerator {
 impl MetalDctToWaveletStageAccelerator {
     fn auto_declines_dwt97_batch(
         &self,
-        geometry: impl Iterator<Item = (usize, usize)>,
+        mut geometry: impl Iterator<Item = (usize, usize)> + Clone,
         job_count: usize,
     ) -> bool {
-        if !self.mode.is_auto() {
-            return false;
-        }
-        let mut total_samples = 0usize;
-        let mut oversized_axis = false;
-        for (width, height) in geometry {
-            total_samples = total_samples.saturating_add(width.saturating_mul(height));
-            oversized_axis |= width > MAX_AUTO_DWT97_STAGED_BATCH_AXIS
-                || height > MAX_AUTO_DWT97_STAGED_BATCH_AXIS;
-        }
-        job_count < self.min_auto_dwt97_batch_jobs
-            || total_samples < self.min_auto_dwt97_batch_samples
-            || oversized_axis
+        self.mode.declines_batch(
+            job_count,
+            geometry.clone(),
+            self.min_auto_dwt97_batch_jobs,
+            self.min_auto_dwt97_batch_samples,
+        ) || self.mode.is_auto()
+            && geometry.any(|(width, height)| {
+                width > MAX_AUTO_DWT97_STAGED_BATCH_AXIS
+                    || height > MAX_AUTO_DWT97_STAGED_BATCH_AXIS
+            })
     }
 }

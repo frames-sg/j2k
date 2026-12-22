@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+#[cfg(test)]
+use super::super::checked_u32;
 use crate::metal_types::prelude::*;
 
 use super::super::scratch_pool::BatchScratchLease;
@@ -10,7 +12,7 @@ use std::time::Instant;
 
 use super::super::{
     batch, batch_entropy_buffers_from_metadata, batch_entropy_metadata, batch_output_buffer_or_new,
-    bind_fast_decode_entropy_inputs, bind_three_plane_pack, checked_u32, dispatch_1d_pipeline,
+    bind_fast_decode_entropy_inputs, bind_three_plane_pack, dispatch_1d_pipeline,
     dispatch_3d_pipeline, fast_batch_decode_mode, fast_packet_huffman_tables,
     fast_subsampled_full_rgb_batch_groups, fast_subsampled_packets_share_full_rgb_batch_shape,
     new_command_buffer, new_compute_command_encoder, packed_pair_extent,
@@ -32,31 +34,14 @@ pub(in crate::compute) fn try_decode_fast_subsampled_full_rgb_batch_to_surfaces<
     runtime: &MetalRuntime,
     requests: &[batch::QueuedRequest],
     packets: &[BatchedFastPacket<'_>],
+    output: Option<&crate::MetalBatchOutputBuffer>,
 ) -> Result<Option<Vec<Result<Surface, Error>>>, Error> {
     try_decode_fast_subsampled_full_rgb_batch_to_surfaces_with_mode_and_output::<P>(
         runtime,
         requests,
         packets,
         fast_batch_decode_mode(),
-        None,
-    )
-}
-
-#[cfg(target_os = "macos")]
-pub(in crate::compute) fn try_decode_fast_subsampled_full_rgb_batch_to_surfaces_into_output<
-    P: FastSubsampledMetal,
->(
-    runtime: &MetalRuntime,
-    requests: &[batch::QueuedRequest],
-    packets: &[BatchedFastPacket<'_>],
-    output: &crate::MetalBatchOutputBuffer,
-) -> Result<Option<Vec<Result<Surface, Error>>>, Error> {
-    try_decode_fast_subsampled_full_rgb_batch_to_surfaces_with_mode_and_output::<P>(
-        runtime,
-        requests,
-        packets,
-        fast_batch_decode_mode(),
-        Some(output),
+        output,
     )
 }
 
@@ -245,18 +230,9 @@ pub(super) fn try_submit_compatible_full_rgb_batch<'runtime, 'packet, P: FastSub
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
 struct FullRgbSurfaceBatchShape {
-    width: u32,
-    height: u32,
-    y_len: usize,
-    chroma_len: usize,
-    out_stride: usize,
-    out_tile_len: usize,
-    tile_count: usize,
-    tile_count_u32: u32,
-    total_decode_threads: u32,
+    geometry: super::FullBatchGeometry,
     #[cfg(test)]
     total_blocks: Option<usize>,
-    params: JpegFast420BatchParams,
 }
 
 #[cfg(target_os = "macos")]
@@ -309,50 +285,17 @@ fn full_rgb_surface_batch_shape<P: FastSubsampledMetal>(
     tile_count: usize,
     segment_count: usize,
 ) -> Result<FullRgbSurfaceBatchShape, Error> {
-    let tile_count_u32 = checked_u32(tile_count, "batch tile count")?;
-    let segment_count_u32 = checked_u32(segment_count, "batch segment count")?;
-    let total_decode_threads = checked_u32(
-        tile_count
-            .checked_mul(segment_count)
-            .ok_or_else(|| Error::MetalKernel {
-                message: "JPEG Metal batch decode thread count overflowed".to_string(),
-            })?,
-        "batch decode thread count",
-    )?;
-    let width = first.dimensions().0;
-    let height = first.dimensions().1;
-    let chroma_width = width.div_ceil(2);
-    let chroma_height = P::chroma_height(height);
-    let y_len = width as usize * height as usize;
-    let chroma_len = chroma_width as usize * chroma_height as usize;
-    let out_stride = width as usize * PixelFormat::Rgb8.bytes_per_pixel();
-    let out_tile_len = out_stride * height as usize;
-    #[cfg(test)]
-    let total_blocks = full_rgb_surface_total_blocks::<P>(first, tile_count)?;
-    Ok(FullRgbSurfaceBatchShape {
-        width,
-        height,
-        y_len,
-        chroma_len,
-        out_stride,
-        out_tile_len,
+    let geometry = super::FullBatchGeometry::new(
+        first,
         tile_count,
-        tile_count_u32,
-        total_decode_threads,
+        segment_count,
+        PixelFormat::Rgb8,
+        format_args!("batch"),
+    )?;
+    Ok(FullRgbSurfaceBatchShape {
+        geometry,
         #[cfg(test)]
-        total_blocks,
-        params: JpegFast420BatchParams {
-            width,
-            height,
-            chroma_width,
-            chroma_height,
-            mcus_per_row: first.mcus_per_row(),
-            mcu_rows: first.mcu_rows(),
-            segment_count: segment_count_u32,
-            tile_count: tile_count_u32,
-            out_stride: checked_u32(out_stride, "batch output stride")?,
-            alpha: u32::from(u8::MAX),
-        },
+        total_blocks: full_rgb_surface_total_blocks::<P>(first, tile_count)?,
     })
 }
 
@@ -410,25 +353,25 @@ fn full_rgb_surface_batch_buffers<P: FastSubsampledMetal>(
     let y_plane = batch_scratch.private_buffer(
         &runtime.device,
         P::FULL_BATCH_KEYS.y,
-        shape.y_len * shape.tile_count,
+        shape.geometry.luma_len() * shape.geometry.params.tile_count as usize,
     )?;
     let cb_plane = batch_scratch.private_buffer(
         &runtime.device,
         P::FULL_BATCH_KEYS.cb,
-        shape.chroma_len * shape.tile_count,
+        shape.geometry.chroma_len() * shape.geometry.params.tile_count as usize,
     )?;
     let cr_plane = batch_scratch.private_buffer(
         &runtime.device,
         P::FULL_BATCH_KEYS.cr,
-        shape.chroma_len * shape.tile_count,
+        shape.geometry.chroma_len() * shape.geometry.params.tile_count as usize,
     )?;
     let out_buffer = batch_output_buffer_or_new(
         runtime,
         output,
         first.dimensions(),
-        shape.tile_count,
-        shape.out_stride,
-        shape.out_tile_len,
+        shape.geometry.params.tile_count as usize,
+        shape.geometry.params.out_stride as usize,
+        shape.geometry.tile_bytes(),
     )?;
     let mut metadata_budget = crate::plan_owner_ledger::batch_execution_budget(
         "JPEG Metal full RGB entropy and status metadata",
@@ -439,7 +382,7 @@ fn full_rgb_surface_batch_buffers<P: FastSubsampledMetal>(
     metadata_budget
         .account_capacity::<JpegEntropyCheckpointHost>(entropy_metadata.checkpoints.capacity())?;
     let statuses = metadata_budget.try_filled(
-        shape.total_decode_threads as usize,
+        shape.geometry.total_decode_threads as usize,
         JpegDecodeStatus::default(),
         "JPEG Metal full RGB decode statuses",
     )?;
@@ -495,7 +438,7 @@ fn encode_fast_subsampled_full_rgb_decode<P: FastSubsampledMetal>(
                         &pass.buffers.cb_plane,
                         &pass.buffers.cr_plane,
                     ],
-                    params: &pass.shape.params,
+                    params: &pass.shape.geometry.params,
                     quants: [
                         pass.first.y_quant(),
                         pass.first.cb_quant(),
@@ -512,7 +455,7 @@ fn encode_fast_subsampled_full_rgb_decode<P: FastSubsampledMetal>(
             dispatch_1d_pipeline(
                 &decoder_encoder,
                 decode_pipeline,
-                pass.shape.total_decode_threads,
+                pass.shape.geometry.total_decode_threads,
             );
             decoder_encoder.endEncoding();
             if let Some(start) = timing_encode_start {
@@ -568,7 +511,9 @@ fn encode_fast_subsampled_full_rgb_split_decode<P: FastSubsampledMetal>(
         })?;
     let idct_component_depth =
         shape
-            .tile_count_u32
+            .geometry
+            .params
+            .tile_count
             .checked_mul(6)
             .ok_or_else(|| Error::MetalKernel {
                 message: format!(
@@ -582,7 +527,7 @@ fn encode_fast_subsampled_full_rgb_split_decode<P: FastSubsampledMetal>(
     encode_split_coeff_idct_passes(SplitCoeffIdctPasses {
         command_buffer,
         pipelines: split,
-        params: &shape.params,
+        params: &shape.geometry.params,
         quants: [first.y_quant(), first.cb_quant(), first.cr_quant()],
         dc_tables: huffman_tables.0,
         ac_tables: huffman_tables.1,
@@ -595,7 +540,7 @@ fn encode_fast_subsampled_full_rgb_split_decode<P: FastSubsampledMetal>(
         status_buffer: &buffers.status_buffer,
         planes: [&buffers.y_plane, &buffers.cb_plane, &buffers.cr_plane],
         scratch: (&coeff_blocks, &dc_only_flags),
-        total_decode_threads: shape.total_decode_threads,
+        total_decode_threads: shape.geometry.total_decode_threads,
         idct_grid: (first.mcus_per_row(), first.mcu_rows(), idct_component_depth),
     })?;
     Ok(Some((coeff_blocks, dc_only_flags)))
@@ -622,15 +567,15 @@ fn encode_fast_subsampled_full_rgb_pack<P: FastSubsampledMetal>(
             Some(&buffers.cr_plane),
         ],
         &buffers.out_buffer,
-        &shape.params,
+        &shape.geometry.params,
     );
     dispatch_3d_pipeline(
         &pack_encoder,
         pack_pipeline,
         (
-            packed_pair_extent(shape.width),
-            P::packed_height_extent(shape.height),
-            shape.tile_count_u32,
+            packed_pair_extent(shape.geometry.params.width),
+            P::packed_height_extent(shape.geometry.params.height),
+            shape.geometry.params.tile_count,
         ),
     );
     pack_encoder.endEncoding();
@@ -661,7 +606,7 @@ impl<P: FastSubsampledMetal> PendingFullRgbBatch<'_, '_, P> {
             timing.timing.log(
                 P::FULL_RGB_BATCH_TIMING_TAG,
                 "fused-stages",
-                self.shape.tile_count,
+                self.shape.geometry.params.tile_count as usize,
                 self.first.dimensions(),
                 timing.segment_count,
             );
@@ -672,7 +617,7 @@ impl<P: FastSubsampledMetal> PendingFullRgbBatch<'_, '_, P> {
         if let Some(results) = surface_batch_error_results(
             requests,
             &self.buffers.status_buffer,
-            self.shape.total_decode_threads,
+            self.shape.geometry.total_decode_threads,
         )? {
             return Ok(results);
         }
@@ -682,7 +627,7 @@ impl<P: FastSubsampledMetal> PendingFullRgbBatch<'_, '_, P> {
             self.first.dimensions(),
             PixelFormat::Rgb8,
             requests.len(),
-            self.shape.out_tile_len,
+            self.shape.geometry.tile_bytes(),
             output,
         )
     }

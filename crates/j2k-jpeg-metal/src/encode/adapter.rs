@@ -20,6 +20,27 @@ fn compute_huffman_table(
     }
 }
 
+fn entropy_job<'a, P>(
+    input: &'a crate::metal_types::BufferRef,
+    input_offset: usize,
+    params: P,
+    tables: &JpegBaselineEncodeTables,
+    entropy_capacity: usize,
+) -> compute::JpegBaselineEntropyEncodeJob<'a, P> {
+    compute::JpegBaselineEntropyEncodeJob {
+        input,
+        input_offset,
+        params,
+        entropy_capacity,
+        q_luma: tables.q_luma,
+        q_chroma: tables.q_chroma,
+        huff_dc_luma: compute_huffman_table(&tables.huff_dc_luma),
+        huff_ac_luma: compute_huffman_table(&tables.huff_ac_luma),
+        huff_dc_chroma: compute_huffman_table(&tables.huff_dc_chroma),
+        huff_ac_chroma: compute_huffman_table(&tables.huff_ac_chroma),
+    }
+}
+
 impl<'tile> JpegBaselineGpuEncodeHostAdapter<JpegBaselineMetalEncodeTile<'tile>>
     for MetalJpegBaselineEncodeAdapter<'_>
 {
@@ -53,18 +74,13 @@ impl<'tile> JpegBaselineGpuEncodeHostAdapter<JpegBaselineMetalEncodeTile<'tile>>
     ) -> Result<Vec<u8>, Self::Error> {
         compute::encode::encode_jpeg_baseline_entropy_with_session(
             self.session,
-            &compute::JpegBaselineEntropyEncodeJob {
-                input: tile.buffer_trusted(),
-                input_offset: tile.byte_offset,
-                params: metal_encode_params(plan.params),
-                q_luma: tables.q_luma,
-                q_chroma: tables.q_chroma,
-                huff_dc_luma: compute_huffman_table(&tables.huff_dc_luma),
-                huff_ac_luma: compute_huffman_table(&tables.huff_ac_luma),
-                huff_dc_chroma: compute_huffman_table(&tables.huff_dc_chroma),
-                huff_ac_chroma: compute_huffman_table(&tables.huff_ac_chroma),
-                entropy_capacity: plan.entropy_capacity,
-            },
+            &entropy_job(
+                tile.buffer_trusted(),
+                tile.byte_offset,
+                metal_encode_params(plan.params),
+                tables,
+                plan.entropy_capacity,
+            ),
         )
     }
 
@@ -106,17 +122,13 @@ impl<'tile> JpegBaselineGpuEncodeHostAdapter<JpegBaselineMetalEncodeTile<'tile>>
         )?;
         compute::encode::encode_jpeg_baseline_entropy_batch_with_session(
             self.session,
-            &compute::JpegBaselineEntropyEncodeBatchJob {
-                input: tiles[0].buffer_trusted(),
+            &entropy_job(
+                tiles[0].buffer_trusted(),
+                0,
                 params,
-                q_luma: tables.q_luma,
-                q_chroma: tables.q_chroma,
-                huff_dc_luma: compute_huffman_table(&tables.huff_dc_luma),
-                huff_ac_luma: compute_huffman_table(&tables.huff_ac_luma),
-                huff_dc_chroma: compute_huffman_table(&tables.huff_dc_chroma),
-                huff_ac_chroma: compute_huffman_table(&tables.huff_ac_chroma),
-                entropy_capacity: plan.total_entropy_capacity,
-            },
+                tables,
+                plan.total_entropy_capacity,
+            ),
         )
     }
 }

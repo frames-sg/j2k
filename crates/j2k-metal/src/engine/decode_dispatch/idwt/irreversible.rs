@@ -6,15 +6,17 @@ use crate::metal_types::prelude::*;
 #[cfg(test)]
 use super::super::checked_buffer_slice;
 #[cfg(test)]
-use super::super::dispatch_3d_pipeline;
 use super::super::{
-    checked_buffer_copy_into, commit_and_wait_metal, copied_slice_buffer, dispatch_2d_pipeline,
-    hybrid_stage_signpost, label_compute_encoder, new_command_buffer, new_compute_command_encoder,
-    new_shared_buffer, with_runtime, Buffer, CommandBufferRef, ComputeCommandEncoderRef, Error,
+    commit_and_wait_metal, copied_slice_buffer, dispatch_3d_pipeline, new_command_buffer,
+    with_runtime,
+};
+use super::super::{
+    dispatch_2d_pipeline, hybrid_stage_signpost, label_compute_encoder,
+    new_compute_command_encoder, Buffer, CommandBufferRef, ComputeCommandEncoderRef, Error,
     J2kIdwt97LiftSteps, J2kIdwtSingleDecompositionParams, J2kSingleDecompositionIdwtJob,
     SIGNPOST_DECODE_HYBRID_IDWT_COMMAND_ENCODE,
 };
-use super::{checked_host_output_layout, IdwtSubBandBuffers, SingleIdwtDispatch};
+use super::{IdwtSubBandBuffers, SingleIdwtDispatch};
 use j2k_codec_math::dwt;
 
 pub(crate) fn decode_irreversible97_single_decomposition_idwt(
@@ -51,66 +53,12 @@ fn decode_irreversible97_staged_single_decomposition_idwt_with_high_pass(
     output: &mut [f32],
     high_pass: f32,
 ) -> Result<(), Error> {
-    with_runtime(|runtime| {
-        let (required_len, required_bytes) =
-            checked_host_output_layout(job.rect.width(), job.rect.height(), output.len())?;
-
-        let params = J2kIdwtSingleDecompositionParams {
-            x0: job.rect.x0,
-            y0: job.rect.y0,
-            output_x: 0,
-            output_y: 0,
-            width: job.rect.width(),
-            height: job.rect.height(),
-            ll_x: 0,
-            ll_y: 0,
-            ll_width: job.ll.rect.width(),
-            ll_height: job.ll.rect.height(),
-            hl_x: 0,
-            hl_y: 0,
-            hl_width: job.hl.rect.width(),
-            hl_height: job.hl.rect.height(),
-            lh_x: 0,
-            lh_y: 0,
-            lh_width: job.lh.rect.width(),
-            lh_height: job.lh.rect.height(),
-            hh_x: 0,
-            hh_y: 0,
-            hh_width: job.hh.rect.width(),
-            hh_height: job.hh.rect.height(),
-        };
-
-        let decoded = new_shared_buffer(&runtime.device, required_bytes)?;
-        let ll = copied_slice_buffer(&runtime.device, job.ll.coefficients)?;
-        let hl = copied_slice_buffer(&runtime.device, job.hl.coefficients)?;
-        let lh = copied_slice_buffer(&runtime.device, job.lh.coefficients)?;
-        let hh = copied_slice_buffer(&runtime.device, job.hh.coefficients)?;
-        let command_buffer = new_command_buffer(&runtime.queue)?;
-        let encoder = new_compute_command_encoder(&command_buffer)?;
+    super::decode_single_level_to_host(job, output, |command_buffer, dispatch| {
+        let encoder = new_compute_command_encoder(command_buffer)?;
         dispatch_irreversible97_single_decomposition_buffers_in_encoder_with_high_pass(
-            &encoder,
-            SingleIdwtDispatch {
-                kernels: runtime.decode()?,
-                sub_bands: IdwtSubBandBuffers {
-                    ll: &ll,
-                    ll_offset: 0,
-                    hl: &hl,
-                    hl_offset: 0,
-                    lh: &lh,
-                    lh_offset: 0,
-                    hh: &hh,
-                    hh_offset: 0,
-                },
-                params,
-                decoded: &decoded,
-                decoded_offset: 0,
-            },
-            high_pass,
+            &encoder, dispatch, high_pass,
         );
         encoder.endEncoding();
-        commit_and_wait_metal(&command_buffer)?;
-
-        checked_buffer_copy_into(&decoded, 0, &mut output[..required_len], "IDWT output")?;
         Ok(())
     })
 }

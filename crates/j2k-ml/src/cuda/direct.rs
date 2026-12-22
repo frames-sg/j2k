@@ -100,7 +100,7 @@ impl CudaDirectBurnDecoder {
         &mut self,
         prepared: &PreparedBatch,
     ) -> Result<BurnBatchDecode<BurnCuda>, BurnDecodeError> {
-        ensure_dtypes(prepared, &self.device)?;
+        crate::batch_contract::ensure_dtypes::<BurnCuda>(prepared, &self.device)?;
         let mut groups = Vec::new();
         groups
             .try_reserve_exact(prepared.groups().len())
@@ -292,16 +292,6 @@ impl<H, R> Drop for DirectAllocationGuard<H, R> {
             }
         }
     }
-}
-
-fn ensure_dtypes(prepared: &PreparedBatch, device: &CudaDevice) -> Result<(), BurnDecodeError> {
-    for group in prepared.groups() {
-        let dtype = dtype(group.info().sample_type)?;
-        if !BurnCuda::supports_dtype(device, dtype) {
-            return Err(BurnDecodeError::UnsupportedDType { dtype });
-        }
-    }
-    Ok(())
 }
 
 fn register_fused_tensor(

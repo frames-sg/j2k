@@ -249,10 +249,10 @@ fn decode_viewport_region_to_resizable_metal_buffer_with_decoder_session(
         .with_output_slot(0);
     request.set_execution_owner_baseline(0, decoder.retained_host_bytes()?);
     let requests = [request];
-    let mut surfaces = crate::compute::batch_entry::decode_region_scaled_rgb8_batch_into_output_with_session(
-        &requests, output, session,
-    )?
-    .ok_or(Error::capability_rejected(j2k_core::CapabilityRejection::unsupported_sampling("JPEG Metal reusable viewport output currently supports RGB8 fast 4:2:0, 4:2:2, or 4:4:4 inputs")))?;
+    let mut surfaces =
+        crate::compute::batch_entry::decode_region_scaled_rgb8_batch_into_output_with_session(
+            &requests, output, session,
+        )?;
     let Some(surface) = surfaces.pop() else {
         return Err(Error::capability_rejected(
             j2k_core::CapabilityRejection::contract_violation(
@@ -288,10 +288,10 @@ fn decode_viewport_region_to_resizable_metal_textures_with_decoder_session(
         .with_output_slot(0);
     request.set_execution_owner_baseline(0, decoder.retained_host_bytes()?);
     let requests = [request];
-    let mut tiles = crate::compute::batch_entry::decode_region_scaled_rgb8_batch_into_textures_with_session(
-        &requests, output, session,
-    )?
-    .ok_or(Error::capability_rejected(j2k_core::CapabilityRejection::unsupported_sampling("JPEG Metal reusable viewport texture output currently supports RGB8 fast 4:2:0, 4:2:2, or 4:4:4 inputs")))?;
+    let mut tiles =
+        crate::compute::batch_entry::decode_region_scaled_rgb8_batch_into_textures_with_session(
+            &requests, output, session,
+        )?;
     let Some(tile) = tiles.pop() else {
         return Err(Error::capability_rejected(
             j2k_core::CapabilityRejection::geometry_mismatch(

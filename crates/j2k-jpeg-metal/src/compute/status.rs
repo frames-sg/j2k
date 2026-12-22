@@ -126,8 +126,7 @@ mod tests {
         super::super::batch_entry::decode_full_rgb8_batch_into_textures_with_session(
             &requests, &output, &session,
         )
-        .expect("texture batch")
-        .expect("supported batch");
+        .expect("texture batch");
         super::super::batch_entry::decode_full_batch_to_surfaces_with_session(&requests, &session)
             .expect("RGB batch")
             .expect("supported batch");

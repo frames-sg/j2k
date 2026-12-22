@@ -276,23 +276,10 @@ pub(crate) struct JpegLosslessEncodeStatus {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) struct JpegBaselineEntropyEncodeJob<'a> {
+pub(crate) struct JpegBaselineEntropyEncodeJob<'a, P = JpegBaselineEncodeParams> {
     pub(crate) input: &'a BufferRef,
     pub(crate) input_offset: usize,
-    pub(crate) params: JpegBaselineEncodeParams,
-    pub(crate) q_luma: [u8; 64],
-    pub(crate) q_chroma: [u8; 64],
-    pub(crate) huff_dc_luma: JpegBaselineEncodeHuffmanTable,
-    pub(crate) huff_ac_luma: JpegBaselineEncodeHuffmanTable,
-    pub(crate) huff_dc_chroma: JpegBaselineEncodeHuffmanTable,
-    pub(crate) huff_ac_chroma: JpegBaselineEncodeHuffmanTable,
-    pub(crate) entropy_capacity: usize,
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) struct JpegBaselineEntropyEncodeBatchJob<'a> {
-    pub(crate) input: &'a BufferRef,
-    pub(crate) params: Vec<JpegBaselineEncodeParams>,
+    pub(crate) params: P,
     pub(crate) q_luma: [u8; 64],
     pub(crate) q_chroma: [u8; 64],
     pub(crate) huff_dc_luma: JpegBaselineEncodeHuffmanTable,

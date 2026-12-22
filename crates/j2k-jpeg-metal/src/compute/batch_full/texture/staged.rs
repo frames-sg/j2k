@@ -57,23 +57,23 @@ pub(super) fn decode_fast_subsampled_full_rgba_staged_texture_batch<
     let y_plane = batch_scratch.private_buffer(
         &runtime.device,
         P::TEXTURE_KEYS.y,
-        shape.y_len * shape.tile_count,
+        shape.geometry.luma_len() * shape.geometry.params.tile_count as usize,
     )?;
     let cb_plane = batch_scratch.private_buffer(
         &runtime.device,
         P::TEXTURE_KEYS.cb,
-        shape.chroma_len * shape.tile_count,
+        shape.geometry.chroma_len() * shape.geometry.params.tile_count as usize,
     )?;
     let cr_plane = batch_scratch.private_buffer(
         &runtime.device,
         P::TEXTURE_KEYS.cr,
-        shape.chroma_len * shape.tile_count,
+        shape.geometry.chroma_len() * shape.geometry.params.tile_count as usize,
     )?;
     let status_buffer = full_rgba_texture_status_buffer::<P>(
         runtime,
         requests,
         &mut batch_scratch,
-        shape.total_decode_threads,
+        shape.geometry.total_decode_threads,
     )?;
     let (dc_tables, ac_tables) = fast_packet_huffman_tables(first);
     let command_buffer = new_command_buffer(&runtime.queue)?;
@@ -94,10 +94,10 @@ pub(super) fn decode_fast_subsampled_full_rgba_staged_texture_batch<
     encode_fast_subsampled_full_rgba_staged_decode::<P>(&mut decode_pass, decode_mode)?;
 
     let pack_params = JpegTexturePackBatchParams {
-        width: shape.width,
-        height: shape.height,
-        chroma_width: shape.chroma_width,
-        chroma_height: shape.chroma_height,
+        width: shape.geometry.params.width,
+        height: shape.geometry.params.height,
+        chroma_width: shape.geometry.params.chroma_width,
+        chroma_height: shape.geometry.params.chroma_height,
         tile_index: 0,
         alpha: u32::from(u8::MAX),
         mode: plane_mode_to_u32(shape.mode),
@@ -108,10 +108,10 @@ pub(super) fn decode_fast_subsampled_full_rgba_staged_texture_batch<
         (&y_plane, &cb_plane, &cr_plane),
         output,
         pack_params,
-        shape.tile_count,
+        shape.geometry.params.tile_count as usize,
         (
-            P::packed_width_extent(shape.width),
-            P::packed_height_extent(shape.height),
+            P::packed_width_extent(shape.geometry.params.width),
+            P::packed_height_extent(shape.geometry.params.height),
         ),
     )?;
 
@@ -139,7 +139,7 @@ fn encode_fast_subsampled_full_rgba_staged_decode<P: FastSubsampledMetal>(
                 &FastDecodeEntropyInputs {
                     entropy_buffer: &pass.entropy_buffers.payload,
                     planes: pass.planes,
-                    params: &pass.shape.params,
+                    params: &pass.shape.geometry.params,
                     quants: [
                         pass.first.y_quant(),
                         pass.first.cb_quant(),
@@ -156,7 +156,7 @@ fn encode_fast_subsampled_full_rgba_staged_decode<P: FastSubsampledMetal>(
             dispatch_1d_pipeline(
                 &decoder_encoder,
                 decode_pipeline,
-                pass.shape.total_decode_threads,
+                pass.shape.geometry.total_decode_threads,
             );
             decoder_encoder.endEncoding();
         }
@@ -191,16 +191,18 @@ fn encode_fast_subsampled_full_rgba_split_decode<P: FastSubsampledMetal>(
                 P::FAMILY_NAME
             ),
         })?;
-    let idct_component_depth =
-        pass.shape
-            .tile_count_u32
-            .checked_mul(6)
-            .ok_or_else(|| Error::MetalKernel {
-                message: format!(
-                    "JPEG Metal {} texture batch IDCT dispatch overflowed",
-                    P::FAMILY_NAME
-                ),
-            })?;
+    let idct_component_depth = pass
+        .shape
+        .geometry
+        .params
+        .tile_count
+        .checked_mul(6)
+        .ok_or_else(|| Error::MetalKernel {
+            message: format!(
+                "JPEG Metal {} texture batch IDCT dispatch overflowed",
+                P::FAMILY_NAME
+            ),
+        })?;
     let coeff_blocks = pass.batch_scratch.private_buffer(
         &pass.runtime.device,
         P::SPLIT_TEXTURE_SCRATCH_KEYS.0,
@@ -215,7 +217,7 @@ fn encode_fast_subsampled_full_rgba_split_decode<P: FastSubsampledMetal>(
     encode_split_coeff_idct_passes(SplitCoeffIdctPasses {
         command_buffer: pass.command_buffer,
         pipelines: split,
-        params: &pass.shape.params,
+        params: &pass.shape.geometry.params,
         quants: [
             pass.first.y_quant(),
             pass.first.cb_quant(),
@@ -232,7 +234,7 @@ fn encode_fast_subsampled_full_rgba_split_decode<P: FastSubsampledMetal>(
         status_buffer: pass.status_buffer,
         planes: pass.planes,
         scratch: (&coeff_blocks, &dc_only_flags),
-        total_decode_threads: pass.shape.total_decode_threads,
+        total_decode_threads: pass.shape.geometry.total_decode_threads,
         idct_grid: (
             pass.first.mcus_per_row(),
             pass.first.mcu_rows(),

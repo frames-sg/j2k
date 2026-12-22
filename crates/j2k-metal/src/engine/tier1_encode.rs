@@ -473,20 +473,22 @@ pub(crate) fn encode_classic_tier1_prepared_device_code_blocks_resident(
             let command_buffer = new_command_buffer(&runtime.queue)?;
             command_buffer.commit();
             return Ok(J2kResidentLosslessTier1CodeBlocks {
-                output_buffer: output,
-                status_buffer,
-                job_buffer,
-                batch_jobs: Vec::new(),
-                code_blocks,
-                output_capacity_total: 0,
+                common: super::resident_tier1::ResidentTier1Buffers {
+                    output_buffer: output,
+                    status_buffer,
+                    job_buffer,
+                    batch_jobs: Vec::new(),
+                    code_blocks,
+                    output_capacity_total: 0,
+                    tier1_command_buffer: command_buffer,
+                    _coefficient_buffer: coefficient_buffer,
+                    prepare_command_buffer,
+                    _deinterleave_status_buffer: deinterleave_status_buffer,
+                    plane_buffers,
+                    scratch_buffers,
+                    _coefficient_job_buffer: coefficient_job_buffer,
+                },
                 _segment_buffer: segment_buffer,
-                tier1_command_buffer: command_buffer,
-                _coefficient_buffer: coefficient_buffer,
-                prepare_command_buffer,
-                _deinterleave_status_buffer: deinterleave_status_buffer,
-                _plane_buffers: plane_buffers,
-                _scratch_buffers: scratch_buffers,
-                _coefficient_job_buffer: coefficient_job_buffer,
             });
         }
         let mut budget = crate::batch_allocation::BatchMetadataBudget::new(
@@ -586,20 +588,22 @@ pub(crate) fn encode_classic_tier1_prepared_device_code_blocks_resident(
         command_buffer.commit();
 
         Ok(J2kResidentLosslessTier1CodeBlocks {
-            output_buffer: output,
-            status_buffer,
-            job_buffer,
-            batch_jobs,
-            code_blocks,
-            output_capacity_total,
+            common: super::resident_tier1::ResidentTier1Buffers {
+                output_buffer: output,
+                status_buffer,
+                job_buffer,
+                batch_jobs,
+                code_blocks,
+                output_capacity_total,
+                tier1_command_buffer: command_buffer,
+                _coefficient_buffer: coefficient_buffer,
+                prepare_command_buffer,
+                _deinterleave_status_buffer: deinterleave_status_buffer,
+                plane_buffers,
+                scratch_buffers,
+                _coefficient_job_buffer: coefficient_job_buffer,
+            },
             _segment_buffer: segment_buffer,
-            tier1_command_buffer: command_buffer,
-            _coefficient_buffer: coefficient_buffer,
-            prepare_command_buffer,
-            _deinterleave_status_buffer: deinterleave_status_buffer,
-            _plane_buffers: plane_buffers,
-            _scratch_buffers: scratch_buffers,
-            _coefficient_job_buffer: coefficient_job_buffer,
         })
     })
 }
@@ -643,19 +647,21 @@ pub(crate) fn encode_ht_prepared_device_code_blocks_resident(
             let command_buffer = new_command_buffer(&runtime.queue)?;
             command_buffer.commit();
             return Ok(J2kResidentLosslessHtCodeBlocks {
-                output_buffer: output,
-                status_buffer,
-                job_buffer,
-                batch_jobs: Vec::new(),
-                code_blocks,
-                output_capacity_total: 0,
-                tier1_command_buffer: command_buffer,
-                _coefficient_buffer: coefficient_buffer,
-                prepare_command_buffer,
-                _deinterleave_status_buffer: deinterleave_status_buffer,
-                plane_buffers,
-                scratch_buffers,
-                _coefficient_job_buffer: coefficient_job_buffer,
+                common: super::resident_tier1::ResidentTier1Buffers {
+                    output_buffer: output,
+                    status_buffer,
+                    job_buffer,
+                    batch_jobs: Vec::new(),
+                    code_blocks,
+                    output_capacity_total: 0,
+                    tier1_command_buffer: command_buffer,
+                    _coefficient_buffer: coefficient_buffer,
+                    prepare_command_buffer,
+                    _deinterleave_status_buffer: deinterleave_status_buffer,
+                    plane_buffers,
+                    scratch_buffers,
+                    _coefficient_job_buffer: coefficient_job_buffer,
+                },
                 recyclable_private_buffers,
                 recyclable_shared_buffers: Vec::new(),
                 host_readable_output: false,
@@ -739,19 +745,21 @@ pub(crate) fn encode_ht_prepared_device_code_blocks_resident(
         command_buffer.commit();
 
         Ok(J2kResidentLosslessHtCodeBlocks {
-            output_buffer: output,
-            status_buffer,
-            job_buffer,
-            batch_jobs,
-            code_blocks,
-            output_capacity_total,
-            tier1_command_buffer: command_buffer,
-            _coefficient_buffer: coefficient_buffer,
-            prepare_command_buffer,
-            _deinterleave_status_buffer: deinterleave_status_buffer,
-            plane_buffers,
-            scratch_buffers,
-            _coefficient_job_buffer: coefficient_job_buffer,
+            common: super::resident_tier1::ResidentTier1Buffers {
+                output_buffer: output,
+                status_buffer,
+                job_buffer,
+                batch_jobs,
+                code_blocks,
+                output_capacity_total,
+                tier1_command_buffer: command_buffer,
+                _coefficient_buffer: coefficient_buffer,
+                prepare_command_buffer,
+                _deinterleave_status_buffer: deinterleave_status_buffer,
+                plane_buffers,
+                scratch_buffers,
+                _coefficient_job_buffer: coefficient_job_buffer,
+            },
             recyclable_private_buffers,
             recyclable_shared_buffers,
             host_readable_output: host_readback,
@@ -767,8 +775,8 @@ pub(crate) fn recycle_resident_ht_tier1_buffers(
     tier1: J2kResidentLosslessHtCodeBlocks,
 ) -> Result<(), Error> {
     with_runtime_for_session(session, |runtime| {
-        wait_for_completion_metal(&tier1.prepare_command_buffer)?;
-        wait_for_completion_metal(&tier1.tier1_command_buffer)?;
+        wait_for_completion_metal(&tier1.common.prepare_command_buffer)?;
+        wait_for_completion_metal(&tier1.common.tier1_command_buffer)?;
         recycle_private_buffers(runtime, tier1.recyclable_private_buffers)?;
         recycle_shared_buffers(runtime, tier1.recyclable_shared_buffers)
     })
@@ -1023,7 +1031,7 @@ fn ht_encoded_block(
 pub(crate) fn read_resident_ht_tier1_code_blocks_for_cpu_packetization(
     tier1: &J2kResidentLosslessHtCodeBlocks,
 ) -> Result<(Vec<J2kResidentHtEncodedBlock<'_>>, u8), Error> {
-    if tier1.batch_jobs.is_empty() {
+    if tier1.common.batch_jobs.is_empty() {
         return Ok((Vec::new(), 8));
     }
     if !tier1.host_readable_output {
@@ -1034,25 +1042,26 @@ pub(crate) fn read_resident_ht_tier1_code_blocks_for_cpu_packetization(
     let mut result_budget = crate::batch_allocation::BatchMetadataBudget::new(
         "HTJ2K Metal resident Tier-1 readback metadata",
     );
-    result_budget.account_capacity::<J2kHtEncodeBatchJob>(tier1.batch_jobs.capacity())?;
-    result_budget.account_capacity::<J2kLosslessDeviceCodeBlock>(tier1.code_blocks.capacity())?;
-    result_budget.account_capacity::<Buffer>(tier1.plane_buffers.capacity())?;
-    result_budget.account_capacity::<Buffer>(tier1.scratch_buffers.capacity())?;
+    result_budget.account_capacity::<J2kHtEncodeBatchJob>(tier1.common.batch_jobs.capacity())?;
+    result_budget
+        .account_capacity::<J2kLosslessDeviceCodeBlock>(tier1.common.code_blocks.capacity())?;
+    result_budget.account_capacity::<Buffer>(tier1.common.plane_buffers.capacity())?;
+    result_budget.account_capacity::<Buffer>(tier1.common.scratch_buffers.capacity())?;
     result_budget.preflight(&[crate::batch_allocation::BatchMetadataRequest::of::<
         J2kResidentHtEncodedBlock<'_>,
-    >(tier1.batch_jobs.len())])?;
+    >(tier1.common.batch_jobs.len())])?;
     let mut encoded_blocks = result_budget.try_vec(
-        tier1.batch_jobs.len(),
+        tier1.common.batch_jobs.len(),
         "HTJ2K Metal resident Tier-1 encoded block results",
     )?;
     let mut required_magnitude_bound = 8u8;
-    wait_for_completion_metal(&tier1.tier1_command_buffer)?;
+    wait_for_completion_metal(&tier1.common.tier1_command_buffer)?;
     let statuses = checked_buffer_slice::<J2kHtEncodeStatus>(
-        &tier1.status_buffer,
-        tier1.batch_jobs.len(),
+        &tier1.common.status_buffer,
+        tier1.common.batch_jobs.len(),
         "resident HT encode statuses",
     )?;
-    for (batch_job, status) in tier1.batch_jobs.iter().zip(statuses.iter().copied()) {
+    for (batch_job, status) in tier1.common.batch_jobs.iter().zip(statuses.iter().copied()) {
         let output_offset =
             usize::try_from(batch_job.output_offset).map_err(|_| Error::MetalKernel {
                 message: "HTJ2K Metal resident output offset exceeds usize".to_string(),
@@ -1065,11 +1074,12 @@ pub(crate) fn read_resident_ht_tier1_code_blocks_for_cpu_packetization(
         // SAFETY: The Tier-1 command buffer, the output's only writer, has
         // completed, and `tier1` stays borrowed, so the pooled output cannot
         // be recycled or written while the bytes are borrowed.
-        let data =
-            unsafe { completed_metal_buffer_bytes(&tier1.output_buffer, output_offset, data_len) }
-                .map_err(|source| {
-                    crate::error::metal_kernel_support_error("HTJ2K encode payload", source)
-                })?;
+        let data = unsafe {
+            completed_metal_buffer_bytes(&tier1.common.output_buffer, output_offset, data_len)
+        }
+        .map_err(|source| {
+            crate::error::metal_kernel_support_error("HTJ2K encode payload", source)
+        })?;
         // Successful HT statuses expose the exact maximum that the existing
         // kernel already computes, matching the CUDA HT status contract.
         required_magnitude_bound = required_magnitude_bound.max(

@@ -214,7 +214,7 @@ pub(super) struct PreparedClassicSubBandGroup {
     pub(super) jobs: Vec<J2kClassicCleanupBatchJob>,
     pub(super) segments: Vec<J2kClassicSegment>,
     pub(super) tier1_inputs: ClassicTier1Inputs,
-    pub(super) members: Vec<PreparedClassicSubBandGroupMember>,
+    pub(super) members: Vec<PreparedBandGroupMember>,
 }
 
 /// Device copies of a classic sub-band's or group's `coded_data`, `jobs` and
@@ -234,7 +234,7 @@ pub(super) struct ClassicTier1Inputs {
     pub(super) buffers: OnceLock<ClassicTier1Buffers>,
 }
 
-pub(super) struct PreparedClassicSubBandGroupMember {
+pub(super) struct PreparedBandGroupMember {
     pub(super) band_id: J2kDirectBandId,
     pub(super) offset_elements: usize,
     pub(super) window: J2kRequiredBandRegion,
@@ -355,7 +355,7 @@ pub(super) struct PreparedHtSubBandGroup {
     pub(super) total_coefficients: usize,
     pub(super) payload_source: PreparedHtPayloadSource,
     pub(super) jobs: Vec<J2kHtCleanupBatchJob>,
-    pub(super) members: Vec<PreparedHtSubBandGroupMember>,
+    pub(super) members: Vec<PreparedBandGroupMember>,
     /// Arena rectangles no job writes, which decoding zeroes first.
     pub(super) zero_rects: Vec<J2kZeroRect>,
     pub(super) execution_owner: Arc<PreparedHtExecutionOwner>,
@@ -368,10 +368,4 @@ impl PreparedHtSubBandGroup {
             uncovered: &self.zero_rects,
         }
     }
-}
-
-pub(super) struct PreparedHtSubBandGroupMember {
-    pub(super) band_id: J2kDirectBandId,
-    pub(super) offset_elements: usize,
-    pub(super) window: J2kRequiredBandRegion,
 }

@@ -5,9 +5,9 @@
 use std::sync::Arc;
 
 use super::super::{
-    prepare_sub_band_groups, DirectTier1Mode, Error, J2kHtCleanupBatchJob,
+    prepare_sub_band_groups, DirectTier1Mode, Error, J2kHtCleanupBatchJob, PreparedBandGroupMember,
     PreparedDirectGrayscaleStep, PreparedHtPayloadSource, PreparedHtSubBand,
-    PreparedHtSubBandGroup, PreparedHtSubBandGroupMember,
+    PreparedHtSubBandGroup,
 };
 use crate::engine::direct_plan_types::PreparedHtExecutionOwner;
 
@@ -16,7 +16,7 @@ mod tests;
 
 #[cfg(target_os = "macos")]
 struct HtGroupOwners {
-    members: Vec<PreparedHtSubBandGroupMember>,
+    members: Vec<PreparedBandGroupMember>,
     jobs: Vec<J2kHtCleanupBatchJob>,
     payload_source: PreparedHtPayloadSource,
     planned_coded_len: usize,
@@ -51,7 +51,7 @@ pub(super) fn prepare_ht_sub_band_group(
     let mut logical_coded_base = 0usize;
     let mut zero_rects = Vec::new();
     for sub_band in sub_bands {
-        owners.members.push(PreparedHtSubBandGroupMember {
+        owners.members.push(PreparedBandGroupMember {
             band_id: sub_band.band_id,
             offset_elements: output_base,
             window: sub_band.window(),

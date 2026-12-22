@@ -303,55 +303,54 @@ pub(super) fn resident_handoff_error(error: ResidentHandoffError) -> MetalTransc
 pub(super) fn projection_batch_output_transfer_count(
     buffers: &ProjectionBatchOutputBuffers,
 ) -> usize {
-    [
+    transfer_count([
         buffers.ll.length(),
         buffers.hl.length(),
         buffers.lh.length(),
         buffers.hh.length(),
-    ]
-    .into_iter()
-    .filter(|bytes| *bytes > 0)
-    .count()
+    ])
 }
 
 pub(super) fn projection_batch_output_transfer_bytes(
     buffers: &ProjectionBatchOutputBuffers,
 ) -> u64 {
-    [
+    transfer_bytes([
         buffers.ll.length(),
         buffers.hl.length(),
         buffers.lh.length(),
         buffers.hh.length(),
-    ]
-    .into_iter()
-    .map(|bytes| u64::try_from(bytes).unwrap_or(u64::MAX))
-    .fold(0_u64, u64::saturating_add)
+    ])
 }
 
 pub(super) fn dwt97_codeblock_output_transfer_count(
     buffers: &Dwt97CodeBlockOutputBuffers,
 ) -> usize {
-    [
+    transfer_count([
         buffers.ll.length(),
         buffers.hl.length(),
         buffers.lh.length(),
         buffers.hh.length(),
-    ]
-    .into_iter()
-    .filter(|bytes| *bytes > 0)
-    .count()
+    ])
 }
 
 pub(super) fn dwt97_codeblock_output_transfer_bytes(buffers: &Dwt97CodeBlockOutputBuffers) -> u64 {
-    [
+    transfer_bytes([
         buffers.ll.length(),
         buffers.hl.length(),
         buffers.lh.length(),
         buffers.hh.length(),
-    ]
-    .into_iter()
-    .map(|bytes| u64::try_from(bytes).unwrap_or(u64::MAX))
-    .fold(0_u64, u64::saturating_add)
+    ])
+}
+
+fn transfer_count(lengths: [usize; 4]) -> usize {
+    lengths.into_iter().filter(|&bytes| bytes > 0).count()
+}
+
+fn transfer_bytes(lengths: [usize; 4]) -> u64 {
+    lengths
+        .into_iter()
+        .map(|bytes| u64::try_from(bytes).unwrap_or(u64::MAX))
+        .fold(0, u64::saturating_add)
 }
 
 pub(super) fn projection_batch_output_buffers(
@@ -359,24 +358,10 @@ pub(super) fn projection_batch_output_buffers(
     shape: ProjectionBatchShape,
     unsupported_grid: &'static str,
 ) -> Result<ProjectionBatchOutputBuffers, MetalTranscodeError> {
-    Ok(ProjectionBatchOutputBuffers {
-        ll: output_buffer(
-            &runtime.device,
-            checked_batch_len(shape.ll_len, shape.batch_count, unsupported_grid)?,
-        )?,
-        hl: output_buffer(
-            &runtime.device,
-            checked_batch_len(shape.hl_len, shape.batch_count, unsupported_grid)?,
-        )?,
-        lh: output_buffer(
-            &runtime.device,
-            checked_batch_len(shape.lh_len, shape.batch_count, unsupported_grid)?,
-        )?,
-        hh: output_buffer(
-            &runtime.device,
-            checked_batch_len(shape.hh_len, shape.batch_count, unsupported_grid)?,
-        )?,
-    })
+    let [ll, hl, lh, hh] = allocate_band_buffers(shape, unsupported_grid, |len| {
+        output_buffer(&runtime.device, len)
+    })?;
+    Ok(ProjectionBatchOutputBuffers { ll, hl, lh, hh })
 }
 
 pub(super) fn projection_batch_private_output_buffers(
@@ -384,24 +369,10 @@ pub(super) fn projection_batch_private_output_buffers(
     shape: ProjectionBatchShape,
     unsupported_grid: &'static str,
 ) -> Result<ProjectionBatchOutputBuffers, MetalTranscodeError> {
-    Ok(ProjectionBatchOutputBuffers {
-        ll: private_f32_buffer(
-            &runtime.device,
-            checked_batch_len(shape.ll_len, shape.batch_count, unsupported_grid)?,
-        )?,
-        hl: private_f32_buffer(
-            &runtime.device,
-            checked_batch_len(shape.hl_len, shape.batch_count, unsupported_grid)?,
-        )?,
-        lh: private_f32_buffer(
-            &runtime.device,
-            checked_batch_len(shape.lh_len, shape.batch_count, unsupported_grid)?,
-        )?,
-        hh: private_f32_buffer(
-            &runtime.device,
-            checked_batch_len(shape.hh_len, shape.batch_count, unsupported_grid)?,
-        )?,
-    })
+    let [ll, hl, lh, hh] = allocate_band_buffers(shape, unsupported_grid, |len| {
+        private_f32_buffer(&runtime.device, len)
+    })?;
+    Ok(ProjectionBatchOutputBuffers { ll, hl, lh, hh })
 }
 
 pub(super) fn dwt97_codeblock_output_buffers(
@@ -409,24 +380,40 @@ pub(super) fn dwt97_codeblock_output_buffers(
     shape: ProjectionBatchShape,
     unsupported_grid: &'static str,
 ) -> Result<Dwt97CodeBlockOutputBuffers, MetalTranscodeError> {
-    Ok(Dwt97CodeBlockOutputBuffers {
-        ll: output_i32_buffer(
-            &runtime.device,
-            checked_batch_len(shape.ll_len, shape.batch_count, unsupported_grid)?,
-        )?,
-        hl: output_i32_buffer(
-            &runtime.device,
-            checked_batch_len(shape.hl_len, shape.batch_count, unsupported_grid)?,
-        )?,
-        lh: output_i32_buffer(
-            &runtime.device,
-            checked_batch_len(shape.lh_len, shape.batch_count, unsupported_grid)?,
-        )?,
-        hh: output_i32_buffer(
-            &runtime.device,
-            checked_batch_len(shape.hh_len, shape.batch_count, unsupported_grid)?,
-        )?,
-    })
+    let [ll, hl, lh, hh] = allocate_band_buffers(shape, unsupported_grid, |len| {
+        output_i32_buffer(&runtime.device, len)
+    })?;
+    Ok(Dwt97CodeBlockOutputBuffers { ll, hl, lh, hh })
+}
+
+fn allocate_band_buffers(
+    shape: ProjectionBatchShape,
+    unsupported_grid: &'static str,
+    mut allocate: impl FnMut(usize) -> Result<Buffer, MetalTranscodeError>,
+) -> Result<[Buffer; 4], MetalTranscodeError> {
+    let lengths = [shape.ll_len, shape.hl_len, shape.lh_len, shape.hh_len];
+    Ok([
+        allocate(checked_batch_len(
+            lengths[0],
+            shape.batch_count,
+            unsupported_grid,
+        )?)?,
+        allocate(checked_batch_len(
+            lengths[1],
+            shape.batch_count,
+            unsupported_grid,
+        )?)?,
+        allocate(checked_batch_len(
+            lengths[2],
+            shape.batch_count,
+            unsupported_grid,
+        )?)?,
+        allocate(checked_batch_len(
+            lengths[3],
+            shape.batch_count,
+            unsupported_grid,
+        )?)?,
+    ])
 }
 
 pub(super) fn read_projected_batch_outputs(

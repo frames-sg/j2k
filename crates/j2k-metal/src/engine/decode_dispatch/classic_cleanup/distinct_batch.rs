@@ -13,132 +13,30 @@ use super::{
 use crate::engine::abi::{J2kClassicCleanupBatchJob, J2kClassicSegment};
 use crate::engine::direct_plan_validation::classic_prepared_job_supports_runtime;
 use crate::engine::{
-    copied_slice_buffer, new_compute_command_encoder, new_shared_buffer,
-    take_classic_coefficients_scratch_buffer, take_classic_states_scratch_buffer, Buffer,
-    CommandBufferRef, ComputeCommandEncoderRef, DirectScratchBuffer, DirectStatusCheck, Error,
-    MetalRuntime, PreparedClassicSubBand, PreparedClassicSubBandGroup,
+    copied_slice_buffer, new_compute_command_encoder, take_classic_coefficients_scratch_buffer,
+    take_classic_states_scratch_buffer, Buffer, CommandBufferRef, ComputeCommandEncoderRef,
+    DirectScratchBuffer, DirectStatusCheck, Error, MetalRuntime,
 };
 
 const CLASSIC_PLAIN_DENSE_MIN_JOBS: usize = 1024;
 
-pub(in crate::engine) fn encode_distinct_classic_sub_bands_to_buffer_in_command_buffer(
+pub(in crate::engine) fn encode_distinct_classic_batches_in_command_buffer<'a>(
     runtime: &MetalRuntime,
-    command_buffer: &CommandBufferRef,
-    sub_bands: &[&PreparedClassicSubBand],
+    command: &CommandBufferRef,
+    batches: impl Iterator<Item = DistinctClassicBatch<'a>> + Clone,
     output: &Buffer,
     scratch_buffers: &mut Vec<DirectScratchBuffer>,
 ) -> Result<(Vec<Buffer>, DirectStatusCheck), Error> {
-    let encoder = new_compute_command_encoder(command_buffer)?;
-    let result = encode_distinct_classic_sub_bands_to_buffer_in_encoder(
+    let encoder = new_compute_command_encoder(command)?;
+    let result = encode_distinct_classic_batches_to_buffer_in_encoder(
         runtime,
         &encoder,
-        sub_bands,
+        batches,
         output,
         scratch_buffers,
     );
     encoder.endEncoding();
     result
-}
-
-pub(in crate::engine) fn encode_distinct_classic_sub_bands_to_buffer_in_encoder(
-    runtime: &MetalRuntime,
-    encoder: &ComputeCommandEncoderRef,
-    sub_bands: &[&PreparedClassicSubBand],
-    output: &Buffer,
-    scratch_buffers: &mut Vec<DirectScratchBuffer>,
-) -> Result<(Vec<Buffer>, DirectStatusCheck), Error> {
-    let Some(first) = sub_bands.first() else {
-        let empty = new_shared_buffer(&runtime.device, 1)?;
-        return Ok((
-            crate::batch_allocation::try_vec_from_array(
-                [empty.clone()],
-                "J2K Metal empty classic retained buffer",
-            )?,
-            DirectStatusCheck::Classic {
-                buffer: empty,
-                len: 0,
-                source_indices: Some(Vec::new()),
-            },
-        ));
-    };
-    let per_instance_len = first.width as usize * first.height as usize;
-    encode_distinct_classic_batches_to_buffer_in_encoder(
-        runtime,
-        encoder,
-        sub_bands
-            .iter()
-            .enumerate()
-            .map(|(index, sub_band)| DistinctClassicBatch {
-                coded_data: &sub_band.coded_data,
-                jobs: &sub_band.jobs,
-                segments: &sub_band.segments,
-                output_base: index * per_instance_len,
-                output_len: per_instance_len,
-                zero_fill: sub_band.zero_fill,
-            }),
-        output,
-        scratch_buffers,
-    )
-}
-
-pub(in crate::engine) fn encode_distinct_classic_sub_band_groups_to_buffer_in_command_buffer(
-    runtime: &MetalRuntime,
-    command_buffer: &CommandBufferRef,
-    groups: &[&PreparedClassicSubBandGroup],
-    output: &Buffer,
-    scratch_buffers: &mut Vec<DirectScratchBuffer>,
-) -> Result<(Vec<Buffer>, DirectStatusCheck), Error> {
-    let encoder = new_compute_command_encoder(command_buffer)?;
-    let result = encode_distinct_classic_sub_band_groups_to_buffer_in_encoder(
-        runtime,
-        &encoder,
-        groups,
-        output,
-        scratch_buffers,
-    );
-    encoder.endEncoding();
-    result
-}
-
-pub(in crate::engine) fn encode_distinct_classic_sub_band_groups_to_buffer_in_encoder(
-    runtime: &MetalRuntime,
-    encoder: &ComputeCommandEncoderRef,
-    groups: &[&PreparedClassicSubBandGroup],
-    output: &Buffer,
-    scratch_buffers: &mut Vec<DirectScratchBuffer>,
-) -> Result<(Vec<Buffer>, DirectStatusCheck), Error> {
-    let Some(first) = groups.first() else {
-        let empty = new_shared_buffer(&runtime.device, 1)?;
-        return Ok((
-            crate::batch_allocation::try_vec_from_array(
-                [empty.clone()],
-                "J2K Metal empty classic retained buffer",
-            )?,
-            DirectStatusCheck::Classic {
-                buffer: empty,
-                len: 0,
-                source_indices: Some(Vec::new()),
-            },
-        ));
-    };
-    let per_instance_len = first.total_coefficients;
-    encode_distinct_classic_batches_to_buffer_in_encoder(
-        runtime,
-        encoder,
-        groups
-            .iter()
-            .enumerate()
-            .map(|(index, group)| DistinctClassicBatch {
-                coded_data: &group.coded_data,
-                jobs: &group.jobs,
-                segments: &group.segments,
-                output_base: index * per_instance_len,
-                output_len: per_instance_len,
-                zero_fill: group.zero_fill,
-            }),
-        output,
-        scratch_buffers,
-    )
 }
 
 /// Code blocks of one sub-band or sub-band group whose coefficients start at
@@ -397,6 +295,9 @@ pub(in crate::engine) fn encode_distinct_classic_batches_to_buffer_in_encoder<'a
     output: &Buffer,
     scratch_buffers: &mut Vec<DirectScratchBuffer>,
 ) -> Result<(Vec<Buffer>, DirectStatusCheck), Error> {
+    if batches.clone().next().is_none() {
+        return super::super::classic_subband::empty_classic_execution(runtime);
+    }
     let (metadata, zero_fill_word_count) = gather_distinct_classic_batches(batches)?;
     let DistinctClassicMetadata {
         coded_data,
@@ -408,18 +309,7 @@ pub(in crate::engine) fn encode_distinct_classic_batches_to_buffer_in_encoder<'a
     dispatch_zero_u32_buffer_in_encoder(runtime, encoder, output, zero_fill_word_count)?;
 
     if jobs.is_empty() {
-        let empty = new_shared_buffer(&runtime.device, 1)?;
-        return Ok((
-            crate::batch_allocation::try_vec_from_array(
-                [empty.clone()],
-                "J2K Metal empty classic retained buffer",
-            )?,
-            DirectStatusCheck::Classic {
-                buffer: empty,
-                len: 0,
-                source_indices: Some(Vec::new()),
-            },
-        ));
+        return super::super::classic_subband::empty_classic_execution(runtime);
     }
     if zero_fill_word_count != 0 {
         encoder.memory_barrier_with_resources(&[output]);

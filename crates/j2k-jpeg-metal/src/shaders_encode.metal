@@ -1641,6 +1641,20 @@ inline void jpeg_sample_422_chroma(
     cr = h2v1_sample(curr_cr, chroma_width, x);
 }
 
+inline uchar3 jpeg_ycbcr_pixel(uchar y_value, uchar cb_value, uchar cr_value) {
+    const int y = int(y_value);
+    const int cb_centered = int(cb_value) - 128;
+    const int cr_centered = int(cr_value) - 128;
+    const uchar r = clamp_u8(y + ((CODEC_MATH_JPEG_YCBCR_FIX_1_40200 * cr_centered
+        + CODEC_MATH_JPEG_YCBCR_ROUND) >> CODEC_MATH_JPEG_YCBCR_FRACTION_BITS));
+    const uchar g = clamp_u8(y - ((CODEC_MATH_JPEG_YCBCR_FIX_0_34414 * cb_centered
+        + CODEC_MATH_JPEG_YCBCR_FIX_0_71414 * cr_centered
+        + CODEC_MATH_JPEG_YCBCR_ROUND) >> CODEC_MATH_JPEG_YCBCR_FRACTION_BITS));
+    const uchar b = clamp_u8(y + ((CODEC_MATH_JPEG_YCBCR_FIX_1_77200 * cb_centered
+        + CODEC_MATH_JPEG_YCBCR_ROUND) >> CODEC_MATH_JPEG_YCBCR_FRACTION_BITS));
+    return uchar3(r, g, b);
+}
+
 inline void store_rgb_ycbcr(
     device uchar *out,
     uint out_idx,
@@ -1648,16 +1662,10 @@ inline void store_rgb_ycbcr(
     uchar cb_value,
     uchar cr_value
 ) {
-    const int y = int(y_value);
-    const int cb_centered = int(cb_value) - 128;
-    const int cr_centered = int(cr_value) - 128;
-    out[out_idx] = clamp_u8(y + ((CODEC_MATH_JPEG_YCBCR_FIX_1_40200 * cr_centered
-        + CODEC_MATH_JPEG_YCBCR_ROUND) >> CODEC_MATH_JPEG_YCBCR_FRACTION_BITS));
-    out[out_idx + 1u] = clamp_u8(y - ((CODEC_MATH_JPEG_YCBCR_FIX_0_34414 * cb_centered
-        + CODEC_MATH_JPEG_YCBCR_FIX_0_71414 * cr_centered
-        + CODEC_MATH_JPEG_YCBCR_ROUND) >> CODEC_MATH_JPEG_YCBCR_FRACTION_BITS));
-    out[out_idx + 2u] = clamp_u8(y + ((CODEC_MATH_JPEG_YCBCR_FIX_1_77200 * cb_centered
-        + CODEC_MATH_JPEG_YCBCR_ROUND) >> CODEC_MATH_JPEG_YCBCR_FRACTION_BITS));
+    const uchar3 rgb = jpeg_ycbcr_pixel(y_value, cb_value, cr_value);
+    out[out_idx] = rgb.r;
+    out[out_idx + 1u] = rgb.g;
+    out[out_idx + 2u] = rgb.b;
 }
 
 inline void store_rgba_ycbcr(
@@ -1678,17 +1686,8 @@ inline float4 rgba_float_ycbcr(
     uchar cr_value,
     uint alpha
 ) {
-    const int y = int(y_value);
-    const int cb_centered = int(cb_value) - 128;
-    const int cr_centered = int(cr_value) - 128;
-    const uchar r = clamp_u8(y + ((CODEC_MATH_JPEG_YCBCR_FIX_1_40200 * cr_centered
-        + CODEC_MATH_JPEG_YCBCR_ROUND) >> CODEC_MATH_JPEG_YCBCR_FRACTION_BITS));
-    const uchar g = clamp_u8(y - ((CODEC_MATH_JPEG_YCBCR_FIX_0_34414 * cb_centered
-        + CODEC_MATH_JPEG_YCBCR_FIX_0_71414 * cr_centered
-        + CODEC_MATH_JPEG_YCBCR_ROUND) >> CODEC_MATH_JPEG_YCBCR_FRACTION_BITS));
-    const uchar b = clamp_u8(y + ((CODEC_MATH_JPEG_YCBCR_FIX_1_77200 * cb_centered
-        + CODEC_MATH_JPEG_YCBCR_ROUND) >> CODEC_MATH_JPEG_YCBCR_FRACTION_BITS));
-    return float4(float(r), float(g), float(b), float(uchar(alpha))) / 255.0f;
+    const uchar3 rgb = jpeg_ycbcr_pixel(y_value, cb_value, cr_value);
+    return float4(float3(rgb), float(uchar(alpha))) / 255.0f;
 }
 
 inline float4 rgba_float_direct(

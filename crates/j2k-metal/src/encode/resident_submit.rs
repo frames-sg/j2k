@@ -154,12 +154,3 @@ pub(super) fn submit_resident_lossless_chunk(
         batch_started,
     })
 }
-
-#[cfg(target_os = "macos")]
-pub(super) fn duration_share(duration: Duration, count: usize) -> Duration {
-    if count == 0 {
-        return Duration::ZERO;
-    }
-    let nanos = duration.as_nanos() / count as u128;
-    Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
-}

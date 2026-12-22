@@ -10,7 +10,7 @@ use j2k_jpeg::adapter::JpegEntropyCheckpointV1;
 
 use super::super::{JpegDecodeStatus, JpegEntropyCheckpointHost};
 
-pub(in crate::compute) struct ScratchPacketBuffers {
+pub(in crate::compute) struct EntropyPacketBuffers {
     pub(in crate::compute) entropy: Buffer,
     pub(in crate::compute) restart_offsets: Buffer,
     pub(in crate::compute) checkpoints: Buffer,
@@ -35,7 +35,7 @@ pub(in crate::compute) fn packet_buffers(
     entropy: &[u8],
     restart_offsets: &[u32],
     checkpoints: &[JpegEntropyCheckpointV1],
-) -> Result<ScratchPacketBuffers, Error> {
+) -> Result<EntropyPacketBuffers, Error> {
     if restart_offsets.is_empty() {
         return Err(Error::MetalKernel {
             message: "JPEG Metal restart offsets must contain at least one entry".to_string(),
@@ -63,7 +63,7 @@ pub(in crate::compute) fn packet_buffers(
             "upload JPEG Metal entropy checkpoint",
         )?;
     }
-    Ok(ScratchPacketBuffers {
+    Ok(EntropyPacketBuffers {
         entropy: scratch.shared_buffer_with_bytes(device, "single_decode_entropy", entropy)?,
         restart_offsets: scratch.shared_buffer_with_slice(
             device,

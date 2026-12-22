@@ -477,3 +477,26 @@ pub(in crate::compute) fn entropy_decode_thread_count(
         entropy_checkpoints_len,
     )
 }
+
+/// Restrict entropy work to restart segments overlapping the requested MCU window.
+pub(in crate::compute) fn region_restarts<P: FastSubsampledPacket>(
+    packet: &P,
+    roi: j2k_jpeg::Rect,
+    mcu: (u32, u32),
+) -> Result<(u32, u32, &[u32]), Error> {
+    let (first, end) =
+        mcu_range_for_rect(roi, packet.mcus_per_row(), packet.mcu_rows(), mcu.0, mcu.1);
+    let (start, offsets) = restart_work_for_mcu_range(
+        packet.restart_offsets(),
+        packet.restart_interval_mcus(),
+        packet.mcus_per_row() * packet.mcu_rows(),
+        first,
+        end,
+    );
+    let count = checked_entropy_segment_count(
+        packet.restart_interval_mcus(),
+        offsets.len(),
+        packet.entropy_checkpoints().len(),
+    )?;
+    Ok((start, count, offsets))
+}

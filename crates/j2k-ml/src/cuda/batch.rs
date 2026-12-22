@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use burn_core::tensor::backend::Backend;
 use burn_cuda::{Cuda, CudaDevice};
 use j2k::{BatchDecodeOptions, EncodedImage, PreparedBatch, PreparedImage};
 use j2k_cuda::{
@@ -138,7 +137,7 @@ impl CudaBurnDecoder {
         &mut self,
         prepared: &PreparedBatch,
     ) -> Result<SubmittedCudaBurnBatch, BurnDecodeError> {
-        ensure_dtypes::<Cuda>(prepared, &self.device)?;
+        crate::batch_contract::ensure_dtypes::<Cuda>(prepared, &self.device)?;
         Ok(SubmittedCudaBurnBatch {
             pending: self.codec.submit_prepared(prepared)?,
             device: self.device.clone(),
@@ -146,29 +145,16 @@ impl CudaBurnDecoder {
     }
 }
 
-fn ensure_dtypes<B: Backend>(
-    prepared: &PreparedBatch,
-    device: &B::Device,
-) -> Result<(), BurnDecodeError> {
-    for group in prepared.groups() {
-        let dtype = crate::batch_contract::dtype(group.info().sample_type)?;
-        if !B::supports_dtype(device, dtype) {
-            return Err(BurnDecodeError::UnsupportedDType { dtype });
-        }
-    }
-    Ok(())
-}
-
 fn materialize(
     decoded: CudaBatchDecodeResult,
     device: &CudaDevice,
 ) -> Result<BurnBatchDecode<Cuda>, BurnDecodeError> {
     let (codec_groups, errors, codec_group_errors) = decoded.into_parts();
-    let mut groups = Vec::new();
-    groups
-        .try_reserve_exact(codec_groups.len())
-        .map_err(|_| BurnDecodeError::SizeOverflow)?;
-    for group in codec_groups {
+    let group_errors = codec_group_errors.into_iter().map(|error| {
+        let (source_indices, source) = error.into_parts();
+        cuda_group_error(source_indices, source)
+    });
+    crate::staging::materialize_groups(codec_groups, errors, group_errors, |group| {
         let (info, source_indices, decoded_rects, warnings, _surfaces, dense) = group.into_parts();
         let mut bytes = vec![0; crate::staging::byte_len(source_indices.len(), &info)?];
         dense.buffer().copy_to_host(&mut bytes).map_err(|source| {
@@ -177,26 +163,7 @@ fn materialize(
                 message: source.to_string(),
             }
         })?;
-        groups.push(crate::staging::materialize(
-            info,
-            source_indices,
-            decoded_rects,
-            warnings,
-            bytes,
-            device,
-        )?);
-    }
-    let group_errors = codec_group_errors
-        .into_iter()
-        .map(|error| {
-            let (source_indices, source) = error.into_parts();
-            cuda_group_error(source_indices, source)
-        })
-        .collect();
-    Ok(BurnBatchDecode {
-        groups,
-        errors: crate::j2k_errors(errors)?,
-        group_errors,
+        crate::staging::materialize(info, source_indices, decoded_rects, warnings, bytes, device)
     })
 }
 

@@ -861,85 +861,27 @@ inline uint j2k_packet_tree_offsets(
     return total;
 }
 
-inline bool j2k_packet_prepare_tree(
-    device const J2kPacketBlock *blocks,
-    uint block_offset,
-    uint block_count,
-    uint num_cbs_x,
-    uint num_cbs_y,
-    bool zero_bitplanes,
-    uint inclusion_layer,
-    device uint *value,
-    device uint *current,
-    device uint *known,
-    uint node_capacity,
-    thread uint *level_offsets,
-    thread uint *level_widths,
-    thread uint *level_heights,
-    thread uint &levels
-) {
-    // An edge precinct can contain an empty band alongside nonempty bands.
-    // T.800 B.10 writes no tag-tree bits for that band's zero code-blocks.
-    if (num_cbs_x == 0u || num_cbs_y == 0u) {
-        levels = 0u;
-        return block_count == 0u;
-    }
-    if (num_cbs_x * num_cbs_y != block_count) {
-        return false;
-    }
-    const uint node_count =
-       j2k_packet_tree_offsets(num_cbs_x, num_cbs_y, level_offsets, level_widths, level_heights, levels);
-    if (node_count > node_capacity || levels > 16u) {
-        return false;
-    }
-    for (uint idx = 0u; idx < node_count; ++idx) {
-        value[idx] = 0u;
-        current[idx] = 0u;
-        known[idx] = 0u;
-    }
-    for (uint idx = 0u; idx < block_count; ++idx) {
-        const J2kPacketBlock block = blocks[block_offset + idx];
-        // A block that is never included contributes zero to the zero-bitplane
-        // tree, as the CPU packetizer seeds it, so headers match byte for byte.
-        const bool included = block.num_coding_passes > 0u;
-        value[idx] = zero_bitplanes
-            ? (included ? block.num_zero_bitplanes : 0u)
-            : (included ? inclusion_layer : 0x7FFFFFFFu);
-    }
-    for (uint level = 1u; level < levels; ++level) {
-        const uint prev_w = level_widths[level - 1u];
-        const uint prev_h = level_heights[level - 1u];
-        const uint cur_w = level_widths[level];
-        const uint cur_h = level_heights[level];
-        for (uint py = 0u; py < cur_h; ++py) {
-            for (uint px = 0u; px < cur_w; ++px) {
-                uint min_value = 0xFFFFFFFFu;
-                for (uint dy = 0u; dy < 2u; ++dy) {
-                    const uint cy = py * 2u + dy;
-                    if (cy >= prev_h) {
-                        continue;
-                    }
-                    for (uint dx = 0u; dx < 2u; ++dx) {
-                        const uint cx = px * 2u + dx;
-                        if (cx >= prev_w) {
-                            continue;
-                        }
-                        const uint child = level_offsets[level - 1u] + cy * prev_w + cx;
-                        min_value = min(min_value, value[child]);
-                    }
-                }
-                value[level_offsets[level] + py * cur_w + px] = min_value;
-            }
-        }
-    }
-    return true;
+struct J2kResidentClassicPacketBlocks {
+    device const J2kResidentPacketBlock *blocks;
+    device const J2kClassicEncodeBatchJob *jobs;
+    device const J2kClassicEncodeStatus *statuses;
+    device const J2kClassicSegment *segments;
+    uint job_count;
+};
+
+inline J2kPacketBlock j2k_load_packet_block(device const J2kPacketBlock *blocks, uint index) {
+    return blocks[index];
 }
 
-inline bool j2k_packet_prepare_tree_resident_classic(
-    device const J2kResidentPacketBlock *resident_blocks,
-    device const J2kClassicEncodeBatchJob *tier1_jobs,
-    device const J2kClassicEncodeStatus *tier1_statuses,
-    uint tier1_job_count,
+inline J2kPacketBlock j2k_load_packet_block(J2kResidentClassicPacketBlocks source, uint index) {
+    return j2k_classic_packet_block_from_resident(
+        source.blocks, source.jobs, source.statuses, source.job_count, index
+    );
+}
+
+template<typename Blocks>
+inline bool j2k_packet_prepare_tree(
+    Blocks blocks,
     uint block_offset,
     uint block_count,
     uint num_cbs_x,
@@ -975,13 +917,7 @@ inline bool j2k_packet_prepare_tree_resident_classic(
         known[idx] = 0u;
     }
     for (uint idx = 0u; idx < block_count; ++idx) {
-        const J2kPacketBlock block = j2k_classic_packet_block_from_resident(
-            resident_blocks,
-            tier1_jobs,
-            tier1_statuses,
-            tier1_job_count,
-            block_offset + idx
-        );
+        const J2kPacketBlock block = j2k_load_packet_block(blocks, block_offset + idx);
         // A block that is never included contributes zero to the zero-bitplane
         // tree, as the CPU packetizer seeds it, so headers match byte for byte.
         const bool included = block.num_coding_passes > 0u;
@@ -1127,212 +1063,6 @@ inline bool j2k_packet_append_header(
     return true;
 }
 
-kernel void j2k_encode_packetization(
-    device const J2kPacketResolution *resolutions [[buffer(0)]],
-    device const J2kPacketSubband *subbands [[buffer(1)]],
-    device const J2kPacketBlock *blocks [[buffer(2)]],
-    device const uchar *payload [[buffer(3)]],
-    device uchar *out [[buffer(4)]],
-    device uchar *header [[buffer(5)]],
-    device uint *tree_scratch [[buffer(6)]],
-    constant J2kPacketEncodeParams &params [[buffer(7)]],
-    device J2kPacketEncodeStatus *status [[buffer(8)]],
-    device const J2kPacketDescriptor *descriptors [[buffer(9)]],
-    device J2kPacketStateBlock *state_blocks [[buffer(10)]],
-    uint gid [[thread_position_in_grid]]
-) {
-    if (gid != 0u) {
-        return;
-    }
-
-   j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, 0u, 0u);
-
-    const uint node_capacity = params.scratch_node_capacity;
-    const J2kPacketTreeScratch scratch = j2k_packet_tree_scratch(tree_scratch, node_capacity);
-
-    uint out_len = 0u;
-    const uint packet_count =
-        params.descriptor_count > 0u ? params.descriptor_count : params.resolution_count;
-    for (uint packet_order_idx = 0u; packet_order_idx < packet_count; ++packet_order_idx) {
-        const bool has_descriptor = params.descriptor_count > 0u;
-        const J2kPacketDescriptor descriptor = j2k_packet_descriptor_for_order(
-            descriptors,
-            params.descriptor_count,
-            packet_order_idx
-        );
-        const uint packet_index = descriptor.packet_index;
-        if (packet_index >= params.resolution_count) {
-           j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, 6u, 0u);
-            return;
-        }
-        const J2kPacketResolution resolution = resolutions[packet_index];
-        uint state_block_cursor = descriptor.state_block_offset;
-        bool any_data = false;
-        for (uint sb_idx = 0u; sb_idx < resolution.subband_count; ++sb_idx) {
-            const J2kPacketSubband subband = subbands[resolution.subband_offset + sb_idx];
-            for (uint block_idx = 0u; block_idx < subband.block_count; ++block_idx) {
-                if (blocks[subband.block_offset + block_idx].num_coding_passes > 0u) {
-                    any_data = true;
-                    break;
-                }
-            }
-        }
-
-        thread J2kPacketBitWriter writer;
-       j2k_packet_writer_init(writer, header, params.header_capacity);
-        if (!any_data) {
-           j2k_packet_write_bit(writer, 0u);
-           j2k_packet_writer_finish(writer);
-        } else {
-           j2k_packet_write_bit(writer, 1u);
-            for (uint sb_idx = 0u; sb_idx < resolution.subband_count; ++sb_idx) {
-                const J2kPacketSubband subband = subbands[resolution.subband_offset + sb_idx];
-                const uint subband_state_block_offset = state_block_cursor;
-                state_block_cursor += subband.block_count;
-                thread uint level_offsets[16];
-                thread uint level_widths[16];
-                thread uint level_heights[16];
-                uint levels = 0u;
-                if (!j2k_packet_prepare_tree(
-                        blocks,
-                        subband.block_offset,
-                        subband.block_count,
-                        subband.num_cbs_x,
-                        subband.num_cbs_y,
-                        false,
-                        descriptor.layer,
-                        scratch.inc_value,
-                        scratch.inc_current,
-                        scratch.inc_known,
-                        node_capacity,
-                        level_offsets,
-                        level_widths,
-                        level_heights,
-                        levels)) {
-                   j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, 1u, 0u);
-                    return;
-                }
-                thread uint z_level_offsets[16];
-                thread uint z_level_widths[16];
-                thread uint z_level_heights[16];
-                uint z_levels = 0u;
-                if (!j2k_packet_prepare_tree(
-                        blocks,
-                        subband.block_offset,
-                        subband.block_count,
-                        subband.num_cbs_x,
-                        subband.num_cbs_y,
-                        true,
-                        descriptor.layer,
-                        scratch.zbp_value,
-                        scratch.zbp_current,
-                        scratch.zbp_known,
-                        node_capacity,
-                        z_level_offsets,
-                        z_level_widths,
-                        z_level_heights,
-                        z_levels)) {
-                   j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, 2u, 0u);
-                    return;
-                }
-
-                for (uint block_idx = 0u; block_idx < subband.block_count; ++block_idx) {
-                    const uint x = block_idx % subband.num_cbs_x;
-                    const uint y = block_idx / subband.num_cbs_x;
-                    const J2kPacketBlock block = blocks[subband.block_offset + block_idx];
-                    const uint state_block_index = subband_state_block_offset + block_idx;
-                    uint previously_included = block.previously_included;
-                    uint local_l_block = block.l_block;
-                    if (has_descriptor) {
-                        previously_included = state_blocks[state_block_index].previously_included;
-                        local_l_block = state_blocks[state_block_index].l_block;
-                    }
-                    if (previously_included == 0u) {
-                       j2k_packet_tree_encode(
-                            x,
-                            y,
-                            descriptor.layer + 1u,
-                            scratch.inc_value,
-                            scratch.inc_current,
-                            scratch.inc_known,
-                            level_offsets,
-                            level_widths,
-                            levels,
-                            writer
-                        );
-                        if (block.num_coding_passes == 0u) {
-                            continue;
-                        }
-                       j2k_packet_tree_encode(
-                            x,
-                            y,
-                            block.num_zero_bitplanes + 1u,
-                            scratch.zbp_value,
-                            scratch.zbp_current,
-                            scratch.zbp_known,
-                            z_level_offsets,
-                            z_level_widths,
-                            z_levels,
-                            writer
-                        );
-                    } else if (block.num_coding_passes > 0u) {
-                       j2k_packet_write_bit(writer, 1u);
-                    } else {
-                       j2k_packet_write_bit(writer, 0u);
-                        continue;
-                    }
-
-                    if (block.block_coding_mode == 0u) {
-                        const uint num_bits =
-                           j2k_packet_bits_for_length(local_l_block, block.num_coding_passes);
-                       j2k_packet_encode_num_passes(block.num_coding_passes, writer);
-                       j2k_packet_encode_length(block.data_len, local_l_block, num_bits, writer);
-                    } else if (block.block_coding_mode == 1u) {
-                        const uint num_bits =
-                           j2k_packet_bits_for_ht_length(local_l_block, block.num_coding_passes);
-                       j2k_packet_encode_num_ht_passes(block.num_coding_passes, writer);
-                       j2k_packet_encode_length(block.data_len, local_l_block, num_bits, writer);
-                    } else {
-                       j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, J2K_PACKET_FAIL_TIER1, block.aux);
-                        return;
-                    }
-                    if (has_descriptor) {
-                        state_blocks[state_block_index].previously_included = 1u;
-                        state_blocks[state_block_index].l_block = local_l_block;
-                    }
-                }
-            }
-           j2k_packet_writer_finish(writer);
-        }
-
-        if (!j2k_packet_append_header(out, header, writer, params.output_capacity, out_len, status)) {
-            return;
-        }
-
-        if (any_data) {
-            for (uint sb_idx = 0u; sb_idx < resolution.subband_count; ++sb_idx) {
-                const J2kPacketSubband subband = subbands[resolution.subband_offset + sb_idx];
-                for (uint block_idx = 0u; block_idx < subband.block_count; ++block_idx) {
-                    const J2kPacketBlock block = blocks[subband.block_offset + block_idx];
-                    if (block.num_coding_passes == 0u) {
-                        continue;
-                    }
-                    if (out_len + block.data_len > params.output_capacity) {
-                       j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, J2K_PACKET_FAIL_BODY_CAPACITY, 0u);
-                        return;
-                    }
-                    for (uint byte_idx = 0u; byte_idx < block.data_len; ++byte_idx) {
-                        out[out_len + byte_idx] = payload[block.data_offset + byte_idx];
-                    }
-                    out_len += block.data_len;
-                }
-            }
-        }
-    }
-
-   j2k_set_packet_status(status, J2K_ENCODE_STATUS_OK, 0u, out_len);
-}
-
 struct J2kPacketPayloadCopyJob {
     uint src_offset;
     uint dst_offset;
@@ -1395,56 +1125,119 @@ inline bool j2k_packet_push_payload_copy_job(
     return true;
 }
 
-kernel void j2k_encode_packetization_batched(
-    device const J2kPacketResolution *all_resolutions [[buffer(0)]],
-    device const J2kPacketSubband *all_subbands [[buffer(1)]],
-    device const J2kPacketBlock *all_blocks [[buffer(2)]],
-    device const uchar *payload [[buffer(3)]],
-    device uchar *all_out [[buffer(4)]],
-    device uchar *all_header [[buffer(5)]],
-    device uint *all_tree_scratch [[buffer(6)]],
-    device const J2kBatchedPacketEncodeJob *jobs [[buffer(7)]],
-    device J2kPacketEncodeStatus *all_status [[buffer(8)]],
-    device const J2kPacketDescriptor *all_descriptors [[buffer(9)]],
-    device J2kPacketStateBlock *all_state_blocks [[buffer(10)]],
-    device J2kPacketPayloadCopyJob *all_payload_copy_jobs [[buffer(11)]],
-    uint gid [[thread_position_in_grid]]
+struct J2kPacketPayloadCopyQueue {
+    device J2kPacketPayloadCopyJob *jobs;
+    uint capacity;
+    uint count;
+    uint bytes;
+    uint small;
+    uint medium;
+    uint large;
+};
+
+inline bool j2k_write_packet_payload(
+    device const uchar *source, device uchar *out, J2kPacketBlock block,
+    uint offset, device J2kPacketEncodeStatus *status
 ) {
-    const J2kBatchedPacketEncodeJob job = jobs[gid];
-    device const J2kPacketResolution *resolutions = all_resolutions + job.resolution_offset;
-    device const J2kPacketSubband *subbands = all_subbands + job.subband_offset;
-    device const J2kPacketBlock *blocks = all_blocks + job.block_offset;
-    device uchar *out = all_out + job.output_offset;
-    device uchar *header = all_header + job.header_offset;
-    device uint *tree_scratch = all_tree_scratch + job.scratch_offset;
-    device J2kPacketEncodeStatus *status = all_status + gid;
-    device const J2kPacketDescriptor *descriptors = all_descriptors + job.descriptor_offset;
-    device J2kPacketStateBlock *state_blocks = all_state_blocks + job.state_block_offset;
-    device J2kPacketPayloadCopyJob *payload_copy_jobs =
-        all_payload_copy_jobs + job.payload_copy_offset;
+    for (uint index = 0u; index < block.data_len; ++index) {
+        out[offset + index] = source[block.data_offset + index];
+    }
+    return true;
+}
 
-    J2kPacketEncodeParams params;
-    params.resolution_count = job.resolution_count;
-    params.num_layers = job.num_layers;
-    params.num_components = job.num_components;
-    params.code_block_count = job.code_block_count;
-    params.subband_count = job.subband_count;
-    params.descriptor_count = job.descriptor_count;
-    params.output_capacity = job.output_capacity;
-    params.header_capacity = job.header_capacity;
-    params.scratch_node_capacity = job.scratch_node_capacity;
+inline bool j2k_write_packet_payload(
+    thread J2kPacketPayloadCopyQueue &queue, device uchar *out, J2kPacketBlock block,
+    uint offset, device J2kPacketEncodeStatus *status
+) {
+    if (!j2k_packet_push_payload_copy_job(queue.jobs, queue.capacity, block.data_offset,
+            offset, block.data_len, queue.count, queue.bytes, queue.small, queue.medium, queue.large)) {
+        j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, 8u, queue.count);
+        return false;
+    }
+    return true;
+}
 
-   j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, 0u, 0u);
+inline void j2k_finish_packet_payload(
+    device const uchar *source, device J2kPacketEncodeStatus *status, uint length
+) {
+    j2k_set_packet_status(status, J2K_ENCODE_STATUS_OK, 0u, length);
+}
+
+inline void j2k_finish_packet_payload(
+    thread const J2kPacketPayloadCopyQueue &queue, device J2kPacketEncodeStatus *status, uint length
+) {
+    j2k_set_packet_status_payload_copy(status, J2K_ENCODE_STATUS_OK, queue.count,
+        length, queue.bytes, queue.small, queue.medium, queue.large);
+}
+
+inline bool j2k_write_packet_lengths(
+    device const J2kPacketBlock *source, uint index, J2kPacketBlock block,
+    thread uint &local_l_block, thread J2kPacketBitWriter &writer, device J2kPacketEncodeStatus *status
+) {
+    if (block.block_coding_mode == 0u) {
+        const uint num_bits =
+           j2k_packet_bits_for_length(local_l_block, block.num_coding_passes);
+       j2k_packet_encode_num_passes(block.num_coding_passes, writer);
+       j2k_packet_encode_length(block.data_len, local_l_block, num_bits, writer);
+    } else if (block.block_coding_mode == 1u) {
+        const uint num_bits =
+           j2k_packet_bits_for_ht_length(local_l_block, block.num_coding_passes);
+       j2k_packet_encode_num_ht_passes(block.num_coding_passes, writer);
+       j2k_packet_encode_length(block.data_len, local_l_block, num_bits, writer);
+    } else {
+       j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, J2K_PACKET_FAIL_TIER1, block.aux);
+        return false;
+    }
+    return true;
+}
+
+inline bool j2k_write_packet_lengths(
+    J2kResidentClassicPacketBlocks source, uint index, J2kPacketBlock block,
+    thread uint &local_l_block, thread J2kPacketBitWriter &writer, device J2kPacketEncodeStatus *status
+) {
+    if (block.block_coding_mode == 0u) {
+       j2k_packet_encode_num_passes(block.num_coding_passes, writer);
+        const J2kResidentPacketBlock resident =
+            source.blocks[index];
+        if (resident.tier1_job_index >= source.job_count) {
+           j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, J2K_PACKET_FAIL_TIER1, block.aux);
+            return false;
+        }
+        const J2kClassicEncodeBatchJob tier1_job =
+            source.jobs[resident.tier1_job_index];
+        const J2kClassicEncodeStatus tier1_status =
+            source.statuses[resident.tier1_job_index];
+        if (!j2k_packet_encode_classic_segment_lengths_resident(
+                block,
+                tier1_job,
+                tier1_status,
+                source.segments,
+                local_l_block,
+                writer)) {
+           j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, 9u, block.aux);
+            return false;
+        }
+    } else {
+       j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, J2K_PACKET_FAIL_TIER1, block.aux);
+        return false;
+    }
+    return true;
+}
+
+template<typename Blocks, typename Payload>
+inline void j2k_write_packets(
+    device const J2kPacketResolution *resolutions,
+    device const J2kPacketSubband *subbands, Blocks blocks, thread Payload &payload,
+    device uchar *out, device uchar *header, device uint *tree_scratch,
+    J2kPacketEncodeParams params, device J2kPacketEncodeStatus *status,
+    device const J2kPacketDescriptor *descriptors, device J2kPacketStateBlock *state_blocks
+) {
+    j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, 0u, 0u);
 
     const uint node_capacity = params.scratch_node_capacity;
     const J2kPacketTreeScratch scratch = j2k_packet_tree_scratch(tree_scratch, node_capacity);
 
     uint out_len = 0u;
-    uint payload_copy_count = 0u;
-    uint payload_copy_bytes = 0u;
-    uint payload_copy_small_jobs = 0u;
-    uint payload_copy_medium_jobs = 0u;
-    uint payload_copy_large_jobs = 0u;
     const uint packet_count =
         params.descriptor_count > 0u ? params.descriptor_count : params.resolution_count;
     for (uint packet_order_idx = 0u; packet_order_idx < packet_count; ++packet_order_idx) {
@@ -1465,7 +1258,7 @@ kernel void j2k_encode_packetization_batched(
         for (uint sb_idx = 0u; sb_idx < resolution.subband_count; ++sb_idx) {
             const J2kPacketSubband subband = subbands[resolution.subband_offset + sb_idx];
             for (uint block_idx = 0u; block_idx < subband.block_count; ++block_idx) {
-                if (blocks[subband.block_offset + block_idx].num_coding_passes > 0u) {
+                if (j2k_load_packet_block(blocks, subband.block_offset + block_idx).num_coding_passes > 0u) {
                     any_data = true;
                     break;
                 }
@@ -1533,7 +1326,7 @@ kernel void j2k_encode_packetization_batched(
                 for (uint block_idx = 0u; block_idx < subband.block_count; ++block_idx) {
                     const uint x = block_idx % subband.num_cbs_x;
                     const uint y = block_idx / subband.num_cbs_x;
-                    const J2kPacketBlock block = blocks[subband.block_offset + block_idx];
+                    const J2kPacketBlock block = j2k_load_packet_block(blocks, subband.block_offset + block_idx);
                     const uint state_block_index = subband_state_block_offset + block_idx;
                     uint previously_included = block.previously_included;
                     uint local_l_block = block.l_block;
@@ -1576,18 +1369,8 @@ kernel void j2k_encode_packetization_batched(
                         continue;
                     }
 
-                    if (block.block_coding_mode == 0u) {
-                        const uint num_bits =
-                           j2k_packet_bits_for_length(local_l_block, block.num_coding_passes);
-                       j2k_packet_encode_num_passes(block.num_coding_passes, writer);
-                       j2k_packet_encode_length(block.data_len, local_l_block, num_bits, writer);
-                    } else if (block.block_coding_mode == 1u) {
-                        const uint num_bits =
-                           j2k_packet_bits_for_ht_length(local_l_block, block.num_coding_passes);
-                       j2k_packet_encode_num_ht_passes(block.num_coding_passes, writer);
-                       j2k_packet_encode_length(block.data_len, local_l_block, num_bits, writer);
-                    } else {
-                       j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, J2K_PACKET_FAIL_TIER1, block.aux);
+                    if (!j2k_write_packet_lengths(blocks, subband.block_offset + block_idx,
+                            block, local_l_block, writer, status)) {
                         return;
                     }
                     if (has_descriptor) {
@@ -1607,7 +1390,7 @@ kernel void j2k_encode_packetization_batched(
             for (uint sb_idx = 0u; sb_idx < resolution.subband_count; ++sb_idx) {
                 const J2kPacketSubband subband = subbands[resolution.subband_offset + sb_idx];
                 for (uint block_idx = 0u; block_idx < subband.block_count; ++block_idx) {
-                    const J2kPacketBlock block = blocks[subband.block_offset + block_idx];
+                    const J2kPacketBlock block = j2k_load_packet_block(blocks, subband.block_offset + block_idx);
                     if (block.num_coding_passes == 0u) {
                         continue;
                     }
@@ -1615,18 +1398,7 @@ kernel void j2k_encode_packetization_batched(
                        j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, J2K_PACKET_FAIL_BODY_CAPACITY, 0u);
                         return;
                     }
-                    if (!j2k_packet_push_payload_copy_job(
-                            payload_copy_jobs,
-                            job.payload_copy_capacity,
-                            block.data_offset,
-                            out_len,
-                            block.data_len,
-                            payload_copy_count,
-                            payload_copy_bytes,
-                            payload_copy_small_jobs,
-                            payload_copy_medium_jobs,
-                            payload_copy_large_jobs)) {
-                       j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, 8u, payload_copy_count);
+                    if (!j2k_write_packet_payload(payload, out, block, out_len, status)) {
                         return;
                     }
                     out_len += block.data_len;
@@ -1634,17 +1406,76 @@ kernel void j2k_encode_packetization_batched(
             }
         }
     }
+    j2k_finish_packet_payload(payload, status, out_len);
+}
 
-   j2k_set_packet_status_payload_copy(
-        status,
-        J2K_ENCODE_STATUS_OK,
-        payload_copy_count,
-        out_len,
-        payload_copy_bytes,
-        payload_copy_small_jobs,
-        payload_copy_medium_jobs,
-        payload_copy_large_jobs
-    );
+kernel void j2k_encode_packetization(
+    device const J2kPacketResolution *resolutions [[buffer(0)]],
+    device const J2kPacketSubband *subbands [[buffer(1)]],
+    device const J2kPacketBlock *blocks [[buffer(2)]],
+    device const uchar *payload [[buffer(3)]],
+    device uchar *out [[buffer(4)]],
+    device uchar *header [[buffer(5)]],
+    device uint *tree_scratch [[buffer(6)]],
+    constant J2kPacketEncodeParams &params [[buffer(7)]],
+    device J2kPacketEncodeStatus *status [[buffer(8)]],
+    device const J2kPacketDescriptor *descriptors [[buffer(9)]],
+    device J2kPacketStateBlock *state_blocks [[buffer(10)]],
+    uint gid [[thread_position_in_grid]]
+) {
+    if (gid != 0u) {
+        return;
+    }
+    j2k_write_packets(resolutions, subbands, blocks, payload, out, header, tree_scratch,
+        params, status, descriptors, state_blocks);
+}
+
+template<typename Blocks>
+inline void j2k_write_batched_packets(
+    J2kBatchedPacketEncodeJob job, Blocks blocks, device const J2kPacketResolution *resolutions,
+    device const J2kPacketSubband *subbands, device uchar *out, device uchar *header,
+    device uint *tree_scratch, device J2kPacketEncodeStatus *status,
+    device const J2kPacketDescriptor *descriptors, device J2kPacketStateBlock *state_blocks,
+    device J2kPacketPayloadCopyJob *copy_jobs
+) {
+    J2kPacketEncodeParams params;
+    params.resolution_count = job.resolution_count;
+    params.num_layers = job.num_layers;
+    params.num_components = job.num_components;
+    params.code_block_count = job.code_block_count;
+    params.subband_count = job.subband_count;
+    params.descriptor_count = job.descriptor_count;
+    params.output_capacity = job.output_capacity;
+    params.header_capacity = job.header_capacity;
+    params.scratch_node_capacity = job.scratch_node_capacity;
+    J2kPacketPayloadCopyQueue queue = {
+        copy_jobs + job.payload_copy_offset, job.payload_copy_capacity, 0u, 0u, 0u, 0u, 0u
+    };
+    j2k_write_packets(resolutions + job.resolution_offset, subbands + job.subband_offset,
+        blocks, queue, out + job.output_offset, header + job.header_offset,
+        tree_scratch + job.scratch_offset, params, status, descriptors + job.descriptor_offset,
+        state_blocks + job.state_block_offset);
+}
+
+kernel void j2k_encode_packetization_batched(
+    device const J2kPacketResolution *all_resolutions [[buffer(0)]],
+    device const J2kPacketSubband *all_subbands [[buffer(1)]],
+    device const J2kPacketBlock *all_blocks [[buffer(2)]],
+    device const uchar *payload [[buffer(3)]],
+    device uchar *all_out [[buffer(4)]],
+    device uchar *all_header [[buffer(5)]],
+    device uint *all_tree_scratch [[buffer(6)]],
+    device const J2kBatchedPacketEncodeJob *jobs [[buffer(7)]],
+    device J2kPacketEncodeStatus *all_status [[buffer(8)]],
+    device const J2kPacketDescriptor *all_descriptors [[buffer(9)]],
+    device J2kPacketStateBlock *all_state_blocks [[buffer(10)]],
+    device J2kPacketPayloadCopyJob *all_payload_copy_jobs [[buffer(11)]],
+    uint gid [[thread_position_in_grid]]
+) {
+    const J2kBatchedPacketEncodeJob job = jobs[gid];
+    j2k_write_batched_packets(job, all_blocks + job.block_offset, all_resolutions, all_subbands,
+        all_out, all_header, all_tree_scratch, all_status + gid, all_descriptors,
+        all_state_blocks, all_payload_copy_jobs);
 }
 
 kernel void j2k_encode_packetization_resident_classic_batched(
@@ -1667,277 +1498,11 @@ kernel void j2k_encode_packetization_resident_classic_batched(
     uint gid [[thread_position_in_grid]]
 ) {
     const J2kBatchedPacketEncodeJob job = jobs[gid];
-    device const J2kPacketResolution *resolutions = all_resolutions + job.resolution_offset;
-    device const J2kPacketSubband *subbands = all_subbands + job.subband_offset;
-    device const J2kResidentPacketBlock *resident_blocks = all_resident_blocks + job.block_offset;
-    device uchar *out = all_out + job.output_offset;
-    device uchar *header = all_header + job.header_offset;
-    device uint *tree_scratch = all_tree_scratch + job.scratch_offset;
-    device J2kPacketEncodeStatus *status = all_status + gid;
-    device const J2kPacketDescriptor *descriptors = all_descriptors + job.descriptor_offset;
-    device J2kPacketStateBlock *state_blocks = all_state_blocks + job.state_block_offset;
-    device J2kPacketPayloadCopyJob *payload_copy_jobs =
-        all_payload_copy_jobs + job.payload_copy_offset;
-
-    J2kPacketEncodeParams params;
-    params.resolution_count = job.resolution_count;
-    params.num_layers = job.num_layers;
-    params.num_components = job.num_components;
-    params.code_block_count = job.code_block_count;
-    params.subband_count = job.subband_count;
-    params.descriptor_count = job.descriptor_count;
-    params.output_capacity = job.output_capacity;
-    params.header_capacity = job.header_capacity;
-    params.scratch_node_capacity = job.scratch_node_capacity;
-
-   j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, 0u, 0u);
-
-    const uint node_capacity = params.scratch_node_capacity;
-    const J2kPacketTreeScratch scratch = j2k_packet_tree_scratch(tree_scratch, node_capacity);
-
-    uint out_len = 0u;
-    uint payload_copy_count = 0u;
-    uint payload_copy_bytes = 0u;
-    uint payload_copy_small_jobs = 0u;
-    uint payload_copy_medium_jobs = 0u;
-    uint payload_copy_large_jobs = 0u;
-    const uint packet_count =
-        params.descriptor_count > 0u ? params.descriptor_count : params.resolution_count;
-    for (uint packet_order_idx = 0u; packet_order_idx < packet_count; ++packet_order_idx) {
-        const bool has_descriptor = params.descriptor_count > 0u;
-        const J2kPacketDescriptor descriptor = j2k_packet_descriptor_for_order(
-            descriptors,
-            params.descriptor_count,
-            packet_order_idx
-        );
-        const uint packet_index = descriptor.packet_index;
-        if (packet_index >= params.resolution_count) {
-           j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, 6u, 0u);
-            return;
-        }
-        const J2kPacketResolution resolution = resolutions[packet_index];
-        uint state_block_cursor = descriptor.state_block_offset;
-        bool any_data = false;
-        for (uint sb_idx = 0u; sb_idx < resolution.subband_count; ++sb_idx) {
-            const J2kPacketSubband subband = subbands[resolution.subband_offset + sb_idx];
-            for (uint block_idx = 0u; block_idx < subband.block_count; ++block_idx) {
-                const J2kPacketBlock block = j2k_classic_packet_block_from_resident(
-                    resident_blocks,
-                    tier1_jobs,
-                    tier1_statuses,
-                    resident_params.tier1_job_count,
-                    subband.block_offset + block_idx
-                );
-                if (block.num_coding_passes > 0u) {
-                    any_data = true;
-                    break;
-                }
-            }
-        }
-
-        thread J2kPacketBitWriter writer;
-       j2k_packet_writer_init(writer, header, params.header_capacity);
-        if (!any_data) {
-           j2k_packet_write_bit(writer, 0u);
-           j2k_packet_writer_finish(writer);
-        } else {
-           j2k_packet_write_bit(writer, 1u);
-            for (uint sb_idx = 0u; sb_idx < resolution.subband_count; ++sb_idx) {
-                const J2kPacketSubband subband = subbands[resolution.subband_offset + sb_idx];
-                const uint subband_state_block_offset = state_block_cursor;
-                state_block_cursor += subband.block_count;
-	                thread uint level_offsets[16];
-	                thread uint level_widths[16];
-	                thread uint level_heights[16];
-	                uint levels = 0u;
-	                if (!j2k_packet_prepare_tree_resident_classic(
-	                        resident_blocks,
-	                        tier1_jobs,
-	                        tier1_statuses,
-	                        resident_params.tier1_job_count,
-	                        subband.block_offset,
-	                        subband.block_count,
-	                        subband.num_cbs_x,
-	                        subband.num_cbs_y,
-	                        false,
-	                        descriptor.layer,
-	                        scratch.inc_value,
-	                        scratch.inc_current,
-	                        scratch.inc_known,
-	                        node_capacity,
-	                        level_offsets,
-	                        level_widths,
-	                        level_heights,
-	                        levels)) {
-	                   j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, 1u, 0u);
-	                    return;
-	                }
-	                thread uint z_level_offsets[16];
-	                thread uint z_level_widths[16];
-	                thread uint z_level_heights[16];
-	                uint z_levels = 0u;
-	                if (!j2k_packet_prepare_tree_resident_classic(
-	                        resident_blocks,
-	                        tier1_jobs,
-	                        tier1_statuses,
-	                        resident_params.tier1_job_count,
-	                        subband.block_offset,
-	                        subband.block_count,
-	                        subband.num_cbs_x,
-	                        subband.num_cbs_y,
-	                        true,
-	                        descriptor.layer,
-	                        scratch.zbp_value,
-	                        scratch.zbp_current,
-	                        scratch.zbp_known,
-	                        node_capacity,
-	                        z_level_offsets,
-	                        z_level_widths,
-	                        z_level_heights,
-	                        z_levels)) {
-	                   j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, 2u, 0u);
-	                    return;
-	                }
-
-                for (uint block_idx = 0u; block_idx < subband.block_count; ++block_idx) {
-                    const uint x = block_idx % subband.num_cbs_x;
-                    const uint y = block_idx / subband.num_cbs_x;
-                    const J2kPacketBlock block = j2k_classic_packet_block_from_resident(
-                        resident_blocks,
-                        tier1_jobs,
-                        tier1_statuses,
-                        resident_params.tier1_job_count,
-                        subband.block_offset + block_idx
-                    );
-                    const uint state_block_index = subband_state_block_offset + block_idx;
-                    uint previously_included = block.previously_included;
-                    uint local_l_block = block.l_block;
-                    if (has_descriptor) {
-                        previously_included = state_blocks[state_block_index].previously_included;
-                        local_l_block = state_blocks[state_block_index].l_block;
-                    }
-                    if (previously_included == 0u) {
-                       j2k_packet_tree_encode(
-                            x,
-                            y,
-                            descriptor.layer + 1u,
-                            scratch.inc_value,
-                            scratch.inc_current,
-                            scratch.inc_known,
-                            level_offsets,
-                            level_widths,
-                            levels,
-                            writer
-                        );
-                        if (block.num_coding_passes == 0u) {
-                            continue;
-                        }
-                       j2k_packet_tree_encode(
-                            x,
-                            y,
-	                            block.num_zero_bitplanes + 1u,
-	                            scratch.zbp_value,
-	                            scratch.zbp_current,
-	                            scratch.zbp_known,
-	                            z_level_offsets,
-	                            z_level_widths,
-	                            z_levels,
-	                            writer
-	                        );
-                    } else if (block.num_coding_passes > 0u) {
-                       j2k_packet_write_bit(writer, 1u);
-                    } else {
-                       j2k_packet_write_bit(writer, 0u);
-                        continue;
-                    }
-
-                    if (block.block_coding_mode == 0u) {
-                       j2k_packet_encode_num_passes(block.num_coding_passes, writer);
-                        const J2kResidentPacketBlock resident =
-                            resident_blocks[subband.block_offset + block_idx];
-                        if (resident.tier1_job_index >= resident_params.tier1_job_count) {
-                           j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, J2K_PACKET_FAIL_TIER1, block.aux);
-                            return;
-                        }
-                        const J2kClassicEncodeBatchJob tier1_job =
-                            tier1_jobs[resident.tier1_job_index];
-                        const J2kClassicEncodeStatus tier1_status =
-                            tier1_statuses[resident.tier1_job_index];
-                        if (!j2k_packet_encode_classic_segment_lengths_resident(
-                                block,
-                                tier1_job,
-                                tier1_status,
-                                tier1_segments,
-                                local_l_block,
-                                writer)) {
-                           j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, 9u, block.aux);
-                            return;
-                        }
-                    } else {
-                       j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, J2K_PACKET_FAIL_TIER1, block.aux);
-                        return;
-                    }
-                    if (has_descriptor) {
-                        state_blocks[state_block_index].previously_included = 1u;
-                        state_blocks[state_block_index].l_block = local_l_block;
-                    }
-                }
-            }
-           j2k_packet_writer_finish(writer);
-        }
-
-        if (!j2k_packet_append_header(out, header, writer, params.output_capacity, out_len, status)) {
-            return;
-        }
-
-        if (any_data) {
-            for (uint sb_idx = 0u; sb_idx < resolution.subband_count; ++sb_idx) {
-                const J2kPacketSubband subband = subbands[resolution.subband_offset + sb_idx];
-                for (uint block_idx = 0u; block_idx < subband.block_count; ++block_idx) {
-                    const J2kPacketBlock block = j2k_classic_packet_block_from_resident(
-                        resident_blocks,
-                        tier1_jobs,
-                        tier1_statuses,
-                        resident_params.tier1_job_count,
-                        subband.block_offset + block_idx
-                    );
-                    if (block.num_coding_passes == 0u) {
-                        continue;
-                    }
-                    if (out_len + block.data_len > params.output_capacity) {
-                       j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, J2K_PACKET_FAIL_BODY_CAPACITY, 0u);
-                        return;
-                    }
-                    if (!j2k_packet_push_payload_copy_job(
-                            payload_copy_jobs,
-                            job.payload_copy_capacity,
-                            block.data_offset,
-                            out_len,
-                            block.data_len,
-                            payload_copy_count,
-                            payload_copy_bytes,
-                            payload_copy_small_jobs,
-                            payload_copy_medium_jobs,
-                            payload_copy_large_jobs)) {
-                       j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, 8u, payload_copy_count);
-                        return;
-                    }
-                    out_len += block.data_len;
-                }
-            }
-        }
-    }
-
-   j2k_set_packet_status_payload_copy(
-        status,
-        J2K_ENCODE_STATUS_OK,
-        payload_copy_count,
-        out_len,
-        payload_copy_bytes,
-        payload_copy_small_jobs,
-        payload_copy_medium_jobs,
-        payload_copy_large_jobs
-    );
+    J2kResidentClassicPacketBlocks blocks = {all_resident_blocks + job.block_offset,
+        tier1_jobs, tier1_statuses, tier1_segments, resident_params.tier1_job_count};
+    j2k_write_batched_packets(job, blocks, all_resolutions, all_subbands,
+        all_out, all_header, all_tree_scratch, all_status + gid, all_descriptors,
+        all_state_blocks, all_payload_copy_jobs);
 }
 
 kernel void j2k_copy_packet_payload_batched(

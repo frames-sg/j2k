@@ -133,29 +133,11 @@ pub(crate) struct J2kLosslessCodestreamAssemblyJob {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) struct J2kResidentLosslessTier1CodeBlocks {
+pub(crate) struct ResidentTier1Buffers<Job> {
     pub(in crate::engine) output_buffer: Buffer,
     pub(in crate::engine) status_buffer: Buffer,
     pub(in crate::engine) job_buffer: Buffer,
-    pub(in crate::engine) batch_jobs: Vec<J2kClassicEncodeBatchJob>,
-    pub(in crate::engine) code_blocks: Vec<J2kLosslessDeviceCodeBlock>,
-    pub(in crate::engine) output_capacity_total: usize,
-    pub(in crate::engine) _segment_buffer: Buffer,
-    pub(in crate::engine) tier1_command_buffer: CommandBuffer,
-    pub(in crate::engine) _coefficient_buffer: Buffer,
-    pub(in crate::engine) prepare_command_buffer: CommandBuffer,
-    pub(in crate::engine) _deinterleave_status_buffer: Buffer,
-    pub(in crate::engine) _plane_buffers: Vec<Buffer>,
-    pub(in crate::engine) _scratch_buffers: Vec<Buffer>,
-    pub(in crate::engine) _coefficient_job_buffer: Buffer,
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) struct J2kResidentLosslessHtCodeBlocks {
-    pub(in crate::engine) output_buffer: Buffer,
-    pub(in crate::engine) status_buffer: Buffer,
-    pub(in crate::engine) job_buffer: Buffer,
-    pub(in crate::engine) batch_jobs: Vec<J2kHtEncodeBatchJob>,
+    pub(in crate::engine) batch_jobs: Vec<Job>,
     pub(in crate::engine) code_blocks: Vec<J2kLosslessDeviceCodeBlock>,
     pub(in crate::engine) output_capacity_total: usize,
     pub(in crate::engine) tier1_command_buffer: CommandBuffer,
@@ -165,6 +147,17 @@ pub(crate) struct J2kResidentLosslessHtCodeBlocks {
     pub(in crate::engine) plane_buffers: Vec<Buffer>,
     pub(in crate::engine) scratch_buffers: Vec<Buffer>,
     pub(in crate::engine) _coefficient_job_buffer: Buffer,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) struct J2kResidentLosslessTier1CodeBlocks {
+    pub(in crate::engine) common: ResidentTier1Buffers<J2kClassicEncodeBatchJob>,
+    pub(in crate::engine) _segment_buffer: Buffer,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) struct J2kResidentLosslessHtCodeBlocks {
+    pub(in crate::engine) common: ResidentTier1Buffers<J2kHtEncodeBatchJob>,
     /// Pooled buffers, including a host-readable output when
     /// `host_readable_output`, returned to the runtime's pools by
     /// `recycle_resident_ht_tier1_buffers` after the encode completes.
@@ -188,14 +181,8 @@ pub(crate) trait ResidentLosslessTier1Metal {
     const CODESTREAM_LENGTH_ERROR: &'static str;
     const CODESTREAM_CAPACITY_ERROR: &'static str;
 
-    fn batch_job_count(&self) -> usize;
-    fn code_block_count(&self) -> usize;
-    fn output_capacity_total(&self) -> usize;
-    fn output_buffer(&self) -> &Buffer;
-    fn status_buffer(&self) -> &Buffer;
-    fn job_buffer(&self) -> &Buffer;
-    fn prepare_command_buffer(&self) -> &CommandBuffer;
-    fn tier1_command_buffer(&self) -> &CommandBuffer;
+    type Job;
+    fn buffers(&self) -> &ResidentTier1Buffers<Self::Job>;
     fn packet_block_prepare_pipeline(
         kernels: &crate::engine::runtime::EncodeKernels,
     ) -> &ComputePipelineState;
@@ -212,29 +199,9 @@ impl ResidentLosslessTier1Metal for J2kResidentLosslessTier1CodeBlocks {
     const CODESTREAM_CAPACITY_ERROR: &'static str =
         "J2K Metal codestream output length exceeds buffer";
 
-    fn batch_job_count(&self) -> usize {
-        self.batch_jobs.len()
-    }
-    fn code_block_count(&self) -> usize {
-        self.code_blocks.len()
-    }
-    fn output_capacity_total(&self) -> usize {
-        self.output_capacity_total
-    }
-    fn output_buffer(&self) -> &Buffer {
-        &self.output_buffer
-    }
-    fn status_buffer(&self) -> &Buffer {
-        &self.status_buffer
-    }
-    fn job_buffer(&self) -> &Buffer {
-        &self.job_buffer
-    }
-    fn prepare_command_buffer(&self) -> &CommandBuffer {
-        &self.prepare_command_buffer
-    }
-    fn tier1_command_buffer(&self) -> &CommandBuffer {
-        &self.tier1_command_buffer
+    type Job = J2kClassicEncodeBatchJob;
+    fn buffers(&self) -> &ResidentTier1Buffers<Self::Job> {
+        &self.common
     }
     fn packet_block_prepare_pipeline(
         kernels: &crate::engine::runtime::EncodeKernels,
@@ -254,29 +221,9 @@ impl ResidentLosslessTier1Metal for J2kResidentLosslessHtCodeBlocks {
     const CODESTREAM_CAPACITY_ERROR: &'static str =
         "HTJ2K Metal codestream output length exceeds buffer";
 
-    fn batch_job_count(&self) -> usize {
-        self.batch_jobs.len()
-    }
-    fn code_block_count(&self) -> usize {
-        self.code_blocks.len()
-    }
-    fn output_capacity_total(&self) -> usize {
-        self.output_capacity_total
-    }
-    fn output_buffer(&self) -> &Buffer {
-        &self.output_buffer
-    }
-    fn status_buffer(&self) -> &Buffer {
-        &self.status_buffer
-    }
-    fn job_buffer(&self) -> &Buffer {
-        &self.job_buffer
-    }
-    fn prepare_command_buffer(&self) -> &CommandBuffer {
-        &self.prepare_command_buffer
-    }
-    fn tier1_command_buffer(&self) -> &CommandBuffer {
-        &self.tier1_command_buffer
+    type Job = J2kHtEncodeBatchJob;
+    fn buffers(&self) -> &ResidentTier1Buffers<Self::Job> {
+        &self.common
     }
     fn packet_block_prepare_pipeline(
         kernels: &crate::engine::runtime::EncodeKernels,

@@ -4,7 +4,7 @@ use j2k::{J2kContext as CpuJ2kContext, J2kDecodeWarning, J2kDecoder as CpuDecode
 use j2k_core::{
     BackendRequest, CpuBackedImageDecode, DecodeOutcome, Downscale, ImageCodec, ImageDecodeDevice,
     ImageDecodeSubmit, PixelFormat, ReadySubmission, Rect, TileBatchDecodeDevice,
-    TileBatchDecodeManyDevice, TileBatchDecodeSubmit, TileRegionScaledDeviceDecodeRequest,
+    TileBatchDecodeManyDevice, TileBatchDecodeSubmit,
 };
 use j2k_metal_support::FallibleSubmissionQueue;
 
@@ -127,88 +127,13 @@ impl TileBatchDecodeSubmit for Codec {
     type DeviceSurface = Surface;
     type SubmittedSurface = batch::MetalSubmission;
 
-    fn submit_tile_to_device(
-        ctx: &mut Self::Context,
-        session: &mut Self::Session,
-        pool: &mut Self::Pool,
-        input: &[u8],
-        fmt: PixelFormat,
-        backend: BackendRequest,
-    ) -> Result<Self::SubmittedSurface, Self::Error> {
-        let _ = (ctx, pool);
-        let request = MetalDecodeRequest::full(fmt, backend);
-        batch::queue_tile_request(
-            session,
-            input,
-            request.fmt,
-            request.backend,
-            request.op.batch_op(),
-        )
-    }
-
-    fn submit_tile_region_to_device(
-        ctx: &mut Self::Context,
-        session: &mut Self::Session,
-        pool: &mut Self::Pool,
-        input: &[u8],
-        fmt: PixelFormat,
-        roi: Rect,
-        backend: BackendRequest,
-    ) -> Result<Self::SubmittedSurface, Self::Error> {
-        let _ = (ctx, pool);
-        let request = MetalDecodeRequest::region(fmt, roi, backend);
-        batch::queue_tile_request(
-            session,
-            input,
-            request.fmt,
-            request.backend,
-            request.op.batch_op(),
-        )
-    }
-
-    fn submit_tile_scaled_to_device(
-        ctx: &mut Self::Context,
-        session: &mut Self::Session,
-        pool: &mut Self::Pool,
-        input: &[u8],
-        fmt: PixelFormat,
-        scale: Downscale,
-        backend: BackendRequest,
-    ) -> Result<Self::SubmittedSurface, Self::Error> {
-        let _ = (ctx, pool);
-        let request = MetalDecodeRequest::scaled(fmt, scale, backend);
-        batch::queue_tile_request(
-            session,
-            input,
-            request.fmt,
-            request.backend,
-            request.op.batch_op(),
-        )
-    }
-
-    fn submit_tile_region_scaled_to_device(
-        ctx: &mut Self::Context,
-        session: &mut Self::Session,
-        pool: &mut Self::Pool,
-        request: TileRegionScaledDeviceDecodeRequest<'_>,
-    ) -> Result<Self::SubmittedSurface, Self::Error> {
-        let TileRegionScaledDeviceDecodeRequest {
-            input,
-            fmt,
-            roi,
-            scale,
-            backend,
-        } = request;
-        let _ = (ctx, pool);
-        let request = MetalDecodeRequest::region_scaled(fmt, roi, scale, backend);
-        batch::queue_tile_request(
-            session,
-            input,
-            request.fmt,
-            request.backend,
-            request.op.batch_op(),
-        )
-    }
+    j2k_core::forward_tile_submit_methods!(
+        |_, session, _, input, fmt, backend, op| batch::queue_tile_request(session, input, fmt, backend, op);
+        full = batch::BatchOp::Full,
+        region = batch::BatchOp::Region,
+        scaled = batch::BatchOp::Scaled,
+        region_scaled = |roi, scale| batch::BatchOp::RegionScaled { roi, scale },
+    );
 }
 
 #[doc(hidden)]

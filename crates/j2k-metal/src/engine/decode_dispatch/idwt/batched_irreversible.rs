@@ -36,8 +36,8 @@ pub(in crate::engine) fn dispatch_irreversible97_repeated_buffers_in_encoder_wit
     if super::supports_fused_2d_idwt(
         dispatch.kernels,
         &dispatch.kernels.idwt_irreversible97_fused_2d_batched,
-        dispatch.params.width,
-        dispatch.params.height,
+        dispatch.params.geometry.width,
+        dispatch.params.geometry.height,
     ) {
         dispatch_irreversible97_fused_2d_repeated(encoder, dispatch, high_pass);
         encoder.memory_barrier_with_resources(&[dispatch.decoded]);
@@ -48,8 +48,8 @@ pub(in crate::engine) fn dispatch_irreversible97_repeated_buffers_in_encoder_wit
         &dispatch
             .kernels
             .idwt_irreversible97_interleave_horizontal_fused_batched,
-        dispatch.params.width,
-        dispatch.params.height,
+        dispatch.params.geometry.width,
+        dispatch.params.geometry.height,
     ) {
         dispatch_irreversible97_repeated_interleave_horizontal_fused(encoder, dispatch, high_pass);
         dispatch_irreversible97_vertical_after_fused_horizontal(
@@ -87,8 +87,8 @@ fn dispatch_irreversible97_fused_2d_repeated(
         // output sample of every image once.
         crate::engine::test_counters::record_idwt97_stage_sequence();
         crate::engine::test_counters::record_idwt97_logical_dispatch((
-            params.width,
-            params.height,
+            params.geometry.width,
+            params.geometry.height,
             params.batch_count,
         ));
     }
@@ -105,16 +105,22 @@ fn dispatch_irreversible97_fused_2d_repeated(
     encoder.set_bytes::<J2kRepeatedIdwtSingleDecompositionParams>(5, &params);
     encoder.set_bytes::<crate::engine::decode_dispatch::J2kIdwt97LiftSteps>(
         6,
-        &irreversible97_horizontal_lift_steps(params.x0 + params.output_x, high_pass),
+        &irreversible97_horizontal_lift_steps(
+            params.geometry.x0 + params.geometry.output_x,
+            high_pass,
+        ),
     );
     encoder.set_bytes::<crate::engine::decode_dispatch::J2kIdwt97LiftSteps>(
         7,
-        &irreversible97_horizontal_lift_steps(params.y0 + params.output_y, high_pass),
+        &irreversible97_horizontal_lift_steps(
+            params.geometry.y0 + params.geometry.output_y,
+            high_pass,
+        ),
     );
     encoder.dispatch_threadgroups(
         j2k_metal_support::mtl_size(
-            u64::from(params.width.div_ceil(IDWT97_2D_TILE_W)),
-            u64::from(params.height.div_ceil(IDWT97_2D_TILE_H)),
+            u64::from(params.geometry.width.div_ceil(IDWT97_2D_TILE_W)),
+            u64::from(params.geometry.height.div_ceil(IDWT97_2D_TILE_H)),
             u64::from(params.batch_count),
         ),
         j2k_metal_support::mtl_size(super::IDWT53_2D_LANES, super::IDWT53_2D_ROWS, 1),
@@ -146,12 +152,15 @@ pub(super) fn dispatch_irreversible97_repeated_interleave_horizontal_fused(
     encoder.set_bytes::<J2kRepeatedIdwtSingleDecompositionParams>(5, &params);
     encoder.set_bytes(
         6,
-        &irreversible97_horizontal_lift_steps(params.x0 + params.output_x, high_pass),
+        &irreversible97_horizontal_lift_steps(
+            params.geometry.x0 + params.geometry.output_x,
+            high_pass,
+        ),
     );
     encoder.dispatch_threadgroups(
         j2k_metal_support::mtl_size(
-            u64::from(params.width.div_ceil(IDWT97_ROW_TILE)),
-            u64::from(params.height.div_ceil(IDWT97_ROWS_PER_GROUP)),
+            u64::from(params.geometry.width.div_ceil(IDWT97_ROW_TILE)),
+            u64::from(params.geometry.height.div_ceil(IDWT97_ROWS_PER_GROUP)),
             u64::from(params.batch_count),
         ),
         j2k_metal_support::mtl_size(
@@ -162,8 +171,8 @@ pub(super) fn dispatch_irreversible97_repeated_interleave_horizontal_fused(
     );
     #[cfg(test)]
     crate::engine::test_counters::record_idwt97_logical_dispatch((
-        params.width,
-        params.height,
+        params.geometry.width,
+        params.geometry.height,
         params.batch_count,
     ));
     encoder.memory_barrier_with_resources(&[decoded]);
@@ -196,12 +205,16 @@ pub(super) fn dispatch_irreversible97_repeated_interleave_horizontal_scale(
     dispatch_3d_pipeline(
         encoder,
         &kernels.idwt_irreversible97_interleave_horizontal_scale_batched,
-        (params.width, params.height, params.batch_count),
+        (
+            params.geometry.width,
+            params.geometry.height,
+            params.batch_count,
+        ),
     );
     #[cfg(test)]
     crate::engine::test_counters::record_idwt97_logical_dispatch((
-        params.width,
-        params.height,
+        params.geometry.width,
+        params.geometry.height,
         params.batch_count,
     ));
     encoder.memory_barrier_with_resources(&[decoded]);
@@ -211,27 +224,27 @@ fn single_params(
     params: J2kRepeatedIdwtSingleDecompositionParams,
 ) -> J2kIdwtSingleDecompositionParams {
     J2kIdwtSingleDecompositionParams {
-        x0: params.x0,
-        y0: params.y0,
-        output_x: params.output_x,
-        output_y: params.output_y,
-        width: params.width,
-        height: params.height,
-        ll_x: params.ll_x,
-        ll_y: params.ll_y,
-        ll_width: params.ll_width,
-        ll_height: params.ll_height,
-        hl_x: params.hl_x,
-        hl_y: params.hl_y,
-        hl_width: params.hl_width,
-        hl_height: params.hl_height,
-        lh_x: params.lh_x,
-        lh_y: params.lh_y,
-        lh_width: params.lh_width,
-        lh_height: params.lh_height,
-        hh_x: params.hh_x,
-        hh_y: params.hh_y,
-        hh_width: params.hh_width,
-        hh_height: params.hh_height,
+        x0: params.geometry.x0,
+        y0: params.geometry.y0,
+        output_x: params.geometry.output_x,
+        output_y: params.geometry.output_y,
+        width: params.geometry.width,
+        height: params.geometry.height,
+        ll_x: params.geometry.ll_x,
+        ll_y: params.geometry.ll_y,
+        ll_width: params.geometry.ll_width,
+        ll_height: params.geometry.ll_height,
+        hl_x: params.geometry.hl_x,
+        hl_y: params.geometry.hl_y,
+        hl_width: params.geometry.hl_width,
+        hl_height: params.geometry.hl_height,
+        lh_x: params.geometry.lh_x,
+        lh_y: params.geometry.lh_y,
+        lh_width: params.geometry.lh_width,
+        lh_height: params.geometry.lh_height,
+        hh_x: params.geometry.hh_x,
+        hh_y: params.geometry.hh_y,
+        hh_width: params.geometry.hh_width,
+        hh_height: params.geometry.hh_height,
     }
 }

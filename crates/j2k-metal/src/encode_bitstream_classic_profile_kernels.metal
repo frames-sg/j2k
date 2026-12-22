@@ -9,14 +9,7 @@ kernel void j2k_profile_classic_tier1_density_bypass_u16_32(
         return;
     }
     const J2kClassicEncodeBatchJob job = jobs[gid];
-    J2kClassicEncodeParams params;
-    params.width = job.width;
-    params.height = job.height;
-    params.sub_band_type = job.sub_band_type;
-    params.total_bitplanes = job.total_bitplanes;
-    params.style_flags = job.style_flags;
-    params.output_capacity = job.output_capacity;
-    params.segment_capacity = job.segment_capacity;
+    const J2kClassicEncodeParams params = j2k_classic_encode_params(job);
    j2k_profile_classic_tier1_density_bypass_u16_32_impl(
         coefficients + job.coefficient_offset,
         params,
@@ -35,14 +28,7 @@ kernel void j2k_plan_classic_tier1_symbols_bypass_u16_32(
         return;
     }
     const J2kClassicEncodeBatchJob job = jobs[gid];
-    J2kClassicEncodeParams params;
-    params.width = job.width;
-    params.height = job.height;
-    params.sub_band_type = job.sub_band_type;
-    params.total_bitplanes = job.total_bitplanes;
-    params.style_flags = job.style_flags;
-    params.output_capacity = job.output_capacity;
-    params.segment_capacity = job.segment_capacity;
+    const J2kClassicEncodeParams params = j2k_classic_encode_params(job);
    j2k_plan_classic_tier1_symbols_bypass_u16_32_impl(
         coefficients + job.coefficient_offset,
         params,
@@ -61,14 +47,7 @@ kernel void j2k_plan_classic_tier1_passes_bypass_u16_32(
         return;
     }
     const J2kClassicEncodeBatchJob job = jobs[gid];
-    J2kClassicEncodeParams params;
-    params.width = job.width;
-    params.height = job.height;
-    params.sub_band_type = job.sub_band_type;
-    params.total_bitplanes = job.total_bitplanes;
-    params.style_flags = job.style_flags;
-    params.output_capacity = job.output_capacity;
-    params.segment_capacity = job.segment_capacity;
+    const J2kClassicEncodeParams params = j2k_classic_encode_params(job);
    j2k_plan_classic_tier1_passes_bypass_u16_32_impl(
         coefficients + job.coefficient_offset,
         params,
@@ -91,14 +70,7 @@ kernel void j2k_emit_classic_tier1_tokens_bypass_u16_32(
         return;
     }
     const J2kClassicEncodeBatchJob job = jobs[gid];
-    J2kClassicEncodeParams params;
-    params.width = job.width;
-    params.height = job.height;
-    params.sub_band_type = job.sub_band_type;
-    params.total_bitplanes = job.total_bitplanes;
-    params.style_flags = job.style_flags;
-    params.output_capacity = job.output_capacity;
-    params.segment_capacity = job.segment_capacity;
+    const J2kClassicEncodeParams params = j2k_classic_encode_params(job);
    j2k_emit_classic_tier1_tokens_bypass_u16_32_impl(
         coefficients + job.coefficient_offset,
         params,
@@ -127,14 +99,7 @@ kernel void j2k_emit_classic_tier1_split_tokens_bypass_u16_32(
         return;
     }
     const J2kClassicEncodeBatchJob job = jobs[gid];
-    J2kClassicEncodeParams params;
-    params.width = job.width;
-    params.height = job.height;
-    params.sub_band_type = job.sub_band_type;
-    params.total_bitplanes = job.total_bitplanes;
-    params.style_flags = job.style_flags;
-    params.output_capacity = job.output_capacity;
-    params.segment_capacity = job.segment_capacity;
+    const J2kClassicEncodeParams params = j2k_classic_encode_params(job);
    j2k_emit_classic_tier1_split_tokens_bypass_u16_32_impl(
         coefficients + job.coefficient_offset,
         params,
@@ -165,14 +130,7 @@ kernel void j2k_emit_classic_tier1_split_mq_byte_raw_tokens_bypass_u16_32(
         return;
     }
     const J2kClassicEncodeBatchJob job = jobs[gid];
-    J2kClassicEncodeParams params;
-    params.width = job.width;
-    params.height = job.height;
-    params.sub_band_type = job.sub_band_type;
-    params.total_bitplanes = job.total_bitplanes;
-    params.style_flags = job.style_flags;
-    params.output_capacity = job.output_capacity;
-    params.segment_capacity = job.segment_capacity;
+    const J2kClassicEncodeParams params = j2k_classic_encode_params(job);
    j2k_emit_classic_tier1_split_mq_byte_raw_tokens_bypass_u16_32_impl(
         coefficients + job.coefficient_offset,
         params,
@@ -203,14 +161,7 @@ kernel void j2k_pack_classic_tier1_tokens_bypass_u16_32(
         return;
     }
     const J2kClassicEncodeBatchJob job = jobs[gid];
-    J2kClassicEncodeParams params;
-    params.width = job.width;
-    params.height = job.height;
-    params.sub_band_type = job.sub_band_type;
-    params.total_bitplanes = job.total_bitplanes;
-    params.style_flags = job.style_flags;
-    params.output_capacity = job.output_capacity;
-    params.segment_capacity = job.segment_capacity;
+    const J2kClassicEncodeParams params = j2k_classic_encode_params(job);
    j2k_pack_classic_tier1_tokens_bypass_u16_32_impl(
         params,
         counters[gid],
@@ -243,14 +194,7 @@ kernel void j2k_pack_classic_tier1_split_tokens_bypass_u16_32(
         return;
     }
     const J2kClassicEncodeBatchJob job = jobs[gid];
-    J2kClassicEncodeParams params;
-    params.width = job.width;
-    params.height = job.height;
-    params.sub_band_type = job.sub_band_type;
-    params.total_bitplanes = job.total_bitplanes;
-    params.style_flags = job.style_flags;
-    params.output_capacity = job.output_capacity;
-    params.segment_capacity = job.segment_capacity;
+    const J2kClassicEncodeParams params = j2k_classic_encode_params(job);
    j2k_pack_classic_tier1_split_tokens_bypass_u16_32_impl(
         params,
         counters[gid],
@@ -277,14 +221,7 @@ kernel void j2k_profile_classic_tier1_raw_pack_bypass_u16_32(
         return;
     }
     const J2kClassicEncodeBatchJob job = jobs[gid];
-    J2kClassicEncodeParams params;
-    params.width = job.width;
-    params.height = job.height;
-    params.sub_band_type = job.sub_band_type;
-    params.total_bitplanes = job.total_bitplanes;
-    params.style_flags = job.style_flags;
-    params.output_capacity = job.output_capacity;
-    params.segment_capacity = job.segment_capacity;
+    const J2kClassicEncodeParams params = j2k_classic_encode_params(job);
    j2k_profile_classic_tier1_raw_pack_bypass_u16_32_impl(
         coefficients + job.coefficient_offset,
         out + job.output_offset,
@@ -303,14 +240,7 @@ kernel void j2k_profile_classic_tier1_arithmetic_pack_bypass_u16_32(
         return;
     }
     const J2kClassicEncodeBatchJob job = jobs[gid];
-    J2kClassicEncodeParams params;
-    params.width = job.width;
-    params.height = job.height;
-    params.sub_band_type = job.sub_band_type;
-    params.total_bitplanes = job.total_bitplanes;
-    params.style_flags = job.style_flags;
-    params.output_capacity = job.output_capacity;
-    params.segment_capacity = job.segment_capacity;
+    const J2kClassicEncodeParams params = j2k_classic_encode_params(job);
    j2k_profile_classic_tier1_arithmetic_pack_bypass_u16_32_impl(
         coefficients + job.coefficient_offset,
         out + job.output_offset,

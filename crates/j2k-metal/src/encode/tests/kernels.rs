@@ -179,37 +179,14 @@ fn metal_classic_tier1_uses_one_batched_dispatch_for_multiple_code_blocks() {
 }
 
 #[cfg(target_os = "macos")]
-#[test]
-#[expect(
-    clippy::cast_sign_loss,
-    reason = "bounded synthetic pixel expressions are nonnegative"
-)]
-fn metal_classic_resident_uses_mq_byte_split_gpu_token_pack_by_default() {
-    if !should_run_metal_runtime() {
-        return;
-    }
-
-    let _profile_guard = compute::force_metal_profile_stages_for_test(true);
-    compute::reset_classic_gpu_token_pack_dispatches_for_test();
-    compute::reset_classic_split_mq_byte_gpu_token_pack_dispatches_for_test();
-    let first: Vec<u8> = (0..256 * 256)
-        .map(|idx| {
-            let x = idx % 256;
-            let y = idx / 256;
-            ((x + y * 5) & 0xFF) as u8
-        })
-        .collect();
-    let second: Vec<u8> = (0..256 * 256)
-        .map(|idx| {
-            let x = idx % 256;
-            let y = idx / 256;
-            ((x * 3 + y * 7) & 0xFF) as u8
-        })
-        .collect();
+fn assert_resident_token_pack_round_trip(
+    first: &[u8],
+    second: &[u8],
+) -> super::super::MetalLosslessBufferEncodeBatchOutcome {
     let session = crate::MetalBackendSession::system_default().expect("Metal session");
-    let first_buffer = crate::benchmark_private_buffer_with_bytes(&session, &first)
+    let first_buffer = crate::benchmark_private_buffer_with_bytes(&session, first)
         .expect("private benchmark input buffer");
-    let second_buffer = crate::benchmark_private_buffer_with_bytes(&session, &second)
+    let second_buffer = crate::benchmark_private_buffer_with_bytes(&session, second)
         .expect("private benchmark input buffer");
     let tiles = [
         super::super::MetalLosslessEncodeTile {
@@ -247,9 +224,9 @@ fn metal_classic_resident_uses_mq_byte_split_gpu_token_pack_by_default() {
             gpu_encode_memory_budget_bytes: Some(1024 * 1024 * 1024),
         },
     )
-    .expect("resident batch encode with default MQ-byte GPU token-pack Classic Tier-1");
+    .expect("resident batch encode with Classic GPU token pack");
     assert_eq!(encoded.outcomes.len(), 2);
-    for (outcome, expected) in encoded.outcomes.iter().zip([&first, &second]) {
+    for (outcome, expected) in encoded.outcomes.iter().zip([first, second]) {
         let codestream = outcome
             .encoded
             .to_encoded_j2k()
@@ -260,8 +237,40 @@ fn metal_classic_resident_uses_mq_byte_split_gpu_token_pack_by_default() {
             .expect("codestream decodes");
 
         assert_eq!(codestream.backend, BackendKind::Metal);
-        assert_eq!(&decoded.data, expected);
+        assert_eq!(decoded.data.as_slice(), expected);
     }
+    encoded
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "bounded synthetic pixel expressions are nonnegative"
+)]
+fn metal_classic_resident_uses_mq_byte_split_gpu_token_pack_by_default() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+
+    let _profile_guard = compute::force_metal_profile_stages_for_test(true);
+    compute::reset_classic_gpu_token_pack_dispatches_for_test();
+    compute::reset_classic_split_mq_byte_gpu_token_pack_dispatches_for_test();
+    let first: Vec<u8> = (0..256 * 256)
+        .map(|idx| {
+            let x = idx % 256;
+            let y = idx / 256;
+            ((x + y * 5) & 0xFF) as u8
+        })
+        .collect();
+    let second: Vec<u8> = (0..256 * 256)
+        .map(|idx| {
+            let x = idx % 256;
+            let y = idx / 256;
+            ((x * 3 + y * 7) & 0xFF) as u8
+        })
+        .collect();
+    let encoded = assert_resident_token_pack_round_trip(&first, &second);
     assert!(
         compute::classic_gpu_token_pack_dispatches_for_test() > 0,
         "default Classic GPU token-pack route was not dispatched"
@@ -308,62 +317,7 @@ fn metal_classic_resident_gpu_token_pack_route_round_trips() {
             ((x * 2 + y) & 0xFF) as u8
         })
         .collect();
-    let session = crate::MetalBackendSession::system_default().expect("Metal session");
-    let first_buffer = crate::benchmark_private_buffer_with_bytes(&session, &first)
-        .expect("private benchmark input buffer");
-    let second_buffer = crate::benchmark_private_buffer_with_bytes(&session, &second)
-        .expect("private benchmark input buffer");
-    let tiles = [
-        super::super::MetalLosslessEncodeTile {
-            buffer: &first_buffer,
-            byte_offset: 0,
-            width: 256,
-            height: 256,
-            pitch_bytes: 256,
-            output_width: 256,
-            output_height: 256,
-            format: PixelFormat::Gray8,
-        },
-        super::super::MetalLosslessEncodeTile {
-            buffer: &second_buffer,
-            byte_offset: 0,
-            width: 256,
-            height: 256,
-            pitch_bytes: 256,
-            output_width: 256,
-            output_height: 256,
-            format: PixelFormat::Gray8,
-        },
-    ];
-
-    let encoded = super::super::encode_lossless_from_padded_metal_buffers_to_metal_batch(
-        &tiles,
-        &lossless_options! {
-            backend: EncodeBackendPreference::RequireDevice,
-            block_coding_mode: J2kBlockCodingMode::Classic,
-            validation: J2kEncodeValidation::External,
-        },
-        &session,
-        super::super::MetalLosslessEncodeConfig {
-            gpu_encode_inflight_tiles: Some(2),
-            gpu_encode_memory_budget_bytes: Some(1024 * 1024 * 1024),
-        },
-    )
-    .expect("resident batch encode with gated GPU token-pack Classic Tier-1");
-    assert_eq!(encoded.outcomes.len(), 2);
-    for (outcome, expected) in encoded.outcomes.iter().zip([&first, &second]) {
-        let codestream = outcome
-            .encoded
-            .to_encoded_j2k()
-            .expect("codestream readback");
-        let decoded = Image::new(&codestream.codestream, &DecodeSettings::default())
-            .expect("codestream parses")
-            .decode_native()
-            .expect("codestream decodes");
-
-        assert_eq!(codestream.backend, BackendKind::Metal);
-        assert_eq!(&decoded.data, expected);
-    }
+    let encoded = assert_resident_token_pack_round_trip(&first, &second);
     assert!(
         compute::classic_gpu_token_pack_dispatches_for_test() > 0,
         "gated Classic GPU token-pack route was not dispatched"

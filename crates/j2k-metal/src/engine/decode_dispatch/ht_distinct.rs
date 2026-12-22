@@ -6,133 +6,66 @@ use crate::metal_types::prelude::*;
 use super::{
     default_metal_ht_chunk_limits, encode_metal_ht_batches_with_zero_layouts_in_encoder,
     new_compute_command_encoder, new_shared_buffer, Buffer, CommandBufferRef, DirectStatusCheck,
-    Error, HtBatchInput, HtZeroLayout, J2kHtCleanupBatchJob, MetalRuntime, PreparedHtSubBand,
-    PreparedHtSubBandGroup,
+    Error, HtBatchInput, HtZeroLayout, J2kHtCleanupBatchJob, MetalRuntime,
 };
 
-#[cfg(target_os = "macos")]
-pub(in crate::engine) fn encode_distinct_ht_sub_bands_to_buffer_in_command_buffer(
-    runtime: &MetalRuntime,
-    command_buffer: &CommandBufferRef,
-    sub_bands: &[&PreparedHtSubBand],
-    output: &Buffer,
-) -> Result<(Vec<Buffer>, DirectStatusCheck), Error> {
-    let encoder = new_compute_command_encoder(command_buffer)?;
-    let result =
-        encode_distinct_ht_sub_bands_to_buffer_in_encoder(runtime, &encoder, sub_bands, output);
-    encoder.endEncoding();
-    result
+pub(in crate::engine) struct StackedHtBand<'a> {
+    pub(in crate::engine) cpu: crate::engine::HtCpuDecodeInput<'a>,
+    pub(in crate::engine) execution_owner:
+        &'a std::sync::Arc<crate::engine::PreparedHtExecutionOwner>,
+    pub(in crate::engine) zero_layout: Option<HtZeroLayout<'a>>,
 }
 
-#[cfg(target_os = "macos")]
-pub(in crate::engine) fn encode_distinct_ht_sub_bands_to_buffer_in_encoder(
+pub(in crate::engine) fn encode_stacked_ht_bands<'a>(
     runtime: &MetalRuntime,
-    encoder: &crate::metal_types::ComputeCommandEncoderRef,
-    sub_bands: &[&PreparedHtSubBand],
+    command: &CommandBufferRef,
+    encoder: Option<&crate::metal_types::ComputeCommandEncoderRef>,
+    bands: impl ExactSizeIterator<Item = StackedHtBand<'a>> + Clone,
     output: &Buffer,
+    length_error: &'static str,
 ) -> Result<(Vec<Buffer>, DirectStatusCheck), Error> {
-    let Some(first) = sub_bands.first() else {
-        let empty = new_shared_buffer(&runtime.device, 1)?;
-        return Ok((
-            crate::batch_allocation::try_vec_from_array(
-                [empty.clone()],
-                "J2K Metal empty HT retained buffer",
-            )?,
-            DirectStatusCheck::Ht {
-                buffer: empty,
-                len: 0,
-                dispatches: 0,
-                refinement_dispatches: 0,
-                source_indices: None,
-                recyclable_status: None,
-            },
-        ));
-    };
-    let per_instance_len = first.width as usize * first.height as usize;
-    let output_word_count = per_instance_len
-        .checked_mul(sub_bands.len())
-        .ok_or_else(|| Error::MetalKernel {
-            message: "HTJ2K MetalDirect distinct sub-band output length overflow".to_string(),
-        })?;
-    encode_distinct_ht_batches_to_buffer_in_encoder(
-        runtime,
-        encoder,
-        sub_bands
-            .iter()
-            .enumerate()
-            .map(|(index, sub_band)| DistinctHtBatch {
-                payload: sub_band.payload_source.as_ht_payload_source(),
-                jobs: &sub_band.jobs,
-                output_base: index * per_instance_len,
-                execution_owner: &sub_band.execution_owner,
-                zero_layout: None,
-            }),
-        output,
-        output_word_count,
-    )
-}
-
-#[cfg(target_os = "macos")]
-pub(in crate::engine) fn encode_distinct_ht_sub_band_groups_to_buffer_in_command_buffer(
-    runtime: &MetalRuntime,
-    command_buffer: &CommandBufferRef,
-    groups: &[&PreparedHtSubBandGroup],
-    output: &Buffer,
-) -> Result<(Vec<Buffer>, DirectStatusCheck), Error> {
-    let encoder = new_compute_command_encoder(command_buffer)?;
-    let result =
-        encode_distinct_ht_sub_band_groups_to_buffer_in_encoder(runtime, &encoder, groups, output);
-    encoder.endEncoding();
-    result
-}
-
-#[cfg(target_os = "macos")]
-pub(in crate::engine) fn encode_distinct_ht_sub_band_groups_to_buffer_in_encoder(
-    runtime: &MetalRuntime,
-    encoder: &crate::metal_types::ComputeCommandEncoderRef,
-    groups: &[&PreparedHtSubBandGroup],
-    output: &Buffer,
-) -> Result<(Vec<Buffer>, DirectStatusCheck), Error> {
-    let Some(first) = groups.first() else {
-        let empty = new_shared_buffer(&runtime.device, 1)?;
-        return Ok((
-            crate::batch_allocation::try_vec_from_array(
-                [empty.clone()],
-                "J2K Metal empty HT retained buffer",
-            )?,
-            DirectStatusCheck::Ht {
-                buffer: empty,
-                len: 0,
-                dispatches: 0,
-                refinement_dispatches: 0,
-                source_indices: None,
-                recyclable_status: None,
-            },
-        ));
-    };
-    let per_instance_len = first.total_coefficients;
-    let output_word_count =
-        per_instance_len
-            .checked_mul(groups.len())
+    let encode = |encoder: &crate::metal_types::ComputeCommandEncoderRef| {
+        let Some(first) = bands.clone().next() else {
+            let empty = new_shared_buffer(&runtime.device, 1)?;
+            return Ok((
+                crate::batch_allocation::try_vec_from_array(
+                    [empty.clone()],
+                    "J2K Metal empty HT retained buffer",
+                )?,
+                DirectStatusCheck::Ht {
+                    buffer: empty,
+                    len: 0,
+                    dispatches: 0,
+                    refinement_dispatches: 0,
+                    source_indices: None,
+                    recyclable_status: None,
+                },
+            ));
+        };
+        let stride = first.cpu.output_len;
+        let word_count = stride
+            .checked_mul(bands.len())
             .ok_or_else(|| Error::MetalKernel {
-                message: "HTJ2K MetalDirect distinct group output length overflow".to_string(),
+                message: length_error.to_string(),
             })?;
-    encode_distinct_ht_batches_to_buffer_in_encoder(
-        runtime,
-        encoder,
-        groups
-            .iter()
-            .enumerate()
-            .map(|(index, group)| DistinctHtBatch {
-                payload: group.payload_source.as_ht_payload_source(),
-                jobs: &group.jobs,
-                output_base: index * per_instance_len,
-                execution_owner: &group.execution_owner,
-                zero_layout: Some(group.zero_layout()),
-            }),
-        output,
-        output_word_count,
-    )
+        let batches = bands.enumerate().map(|(index, band)| DistinctHtBatch {
+            payload: band.cpu.payload_source.as_ht_payload_source(),
+            jobs: band.cpu.jobs,
+            output_base: index * stride,
+            execution_owner: band.execution_owner,
+            zero_layout: band.zero_layout,
+        });
+        encode_distinct_ht_batches_to_buffer_in_encoder(
+            runtime, encoder, batches, output, word_count,
+        )
+    };
+    if let Some(encoder) = encoder {
+        return encode(encoder);
+    }
+    let encoder = new_compute_command_encoder(command)?;
+    let result = encode(&encoder);
+    encoder.endEncoding();
+    result
 }
 
 #[cfg(target_os = "macos")]

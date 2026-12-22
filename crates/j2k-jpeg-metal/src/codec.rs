@@ -6,7 +6,6 @@ use crate::{batch, batch_allocation, Codec, Decoder, MetalDecodeRequest, MetalSe
 use j2k_core::{
     BackendRequest, DeviceSubmission, Downscale, ImageDecodeSubmit, PixelFormat, Rect,
     TileBatchDecodeDevice, TileBatchDecodeManyDevice, TileBatchDecodeSubmit,
-    TileRegionScaledDeviceDecodeRequest,
 };
 use j2k_jpeg::DecoderContext as CpuDecoderContext;
 
@@ -124,80 +123,13 @@ impl TileBatchDecodeSubmit for Codec {
     type DeviceSurface = Surface;
     type SubmittedSurface = batch::MetalSubmission;
 
-    fn submit_tile_to_device(
-        ctx: &mut Self::Context,
-        session: &mut Self::Session,
-        pool: &mut Self::Pool,
-        input: &[u8],
-        fmt: PixelFormat,
-        backend: BackendRequest,
-    ) -> Result<Self::SubmittedSurface, Self::Error> {
-        Self::submit_tile_request_to_device(
-            ctx,
-            session,
-            pool,
-            input,
-            MetalDecodeRequest::full(fmt, backend),
-        )
-    }
-
-    fn submit_tile_region_to_device(
-        ctx: &mut Self::Context,
-        session: &mut Self::Session,
-        pool: &mut Self::Pool,
-        input: &[u8],
-        fmt: PixelFormat,
-        roi: Rect,
-        backend: BackendRequest,
-    ) -> Result<Self::SubmittedSurface, Self::Error> {
-        Self::submit_tile_request_to_device(
-            ctx,
-            session,
-            pool,
-            input,
-            MetalDecodeRequest::region(fmt, roi, backend),
-        )
-    }
-
-    fn submit_tile_scaled_to_device(
-        ctx: &mut Self::Context,
-        session: &mut Self::Session,
-        pool: &mut Self::Pool,
-        input: &[u8],
-        fmt: PixelFormat,
-        scale: Downscale,
-        backend: BackendRequest,
-    ) -> Result<Self::SubmittedSurface, Self::Error> {
-        Self::submit_tile_request_to_device(
-            ctx,
-            session,
-            pool,
-            input,
-            MetalDecodeRequest::scaled(fmt, scale, backend),
-        )
-    }
-
-    fn submit_tile_region_scaled_to_device(
-        ctx: &mut Self::Context,
-        session: &mut Self::Session,
-        pool: &mut Self::Pool,
-        request: TileRegionScaledDeviceDecodeRequest<'_>,
-    ) -> Result<Self::SubmittedSurface, Self::Error> {
-        let TileRegionScaledDeviceDecodeRequest {
-            input,
-            fmt,
-            roi,
-            scale,
-            backend,
-        } = request;
-        Self::submit_tile_request_to_device(
-            ctx,
-            session,
-            pool,
-            input,
-            MetalDecodeRequest::region_scaled(fmt, roi, scale, backend),
-        )
-    }
+    j2k_core::forward_tile_submit_methods!(
+        |ctx, session, pool, input, fmt, backend, op| Self::submit_tile_request_to_device(ctx, session, pool, input, MetalDecodeRequest { fmt, op, backend });
+        full = crate::MetalDecodeOp::Full,
+        region = crate::MetalDecodeOp::Region,
+        scaled = crate::MetalDecodeOp::Scaled,
+        region_scaled = |roi, scale| crate::MetalDecodeOp::RegionScaled { roi, scale },
+    );
 }
 
 #[doc(hidden)]

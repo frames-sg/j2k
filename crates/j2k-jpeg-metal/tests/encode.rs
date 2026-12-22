@@ -1,76 +1,7 @@
 use j2k_core::CodecError;
 #[cfg(target_os = "macos")]
-use j2k_jpeg::DecodeRequest;
-use j2k_jpeg::{JpegBackend, JpegEncodeError, JpegSubsampling};
-
-struct EncodeClassificationCase {
-    error: JpegEncodeError,
-    unsupported: bool,
-    buffer_error: bool,
-}
-
-fn encode_classification_cases() -> Vec<EncodeClassificationCase> {
-    vec![
-        EncodeClassificationCase {
-            error: JpegEncodeError::EmptyDimensions,
-            unsupported: false,
-            buffer_error: true,
-        },
-        EncodeClassificationCase {
-            error: JpegEncodeError::DimensionsTooLarge {
-                width: 70_000,
-                height: 8,
-            },
-            unsupported: false,
-            buffer_error: true,
-        },
-        EncodeClassificationCase {
-            error: JpegEncodeError::SampleLength {
-                expected: 12,
-                actual: 8,
-            },
-            unsupported: false,
-            buffer_error: true,
-        },
-        EncodeClassificationCase {
-            error: JpegEncodeError::IncompatibleSubsampling {
-                subsampling: JpegSubsampling::Ybr420,
-                samples: "Gray8",
-            },
-            unsupported: true,
-            buffer_error: false,
-        },
-        EncodeClassificationCase {
-            error: JpegEncodeError::InvalidRestartInterval,
-            unsupported: false,
-            buffer_error: false,
-        },
-        EncodeClassificationCase {
-            error: JpegEncodeError::UnsupportedBackend {
-                backend: JpegBackend::Cpu,
-            },
-            unsupported: true,
-            buffer_error: false,
-        },
-        EncodeClassificationCase {
-            error: JpegEncodeError::SegmentTooLarge { name: "APP0" },
-            unsupported: false,
-            buffer_error: false,
-        },
-        EncodeClassificationCase {
-            error: JpegEncodeError::MissingHuffmanCode { symbol: 17 },
-            unsupported: false,
-            buffer_error: false,
-        },
-        EncodeClassificationCase {
-            error: JpegEncodeError::InternalInvariant {
-                reason: "entropy overflow",
-            },
-            unsupported: false,
-            buffer_error: false,
-        },
-    ]
-}
+use j2k_jpeg::{DecodeRequest, JpegBackend};
+use j2k_test_support::jpeg_encode_reference::encode_classification_cases;
 
 #[cfg(target_os = "macos")]
 fn should_run_metal_runtime() -> bool {

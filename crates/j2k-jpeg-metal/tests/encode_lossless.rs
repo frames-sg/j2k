@@ -5,12 +5,13 @@
 #![cfg(target_os = "macos")]
 
 use j2k_core::PixelFormat;
-use j2k_jpeg::{
-    encode_jpeg_lossless, JpegBackend, JpegEncodeError, JpegLosslessEncodeOptions,
-    JpegLosslessSamples,
-};
+use j2k_jpeg::{JpegBackend, JpegEncodeError, JpegLosslessEncodeOptions};
 use j2k_jpeg_metal::{
     encode_jpeg_lossless_from_metal_buffer, Error, JpegLosslessMetalEncodeTile, MetalBackendSession,
+};
+use j2k_test_support::jpeg_encode_reference::{
+    cpu_encode_lossless as cpu_encode, lossless_components as components,
+    lossless_samples as samples,
 };
 
 fn should_run_metal_runtime() -> bool {
@@ -47,14 +48,6 @@ fn device_image(values: &[u16], width: u32, components: usize, wide: bool) -> De
     }
 }
 
-fn components(format: PixelFormat) -> usize {
-    if matches!(format, PixelFormat::Gray8 | PixelFormat::Gray16) {
-        1
-    } else {
-        3
-    }
-}
-
 fn metal_encode(
     session: &MetalBackendSession,
     format: PixelFormat,
@@ -83,58 +76,10 @@ fn metal_encode(
     Ok(encoded.data)
 }
 
-fn cpu_encode(
-    format: PixelFormat,
-    (width, height): (u32, u32),
-    values: &[u16],
-    options: JpegLosslessEncodeOptions,
-) -> Vec<u8> {
-    let narrow: Vec<u8> = values
-        .iter()
-        .map(|&value| u8::try_from(value).unwrap_or(u8::MAX))
-        .collect();
-    let samples = match format {
-        PixelFormat::Gray8 => JpegLosslessSamples::Gray8 {
-            data: &narrow,
-            width,
-            height,
-        },
-        PixelFormat::Rgb8 => JpegLosslessSamples::Rgb8 {
-            data: &narrow,
-            width,
-            height,
-        },
-        PixelFormat::Gray16 => JpegLosslessSamples::Gray16 {
-            data: values,
-            width,
-            height,
-        },
-        _ => JpegLosslessSamples::Rgb16 {
-            data: values,
-            width,
-            height,
-        },
-    };
-    let mut cpu = options;
-    cpu.backend = JpegBackend::Cpu;
-    encode_jpeg_lossless(samples, cpu).expect("CPU encode").data
-}
-
 /// Format, precision, predictor, point transform, restart rows, dimensions.
 type Case = (PixelFormat, u8, u8, u8, Option<u16>, (u32, u32));
 
 /// Noise, ramps, and steps, so every category and code-word boundary occurs.
-fn samples(count: usize, precision: u8, seed: u32) -> Vec<u16> {
-    let max = (1_u32 << precision) - 1;
-    (0..u32::try_from(count).expect("sample count"))
-        .map(|i| {
-            let value = (i.wrapping_add(seed).wrapping_mul(2_654_435_761) >> 9) % 53
-                + i * 7 % (max / 4 + 1)
-                + (i / 5 % 6) * (max / 8);
-            u16::try_from(value.min(max)).expect("sample")
-        })
-        .collect()
-}
 
 #[test]
 fn metal_lossless_encode_matches_cpu_encode() {

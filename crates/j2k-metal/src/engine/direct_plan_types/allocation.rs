@@ -365,9 +365,7 @@ fn include_classic_group(
     retained.include_host_capacity::<u8>(group.coded_data.capacity())?;
     retained.include_host_capacity::<J2kClassicCleanupBatchJob>(group.jobs.capacity())?;
     retained.include_host_capacity::<J2kClassicSegment>(group.segments.capacity())?;
-    retained.include_host_capacity::<super::PreparedClassicSubBandGroupMember>(
-        group.members.capacity(),
-    )?;
+    retained.include_host_capacity::<super::PreparedBandGroupMember>(group.members.capacity())?;
     retained.include_classic_tier1_inputs(
         &group.tier1_inputs,
         &group.coded_data,
@@ -391,8 +389,7 @@ fn include_ht_group(
 ) -> Result<(), &'static str> {
     include_ht_payload_source(retained, &group.payload_source)?;
     retained.include_host_capacity::<J2kHtCleanupBatchJob>(group.jobs.capacity())?;
-    retained
-        .include_host_capacity::<super::PreparedHtSubBandGroupMember>(group.members.capacity())?;
+    retained.include_host_capacity::<super::PreparedBandGroupMember>(group.members.capacity())?;
     retained
         .include_host_capacity::<crate::engine::abi::J2kZeroRect>(group.zero_rects.capacity())?;
     retained.include_host_bytes(size_of::<PreparedHtExecutionOwner>() + 2 * size_of::<usize>())

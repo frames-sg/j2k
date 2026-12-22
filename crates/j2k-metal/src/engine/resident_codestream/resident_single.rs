@@ -3,10 +3,13 @@
 #[cfg(target_os = "macos")]
 use crate::metal_types::prelude::*;
 
+use super::packet_descriptors::{
+    PacketAllocationCounts, PacketDescriptors, PacketLayout, PacketSource,
+};
 use super::{
     codestream_progression_order_code, copied_slice_buffer, dispatch_single_thread,
     lossless_codestream_assembly_capacity, new_command_buffer, new_compute_command_encoder,
-    new_private_buffer, new_shared_buffer, packet_tree_node_count, size_of, split_u64_words,
+    new_private_buffer, new_shared_buffer, packet_tree_node_count, size_of,
     wait_resident_lossless_codestream, with_runtime_for_session, zeroed_shared_buffer, Error,
     J2kCodestreamAssemblyStatus, J2kLosslessCodestreamAssemblyJob,
     J2kLosslessCodestreamAssemblyParams, J2kLosslessCodestreamBlockCodingMode, J2kPacketBlock,
@@ -70,20 +73,6 @@ struct ResidentPacketTopology {
     max_tree_nodes: usize,
 }
 
-struct ResidentPacketDescriptors {
-    descriptors: Vec<J2kPacketDescriptor>,
-    state_blocks: Vec<J2kPacketStateBlock>,
-}
-
-struct ResidentPacketAllocationCounts {
-    resolutions: usize,
-    subbands: usize,
-    blocks: usize,
-    unique_states: usize,
-    state_blocks: usize,
-    descriptors: usize,
-}
-
 #[cfg(target_os = "macos")]
 fn resident_job_packet_block_count(
     tier2_prefix: &str,
@@ -125,7 +114,7 @@ fn resident_job_packet_block_count(
 fn resident_packet_allocation_counts(
     tier2_prefix: &str,
     job: J2kResidentPacketizationEncodeJob<'_>,
-) -> Result<ResidentPacketAllocationCounts, Error> {
+) -> Result<PacketAllocationCounts, Error> {
     let subbands = crate::batch_allocation::checked_count_sum(
         job.resolutions
             .iter()
@@ -149,57 +138,15 @@ fn resident_packet_allocation_counts(
             )
             .map_err(Error::from)
         })?;
-    let mut unique_states = 0usize;
-    let mut state_blocks = 0usize;
-    for (index, descriptor) in job.packet_descriptors.iter().enumerate() {
-        if job.packet_descriptors[..index]
-            .iter()
-            .any(|previous| previous.state_index == descriptor.state_index)
-        {
-            continue;
-        }
-        unique_states = crate::batch_allocation::checked_count_sum(
-            [unique_states, 1],
-            "J2K Metal resident single packet states",
-        )?;
-        state_blocks = crate::batch_allocation::checked_count_sum(
-            [
-                state_blocks,
-                resident_job_packet_block_count(tier2_prefix, job, descriptor.packet_index)?,
-            ],
-            "J2K Metal resident single state blocks",
-        )?;
-    }
-    Ok(ResidentPacketAllocationCounts {
-        resolutions: job.resolutions.len(),
+    PacketAllocationCounts::new(
+        job.resolutions.len(),
         subbands,
         blocks,
-        unique_states,
-        state_blocks,
-        descriptors: job.packet_descriptors.len(),
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn resident_packet_allocation_requests(
-    counts: &ResidentPacketAllocationCounts,
-) -> [crate::batch_allocation::BatchMetadataRequest; 6] {
-    [
-        crate::batch_allocation::BatchMetadataRequest::of::<J2kPacketResolution>(
-            counts.resolutions,
-        ),
-        crate::batch_allocation::BatchMetadataRequest::of::<J2kPacketSubband>(counts.subbands),
-        crate::batch_allocation::BatchMetadataRequest::of::<J2kResidentPacketBlock>(counts.blocks),
-        crate::batch_allocation::BatchMetadataRequest::of::<(u32, u32, usize)>(
-            counts.unique_states,
-        ),
-        crate::batch_allocation::BatchMetadataRequest::of::<J2kPacketStateBlock>(
-            counts.state_blocks,
-        ),
-        crate::batch_allocation::BatchMetadataRequest::of::<J2kPacketDescriptor>(
-            counts.descriptors,
-        ),
-    ]
+        0,
+        job.packet_descriptors,
+        PacketSource::Resident(tier2_prefix),
+        |index| resident_job_packet_block_count(tier2_prefix, job, index),
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -211,9 +158,9 @@ fn build_resident_packet_topology<T: ResidentLosslessTier1Metal>(
     tier1: &T,
     job: J2kResidentPacketizationEncodeJob<'_>,
     budget: &mut crate::batch_allocation::BatchMetadataBudget,
-    counts: &ResidentPacketAllocationCounts,
+    counts: &PacketAllocationCounts,
 ) -> Result<ResidentPacketTopology, Error> {
-    if tier1.batch_job_count() != tier1.code_block_count() {
+    if tier1.buffers().batch_jobs.len() != tier1.buffers().code_blocks.len() {
         return Err(Error::MetalKernel {
             message: format!(
                 "{}Tier-2 Metal resident packetization Tier-1 table mismatch",
@@ -274,7 +221,7 @@ fn build_resident_packet_topology<T: ResidentLosslessTier1Metal>(
                             T::TIER2_PREFIX
                         ),
                     })?;
-            if code_block_end > tier1.batch_job_count() {
+            if code_block_end > tier1.buffers().batch_jobs.len() {
                 return Err(Error::MetalKernel {
                     message: format!(
                         "{}Tier-2 Metal resident packet code-block range out of bounds",
@@ -359,180 +306,6 @@ fn build_resident_packet_topology<T: ResidentLosslessTier1Metal>(
 #[cfg(target_os = "macos")]
 #[expect(
     clippy::too_many_lines,
-    reason = "single-pass descriptor construction keeps packet state offsets consistent"
-)]
-fn build_resident_packet_descriptors<T: ResidentLosslessTier1Metal>(
-    job: J2kResidentPacketizationEncodeJob<'_>,
-    resolutions: &[J2kPacketResolution],
-    subbands: &[J2kPacketSubband],
-    resident_blocks: &[J2kResidentPacketBlock],
-    budget: &mut crate::batch_allocation::BatchMetadataBudget,
-    counts: &ResidentPacketAllocationCounts,
-) -> Result<ResidentPacketDescriptors, Error> {
-    let mut state_block_offsets = budget.try_vec(
-        counts.unique_states,
-        "J2K Metal resident single packet state offsets",
-    )?;
-    let mut state_blocks = budget.try_vec(
-        counts.state_blocks,
-        "J2K Metal resident single packet state blocks",
-    )?;
-    let mut descriptors = budget.try_vec(
-        counts.descriptors,
-        "J2K Metal resident single packet descriptors",
-    )?;
-    for descriptor in job.packet_descriptors {
-        let packet_index =
-            usize::try_from(descriptor.packet_index).map_err(|_| Error::MetalKernel {
-                message: format!(
-                    "{}Tier-2 Metal resident packet descriptor packet index exceeds usize",
-                    T::TIER2_PREFIX
-                ),
-            })?;
-        let resolution = resolutions
-            .get(packet_index)
-            .ok_or_else(|| Error::MetalKernel {
-                message: format!(
-                    "{}Tier-2 Metal resident packet descriptor packet index out of range",
-                    T::TIER2_PREFIX
-                ),
-            })?;
-        let subband_start =
-            usize::try_from(resolution.subband_offset).map_err(|_| Error::MetalKernel {
-                message: format!(
-                    "{}Tier-2 Metal resident packet descriptor subband offset exceeds usize",
-                    T::TIER2_PREFIX
-                ),
-            })?;
-        let subband_count =
-            usize::try_from(resolution.subband_count).map_err(|_| Error::MetalKernel {
-                message: format!(
-                    "{}Tier-2 Metal resident packet descriptor subband count exceeds usize",
-                    T::TIER2_PREFIX
-                ),
-            })?;
-        let subband_end =
-            subband_start
-                .checked_add(subband_count)
-                .ok_or_else(|| Error::MetalKernel {
-                    message: format!(
-                        "{}Tier-2 Metal resident packet descriptor subband range overflow",
-                        T::TIER2_PREFIX
-                    ),
-                })?;
-        if subband_end > subbands.len() {
-            return Err(Error::MetalKernel {
-                message: format!(
-                    "{}Tier-2 Metal resident packet descriptor subband range out of bounds",
-                    T::TIER2_PREFIX
-                ),
-            });
-        }
-        let mut packet_block_count = 0usize;
-        for subband in &subbands[subband_start..subband_end] {
-            packet_block_count = packet_block_count
-                .checked_add(usize::try_from(subband.block_count).map_err(|_| {
-                    Error::MetalKernel {
-                        message: format!(
-                            "{}Tier-2 Metal resident packet descriptor block count exceeds usize",
-                            T::TIER2_PREFIX
-                        ),
-                    }
-                })?)
-                .ok_or_else(|| Error::MetalKernel {
-                    message: format!(
-                        "{}Tier-2 Metal resident packet descriptor block count overflow",
-                        T::TIER2_PREFIX
-                    ),
-                })?;
-        }
-
-        let (state_block_offset, existing_count) = if let Some(&(_, offset, count)) =
-            state_block_offsets
-                .iter()
-                .find(|(state_index, _, _)| *state_index == descriptor.state_index)
-        {
-            (offset, count)
-        } else {
-            let offset = u32::try_from(state_blocks.len()).map_err(|_| Error::MetalKernel {
-                message: format!(
-                    "{}Tier-2 Metal resident packet state block offset exceeds u32",
-                    T::TIER2_PREFIX
-                ),
-            })?;
-            for subband in &subbands[subband_start..subband_end] {
-                let block_start =
-                    usize::try_from(subband.block_offset).map_err(|_| Error::MetalKernel {
-                        message: format!(
-                            "{}Tier-2 Metal resident packet state block offset exceeds usize",
-                            T::TIER2_PREFIX
-                        ),
-                    })?;
-                let block_count =
-                    usize::try_from(subband.block_count).map_err(|_| Error::MetalKernel {
-                        message: format!(
-                            "{}Tier-2 Metal resident packet state block count exceeds usize",
-                            T::TIER2_PREFIX
-                        ),
-                    })?;
-                let block_end =
-                    block_start
-                        .checked_add(block_count)
-                        .ok_or_else(|| Error::MetalKernel {
-                            message: format!(
-                                "{}Tier-2 Metal resident packet state block range overflow",
-                                T::TIER2_PREFIX
-                            ),
-                        })?;
-                if block_end > resident_blocks.len() {
-                    return Err(Error::MetalKernel {
-                        message: format!(
-                            "{}Tier-2 Metal resident packet state block range out of bounds",
-                            T::TIER2_PREFIX
-                        ),
-                    });
-                }
-                for block in &resident_blocks[block_start..block_end] {
-                    state_blocks.push(J2kPacketStateBlock {
-                        previously_included: block.previously_included,
-                        l_block: block.l_block,
-                    });
-                }
-            }
-            state_block_offsets.push((descriptor.state_index, offset, packet_block_count));
-            (offset, packet_block_count)
-        };
-        if existing_count != packet_block_count {
-            return Err(Error::MetalKernel {
-                message: format!(
-                    "{}Tier-2 Metal resident packet descriptor state layout mismatch",
-                    T::TIER2_PREFIX
-                ),
-            });
-        }
-
-        let (precinct_lo, precinct_hi) = split_u64_words(descriptor.precinct);
-        descriptors.push(J2kPacketDescriptor {
-            packet_index: descriptor.packet_index,
-            state_index: descriptor.state_index,
-            layer: u32::from(descriptor.layer),
-            resolution: descriptor.resolution,
-            component: u32::from(descriptor.component),
-            precinct_lo,
-            precinct_hi,
-            state_block_offset,
-        });
-    }
-
-    Ok(ResidentPacketDescriptors {
-        descriptors,
-        state_blocks,
-    })
-}
-
-#[cfg(target_os = "macos")]
-#[expect(
-    clippy::too_many_lines,
     reason = "resident planning keeps derived capacities and buffer layouts co-located"
 )]
 fn plan_resident_single<T: ResidentLosslessTier1Metal>(
@@ -544,23 +317,31 @@ fn plan_resident_single<T: ResidentLosslessTier1Metal>(
     let mut budget = crate::batch_allocation::BatchMetadataBudget::new(
         "J2K Metal resident single packet metadata",
     );
-    budget.preflight(&resident_packet_allocation_requests(&counts))?;
+    budget.preflight(&counts.requests::<J2kResidentPacketBlock>())?;
     let ResidentPacketTopology {
         resolutions,
         subbands,
         resident_blocks,
         max_tree_nodes,
     } = build_resident_packet_topology(tier1, job, &mut budget, &counts)?;
-    let ResidentPacketDescriptors {
+    let PacketDescriptors {
         descriptors,
         state_blocks,
-    } = build_resident_packet_descriptors::<T>(
-        job,
-        &resolutions,
-        &subbands,
-        &resident_blocks,
+    } = PacketLayout {
+        resolutions: &resolutions,
+        subbands: &subbands,
+        blocks: &resident_blocks,
+    }
+    .build_descriptors(
+        job.packet_descriptors,
         &mut budget,
-        &counts,
+        counts.unique_states,
+        counts.state_blocks,
+        PacketSource::Resident(T::TIER2_PREFIX),
+        |block| J2kPacketStateBlock {
+            previously_included: block.previously_included,
+            l_block: block.l_block,
+        },
     )?;
 
     let header_capacity = resident_blocks
@@ -575,7 +356,8 @@ fn plan_resident_single<T: ResidentLosslessTier1Metal>(
             ),
         })?;
     let output_capacity = tier1
-        .output_capacity_total()
+        .buffers()
+        .output_capacity_total
         .checked_add(
             header_capacity
                 .checked_mul(descriptors.len().max(resolutions.len()).max(1))
@@ -678,7 +460,7 @@ fn plan_resident_single<T: ResidentLosslessTier1Metal>(
                 T::TIER2_PREFIX
             ),
         })?,
-        tier1_job_count: u32::try_from(tier1.batch_job_count()).map_err(|_| {
+        tier1_job_count: u32::try_from(tier1.buffers().batch_jobs.len()).map_err(|_| {
             Error::MetalKernel {
                 message: format!(
                     "{}Tier-2 Metal resident packet Tier-1 job count exceeds u32",
@@ -771,8 +553,8 @@ fn submit_resident_single_plan<T: ResidentLosslessTier1Metal>(
         let encoder = new_compute_command_encoder(&command_buffer)?;
         encoder.setComputePipelineState(T::packet_block_prepare_pipeline(runtime.encode()?));
         encoder.set_buffer(0, Some(&resident_block_buffer), 0);
-        encoder.set_buffer(1, Some(tier1.job_buffer()), 0);
-        encoder.set_buffer(2, Some(tier1.status_buffer()), 0);
+        encoder.set_buffer(1, Some(&tier1.buffers().job_buffer), 0);
+        encoder.set_buffer(2, Some(&tier1.buffers().status_buffer), 0);
         encoder.set_buffer(3, Some(&packet_block_buffer), 0);
         encoder.set_bytes::<J2kResidentPacketBlockParams>(4, &resident_block_params);
         encoder.dispatch_threads(
@@ -793,7 +575,7 @@ fn submit_resident_single_plan<T: ResidentLosslessTier1Metal>(
     encoder.set_buffer(0, Some(&resolution_buffer), 0);
     encoder.set_buffer(1, Some(&subband_buffer), 0);
     encoder.set_buffer(2, Some(&packet_block_buffer), 0);
-    encoder.set_buffer(3, Some(tier1.output_buffer()), 0);
+    encoder.set_buffer(3, Some(&tier1.buffers().output_buffer), 0);
     encoder.set_buffer(4, Some(&output_buffer), 0);
     encoder.set_buffer(5, Some(&header_buffer), 0);
     encoder.set_buffer(6, Some(&scratch_buffer), 0);
@@ -825,8 +607,8 @@ fn submit_resident_single_plan<T: ResidentLosslessTier1Metal>(
         command_buffer,
         retained_command_buffers: crate::batch_allocation::try_vec_from_array(
             [
-                tier1.prepare_command_buffer().clone(),
-                tier1.tier1_command_buffer().clone(),
+                tier1.buffers().prepare_command_buffer.clone(),
+                tier1.buffers().tier1_command_buffer.clone(),
             ],
             "J2K Metal resident single retained command buffers",
         )?,
@@ -842,9 +624,9 @@ fn submit_resident_single_plan<T: ResidentLosslessTier1Metal>(
                 header_buffer,
                 scratch_buffer,
                 status_buffer,
-                tier1.output_buffer().clone(),
-                tier1.status_buffer().clone(),
-                tier1.job_buffer().clone(),
+                tier1.buffers().output_buffer.clone(),
+                tier1.buffers().status_buffer.clone(),
+                tier1.buffers().job_buffer.clone(),
             ],
             "J2K Metal resident single retained buffers",
         )?,
@@ -906,7 +688,7 @@ mod tests {
             + size_of::<(u32, u32, usize)>()
             + size_of::<J2kPacketStateBlock>()
             + 2 * size_of::<J2kPacketDescriptor>();
-        let requests = resident_packet_allocation_requests(&counts);
+        let requests = counts.requests::<J2kResidentPacketBlock>();
         crate::batch_allocation::BatchMetadataBudget::with_cap(
             "J2K Metal resident single packet metadata",
             exact_cap,

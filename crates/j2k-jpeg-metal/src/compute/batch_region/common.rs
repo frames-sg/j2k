@@ -333,13 +333,14 @@ pub(in crate::compute) fn region_plane_buffers(
     batch_scratch: &mut MetalBatchScratch,
     device: &Device,
     keys: &FastScratchKeys,
-    plan: RegionScaledBatchPlan,
+    luma_len: usize,
+    chroma_len: usize,
     tile_count: usize,
 ) -> Result<(Buffer, Buffer, Buffer), Error> {
     Ok((
-        batch_scratch.private_buffer(device, keys.y, plan.y_len * tile_count)?,
-        batch_scratch.private_buffer(device, keys.cb, plan.chroma_len * tile_count)?,
-        batch_scratch.private_buffer(device, keys.cr, plan.chroma_len * tile_count)?,
+        batch_scratch.private_buffer(device, keys.y, luma_len * tile_count)?,
+        batch_scratch.private_buffer(device, keys.cb, chroma_len * tile_count)?,
+        batch_scratch.private_buffer(device, keys.cr, chroma_len * tile_count)?,
     ))
 }
 

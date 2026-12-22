@@ -3,24 +3,24 @@
 use super::{
     checked_batch_len, checked_command_buffer, checked_compute_command_encoder,
     code_block_len_from_exp, commit_and_wait, dispatch_projected_bands_with_runtime,
-    dispatch_projection_threads, dwt97_batch_blocks_buffer, dwt97_codeblock_batch_blocks_buffer,
-    dwt97_codeblock_output_buffers, dwt97_codeblock_output_transfer_bytes,
-    dwt97_codeblock_output_transfer_count, dwt97_quantize_inv_delta, private_f32_buffer,
-    projection_batch_output_buffers, projection_batch_output_transfer_bytes,
-    projection_batch_output_transfer_count, projection_batch_private_output_buffers,
-    read_prequantized_97_codeblock_outputs, read_projected_batch_outputs, staged_threads_per_group,
-    try_transcode_vec_with_capacity, u32_param, validate_codeblock_projection_allocations,
-    validate_dwt97_batch_geometry, validate_dwt97_codeblock_batch_geometry,
-    validate_float_projection_allocations, validate_grid, validate_htj2k97_codeblock_options,
-    validate_resident_dct_handoffs_for_dwt97_jobs, validate_resident_dct_handoffs_for_htj2k_jobs,
-    validate_resident_dwt_handoffs_for_dwt97_jobs, validate_resident_dwt_handoffs_for_htj2k_jobs,
-    Buffer, CommandBufferRef, ComputeCommandEncoderRef, ComputePipelineState,
-    Dct97ColumnLiftParams, Dct97IdctRowLiftParams, Dct97PlaneParams, Dct97QuantizeCodeblocksParams,
-    DctGridToDwt53Job, DctGridToDwt97Job, DctGridToHtj2k97CodeBlockJob, Dwt53TwoDimensional,
-    Dwt97BatchStageTimings, Dwt97CodeBlockOutputBuffers, Dwt97TwoDimensional,
-    Htj2k97CodeBlockOptions, Instant, J2kSubBandType, MetalRuntime, MetalTranscodeError,
-    MetalTranscodeSession, PrequantizedHtj2k97Component, ProjectionBatchOutputBuffers,
-    ProjectionBatchShape, ProjectionJob, SparseDwt53WeightRows, TranscodeComputeEncoderExt,
+    dispatch_projection_threads, dwt97_batch_blocks_buffer, dwt97_codeblock_output_buffers,
+    dwt97_codeblock_output_transfer_bytes, dwt97_codeblock_output_transfer_count,
+    dwt97_quantize_inv_delta, private_f32_buffer, projection_batch_output_buffers,
+    projection_batch_output_transfer_bytes, projection_batch_output_transfer_count,
+    projection_batch_private_output_buffers, read_prequantized_97_codeblock_outputs,
+    read_projected_batch_outputs, staged_threads_per_group, try_transcode_vec_with_capacity,
+    u32_param, validate_codeblock_projection_allocations, validate_dwt97_batch_geometry,
+    validate_dwt97_codeblock_batch_geometry, validate_float_projection_allocations, validate_grid,
+    validate_htj2k97_codeblock_options, validate_resident_dct_handoffs_for_dwt97_jobs,
+    validate_resident_dct_handoffs_for_htj2k_jobs, validate_resident_dwt_handoffs_for_dwt97_jobs,
+    validate_resident_dwt_handoffs_for_htj2k_jobs, Buffer, CommandBufferRef,
+    ComputeCommandEncoderRef, ComputePipelineState, Dct97ColumnLiftParams, Dct97IdctRowLiftParams,
+    Dct97PlaneParams, Dct97QuantizeCodeblocksParams, DctGridToDwt53Job, DctGridToDwt97Job,
+    DctGridToHtj2k97CodeBlockJob, Dwt53TwoDimensional, Dwt97BatchStageTimings,
+    Dwt97CodeBlockOutputBuffers, Dwt97TwoDimensional, Htj2k97CodeBlockOptions, Instant,
+    J2kSubBandType, MetalRuntime, MetalTranscodeError, MetalTranscodeSession,
+    PrequantizedHtj2k97Component, ProjectionBatchOutputBuffers, ProjectionBatchShape,
+    ProjectionJob, SparseDwt53WeightRows, TranscodeComputeEncoderExt,
     DWT97_STAGED_COLUMNS_PER_GROUP, DWT97_STAGED_MAX_AXIS, DWT97_STAGED_ROWS_PER_GROUP,
     METAL_DCT53_UNSUPPORTED_GRID, METAL_DCT97_UNSUPPORTED_GRID,
 };
@@ -327,7 +327,7 @@ pub(super) fn dispatch_dct_grid_to_dwt97_batch_with_runtime(
     let mut timings = Dwt97BatchStageTimings::default();
 
     let pack_upload_start = Instant::now();
-    let blocks = dwt97_batch_blocks_buffer(&runtime.device, jobs)?;
+    let blocks = dwt97_batch_blocks_buffer(&runtime.device, jobs.iter().map(|job| job.blocks))?;
     let workspace = Dwt97Workspace::new(runtime, shape)?;
     let output_buffers =
         projection_batch_output_buffers(runtime, shape, METAL_DCT97_UNSUPPORTED_GRID)?;
@@ -374,7 +374,7 @@ pub(super) fn dispatch_dct_grid_to_htj2k97_codeblock_batch_with_runtime(
     let mut timings = Dwt97BatchStageTimings::default();
 
     let pack_upload_start = Instant::now();
-    let blocks = dwt97_codeblock_batch_blocks_buffer(&runtime.device, jobs)?;
+    let blocks = dwt97_batch_blocks_buffer(&runtime.device, jobs.iter().map(|job| job.blocks))?;
     let workspace = Dwt97Workspace::new(runtime, shape)?;
     let band_buffers =
         projection_batch_private_output_buffers(runtime, shape, METAL_DCT97_UNSUPPORTED_GRID)?;

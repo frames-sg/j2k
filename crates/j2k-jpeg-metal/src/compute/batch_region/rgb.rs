@@ -3,6 +3,9 @@
 use crate::metal_types::prelude::*;
 use objc2_metal::MTLCommandBuffer;
 
+use super::super::batch_support::{
+    merge_grouped_surface_results, pending_surface_group_completion_budget,
+};
 use super::super::scratch_pool::BatchScratchLease;
 use super::super::{
     batch, batch_entropy_buffers, batch_output_buffer_or_new, bind_three_plane_pack, checked_u32,
@@ -69,32 +72,6 @@ fn copy_restart_region_scaled_results_to_output<P: FastRegionScaledMetal>(
 }
 
 #[cfg(target_os = "macos")]
-pub(in crate::compute) fn try_decode_fast444_region_scaled_rgb_batch_to_surfaces(
-    runtime: &MetalRuntime,
-    requests: &[batch::QueuedRequest],
-    packets: &[BatchedFastPacket<'_>],
-) -> Result<Option<Vec<Result<Surface, Error>>>, Error> {
-    try_decode_fast_subsampled_region_scaled_rgb_batch_to_surfaces_with_output::<JpegFast444PacketV1>(
-        runtime, requests, packets, None,
-    )
-}
-
-#[cfg(target_os = "macos")]
-pub(in crate::compute) fn try_decode_fast444_region_scaled_rgb_batch_to_surfaces_into_output(
-    runtime: &MetalRuntime,
-    requests: &[batch::QueuedRequest],
-    packets: &[BatchedFastPacket<'_>],
-    output: &crate::MetalBatchOutputBuffer,
-) -> Result<Option<Vec<Result<Surface, Error>>>, Error> {
-    try_decode_fast_subsampled_region_scaled_rgb_batch_to_surfaces_with_output::<JpegFast444PacketV1>(
-        runtime,
-        requests,
-        packets,
-        Some(output),
-    )
-}
-
-#[cfg(target_os = "macos")]
 pub(in crate::compute) fn fast444_region_scaled_rgb_output_shape(
     packet: &JpegFast444PacketV1,
     roi: Rect,
@@ -112,32 +89,6 @@ pub(in crate::compute) fn fast444_region_scaled_rgb_output_shape(
     let out_stride = out_dims.0 as usize * PixelFormat::Rgb8.bytes_per_pixel();
     let out_tile_len = out_stride * out_dims.1 as usize;
     Some((out_dims, out_stride, out_tile_len))
-}
-
-#[cfg(target_os = "macos")]
-pub(in crate::compute) fn try_decode_fast420_region_scaled_rgb_batch_to_surfaces(
-    runtime: &MetalRuntime,
-    requests: &[batch::QueuedRequest],
-    packets: &[BatchedFastPacket<'_>],
-) -> Result<Option<Vec<Result<Surface, Error>>>, Error> {
-    try_decode_fast420_region_scaled_rgb_batch_to_surfaces_with_output(
-        runtime, requests, packets, None,
-    )
-}
-
-#[cfg(target_os = "macos")]
-pub(in crate::compute) fn try_decode_fast420_region_scaled_rgb_batch_to_surfaces_into_output(
-    runtime: &MetalRuntime,
-    requests: &[batch::QueuedRequest],
-    packets: &[BatchedFastPacket<'_>],
-    output: &crate::MetalBatchOutputBuffer,
-) -> Result<Option<Vec<Result<Surface, Error>>>, Error> {
-    try_decode_fast420_region_scaled_rgb_batch_to_surfaces_with_output(
-        runtime,
-        requests,
-        packets,
-        Some(output),
-    )
 }
 
 #[cfg(target_os = "macos")]
@@ -348,7 +299,8 @@ fn try_submit_compatible_region_scaled_rgb_batch<'runtime, P: FastRegionScaledMe
         &mut batch_scratch,
         &runtime.device,
         &P::REGION_SCALED_KEYS,
-        shape.plan,
+        shape.plan.y_len,
+        shape.plan.chroma_len,
         shape.tile_count,
     )?;
     let out_buffer = batch_output_buffer_or_new(
@@ -481,7 +433,7 @@ impl Drop for PendingRegionScaledRgbBatch<'_> {
     }
 }
 
-fn try_decode_fast420_region_scaled_rgb_batch_to_surfaces_with_output(
+pub(in crate::compute) fn try_decode_fast420_region_scaled_rgb_batch_to_surfaces_with_output(
     runtime: &MetalRuntime,
     requests: &[batch::QueuedRequest],
     packets: &[BatchedFastPacket<'_>],
@@ -506,18 +458,13 @@ impl PendingRegionScaledRgbGroup<'_> {
         merged_results: &mut [Option<Result<Surface, Error>>],
         external_live_bytes: usize,
     ) -> Result<(), Error> {
-        let mut completion_budget =
-            crate::batch_allocation::BatchMetadataBudget::with_external_live(
-                "JPEG Metal pending region-scaled RGB completion",
-                external_live_bytes,
-            );
-        completion_budget.account_capacity::<usize>(self.indices.capacity())?;
-        completion_budget.account_capacity::<batch::QueuedRequest>(self.requests.capacity())?;
-        batch::stamp_execution_owner_baseline(
+        let completion_budget = pending_surface_group_completion_budget(
+            "JPEG Metal pending region-scaled RGB completion",
+            external_live_bytes,
+            self.indices.capacity(),
+            self.requests.capacity(),
             &mut self.requests,
-            0,
-            completion_budget.live_bytes(),
-        );
+        )?;
         let plan = self.pending.shape.plan;
         let group_results = self.pending.finish(&self.requests, None)?;
         if let Some(output) = output {
@@ -532,20 +479,14 @@ impl PendingRegionScaledRgbGroup<'_> {
             )? {
                 merged_results[original_index] = Some(result);
             }
-        } else {
-            if group_results.len() != self.indices.len() {
-                return Err(Error::MetalKernel {
-                    message: format!(
-                        "JPEG Metal grouped {} region scaled buffer result count mismatch",
-                        P::FAMILY_NAME
-                    ),
-                });
-            }
-            for (original_index, result) in self.indices.into_iter().zip(group_results) {
-                merged_results[original_index] = Some(result);
-            }
+            return Ok(());
         }
-        Ok(())
+        merge_grouped_surface_results(self.indices, group_results, merged_results, || {
+            format!(
+                "JPEG Metal grouped {} region scaled buffer result count mismatch",
+                P::FAMILY_NAME
+            )
+        })
     }
 }
 
@@ -707,33 +648,7 @@ fn try_decode_grouped_fast_subsampled_region_scaled_rgb_batch_to_surfaces_with_o
     Ok(Some(results))
 }
 
-#[cfg(target_os = "macos")]
-pub(in crate::compute) fn try_decode_fast422_region_scaled_rgb_batch_to_surfaces(
-    runtime: &MetalRuntime,
-    requests: &[batch::QueuedRequest],
-    packets: &[BatchedFastPacket<'_>],
-) -> Result<Option<Vec<Result<Surface, Error>>>, Error> {
-    try_decode_fast422_region_scaled_rgb_batch_to_surfaces_with_output(
-        runtime, requests, packets, None,
-    )
-}
-
-#[cfg(target_os = "macos")]
-pub(in crate::compute) fn try_decode_fast422_region_scaled_rgb_batch_to_surfaces_into_output(
-    runtime: &MetalRuntime,
-    requests: &[batch::QueuedRequest],
-    packets: &[BatchedFastPacket<'_>],
-    output: &crate::MetalBatchOutputBuffer,
-) -> Result<Option<Vec<Result<Surface, Error>>>, Error> {
-    try_decode_fast422_region_scaled_rgb_batch_to_surfaces_with_output(
-        runtime,
-        requests,
-        packets,
-        Some(output),
-    )
-}
-
-fn try_decode_fast422_region_scaled_rgb_batch_to_surfaces_with_output(
+pub(in crate::compute) fn try_decode_fast422_region_scaled_rgb_batch_to_surfaces_with_output(
     runtime: &MetalRuntime,
     requests: &[batch::QueuedRequest],
     packets: &[BatchedFastPacket<'_>],

@@ -87,8 +87,8 @@ mod classic_labels;
 mod ht_cleanup;
 use self::batch_reporting::collect_prepared_batch_retention;
 use self::classic_labels::{
-    next_enabled_classic_stage_label, CLASSIC_TIER1_ARITHMETIC_PACK_LABEL,
-    CLASSIC_TIER1_DENSITY_LABEL, CLASSIC_TIER1_PASS_PLAN_LABEL, CLASSIC_TIER1_RAW_PACK_LABEL,
+    CLASSIC_TIER1_ARITHMETIC_PACK_LABEL, CLASSIC_TIER1_DENSITY_LABEL,
+    CLASSIC_TIER1_PASS_PLAN_LABEL, CLASSIC_TIER1_RAW_PACK_LABEL,
     CLASSIC_TIER1_SPLIT_TOKEN_EMIT_LABEL, CLASSIC_TIER1_SYMBOL_PLAN_LABEL,
     CLASSIC_TIER1_TOKEN_EMIT_LABEL,
 };
@@ -104,6 +104,7 @@ mod classic_profile;
 mod classic_tier1;
 mod ht_packet;
 mod ht_tier1;
+mod packet_descriptors;
 mod resident_single;
 mod tier2_packetization;
 
@@ -117,3 +118,232 @@ pub(crate) use self::ht_packet::submit_lossless_codestream_buffers_from_prepared
 use self::ht_tier1::{prepare_ht_tier1, HtTier1Prepared};
 pub(crate) use self::resident_single::encode_lossless_codestream_buffer_from_resident_tier1;
 pub(crate) use self::tier2_packetization::encode_tier2_packetization;
+
+impl ResidentBatchPacketPlan {
+    fn resident_dispatch_geometry(
+        &self,
+        tier1_job_count: u32,
+        family: &str,
+    ) -> Result<(J2kResidentPacketBlockParams, u64), Error> {
+        let block_count =
+            u32::try_from(self.resident_blocks.len()).map_err(|_| Error::MetalKernel {
+                message: format!("{family} Metal batch resident block count exceeds u32"),
+            })?;
+        let tile_count = u64::try_from(self.packet_jobs.len()).map_err(|_| Error::MetalKernel {
+            message: format!("{family} Metal batch tile count exceeds u64"),
+        })?;
+        Ok((
+            J2kResidentPacketBlockParams {
+                block_count,
+                tier1_job_count,
+            },
+            tile_count,
+        ))
+    }
+
+    fn max_packet_output_capacity(&self, family: &str) -> Result<usize, Error> {
+        let largest = self
+            .packet_jobs
+            .iter()
+            .map(|job| job.output_capacity)
+            .max()
+            .unwrap_or(0);
+        usize::try_from(largest).map_err(|_| Error::MetalKernel {
+            message: format!("{family} Metal batch max packet output capacity exceeds usize"),
+        })
+    }
+}
+
+/// Private working buffers kept until the packet and payload-copy commands finish.
+struct PacketWorkspace {
+    payload_copy_jobs: Buffer,
+    header: Buffer,
+    scratch: Buffer,
+}
+
+impl PacketWorkspace {
+    fn allocate(
+        runtime: &MetalRuntime,
+        recyclable: &mut Vec<crate::buffer_pool::PooledBuffer>,
+        plan: &ResidentBatchPacketPlan,
+        family: &str,
+    ) -> Result<Self, Error> {
+        let job_bytes = plan
+            .packet_payload_copy_job_capacity_total
+            .max(1)
+            .checked_mul(size_of::<J2kPacketPayloadCopyJob>())
+            .ok_or_else(|| Error::MetalKernel {
+                message: format!("{family} Metal batch packet payload-copy buffer size overflow"),
+            })?;
+        let payload_copy_jobs = take_recyclable_private_buffer(runtime, job_bytes, recyclable)?;
+        let header =
+            take_recyclable_private_buffer(runtime, plan.header_capacity_total.max(1), recyclable)?;
+        let scratch_bytes = plan
+            .scratch_words_total
+            .max(1)
+            .checked_mul(size_of::<u32>())
+            .ok_or_else(|| Error::MetalKernel {
+                message: format!("{family} Metal batch packet scratch size overflow"),
+            })?;
+        let scratch = take_recyclable_private_buffer(runtime, scratch_bytes, recyclable)?;
+        Ok(Self {
+            payload_copy_jobs,
+            header,
+            scratch,
+        })
+    }
+}
+
+struct ResidentPacketBuffers {
+    packet_resolution: Buffer,
+    packet_subband: Buffer,
+    resident_block: Buffer,
+    packet_block: Option<Buffer>,
+    packet_descriptor: Buffer,
+    state_block: Buffer,
+    workspace: PacketWorkspace,
+    packet_job: Buffer,
+    codestream_job: Buffer,
+}
+
+impl ResidentPacketBuffers {
+    fn retain_in(self, retained: &mut Vec<Buffer>, packet_status: &Buffer) {
+        retained.push(self.packet_resolution);
+        retained.push(self.packet_subband);
+        retained.push(self.resident_block);
+        retained.extend(self.packet_block);
+        retained.push(self.packet_descriptor);
+        retained.push(self.state_block);
+        retained.push(self.workspace.payload_copy_jobs);
+        retained.push(self.workspace.header);
+        retained.push(self.workspace.scratch);
+        retained.push(self.packet_job);
+        retained.push(packet_status.clone());
+        retained.push(self.codestream_job);
+    }
+}
+
+#[derive(Default)]
+struct ClassicPacketResults {
+    segment: Option<Buffer>,
+    raw_pack: Option<Buffer>,
+    arithmetic_pack: Option<Buffer>,
+    density: Option<super::resident_tier1::J2kResidentClassicTier1DensityReadback>,
+    symbols: Option<super::resident_tier1::J2kResidentClassicTier1SymbolPlanReadback>,
+    passes: Option<super::resident_tier1::J2kResidentClassicTier1PassPlanReadback>,
+    tokens: Option<super::resident_tier1::J2kResidentClassicTier1TokenEmitReadback>,
+    split_tokens: Option<super::resident_tier1::J2kResidentClassicTier1SplitTokenBuffers>,
+    gpu_token_pack: bool,
+}
+
+/// Device resources still needed after the packet plan's host vectors can be released.
+struct PacketSubmission {
+    command: crate::metal_types::CommandBuffer,
+    tier1_buffers: [Buffer; 4],
+    recyclable_private_buffers: Vec<crate::buffer_pool::PooledBuffer>,
+    recyclable_shared_buffers: Vec<crate::buffer_pool::PooledBuffer>,
+    gpu_stage_command_buffers: Vec<J2kResidentEncodeGpuStageCommandBuffer>,
+    codestream_buffer: Buffer,
+    codestream_offsets: Vec<usize>,
+    codestream_capacities: Vec<usize>,
+    codestream_status_buffer: Buffer,
+    packet_status_buffer: Buffer,
+    tier1_status_readback: Option<super::resident_tier1::J2kResidentTier1StatusReadback>,
+    packet_buffers: ResidentPacketBuffers,
+    stage_stats: J2kResidentEncodeStageStats,
+    classic: ClassicPacketResults,
+}
+
+impl PacketSubmission {
+    fn finish(
+        mut self,
+        session: &crate::MetalBackendSession,
+        prepared_tiles: Vec<super::resident_packet_plan::PreparedLosslessBatchTile>,
+        profile_stages: bool,
+    ) -> Result<J2kPendingResidentLosslessCodestreamBatch, Error> {
+        let (retained_command_buffers, mut retained_buffers) = collect_prepared_batch_retention(
+            profile_stages,
+            prepared_tiles,
+            &mut self.gpu_stage_command_buffers,
+            &mut self.recyclable_private_buffers,
+        )?;
+        let classic = self.classic;
+        let (status_stage, length_error, capacity_error) = if classic.segment.is_some() {
+            (
+                "J2K batched codestream assembly",
+                "J2K Metal batched codestream output length exceeds usize",
+                "J2K Metal batched codestream output length exceeds buffer",
+            )
+        } else {
+            (
+                "HTJ2K batched codestream assembly",
+                "HTJ2K Metal batched codestream output length exceeds usize",
+                "HTJ2K Metal batched codestream output length exceeds buffer",
+            )
+        };
+        retained_buffers.extend(self.tier1_buffers);
+        retained_buffers.extend(classic.segment);
+        retained_buffers.extend(classic.raw_pack);
+        retained_buffers.extend(classic.arithmetic_pack);
+        self.packet_buffers
+            .retain_in(&mut retained_buffers, &self.packet_status_buffer);
+        Ok(J2kPendingResidentLosslessCodestreamBatch {
+            runtime: session.runtime()?,
+            buffer: self.codestream_buffer,
+            byte_offsets: self.codestream_offsets,
+            capacities: self.codestream_capacities,
+            status_buffer: self.codestream_status_buffer,
+            packet_status_buffer: self.packet_status_buffer,
+            tier1_status_readback: self.tier1_status_readback,
+            classic_tier1_density_readback: classic.density,
+            classic_tier1_symbol_plan_readback: classic.symbols,
+            classic_tier1_pass_plan_readback: classic.passes,
+            classic_tier1_token_emit_readback: classic.tokens,
+            classic_tier1_split_token_emit_readback: classic.split_tokens,
+            classic_gpu_token_pack_used: classic.gpu_token_pack,
+            command_buffer: self.command,
+            retained_command_buffers,
+            _retained_buffers: retained_buffers,
+            recyclable_private_buffers: self.recyclable_private_buffers,
+            recyclable_shared_buffers: self.recyclable_shared_buffers,
+            gpu_stage_command_buffers: self.gpu_stage_command_buffers,
+            stage_stats: self.stage_stats,
+            status_stage,
+            length_error,
+            capacity_error,
+        })
+    }
+}
+
+struct AssemblyBuffers<'a> {
+    codestream: &'a Buffer,
+    packet_status: &'a Buffer,
+    jobs: &'a Buffer,
+    status: &'a Buffer,
+    packet_blocks: &'a Buffer,
+    packet_jobs: &'a Buffer,
+}
+
+fn assemble_codestreams(
+    runtime: &MetalRuntime,
+    command: &super::CommandBufferRef,
+    label: &str,
+    tile_count: u64,
+    buffers: &AssemblyBuffers<'_>,
+) -> Result<(), Error> {
+    use crate::metal_types::prelude::*;
+    let encoder = new_compute_command_encoder(command)?;
+    label_compute_encoder(&encoder, label);
+    let pipeline = &runtime.encode()?.lossless_codestream_assemble_batched;
+    encoder.setComputePipelineState(pipeline);
+    encoder.set_buffer(0, Some(buffers.codestream), 0);
+    encoder.set_buffer(1, Some(buffers.packet_status), 0);
+    encoder.set_buffer(2, Some(buffers.codestream), 0);
+    encoder.set_buffer(3, Some(buffers.jobs), 0);
+    encoder.set_buffer(4, Some(buffers.status), 0);
+    encoder.set_buffer(5, Some(buffers.packet_blocks), 0);
+    encoder.set_buffer(6, Some(buffers.packet_jobs), 0);
+    dispatch_1d_pipeline(&encoder, pipeline, tile_count);
+    encoder.endEncoding();
+    Ok(())
+}

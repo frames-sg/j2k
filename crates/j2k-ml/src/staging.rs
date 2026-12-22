@@ -23,6 +23,27 @@ pub(crate) fn byte_len(batch: usize, info: &BatchGroupInfo) -> Result<usize, Bur
         .ok_or(BurnDecodeError::SizeOverflow)
 }
 
+pub(crate) fn materialize_groups<B: Backend, G>(
+    codec_groups: Vec<G>,
+    errors: Vec<j2k::IndexedBatchError>,
+    group_errors: impl Iterator<Item = crate::BurnBatchGroupError>,
+    mut read_group: impl FnMut(G) -> Result<BurnBatchGroup<B>, BurnDecodeError>,
+) -> Result<crate::BurnBatchDecode<B>, BurnDecodeError> {
+    let mut groups = Vec::new();
+    groups
+        .try_reserve_exact(codec_groups.len())
+        .map_err(|_| BurnDecodeError::SizeOverflow)?;
+    for group in codec_groups {
+        groups.push(read_group(group)?);
+    }
+    let group_errors = group_errors.collect();
+    Ok(crate::BurnBatchDecode {
+        groups,
+        errors: crate::j2k_errors(errors)?,
+        group_errors,
+    })
+}
+
 pub(crate) fn materialize<B: Backend>(
     info: BatchGroupInfo,
     source_indices: Vec<usize>,

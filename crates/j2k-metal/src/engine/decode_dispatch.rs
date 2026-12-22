@@ -31,6 +31,7 @@ use super::{
 
 mod classic_cleanup;
 mod classic_subband;
+
 mod ht_chunks;
 mod ht_distinct;
 mod ht_subband;
@@ -45,11 +46,8 @@ pub(in crate::engine) use self::classic_cleanup::{
     dispatch_classic_cleanup_repeated_batched_in_command_buffer,
     dispatch_classic_cleanup_shared_repeated_batched_in_command_buffer,
     dispatch_classic_store_repeated_batched_in_command_buffer,
-    encode_distinct_classic_batches_to_buffer_in_encoder,
-    encode_distinct_classic_sub_band_groups_to_buffer_in_command_buffer,
-    encode_distinct_classic_sub_band_groups_to_buffer_in_encoder,
-    encode_distinct_classic_sub_bands_to_buffer_in_command_buffer,
-    encode_distinct_classic_sub_bands_to_buffer_in_encoder, ClassicCleanupBatchDispatch,
+    encode_distinct_classic_batches_in_command_buffer,
+    encode_distinct_classic_batches_to_buffer_in_encoder, ClassicCleanupBatchDispatch,
     ClassicRepeatedCleanupDispatch, ClassicRepeatedStoreDispatch,
     ClassicSharedRepeatedCleanupDispatch, DistinctClassicBatch,
 };
@@ -65,12 +63,7 @@ pub(in crate::engine) use self::ht_chunks::{
     encode_repeated_metal_ht_batch_in_command_buffer, HtBatchInput, HtPayloadSource, HtZeroLayout,
     MetalHtPipelineKind, PreparedMetalHtExecutionCache,
 };
-pub(in crate::engine) use self::ht_distinct::{
-    encode_distinct_ht_sub_band_groups_to_buffer_in_command_buffer,
-    encode_distinct_ht_sub_band_groups_to_buffer_in_encoder,
-    encode_distinct_ht_sub_bands_to_buffer_in_command_buffer,
-    encode_distinct_ht_sub_bands_to_buffer_in_encoder,
-};
+pub(in crate::engine) use self::ht_distinct::{encode_stacked_ht_bands, StackedHtBand};
 pub(in crate::engine) use self::ht_subband::{
     dispatch_zero_u32_buffer_in_encoder, encode_prepared_ht_sub_band_group_to_buffer_in_encoder,
     encode_prepared_ht_sub_band_to_buffer_in_encoder,

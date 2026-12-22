@@ -11,8 +11,7 @@ use super::{
 };
 use crate::abi::{
     JpegBaselineEncodeHuffmanTable, JpegBaselineEncodeParams, JpegBaselineEncodeStatus,
-    JpegBaselineEntropyEncodeBatchJob, JpegBaselineEntropyEncodeJob,
-    JPEG_BASELINE_ENCODE_STATUS_OK,
+    JpegBaselineEntropyEncodeJob, JPEG_BASELINE_ENCODE_STATUS_OK,
 };
 use crate::buffers::{checked_buffer_read, checked_buffer_slice, checked_buffer_slice_at};
 use crate::compute::status::jpeg_baseline_encode_status_error;
@@ -167,10 +166,105 @@ pub(in crate::compute) fn record_baseline_entropy_passes(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the entropy path keeps pooled buffers and its ordered Metal passes in one lifetime scope"
-)]
+struct BaselineBuffers<'a> {
+    entropy: &'a BufferRef,
+    status: &'a BufferRef,
+    params: &'a BufferRef,
+    phase: &'static str,
+}
+
+fn submit_baseline_entropy<P>(
+    runtime: &MetalRuntime,
+    scratch: &mut crate::buffers::MetalBatchScratch,
+    command_buffer: &CommandBufferRef,
+    job: &JpegBaselineEntropyEncodeJob<'_, P>,
+    params: &[JpegBaselineEncodeParams],
+    buffers: &BaselineBuffers<'_>,
+    tile_count: u32,
+) -> Result<(), Error> {
+    let BaselineBuffers {
+        entropy: entropy_buffer,
+        status: status_buffer,
+        params: params_buffer,
+        phase,
+    } = *buffers;
+
+    let (coefficient_count, mcu_count) = staged_coefficient_plan(params)?;
+    let coefficient_bytes = coefficient_count
+        .checked_mul(std::mem::size_of::<i32>())
+        .ok_or_else(|| Error::MetalKernel {
+            message: "JPEG Baseline Metal coefficient byte count overflowed".to_string(),
+        })?;
+    let coefficient_buffer = scratch.private_buffer(
+        &runtime.device,
+        "JPEG baseline encode coefficients",
+        coefficient_bytes,
+    )?;
+    let mcu_count_usize = usize::try_from(mcu_count).map_err(|_| Error::MetalKernel {
+        message: format!("{phase} MCU count exceeds usize"),
+    })?;
+    let segment_bytes = mcu_count
+        .checked_mul(JPEG_BASELINE_ENCODE_SEGMENT_BYTES)
+        .ok_or_else(|| Error::MetalKernel {
+            message: format!("{phase} entropy segment indexing exceeds u32"),
+        })?;
+    let segment_bytes = usize::try_from(segment_bytes).map_err(|_| Error::MetalKernel {
+        message: format!("{phase} entropy segment bytes exceed usize"),
+    })?;
+    let segment_status_bytes = mcu_count_usize
+        .checked_mul(std::mem::size_of::<JpegBaselineEncodeStatus>())
+        .ok_or_else(|| Error::MetalKernel {
+            message: format!("{phase} entropy segment status overflowed"),
+        })?;
+    let segment_buffer = scratch.private_buffer(
+        &runtime.device,
+        "JPEG baseline encode segments",
+        segment_bytes,
+    )?;
+    let segment_status_buffer = scratch.private_buffer(
+        &runtime.device,
+        "JPEG baseline encode segment statuses",
+        segment_status_bytes,
+    )?;
+
+    let precompute = new_compute_command_encoder(command_buffer)?;
+    precompute.setComputePipelineState(&runtime.pipelines.jpeg_baseline_encode_precompute_batch);
+    precompute.bind_buffer(0, Some(job.input), job.input_offset as u64);
+    precompute.bind_buffer(1, Some(&coefficient_buffer), 0);
+    precompute.bind_buffer(2, Some(params_buffer), 0);
+    precompute.bind_bytes::<[u8; 64]>(3, &job.q_luma);
+    precompute.bind_bytes::<[u8; 64]>(4, &job.q_chroma);
+    precompute.bind_bytes::<u32>(5, &tile_count);
+    dispatch_1d_pipeline(
+        &precompute,
+        &runtime.pipelines.jpeg_baseline_encode_precompute_batch,
+        mcu_count,
+    );
+    precompute.endEncoding();
+
+    record_baseline_entropy_passes(
+        runtime,
+        command_buffer,
+        [
+            &coefficient_buffer,
+            &segment_buffer,
+            &segment_status_buffer,
+            entropy_buffer,
+            status_buffer,
+            params_buffer,
+        ],
+        [
+            &job.huff_dc_luma,
+            &job.huff_ac_luma,
+            &job.huff_dc_chroma,
+            &job.huff_ac_chroma,
+        ],
+        tile_count,
+        mcu_count,
+    )?;
+    commit_and_wait_jpeg(command_buffer)
+}
+
 pub(crate) fn encode_jpeg_baseline_entropy_with_session(
     session: &crate::MetalBackendSession,
     job: &JpegBaselineEntropyEncodeJob<'_>,
@@ -199,86 +293,20 @@ pub(crate) fn encode_jpeg_baseline_entropy_with_session(
             "JPEG baseline encode params",
             std::slice::from_ref(&params),
         )?;
-        let (coefficient_count, mcu_count) =
-            staged_coefficient_plan(std::slice::from_ref(&params))?;
-        let coefficient_bytes = coefficient_count
-            .checked_mul(std::mem::size_of::<i32>())
-            .ok_or_else(|| Error::MetalKernel {
-                message: "JPEG Baseline Metal coefficient byte count overflowed".to_string(),
-            })?;
-        let coefficient_buffer = scratch.private_buffer(
-            &runtime.device,
-            "JPEG baseline encode coefficients",
-            coefficient_bytes,
-        )?;
-        let mcu_count_usize = usize::try_from(mcu_count).map_err(|_| Error::MetalKernel {
-            message: "JPEG Baseline Metal MCU count exceeds usize".to_string(),
-        })?;
-        let segment_bytes = mcu_count
-            .checked_mul(JPEG_BASELINE_ENCODE_SEGMENT_BYTES)
-            .ok_or_else(|| Error::MetalKernel {
-                message: "JPEG Baseline Metal entropy segment indexing exceeds u32".to_string(),
-            })?;
-        let segment_bytes = usize::try_from(segment_bytes).map_err(|_| Error::MetalKernel {
-            message: "JPEG Baseline Metal entropy segment bytes exceed usize".to_string(),
-        })?;
-        let segment_status_bytes = mcu_count_usize
-            .checked_mul(std::mem::size_of::<JpegBaselineEncodeStatus>())
-            .ok_or_else(|| Error::MetalKernel {
-                message: "JPEG Baseline Metal entropy segment status overflowed".to_string(),
-            })?;
-        let segment_buffer = scratch.private_buffer(
-            &runtime.device,
-            "JPEG baseline encode segments",
-            segment_bytes,
-        )?;
-        let segment_status_buffer = scratch.private_buffer(
-            &runtime.device,
-            "JPEG baseline encode segment statuses",
-            segment_status_bytes,
-        )?;
-        let tile_count = 1u32;
-
-        let precompute = new_compute_command_encoder(&command_buffer)?;
-        precompute
-            .setComputePipelineState(&runtime.pipelines.jpeg_baseline_encode_precompute_batch);
-        precompute.bind_buffer(0, Some(job.input), job.input_offset as u64);
-        precompute.bind_buffer(1, Some(&coefficient_buffer), 0);
-        precompute.bind_buffer(2, Some(&params_buffer), 0);
-        precompute.bind_bytes::<[u8; 64]>(3, &job.q_luma);
-        precompute.bind_bytes::<[u8; 64]>(4, &job.q_chroma);
-        precompute.bind_bytes::<u32>(5, &tile_count);
-        dispatch_1d_pipeline(
-            &precompute,
-            &runtime.pipelines.jpeg_baseline_encode_precompute_batch,
-            mcu_count,
-        );
-        precompute.endEncoding();
-
-        record_baseline_entropy_passes(
+        submit_baseline_entropy(
             runtime,
+            &mut scratch,
             &command_buffer,
-            [
-                &coefficient_buffer,
-                &segment_buffer,
-                &segment_status_buffer,
-                &entropy_buffer,
-                &status_buffer,
-                &params_buffer,
-            ],
-            [
-                &job.huff_dc_luma,
-                &job.huff_ac_luma,
-                &job.huff_dc_chroma,
-                &job.huff_ac_chroma,
-            ],
-            tile_count,
-            mcu_count,
+            job,
+            std::slice::from_ref(&params),
+            &BaselineBuffers {
+                entropy: &entropy_buffer,
+                status: &status_buffer,
+                params: &params_buffer,
+                phase: "JPEG Baseline Metal",
+            },
+            1,
         )?;
-        commit_and_wait_jpeg(&command_buffer)?;
-        drop(coefficient_buffer);
-        drop(segment_buffer);
-        drop(segment_status_buffer);
 
         let status = checked_buffer_read::<JpegBaselineEncodeStatus>(
             &status_buffer,
@@ -303,13 +331,9 @@ pub(crate) fn encode_jpeg_baseline_entropy_with_session(
     })
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the entropy batch path keeps shared Metal buffers, per-tile descriptors, command submission, and readback in one lifetime scope"
-)]
 pub(crate) fn encode_jpeg_baseline_entropy_batch_with_session(
     session: &crate::MetalBackendSession,
-    job: &JpegBaselineEntropyEncodeBatchJob<'_>,
+    job: &JpegBaselineEntropyEncodeJob<'_, Vec<JpegBaselineEncodeParams>>,
 ) -> Result<Vec<Vec<u8>>, Error> {
     if job.params.is_empty() {
         return Ok(Vec::new());
@@ -361,92 +385,88 @@ pub(crate) fn encode_jpeg_baseline_entropy_batch_with_session(
         })?;
 
         let command_buffer = new_command_buffer(&runtime.queue)?;
-        let (coefficient_count, mcu_count) = staged_coefficient_plan(&job.params)?;
-        let coefficient_bytes = coefficient_count
-            .checked_mul(std::mem::size_of::<i32>())
-            .ok_or_else(|| Error::MetalKernel {
-                message: "JPEG Baseline Metal coefficient byte count overflowed".to_string(),
-            })?;
-        let coefficient_buffer = scratch.private_buffer(
-            &runtime.device,
-            "JPEG baseline encode coefficients",
-            coefficient_bytes,
-        )?;
-        let mcu_count_usize = usize::try_from(mcu_count).map_err(|_| Error::MetalKernel {
-            message: "JPEG Baseline Metal batch MCU count exceeds usize".to_string(),
-        })?;
-        let segment_bytes = mcu_count
-            .checked_mul(JPEG_BASELINE_ENCODE_SEGMENT_BYTES)
-            .ok_or_else(|| Error::MetalKernel {
-                message: "JPEG Baseline Metal batch entropy segment indexing exceeds u32"
-                    .to_string(),
-            })?;
-        let segment_bytes = usize::try_from(segment_bytes).map_err(|_| Error::MetalKernel {
-            message: "JPEG Baseline Metal batch entropy segment bytes exceed usize".to_string(),
-        })?;
-        let segment_status_bytes = mcu_count_usize
-            .checked_mul(std::mem::size_of::<JpegBaselineEncodeStatus>())
-            .ok_or_else(|| Error::MetalKernel {
-                message: "JPEG Baseline Metal batch entropy segment status overflowed".to_string(),
-            })?;
-        let segment_buffer = scratch.private_buffer(
-            &runtime.device,
-            "JPEG baseline encode segments",
-            segment_bytes,
-        )?;
-        let segment_status_buffer = scratch.private_buffer(
-            &runtime.device,
-            "JPEG baseline encode segment statuses",
-            segment_status_bytes,
-        )?;
-
-        let precompute = new_compute_command_encoder(&command_buffer)?;
-        precompute
-            .setComputePipelineState(&runtime.pipelines.jpeg_baseline_encode_precompute_batch);
-        precompute.bind_buffer(0, Some(job.input), 0);
-        precompute.bind_buffer(1, Some(&coefficient_buffer), 0);
-        precompute.bind_buffer(2, Some(&params_buffer), 0);
-        precompute.bind_bytes::<[u8; 64]>(3, &job.q_luma);
-        precompute.bind_bytes::<[u8; 64]>(4, &job.q_chroma);
-        precompute.bind_bytes::<u32>(5, &tile_count);
-        dispatch_1d_pipeline(
-            &precompute,
-            &runtime.pipelines.jpeg_baseline_encode_precompute_batch,
-            mcu_count,
-        );
-        precompute.endEncoding();
-
-        record_baseline_entropy_passes(
+        submit_baseline_entropy(
             runtime,
+            &mut scratch,
             &command_buffer,
-            [
-                &coefficient_buffer,
-                &segment_buffer,
-                &segment_status_buffer,
-                &entropy_buffer,
-                &status_buffer,
-                &params_buffer,
-            ],
-            [
-                &job.huff_dc_luma,
-                &job.huff_ac_luma,
-                &job.huff_dc_chroma,
-                &job.huff_ac_chroma,
-            ],
+            job,
+            &job.params,
+            &BaselineBuffers {
+                entropy: &entropy_buffer,
+                status: &status_buffer,
+                params: &params_buffer,
+                phase: "JPEG Baseline Metal batch",
+            },
             tile_count,
-            mcu_count,
         )?;
-        commit_and_wait_jpeg(&command_buffer)?;
-        drop(coefficient_buffer);
-        drop(segment_buffer);
-        drop(segment_status_buffer);
 
-        let status_slice = checked_buffer_slice::<JpegBaselineEncodeStatus>(
-            &status_buffer,
-            job.params.len(),
-            "baseline batch encode statuses",
+        read_batch_entropy(job, &entropy_buffer, &status_buffer)
+    })
+}
+
+fn read_batch_entropy(
+    job: &JpegBaselineEntropyEncodeJob<'_, Vec<JpegBaselineEncodeParams>>,
+    entropy_buffer: &BufferRef,
+    status_buffer: &BufferRef,
+) -> Result<Vec<Vec<u8>>, Error> {
+    let status_slice = checked_buffer_slice::<JpegBaselineEncodeStatus>(
+        status_buffer,
+        job.params.len(),
+        "baseline batch encode statuses",
+    )?;
+    let mut out = encode_allocation::try_vec_with_capacity(job.params.len())?;
+    encode_allocation::checked_batch_runtime_bytes::<
+        JpegBaselineEncodeParams,
+        JpegBaselineEncodeStatus,
+    >(
+        job.params.capacity(),
+        status_slice.capacity(),
+        out.capacity(),
+        job.entropy_capacity,
+    )?;
+    let mut output_payload_capacity = 0usize;
+    for (status, params) in status_slice.iter().copied().zip(job.params.iter()) {
+        if status.code != JPEG_BASELINE_ENCODE_STATUS_OK {
+            return Err(jpeg_baseline_encode_status_error(status));
+        }
+        let entropy_len = usize::try_from(status.entropy_len).map_err(|_| Error::MetalKernel {
+            message: "JPEG Baseline Metal encode entropy length exceeds usize".to_string(),
+        })?;
+        let offset =
+            usize::try_from(params.entropy_offset_bytes).map_err(|_| Error::MetalKernel {
+                message: "JPEG Baseline Metal batch entropy offset exceeds usize".to_string(),
+            })?;
+        let capacity =
+            usize::try_from(params.entropy_capacity).map_err(|_| Error::MetalKernel {
+                message: "JPEG Baseline Metal batch entropy capacity exceeds usize".to_string(),
+            })?;
+        if entropy_len > capacity {
+            return Err(Error::MetalKernel {
+                message: "JPEG Baseline Metal encode reported length exceeds tile output capacity"
+                    .to_string(),
+            });
+        }
+        let end = offset
+            .checked_add(entropy_len)
+            .ok_or_else(|| Error::MetalKernel {
+                message: "JPEG Baseline Metal batch entropy range overflow".to_string(),
+            })?;
+        if end > job.entropy_capacity {
+            return Err(Error::MetalKernel {
+                message: "JPEG Baseline Metal batch entropy range exceeds buffer".to_string(),
+            });
+        }
+        // Copy the validated tile range directly. A whole-buffer host
+        // readback here would overlap every returned chunk and double the
+        // entropy portion of the host peak.
+        let chunk = checked_buffer_slice_at::<u8>(
+            entropy_buffer,
+            offset,
+            entropy_len,
+            "baseline batch encode entropy chunk",
         )?;
-        let mut out = encode_allocation::try_vec_with_capacity(job.params.len())?;
+        output_payload_capacity = output_payload_capacity.saturating_add(chunk.capacity());
+        out.push(chunk);
         encode_allocation::checked_batch_runtime_bytes::<
             JpegBaselineEncodeParams,
             JpegBaselineEncodeStatus,
@@ -454,63 +474,8 @@ pub(crate) fn encode_jpeg_baseline_entropy_batch_with_session(
             job.params.capacity(),
             status_slice.capacity(),
             out.capacity(),
-            job.entropy_capacity,
+            output_payload_capacity,
         )?;
-        let mut output_payload_capacity = 0usize;
-        for (status, params) in status_slice.iter().copied().zip(job.params.iter()) {
-            if status.code != JPEG_BASELINE_ENCODE_STATUS_OK {
-                return Err(jpeg_baseline_encode_status_error(status));
-            }
-            let entropy_len =
-                usize::try_from(status.entropy_len).map_err(|_| Error::MetalKernel {
-                    message: "JPEG Baseline Metal encode entropy length exceeds usize".to_string(),
-                })?;
-            let offset =
-                usize::try_from(params.entropy_offset_bytes).map_err(|_| Error::MetalKernel {
-                    message: "JPEG Baseline Metal batch entropy offset exceeds usize".to_string(),
-                })?;
-            let capacity =
-                usize::try_from(params.entropy_capacity).map_err(|_| Error::MetalKernel {
-                    message: "JPEG Baseline Metal batch entropy capacity exceeds usize".to_string(),
-                })?;
-            if entropy_len > capacity {
-                return Err(Error::MetalKernel {
-                    message:
-                        "JPEG Baseline Metal encode reported length exceeds tile output capacity"
-                            .to_string(),
-                });
-            }
-            let end = offset
-                .checked_add(entropy_len)
-                .ok_or_else(|| Error::MetalKernel {
-                    message: "JPEG Baseline Metal batch entropy range overflow".to_string(),
-                })?;
-            if end > job.entropy_capacity {
-                return Err(Error::MetalKernel {
-                    message: "JPEG Baseline Metal batch entropy range exceeds buffer".to_string(),
-                });
-            }
-            // Copy the validated tile range directly. A whole-buffer host
-            // readback here would overlap every returned chunk and double the
-            // entropy portion of the host peak.
-            let chunk = checked_buffer_slice_at::<u8>(
-                &entropy_buffer,
-                offset,
-                entropy_len,
-                "baseline batch encode entropy chunk",
-            )?;
-            output_payload_capacity = output_payload_capacity.saturating_add(chunk.capacity());
-            out.push(chunk);
-            encode_allocation::checked_batch_runtime_bytes::<
-                JpegBaselineEncodeParams,
-                JpegBaselineEncodeStatus,
-            >(
-                job.params.capacity(),
-                status_slice.capacity(),
-                out.capacity(),
-                output_payload_capacity,
-            )?;
-        }
-        Ok(out)
-    })
+    }
+    Ok(out)
 }

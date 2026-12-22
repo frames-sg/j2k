@@ -136,8 +136,8 @@ reviews:
   j2k-metal:
     removed_fingerprint: "none"
     added_fingerprint: "none"
-    hidden_count: 322
-    hidden_fingerprint: "fnv1a64:a0be30b2974afdc0"
+    hidden_count: 323
+    hidden_fingerprint: "fnv1a64:6865f9e82d6f4368"
     rationale: "The public signatures match v0.15.0."
     hidden_rationale: "Prepared batches and exact operations can submit several caller-owned Metal destinations together."
   j2k-transcode-metal:

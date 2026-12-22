@@ -413,7 +413,7 @@ inline uint j2k_classic_tier1_split_token_emit_stream_bit_count(
     return use_arithmetic ? emitter.mq_writer.bit_count : emitter.raw_writer.bit_count;
 }
 
-inline void j2k_classic_tier1_split_token_emit_push_segment(
+inline void j2k_classic_tier1_token_emit_push_segment(
     thread J2kClassicTier1SplitTokenEmitter &emitter,
     uint start_pass,
     uint end_pass,
@@ -481,7 +481,7 @@ inline uint j2k_classic_tier1_split_mq_byte_token_emit_stream_bit_count(
     return use_arithmetic ? emitter.mq_writer.len * 8u : emitter.raw_writer.bit_count;
 }
 
-inline void j2k_classic_tier1_split_mq_byte_token_emit_push_segment(
+inline void j2k_classic_tier1_token_emit_push_segment(
     thread J2kClassicTier1SplitMqByteRawTokenEmitter &emitter,
     uint start_pass,
     uint end_pass,
@@ -561,6 +561,30 @@ inline uint j2k_classic_tier1_token_reader_read_bits(
     return value;
 }
 
+inline void j2k_reject_token_pack(device J2kClassicEncodeStatus *status,
+    thread const J2kClassicTier1SymbolPlanCounters &counters, uint code, uint detail) {
+    j2k_set_encode_status(status, code, detail, 0u, counters.coding_passes, counters.missing_bit_planes, 0u);
+}
+
+inline bool j2k_validate_token_pack(J2kClassicEncodeParams params,
+    thread const J2kClassicTier1SymbolPlanCounters &counters, uint token_segment_capacity,
+    device J2kClassicEncodeStatus *status, uint capacity_detail) {
+    if (params.style_flags != J2K_CLASSIC_STYLE_SELECTIVE_ARITHMETIC_CODING_BYPASS) {
+       j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_UNSUPPORTED, 2u);
+        return false;
+    }
+    if (counters.code != J2K_ENCODE_STATUS_OK) {
+       j2k_reject_token_pack(status, counters, counters.code, counters.detail);
+        return false;
+    }
+    if (counters.segment_count > token_segment_capacity ||
+        counters.segment_count > params.segment_capacity) {
+       j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, capacity_detail);
+        return false;
+    }
+    return true;
+}
+
 inline void j2k_pack_classic_tier1_tokens_bypass_u16_32_impl(
     J2kClassicEncodeParams params,
     J2kClassicTier1SymbolPlanCounters counters,
@@ -574,41 +598,7 @@ inline void j2k_pack_classic_tier1_tokens_bypass_u16_32_impl(
 ) {
    j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 30u, 0u, 0u, 0u, 0u);
 
-    if (params.style_flags != J2K_CLASSIC_STYLE_SELECTIVE_ARITHMETIC_CODING_BYPASS) {
-       j2k_set_encode_status(
-            status,
-            J2K_ENCODE_STATUS_UNSUPPORTED,
-            2u,
-            0u,
-            counters.coding_passes,
-            counters.missing_bit_planes,
-            0u
-        );
-        return;
-    }
-    if (counters.code != J2K_ENCODE_STATUS_OK) {
-       j2k_set_encode_status(
-            status,
-            counters.code,
-            counters.detail,
-            0u,
-            counters.coding_passes,
-            counters.missing_bit_planes,
-            0u
-        );
-        return;
-    }
-    if (counters.segment_count > token_segment_capacity ||
-        counters.segment_count > params.segment_capacity) {
-       j2k_set_encode_status(
-            status,
-            J2K_ENCODE_STATUS_FAIL,
-            31u,
-            0u,
-            counters.coding_passes,
-            counters.missing_bit_planes,
-            0u
-        );
+    if (!j2k_validate_token_pack(params, counters, token_segment_capacity, status, 31u)) {
         return;
     }
 
@@ -628,68 +618,28 @@ inline void j2k_pack_classic_tier1_tokens_bypass_u16_32_impl(
         if ((token_segment.flags & ~1u) != 0u ||
             start_pass > end_pass ||
             end_pass > counters.coding_passes) {
-           j2k_set_encode_status(
-                status,
-                J2K_ENCODE_STATUS_FAIL,
-                32u,
-                0u,
-                counters.coding_passes,
-                counters.missing_bit_planes,
-                0u
-            );
+           j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 32u);
             return;
         }
         if (token_segment.token_bit_offset > token_capacity_bits ||
             token_segment.token_bit_count > (token_capacity_bits - token_segment.token_bit_offset)) {
-           j2k_set_encode_status(
-                status,
-                J2K_ENCODE_STATUS_FAIL,
-                33u,
-                0u,
-                counters.coding_passes,
-                counters.missing_bit_planes,
-                0u
-            );
+           j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 33u);
             return;
         }
         if (data_cursor > params.output_capacity) {
-           j2k_set_encode_status(
-                status,
-                J2K_ENCODE_STATUS_FAIL,
-                34u,
-                0u,
-                counters.coding_passes,
-                counters.missing_bit_planes,
-                0u
-            );
+           j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 34u);
             return;
         }
        j2k_classic_tier1_token_reader_seek(reader, token_segment.token_bit_offset);
         if (reader.failed != 0u) {
-           j2k_set_encode_status(
-                status,
-                J2K_ENCODE_STATUS_FAIL,
-                35u,
-                0u,
-                counters.coding_passes,
-                counters.missing_bit_planes,
-                0u
-            );
+           j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 35u);
             return;
         }
 
         uint segment_len = 0u;
         if (use_arithmetic) {
             if ((token_segment.token_bit_count % 6u) != 0u) {
-               j2k_set_encode_status(
-                    status,
-                    J2K_ENCODE_STATUS_FAIL,
-                    36u,
-                    0u,
-                    counters.coding_passes,
-                    counters.missing_bit_planes,
-                    0u
-                );
+               j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 36u);
                 return;
             }
             thread J2kMqEncoder encoder;
@@ -698,55 +648,23 @@ inline void j2k_pack_classic_tier1_tokens_bypass_u16_32_impl(
             for (uint symbol_idx = 0u; symbol_idx < symbol_count; ++symbol_idx) {
                 const uint token = j2k_classic_tier1_token_reader_read_bits(reader, 6u);
                 if (reader.failed != 0u) {
-                   j2k_set_encode_status(
-                        status,
-                        J2K_ENCODE_STATUS_FAIL,
-                        37u,
-                        0u,
-                        counters.coding_passes,
-                        counters.missing_bit_planes,
-                        0u
-                    );
+                   j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 37u);
                     return;
                 }
                 const uint ctx_label = token & 0x1Fu;
                 if (ctx_label >= 19u) {
-                   j2k_set_encode_status(
-                        status,
-                        J2K_ENCODE_STATUS_FAIL,
-                        38u,
-                        0u,
-                        counters.coding_passes,
-                        counters.missing_bit_planes,
-                        0u
-                    );
+                   j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 38u);
                     return;
                 }
                j2k_mq_encode(encoder, contexts, ctx_label, (token >> 5u) & 1u);
                 if (encoder.failed != 0u) {
-                   j2k_set_encode_status(
-                        status,
-                        J2K_ENCODE_STATUS_FAIL,
-                        39u,
-                        0u,
-                        counters.coding_passes,
-                        counters.missing_bit_planes,
-                        0u
-                    );
+                   j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 39u);
                     return;
                 }
             }
             segment_len = j2k_classic_finish_arithmetic_segment(encoder);
             if (encoder.failed != 0u) {
-               j2k_set_encode_status(
-                    status,
-                    J2K_ENCODE_STATUS_FAIL,
-                    40u,
-                    0u,
-                    counters.coding_passes,
-                    counters.missing_bit_planes,
-                    0u
-                );
+               j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 40u);
                 return;
             }
         } else {
@@ -755,57 +673,25 @@ inline void j2k_pack_classic_tier1_tokens_bypass_u16_32_impl(
             for (uint bit_idx = 0u; bit_idx < token_segment.token_bit_count; ++bit_idx) {
                 const uint bit = j2k_classic_tier1_token_reader_read_bits(reader, 1u);
                 if (reader.failed != 0u) {
-                   j2k_set_encode_status(
-                        status,
-                        J2K_ENCODE_STATUS_FAIL,
-                        41u,
-                        0u,
-                        counters.coding_passes,
-                        counters.missing_bit_planes,
-                        0u
-                    );
+                   j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 41u);
                     return;
                 }
                j2k_raw_writer_write_bit(writer, bit);
                 if (writer.failed != 0u) {
-                   j2k_set_encode_status(
-                        status,
-                        J2K_ENCODE_STATUS_FAIL,
-                        42u,
-                        0u,
-                        counters.coding_passes,
-                        counters.missing_bit_planes,
-                        0u
-                    );
+                   j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 42u);
                     return;
                 }
             }
            j2k_raw_writer_finish(writer);
             if (writer.failed != 0u) {
-               j2k_set_encode_status(
-                    status,
-                    J2K_ENCODE_STATUS_FAIL,
-                    43u,
-                    0u,
-                    counters.coding_passes,
-                    counters.missing_bit_planes,
-                    0u
-                );
+               j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 43u);
                 return;
             }
             segment_len = writer.len;
         }
 
         if (segment_len > (params.output_capacity - data_cursor)) {
-           j2k_set_encode_status(
-                status,
-                J2K_ENCODE_STATUS_FAIL,
-                44u,
-                0u,
-                counters.coding_passes,
-                counters.missing_bit_planes,
-                0u
-            );
+           j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 44u);
             return;
         }
         if (!j2k_classic_push_segment(
@@ -817,15 +703,7 @@ inline void j2k_pack_classic_tier1_tokens_bypass_u16_32_impl(
                 start_pass,
                 end_pass,
                 use_arithmetic)) {
-           j2k_set_encode_status(
-                status,
-                J2K_ENCODE_STATUS_FAIL,
-                45u,
-                0u,
-                counters.coding_passes,
-                counters.missing_bit_planes,
-                0u
-            );
+           j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 45u);
             return;
         }
         data_cursor += segment_len;
@@ -857,41 +735,7 @@ inline void j2k_pack_classic_tier1_split_tokens_bypass_u16_32_impl(
 ) {
    j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 70u, 0u, 0u, 0u, 0u);
 
-    if (params.style_flags != J2K_CLASSIC_STYLE_SELECTIVE_ARITHMETIC_CODING_BYPASS) {
-       j2k_set_encode_status(
-            status,
-            J2K_ENCODE_STATUS_UNSUPPORTED,
-            2u,
-            0u,
-            counters.coding_passes,
-            counters.missing_bit_planes,
-            0u
-        );
-        return;
-    }
-    if (counters.code != J2K_ENCODE_STATUS_OK) {
-       j2k_set_encode_status(
-            status,
-            counters.code,
-            counters.detail,
-            0u,
-            counters.coding_passes,
-            counters.missing_bit_planes,
-            0u
-        );
-        return;
-    }
-    if (counters.segment_count > token_segment_capacity ||
-        counters.segment_count > params.segment_capacity) {
-       j2k_set_encode_status(
-            status,
-            J2K_ENCODE_STATUS_FAIL,
-            71u,
-            0u,
-            counters.coding_passes,
-            counters.missing_bit_planes,
-            0u
-        );
+    if (!j2k_validate_token_pack(params, counters, token_segment_capacity, status, 71u)) {
         return;
     }
 
@@ -918,83 +762,35 @@ inline void j2k_pack_classic_tier1_split_tokens_bypass_u16_32_impl(
             (!use_arithmetic && mq_tokens_are_bytes) ||
             start_pass > end_pass ||
             end_pass > counters.coding_passes) {
-           j2k_set_encode_status(
-                status,
-                J2K_ENCODE_STATUS_FAIL,
-                72u,
-                0u,
-                counters.coding_passes,
-                counters.missing_bit_planes,
-                0u
-            );
+           j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 72u);
             return;
         }
         if (token_segment.token_bit_offset > token_capacity_bits ||
             token_segment.token_bit_count > (token_capacity_bits - token_segment.token_bit_offset)) {
-           j2k_set_encode_status(
-                status,
-                J2K_ENCODE_STATUS_FAIL,
-                73u,
-                0u,
-                counters.coding_passes,
-                counters.missing_bit_planes,
-                0u
-            );
+           j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 73u);
             return;
         }
         if (data_cursor > params.output_capacity) {
-           j2k_set_encode_status(
-                status,
-                J2K_ENCODE_STATUS_FAIL,
-                74u,
-                0u,
-                counters.coding_passes,
-                counters.missing_bit_planes,
-                0u
-            );
+           j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 74u);
             return;
         }
 
         uint segment_len = 0u;
         if (use_arithmetic) {
             if (!mq_tokens_are_bytes && (token_segment.token_bit_count % 6u) != 0u) {
-               j2k_set_encode_status(
-                    status,
-                    J2K_ENCODE_STATUS_FAIL,
-                    75u,
-                    0u,
-                    counters.coding_passes,
-                    counters.missing_bit_planes,
-                    0u
-                );
+               j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 75u);
                 return;
             }
             if (mq_tokens_are_bytes &&
                 ((token_segment.token_bit_offset | token_segment.token_bit_count) & 7u) != 0u) {
-               j2k_set_encode_status(
-                    status,
-                    J2K_ENCODE_STATUS_FAIL,
-                    75u,
-                    0u,
-                    counters.coding_passes,
-                    counters.missing_bit_planes,
-                    0u
-                );
+               j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 75u);
                 return;
             }
             if (!mq_tokens_are_bytes) {
                j2k_classic_tier1_token_reader_seek(mq_reader, token_segment.token_bit_offset);
             }
             if (!mq_tokens_are_bytes && mq_reader.failed != 0u) {
-               j2k_set_encode_status(
-                    status,
-                    J2K_ENCODE_STATUS_FAIL,
-                    76u,
-                    0u,
-                    counters.coding_passes,
-                    counters.missing_bit_planes,
-                    0u
-                );
+               j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 76u);
                 return;
             }
             thread J2kMqEncoder encoder;
@@ -1008,69 +804,29 @@ inline void j2k_pack_classic_tier1_split_tokens_bypass_u16_32_impl(
                     ? uint(mq_token_data[mq_byte_offset + symbol_idx])
                     : j2k_classic_tier1_token_reader_read_bits(mq_reader, 6u);
                 if (!mq_tokens_are_bytes && mq_reader.failed != 0u) {
-                   j2k_set_encode_status(
-                        status,
-                        J2K_ENCODE_STATUS_FAIL,
-                        77u,
-                        0u,
-                        counters.coding_passes,
-                        counters.missing_bit_planes,
-                        0u
-                    );
+                   j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 77u);
                     return;
                 }
                 const uint ctx_label = token & 0x1Fu;
                 if (ctx_label >= 19u) {
-                   j2k_set_encode_status(
-                        status,
-                        J2K_ENCODE_STATUS_FAIL,
-                        78u,
-                        0u,
-                        counters.coding_passes,
-                        counters.missing_bit_planes,
-                        0u
-                    );
+                   j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 78u);
                     return;
                 }
                j2k_mq_encode(encoder, contexts, ctx_label, (token >> 5u) & 1u);
                 if (encoder.failed != 0u) {
-                   j2k_set_encode_status(
-                        status,
-                        J2K_ENCODE_STATUS_FAIL,
-                        79u,
-                        0u,
-                        counters.coding_passes,
-                        counters.missing_bit_planes,
-                        0u
-                    );
+                   j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 79u);
                     return;
                 }
             }
             segment_len = j2k_classic_finish_arithmetic_segment(encoder);
             if (encoder.failed != 0u) {
-               j2k_set_encode_status(
-                    status,
-                    J2K_ENCODE_STATUS_FAIL,
-                    80u,
-                    0u,
-                    counters.coding_passes,
-                    counters.missing_bit_planes,
-                    0u
-                );
+               j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 80u);
                 return;
             }
         } else {
            j2k_classic_tier1_token_reader_seek(raw_reader, token_segment.token_bit_offset);
             if (raw_reader.failed != 0u) {
-               j2k_set_encode_status(
-                    status,
-                    J2K_ENCODE_STATUS_FAIL,
-                    81u,
-                    0u,
-                    counters.coding_passes,
-                    counters.missing_bit_planes,
-                    0u
-                );
+               j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 81u);
                 return;
             }
             thread J2kRawBitWriter writer;
@@ -1078,57 +834,25 @@ inline void j2k_pack_classic_tier1_split_tokens_bypass_u16_32_impl(
             for (uint bit_idx = 0u; bit_idx < token_segment.token_bit_count; ++bit_idx) {
                 const uint bit = j2k_classic_tier1_token_reader_read_bits(raw_reader, 1u);
                 if (raw_reader.failed != 0u) {
-                   j2k_set_encode_status(
-                        status,
-                        J2K_ENCODE_STATUS_FAIL,
-                        82u,
-                        0u,
-                        counters.coding_passes,
-                        counters.missing_bit_planes,
-                        0u
-                    );
+                   j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 82u);
                     return;
                 }
                j2k_raw_writer_write_bit(writer, bit);
                 if (writer.failed != 0u) {
-                   j2k_set_encode_status(
-                        status,
-                        J2K_ENCODE_STATUS_FAIL,
-                        83u,
-                        0u,
-                        counters.coding_passes,
-                        counters.missing_bit_planes,
-                        0u
-                    );
+                   j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 83u);
                     return;
                 }
             }
            j2k_raw_writer_finish(writer);
             if (writer.failed != 0u) {
-               j2k_set_encode_status(
-                    status,
-                    J2K_ENCODE_STATUS_FAIL,
-                    84u,
-                    0u,
-                    counters.coding_passes,
-                    counters.missing_bit_planes,
-                    0u
-                );
+               j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 84u);
                 return;
             }
             segment_len = writer.len;
         }
 
         if (segment_len > (params.output_capacity - data_cursor)) {
-           j2k_set_encode_status(
-                status,
-                J2K_ENCODE_STATUS_FAIL,
-                85u,
-                0u,
-                counters.coding_passes,
-                counters.missing_bit_planes,
-                0u
-            );
+           j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 85u);
             return;
         }
         if (!j2k_classic_push_segment(
@@ -1140,15 +864,7 @@ inline void j2k_pack_classic_tier1_split_tokens_bypass_u16_32_impl(
                 start_pass,
                 end_pass,
                 use_arithmetic)) {
-           j2k_set_encode_status(
-                status,
-                J2K_ENCODE_STATUS_FAIL,
-                86u,
-                0u,
-                counters.coding_passes,
-                counters.missing_bit_planes,
-                0u
-            );
+           j2k_reject_token_pack(status, counters, J2K_ENCODE_STATUS_FAIL, 86u);
             return;
         }
         data_cursor += segment_len;

@@ -9,7 +9,7 @@ use j2k_core::accelerator::GpuAbi;
 use super::abi::{J2kClassicCleanupBatchJob, J2kClassicSegment};
 use super::{
     copied_slice_buffer, slice_buffer_bytes, ClassicTier1Buffers, ClassicTier1Inputs, Error,
-    MetalRuntime, PreparedClassicSubBand, PreparedClassicSubBandGroup, PreparedDirectColorPlan,
+    MetalRuntime, PreparedDirectColorPlan,
 };
 
 pub(super) const HYBRID_CPU_DECODE_MIN_INPUTS_PER_TASK: usize = 1;
@@ -100,7 +100,8 @@ impl ClassicTier1Inputs {
     }
 }
 
-impl PreparedClassicSubBand {
+#[cfg(test)]
+impl super::PreparedClassicSubBand {
     pub(super) fn tier1_buffers(
         &self,
         runtime: &MetalRuntime,
@@ -110,7 +111,8 @@ impl PreparedClassicSubBand {
     }
 }
 
-impl PreparedClassicSubBandGroup {
+#[cfg(test)]
+impl super::PreparedClassicSubBandGroup {
     pub(super) fn tier1_buffers(
         &self,
         runtime: &MetalRuntime,

@@ -15,18 +15,14 @@ pub(super) enum BatchTarget<'a, Output> {
 
 type EnsureTiles<Output> =
     fn(&mut Output, &MetalBackendSession, (u32, u32), usize) -> Result<(), Error>;
-type Submit<Output, Tile> = fn(
-    &[QueuedRequest],
-    &Output,
-    &MetalBackendSession,
-) -> Result<Option<Vec<Result<Tile, Error>>>, Error>;
+type Submit<Output, Tile> =
+    fn(&[QueuedRequest], &Output, &MetalBackendSession) -> Result<Vec<Result<Tile, Error>>, Error>;
 
 impl<Output> BatchTarget<'_, Output> {
     pub(super) fn decode<Tile>(
         self,
         request: Rgb8MetalBatchRequest<'_, '_>,
         session: &MetalBackendSession,
-        unsupported_reason: &'static str,
         ensure_tiles: EnsureTiles<Output>,
         full: Submit<Output, Tile>,
         region_scaled: Submit<Output, Tile>,
@@ -59,10 +55,6 @@ impl<Output> BatchTarget<'_, Output> {
             Rgb8MetalBatchOp::Full => full,
             Rgb8MetalBatchOp::Scaled(_) | Rgb8MetalBatchOp::RegionScaled { .. } => region_scaled,
         };
-        submit(&plan.requests, output, session)?.ok_or_else(|| {
-            Error::capability_rejected(j2k_core::CapabilityRejection::unsupported_operation(
-                unsupported_reason,
-            ))
-        })
+        submit(&plan.requests, output, session)
     }
 }

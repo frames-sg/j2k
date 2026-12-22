@@ -188,11 +188,12 @@ use self::gpu_timing::{
 #[cfg(target_os = "macos")]
 mod resident_stage_timing;
 #[cfg(target_os = "macos")]
+pub(crate) use self::resident_stage_timing::duration_share;
+#[cfg(target_os = "macos")]
 use self::resident_stage_timing::{
-    duration_share, finish_resident_encode_split_command_buffer,
-    finish_resident_encode_split_command_buffer_timed, new_resident_encode_command_buffer,
-    record_completed_resident_encode_gpu_stages, J2kResidentEncodeGpuStage,
-    J2kResidentEncodeGpuStageCommandBuffer,
+    finish_resident_encode_split_command_buffer, finish_resident_encode_split_command_buffer_timed,
+    new_resident_encode_command_buffer, record_completed_resident_encode_gpu_stages,
+    J2kResidentEncodeGpuStage, J2kResidentEncodeGpuStageCommandBuffer,
 };
 #[cfg(target_os = "macos")]
 mod shader_source;
@@ -275,10 +276,9 @@ pub(crate) use j2k_metal_support::MetalSupportError;
 mod direct_plan_types;
 #[cfg(target_os = "macos")]
 use self::direct_plan_types::{
-    ClassicTier1Buffers, ClassicTier1Inputs, PreparedClassicSubBand, PreparedClassicSubBandGroup,
-    PreparedClassicSubBandGroupMember, PreparedDirectGrayscaleStep, PreparedDirectIdwt,
+    ClassicTier1Buffers, ClassicTier1Inputs, PreparedBandGroupMember, PreparedClassicSubBand,
+    PreparedClassicSubBandGroup, PreparedDirectGrayscaleStep, PreparedDirectIdwt,
     PreparedHtExecutionOwner, PreparedHtPayloadSource, PreparedHtSubBand, PreparedHtSubBandGroup,
-    PreparedHtSubBandGroupMember,
 };
 #[cfg(target_os = "macos")]
 pub(crate) use self::direct_plan_types::{PreparedDirectColorPlan, PreparedDirectGrayscalePlan};
@@ -289,8 +289,7 @@ use self::direct_plane_pack::{
     encode_batched_mct_rgb8_to_surfaces_in_command_buffer,
     encode_fused_idwt_mct_rgb8_to_surface_in_command_buffer,
     encode_mct_rgb8_to_surface_in_command_buffer, encode_plane_stage_to_surface_in_command_buffer,
-    encode_repeated_mct_rgb8_to_surfaces_in_command_buffer,
-    repeated_shared_direct_color_plan_count, PlaneStage,
+    repeated_shared_direct_color_plan_count, MctBatch, PlaneStage,
 };
 #[cfg(target_os = "macos")]
 mod direct_grayscale_execute;

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use super::super::batch_support::{
+    merge_grouped_surface_results, pending_surface_group_completion_budget,
+};
 use super::super::scratch_pool::BatchScratchLease;
 use super::super::{
     batch, batch_output_buffer_or_new, copy_grouped_surfaces_to_output, Error, FastBatchDecodeMode,
     FastSubsampledMetal, MetalRuntime, PixelFormat, Surface,
 };
-use super::ordered_grouped_results;
+
 use super::rgb::{try_submit_compatible_full_rgb_batch, PendingFullRgbBatch};
 
 struct PendingFullRgbGroup<'runtime, 'packet, P> {
@@ -23,28 +26,38 @@ impl<P: FastSubsampledMetal> PendingFullRgbGroup<'_, '_, P> {
         merged_results: &mut [Option<Result<Surface, Error>>],
         external_live_bytes: usize,
     ) -> Result<(), Error> {
-        let mut completion_budget =
-            crate::batch_allocation::BatchMetadataBudget::with_external_live(
-                "JPEG Metal pending full RGB completion",
-                external_live_bytes,
-            );
-        completion_budget.account_capacity::<usize>(self.indices.capacity())?;
-        completion_budget.account_capacity::<batch::QueuedRequest>(self.requests.capacity())?;
-        batch::stamp_execution_owner_baseline(
+        let completion_budget = pending_surface_group_completion_budget(
+            "JPEG Metal pending full RGB completion",
+            external_live_bytes,
+            self.indices.capacity(),
+            self.requests.capacity(),
             &mut self.requests,
-            0,
-            completion_budget.live_bytes(),
-        );
+        )?;
         let group_results = self.pending.finish(&self.requests, None)?;
-        merge_group_results::<P>(
-            runtime,
-            output,
-            family_packets,
-            self.indices,
-            group_results,
-            merged_results,
-            completion_budget.live_bytes(),
-        )
+        if let (Some(output), Some(&first_group_index)) = (output, self.indices.first()) {
+            let packet = family_packets[first_group_index];
+            let out_tile_len = packet.dimensions().0 as usize
+                * PixelFormat::Rgb8.bytes_per_pixel()
+                * packet.dimensions().1 as usize;
+            for (original_index, result) in copy_grouped_surfaces_to_output(
+                runtime,
+                output,
+                packet.dimensions(),
+                out_tile_len,
+                &self.indices,
+                group_results,
+                completion_budget.live_bytes(),
+            )? {
+                merged_results[original_index] = Some(result);
+            }
+            return Ok(());
+        }
+        merge_grouped_surface_results(self.indices, group_results, merged_results, || {
+            format!(
+                "JPEG Metal grouped {} buffer result count mismatch",
+                P::FAMILY_NAME
+            )
+        })
     }
 }
 
@@ -226,7 +239,7 @@ pub(super) fn try_decode_grouped_fast_subsampled_full_rgb_batch_to_surfaces_with
         )?;
     }
 
-    ordered_grouped_results(
+    crate::compute::batch_support::ordered_grouped_results(
         &mut result_budget,
         merged_results,
         "JPEG Metal ordered grouped full RGB results",
@@ -238,49 +251,4 @@ pub(super) fn try_decode_grouped_fast_subsampled_full_rgb_batch_to_surfaces_with
         },
     )
     .map(Some)
-}
-
-#[cfg(target_os = "macos")]
-fn merge_group_results<P: FastSubsampledMetal>(
-    runtime: &MetalRuntime,
-    output: Option<&crate::MetalBatchOutputBuffer>,
-    family_packets: &[&P],
-    group_indices: Vec<usize>,
-    group_results: Vec<Result<Surface, Error>>,
-    merged_results: &mut [Option<Result<Surface, Error>>],
-    external_live_bytes: usize,
-) -> Result<(), Error> {
-    if let Some(output) = output {
-        let Some(&first_group_index) = group_indices.first() else {
-            return Ok(());
-        };
-        let packet = family_packets[first_group_index];
-        let out_stride = packet.dimensions().0 as usize * PixelFormat::Rgb8.bytes_per_pixel();
-        let out_tile_len = out_stride * packet.dimensions().1 as usize;
-        for (original_index, result) in copy_grouped_surfaces_to_output(
-            runtime,
-            output,
-            packet.dimensions(),
-            out_tile_len,
-            &group_indices,
-            group_results,
-            external_live_bytes,
-        )? {
-            merged_results[original_index] = Some(result);
-        }
-        return Ok(());
-    }
-
-    if group_results.len() != group_indices.len() {
-        return Err(Error::MetalKernel {
-            message: format!(
-                "JPEG Metal grouped {} buffer result count mismatch",
-                P::FAMILY_NAME
-            ),
-        });
-    }
-    for (original_index, result) in group_indices.into_iter().zip(group_results) {
-        merged_results[original_index] = Some(result);
-    }
-    Ok(())
 }

@@ -20,6 +20,19 @@ struct J2kClassicEncodeParams {
     uint segment_capacity;
 };
 
+inline J2kClassicEncodeParams j2k_classic_encode_params(J2kClassicEncodeBatchJob job) {
+    J2kClassicEncodeParams params;
+    params.width = job.width;
+    params.height = job.height;
+    params.sub_band_type = job.sub_band_type;
+    params.total_bitplanes = job.total_bitplanes;
+    params.style_flags = job.style_flags;
+    params.output_capacity = job.output_capacity;
+    params.segment_capacity = job.segment_capacity;
+    return params;
+}
+
+
 struct J2kClassicEncodeStatus {
     uint code;
     uint detail;
@@ -693,29 +706,11 @@ inline uint j2k_classic_finish_arithmetic_segment_unshifted(thread J2kMqEncoder 
     return encoder.len - 1u;
 }
 
-inline void j2k_encode_classic_code_block_impl_with_scratch(
-    device const int *coefficients,
-    device uchar *out,
-    J2kClassicEncodeParams params,
-    device J2kClassicEncodeStatus *status,
-    device J2kClassicSegment *segments,
-    thread uint *magnitudes,
-    thread uchar *states,
-    uint max_width,
-    uint max_height
+template<typename Magnitude>
+inline uint j2k_prepare_classic_magnitudes(
+    device const int *coefficients, J2kClassicEncodeParams params, uint padded_width,
+    thread Magnitude *magnitudes, thread uchar *states
 ) {
-   j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 0u, 0u, 0u, 0u, 0u);
-
-    if (params.width == 0u || params.height == 0u ||
-        params.width > max_width ||
-        params.height > max_height ||
-        params.total_bitplanes > 31u) {
-       j2k_set_encode_status(status, J2K_ENCODE_STATUS_UNSUPPORTED, 1u, 0u, 0u, 0u, 0u);
-        return;
-    }
-
-    const uint padded_width = params.width + 2u;
-
    j2k_classic_clear_state_border(states, padded_width, params.width, params.height);
     uint max_magnitude = 0u;
     for (uint y = 0u; y < params.height; ++y) {
@@ -724,11 +719,23 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
             const int value = coefficients[src_idx];
             const uint dst_idx = coeff_index(padded_width, x + 1u, y + 1u);
             const uint magnitude = j2k_classic_magnitude(value);
-            magnitudes[dst_idx] = magnitude;
+            magnitudes[dst_idx] = Magnitude(magnitude);
             states[dst_idx] = value < 0 ? J2K_ENCODE_SIGN : uchar(0u);
             max_magnitude = max(max_magnitude, magnitude);
         }
     }
+    return max_magnitude;
+}
+
+template<typename Magnitude>
+inline uint j2k_classic_encode_bitplanes(
+    device const int *coefficients, J2kClassicEncodeParams params,
+    thread Magnitude *magnitudes, thread uchar *states, device J2kClassicEncodeStatus *status
+) {
+    const uint padded_width = params.width + 2u;
+    const uint max_magnitude = j2k_prepare_classic_magnitudes(
+        coefficients, params, padded_width, magnitudes, states
+    );
 
     if (max_magnitude == 0u) {
        j2k_set_encode_status(
@@ -740,12 +747,44 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
             params.total_bitplanes,
             0u
         );
-        return;
+        return 0u;
     }
 
     const uint num_bitplanes = 32u - clz(max_magnitude);
     if (num_bitplanes > params.total_bitplanes) {
        j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 3u, 0u, 0u, 0u, 0u);
+        return 0u;
+    }
+    return num_bitplanes;
+}
+
+template<bool StyleZero>
+inline void j2k_encode_classic_code_block_impl_with_scratch(
+    device const int *coefficients,
+    device uchar *out,
+    J2kClassicEncodeParams params,
+    device J2kClassicEncodeStatus *status,
+    device J2kClassicSegment *segments,
+    thread uint *magnitudes,
+    thread uchar *states,
+    uint max_width,
+    uint max_height
+) {
+    const uint style_flags = StyleZero ? 0u : params.style_flags;
+    j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 0u, 0u, 0u, 0u, 0u);
+
+    if (params.width == 0u || params.height == 0u ||
+        params.width > max_width ||
+        params.height > max_height ||
+        params.total_bitplanes > 31u) {
+        j2k_set_encode_status(status, J2K_ENCODE_STATUS_UNSUPPORTED, 1u, 0u, 0u, 0u, 0u);
+        return;
+    }
+
+    const uint padded_width = params.width + 2u;
+
+    const uint num_bitplanes = j2k_classic_encode_bitplanes(coefficients, params, magnitudes, states, status);
+    if (num_bitplanes == 0u) {
         return;
     }
     const uint missing_bit_planes = params.total_bitplanes - num_bitplanes;
@@ -754,7 +793,7 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
     reset_contexts(contexts);
     uchar coded_marker = uchar(1u);
 
-    if ((params.style_flags & (J2K_CLASSIC_STYLE_TERMINATION_ON_EACH_PASS |
+    if ((style_flags & (J2K_CLASSIC_STYLE_TERMINATION_ON_EACH_PASS |
                                J2K_CLASSIC_STYLE_SELECTIVE_ARITHMETIC_CODING_BYPASS)) != 0u) {
         const uint total_passes = 1u + 3u * (num_bitplanes - 1u);
         uint data_cursor = 0u;
@@ -768,11 +807,11 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
 
         for (uint coding_pass = 0u; coding_pass < total_passes; ++coding_pass) {
             const uint segment_idx =
-                (params.style_flags & J2K_CLASSIC_STYLE_TERMINATION_ON_EACH_PASS) != 0u
+                (style_flags & J2K_CLASSIC_STYLE_TERMINATION_ON_EACH_PASS) != 0u
                     ? coding_pass
                     : j2k_classic_bypass_segment_idx(coding_pass);
             const bool use_arithmetic =
-                (params.style_flags & J2K_CLASSIC_STYLE_SELECTIVE_ARITHMETIC_CODING_BYPASS) == 0u ||
+                (style_flags & J2K_CLASSIC_STYLE_SELECTIVE_ARITHMETIC_CODING_BYPASS) == 0u ||
                 coding_pass <= 9u ||
                 (coding_pass % 3u) == 0u;
 
@@ -782,13 +821,13 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
                     if (current_use_arithmetic) {
                         segment_len = j2k_classic_finish_arithmetic_segment(arithmetic_encoder);
                         if (arithmetic_encoder.failed != 0u) {
-                           j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 6u, 0u, 0u, 0u, 0u);
+                            j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 6u, 0u, 0u, 0u, 0u);
                             return;
                         }
                     } else {
-                       j2k_raw_writer_finish(raw_writer);
+                        j2k_raw_writer_finish(raw_writer);
                         if (raw_writer.failed != 0u) {
-                           j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 7u, 0u, 0u, 0u, 0u);
+                            j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 7u, 0u, 0u, 0u, 0u);
                             return;
                         }
                         segment_len = raw_writer.len;
@@ -802,7 +841,7 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
                             current_segment_start_pass,
                             coding_pass,
                             current_use_arithmetic)) {
-                       j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 8u, 0u, 0u, 0u, 0u);
+                        j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 8u, 0u, 0u, 0u, 0u);
                         return;
                     }
                     data_cursor += segment_len;
@@ -813,14 +852,14 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
                 current_use_arithmetic = use_arithmetic;
                 have_segment = true;
                 if (data_cursor > params.output_capacity) {
-                   j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 9u, 0u, 0u, 0u, 0u);
+                    j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 9u, 0u, 0u, 0u, 0u);
                     return;
                 }
                 const uint remaining_capacity = params.output_capacity - data_cursor;
                 if (use_arithmetic) {
-                   j2k_mq_init(arithmetic_encoder, out + data_cursor, remaining_capacity);
+                    j2k_mq_init(arithmetic_encoder, out + data_cursor, remaining_capacity);
                 } else {
-                   j2k_raw_writer_init(raw_writer, out + data_cursor, remaining_capacity);
+                    j2k_raw_writer_init(raw_writer, out + data_cursor, remaining_capacity);
                 }
             }
 
@@ -828,7 +867,7 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
             const uint bit_mask = 1u << (num_bitplanes - 1u - current_bitplane);
             switch (coding_pass % 3u) {
                 case 0u:
-                   j2k_classic_cleanup_pass(
+                    j2k_classic_cleanup_pass(
                         magnitudes,
                         states,
                         coded_marker,
@@ -839,16 +878,16 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
                         padded_width,
                         bit_mask,
                         params.sub_band_type,
-                        params.style_flags
+                        style_flags
                     );
-                    if ((params.style_flags & J2K_CLASSIC_STYLE_SEGMENTATION_SYMBOLS) != 0u) {
-                       j2k_classic_encode_segmentation_symbols(arithmetic_encoder, contexts);
+                    if ((style_flags & J2K_CLASSIC_STYLE_SEGMENTATION_SYMBOLS) != 0u) {
+                        j2k_classic_encode_segmentation_symbols(arithmetic_encoder, contexts);
                     }
                     coded_marker += uchar(1u);
                     break;
                 case 1u:
                     if (use_arithmetic) {
-                       j2k_classic_significance_pass(
+                        j2k_classic_significance_pass(
                             magnitudes,
                             states,
                             coded_marker,
@@ -859,10 +898,10 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
                             padded_width,
                             bit_mask,
                             params.sub_band_type,
-                            params.style_flags
+                            style_flags
                         );
                     } else {
-                       j2k_classic_significance_pass_raw(
+                        j2k_classic_significance_pass_raw(
                             magnitudes,
                             states,
                             coded_marker,
@@ -871,13 +910,13 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
                             params.height,
                             padded_width,
                             bit_mask,
-                            params.style_flags
+                            style_flags
                         );
                     }
                     break;
                 default:
                     if (use_arithmetic) {
-                       j2k_classic_magnitude_refinement_pass(
+                        j2k_classic_magnitude_refinement_pass(
                             magnitudes,
                             states,
                             coded_marker,
@@ -887,10 +926,10 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
                             params.height,
                             padded_width,
                             bit_mask,
-                            params.style_flags
+                            style_flags
                         );
                     } else {
-                       j2k_classic_magnitude_refinement_pass_raw(
+                        j2k_classic_magnitude_refinement_pass_raw(
                             magnitudes,
                             states,
                             coded_marker,
@@ -904,14 +943,14 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
                     break;
             }
 
-            if ((params.style_flags & J2K_CLASSIC_STYLE_RESET_CONTEXT_PROBABILITIES) != 0u) {
+            if ((style_flags & J2K_CLASSIC_STYLE_RESET_CONTEXT_PROBABILITIES) != 0u) {
                 reset_contexts(contexts);
             }
             const bool current_failed = use_arithmetic
                 ? arithmetic_encoder.failed != 0u
                 : raw_writer.failed != 0u;
             if (current_failed) {
-               j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 10u, 0u, 0u, 0u, 0u);
+                j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 10u, 0u, 0u, 0u, 0u);
         return;
     }
 }
@@ -921,13 +960,13 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
             if (current_use_arithmetic) {
                 segment_len = j2k_classic_finish_arithmetic_segment(arithmetic_encoder);
                 if (arithmetic_encoder.failed != 0u) {
-                   j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 11u, 0u, 0u, 0u, 0u);
+                    j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 11u, 0u, 0u, 0u, 0u);
                     return;
                 }
             } else {
-               j2k_raw_writer_finish(raw_writer);
+                j2k_raw_writer_finish(raw_writer);
                 if (raw_writer.failed != 0u) {
-                   j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 12u, 0u, 0u, 0u, 0u);
+                    j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 12u, 0u, 0u, 0u, 0u);
                     return;
                 }
                 segment_len = raw_writer.len;
@@ -941,13 +980,13 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
                     current_segment_start_pass,
                     total_passes,
                     current_use_arithmetic)) {
-               j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 13u, 0u, 0u, 0u, 0u);
+                j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 13u, 0u, 0u, 0u, 0u);
                 return;
             }
             data_cursor += segment_len;
         }
 
-       j2k_set_encode_status(
+        j2k_set_encode_status(
             status,
             J2K_ENCODE_STATUS_OK,
             0u,
@@ -960,15 +999,15 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
     }
 
     thread J2kMqEncoder encoder;
-   j2k_mq_init(encoder, out, params.output_capacity);
+    j2k_mq_init(encoder, out, params.output_capacity);
 
     uint pass_count = 0u;
     for (int bp = int(num_bitplanes) - 1; bp >= 0; --bp) {
         const uint bit_mask = 1u << uint(bp);
         const bool first_bitplane = uint(bp) == num_bitplanes - 1u;
 
-        if (first_bitplane) {
-           j2k_classic_cleanup_pass(
+        if (!first_bitplane) {
+            j2k_classic_significance_pass(
                 magnitudes,
                 states,
                 coded_marker,
@@ -979,35 +1018,14 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
                 padded_width,
                 bit_mask,
                 params.sub_band_type,
-                params.style_flags
-            );
-            if ((params.style_flags & J2K_CLASSIC_STYLE_SEGMENTATION_SYMBOLS) != 0u) {
-               j2k_classic_encode_segmentation_symbols(encoder, contexts);
-            }
-            pass_count += 1u;
-            if ((params.style_flags & J2K_CLASSIC_STYLE_RESET_CONTEXT_PROBABILITIES) != 0u) {
-                reset_contexts(contexts);
-            }
-        } else {
-           j2k_classic_significance_pass(
-                magnitudes,
-                states,
-                coded_marker,
-                encoder,
-                contexts,
-                params.width,
-                params.height,
-                padded_width,
-                bit_mask,
-                params.sub_band_type,
-                params.style_flags
+                style_flags
             );
             pass_count += 1u;
-            if ((params.style_flags & J2K_CLASSIC_STYLE_RESET_CONTEXT_PROBABILITIES) != 0u) {
+            if ((style_flags & J2K_CLASSIC_STYLE_RESET_CONTEXT_PROBABILITIES) != 0u) {
                 reset_contexts(contexts);
             }
 
-           j2k_classic_magnitude_refinement_pass(
+            j2k_classic_magnitude_refinement_pass(
                 magnitudes,
                 states,
                 coded_marker,
@@ -1017,39 +1035,38 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
                 params.height,
                 padded_width,
                 bit_mask,
-                params.style_flags
+                style_flags
             );
             pass_count += 1u;
-            if ((params.style_flags & J2K_CLASSIC_STYLE_RESET_CONTEXT_PROBABILITIES) != 0u) {
+            if ((style_flags & J2K_CLASSIC_STYLE_RESET_CONTEXT_PROBABILITIES) != 0u) {
                 reset_contexts(contexts);
             }
-
-           j2k_classic_cleanup_pass(
-                magnitudes,
-                states,
-                coded_marker,
-                encoder,
-                contexts,
-                params.width,
-                params.height,
-                padded_width,
-                bit_mask,
-                params.sub_band_type,
-                params.style_flags
-            );
-            if ((params.style_flags & J2K_CLASSIC_STYLE_SEGMENTATION_SYMBOLS) != 0u) {
-               j2k_classic_encode_segmentation_symbols(encoder, contexts);
-            }
-            pass_count += 1u;
-            if ((params.style_flags & J2K_CLASSIC_STYLE_RESET_CONTEXT_PROBABILITIES) != 0u) {
-                reset_contexts(contexts);
-            }
+        }
+        j2k_classic_cleanup_pass(
+            magnitudes,
+            states,
+            coded_marker,
+            encoder,
+            contexts,
+            params.width,
+            params.height,
+            padded_width,
+            bit_mask,
+            params.sub_band_type,
+            style_flags
+        );
+        if ((style_flags & J2K_CLASSIC_STYLE_SEGMENTATION_SYMBOLS) != 0u) {
+            j2k_classic_encode_segmentation_symbols(encoder, contexts);
+        }
+        pass_count += 1u;
+        if ((style_flags & J2K_CLASSIC_STYLE_RESET_CONTEXT_PROBABILITIES) != 0u) {
+            reset_contexts(contexts);
         }
 
         coded_marker += uchar(1u);
 
         if (encoder.failed != 0u) {
-           j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, J2K_CLASSIC_TIER1_FAIL_PASS_CAPACITY, 0u, 0u, 0u, 0u);
+            j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, J2K_CLASSIC_TIER1_FAIL_PASS_CAPACITY, 0u, 0u, 0u, 0u);
             return;
         }
     }
@@ -1057,7 +1074,7 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
     const uint payload_skip = 1u;
     const uint data_len = j2k_classic_finish_arithmetic_segment_unshifted(encoder);
     if (encoder.failed != 0u || encoder.len == 0u) {
-       j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, J2K_CLASSIC_TIER1_FAIL_SEGMENT_CAPACITY, 0u, 0u, 0u, 0u);
+        j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, J2K_CLASSIC_TIER1_FAIL_SEGMENT_CAPACITY, 0u, 0u, 0u, 0u);
         return;
     }
     uint segment_count = 0u;
@@ -1070,11 +1087,11 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
             0u,
             pass_count,
             true)) {
-       j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 14u, 0u, 0u, 0u, 0u);
+        j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 14u, 0u, 0u, 0u, 0u);
         return;
     }
 
-   j2k_set_encode_status_with_payload_skip(
+    j2k_set_encode_status_with_payload_skip(
         status,
         J2K_ENCODE_STATUS_OK,
         0u,
@@ -1095,7 +1112,7 @@ inline void j2k_encode_classic_code_block_impl(
 ) {
     thread uint magnitudes[J2K_CLASSIC_MAX_COEFF_COUNT];
     thread uchar states[J2K_CLASSIC_MAX_COEFF_COUNT];
-   j2k_encode_classic_code_block_impl_with_scratch(
+    j2k_encode_classic_code_block_impl_with_scratch<false>(
         coefficients,
         out,
         params,
@@ -1108,175 +1125,6 @@ inline void j2k_encode_classic_code_block_impl(
     );
 }
 
-inline void j2k_encode_classic_code_block_impl_style0_with_scratch(
-    device const int *coefficients,
-    device uchar *out,
-    J2kClassicEncodeParams params,
-    device J2kClassicEncodeStatus *status,
-    device J2kClassicSegment *segments,
-    thread uint *magnitudes,
-    thread uchar *states,
-    uint max_width,
-    uint max_height
-) {
-   j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 0u, 0u, 0u, 0u, 0u);
-
-    if (params.width == 0u || params.height == 0u ||
-        params.width > max_width ||
-        params.height > max_height ||
-        params.total_bitplanes > 31u) {
-       j2k_set_encode_status(status, J2K_ENCODE_STATUS_UNSUPPORTED, 1u, 0u, 0u, 0u, 0u);
-        return;
-    }
-
-    const uint padded_width = params.width + 2u;
-
-   j2k_classic_clear_state_border(states, padded_width, params.width, params.height);
-    uint max_magnitude = 0u;
-    for (uint y = 0u; y < params.height; ++y) {
-        for (uint x = 0u; x < params.width; ++x) {
-            const uint src_idx = y * params.width + x;
-            const int value = coefficients[src_idx];
-            const uint dst_idx = coeff_index(padded_width, x + 1u, y + 1u);
-            const uint magnitude = j2k_classic_magnitude(value);
-            magnitudes[dst_idx] = magnitude;
-            states[dst_idx] = value < 0 ? J2K_ENCODE_SIGN : uchar(0u);
-            max_magnitude = max(max_magnitude, magnitude);
-        }
-    }
-
-    if (max_magnitude == 0u) {
-       j2k_set_encode_status(
-            status,
-            J2K_ENCODE_STATUS_OK,
-            0u,
-            0u,
-            0u,
-            params.total_bitplanes,
-            0u
-        );
-        return;
-    }
-
-    const uint num_bitplanes = 32u - clz(max_magnitude);
-    if (num_bitplanes > params.total_bitplanes) {
-       j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 3u, 0u, 0u, 0u, 0u);
-        return;
-    }
-    const uint missing_bit_planes = params.total_bitplanes - num_bitplanes;
-
-    thread uchar contexts[19];
-    reset_contexts(contexts);
-    uchar coded_marker = uchar(1u);
-    thread J2kMqEncoder encoder;
-   j2k_mq_init(encoder, out, params.output_capacity);
-
-    uint pass_count = 0u;
-    for (int bp = int(num_bitplanes) - 1; bp >= 0; --bp) {
-        const uint bit_mask = 1u << uint(bp);
-        const bool first_bitplane = uint(bp) == num_bitplanes - 1u;
-
-        if (first_bitplane) {
-           j2k_classic_cleanup_pass(
-                magnitudes,
-                states,
-                coded_marker,
-                encoder,
-                contexts,
-                params.width,
-                params.height,
-                padded_width,
-                bit_mask,
-                params.sub_band_type,
-                0u
-            );
-            pass_count += 1u;
-        } else {
-           j2k_classic_significance_pass(
-                magnitudes,
-                states,
-                coded_marker,
-                encoder,
-                contexts,
-                params.width,
-                params.height,
-                padded_width,
-                bit_mask,
-                params.sub_band_type,
-                0u
-            );
-            pass_count += 1u;
-
-           j2k_classic_magnitude_refinement_pass(
-                magnitudes,
-                states,
-                coded_marker,
-                encoder,
-                contexts,
-                params.width,
-                params.height,
-                padded_width,
-                bit_mask,
-                0u
-            );
-            pass_count += 1u;
-
-           j2k_classic_cleanup_pass(
-                magnitudes,
-                states,
-                coded_marker,
-                encoder,
-                contexts,
-                params.width,
-                params.height,
-                padded_width,
-                bit_mask,
-                params.sub_band_type,
-                0u
-            );
-            pass_count += 1u;
-        }
-
-        coded_marker += uchar(1u);
-
-        if (encoder.failed != 0u) {
-           j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, J2K_CLASSIC_TIER1_FAIL_PASS_CAPACITY, 0u, 0u, 0u, 0u);
-            return;
-        }
-    }
-
-    const uint payload_skip = 1u;
-    const uint data_len = j2k_classic_finish_arithmetic_segment_unshifted(encoder);
-    if (encoder.failed != 0u || encoder.len == 0u) {
-       j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, J2K_CLASSIC_TIER1_FAIL_SEGMENT_CAPACITY, 0u, 0u, 0u, 0u);
-        return;
-    }
-    uint segment_count = 0u;
-    if (!j2k_classic_push_segment(
-            segments,
-            params.segment_capacity,
-            segment_count,
-            0u,
-            data_len,
-            0u,
-            pass_count,
-            true)) {
-       j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 14u, 0u, 0u, 0u, 0u);
-        return;
-    }
-
-   j2k_set_encode_status_with_payload_skip(
-        status,
-        J2K_ENCODE_STATUS_OK,
-        0u,
-        data_len,
-        pass_count,
-        missing_bit_planes,
-        segment_count,
-        payload_skip
-    );
-}
-
 inline void j2k_encode_classic_code_block_impl_style0(
     device const int *coefficients,
     device uchar *out,
@@ -1286,7 +1134,7 @@ inline void j2k_encode_classic_code_block_impl_style0(
 ) {
     thread uint magnitudes[J2K_CLASSIC_MAX_COEFF_COUNT];
     thread uchar states[J2K_CLASSIC_MAX_COEFF_COUNT];
-   j2k_encode_classic_code_block_impl_style0_with_scratch(
+    j2k_encode_classic_code_block_impl_with_scratch<true>(
         coefficients,
         out,
         params,
@@ -1308,7 +1156,7 @@ inline void j2k_encode_classic_code_block_impl_32(
 ) {
     thread uint magnitudes[J2K_CLASSIC_ENCODE_32_MAX_COEFF_COUNT];
     thread uchar states[J2K_CLASSIC_ENCODE_32_MAX_COEFF_COUNT];
-   j2k_encode_classic_code_block_impl_with_scratch(
+    j2k_encode_classic_code_block_impl_with_scratch<false>(
         coefficients,
         out,
         params,
@@ -1344,36 +1192,8 @@ inline void j2k_encode_classic_code_block_impl_bypass_32_with_scratch(
 
     const uint padded_width = params.width + 2u;
 
-   j2k_classic_clear_state_border(states, padded_width, params.width, params.height);
-    uint max_magnitude = 0u;
-    for (uint y = 0u; y < params.height; ++y) {
-        for (uint x = 0u; x < params.width; ++x) {
-            const uint src_idx = y * params.width + x;
-            const int value = coefficients[src_idx];
-            const uint dst_idx = coeff_index(padded_width, x + 1u, y + 1u);
-            const uint magnitude = j2k_classic_magnitude(value);
-            magnitudes[dst_idx] = Magnitude(magnitude);
-            states[dst_idx] = value < 0 ? J2K_ENCODE_SIGN : uchar(0u);
-            max_magnitude = max(max_magnitude, magnitude);
-        }
-    }
-
-    if (max_magnitude == 0u) {
-       j2k_set_encode_status(
-            status,
-            J2K_ENCODE_STATUS_OK,
-            0u,
-            0u,
-            0u,
-            params.total_bitplanes,
-            0u
-        );
-        return;
-    }
-
-    const uint num_bitplanes = 32u - clz(max_magnitude);
-    if (num_bitplanes > params.total_bitplanes) {
-       j2k_set_encode_status(status, J2K_ENCODE_STATUS_FAIL, 3u, 0u, 0u, 0u, 0u);
+    const uint num_bitplanes = j2k_classic_encode_bitplanes(coefficients, params, magnitudes, states, status);
+    if (num_bitplanes == 0u) {
         return;
     }
     const uint missing_bit_planes = params.total_bitplanes - num_bitplanes;
@@ -1627,7 +1447,7 @@ inline void j2k_encode_classic_code_block_impl_style0_32(
 ) {
     thread uint magnitudes[J2K_CLASSIC_ENCODE_32_MAX_COEFF_COUNT];
     thread uchar states[J2K_CLASSIC_ENCODE_32_MAX_COEFF_COUNT];
-   j2k_encode_classic_code_block_impl_style0_with_scratch(
+    j2k_encode_classic_code_block_impl_with_scratch<true>(
         coefficients,
         out,
         params,

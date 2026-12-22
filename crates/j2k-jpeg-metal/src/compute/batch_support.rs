@@ -448,3 +448,54 @@ pub(super) fn texture_batch_error_results(
     }
     Ok(Some(results))
 }
+
+/// Unwraps per-tile results merged from grouped sub-batches, in request order.
+/// A slot no group filled is an internal error naming the tile.
+#[cfg(target_os = "macos")]
+pub(super) fn ordered_grouped_results<T>(
+    budget: &mut crate::batch_allocation::BatchMetadataBudget,
+    merged: Vec<Option<Result<T, Error>>>,
+    phase: &'static str,
+    missing: impl Fn(usize) -> String,
+) -> Result<Vec<Result<T, Error>>, Error> {
+    let mut results = budget.try_vec(merged.len(), phase)?;
+    for (index, result) in merged.into_iter().enumerate() {
+        results.push(result.ok_or_else(|| Error::MetalKernel {
+            message: missing(index),
+        })?);
+    }
+    Ok(results)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn merge_grouped_surface_results(
+    group_indices: Vec<usize>,
+    group_results: Vec<Result<Surface, Error>>,
+    merged: &mut [Option<Result<Surface, Error>>],
+    count_mismatch: impl FnOnce() -> String,
+) -> Result<(), Error> {
+    if group_results.len() != group_indices.len() {
+        return Err(Error::MetalKernel {
+            message: count_mismatch(),
+        });
+    }
+    for (original_index, result) in group_indices.into_iter().zip(group_results) {
+        merged[original_index] = Some(result);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn pending_surface_group_completion_budget(
+    phase: &'static str,
+    external_live_bytes: usize,
+    indices_capacity: usize,
+    requests_capacity: usize,
+    requests: &mut [batch::QueuedRequest],
+) -> Result<BatchMetadataBudget, Error> {
+    let mut budget = BatchMetadataBudget::with_external_live(phase, external_live_bytes);
+    budget.account_capacity::<usize>(indices_capacity)?;
+    budget.account_capacity::<batch::QueuedRequest>(requests_capacity)?;
+    batch::stamp_execution_owner_baseline(requests, 0, budget.live_bytes());
+    Ok(budget)
+}
