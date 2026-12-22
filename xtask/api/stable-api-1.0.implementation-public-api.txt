@@ -2622,6 +2622,7 @@ impl j2k_native::Reversible53CoefficientImage
 impl j2k_native::encode_rules::EncodeRuleError
 impl j2k_native::packet_math::HtSegmentLengthError
 impl<'a> core::ops::deref::Deref for j2k_native::TileOperation<'_, 'a>
+impl<'a> j2k_native::IntegerComponentRows<'a>
 impl<'a> j2k_native::IrreversibleScaleEncoder<'a>
 impl<'a> j2k_native::J2kDirectDecodedPlane<'a>
 impl<'a> j2k_native::TileOperation<'_, 'a>
@@ -2649,6 +2650,8 @@ pub enum j2k_native::encode_rules::EncodeRuleError
 pub fn j2k_native::ComponentPlane<'a>::into_parts(self) -> j2k_native::ComponentPlaneParts<'a>
 pub fn j2k_native::ComponentRowSink::rgb8_region(&mut self, u32, u32) -> core::option::Option<&mut [u8]>
 pub fn j2k_native::ComponentRowSink::stopped(&self) -> bool
+pub fn j2k_native::ComponentRowSink::takes_integer_rows(&self) -> bool
+pub fn j2k_native::ComponentRowSink::write_integer_rows(&mut self, u32, u32, &[j2k_native::IntegerComponentRows<'_>])
 pub fn j2k_native::ComponentRowSink::write_rows(&mut self, u32, u32, &[j2k_native::ComponentPlane<'_>])
 pub fn j2k_native::DecodeOperationControl::baseline(&self, usize) -> j2k_native::Result<usize>
 pub fn j2k_native::DecodeOperationControl::beside_retained_bytes(self, usize) -> j2k_native::Result<Self>
@@ -2744,6 +2747,11 @@ pub fn j2k_native::Image<'a>::tile_operation(&mut self) -> j2k_native::TileOpera
 pub fn j2k_native::Image<'a>::unassociates_alpha_in_source_values(&self) -> j2k_native::Result<bool>
 pub fn j2k_native::Image<'a>::uses_high_throughput_block_coding(&self) -> bool
 pub fn j2k_native::Image<'a>::validate_region_sample_layout(&self, bool) -> j2k_native::Result<()>
+pub fn j2k_native::IntegerComponentRows<'a>::addend(&self) -> i32
+pub fn j2k_native::IntegerComponentRows<'a>::bit_depth(&self) -> u8
+pub fn j2k_native::IntegerComponentRows<'a>::dimensions(&self) -> (u32, u32)
+pub fn j2k_native::IntegerComponentRows<'a>::samples(&self) -> &'a [i32]
+pub fn j2k_native::IntegerComponentRows<'a>::signed(&self) -> bool
 pub fn j2k_native::IrreversibleScaleEncoder<'a>::encode_at_scale(&mut self, f32) -> j2k_native::EncodeResult<alloc::vec::Vec<u8>>
 pub fn j2k_native::IrreversibleScaleEncoder<'a>::new(&'a [u8], u32, u32, u16, u8, bool, j2k_native::EncodeOptions, &'a [j2k_native::EncodeRoiRegion]) -> Self
 pub fn j2k_native::IrreversibleScaleEncoder<'a>::retained_bytes(&self) -> usize
@@ -3172,6 +3180,7 @@ pub struct j2k_native::HtCodeBlockDecodeWorkspace
 pub struct j2k_native::HtCodeBlockEncodeWorkspace
 pub struct j2k_native::HtSigPropBenchmarkState(_)
 pub struct j2k_native::HtSubBandDecodeJob<'a>
+pub struct j2k_native::IntegerComponentRows<'a>
 pub struct j2k_native::IrreversibleScaleEncoder<'a>
 pub struct j2k_native::J2kCodeBlockBatchJob<'a>
 pub struct j2k_native::J2kCodeBlockDecodeJob<'a>
