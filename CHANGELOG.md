@@ -304,5 +304,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Command line
 
+- `j2k decode`, the `opj_decompress`-compatible command, now decodes images
+  whose components all share one subsampling. It writes their component grid
+  at its own precision, as `opj_decompress` does without `-upsample`. Such
+  images used to fail.
+
 - If a sample buffer is too large to allocate, `j2k decode` and
   `opj_decompress` report the error and exit with status 1.

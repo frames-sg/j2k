@@ -319,6 +319,226 @@ fn signed_8_bit_samples_keep_their_values() {
     assert_eq!(gray(&area), (4, 3, window));
 }
 
+/// A lossless image of `components` components of `bits` bits that all
+/// share `sampling`, and its samples on the grid those components lie on,
+/// interleaved.
+fn shared_sampling_image(
+    components: usize,
+    sampling: (u8, u8),
+    size: (u32, u32),
+    (bits, signed): (u8, bool),
+) -> (Vec<u8>, Vec<i32>) {
+    let grid = (
+        size.0.div_ceil(u32::from(sampling.0)),
+        size.1.div_ceil(u32::from(sampling.1)),
+    );
+    let count = grid.0 * grid.1;
+    let value = |index: u32, component: usize| {
+        let component = u32::try_from(component).expect("component");
+        let unsigned = (index * 37 + component * 91 + index / grid.0 * 11) % (1 << bits);
+        i32::try_from(unsigned).expect("sample") - if signed { 1 << (bits - 1) } else { 0 }
+    };
+    let data = (0..components)
+        .map(|component| {
+            (0..count)
+                .flat_map(|index| {
+                    let bytes = value(index, component).to_le_bytes();
+                    bytes[..if bits > 8 { 2 } else { 1 }].to_vec()
+                })
+                .collect::<Vec<u8>>()
+        })
+        .collect::<Vec<_>>();
+    let planes = data
+        .iter()
+        .map(|data| j2k::J2kLosslessComponentPlane {
+            data,
+            x_rsiz: sampling.0,
+            y_rsiz: sampling.1,
+        })
+        .collect::<Vec<_>>();
+    let samples = j2k::J2kLosslessComponentSamples::new(&planes, size.0, size.1, bits, signed)
+        .expect("component samples");
+    let options = j2k::J2kLosslessEncodeOptions::default()
+        .with_cpu_only_backend()
+        .with_max_decomposition_levels(Some(2));
+    let codestream = j2k::encode_j2k_lossless_components(samples, &options)
+        .expect("encode shared-sampling image")
+        .codestream;
+    let interleaved = (0..count)
+        .flat_map(|index| (0..components).map(move |component| value(index, component)))
+        .collect();
+    (codestream, interleaved)
+}
+
+/// The width, height, maximum value and samples of a binary PGM or PPM, or
+/// of the PAM the command writes for colour deeper than 8 bits.
+fn pnm(path: &Path) -> (u32, u32, u32, Vec<i32>) {
+    let bytes = fs::read(path).expect("read PNM");
+    let number = |field: &str| field.parse::<u32>().expect("PNM header number");
+    let (width, height, maximum, body) = if bytes.starts_with(b"P7") {
+        let end = bytes
+            .windows(7)
+            .position(|window| window == b"ENDHDR\n")
+            .expect("PAM header end");
+        let header = text(&bytes[..end]);
+        let field = |name: &str| {
+            let line = header
+                .lines()
+                .find(|line| line.starts_with(name))
+                .unwrap_or_else(|| panic!("PAM {name}"));
+            number(line[name.len()..].trim())
+        };
+        (
+            field("WIDTH"),
+            field("HEIGHT"),
+            field("MAXVAL"),
+            &bytes[end + 7..],
+        )
+    } else {
+        let mut fields = Vec::new();
+        let mut at = 0;
+        while fields.len() < 4 {
+            while bytes[at].is_ascii_whitespace() {
+                at += 1;
+            }
+            let end = at
+                + bytes[at..]
+                    .iter()
+                    .position(u8::is_ascii_whitespace)
+                    .expect("PNM header field");
+            fields.push(text(&bytes[at..end]));
+            at = end;
+        }
+        assert!(fields[0] == "P5" || fields[0] == "P6", "{}", fields[0]);
+        (
+            number(&fields[1]),
+            number(&fields[2]),
+            number(&fields[3]),
+            &bytes[at + 1..],
+        )
+    };
+    let samples = if maximum > 255 {
+        body.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| i32::from(u16::from_be_bytes(pair)))
+            .collect()
+    } else {
+        body.iter().copied().map(i32::from).collect()
+    };
+    (width, height, maximum, samples)
+}
+
+/// Rows `y0..y1` and columns `x0..x1` of interleaved samples `width` wide.
+fn window(
+    samples: &[i32],
+    width: u32,
+    channels: usize,
+    (x0, y0, x1, y1): (u32, u32, u32, u32),
+) -> Vec<i32> {
+    samples
+        .chunks_exact(width as usize * channels)
+        .skip(y0 as usize)
+        .take((y1 - y0) as usize)
+        .flat_map(|row| &row[x0 as usize * channels..x1 as usize * channels])
+        .copied()
+        .collect()
+}
+
+/// Images whose components all share one sampling are written as
+/// `opj_decompress` writes them without `-upsample`: on the grid those
+/// components lie on, at their own precision. `-d` keeps the component
+/// samples the area holds, `[ceil(x0 / XRsiz), ceil(x1 / XRsiz))` across and
+/// likewise down, and with `-r` the matching part of the reduced grid. Such
+/// images were refused.
+#[test]
+fn images_whose_components_share_one_sampling_are_written_on_their_grid() {
+    let dir = temp_dir("shared-sampling");
+    // Large enough that the encoder gives every component grid a
+    // resolution level to discard.
+    let size = (141_u32, 99_u32);
+    // 8-bit and 12-bit samples take the packed decode; 5-bit and signed
+    // 8-bit samples take the component planes.
+    for (name, components, sampling, depth) in [
+        ("gray8", 1, (2_u8, 1_u8), (8_u8, false)),
+        ("rgb8", 3, (2, 2), (8, false)),
+        ("gray12", 1, (2, 2), (12, false)),
+        ("rgb12", 3, (1, 2), (12, false)),
+        ("gray5", 1, (2, 2), (5, false)),
+        ("gray8s", 1, (3, 2), (8, true)),
+    ] {
+        let (codestream, source) = shared_sampling_image(components, sampling, size, depth);
+        let (bits, signed) = depth;
+        // OpenJPEG's PNM offsets signed samples by 2^(precision - 1).
+        let offset = if signed { 1 << (bits - 1) } else { 0 };
+        let source = source
+            .iter()
+            .map(|sample| sample + offset)
+            .collect::<Vec<_>>();
+        let input = dir.join(format!("{name}.j2k"));
+        fs::write(&input, &codestream).expect("write codestream");
+        let input = input.to_str().expect("path");
+        let extension = if components == 1 { "pgm" } else { "ppm" };
+        let decode = |label: &str, options: &[&str]| {
+            let output = dir.join(format!("{name}-{label}.{extension}"));
+            let mut args = vec!["-quiet", "-i", input];
+            args.extend_from_slice(options);
+            args.extend_from_slice(&["-o", output.to_str().expect("path")]);
+            let result = j2k(&args);
+            assert!(
+                result.status.success(),
+                "{name} {label}: {}",
+                text(&result.stderr)
+            );
+            pnm(&output)
+        };
+        let steps = (u32::from(sampling.0), u32::from(sampling.1));
+        let grid = (size.0.div_ceil(steps.0), size.1.div_ceil(steps.1));
+
+        let (width, height, maximum, full) = decode("full", &[]);
+        assert_eq!((width, height), grid, "{name}");
+        assert_eq!(maximum, (1 << bits) - 1, "{name}: native precision");
+        assert_eq!(full, source, "{name}");
+
+        // The area x [3, 94) and y [2, 71) of the image.
+        let held = (
+            3_u32.div_ceil(steps.0),
+            2_u32.div_ceil(steps.1),
+            94_u32.div_ceil(steps.0),
+            71_u32.div_ceil(steps.1),
+        );
+        let (width, height, _, area) = decode("area", &["-d", "3,2,94,71"]);
+        assert_eq!(
+            (width, height),
+            (held.2 - held.0, held.3 - held.1),
+            "{name}"
+        );
+        assert_eq!(area, window(&source, grid.0, components, held), "{name}");
+
+        let (width, height, maximum, reduced) = decode("r1", &["-r", "1"]);
+        let reduced_grid = (grid.0.div_ceil(2), grid.1.div_ceil(2));
+        assert_eq!((width, height), reduced_grid, "{name}");
+        assert_eq!(maximum, (1 << bits) - 1, "{name}");
+        let held = (
+            3_u32.div_ceil(steps.0 * 2),
+            2_u32.div_ceil(steps.1 * 2),
+            94_u32.div_ceil(steps.0 * 2),
+            71_u32.div_ceil(steps.1 * 2),
+        );
+        let (width, height, _, area) = decode("r1-area", &["-d", "3,2,94,71", "-r", "1"]);
+        assert_eq!(
+            (width, height),
+            (held.2 - held.0, held.3 - held.1),
+            "{name}"
+        );
+        assert_eq!(
+            area,
+            window(&reduced, reduced_grid.0, components, held),
+            "{name}"
+        );
+    }
+}
+
 /// Image servers name `/dev/stdout` as the output file, which only Unix has.
 #[cfg(unix)]
 #[test]
