@@ -276,6 +276,16 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### GPU
 
+- CUDA now decodes damaged and edge-case blocks as the CPU does: HTJ2K blocks
+  of 31 bitplanes, refinement past a block's edge, baseline JPEG zero runs
+  past the last coefficient, and the colour rounding of 5/3 images with
+  scalar quantization.
+
+- Explicit CUDA decodes now handle whole RGB images whose components differ
+  in sampling, such as 4:2:0, and return the CPU's samples. The components
+  must be unsigned, in one tile, without a colour transform. Other CUDA
+  requests for such images are still unsupported.
+
 - Metal output of 5/3 images with scalar quantization now matches the CPU,
   which decides rounding the same way on every route. RGB16 output of 8-bit
   images differed in about a fifth of its bytes, and 8-bit output of deeper

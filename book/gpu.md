@@ -110,8 +110,15 @@ What runs on CUDA:
   the adapter's supported image and code-block profiles. Components deeper
   than 16 bits are not decoded on CUDA.
 - Images whose components all share one subsampling decode on their
-  component grid. Images whose components differ in sampling are declined as
-  unsupported, and `Auto` decodes them on the CPU.
+  component grid.
+- RGB images whose components differ in sampling, such as full-size luma
+  with half-size chroma, decode as whole images: each subsampled component
+  is replicated onto the image grid on the device, as the CPU does. The
+  components must be unsigned, in one tile, without a colour transform, and
+  the image must start at the reference grid's origin. A region or reduced
+  decode of such an image, `CudaBatchDecoder`, and the tile-batch calls
+  return an unsupported error for it.
+- `Auto` decodes images whose components differ in sampling on the CPU.
 - Region decodes plan only the code blocks, packets, and wavelet levels the
   region needs, and run each inverse wavelet level over the region's window.
 - Under `Auto`: `Gray8` or `Rgb8` output of classic codestreams, lossy HTJ2K

@@ -382,8 +382,9 @@ grouping, destinations, and completion handling.
 - Mixed precision or signedness, other component counts, and precision above
   16 bits go through the CPU component-plane APIs.
 - The CPU batch decoder handles images whose components are sampled
-  differently, for every kind of request. On a GPU only Metal does, and only
-  for full-image RGB (below); other such requests are a capability error.
+  differently, for every kind of request. On a GPU, Metal and single-image
+  explicit CUDA decodes do, and only for full-image RGB (below); other such
+  requests are a capability error.
 - Under `Auto`, a shape stays on the CPU until it has been measured. See
   [Benchmarks](benchmarks.md#auto-routing-tables) for how routing tables are
   built and [Performance](../book/performance.md) for the results.
@@ -405,6 +406,22 @@ RGB/RGBA packer. No ICC or YCbCr conversion is applied.
 - One command buffer holds every intermediate resource until it completes, so
   stacking raises device working memory, and replication allocates full-size
   float component planes.
+
+### CUDA sampled-component decode
+
+A single-image explicit CUDA decode of the same images (full image, unsigned,
+origin zero, one tile, no multi-component transform) uses the same
+per-component plans. After the inverse wavelet, `j2k_expand_sampled_plane`
+replicates each subsampled plane into an image-sized float plane from the
+buffer pool, and the usual RGB store reads the replicated planes. The kernel
+takes an image offset, an input window and a fill value that this route
+leaves at zero; they are there for regions and non-zero origins.
+
+- `CudaBatchDecoder`, the tile-batch calls, and region or reduced decodes
+  plan every component on the image grid, so they return the planner's
+  unsupported error for these images.
+- `Auto` keeps images whose components differ in sampling on the CPU: no
+  routing measurement covers them.
 
 ## Framework adapters
 

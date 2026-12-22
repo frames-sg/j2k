@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+#[cfg(feature = "cuda-runtime")]
+use super::UNIT_COMPONENT_SAMPLING;
 use super::{
     native_decode_error, profile, CudaHtj2kColorDecodePlans, CudaHtj2kDecodePlan,
     CudaHtj2kDecodeProfileDetail, CudaHtj2kProfileReport, CudaHtj2kTransform, DecodeSettings,
@@ -68,7 +70,7 @@ fn referenced_tile_payload_range(
 pub(super) use self::color::{
     build_cuda_color_plan_from_bytes_for_device_plan_with_profile,
     build_cuda_htj2k_color_plans_from_bytes_with_profile,
-    build_cuda_htj2k_color_plans_from_bytes_with_profile_and_cap,
+    build_cuda_htj2k_color_plans_from_bytes_with_profile_and_cap, sampled_dimensions,
 };
 #[cfg(feature = "cuda-runtime")]
 pub(super) use self::color_referenced::{

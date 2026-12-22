@@ -142,6 +142,7 @@ pub(super) fn prepare_color_cuda_resident_batch_with_cap<'a>(
                 output_index: first.output_index,
                 dimensions: first.dimensions,
                 mct_dimensions: first.mct_dimensions,
+                sampling: first.sampling,
                 bit_depths: first.bit_depths,
                 mct: first.mct,
                 transform: first.transform,
