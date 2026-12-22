@@ -29,8 +29,8 @@ pub use color::{execute_direct_color_plan_rgb8_into, execute_direct_color_plan_r
 mod component;
 use component::{
     checked_area, checked_sub_band_job_output_range, execute_owned_component, native_gray_finish,
-    prepare_sub_band_output, resize_and_zero, rounds_at_store, NativeGrayFinish,
-    SubBandJobOutputRange,
+    plans_have_fractional_samples, prepare_sub_band_output, resize_and_zero, rounds_at_store,
+    NativeGrayFinish, SubBandJobOutputRange,
 };
 mod referenced;
 pub use referenced::{

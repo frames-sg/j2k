@@ -87,8 +87,13 @@ pattern:
   `J2K_BATCH_COMPARE_KEEP_GOING` is recorded as failed and left out of the
   timing.
 - **Same output work.** Every decoder writes once, directly into a buffer
-  allocated the same way inside the timed region. All the C and C++ shims
-  share the row packers in `crates/j2k-compare/src/j2k_shim_common.h`.
+  allocated the same way inside the timed region: one zeroed buffer per
+  image, all allocated on the calling thread before the batch starts and
+  freed after it. `J2K_BATCH_COMPARE_OUTPUTS=reused` instead gives each
+  decoder buffers allocated once before its warm-up, which every sample
+  decodes into, as a caller that keeps its output buffers would. All the C
+  and C++ shims share the row packers in
+  `crates/j2k-compare/src/j2k_shim_common.h`.
 - **Same thread budget.** `J2K_BATCH_COMPARE_THREADS` is the budget for every
   decoder. The harness sizes the global Rayon pool and J2K's batch threads
   (through `RAYON_NUM_THREADS`) to it and exits if `RAYON_NUM_THREADS`
@@ -245,6 +250,19 @@ if any is unset rather than generating a substitute.
   cargo bench -p j2k-native --bench direct_cpu -- packet_directory
   ```
 
+- **Batches next to the global Rayon pool.** The `j2k` `batch_pool` bench
+  times `decode_tiles_into` batches while the application also runs work on
+  Rayon's global pool right before each batch, right after it, or all
+  through it on another thread, and times that work next to the batches.
+  Its `read` job reads every output, as post-processing would; its `spin`
+  job keeps every global-pool thread computing on registers and touches no
+  memory, so it shows only what the two pools' threads cost each other.
+
+  ```bash
+  RAYON_NUM_THREADS=16 J2K_BENCH_POOL_INPUTS=/path/to/codestreams \
+  cargo bench -p j2k --bench batch_pool
+  ```
+
 - **HT block encode.** `cargo bench -p j2k-native --bench tier1_bitplane --
   'htj2k_cleanup_encode/encode_64x64_'` times 64x64 HT cleanup and refinement
   encoding. It is a microbenchmark; record the seeds it prints if you cite it.
@@ -363,6 +381,20 @@ platform mismatches. Accepted results go in
 `xtask/routing-promotion-evidence.json`, and `promotion-codegen` turns them
 into Rust tables. Full validation runs `cargo xtask promotion-codegen --check`
 to catch stale tables. A workload with no accepted result stays on the CPU.
+
+Each run times the CPU side of every cell in one process, and on Linux with
+glibc that process can be in a slow mode: glibc's dynamic `mmap` and trim
+thresholds decide, differently from one process to the next, whether a
+decode's large buffers are reused or handed back to the kernel and
+page-faulted again on every decode. CPU cells of the same build then run 10
+to 70% slower in one process than in another. Before you read a CPU change
+into a re-measurement, time the CPU cells of both commits in at least three
+interleaved processes each and compare the medians of the process medians.
+Running those processes with
+`GLIBC_TUNABLES=glibc.malloc.mmap_threshold=33554432:glibc.malloc.trim_threshold=1073741824`
+removes the slow mode, which separates allocator state from a code change.
+CUDA's CPU batch cell decodes its sixteen copies one after another with the
+single-image decoder, so it doesn't exercise the CPU batch scheduler.
 
 The Metal routing bench (`j2k-metal`'s `auto_routing`) also times groups
 named `auto-routing-diag_*`, after it writes the results and never into

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::j2k_decode::{
-    CudaJ2kIdwtJob, CudaJ2kIdwtMultiKernelJob, CudaJ2kInverseMctJob, CudaJ2kRect,
-    CudaJ2kStoreGray16BatchJob, CudaJ2kStoreGray16Job, CudaJ2kStoreGray8BatchJob,
+    CudaJ2kExpandSampledPlaneJob, CudaJ2kIdwtJob, CudaJ2kIdwtMultiKernelJob, CudaJ2kInverseMctJob,
+    CudaJ2kRect, CudaJ2kStoreGray16BatchJob, CudaJ2kStoreGray16Job, CudaJ2kStoreGray8BatchJob,
     CudaJ2kStoreGray8Job, CudaJ2kStoreGrayI16BatchJob, CudaJ2kStoreRgb16Job,
     CudaJ2kStoreRgb16MctJob, CudaJ2kStoreRgb8Job, CudaJ2kStoreRgb8MctBatchJob,
     CudaJ2kStoreRgb8MctJob,
@@ -76,6 +76,19 @@ impl_gpu_abi! {
         input_ptr: u64,
         output_ptr: u64,
         job: CudaJ2kStoreGray16Job,
+    },
+    CudaJ2kExpandSampledPlaneJob {
+        input_width: u32,
+        input_height: u32,
+        input_x: u32,
+        input_y: u32,
+        output_width: u32,
+        output_height: u32,
+        offset_x: u32,
+        offset_y: u32,
+        sampling_x: u32,
+        sampling_y: u32,
+        fill: f32,
     },
     CudaJ2kInverseMctJob {
         len: u32,

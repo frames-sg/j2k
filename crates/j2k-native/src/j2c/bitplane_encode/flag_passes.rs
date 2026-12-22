@@ -10,8 +10,8 @@ use alloc::vec::Vec;
 
 use super::super::arithmetic_encoder::{ArithmeticEncoder, ArithmeticEncoderContext};
 use super::super::bitplane::flags::{
-    propagation_rows, set_significant, sign_coding_label, uncoded_rows, zero_coding_label,
-    zero_coding_table, MU_THIS, PI_ALL, PI_THIS, ROW_BITS, SIGMA_NEIGHBOURS, SIGMA_THIS,
+    propagation_rows, set_significant, uncoded_rows, zero_coding_label, zero_coding_table, MU_THIS,
+    PI_ALL, PI_THIS, ROW_BITS, SIGMA_NEIGHBOURS, SIGMA_THIS,
 };
 use super::super::build::SubBandType;
 use super::super::codestream::CodeBlockStyle;
@@ -19,6 +19,31 @@ use super::super::coefficient_view::{CoefficientBlockView, SignedCoefficient};
 use super::super::encode::allocation::try_reserve_untracked;
 use super::{code_passes, CodedBlock, CodingPass};
 use crate::EncodeResult;
+use j2k_codec_math::classic::SIGN_CONTEXT_LOOKUP;
+
+/// Sign-coding context label and XOR bit (Table D.3), as
+/// `bitplane::flags::sign_coding_label` returns them for the decoder.
+///
+/// The two index differently on purpose. The decoder's precomputed window
+/// table decodes about 1% faster, but it made classic encoding 1 to 3% slower
+/// on an Apple M5 Max, so the encoder builds Table D.3's index directly.
+#[expect(clippy::inline_always, reason = "Tier-1 coefficient-loop hot path")]
+#[inline(always)]
+fn encode_sign_label(flags: u32, left: u32, right: u32, shift: u32) -> (u8, u8) {
+    let window = flags >> shift;
+    let significances = (((window >> 1) & 1) << 6)
+        | (((window >> 3) & 1) << 4)
+        | (((window >> 5) & 1) << 2)
+        | ((window >> 7) & 1);
+    // The sign of row - 1 is bit 18 for row 0 and 19 + 3 * (row - 1) after.
+    let north_sign_bit = if shift == 0 { 18 } else { 16 + shift };
+    let signs = (((flags >> north_sign_bit) & 1) << 6)
+        | (((left >> (19 + shift)) & 1) << 4)
+        | (((right >> (19 + shift)) & 1) << 2)
+        | ((flags >> (22 + shift)) & 1);
+    let merged = ((significances & signs) << 1) | (significances & !signs);
+    SIGN_CONTEXT_LOOKUP[merged as usize]
+}
 
 /// Sample words keep the magnitude below the sign in bit 31.
 pub(super) const MAX_BITPLANES: u8 = 31;
@@ -117,7 +142,7 @@ impl Scan<'_> {
     #[inline(always)]
     fn become_significant(&mut self, own: &mut u32, flag_index: usize, sample: u32, shift: u32) {
         let sign = sample >> 31;
-        let (label, xor) = sign_coding_label(
+        let (label, xor) = encode_sign_label(
             *own,
             self.flags[flag_index - 1],
             self.flags[flag_index + 1],
@@ -284,4 +309,39 @@ pub(super) fn try_encode_column_passes<T: SignedCoefficient>(
             }
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode_sign_label;
+    use crate::j2c::bitplane::flags::sign_coding_label;
+
+    #[test]
+    fn encoder_and_decoder_sign_labels_agree_for_every_neighbour_pattern() {
+        for shift in [0, 3, 6, 9] {
+            let north_sign = if shift == 0 { 18 } else { 16 + shift };
+            for pattern in 0..256_u32 {
+                let bit = |index: u32, position: u32| ((pattern >> index) & 1) << position;
+                let relevant = bit(0, shift + 1)
+                    | bit(1, shift + 3)
+                    | bit(2, shift + 5)
+                    | bit(3, shift + 7)
+                    | bit(4, north_sign)
+                    | bit(5, shift + 22);
+                let used = (0xaa << shift) | (1 << north_sign) | (1 << (shift + 22));
+                let side = 1 << (19 + shift);
+                // The other bits must not matter, set or clear.
+                for noise in [0, u32::MAX] {
+                    let flags = relevant | (noise & !used);
+                    let left = bit(6, 19 + shift) | (noise & !side);
+                    let right = bit(7, 19 + shift) | (noise & !side);
+                    assert_eq!(
+                        encode_sign_label(flags, left, right, shift),
+                        sign_coding_label(flags, left, right, shift),
+                        "shift {shift}, pattern {pattern:#04x}, noise {noise:#x}"
+                    );
+                }
+            }
+        }
+    }
 }

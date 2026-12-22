@@ -20,8 +20,9 @@ resource use come before speed.
 - `crates/j2k/`: the public JPEG 2000 and HTJ2K API. `crates/j2k-native/` is
   the codec engine underneath it. `crates/j2k-core/`, `j2k-types/`, and
   `j2k-codec-math/` hold types and math shared with the GPU crates.
-- `crates/j2k-jpeg/` (JPEG), `crates/j2k-transcode/` (JPEG to HTJ2K), and
-  `crates/j2k-tilecodec/` (TIFF tile decompression).
+- `crates/j2k-jpeg/` (JPEG), `crates/j2k-jpegls/` (JPEG-LS),
+  `crates/j2k-transcode/` (JPEG to HTJ2K), and `crates/j2k-tilecodec/` (TIFF
+  tile decompression and DICOM RLE).
 - `crates/j2k-cuda/`, `j2k-jpeg-cuda/`, `j2k-transcode-cuda/`: CUDA adapters
   over `j2k-cuda-runtime/` and the `j2k-cuda-*-engine/` kernel crates.
 - `crates/j2k-metal/`, `j2k-jpeg-metal/`, `j2k-transcode-metal/`: Metal

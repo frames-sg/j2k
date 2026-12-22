@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use j2k::J2kDecoder;
+use j2k::{
+    encode_j2k_lossless, EncodeBackendPreference, J2kBlockCodingMode, J2kDecoder,
+    J2kLosslessEncodeOptions, J2kLosslessSamples,
+};
+use j2k_compare::ExternalDecodeRequest;
 use j2k_core::{Downscale, PixelFormat, Rect};
 use j2k_test_support::{fnv1a64_hex, gradient_u8, write_pnm};
 use std::{
@@ -125,6 +129,49 @@ fn openjpeg_in_process_matches_j2k_rgb_fixture() {
     let ours = j2k_rgb(&input);
     let theirs = j2k_compare::openjpeg::decode_rgb(&input).expect("openjpeg");
     assert_eq!(ours, theirs);
+}
+
+#[test]
+fn openjpeg_decodes_into_a_caller_buffer_what_it_decodes_into_its_own() {
+    let (width, height) = (48_u32, 20_u32);
+    let gray16 = (0..width * height)
+        .flat_map(|index| {
+            u16::try_from(index * 37 % 4096)
+                .expect("12 bits")
+                .to_ne_bytes()
+        })
+        .collect::<Vec<_>>();
+    let gray8 = (0..width * height)
+        .map(|index| u8::try_from(index * 7 % 256).expect("8 bits"))
+        .collect::<Vec<_>>();
+    for (samples, bit_depth, request) in [
+        (&gray16, 12, ExternalDecodeRequest::gray16()),
+        (&gray8, 8, ExternalDecodeRequest::gray()),
+    ] {
+        let samples_in =
+            J2kLosslessSamples::new(samples, width, height, 1, bit_depth, false).expect("samples");
+        let options = J2kLosslessEncodeOptions::default()
+            .with_backend(EncodeBackendPreference::CpuOnly)
+            .with_block_coding_mode(J2kBlockCodingMode::HighThroughput)
+            .with_max_decomposition_levels(Some(2));
+        let codestream = encode_j2k_lossless(samples_in, &options)
+            .expect("encode")
+            .codestream;
+        let owned = j2k_compare::openjpeg::decode_request(&codestream, request).expect("decode");
+        assert_eq!(&owned, samples, "{bit_depth}-bit");
+        // A reused buffer holding other bytes ends up with the same pixels.
+        let mut into = vec![0xA5_u8; owned.len()];
+        j2k_compare::openjpeg::decode_request_into(&codestream, request, &mut into)
+            .expect("decode into");
+        assert_eq!(into, owned, "{bit_depth}-bit");
+        for len in [owned.len() - 1, owned.len() + 1] {
+            let mut wrong = vec![0_u8; len];
+            let error =
+                j2k_compare::openjpeg::decode_request_into(&codestream, request, &mut wrong)
+                    .expect_err("a buffer of the wrong length");
+            assert!(error.contains("output buffer"), "{error}");
+        }
+    }
 }
 
 #[test]

@@ -143,6 +143,15 @@ impl ComponentInfo {
         self.coding_style.parameters.transformation
     }
 
+    /// Whether this component's decoded samples can be fractional: those of
+    /// the 9/7 filter, and those of the 5/3 filter with scalar quantization,
+    /// whose step sizes dequantize its coefficients to fractions. Integer
+    /// output rounds them ties-to-even before the level shift.
+    pub(crate) fn has_fractional_samples(&self) -> bool {
+        self.wavelet_transform() == WaveletTransform::Irreversible97
+            || self.quantization_info.quantization_style != QuantizationStyle::NoQuantization
+    }
+
     /// The DC level shift a decode adds back to this component's samples
     /// (T.800 G.1.2): 2^(precision - 1) for unsigned samples, 0 for signed.
     /// Precision reaches 38 bits, so the shift needs more than 32.

@@ -23,7 +23,7 @@ pub(crate) use output_planes::native_component_plane_dimensions;
 pub use output_planes::{
     ComponentPlane, ComponentPlaneParts, ComponentRowSink, DecodedComponents,
     DecodedComponentsParts, DecodedNativeComponents, DecodedNativeComponentsParts,
-    NativeComponentPlane, NativeComponentPlaneParts,
+    IntegerComponentRows, NativeComponentPlane, NativeComponentPlaneParts,
 };
 pub use packing::pack_rgb8;
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]

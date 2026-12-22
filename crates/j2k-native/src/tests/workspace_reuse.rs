@@ -1119,13 +1119,31 @@ fn idwt_zero_initialized_samples(components: u8) -> usize {
 
 #[test]
 fn idwt_buffers_are_zero_initialized_once_per_tile_not_once_per_component() {
-    let gray = idwt_zero_initialized_samples(1);
-    let rgb = idwt_zero_initialized_samples(3);
+    let counts = || {
+        (
+            idwt_zero_initialized_samples(1),
+            idwt_zero_initialized_samples(3),
+        )
+    };
+    // Small pools take fresh buffers zeroed from the allocator and large ones
+    // grow them level by level (see `fresh_decode_buffers_come_zeroed`).
+    #[cfg(feature = "parallel")]
+    let runs = [2, 16].map(|threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("decode worker pool")
+            .install(counts)
+    });
+    #[cfg(not(feature = "parallel"))]
+    let runs = [counts()];
 
-    assert!(gray > 0);
-    // Every level overwrites the samples it uses, so later components reuse
-    // the samples the first component already initialized.
-    assert_eq!(rgb, gray);
+    for (gray, rgb) in runs {
+        assert!(gray > 0);
+        // Every level overwrites the samples it uses, so later components
+        // reuse the samples the first component already initialized.
+        assert_eq!(rgb, gray, "all runs: {runs:?}");
+    }
 }
 
 /// Decode `bytes` twice with one context, serially. Before the second decode

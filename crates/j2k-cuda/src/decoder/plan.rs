@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+#[cfg(feature = "cuda-runtime")]
+use super::UNIT_COMPONENT_SAMPLING;
 use super::{
     native_decode_error, profile, CudaHtj2kColorDecodePlans, CudaHtj2kDecodePlan,
     CudaHtj2kDecodeProfileDetail, CudaHtj2kProfileReport, CudaHtj2kTransform, DecodeSettings,
@@ -68,7 +70,7 @@ fn referenced_tile_payload_range(
 pub(super) use self::color::{
     build_cuda_color_plan_from_bytes_for_device_plan_with_profile,
     build_cuda_htj2k_color_plans_from_bytes_with_profile,
-    build_cuda_htj2k_color_plans_from_bytes_with_profile_and_cap,
+    build_cuda_htj2k_color_plans_from_bytes_with_profile_and_cap, sampled_dimensions,
 };
 #[cfg(feature = "cuda-runtime")]
 pub(super) use self::color_referenced::{
@@ -269,12 +271,21 @@ pub(super) fn parse_with_host_cap<'a>(
 }
 
 fn cached_plan_error(error: j2k::NativeBackendError) -> Error {
+    map_cached_error(error, native_decode_error)
+}
+
+/// An error of the decoder's cached device source, with the native decode
+/// error behind it, if there is one, converted by `native`.
+pub(in crate::decoder) fn map_cached_error(
+    error: j2k::NativeBackendError,
+    native: impl FnOnce(j2k_native::DecodeError) -> Error,
+) -> Error {
     use std::error::Error as _;
     if let Some(source) = error
         .source()
         .and_then(|e| e.downcast_ref::<j2k_native::DecodeError>())
     {
-        return native_decode_error(*source);
+        return native(*source);
     }
     Error::Decode(j2k::J2kError::NativeDecode {
         context: "device planning failed",

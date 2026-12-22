@@ -13,7 +13,7 @@ use j2k_native::{
 use super::{
     profile, rgba_bit_depths_from_rgb, CudaHtj2kColorDecodePlans, CudaHtj2kDecodePlan,
     CudaHtj2kDecodeProfileDetail, CudaHtj2kProfileReport, CudaHtj2kTransform, Error,
-    HostPhaseBudget,
+    HostPhaseBudget, UNIT_COMPONENT_SAMPLING,
 };
 
 struct ReferencedColorPlanMessages {
@@ -142,6 +142,7 @@ fn color_plan(
         output_index: 0,
         dimensions: (output_rect.width(), output_rect.height()),
         mct_dimensions,
+        sampling: UNIT_COMPONENT_SAMPLING,
         bit_depths,
         mct,
         transform: CudaHtj2kTransform::from_native(transform),

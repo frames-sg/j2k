@@ -1,7 +1,7 @@
 use super::{
-    bail, dispatch, execute_owned_component, prepare_direct_scratch, DecodingError,
-    DirectComponentPlane, J2kDirectColorPlan, J2kDirectCpuScratch, J2kRect, J2kWaveletTransform,
-    Level, Result,
+    bail, dispatch, execute_owned_component, plans_have_fractional_samples, prepare_direct_scratch,
+    DecodingError, DirectComponentPlane, J2kDirectColorPlan, J2kDirectCpuScratch, J2kRect,
+    J2kWaveletTransform, Level, Result,
 };
 use crate::j2c::mct::DeferredMct;
 
@@ -80,6 +80,7 @@ fn execute_direct_color_plan_u8_into(
     validate_output_region(plan, output_region, out.len(), stride, output)?;
 
     let workspace_budget = prepare_direct_scratch(plan, scratch)?;
+    let fractional = plans_have_fractional_samples(plan.transform, &plan.component_plans);
     for (component_index, component_plan) in plan.component_plans.iter().enumerate() {
         let band_scratch = &mut scratch.component_band_sets[component_index];
         let plane = &mut scratch.component_planes[component_index];
@@ -88,7 +89,7 @@ fn execute_direct_color_plan_u8_into(
             band_scratch,
             plane,
             workspace_budget,
-            !plan.mct && plan.transform == J2kWaveletTransform::Irreversible97,
+            !plan.mct && fractional,
         )?;
     }
 
@@ -100,7 +101,7 @@ fn execute_direct_color_plan_u8_into(
             plan.transform,
             plan.bit_depths,
             false,
-            true,
+            fractional,
             plane0,
             plane1,
             plane2,

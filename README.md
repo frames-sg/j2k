@@ -24,8 +24,8 @@ block coder.
 J2K reads and writes both. The codecs are pure, safe Rust with no C libraries
 underneath. They run on the CPU on Linux, macOS, and Windows, and can hand the
 heavy work to an NVIDIA GPU (CUDA) or an Apple GPU (Metal). The same workspace
-also has a JPEG codec, a JPEG-to-HTJ2K transcoder, Python and C bindings, and a
-command-line tool.
+also has JPEG and JPEG-LS codecs, a JPEG-to-HTJ2K transcoder, Python and C
+bindings, and a command-line tool.
 
 ## Features
 
@@ -180,9 +180,10 @@ Most projects only need `j2k`. Add a GPU crate if you want GPU decoding.
 | Decode and encode on an NVIDIA GPU             | `j2k` + `j2k-cuda`                                           |
 | Decode and encode on an Apple GPU              | `j2k` + `j2k-metal`                                          |
 | Read or write regular JPEG                     | `j2k-jpeg`, plus `j2k-jpeg-cuda` or `j2k-jpeg-metal` for GPUs |
+| Read or write JPEG-LS, as in DICOM             | `j2k-jpegls`                                                 |
 | Convert JPEG to HTJ2K                          | `j2k-transcode`, plus `j2k-transcode-cuda` or `j2k-transcode-metal` |
 | Feed decoded images to Burn or MPSGraph        | `j2k-ml`, `j2k-mpsgraph`                                     |
-| Decompress Deflate, Zstd, or LZW tiles (TIFF)  | `j2k-tilecodec`                                              |
+| Decompress TIFF tiles (Deflate, Zstd, LZW, PackBits) or DICOM RLE frames | `j2k-tilecodec` |
 | Use J2K from Python, C, or C++                 | [`j2k` on PyPI](crates/j2k-python/README.md), [`j2k-c`](crates/j2k-c/README.md) (optional Metal decode) |
 | Use J2K from the shell                         | [`j2k-cli`](crates/j2k-cli/README.md)                        |
 
@@ -239,8 +240,9 @@ J2K doesn't depend on any of them. Speed comparisons are in
 
 J2K is pre-1.0. `j2k`, `j2k-core`, `j2k-jpeg`, and `j2k-tilecodec` are stable:
 we don't break them in patch releases, and breaking changes in minor releases
-come with migration notes. The GPU, transcode, and machine learning crates are
-experimental and change more often. See [API stability](book/stability.md).
+come with migration notes. The GPU, transcode, JPEG-LS, and machine learning
+crates are experimental and change more often. See [API
+stability](book/stability.md).
 
 Release notes are on [GitHub Releases](https://github.com/frames-sg/j2k/releases),
 and upcoming changes are in the [changelog](CHANGELOG.md). More about the

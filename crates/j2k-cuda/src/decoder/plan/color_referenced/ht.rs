@@ -10,7 +10,7 @@ use super::super::{
     flatten_direct_source_cuda_color_tile_components,
     flatten_referenced_cuda_color_tile_components, profile, CudaHtj2kColorDecodePlans,
     CudaHtj2kDecodePlan, CudaHtj2kDecodeProfileDetail, CudaHtj2kProfileReport, CudaHtj2kTransform,
-    Error, HostPhaseBudget, PixelFormat,
+    Error, HostPhaseBudget, PixelFormat, UNIT_COMPONENT_SAMPLING,
 };
 use super::{build_referenced_color_plans, color_plan, tile_color_geometry, HT_PLAN_MESSAGES};
 
@@ -91,6 +91,7 @@ pub(in crate::decoder) fn build_cuda_htj2k_color_plan_from_referenced_direct_sou
         output_index: 0,
         dimensions: output_dimensions,
         mct_dimensions: geometry_dimensions,
+        sampling: UNIT_COMPONENT_SAMPLING,
         bit_depths,
         mct,
         transform: CudaHtj2kTransform::from_native(transform),

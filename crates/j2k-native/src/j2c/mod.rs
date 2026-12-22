@@ -10,10 +10,10 @@ pub(crate) mod codestream_write;
 pub(crate) mod coefficient_view;
 mod completeness;
 mod decode;
-#[cfg(test)]
-pub(crate) use decode::keeping_wide_samples;
 #[cfg(all(test, feature = "parallel"))]
 pub(crate) use decode::MIN_BAND_WORK;
+#[cfg(test)]
+pub(crate) use decode::{keeping_wide_samples, with_integer_lanes};
 pub(crate) mod encode;
 pub(crate) mod fdwt;
 pub(crate) mod forward_mct;

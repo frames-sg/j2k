@@ -18,8 +18,8 @@ use crate::direct_cpu::referenced_classic::{
     execute_classic_sub_band_with_workspaces, ClassicPayloadCursor, ClassicWorkspaces,
 };
 use crate::direct_cpu::{
-    apply_inverse_mct_region, rounds_at_store, DirectComponentBandScratch, DirectComponentPlane,
-    DirectWorkspaceBudget, J2kDirectCpuScratch,
+    apply_inverse_mct_region, plans_have_fractional_samples, rounds_at_store,
+    DirectComponentBandScratch, DirectComponentPlane, DirectWorkspaceBudget, J2kDirectCpuScratch,
 };
 
 pub(in crate::direct_cpu) enum ReferencedDecoder<'a> {
@@ -279,7 +279,14 @@ fn execute_components(
         let [r, g, b, ..] = out.planes else {
             bail!(DecodingError::CodeBlockDecodeFailure);
         };
-        apply_inverse_mct_region(wavelet, depths, out.signed, true, destination, [r, g, b])?;
+        apply_inverse_mct_region(
+            wavelet,
+            depths,
+            out.signed,
+            plans_have_fractional_samples(wavelet, components),
+            destination,
+            [r, g, b],
+        )?;
     }
     Ok(())
 }

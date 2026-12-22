@@ -172,7 +172,9 @@ pub use color::{
     NativeComponentPlane, RawBitmap,
 };
 #[doc(hidden)]
-pub use color::{ComponentPlaneParts, ComponentRowSink, NativeComponentPlaneParts};
+pub use color::{
+    ComponentPlaneParts, ComponentRowSink, IntegerComponentRows, NativeComponentPlaneParts,
+};
 #[doc(hidden)]
 pub use color::{DecodedComponentsParts, DecodedNativeComponentsParts};
 #[doc(hidden)]

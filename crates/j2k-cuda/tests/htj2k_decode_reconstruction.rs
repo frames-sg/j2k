@@ -318,3 +318,111 @@ fn cuda_htj2k_irreversible_midpoint_matches_native_bits_when_required() {
             .collect::<Vec<_>>()
     );
 }
+
+/// Decodes one block on CUDA and on the CPU and returns both outputs' bits.
+#[cfg(feature = "cuda-runtime")]
+fn cuda_and_native_bits(native_job: HtCodeBlockDecodeJob<'_>) -> (Vec<u32>, Vec<u32>) {
+    let mut expected = vec![0.0_f32; native_job.width as usize * native_job.height as usize];
+    decode_ht_code_block_scalar(native_job, &mut expected).expect("native HT decode");
+    let actual = decode_cuda(
+        native_job.data,
+        CudaHtj2kCodeBlockJob {
+            payload_offset: 0,
+            width: native_job.width,
+            height: native_job.height,
+            payload_len: u32::try_from(native_job.data.len()).expect("payload length"),
+            cleanup_length: native_job.cleanup_length,
+            refinement_length: native_job.refinement_length,
+            missing_bit_planes: native_job.missing_bit_planes,
+            num_bitplanes: native_job.num_bitplanes,
+            roi_shift: native_job.roi_shift,
+            number_of_coding_passes: native_job.number_of_coding_passes,
+            output_stride: native_job.width,
+            output_offset: 0,
+            dequantization_step: native_job.dequantization_step,
+            stripe_causal: native_job.stripe_causal,
+            irreversible_midpoint: false,
+        },
+    );
+    (
+        actual.iter().copied().map(f32::to_bits).collect(),
+        expected.iter().copied().map(f32::to_bits).collect(),
+    )
+}
+
+/// A block of 31 bitplanes codes its cleanup pass down to bitplane 0: 30
+/// missing MSBs, the `MagSgn` case of `p == 0` and 32-bit sample widths.
+#[cfg(feature = "cuda-runtime")]
+#[test]
+fn cuda_htj2k_cleanup_of_31_bitplanes_matches_native_when_required() {
+    if !j2k_test_support::cuda_runtime_gate(module_path!()) {
+        return;
+    }
+
+    let coefficients = [
+        0,
+        1,
+        -1,
+        255,
+        -65_535,
+        16_777_216,
+        -16_777_217,
+        (1_i32 << 30) + 17,
+        -((1_i32 << 30) + 17),
+        (1_i32 << 30) - 1,
+        1_i32 << 30,
+        -(1_i32 << 30),
+        i32::MAX,
+        -i32::MAX,
+        977,
+        -3,
+    ];
+    let encoded = encode_ht_code_block_scalar(&coefficients, 4, 4, 31).expect("encode HT31 block");
+    assert_eq!(encoded.num_zero_bitplanes, 30);
+    let (actual, expected) = cuda_and_native_bits(HtCodeBlockDecodeJob {
+        data: &encoded.data,
+        cleanup_length: encoded.cleanup_length,
+        refinement_length: encoded.refinement_length,
+        width: 4,
+        height: 4,
+        output_stride: 4,
+        missing_bit_planes: encoded.num_zero_bitplanes,
+        number_of_coding_passes: encoded.num_coding_passes,
+        num_bitplanes: 31,
+        roi_shift: 0,
+        stripe_causal: false,
+        strict: true,
+        dequantization_step: 1.0,
+    });
+    assert_eq!(actual, expected);
+}
+
+/// A 1x3 block from a damaged codestream whose cleanup pass marks a sample
+/// of the column past the block edge significant. The magnitude refinement
+/// pass takes that sample's bit, as the CPU does, but must not write it: in
+/// a one-wide block it lands on the next row's sample.
+#[cfg(feature = "cuda-runtime")]
+#[test]
+fn cuda_htj2k_refinement_leaves_samples_past_the_block_edge_unwritten_when_required() {
+    if !j2k_test_support::cuda_runtime_gate(module_path!()) {
+        return;
+    }
+
+    let data = [0x42, 0x02, 0xf8, 0x07, 0xf1, 0x9a, 0x35, 0x00, 0x03];
+    let (actual, expected) = cuda_and_native_bits(HtCodeBlockDecodeJob {
+        data: &data,
+        cleanup_length: 8,
+        refinement_length: 1,
+        width: 1,
+        height: 3,
+        output_stride: 1,
+        missing_bit_planes: 13,
+        number_of_coding_passes: 3,
+        num_bitplanes: 15,
+        roi_shift: 0,
+        stripe_causal: false,
+        strict: true,
+        dequantization_step: 1.0,
+    });
+    assert_eq!(actual, expected);
+}

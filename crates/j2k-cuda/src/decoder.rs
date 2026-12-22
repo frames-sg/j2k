@@ -264,11 +264,19 @@ struct CudaDecodedComponent {
     timings: CudaDecodeStageTimings,
 }
 
+/// The sampling of a colour plan whose components are all on the image grid.
+#[cfg(feature = "cuda-runtime")]
+const UNIT_COMPONENT_SAMPLING: [(u8, u8); 3] = [(1, 1); 3];
+
 #[cfg(feature = "cuda-runtime")]
 struct CudaHtj2kColorDecodePlans {
     output_index: usize,
     dimensions: (u32, u32),
     mct_dimensions: (u32, u32),
+    /// Each component's sampling (`XRsiz`, `YRsiz`). A component other than
+    /// `(1, 1)` is planned on its own grid and replicated onto the image grid
+    /// before the store.
+    sampling: [(u8, u8); 3],
     bit_depths: [u8; 4],
     mct: bool,
     transform: CudaHtj2kTransform,

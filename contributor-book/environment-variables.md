@@ -157,6 +157,7 @@ JPEG Metal benches.
 | `J2K_BATCH_COMPARE_DECODER` | Time only one decoder (`j2k`, `openjpeg`, `grok`, `openhtj2k`, `openjph`). Parity still runs for all. |
 | `J2K_BATCH_COMPARE_EXCLUDE` | Comma-separated comparators to skip entirely, such as OpenJPH on Part 1 inputs. |
 | `J2K_BATCH_COMPARE_J2K_COLD` | Any value: drop J2K's retained workspaces before every timed sample. |
+| `J2K_BATCH_COMPARE_OUTPUTS` | `fresh` (default): every timed sample allocates zeroed output buffers on the calling thread and frees them. `reused`: each decoder's buffers are allocated once before its warm-up and decoded into by every sample. The same for every decoder either way. |
 | `J2K_BATCH_COMPARE_SCHEDULE` | `dynamic` (default): workers on the Rayon pool claim images as they finish others, as J2K's batch workers do. `static`: contiguous chunks on threads spawned per batch. Applies to the decoders the harness schedules (the comparators and J2K viewport requests). |
 | `J2K_BATCH_COMPARE_VIEWPORT` | `<reduce>:<count>:<size>:<seed>`: turn the single input into `count` region requests of `size` x `size` pixels at reduction `reduce` (0-6). OpenJPH is excluded. |
 | `J2K_ROI_COMPARE_REPEATS`, `J2K_ROI_COMPARE_THREADS` | Repeats and workers for `jp2k_roi_batch_compare`. |
@@ -236,6 +237,8 @@ synchronizes at stage boundaries, so use the main numbers for throughput.
 | `J2K_PACKET_DIRECTORY_REGION_SIDE`, `J2K_PACKET_DIRECTORY_THREADS` | Region side and workers. Default: `256`, `4`. |
 | `J2K_PACKET_DIRECTORY_CASE` | Run only the named case. |
 | `J2K_TRANSCODE_METAL_PROFILE_STAGES` | Profile rows from the `j2k-transcode-metal` `dct97` bench: `1` for rows, `summary` for aggregates. Some groups log inside the timed loop, so leave it unset for timing. |
+| `J2K_BENCH_POOL_INPUTS` | Codestreams the `j2k` `batch_pool` bench decodes as one batch. Default: 58 generated 512x512 12-bit HTJ2K images. |
+| `J2K_BENCH_POOL_REPEATS`, `J2K_BENCH_POOL_WORKERS` | Timed batches per case and the batch's worker count. Default: `21` and the library's own count. |
 | `J2K_ML_BATCH_INPUT_MODE` | `distinct` (default) or `repeated` inputs for the `j2k-ml` batch benches. |
 | `J2K_ML_BATCH_PROCESS_MODE` | `criterion` (default) or `profile` for the CUDA and Metal batch benches. |
 | `J2K_MPSGRAPH_BENCH_ITERATIONS` | Samples per cell of the MPSGraph bench. Default: `30`, or `1` with debug assertions. |

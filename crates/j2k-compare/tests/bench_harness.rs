@@ -59,6 +59,11 @@ fn batch_compare_checks_rgb_output_and_reports_reference_thread_policy() {
         "rotating-decoder-order"
     );
 
+    assert_eq!(
+        metadata_value(&stdout, "output_buffers"),
+        "fresh-zeroed-per-sample"
+    );
+
     let output = Command::new(env!("CARGO_BIN_EXE_jp2k_batch_compare"))
         .arg(&dir)
         .arg("1")
@@ -95,6 +100,49 @@ fn batch_compare_checks_rgb_output_and_reports_reference_thread_policy() {
         "a mismatched Rayon pool must fail"
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("RAYON_NUM_THREADS"));
+}
+
+#[test]
+fn batch_compare_reused_outputs_decode_every_sample_into_kept_buffers() {
+    let fixture = j2k_test_support::openjph_batch_fixtures()
+        .iter()
+        .find(|fixture| fixture.name == "openjph-rgb-u8-53-raw")
+        .expect("RGB8 lossless fixture");
+    let dir = std::env::current_dir()
+        .expect("current dir")
+        .join("target/j2k-fixture-bench")
+        .join(format!("batch-rgb-reused-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create fixture directory");
+    std::fs::write(dir.join("rgb.j2c"), fixture.encoded).expect("write fixture");
+    // Every decoder decodes each sample into buffers it keeps.
+    let output = Command::new(env!("CARGO_BIN_EXE_jp2k_batch_compare"))
+        .arg(&dir)
+        .arg("1")
+        .env("J2K_BATCH_COMPARE_REPEATS", "2")
+        .env("J2K_BATCH_COMPARE_THREADS", "2")
+        .env_remove("RAYON_NUM_THREADS")
+        .env("J2K_BATCH_COMPARE_MAX_ABS_DIFF", "0")
+        .env("J2K_BATCH_COMPARE_OUTPUTS", "reused")
+        .output()
+        .expect("run batch compare with reused outputs");
+    assert_success(&output);
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8 output");
+    assert_eq!(
+        metadata_value(&stdout, "output_buffers"),
+        "reused-across-samples"
+    );
+    assert_eq!(
+        metadata_value(&stdout, "timing_boundary"),
+        "in-process-parse-decode-pack-no-output-allocation-no-file-io"
+    );
+    for decoder in ["j2k", "openjpeg"] {
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line.starts_with(&format!("{decoder}\t1\t2\t"))),
+            "{decoder} row missing: {stdout}"
+        );
+    }
 }
 
 #[test]

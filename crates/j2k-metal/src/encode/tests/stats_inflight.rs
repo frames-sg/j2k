@@ -788,3 +788,145 @@ fn resident_lossless_default_code_block_cap_allows_large_wsi_chunks() {
         vec![0..512, 512..600]
     );
 }
+
+#[test]
+fn stage_stat_profile_fields_cover_every_field_once() {
+    let stats = super::super::MetalLosslessEncodeStageStats {
+        plan_duration: Duration::from_micros(7),
+        codestream_wait_duration: Duration::from_millis(2),
+        tier1_output_used_bytes_total: 4096,
+        tile_count: 3,
+        ..super::super::MetalLosslessEncodeStageStats::default()
+    };
+
+    let fields = stats.profile_fields();
+    let durations = fields.durations();
+    let counters = fields.counters();
+
+    assert_eq!(
+        durations.len() + counters.len(),
+        super::super::stats::STAGE_STAT_FIELD_COUNT,
+        "every stage-stat field appears in exactly one profile row"
+    );
+    assert!(durations
+        .iter()
+        .all(|(name, _)| name.ends_with("_duration_us")));
+    assert!(counters.iter().all(|(name, _)| !name.ends_with("_us")));
+    let value = |row: &[(&str, u128)], name: &str| {
+        row.iter()
+            .find(|(field, _)| *field == name)
+            .map(|(_, value)| *value)
+    };
+    assert_eq!(value(durations, "plan_duration_us"), Some(7));
+    assert_eq!(value(durations, "codestream_wait_duration_us"), Some(2_000));
+    assert_eq!(value(counters, "tier1_output_used_bytes_total"), Some(4096));
+    assert_eq!(value(counters, "tile_count"), Some(3));
+    assert_eq!(value(counters, "tier1_raw_pass_count_total"), Some(0));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn completed_batch_stage_stats_become_profile_rows() {
+    let _guard = crate::profile_env::force_metal_profile_stage_mode_for_test(
+        j2k_profile::ProfileStageMode::Summary,
+    );
+    super::super::stats::take_stage_stats_summary_rows_for_test();
+
+    super::super::stats::emit_stage_stats_profile_rows(
+        &super::super::MetalLosslessEncodeStageStats {
+            ht_command_encode_duration: Duration::from_micros(11),
+            tier1_token_emit_token_bytes_total: 512,
+            ..super::super::MetalLosslessEncodeStageStats::default()
+        },
+    );
+
+    let rows = super::super::stats::take_stage_stats_summary_rows_for_test();
+    let durations = rows
+        .iter()
+        .find(|row| row.contains("metal_encode_stage_durations_us"))
+        .expect("durations row");
+    let counters = rows
+        .iter()
+        .find(|row| row.contains("metal_encode_stage_counters"))
+        .expect("counters row");
+    assert!(
+        durations.contains("ht_command_encode_duration_us"),
+        "{durations}"
+    );
+    assert!(
+        counters.contains("tier1_token_emit_token_bytes_total"),
+        "{counters}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn profile_rows_stay_silent_while_metal_profiling_is_off() {
+    let _guard = crate::profile_env::force_metal_profile_stage_mode_for_test(
+        j2k_profile::ProfileStageMode::Disabled,
+    );
+    super::super::stats::take_stage_stats_summary_rows_for_test();
+
+    super::super::stats::emit_stage_stats_profile_rows(
+        &super::super::MetalLosslessEncodeStageStats::default(),
+    );
+
+    assert_eq!(
+        super::super::stats::take_stage_stats_summary_rows_for_test(),
+        Vec::<String>::new()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn profiled_resident_batch_encode_writes_stage_profile_rows() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let _guard = crate::profile_env::force_metal_profile_stage_mode_for_test(
+        j2k_profile::ProfileStageMode::Summary,
+    );
+    super::super::stats::take_stage_stats_summary_rows_for_test();
+
+    let pixels: Vec<u8> = (0..64 * 64)
+        .map(|index| u8::try_from((index * 7) % 251).expect("byte"))
+        .collect();
+    let session = crate::MetalBackendSession::system_default().expect("Metal session");
+    let buffer = crate::benchmark_private_buffer_with_bytes(&session, &pixels)
+        .expect("private input buffer");
+    let tiles = [super::super::MetalLosslessEncodeTile {
+        buffer: &buffer,
+        byte_offset: 0,
+        width: 64,
+        height: 64,
+        pitch_bytes: 64,
+        output_width: 64,
+        output_height: 64,
+        format: PixelFormat::Gray8,
+    }];
+    let encoded = super::super::encode_lossless_from_padded_metal_buffers_to_metal_batch(
+        &tiles,
+        &lossless_options! {
+            backend: EncodeBackendPreference::RequireDevice,
+            block_coding_mode: J2kBlockCodingMode::HighThroughput,
+            validation: J2kEncodeValidation::External,
+        },
+        &session,
+        super::super::MetalLosslessEncodeConfig::default(),
+    )
+    .expect("profiled resident batch encode");
+    assert_eq!(encoded.outcomes.len(), 1);
+    assert_eq!(encoded.stats.stage_stats.tile_count, 1);
+
+    let rows = super::super::stats::take_stage_stats_summary_rows_for_test();
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("metal_encode_stage_durations_us")),
+        "{rows:?}"
+    );
+    let counters = rows
+        .iter()
+        .find(|row| row.contains("metal_encode_stage_counters"))
+        .expect("counters row");
+    assert!(counters.contains("tile_count"), "{counters}");
+}

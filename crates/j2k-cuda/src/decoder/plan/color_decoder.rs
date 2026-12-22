@@ -7,7 +7,7 @@ use super::{
     build_cuda_htj2k_color_plans_from_bytes_with_profile, flatten_cuda_color_components,
     native_decode_error, profile, rgba_bit_depths_from_rgb, CudaHtj2kColorDecodePlans,
     CudaHtj2kDecodePlan, CudaHtj2kTransform, Downscale, Error, J2kDecoder, NativeDecoderContext,
-    PixelFormat, Rect,
+    PixelFormat, Rect, UNIT_COMPONENT_SAMPLING,
 };
 
 impl J2kDecoder<'_> {
@@ -74,6 +74,7 @@ impl J2kDecoder<'_> {
             mct_dimensions: region.map_or(native_plan.dimensions, |_| {
                 final_band_dimensions(&components)
             }),
+            sampling: UNIT_COMPONENT_SAMPLING,
             bit_depths: rgba_bit_depths_from_rgb(native_plan.bit_depths),
             mct: native_plan.mct,
             transform: CudaHtj2kTransform::from_native(native_plan.transform),
@@ -89,6 +90,12 @@ impl J2kDecoder<'_> {
         &mut self,
         fmt: PixelFormat,
     ) -> Result<CudaHtj2kColorDecodePlans, Error> {
+        // Only this whole-image decode replicates subsampled components, so
+        // only it plans components that differ in sampling, each on its own
+        // grid.
+        if self.differing_sampling {
+            return self.build_cuda_sampled_color_plans_with_profile(fmt);
+        }
         if let Some(mut source) = self.inner.cached_device_source(Downscale::None) {
             let start = profile::profile_now(true);
             let budget = super::cached_budget(&source, "j2k CUDA bounded color planning")?;
@@ -102,10 +109,50 @@ impl J2kDecoder<'_> {
                 start,
                 0,
                 profile::elapsed_us(plan_start),
+                UNIT_COMPONENT_SAMPLING,
             );
         }
         let mut native_context = NativeDecoderContext::default();
         build_cuda_htj2k_color_plans_from_bytes_with_profile(self.bytes, fmt, &mut native_context)
+    }
+
+    /// Plan each component of an image whose components differ in sampling
+    /// on its own grid. The decode replicates the subsampled planes onto the
+    /// image grid before its store.
+    #[cfg(feature = "cuda-runtime")]
+    fn build_cuda_sampled_color_plans_with_profile(
+        &mut self,
+        fmt: PixelFormat,
+    ) -> Result<CudaHtj2kColorDecodePlans, Error> {
+        let start = profile::profile_now(true);
+        let host_cap = j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;
+        let (plan, sampling, budget, parse_us, plan_us) = if let Some(mut source) =
+            self.inner.cached_device_source(Downscale::None)
+        {
+            let budget = super::cached_budget(&source, "j2k CUDA sampled color planning")?;
+            let plan_start = profile::profile_now(true);
+            let (plan, sampling) = source.sampled_color().map_err(super::cached_plan_error)?;
+            (plan, sampling, budget, 0, profile::elapsed_us(plan_start))
+        } else {
+            let (image, budget) = super::parse_with_host_cap(
+                self.bytes,
+                &j2k_native::DecodeSettings::default(),
+                None,
+                host_cap,
+                "j2k CUDA sampled color planning",
+            )?;
+            let parse_us = profile::elapsed_us(start);
+            let plan_start = profile::profile_now(true);
+            let (plan, sampling) = image
+                .build_component_grid_color_plan_with_context(&mut NativeDecoderContext::default())
+                .map_err(native_decode_error)?;
+            let plan_us = profile::elapsed_us(plan_start);
+            (plan, sampling, budget, parse_us, plan_us)
+        };
+        super::color::check_component_grid(&plan, sampling)?;
+        super::color::finish_color_plan(
+            &plan, fmt, host_cap, budget, start, parse_us, plan_us, sampling,
+        )
     }
 
     #[cfg(feature = "cuda-runtime")]
@@ -214,6 +261,145 @@ mod reduction_tests {
                         assert_eq!(region.dimensions, request_plan.output_dims());
                     }
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod component_grid_tests {
+    use j2k_core::{CodecError as _, Downscale, PixelFormat, Rect};
+    use j2k_native::{encode_typed_component_planes_53, EncodeOptions, EncodeTypedComponentPlane};
+
+    use super::super::sampled_dimensions;
+    use super::{J2kDecoder, UNIT_COMPONENT_SAMPLING};
+
+    const SIZE: (u32, u32) = (45, 38);
+
+    /// A lossless 45x38 image of three 8-bit components with `samplings`.
+    fn fixture(samplings: [(u8, u8); 3], ht: bool) -> Vec<u8> {
+        let samples = samplings.map(|sampling| {
+            let grid = sampled_dimensions(SIZE, sampling);
+            (0..grid.0 * grid.1)
+                .map(|index| u8::try_from(index * 37 % 251).expect("sample"))
+                .collect::<Vec<_>>()
+        });
+        let planes = [0, 1, 2].map(|component: usize| EncodeTypedComponentPlane {
+            data: &samples[component],
+            x_rsiz: samplings[component].0,
+            y_rsiz: samplings[component].1,
+            bit_depth: 8,
+            signed: false,
+        });
+        encode_typed_component_planes_53(
+            &planes,
+            SIZE.0,
+            SIZE.1,
+            &EncodeOptions {
+                num_decomposition_levels: 2,
+                use_mct: false,
+                use_ht_block_coding: ht,
+                ..EncodeOptions::default()
+            },
+        )
+        .expect("encode fixture")
+    }
+
+    /// Components that differ in sampling are planned on their own grids for
+    /// a whole-image decode, from the decoder's cached image and from the
+    /// input's bytes: each stores its whole plane, of the size its sampling
+    /// gives it, which is what the replication onto the image grid reads. A
+    /// region and a reduced decode, which don't replicate, stay unsupported.
+    #[test]
+    fn components_that_differ_in_sampling_are_planned_on_their_own_grids() {
+        let roi = Rect {
+            x: 4,
+            y: 2,
+            w: 16,
+            h: 12,
+        };
+        for samplings in [
+            [(1, 1), (2, 2), (2, 2)],
+            [(1, 1), (2, 1), (1, 2)],
+            [(3, 2), (1, 1), (4, 4)],
+        ] {
+            for ht in [false, true] {
+                let bytes = fixture(samplings, ht);
+                let mut decoder = J2kDecoder::new(&bytes).expect("decoder");
+                for cached in [true, false] {
+                    if !cached {
+                        // A reduced decode replaces the cached image.
+                        let mut out = [0_u8; SIZE.0 as usize * SIZE.1 as usize * 3];
+                        decoder
+                            .inner
+                            .decode_scaled_into(
+                                &mut j2k::J2kScratchPool::new(),
+                                &mut out,
+                                SIZE.0 as usize * 3,
+                                PixelFormat::Rgb8,
+                                Downscale::Half,
+                            )
+                            .expect("reduced CPU decode");
+                        assert!(decoder
+                            .inner
+                            .cached_device_source(Downscale::None)
+                            .is_none());
+                    }
+                    let color = decoder
+                        .build_cuda_htj2k_color_plans_with_profile(PixelFormat::Rgb8)
+                        .expect("component-grid plans");
+                    assert_eq!(color.sampling, samplings);
+                    assert_eq!(color.dimensions, SIZE);
+                    assert!(!color.mct);
+                    for (component, sampling) in color.components.iter().zip(samplings) {
+                        let plane = sampled_dimensions(SIZE, sampling);
+                        let [store] = component.store_steps() else {
+                            panic!("{samplings:?}: one store step per component");
+                        };
+                        assert_eq!(
+                            (
+                                store.input_rect.x1 - store.input_rect.x0,
+                                store.input_rect.y1 - store.input_rect.y0
+                            ),
+                            plane,
+                            "{samplings:?}"
+                        );
+                        assert_eq!((store.source_x, store.source_y), (0, 0));
+                        assert_eq!((store.output_x, store.output_y), (0, 0));
+                        assert_eq!((store.copy_width, store.copy_height), plane);
+                        assert_eq!((store.output_width, store.output_height), plane);
+                    }
+                }
+                for (scale, region) in [
+                    (Downscale::None, Some(roi)),
+                    (Downscale::Half, None),
+                    (Downscale::Half, Some(roi)),
+                ] {
+                    let error = decoder
+                        .build_cuda_color_op_with_profile(PixelFormat::Rgb8, scale, region)
+                        .err()
+                        .expect("no image-grid plan");
+                    assert!(error.is_unsupported(), "{samplings:?}: {error}");
+                }
+            }
+        }
+    }
+
+    /// Images whose components share one sampling keep the image-grid plan:
+    /// without subsampling on the image grid, and with a shared subsampling
+    /// on the grid of that sampling.
+    #[test]
+    fn components_that_share_a_sampling_keep_the_image_grid_plan() {
+        for (sampling, dimensions) in [((1, 1), SIZE), ((2, 2), sampled_dimensions(SIZE, (2, 2)))] {
+            let bytes = fixture([sampling; 3], false);
+            let color = J2kDecoder::new(&bytes)
+                .expect("decoder")
+                .build_cuda_htj2k_color_plans_with_profile(PixelFormat::Rgb8)
+                .expect("image-grid plans");
+            assert_eq!(color.sampling, UNIT_COMPONENT_SAMPLING, "{sampling:?}");
+            assert_eq!(color.dimensions, dimensions, "{sampling:?}");
+            for component in &color.components {
+                assert_eq!(component.dimensions(), dimensions, "{sampling:?}");
             }
         }
     }

@@ -24,6 +24,9 @@ use staging::{copy_file_as, shared_crate_manifest, SHARED_CRATE_EDITION, STAGED_
 const REQUIRE_CUDA_OXIDE_BUILD_ENV: &str = "J2K_REQUIRE_CUDA_OXIDE_BUILD";
 const REBUILD_ENV: &str = "J2K_CUDA_OXIDE_REBUILD";
 const ARCH_ENV: &str = "J2K_CUDA_OXIDE_ARCH";
+/// Compile-time variable that tells the crate which architecture its kernels
+/// target, so the runtime can turn away older GPUs.
+const KERNEL_ARCH_ENV: &str = "J2K_CUDA_KERNEL_ARCH";
 const CODEC_MATH_MANIFEST_DIR_ENV: &str = "DEP_J2K_CODEC_MATH_MANIFEST_DIR";
 const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// One feature-gated CUDA-Oxide project packaged by a codec engine.
@@ -77,6 +80,7 @@ pub fn build_cuda_oxide_projects(
     stage_cuda_oxide_shared_prelude(&out_dir)?;
 
     let settings = BuildSettings::from_env();
+    println!("cargo:rustc-env={KERNEL_ARCH_ENV}={}", settings.arch);
     for project in projects
         .iter()
         .filter(|project| env::var_os(project.feature_env).is_some())

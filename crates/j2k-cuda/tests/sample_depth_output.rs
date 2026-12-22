@@ -149,6 +149,67 @@ fn cuda_device_decode_matches_cpu_for_every_sample_depth() {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
+/// `bytes`, a 9/7 codestream, with its COD marker relabelled to the 5/3
+/// filter. Its scalar step sizes then dequantize the 5/3 coefficients to
+/// fractions, as in T.803 codestreams that pair the 5/3 filter with scalar
+/// quantization.
+fn relabelled_53(mut bytes: Vec<u8>) -> Vec<u8> {
+    let cod = bytes
+        .windows(2)
+        .position(|window| window == [0xFF, 0x52])
+        .expect("COD marker");
+    // The marker, Lcod, Scod, SGcod and the SPcod bytes before the
+    // transform (T.800 A.6.1).
+    let transform = cod + 13;
+    assert_eq!(bytes[transform], 0, "the fixture codes 9/7");
+    bytes[transform] = 1;
+    bytes
+}
+
+/// The 5/3 filter with scalar quantization has fractional samples: its
+/// lifting floors fractional sums and its integer output rounds them ties
+/// to even before the level shift, after the colour transform too. CUDA
+/// must decode such streams to the CPU's samples. The CPU once truncated the
+/// lifting neighbors where its SIMD lanes left off and rounded half away
+/// after the shift, so the two differed.
+#[test]
+fn cuda_device_decode_of_scalar_quantized_53_matches_cpu() {
+    if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
+        return;
+    }
+
+    let gray = [PixelFormat::Gray8, PixelFormat::Gray16];
+    let color = [PixelFormat::Rgb8, PixelFormat::Rgb16, PixelFormat::Rgba8];
+    let mut mismatches = Vec::new();
+    for bits in [8, 12] {
+        for ht in [false, true] {
+            for (components, mct, formats) in [(1, false, &gray[..]), (3, true, &color[..])] {
+                let options = EncodeOptions {
+                    reversible: false,
+                    num_decomposition_levels: 2,
+                    use_mct: mct,
+                    ..EncodeOptions::default()
+                };
+                let bytes = relabelled_53(codestream(bits, false, components, ht, 0, &options));
+                for &format in formats {
+                    let label = format!("{bits}-bit ht={ht} mct={mct} {format:?}");
+                    let surface = J2kDecoder::new(&bytes)
+                        .expect("decoder")
+                        .decode_to_device(format, BackendRequest::Cuda)
+                        .unwrap_or_else(|error| panic!("{label}: {error}"));
+                    let (differing, on_device) = compare_with_cpu(&surface, &bytes, format);
+                    if differing != 0 || !on_device {
+                        mismatches.push(format!(
+                            "{label}: on device={on_device}, {differing} bytes differ"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
 /// A 64x64 reversible codestream of full-range noise whose components are
 /// `bits` (17 to 24) wide, three little-endian bytes per sample.
 fn wide_codestream(bits: u8, components: u16, ht: bool) -> Vec<u8> {
@@ -322,4 +383,140 @@ fn cuda_batch_of_signed_and_unsigned_sources_matches_cpu() {
         }
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+/// Three lossless components of 12, 10 and 12 bits.
+fn mixed_precision_codestream(ht: bool, offset: u32) -> Vec<u8> {
+    let depths = [12_u8, 10, 12];
+    let data: Vec<Vec<u8>> = depths
+        .iter()
+        .zip(0_u32..)
+        .map(|(&depth, component)| {
+            let mask = (1_u32 << depth) - 1;
+            (0..SIZE * SIZE)
+                .flat_map(|index| {
+                    let value = (index * 37 + component * 500 + offset) & mask;
+                    u16::try_from(value).expect("sample fits u16").to_le_bytes()
+                })
+                .collect()
+        })
+        .collect();
+    let planes: Vec<_> = data
+        .iter()
+        .zip(depths)
+        .map(|(data, bit_depth)| j2k_native::EncodeTypedComponentPlane {
+            data,
+            x_rsiz: 1,
+            y_rsiz: 1,
+            bit_depth,
+            signed: false,
+        })
+        .collect();
+    let options = EncodeOptions {
+        reversible: true,
+        num_decomposition_levels: 2,
+        use_ht_block_coding: ht,
+        ..EncodeOptions::default()
+    };
+    j2k_native::encode_typed_component_planes_53(&planes, SIZE, SIZE, &options)
+        .expect("encode mixed-precision source")
+}
+
+/// The CPU decoder writes RGB16 from native interleaved samples, which need
+/// one precision for every component, and refuses components of different
+/// precisions. Explicit CUDA once returned RGB16 for them; every CUDA route
+/// now fails with the CPU's error before device work, while RGB8, which
+/// scales each component by its own precision, still matches the CPU.
+#[test]
+fn cuda_sixteen_bit_output_of_mixed_precision_fails_like_the_cpu() {
+    if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
+        return;
+    }
+
+    let mut session = CudaSession::default();
+    let region = Rect {
+        x: 8,
+        y: 8,
+        w: 32,
+        h: 32,
+    };
+    for ht in [false, true] {
+        let source = mixed_precision_codestream(ht, 0);
+        let other = mixed_precision_codestream(ht, 1);
+        let stride = SIZE as usize * 6;
+        let cpu = j2k::J2kDecoder::new(&source)
+            .expect("CPU decoder")
+            .decode_into(
+                &mut vec![0; stride * SIZE as usize],
+                stride,
+                PixelFormat::Rgb16,
+            )
+            .expect_err("the CPU refuses RGB16 of mixed precisions");
+        let assert_cpu_error = |result: Result<_, j2k_cuda::Error>, label: &str| match result {
+            Err(j2k_cuda::Error::Decode(error)) => {
+                assert_eq!(error, cpu, "ht={ht} {label}");
+            }
+            Err(error) => panic!("ht={ht} {label}: CUDA {error:?}, CPU {cpu:?}"),
+            Ok(()) => panic!("ht={ht} {label}: CUDA decoded RGB16 of mixed precisions"),
+        };
+        let decoder = || J2kDecoder::new(&source).expect("decoder");
+        assert_cpu_error(
+            decoder()
+                .decode_to_device(PixelFormat::Rgb16, BackendRequest::Cuda)
+                .map(drop),
+            "full",
+        );
+        for request in [
+            DeviceDecodeRequest::Region { roi: region },
+            DeviceDecodeRequest::Scaled {
+                scale: Downscale::Half,
+            },
+        ] {
+            assert_cpu_error(
+                decoder()
+                    .decode_request_to_device_with_session(
+                        PixelFormat::Rgb16,
+                        request,
+                        &mut session,
+                    )
+                    .map(drop),
+                &format!("{request:?}"),
+            );
+        }
+        for second in [&source, &other] {
+            let inputs = [source.as_slice(), second.as_slice()];
+            assert_cpu_error(
+                J2kDecoder::decode_batch_to_device_with_session(
+                    &inputs,
+                    PixelFormat::Rgb16,
+                    &mut session,
+                )
+                .map(drop),
+                "batch",
+            );
+            let mut ctx = J2kContext::default();
+            let mut pool = J2kScratchPool::new();
+            assert_cpu_error(
+                Codec::decode_tiles_to_device(
+                    &mut ctx,
+                    &mut pool,
+                    &inputs,
+                    PixelFormat::Rgb16,
+                    BackendRequest::Cuda,
+                )
+                .map(drop),
+                "tile batch",
+            );
+        }
+
+        let surface = decoder()
+            .decode_to_device(PixelFormat::Rgb8, BackendRequest::Cuda)
+            .expect("explicit CUDA RGB8 decode");
+        assert_eq!(surface.residency(), SurfaceResidency::CudaResidentDecode);
+        assert_eq!(
+            compare_with_cpu(&surface, &source, PixelFormat::Rgb8),
+            (0, true),
+            "ht={ht} RGB8"
+        );
+    }
 }

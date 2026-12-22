@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use alloc::vec::Vec;
+
+use super::super::build::{Decomposition, SubBand};
 use super::super::codestream::WaveletTransform;
 use super::super::decode::{DecompositionStorage, TileDecodeContext};
 #[cfg(feature = "parallel")]
-use super::banded::{filter_2d_banded_pair, pair_runs_on_pool};
+use super::banded::{filter_2d_banded_pair, filter_2d_banded_pair_lanes, pair_runs_on_pool};
 use super::banded::{planned_band_scratch_elements, planned_pair_band_scratch_elements};
-use super::direct::{apply_level, apply_level_into};
+use super::direct::{apply_level, apply_level_into, apply_level_lanes};
 use super::interleave_i64::apply_level_i64;
 use super::model::{
     idwt_buffer_size, IDWTInput, IDWTInputI64, IDWTTempOutput, IdwtPlacement, InputSource,
@@ -19,13 +22,81 @@ use crate::{
     J2kRect, Result,
 };
 
+/// The levels [`apply`] reconstructs for component `component_idx`, and
+/// the LL band they start from. A last level left to the RGB8 pack stays in
+/// its sub-bands, and a lower resolution skips the finest levels.
+fn active_levels<'s>(
+    storage: &'s DecompositionStorage<'_>,
+    tile_ctx: &TileDecodeContext,
+    component_idx: usize,
+    header: &Header<'_>,
+) -> (&'s [Decomposition], &'s SubBand) {
+    let tile_decompositions = &storage.tile_decompositions[component_idx];
+    let decompositions = &storage.decompositions[tile_decompositions.decompositions.clone()];
+    let skipped = header.skipped_resolution_levels as usize
+        + usize::from(tile_ctx.fused_last_level.is_some());
+    (
+        &decompositions[..decompositions.len().saturating_sub(skipped)],
+        &storage.sub_bands[tile_decompositions.first_ll_sub_band],
+    )
+}
+
+/// Give `buffer` room for the largest level it will hold, which covers `rect`.
+///
+/// When fresh buffers come zeroed from the allocator, an empty one is
+/// allocated zeroed here, so that `try_grow_level_buffer` doesn't zero-fill it
+/// on this thread before parallel workers write it.
+fn prepare_level_buffer(buffer: &mut Vec<f32>, rect: IntRect) -> Result<()> {
+    let (s_min, s_max) = idwt_buffer_size(rect)?;
+    if buffer.len() >= s_min {
+        return Ok(());
+    }
+    if buffer.is_empty() && buffer.capacity() < s_max && crate::fresh_decode_buffers_come_zeroed() {
+        super::try_grow_level_buffer(buffer, s_max)
+    } else {
+        try_reserve_decode_elements(buffer, s_max)
+    }
+}
+
+/// Whether [`apply`] reconstructs component `component_idx` in `i32` lanes
+/// when its caller allows them: a reversible whole-window transform with
+/// levels to lift, none of a single sample at an odd column or row (see
+/// [`super::integer::lifts_exactly`]), and neither a code-block decoder's
+/// IDWT hook nor a last level the RGB8 pack fuses, which read `f32` levels.
+/// The caller skips the data check only then.
+pub(crate) fn lifts_in_lanes(
+    storage: &DecompositionStorage<'_>,
+    tile_ctx: &TileDecodeContext,
+    component_idx: usize,
+    header: &Header<'_>,
+    (transform, has_backend): (WaveletTransform, bool),
+) -> bool {
+    if transform != WaveletTransform::Reversible53
+        || has_backend
+        || storage.roi_plan.is_some()
+        || storage.exact_integer_decode
+        || tile_ctx.fused_last_level.is_some()
+    {
+        return false;
+    }
+    let (decompositions, _) = active_levels(storage, tile_ctx, component_idx, header);
+    !decompositions.is_empty()
+        && decompositions
+            .iter()
+            .all(|decomposition| super::integer::lifts_exactly(decomposition.rect))
+}
+
 /// Apply the inverse discrete wavelet transform (see Annex F). The output
 /// will be transformed samples covering the rectangle of the smallest
 /// decomposition level.
+///
+/// With `lanes`, given only where [`lifts_in_lanes`] holds, the component
+/// lifts in `i32` lanes (see [`super::integer`]) and its output holds the
+/// samples' bits, which [`IDWTOutput::bits`] records.
 #[expect(
     clippy::too_many_lines,
     clippy::too_many_arguments,
-    reason = "the level loop keeps both ping-pong buffers, band scratch, backend hook, and optional fused output shift in one place"
+    reason = "the level loop keeps both ping-pong buffers, band scratch, backend hook, arithmetic and optional fused output shift in one place"
 )]
 pub(crate) fn apply(
     storage: &DecompositionStorage<'_>,
@@ -35,9 +106,11 @@ pub(crate) fn apply(
     transform: WaveletTransform,
     backend: &mut Option<&mut dyn HtCodeBlockDecoder>,
     parallel: bool,
+    lanes: bool,
     final_shift: crate::j2c::mct::SampleShift,
 ) -> Result<()> {
     tile_ctx.idwt_output.placement = IdwtPlacement::Coefficients;
+    tile_ctx.idwt_output.bits = false;
     tile_ctx.idwt_output.shift_applied = false;
     if storage.exact_integer_decode && transform != WaveletTransform::Reversible53 {
         bail!(DecodingError::UnsupportedFeature(
@@ -51,16 +124,23 @@ pub(crate) fn apply(
         return apply_full_i64(storage, tile_ctx, component_idx, header);
     }
 
-    let tile_decompositions = &storage.tile_decompositions[component_idx];
-
-    let mut decompositions = &storage.decompositions[tile_decompositions.decompositions.clone()];
     // If we requested a lower resolution level, we can skip some decompositions.
     // A last level left to the RGB8 pack stays in its sub-bands.
-    decompositions = &decompositions[..decompositions.len().saturating_sub(
-        header.skipped_resolution_levels as usize
-            + usize::from(tile_ctx.fused_last_level.is_some()),
-    )];
-    let ll_sub_band = &storage.sub_bands[tile_decompositions.first_ll_sub_band];
+    let (decompositions, ll_sub_band) = active_levels(storage, tile_ctx, component_idx, header);
+
+    if lanes {
+        if !lifts_in_lanes(
+            storage,
+            tile_ctx,
+            component_idx,
+            header,
+            (transform, backend.is_some()),
+        ) {
+            // The caller skipped the data check for the lanes.
+            bail!(DecodingError::CodeBlockDecodeFailure);
+        }
+        return apply_lanes(storage, tile_ctx, (decompositions, ll_sub_band), parallel);
+    }
 
     // To explain a bit why we have this scratch buffer and another coefficient
     // buffer: During IDWT, we need to continuously interleave the 4 sub-bands
@@ -169,38 +249,19 @@ pub(crate) fn apply(
     let writes = decompositions.len() - usize::from(pair);
 
     // The coefficient array will always be the one that holds the coefficients
-    // from the highest decomposition. Therefore, reserve as much. When fresh
-    // buffers come zeroed from the allocator, allocate zeroed directly so
-    // `try_grow_level_buffer` does not serially zero-fill an uninitialized
-    // `try_reserve_exact` buffer before parallel workers write it.
-    let (s_min, s_max) = idwt_buffer_size(decompositions.last().unwrap().rect)?;
-    if prefix.is_none() && output.coefficients.len() < s_min {
-        if output.coefficients.is_empty()
-            && output.coefficients.capacity() < s_max
-            && crate::fresh_decode_buffers_come_zeroed()
-        {
-            super::try_grow_level_buffer(&mut output.coefficients, s_max)?;
-        } else {
-            try_reserve_decode_elements(&mut output.coefficients, s_max)?;
-        }
+    // from the highest decomposition. Therefore, reserve as much.
+    if prefix.is_none() {
+        prepare_level_buffer(
+            &mut output.coefficients,
+            decompositions.last().unwrap().rect,
+        )?;
     }
 
     if writes > 1 {
         // Due to the above, the intermediate buffer will never need more than
         // the level written before the last: the second-highest
         // decomposition, or the third-highest below a paired pass.
-        let (s_min, s_max) = idwt_buffer_size(decompositions[writes - 2].rect)?;
-
-        if scratch_buf.len() < s_min {
-            if scratch_buf.is_empty()
-                && scratch_buf.capacity() < s_max
-                && crate::fresh_decode_buffers_come_zeroed()
-            {
-                super::try_grow_level_buffer(scratch_buf, s_max)?;
-            } else {
-                try_reserve_decode_elements(scratch_buf, s_max)?;
-            }
-        }
+        prepare_level_buffer(scratch_buf, decompositions[writes - 2].rect)?;
     }
 
     // Determine which buffer we should use first, such that the `coefficients`
@@ -415,6 +476,163 @@ pub(crate) fn planned_workspace_elements(
         }
         None => Ok(levels),
     }
+}
+
+/// [`apply`] of a component that lifts in `i32` lanes, whose levels are
+/// `decompositions` above the LL sub-band `ll_sub_band`. Every level keeps
+/// its samples as bits; the store turns the last level's into values as it
+/// copies them, with the level shift.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the level loop keeps both ping-pong buffers, band scratch and the pool's level pair in one place, as in `apply`"
+)]
+fn apply_lanes(
+    storage: &DecompositionStorage<'_>,
+    tile_ctx: &mut TileDecodeContext,
+    (decompositions, ll_sub_band): (&[Decomposition], &SubBand),
+    parallel: bool,
+) -> Result<()> {
+    let (scratch_buf, output, band_scratch) = (
+        &mut tile_ctx.idwt_scratch_buffer,
+        &mut tile_ctx.idwt_output,
+        &mut tile_ctx.idwt_band_scratch,
+    );
+    // The two finest levels may run as one pass on the pool, as in `apply`.
+    #[cfg(feature = "parallel")]
+    let pair = parallel
+        && decompositions.len() >= 2
+        && pair_runs_on_pool(
+            decompositions[decompositions.len() - 2].rect,
+            decompositions[decompositions.len() - 1].rect,
+            parallel,
+        );
+    #[cfg(not(feature = "parallel"))]
+    let pair = false;
+    let writes = decompositions.len() - usize::from(pair);
+
+    let last = decompositions
+        .last()
+        .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+    prepare_level_buffer(&mut output.coefficients, last.rect)?;
+    if writes > 1 {
+        prepare_level_buffer(scratch_buf, decompositions[writes - 2].rect)?;
+    }
+
+    let mut use_scratch = writes.is_multiple_of(2);
+    let mut current_source = InputSource::SubBand;
+    let mut current_rect = ll_sub_band.rect;
+    let mut current_len = 0;
+    let mut temp_output = IDWTTempOutput {
+        rect: ll_sub_band.rect,
+    };
+    for index in 0..decompositions.len() {
+        let decomposition = &decompositions[index];
+        tile_ctx.operation_control.check()?;
+        // The LL sub-band holds decoded coefficients; a level's output, bits.
+        let ll_bits = !matches!(current_source, InputSource::SubBand);
+        #[cfg(feature = "parallel")]
+        if pair && index + 2 == decompositions.len() {
+            let input = match current_source {
+                InputSource::SubBand => IDWTInput::from_sub_band(ll_sub_band, storage),
+                InputSource::Scratch => {
+                    IDWTInput::from_output(&scratch_buf[..current_len], current_rect)
+                }
+                // The ping-pong order never leaves the pair's input there.
+                InputSource::Output => bail!(DecodingError::CodeBlockDecodeFailure),
+            };
+            let outer = &decompositions[index + 1];
+            let outer_len = checked_decode_usize_product2(
+                outer.rect.width() as usize,
+                outer.rect.height() as usize,
+            )?;
+            super::try_grow_level_buffer(&mut output.coefficients, outer_len)?;
+            temp_output = filter_2d_banded_pair_lanes(
+                input,
+                [decomposition, outer],
+                &mut output.coefficients[..],
+                band_scratch,
+                ll_bits,
+                storage,
+            )?;
+            let inner_len = checked_decode_usize_product2(
+                decomposition.rect.width() as usize,
+                decomposition.rect.height() as usize,
+            )?;
+            tile_ctx.debug_counters.idwt_output_samples = tile_ctx
+                .debug_counters
+                .idwt_output_samples
+                .saturating_add(inner_len)
+                .saturating_add(outer_len);
+            current_len = outer_len;
+            break;
+        }
+        temp_output = match (current_source, use_scratch) {
+            (InputSource::SubBand, true) => apply_level_lanes(
+                IDWTInput::from_sub_band(ll_sub_band, storage),
+                ll_bits,
+                scratch_buf,
+                band_scratch,
+                decomposition,
+                storage,
+                parallel,
+            )?,
+            (InputSource::SubBand, false) => apply_level_lanes(
+                IDWTInput::from_sub_band(ll_sub_band, storage),
+                ll_bits,
+                &mut output.coefficients,
+                band_scratch,
+                decomposition,
+                storage,
+                parallel,
+            )?,
+            (InputSource::Scratch, false) => apply_level_lanes(
+                IDWTInput::from_output(&scratch_buf[..current_len], current_rect),
+                ll_bits,
+                &mut output.coefficients,
+                band_scratch,
+                decomposition,
+                storage,
+                parallel,
+            )?,
+            (InputSource::Output, true) => apply_level_lanes(
+                IDWTInput::from_output(&output.coefficients[..current_len], current_rect),
+                ll_bits,
+                scratch_buf,
+                band_scratch,
+                decomposition,
+                storage,
+                parallel,
+            )?,
+            // The ping-pong order never reads and writes one buffer.
+            (InputSource::Scratch, true) | (InputSource::Output, false) => {
+                bail!(DecodingError::CodeBlockDecodeFailure)
+            }
+        };
+        current_source = if use_scratch {
+            InputSource::Scratch
+        } else {
+            InputSource::Output
+        };
+        current_rect = temp_output.rect;
+        let output_samples = checked_decode_usize_product2(
+            current_rect.width() as usize,
+            current_rect.height() as usize,
+        )?;
+        tile_ctx.debug_counters.idwt_output_samples = tile_ctx
+            .debug_counters
+            .idwt_output_samples
+            .saturating_add(output_samples);
+        current_len = output_samples;
+        use_scratch = !use_scratch;
+    }
+    output.coefficients.truncate(current_len);
+    output.rect = temp_output.rect;
+    output.bits = true;
+    #[cfg(test)]
+    {
+        tile_ctx.debug_counters.lane_idwt_components += 1;
+    }
+    Ok(())
 }
 
 fn apply_full_i64(

@@ -29,6 +29,38 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Decoding
 
+- On a machine whose NVIDIA GPU is too old for the CUDA kernels, such as a T4 or
+  an RTX 20 series card, `Auto` now uses the CPU. It used to pick CUDA and fail
+  when the driver refused the kernels. Explicit CUDA requests report that CUDA
+  is unavailable.
+
+- Integer output of 5/3 images with scalar quantization now rounds ties to
+  even before the level shift, like 9/7 output, on every CPU route. Samples
+  close to a half can change by one. Ordinary lossless images are unaffected.
+
+- Lenient HTJ2K decoding of a damaged block that signals refinement passes
+  below bitplane 0 now decodes its cleanup pass alone. Debug builds used to
+  panic on it.
+
+- Lossless 12- and 16-bit HTJ2K grayscale images, such as CT and radiograph
+  series, decode faster on the CPU. When the header shows that every value of
+  the inverse wavelet transform fits a 32-bit integer, it runs in integers,
+  and 8- and 16-bit gray output takes the samples without a conversion. On an
+  Apple M5 Max, 512×512 12-bit slices decode 4% faster on one thread and 11%
+  faster with 18, and 16-bit images 4-5% and 2-7%. Decoded pixels are
+  unchanged.
+
+- Lossless 8-bit RGB HTJ2K images decode 9-13% faster on an Apple M5 Max, and
+  a single 8-megapixel image spread over 18 threads 6% faster.
+  Code blocks of 8-bit images decode their samples in 16-bit SIMD lanes. When
+  one thread decodes an image, as each image of a batch is, its last wavelet
+  level, colour transform and RGB8 output also run in 16-bit integers.
+  Decoded pixels are unchanged.
+
+- On x86-64, HTJ2K code blocks of 8-bit images decode all their codewords
+  before their samples, and images that decode on one thread each zero only
+  the wavelet coefficients no code block covers. Decoded pixels are unchanged.
+
 - Full-image decoding can reuse the tile headers read to choose its output
   path. Metal can also share the headers across adjacent tile groups. The
   decoder releases the metadata at the end of the operation.
@@ -268,6 +300,52 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### GPU
 
+- CUDA now decodes damaged and edge-case blocks as the CPU does: HTJ2K blocks
+  of 31 bitplanes, refinement past a block's edge, baseline JPEG zero runs
+  past the last coefficient, and the colour rounding of 5/3 images with
+  scalar quantization.
+
+- Explicit CUDA decodes now handle whole RGB images whose components differ
+  in sampling, such as 4:2:0, and return the CPU's samples. The components
+  must be unsigned, in one tile, without a colour transform. Other CUDA
+  requests for such images are still unsupported.
+
+- Metal output of 5/3 images with scalar quantization now matches the CPU,
+  which decides rounding the same way on every route. RGB16 output of 8-bit
+  images differed in about a fifth of its bytes, and 8-bit output of deeper
+  images in about one byte in a hundred.
+
+- With `J2K_METAL_PROFILE_STAGES` on, each resident Metal encode batch now
+  writes its stage times and counters as the `metal_encode_stage_durations_us`
+  and `metal_encode_stage_counters` profile rows.
+
+- Explicit CUDA decodes into Gray16 or RGB16, including batches, now fail with
+  the CPU decoder's error, before any GPU work, for images whose components
+  have different precisions. They returned samples the CPU decoder refuses to
+  produce. Metal already did this.
+
+- Metal no longer decodes a corrupt classic JPEG 2000 file in which a code
+  block claims coding passes but holds no data. `MetalBatchDecoder` and other
+  prepared decodes returned an image with that block empty. They now return
+  the CPU decoder's error.
+
+- Metal now decodes HTJ2K code blocks of 31 bitplanes whose cleanup pass
+  reaches bitplane 0, such as those of a 13-bit image with a
+  region-of-interest shift of 16. It used to fail on them. Damaged blocks
+  whose refinement pass covers samples past the block edge now decode to the
+  CPU's samples instead of changing a neighbouring one.
+
+- Explicit CUDA decodes now handle images whose components all share one
+  subsampling, for full, region and reduced requests in gray and RGB. CUDA
+  used to decline them. `MetalBatchDecoder` now decodes full gray images of
+  this kind on Metal.
+
+- Metal decodes that run on the CPU now return the smaller component grid for
+  images whose components all share one subsampling. They returned a surface
+  of the image size whose last rows and columns were never decoded. A region
+  that holds no component sample is now the CPU's unsupported error on Metal
+  too.
+
 - Metal reuses the reference grid and matching parsed image when planning
   a crop. Changing resolution replaces the separately held image.
 
@@ -292,6 +370,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   classic RGB groups can share one Tier-1 dispatch.
 
 ### Command line
+
+- `j2k decode`, the `opj_decompress`-compatible command, now decodes images
+  whose components all share one subsampling. It writes their component grid
+  at its own precision, as `opj_decompress` does without `-upsample`. Such
+  images used to fail.
 
 - If a sample buffer is too large to allocate, `j2k decode` and
   `opj_decompress` report the error and exit with status 1.

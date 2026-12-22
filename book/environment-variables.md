@@ -32,8 +32,14 @@ aggregate rows instead of one row per operation.
 | `J2K_METAL_PROFILE_DECODE_LABEL` | Label added to Metal decode profile rows. Characters other than ASCII letters, digits, `_`, `-`, and `.` become `_`. | `unlabeled` | Debugging |
 | `J2K_JPEG_METAL_FAST420_BATCH_TIMING` | Timings for the Metal JPEG fast 4:2:0 batch path: `1` for rows, `summary` for aggregates. | Off | Debugging |
 
+With Metal stage profiling on, each resident Metal encode batch writes two
+rows when it completes: `metal_encode_stage_durations_us` with every encode
+stage's time and `metal_encode_stage_counters` with the encode counters.
+
 The following add detail to Metal stage profiling, so they do nothing unless
-`J2K_METAL_PROFILE_STAGES` is also set. All are on/off and debugging-only.
+`J2K_METAL_PROFILE_STAGES` is also set. All are on/off and debugging-only. The
+Classic Tier-1 options fill in counters in the `metal_encode_stage_counters`
+row.
 
 | Variable | Adds |
 | --- | --- |

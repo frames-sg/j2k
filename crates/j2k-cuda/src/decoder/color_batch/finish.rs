@@ -51,7 +51,7 @@ pub(super) fn finish_color_cuda_resident_surface_with_component_work(
         None
     };
     let completion_result = (|| {
-        let prepared = finish_color_components(component_work, color)?;
+        let prepared = finish_color_components(context, pool, component_work, color)?;
         let inputs = ColorStoreInputs {
             context,
             buffers: [

@@ -54,13 +54,13 @@ pub use htj2k_packetize::{
     CudaHtj2kPacketizedTile,
 };
 pub use j2k_decode::{
-    CudaJ2kIdwtBatchStageProfile, CudaJ2kIdwtJob, CudaJ2kIdwtNormalization, CudaJ2kIdwtTarget,
-    CudaJ2kInverseMctJob, CudaJ2kRect, CudaJ2kStoreGray16Job, CudaJ2kStoreGray16Target,
-    CudaJ2kStoreGray8Job, CudaJ2kStoreGray8Target, CudaJ2kStoreGrayI16Target, CudaJ2kStoreRgb16Job,
-    CudaJ2kStoreRgb16MctJob, CudaJ2kStoreRgb8Job, CudaJ2kStoreRgb8MctJob,
-    CudaJ2kStoreRgb8MctTarget, CudaJ2kStoreRgbNativeJob, CudaJ2kStoreRgbNativeTarget,
-    CudaJ2kStoreRgbaNativeJob, CudaJ2kStoreRgbaNativeTarget, CudaJ2kStridedInterleavedPixels,
-    CudaQueuedJ2kStoreBatch,
+    CudaJ2kExpandSampledPlaneJob, CudaJ2kIdwtBatchStageProfile, CudaJ2kIdwtJob,
+    CudaJ2kIdwtNormalization, CudaJ2kIdwtTarget, CudaJ2kInverseMctJob, CudaJ2kRect,
+    CudaJ2kStoreGray16Job, CudaJ2kStoreGray16Target, CudaJ2kStoreGray8Job, CudaJ2kStoreGray8Target,
+    CudaJ2kStoreGrayI16Target, CudaJ2kStoreRgb16Job, CudaJ2kStoreRgb16MctJob, CudaJ2kStoreRgb8Job,
+    CudaJ2kStoreRgb8MctJob, CudaJ2kStoreRgb8MctTarget, CudaJ2kStoreRgbNativeJob,
+    CudaJ2kStoreRgbNativeTarget, CudaJ2kStoreRgbaNativeJob, CudaJ2kStoreRgbaNativeTarget,
+    CudaJ2kStridedInterleavedPixels, CudaQueuedJ2kStoreBatch,
 };
 pub use j2k_encode::{
     CudaDwt53LevelShape, CudaDwt53Output, CudaDwt97Output, CudaJ2kDeinterleavedComponents,

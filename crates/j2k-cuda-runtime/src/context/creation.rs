@@ -8,6 +8,7 @@ use std::{
 use crate::{driver::Driver, error::CudaError, memory::PinnedUploadStagingPool};
 
 use super::{
+    capability::ComputeCapability,
     diagnostics::{CudaContextDiagnosticsState, CudaEventPoolState},
     host_budget::SharedCudaHostBudget,
     inner::{ContextInner, ContextOwnership},
@@ -48,6 +49,9 @@ pub(super) fn create_context(
     driver.check("cuDeviceGet", unsafe {
         (driver.cu_device_get)(&raw mut device, ordinal)
     })?;
+    // Checked before a context exists: loading a kernel would fail later with
+    // a driver error, which callers can't tell from a broken decode.
+    ComputeCapability::of_device(&driver, device)?.require_kernel_support()?;
 
     let mut context = std::ptr::null_mut();
     let ownership = if retain_primary {

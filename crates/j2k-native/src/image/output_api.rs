@@ -5,7 +5,8 @@
 use alloc::vec::Vec;
 
 use crate::color::{
-    ComponentPlane, ComponentRowSink, DecodedComponents, DecodedNativeComponents, RawBitmap,
+    ComponentPlane, ComponentRowSink, DecodedComponents, DecodedNativeComponents,
+    IntegerComponentRows, RawBitmap,
 };
 use crate::error::{bail, DecodingError, Result, ValidationError};
 use crate::j2c::{self, ComponentData, DecoderContext, Reversible53CoefficientImage};
@@ -967,6 +968,15 @@ impl ComponentRowSink for KeptComponentsSink<'_> {
 
     fn rgb8_region(&mut self, width: u32, height: u32) -> Option<&mut [u8]> {
         self.sink.rgb8_region(width, height)
+    }
+
+    fn takes_integer_rows(&self) -> bool {
+        self.sink.takes_integer_rows()
+    }
+
+    fn write_integer_rows(&mut self, x: u32, y: u32, planes: &[IntegerComponentRows<'_>]) {
+        let kept = planes.len().saturating_sub(self.ignored_components);
+        self.sink.write_integer_rows(x, y, &planes[..kept]);
     }
 
     fn stopped(&self) -> bool {

@@ -268,10 +268,43 @@ Within one image, `CpuDecodeParallelism::Auto` does the following:
   bottom, keeping only a few rows live.
 - The HT cleanup pass decodes magnitude and sign bits for two quads at a time
   in 4-lane vectors when a block's samples fit in 25 bits, which covers 16-bit
-  medical images. Other blocks, and builds without the `simd` feature, use the
-  scalar code.
+  medical images. Blocks with at most 13 missing bitplanes, typical of 8-bit
+  images, use 16-bit lanes. On x86-64 those blocks decode all their codewords
+  first, then their samples four quads at a time. Other blocks, and builds
+  without the `simd` feature, use the scalar code.
 
 All of these produce output identical to the serial path, bit for bit.
+
+## Reversible 5/3 arithmetic
+
+The CPU decoder reconstructs a reversible 5/3 component in one of three
+number types, all giving the same samples:
+
+- `i32` lanes (`idwt/integer.rs`), when the component's quantization header
+  bounds every lifting sum and sample within `i32`
+  (`reversible_range::header_fits_i32`) and no inverse RCT follows. Rows
+  and level buffers stay the `f32` buffers of the other routes and hold the
+  integers' bits. The level shift is added as the last level's samples turn
+  into values, as the store copies them or a streamed row is handed over,
+  or, for a row sink that takes integers
+  (`ComponentRowSink::write_integer_rows`), in its output conversion. A
+  level or window one sample wide at an odd column or row keeps `f32`,
+  which halves that sample to a fraction where the integer reference floors
+  it.
+- `f32`, which needs no check when the header proves the sums stay within
+  2^24, and otherwise runs with a data check that bounds each level from the
+  rows it reads.
+- `i64`, which the data check switches a level or a component to before its
+  `f32` sums would pass 2^24.
+
+On AArch64, the last level of a lossless RGB8 image that one thread decodes
+can also run in `i16`, with its inverse RCT and the RGB8 pack
+(`idwt/banded/last_level/narrow.rs`). It checks the coefficients as it reads
+them and leaves the level to `f32` when one is too large.
+
+The GPU backends, and otherwise the inverse RCT, run in `f32`. Tiles with the
+RCT keep the `f32` transforms on every other route: turning every row into
+values before the RCT made 8-bit RGB decodes slower on an Apple M5 Max.
 
 ## CPU JPEG SIMD
 
@@ -382,8 +415,9 @@ grouping, destinations, and completion handling.
 - Mixed precision or signedness, other component counts, and precision above
   16 bits go through the CPU component-plane APIs.
 - The CPU batch decoder handles images whose components are sampled
-  differently, for every kind of request. On a GPU only Metal does, and only
-  for full-image RGB (below); other such requests are a capability error.
+  differently, for every kind of request. On a GPU, Metal and single-image
+  explicit CUDA decodes do, and only for full-image RGB (below); other such
+  requests are a capability error.
 - Under `Auto`, a shape stays on the CPU until it has been measured. See
   [Benchmarks](benchmarks.md#auto-routing-tables) for how routing tables are
   built and [Performance](../book/performance.md) for the results.
@@ -405,6 +439,22 @@ RGB/RGBA packer. No ICC or YCbCr conversion is applied.
 - One command buffer holds every intermediate resource until it completes, so
   stacking raises device working memory, and replication allocates full-size
   float component planes.
+
+### CUDA sampled-component decode
+
+A single-image explicit CUDA decode of the same images (full image, unsigned,
+origin zero, one tile, no multi-component transform) uses the same
+per-component plans. After the inverse wavelet, `j2k_expand_sampled_plane`
+replicates each subsampled plane into an image-sized float plane from the
+buffer pool, and the usual RGB store reads the replicated planes. The kernel
+takes an image offset, an input window and a fill value that this route
+leaves at zero; they are there for regions and non-zero origins.
+
+- `CudaBatchDecoder`, the tile-batch calls, and region or reduced decodes
+  plan every component on the image grid, so they return the planner's
+  unsupported error for these images.
+- `Auto` keeps images whose components differ in sampling on the CPU: no
+  routing measurement covers them.
 
 ## Framework adapters
 

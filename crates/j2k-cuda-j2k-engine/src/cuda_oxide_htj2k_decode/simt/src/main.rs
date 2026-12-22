@@ -514,11 +514,22 @@ fn decode_mag_sgn_sample_with_vn(
 
 /// Decoded sample bits and `v_n` for one significant sample from its `m_n`
 /// MagSgn bits `ms`. Both cleanup routes use this so they stay bit-exact.
+///
+/// `m_n` reaches 32 and `p` reaches 0 when a block codes 31 bitplanes in its
+/// cleanup pass. As on the CPU, the shifts run in 64 bits, so a 32-bit one
+/// keeps no bits, and at `p == 0` the magnitude is `v_n` rounded up by half
+/// instead of shifted.
 #[inline(always)]
 fn mag_sgn_value(ms: u32, m_n: u32, inf: u32, bit: u32, p: u32) -> (u32, u32) {
-    let mask = if m_n == 0 { 0 } else { (1 << m_n) - 1 };
-    let v_n = (ms & mask) | (((inf >> (8 + bit)) & 1) << m_n) | 1;
-    ((ms << 31) | ((v_n + 2) << (p - 1)), v_n)
+    let mask = ((1_u64 << m_n) - 1) as u32;
+    let extra = ((((inf >> (8 + bit)) & 1) as u64) << m_n) as u32;
+    let v_n = (ms & mask) | extra | 1;
+    let magnitude = if p == 0 {
+        ((v_n as u64 + 1) >> 1) as u32
+    } else {
+        (v_n + 2) << (p - 1)
+    };
+    ((ms << 31) | magnitude, v_n)
 }
 
 #[inline(always)]
@@ -1088,7 +1099,12 @@ fn apply_magnitude_refinement(
                                 let mut sym = cwd & 1;
                                 sym = (1 - sym) << (p - 1);
                                 sym |= half_value;
-                                xor_decoded_sample(decoded_data, mag_dp, sym);
+                                // A malformed cleanup pass can mark samples
+                                // past the block edge; they take their bit,
+                                // as on the CPU, but are not written.
+                                if x8 + column < params.width && y + row < params.height {
+                                    xor_decoded_sample(decoded_data, mag_dp, sym);
+                                }
                                 cwd >>= 1;
                             }
                             sample_mask <<= 1;
@@ -1149,7 +1165,7 @@ fn cleanup_scup(
         store_status(status, HT_STATUS_FAIL, 2);
         return 0;
     }
-    if num_passes > 3 || params.missing_msbs >= 30 {
+    if num_passes > 3 || params.missing_msbs > 30 {
         store_status(status, HT_STATUS_FAIL, 3);
         return 0;
     }
@@ -1191,7 +1207,9 @@ fn decode_ht_cleanup_impl(
         return;
     }
     let mut num_passes = params.number_of_coding_passes;
-    if num_passes > 1 && (params.refinement_length == 0 || params.missing_msbs == 29) {
+    // Refinement passes below bitplane 1 have no bits to refine; the CPU
+    // decodes the cleanup pass alone.
+    if num_passes > 1 && (params.refinement_length == 0 || params.missing_msbs >= 29) {
         num_passes = 1;
     }
     let lcup = params.cleanup_length;

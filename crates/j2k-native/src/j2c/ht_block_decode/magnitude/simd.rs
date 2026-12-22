@@ -9,16 +9,25 @@
 //! [`super::decode_mag_sgn_sample_with_vn`] computes for that sample.
 
 use fearless_simd::{
-    f32x4, f32x8, i32x8, u32x4, u32x8, u64x2, u8x16, u8x32, Bytes, Simd, SimdBase,
+    f32x4, f32x8, i16x16, i16x8, i32x4, i32x8, u16x16, u16x8, u32x4, u32x8, u8x16, u8x32, Bytes,
+    Simd, SimdBase,
 };
 
 use super::super::cleanup::{
     decode_cleanup_first_row_pair, decode_cleanup_row_pair, decode_cleanup_symbols_first_row,
-    decode_cleanup_symbols_row, decode_initial_pair_symbols, decode_pair_symbols,
+    decode_cleanup_symbols_row,
 };
-use super::super::readers::{FlatBitReader, FlatVlcReader, MelDecoder, VlcBits};
+use super::super::readers::{FlatBitReader, MelDecoder, VlcBits};
 use super::super::stats::HtDecodeObserver;
 use super::decode_magnitude_sign_pair_from_cleanup;
+
+mod direct;
+mod narrow;
+mod narrow4;
+mod two_pass;
+pub(super) use direct::{decode_cleanup_and_magnitude_sign_direct_rows, direct_state_words};
+pub(super) use narrow::MAX_NARROW_MISSING_MSBS;
+pub(super) use two_pass::decode_cleanup_and_magnitude_sign_two_pass;
 
 /// Largest per-sample bit budget (`missing_msbs + 2`) decoded here. A
 /// quad's last lane then starts at most `7 + 3 * 25` bits into its window
@@ -35,6 +44,8 @@ pub(super) struct Lanes<S: Simd> {
     emb_1_shift: u32x8<S>,
     byte_spread: u32x8<S>,
     byte_offsets: u32x8<S>,
+    narrow: narrow::NarrowLanes<S>,
+    narrow4: narrow4::Narrow4Lanes<S>,
 }
 
 /// Final dequantized `f32` coefficients, the direct rows' output for
@@ -56,12 +67,29 @@ pub(super) struct SignMagnitude;
 pub(super) trait DirectOutput<S: Simd>: Copy {
     type Sample: Copy;
     type Row: Copy;
+    /// A row of two pairs' eight samples.
+    type Row8: Copy;
+    /// Whether the rows also keep each quad row's symbols in the cleanup
+    /// scratch, as the sigma build of the refinement passes reads them.
+    const SYMBOL_ROWS: bool;
     /// A pair's sign-magnitude samples (one quad per 128-bit half) as its
     /// two output rows.
     fn rows(self, lanes: &Lanes<S>, samples: u32x8<S>) -> (Self::Row, Self::Row);
+    /// [`Self::rows`] for the 16-bit samples of [`narrow`], one quad per
+    /// 64-bit half.
+    fn narrow_rows(self, lanes: &Lanes<S>, samples: u16x8<S>) -> (Self::Row, Self::Row);
+    /// [`Self::narrow_rows`] for two pairs' 16-bit samples, one pair per
+    /// 128-bit block.
+    fn narrow_rows8(self, lanes: &Lanes<S>, samples: u16x16<S>) -> (Self::Row8, Self::Row8);
+    /// Whether [`Self::narrow_rows`] and [`Self::narrow_rows8`] handle this
+    /// output.
+    fn narrow_supported(self) -> bool;
     /// A quad row of zero coefficients.
     fn zero_row(self, lanes: &Lanes<S>) -> Self::Row;
+    /// Two quad rows of zero coefficients.
+    fn zero_row8(self, lanes: &Lanes<S>) -> Self::Row8;
     fn store(row: Self::Row, dst: &mut [Self::Sample; 4]);
+    fn store8(row: Self::Row8, dst: &mut [Self::Sample; 8]);
 }
 
 impl<S: Simd, const IRREVERSIBLE_MIDPOINT: bool> DirectOutput<S>
@@ -69,6 +97,8 @@ impl<S: Simd, const IRREVERSIBLE_MIDPOINT: bool> DirectOutput<S>
 {
     type Sample = f32;
     type Row = f32x4<S>;
+    type Row8 = f32x8<S>;
+    const SYMBOL_ROWS: bool = false;
 
     #[expect(clippy::inline_always, reason = "per-pair direct-output hot step")]
     #[inline(always)]
@@ -80,10 +110,67 @@ impl<S: Simd, const IRREVERSIBLE_MIDPOINT: bool> DirectOutput<S>
 
     #[expect(clippy::inline_always, reason = "per-pair direct-output hot step")]
     #[inline(always)]
+    fn narrow_rows(self, lanes: &Lanes<S>, samples: u16x8<S>) -> (f32x4<S>, f32x4<S>) {
+        let simd = lanes.simd;
+        if !IRREVERSIBLE_MIDPOINT {
+            // `coefficient_shift >= 16` ([`Self::narrow_supported`]): the
+            // 32-bit magnitude shifted down by it is the 16-bit one shifted
+            // down by 16 less, below 2^15, so the signed values fit 16 bits;
+            // each word holds a row-`y` value in its low half and a
+            // row-`y + 1` value in its high half.
+            let sign = (samples.bitcast::<i16x8<S>>() >> 15).bitcast::<u16x8<S>>();
+            let magnitude = (samples & 0x7FFF) >> self.coefficient_shift.wrapping_sub(16);
+            let values = ((magnitude ^ sign) - sign).bitcast::<i32x4<S>>();
+            let step = self.dequantization_step;
+            return (
+                simd.cvt_f32_i32x4((values << 16) >> 16) * step,
+                simd.cvt_f32_i32x4(values >> 16) * step,
+            );
+        }
+        let (row0, row1) = narrow_sign_magnitude_rows(samples);
+        let samples =
+            final_samples::<IRREVERSIBLE_MIDPOINT, _>(lanes, simd.combine_u32x4(row0, row1), self);
+        simd.split_f32x8(samples)
+    }
+
+    #[expect(clippy::inline_always, reason = "two-pair direct-output hot step")]
+    #[inline(always)]
+    fn narrow_rows8(self, lanes: &Lanes<S>, samples: u16x16<S>) -> (f32x8<S>, f32x8<S>) {
+        let simd = lanes.simd;
+        if !IRREVERSIBLE_MIDPOINT {
+            // As in `narrow_rows`, over both pairs.
+            let sign = (samples.bitcast::<i16x16<S>>() >> 15).bitcast::<u16x16<S>>();
+            let magnitude = (samples & 0x7FFF) >> self.coefficient_shift.wrapping_sub(16);
+            let values = ((magnitude ^ sign) - sign).bitcast::<i32x8<S>>();
+            let step = self.dequantization_step;
+            return (
+                simd.cvt_f32_i32x8((values << 16) >> 16) * step,
+                simd.cvt_f32_i32x8(values >> 16) * step,
+            );
+        }
+        let words = samples.bitcast::<u32x8<S>>();
+        (
+            final_samples::<IRREVERSIBLE_MIDPOINT, _>(lanes, words << 16, self),
+            final_samples::<IRREVERSIBLE_MIDPOINT, _>(lanes, words & 0xFFFF_0000, self),
+        )
+    }
+
+    fn narrow_supported(self) -> bool {
+        Self::narrow_supported(self)
+    }
+
+    #[expect(clippy::inline_always, reason = "per-pair direct-output hot step")]
+    #[inline(always)]
     fn zero_row(self, lanes: &Lanes<S>) -> f32x4<S> {
         let simd = lanes.simd;
         let zero = final_samples::<IRREVERSIBLE_MIDPOINT, _>(lanes, u32x8::splat(simd, 0), self);
         simd.split_f32x8(zero).0
+    }
+
+    #[expect(clippy::inline_always, reason = "two-pair direct-output hot step")]
+    #[inline(always)]
+    fn zero_row8(self, lanes: &Lanes<S>) -> f32x8<S> {
+        final_samples::<IRREVERSIBLE_MIDPOINT, _>(lanes, u32x8::splat(lanes.simd, 0), self)
     }
 
     #[expect(clippy::inline_always, reason = "per-pair direct-output hot step")]
@@ -91,11 +178,27 @@ impl<S: Simd, const IRREVERSIBLE_MIDPOINT: bool> DirectOutput<S>
     fn store(row: f32x4<S>, dst: &mut [f32; 4]) {
         row.store_array(dst);
     }
+
+    #[expect(clippy::inline_always, reason = "two-pair direct-output hot step")]
+    #[inline(always)]
+    fn store8(row: f32x8<S>, dst: &mut [f32; 8]) {
+        row.store_array(dst);
+    }
+}
+
+impl<const IRREVERSIBLE_MIDPOINT: bool> FinalOutput<IRREVERSIBLE_MIDPOINT> {
+    /// Whether the 16-bit rows take this conversion: the reversible one
+    /// needs `coefficient_shift >= 16`.
+    pub(super) fn narrow_supported(self) -> bool {
+        IRREVERSIBLE_MIDPOINT || self.coefficient_shift >= 16
+    }
 }
 
 impl<S: Simd> DirectOutput<S> for SignMagnitude {
     type Sample = u32;
     type Row = u32x4<S>;
+    type Row8 = u32x8<S>;
+    const SYMBOL_ROWS: bool = true;
 
     #[expect(clippy::inline_always, reason = "per-pair direct-output hot step")]
     #[inline(always)]
@@ -106,8 +209,31 @@ impl<S: Simd> DirectOutput<S> for SignMagnitude {
 
     #[expect(clippy::inline_always, reason = "per-pair direct-output hot step")]
     #[inline(always)]
+    fn narrow_rows(self, _lanes: &Lanes<S>, samples: u16x8<S>) -> (u32x4<S>, u32x4<S>) {
+        narrow_sign_magnitude_rows(samples)
+    }
+
+    #[expect(clippy::inline_always, reason = "two-pair direct-output hot step")]
+    #[inline(always)]
+    fn narrow_rows8(self, _lanes: &Lanes<S>, samples: u16x16<S>) -> (u32x8<S>, u32x8<S>) {
+        let words = samples.bitcast::<u32x8<S>>();
+        (words << 16, words & 0xFFFF_0000)
+    }
+
+    fn narrow_supported(self) -> bool {
+        true
+    }
+
+    #[expect(clippy::inline_always, reason = "per-pair direct-output hot step")]
+    #[inline(always)]
     fn zero_row(self, lanes: &Lanes<S>) -> u32x4<S> {
         u32x4::splat(lanes.simd, 0)
+    }
+
+    #[expect(clippy::inline_always, reason = "two-pair direct-output hot step")]
+    #[inline(always)]
+    fn zero_row8(self, lanes: &Lanes<S>) -> u32x8<S> {
+        u32x8::splat(lanes.simd, 0)
     }
 
     #[expect(clippy::inline_always, reason = "per-pair direct-output hot step")]
@@ -115,6 +241,22 @@ impl<S: Simd> DirectOutput<S> for SignMagnitude {
     fn store(row: u32x4<S>, dst: &mut [u32; 4]) {
         row.store_array(dst);
     }
+
+    #[expect(clippy::inline_always, reason = "two-pair direct-output hot step")]
+    #[inline(always)]
+    fn store8(row: u32x8<S>, dst: &mut [u32; 8]) {
+        row.store_array(dst);
+    }
+}
+
+/// A pair's 16-bit samples as its two rows of 32-bit sign-magnitude words.
+/// Word `k` holds quad lanes `2k` (row `y`) and `2k + 1` (row `y + 1`) in its
+/// halves, and each 32-bit sample is its 16-bit one in the high half.
+#[expect(clippy::inline_always, reason = "per-pair direct-output hot step")]
+#[inline(always)]
+fn narrow_sign_magnitude_rows<S: Simd>(samples: u16x8<S>) -> (u32x4<S>, u32x4<S>) {
+    let words = samples.bitcast::<u32x4<S>>();
+    (words << 16, words & 0xFFFF_0000)
 }
 
 impl<S: Simd> Lanes<S> {
@@ -131,8 +273,20 @@ impl<S: Simd> Lanes<S> {
             emb_1_shift: u32x8::from_slice(simd, &[8, 9, 10, 11, 8, 9, 10, 11]),
             byte_spread: u32x8::splat(simd, 0x0101_0101),
             byte_offsets: u32x8::splat(simd, 0x0302_0100),
+            narrow: narrow::NarrowLanes::new(simd),
+            narrow4: narrow4::Narrow4Lanes::new(simd),
         }
     }
+}
+
+/// `first` in the first quad's four lanes and `second` in the second's. A
+/// function, not a closure: a closure the compiler leaves out of line in a
+/// large dispatched function loses the SIMD level's target features, and
+/// every vector operation in it becomes a call.
+#[expect(clippy::inline_always, reason = "per-quad hot path")]
+#[inline(always)]
+fn quad_lanes<S: Simd>(simd: S, first: u32, second: u32) -> u32x8<S> {
+    simd.combine_u32x4(u32x4::splat(simd, first), u32x4::splat(simd, second))
 }
 
 /// Two quads' decoded samples and `v_n` values. Each 128-bit half owns
@@ -146,15 +300,13 @@ fn decode_quad_pair<S: Simd>(
     p_shift: u32,
 ) -> (u32x8<S>, u32x8<S>) {
     let simd = lanes.simd;
-    let pair =
-        |first, second| simd.combine_u32x4(u32x4::splat(simd, first), u32x4::splat(simd, second));
-    let zero = pair(0, 0);
+    let zero = quad_lanes(simd, 0, 0);
     let [(inf0, uq0), (inf1, uq1)] = quads;
-    let inf_v = pair(inf0, inf1);
+    let inf_v = quad_lanes(simd, inf0, inf1);
     let significant = zero - ((inf_v >> lanes.sig_shift) & 1);
     let emb_k = (inf_v >> lanes.emb_k_shift) & 1;
     let emb_1 = (inf_v >> lanes.emb_1_shift) & 1;
-    let m_n = (pair(uq0, uq1) - emb_k) & significant;
+    let m_n = (quad_lanes(simd, uq0, uq1) - emb_k) & significant;
 
     // Exclusive prefix sum: each lane's bit offset within the quad.
     let pairs = m_n + zero.slide_within_blocks::<3>(m_n);
@@ -166,7 +318,7 @@ fn decode_quad_pair<S: Simd>(
 
     let (window0, bit0) = magsgn.window16(first);
     let (window1, bit1) = magsgn.window16(second);
-    let positions = offsets + pair(bit0, bit1);
+    let positions = offsets + quad_lanes(simd, bit0, bit1);
     let indices = (positions >> 3) * lanes.byte_spread + lanes.byte_offsets;
     let window = simd.combine_u8x16(
         u8x16::load_array_ref(simd, window0),
@@ -307,6 +459,23 @@ fn decode_two_quads_direct<O: DirectOutput<S>, S: Simd>(
     let (row0, row1) = output.rows(lanes, samples);
     let (v_n0, v_n1) = simd.split_u32x8(v_n);
     Some((row0, row1, v_n0.unzip_high(v_n1)))
+}
+
+/// [`decode_two_quads_direct`] of a pair with a significant sample, whose
+/// `u_q` values are already checked.
+#[expect(clippy::inline_always, reason = "two-quad direct-output hot step")]
+#[inline(always)]
+fn decode_checked_pair_direct<O: DirectOutput<S>, S: Simd>(
+    lanes: &Lanes<S>,
+    magsgn: &mut FlatBitReader<'_>,
+    quads: [(u32, u32); 2],
+    missing_msbs: u32,
+    output: O,
+) -> (O::Row, O::Row, u32x4<S>) {
+    let (samples, v_n) = decode_quad_pair(lanes, magsgn, quads, 29 - missing_msbs);
+    let (row0, row1) = output.rows(lanes, samples);
+    let (v_n0, v_n1) = lanes.simd.split_u32x8(v_n);
+    (row0, row1, v_n0.unzip_high(v_n1))
 }
 
 /// Store a quad pair with no significant sample: zero output and zero `v_n`.
@@ -679,255 +848,6 @@ pub(super) fn decode_cleanup_and_magnitude_sign_rows<S: Simd, V: VlcBits>(
     Some(())
 }
 
-/// One quad row of direct output, sliced to the row's quad pairs (`v_n` to
-/// one more), so the pair loop needs no bounds checks.
-struct RowOutput<'o, T> {
-    first: &'o mut [[T; 4]],
-    /// Empty for the last row of an odd-height block.
-    second: &'o mut [[T; 4]],
-    symbols: &'o mut [[u16; 4]],
-    /// The row above's `v_n` column pairs on entry, this row's on exit.
-    v_n: &'o mut [[u32; 2]],
-}
-
-/// Decode a pair's two quads straight to final samples, store both rows,
-/// and fold its bottom-row `v_n` into `row.v_n` as the stored-row walkers do.
-/// `carry` holds the previous pair's bottom row; its last lane is the `v_n`
-/// carried into this pair's first column pair.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::inline_always,
-    clippy::too_many_arguments,
-    reason = "the two 32-bit halves of the folded word; per-pair direct-output hot step"
-)]
-#[inline(always)]
-fn decode_pair_direct<O: DirectOutput<S>, S: Simd>(
-    lanes: &Lanes<S>,
-    magsgn: &mut FlatBitReader<'_>,
-    row: &mut RowOutput<'_, O::Sample>,
-    index: usize,
-    quads: [(u32, u32); 2],
-    missing_msbs: u32,
-    output: O,
-    carry: &mut u32x4<S>,
-) -> Option<()> {
-    let (samples0, samples1, bottom) =
-        decode_two_quads_direct::<O, S>(lanes, magsgn, quads, missing_msbs, output)?;
-    O::store(samples0, row.first.get_mut(index)?);
-    if let Some(second) = row.second.get_mut(index) {
-        O::store(samples1, second);
-    }
-    // `[carry, c0, c1, c2] | [c0, c1, c2, c3]`: lanes 0 and 2 are the pair's
-    // `[carry | c0, c1 | c2]`, extracted as one 64-bit word.
-    let folded = carry.slide_within_blocks::<3>(bottom) | bottom;
-    let [v_n, _] = folded.unzip_low(folded).bitcast::<u64x2<S>>().to_array();
-    *row.v_n.get_mut(index)? = [v_n as u32, (v_n >> 32) as u32];
-    *carry = bottom;
-    Some(())
-}
-
-/// Decode the initial quad row straight to final samples and return its
-/// last `v_n` carry.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::inline_always,
-    clippy::too_many_arguments,
-    reason = "16-bit symbol fields; row walker inlined into the dispatched SIMD level"
-)]
-#[inline(always)]
-fn decode_first_row_direct<O: DirectOutput<S>, S: Simd>(
-    lanes: &Lanes<S>,
-    mel: &mut MelDecoder<'_>,
-    vlc: &mut FlatVlcReader<'_>,
-    run: &mut i32,
-    magsgn: &mut FlatBitReader<'_>,
-    row: &mut RowOutput<'_, O::Sample>,
-    missing_msbs: u32,
-    output: O,
-) -> Option<u32> {
-    let mut c_q = 0;
-    let mut carry = u32x4::splat(lanes.simd, 0);
-    for index in 0..row.first.len() {
-        // Two quads in zero context inside one MEL run of zeros code no VLC,
-        // U-VLC or MagSgn bits: skip to the symbols they decode to (the
-        // initial row's `u` values start at one).
-        let symbols = if c_q == 0 && *run >= 4 {
-            *run -= 4;
-            [0, 1, 0, 1]
-        } else {
-            decode_initial_pair_symbols::<true, _>(mel, vlc, run, &mut c_q, true)?
-        };
-        *row.symbols.get_mut(index)? = symbols.map(|symbol| symbol as u16);
-        let [t0, u0, t1, u1] = symbols;
-        let quads = [(t0, u0), (t1, u1)];
-        decode_pair_direct::<O, S>(
-            lanes,
-            magsgn,
-            row,
-            index,
-            quads,
-            missing_msbs,
-            output,
-            &mut carry,
-        )?;
-    }
-    Some(carry.to_array()[3])
-}
-
-/// Decode a non-initial quad row straight to final samples and return its
-/// last `v_n` carry. `above` is the previous quad row's symbols and zero
-/// sentinel.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::inline_always,
-    clippy::too_many_arguments,
-    reason = "16-bit symbol fields; row walker inlined into the dispatched SIMD level"
-)]
-#[inline(always)]
-fn decode_row_direct<O: DirectOutput<S>, S: Simd>(
-    lanes: &Lanes<S>,
-    mel: &mut MelDecoder<'_>,
-    vlc: &mut FlatVlcReader<'_>,
-    run: &mut i32,
-    magsgn: &mut FlatBitReader<'_>,
-    above: &[[u16; 4]],
-    row: &mut RowOutput<'_, O::Sample>,
-    missing_msbs: u32,
-    output: O,
-) -> Option<u32> {
-    let mut c_q = 0;
-    let mut carry = u32x4::splat(lanes.simd, 0);
-    for index in 0..row.first.len() {
-        let [above0, above1] = above.get(index..)?.first_chunk::<2>()?;
-        let above = |k: usize| u32::from(if k < 4 { above0[k] } else { above1[0] });
-        // As in the first row; zero context also needs the bits of the row
-        // above that `decode_pair_symbols` reads.
-        let symbols = if c_q == 0
-            && *run >= 4
-            && (above0[0] | above0[2]) & 0xA0 == 0
-            && above1[0] & 0x20 == 0
-        {
-            *run -= 4;
-            [0; 4]
-        } else {
-            decode_pair_symbols::<true, _>(mel, vlc, run, &mut c_q, above, true)?
-        };
-        *row.symbols.get_mut(index)? = symbols.map(|symbol| symbol as u16);
-        // As `with_kappa`: the row above's `v_n`, read before this pair's.
-        let [v_n0, v_n1] = *row.v_n.get(index)?;
-        let [v_n2, _] = *row.v_n.get(index + 1)?;
-        let [t0, u0, t1, u1] = symbols;
-        let quads = [
-            (t0, u0 + kappa(t0, v_n0 | v_n1)),
-            (t1, u1 + kappa(t1, v_n1 | v_n2)),
-        ];
-        decode_pair_direct::<O, S>(
-            lanes,
-            magsgn,
-            row,
-            index,
-            quads,
-            missing_msbs,
-            output,
-            &mut carry,
-        )?;
-    }
-    Some(carry.to_array()[3])
-}
-
-/// Cleanup-only SIMD rows that publish final dequantized coefficients
-/// directly. The readers are opened here, inside the dispatched SIMD level,
-/// so their state stays in registers across the pair loop.
-#[expect(
-    clippy::inline_always,
-    clippy::too_many_arguments,
-    reason = "inlined into the dispatched SIMD level"
-)]
-#[inline(always)]
-pub(super) fn decode_cleanup_and_magnitude_sign_direct_rows<O: DirectOutput<S>, S: Simd>(
-    simd: S,
-    coded_data: &[u8],
-    lcup: usize,
-    scup: usize,
-    flat: &[u8],
-    flat_vlc: &[u8],
-    scratch: &mut [u16],
-    decoded_data: &mut [O::Sample],
-    v_n_scratch: &mut [u32],
-    missing_msbs: u32,
-    width: u32,
-    height: u32,
-    stride: u32,
-    sstr: usize,
-    output: O,
-) -> Option<()> {
-    let mut mel = MelDecoder::new(coded_data, lcup, scup);
-    let mut vlc = FlatVlcReader::new(flat_vlc)?;
-    let mut magsgn = FlatBitReader::new(flat)?;
-    let mut run = mel.get_run_with::<true>()?;
-    let lanes = Lanes::new(simd);
-    // `width` is a nonzero multiple of four, the columns of `pairs` pairs.
-    let (width, stride) = (width as usize, stride as usize);
-    let pairs = width / 4;
-    let Some(last_row) = (height as usize).checked_sub(1) else {
-        return Some(());
-    };
-    if stride < width {
-        return None;
-    }
-    let extent = last_row.checked_mul(stride)?.checked_add(width)?;
-    // Each chunk holds output rows `y` and `y + 1`, or only `y` for the
-    // last row of an odd-height block.
-    let output_rows = decoded_data
-        .get_mut(..extent)?
-        .chunks_mut(stride.checked_mul(2)?);
-    let v_n = v_n_scratch.get_mut(..2 * pairs + 2)?.as_chunks_mut::<2>().0;
-    let mut prev: &[u16] = &[];
-    for (y, (rows, symbols)) in output_rows.zip(scratch.chunks_exact_mut(sstr)).enumerate() {
-        let (first, second) = match rows.split_at_mut_checked(stride) {
-            Some((first, second)) => (first, second.get_mut(..width).unwrap_or_default()),
-            None => (rows, Default::default()),
-        };
-        let (pair_symbols, sentinel) = symbols.split_at_mut_checked(4 * pairs)?;
-        // Slicing to exactly `pairs` lets the pair loop drop its checks.
-        let mut row = RowOutput {
-            first: first.get_mut(..width)?.as_chunks_mut::<4>().0,
-            second: second.as_chunks_mut::<4>().0,
-            symbols: pair_symbols.as_chunks_mut::<4>().0.get_mut(..pairs)?,
-            v_n: v_n.get_mut(..=pairs)?,
-        };
-        let carry = if y == 0 {
-            decode_first_row_direct::<O, S>(
-                &lanes,
-                &mut mel,
-                &mut vlc,
-                &mut run,
-                &mut magsgn,
-                &mut row,
-                missing_msbs,
-                output,
-            )?
-        } else {
-            let above = prev.get(..4 * pairs + 4)?.as_chunks::<4>().0;
-            decode_row_direct::<O, S>(
-                &lanes,
-                &mut mel,
-                &mut vlc,
-                &mut run,
-                &mut magsgn,
-                above,
-                &mut row,
-                missing_msbs,
-                output,
-            )?
-        };
-        sentinel.get_mut(..2)?.fill(0);
-        *v_n.get_mut(pairs)?.first_mut()? = carry;
-        prev = symbols;
-    }
-    Some(())
-}
-
 #[cfg(test)]
 mod tests {
     use alloc::{vec, vec::Vec};
@@ -948,7 +868,8 @@ mod tests {
     };
     use super::{
         decode_cleanup_and_magnitude_sign_direct_rows, decode_cleanup_and_magnitude_sign_rows,
-        decode_magnitude_sign_rows, FinalOutput, SignMagnitude, MAX_SIMD_MMSBP2,
+        decode_cleanup_and_magnitude_sign_two_pass, decode_magnitude_sign_rows, direct_state_words,
+        FinalOutput, SignMagnitude, MAX_NARROW_MISSING_MSBS, MAX_SIMD_MMSBP2,
     };
     use crate::j2c::ht_block_encode::encode_code_block;
 
@@ -1100,14 +1021,58 @@ mod tests {
         vec![f32::from_bits(UNTOUCHED); GUARD + extent + GUARD]
     }
 
-    /// The direct `f32` rows on `level`, as bits of the guarded output. The
+    /// The lane widths of the direct rows that decode a block with
+    /// `missing_msbs`: the 32-bit lanes, and the 16-bit lanes when they apply.
+    fn direct_widths(missing_msbs: u32) -> &'static [bool] {
+        if missing_msbs <= MAX_NARROW_MISSING_MSBS {
+            &[false, true]
+        } else {
+            &[false]
+        }
+    }
+
+    /// The pair loops of the direct rows: one pair at a time, and the two
+    /// passes of [`decode_cleanup_and_magnitude_sign_two_pass`].
+    const FUSED: u8 = 0;
+    const TWO_PASS: u8 = 1;
+
+    /// A direct-row variant: the SIMD level, whether it decodes in 16-bit
+    /// lanes, and its pair loop ([`FUSED`] or [`TWO_PASS`]).
+    type Shape = (Level, bool, u8);
+
+    /// The direct rows of `shape` (see [`Shape`]) on the given arguments.
+    macro_rules! direct_rows_on {
+        ($shape:expr, $($arg:expr),+ $(,)?) => {
+            match $shape {
+                (level, false, FUSED) => dispatch!(level, simd =>
+                    decode_cleanup_and_magnitude_sign_direct_rows::<_, _, false>(simd, $($arg),+)),
+                (level, false, _) => dispatch!(level, simd =>
+                    decode_cleanup_and_magnitude_sign_two_pass::<_, _, false>(simd, $($arg),+)),
+                (level, true, FUSED) => dispatch!(level, simd =>
+                    decode_cleanup_and_magnitude_sign_direct_rows::<_, _, true>(simd, $($arg),+)),
+                (level, true, _) => dispatch!(level, simd =>
+                    decode_cleanup_and_magnitude_sign_two_pass::<_, _, true>(simd, $($arg),+)),
+            }
+        };
+    }
+
+    /// The direct shapes that decode a block with `missing_msbs` on `level`:
+    /// every pair loop, in 32-bit lanes and, when they apply, 16-bit lanes.
+    fn direct_shapes(level: Level, missing_msbs: u32) -> Vec<Shape> {
+        direct_widths(missing_msbs)
+            .iter()
+            .flat_map(|&narrow| [FUSED, TWO_PASS].map(|pair_loop| (level, narrow, pair_loop)))
+            .collect()
+    }
+
+    /// The direct `f32` rows of `shape`, as bits of the guarded output. The
     /// scratch starts as garbage, as the decoder's reused scratch does.
     fn direct_rows(
         coded: &[u8],
         missing_msbs: u32,
         (width, height, stride): (u32, u32, u32),
         (irreversible, coded_bitplanes, step): Conversion,
-        level: Level,
+        shape: Shape,
     ) -> Option<Vec<u32>> {
         let lcup = coded.len();
         let scup = cleanup_segment_suffix_length(coded, lcup)?;
@@ -1119,7 +1084,7 @@ mod tests {
         let mut vlc_buffer = Vec::with_capacity(flat_vlc_capacity(width, height));
         let flat_vlc = unstuff_vlc(coded, lcup, scup, &mut vlc_buffer)?;
         let mut scratch = vec![0xA5A5; sstr * (height.div_ceil(2) as usize + 1)];
-        let mut v_n = vec![0xDEAD_BEEF; width.div_ceil(2) as usize + 2];
+        let mut v_n = vec![0xDEAD_BEEF; direct_state_words(width)];
         let mut output = guarded_output(width, height, stride);
         let len = output.len();
         let rows = &mut output[GUARD..len - GUARD];
@@ -1131,33 +1096,69 @@ mod tests {
                 midpoint_scale,
                 dequantization_step: step,
             };
-            dispatch!(level, simd => decode_cleanup_and_magnitude_sign_direct_rows(
-                simd, coded, lcup, scup, flat, flat_vlc, &mut scratch, rows, &mut v_n, missing_msbs, width,
-                height, stride, sstr, conversion,
-            ))?;
+            direct_rows_on!(
+                shape,
+                coded,
+                lcup,
+                scup,
+                flat,
+                flat_vlc,
+                &mut scratch,
+                rows,
+                &mut v_n,
+                missing_msbs,
+                width,
+                height,
+                stride,
+                sstr,
+                conversion,
+            )?;
         } else {
             let conversion = FinalOutput::<false> {
                 coefficient_shift,
                 midpoint_scale,
                 dequantization_step: step,
             };
-            dispatch!(level, simd => decode_cleanup_and_magnitude_sign_direct_rows(
-                simd, coded, lcup, scup, flat, flat_vlc, &mut scratch, rows, &mut v_n, missing_msbs, width,
-                height, stride, sstr, conversion,
-            ))?;
+            direct_rows_on!(
+                shape,
+                coded,
+                lcup,
+                scup,
+                flat,
+                flat_vlc,
+                &mut scratch,
+                rows,
+                &mut v_n,
+                missing_msbs,
+                width,
+                height,
+                stride,
+                sstr,
+                conversion,
+            )?;
         }
         Some(output.iter().map(|sample| sample.to_bits()).collect())
     }
 
-    /// The direct rows' sign-magnitude words (stride `width`), as the
-    /// refinement-bearing blocks decode their cleanup pass.
+    /// Each quad row's symbols and sentinel (the first `width + 2` entries of
+    /// its `sstr`), which the refinement passes read.
+    fn symbol_rows(scratch: &[u16], width: u32, height: u32, sstr: usize) -> Vec<u16> {
+        scratch
+            .chunks_exact(sstr)
+            .take(height.div_ceil(2) as usize)
+            .flat_map(|row| row[..width as usize + 2].iter().copied())
+            .collect()
+    }
+
+    /// The direct rows' sign-magnitude words (stride `width`) and symbol
+    /// rows, as the refinement-bearing blocks decode their cleanup pass.
     fn direct_sign_magnitude_rows(
         coded: &[u8],
         missing_msbs: u32,
         width: u32,
         height: u32,
-        level: Level,
-    ) -> Option<Vec<u32>> {
+        shape: Shape,
+    ) -> Option<(Vec<u32>, Vec<u16>)> {
         let lcup = coded.len();
         let scup = cleanup_segment_suffix_length(coded, lcup)?;
         let samples = (width * height) as usize;
@@ -1168,13 +1169,26 @@ mod tests {
         let mut vlc_buffer = Vec::with_capacity(flat_vlc_capacity(width, height));
         let flat_vlc = unstuff_vlc(coded, lcup, scup, &mut vlc_buffer)?;
         let mut scratch = vec![0xA5A5; sstr * (height.div_ceil(2) as usize + 1)];
-        let mut v_n = vec![0; width.div_ceil(2) as usize + 2];
+        let mut v_n = vec![0xDEAD_BEEF; direct_state_words(width)];
         let mut decoded = vec![0xDEAD_BEEF; samples];
-        dispatch!(level, simd => decode_cleanup_and_magnitude_sign_direct_rows(
-            simd, coded, lcup, scup, flat, flat_vlc, &mut scratch, &mut decoded, &mut v_n, missing_msbs,
-            width, height, width, sstr, SignMagnitude,
-        ))?;
-        Some(decoded)
+        direct_rows_on!(
+            shape,
+            coded,
+            lcup,
+            scup,
+            flat,
+            flat_vlc,
+            &mut scratch,
+            &mut decoded,
+            &mut v_n,
+            missing_msbs,
+            width,
+            height,
+            width,
+            sstr,
+            SignMagnitude,
+        )?;
+        Some((decoded, symbol_rows(&scratch, width, height, sstr)))
     }
 
     /// `coefficients` (`width` apart) converted as the per-row decode
@@ -1195,7 +1209,8 @@ mod tests {
 
     /// Require the direct `f32` rows, at two strides and three conversions,
     /// to match `expected` (the scalar rows, or `None`) converted per row on
-    /// every level. Only widths that are a multiple of four take these rows.
+    /// every level and lane width. Only widths that are a multiple of four
+    /// take these rows.
     fn assert_direct_rows_match(
         coded: &[u8],
         missing_msbs: u32,
@@ -1211,11 +1226,31 @@ mod tests {
             for (irreversible, step) in [(false, 1.0), (false, 0.375), (true, -0.5)] {
                 let conversion = (irreversible, coded_bitplanes, step);
                 let expected = expected.map(|rows| converted_rows(rows, layout, conversion));
+                // The 16-bit rows refuse the reversible conversion when its
+                // shift is below 16; the decoder takes the 32-bit rows then.
+                let narrow_supported = irreversible || coded_bitplanes <= 15;
                 for level in test_levels() {
-                    assert!(
-                        direct_rows(coded, missing_msbs, layout, conversion, level) == expected,
-                        "{layout:?} {conversion:?} missing_msbs={missing_msbs} {level:?} coded={coded:02x?}"
-                    );
+                    if !narrow_supported && missing_msbs <= MAX_NARROW_MISSING_MSBS {
+                        assert_eq!(
+                            direct_rows(
+                                coded,
+                                missing_msbs,
+                                layout,
+                                conversion,
+                                (level, true, FUSED)
+                            ),
+                            None
+                        );
+                    }
+                    for shape in direct_shapes(level, missing_msbs) {
+                        if shape.1 && !narrow_supported {
+                            continue;
+                        }
+                        assert!(
+                            direct_rows(coded, missing_msbs, layout, conversion, shape) == expected,
+                            "{layout:?} {conversion:?} missing_msbs={missing_msbs} {shape:?} coded={coded:02x?}"
+                        );
+                    }
                 }
             }
         }
@@ -1247,11 +1282,13 @@ mod tests {
                     "{width}x{height} missing_msbs={missing_msbs} coded={coded:02x?}"
                 );
                 if width.is_multiple_of(4) {
-                    assert_eq!(
-                        direct_sign_magnitude_rows(coded, missing_msbs, width, height, level),
-                        None,
-                        "direct {width}x{height} missing_msbs={missing_msbs} coded={coded:02x?}"
-                    );
+                    for shape in direct_shapes(level, missing_msbs) {
+                        assert_eq!(
+                            direct_sign_magnitude_rows(coded, missing_msbs, width, height, shape),
+                            None,
+                            "direct {width}x{height} missing_msbs={missing_msbs} {shape:?} coded={coded:02x?}"
+                        );
+                    }
                 }
             }
             assert_direct_rows_match(coded, missing_msbs, coded_bitplanes, (width, height), None);
@@ -1286,11 +1323,22 @@ mod tests {
                 "fused {width}x{height} missing_msbs={missing_msbs} coded={coded:02x?}"
             );
             if width.is_multiple_of(4) {
-                assert_eq!(
-                    direct_sign_magnitude_rows(coded, missing_msbs, width, height, level),
-                    expected,
-                    "direct {width}x{height} missing_msbs={missing_msbs} coded={coded:02x?}"
-                );
+                for shape in direct_shapes(level, missing_msbs) {
+                    let direct =
+                        direct_sign_magnitude_rows(coded, missing_msbs, width, height, shape);
+                    assert_eq!(
+                        direct.as_ref().map(|(decoded, _)| decoded),
+                        expected.as_ref(),
+                        "direct {width}x{height} missing_msbs={missing_msbs} {shape:?} coded={coded:02x?}"
+                    );
+                    if let Some((_, symbols)) = direct {
+                        assert_eq!(
+                            symbols,
+                            symbol_rows(&cleanup, width, height, sstr),
+                            "direct symbols {width}x{height} missing_msbs={missing_msbs} {shape:?} coded={coded:02x?}"
+                        );
+                    }
+                }
             }
         }
         expected.is_some()
@@ -1338,7 +1386,7 @@ mod tests {
             (128, 5),
         ];
         for (width, height) in sizes {
-            for total_bitplanes in [1_u8, 2, 5, 8, 12, 16, 20, 23] {
+            for total_bitplanes in [1_u8, 2, 5, 8, 12, 14, 15, 16, 20, 23] {
                 for density in [0, 1, 3, 8] {
                     let limit = 1_i64 << (total_bitplanes - 1);
                     let original: Vec<i32> = (0..width * height)
@@ -1396,5 +1444,81 @@ mod tests {
             }
         }
         assert!(decoded_blocks > 100, "{decoded_blocks}");
+    }
+
+    /// The 16-bit lanes at their limit: blocks with the most missing MSBs
+    /// they take, magnitudes up to the largest those MSBs allow, all-zero
+    /// blocks, and garbage whose `u_q` values reach the 15-bit bound.
+    #[test]
+    fn narrow_rows_match_scalar_rows_at_the_lane_limits() {
+        let mut rng = Rng(0xD1B5_4A32_D192_ED03);
+        // The encoder codes every bitplane in the cleanup pass, so 14 total
+        // bitplanes give 13 missing MSBs.
+        let total_bitplanes = 14_u8;
+        let limit = 1_u32 << (total_bitplanes - 1);
+        let mut decoded_blocks = 0;
+        for (width, height) in [(4, 1), (4, 2), (8, 3), (12, 5), (16, 16), (32, 7), (64, 64)] {
+            for density in [0, 2, 8] {
+                for largest in [false, true] {
+                    let original: Vec<i32> = (0..width * height)
+                        .map(|_| {
+                            if density != 8 && rng.below(8) >= density {
+                                return 0;
+                            }
+                            let magnitude = if largest {
+                                limit - 1 - rng.below(3)
+                            } else {
+                                rng.below(u64::from(limit))
+                            };
+                            let magnitude = i32::try_from(magnitude).expect("fits i32");
+                            if rng.below(2) == 0 {
+                                magnitude
+                            } else {
+                                -magnitude
+                            }
+                        })
+                        .collect();
+                    let encoded = encode_code_block(&original, width, height, total_bitplanes)
+                        .expect("encode HT block");
+                    // An all-zero block codes no bitplane; its zero quads
+                    // decode the same with any missing MSBs.
+                    let missing_msbs = u32::from(encoded.num_zero_bitplanes);
+                    assert!(
+                        missing_msbs == MAX_NARROW_MISSING_MSBS
+                            || original.iter().all(|&value| value == 0)
+                    );
+                    let missing_msbs = missing_msbs.min(MAX_NARROW_MISSING_MSBS);
+                    if encoded.data.len() >= 2
+                        && assert_rows_match(
+                            &encoded.data,
+                            missing_msbs,
+                            total_bitplanes,
+                            width,
+                            height,
+                        )
+                    {
+                        decoded_blocks += 1;
+                    }
+                }
+            }
+        }
+        assert!(decoded_blocks >= 28, "{decoded_blocks}");
+
+        let mut garbage_blocks = 0;
+        for _ in 0..3000 {
+            let width = 4 * (1 + rng.below(12));
+            let height = 1 + rng.below(24);
+            let missing_msbs = MAX_NARROW_MISSING_MSBS - rng.below(3);
+            let len = 2 + rng.below(1500) as usize;
+            let mut coded: Vec<u8> = (0..len).map(|_| rng.next().to_be_bytes()[2]).collect();
+            let scup = 2 + rng.below(u64::try_from(len.min(4000) - 1).expect("fits u64")) as usize;
+            coded[len - 1] = u8::try_from(scup >> 4).expect("suffix high bits");
+            coded[len - 2] = (coded[len - 2] & 0xF0) | u8::try_from(scup & 0xF).expect("nibble");
+            let coded_bitplanes = u8::try_from(missing_msbs + 1 + rng.below(4)).expect("fits u8");
+            if assert_rows_match(&coded, missing_msbs, coded_bitplanes, width, height) {
+                garbage_blocks += 1;
+            }
+        }
+        assert!(garbage_blocks > 50, "{garbage_blocks}");
     }
 }

@@ -238,15 +238,12 @@ pub(in crate::decoder) fn build_cuda_htj2k_grayscale_plan_from_bytes_for_device_
     let parse_us = profile::elapsed_us(parse_start);
 
     let plan_start = profile::profile_now(true);
+    // A region is planned on the grid the decode writes: the source
+    // rectangle itself at full resolution, unless every component shares a
+    // sampling other than (1, 1).
     let selected_rect = device_plan.and_then(|plan| {
         let full = Rect::full(plan.source_dims());
-        if plan.source_rect() == full {
-            None
-        } else if plan.scale() == Downscale::None {
-            Some(plan.source_rect())
-        } else {
-            Some(plan.output_rect())
-        }
+        (plan.source_rect() != full).then(|| plan.output_rect())
     });
     let native_plan = match selected_rect {
         Some(rect) => image

@@ -86,7 +86,8 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, S
 }
 
 const UPSAMPLE: &str = "components with different sampling are always replicated onto the \
-                        image grid, and uniformly subsampled images are not decoded";
+                        image grid, and components that all share one sampling are written \
+                        on their own grid";
 const PARTIAL: &str = "j2k does not decode truncated codestreams";
 const DIRECTORY: &str = "directory batches are not decoded; pass one -i and one -o";
 

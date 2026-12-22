@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod expand_sampled;
 mod forward_reference;
 mod lone_sample;
 mod native_store;

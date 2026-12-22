@@ -64,7 +64,8 @@ way:
   decoding](#batch-decoding)) keeps sample values and signedness.
 - Alpha the decoder adds is the output's maximum value (above 8 bits, the
   native maximum). Alpha from the file is converted like any other component.
-- Irreversible 9/7 output rounds ties to even before the level shift.
+- Irreversible 9/7 output, and 5/3 output with scalar quantization, rounds
+  ties to even before the level shift.
 
 ## Regions and reduced resolutions
 
@@ -209,7 +210,7 @@ take the same operations:
 | Output limit and cancellation | Yes | Yes | Yes |
 | Working-memory limit | Yes | No (`Unsupported`) | No (`Unsupported`) |
 | Components with different sampling | Yes | Full-image RGB only | No |
-| Components that all share one sampling other than 1 | Yes | No | No |
+| Components that all share one sampling other than 1 | Yes | Full-image gray only | No |
 
 Geometry, sample values, and grouping are the same on all three. On a GPU,
 cancellation is checked during preparation and before each group is

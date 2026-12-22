@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::cleanup::{cleanup_segment_suffix_length, cleanup_symbol_stride};
-use super::magnitude::decode_cleanup_and_magnitude_sign_phase;
 #[cfg(feature = "simd")]
 use super::magnitude::{
     decode_cleanup_and_magnitude_sign_direct, decode_cleanup_and_magnitude_sign_to_f32,
     supports_cleanup_to_f32,
 };
+use super::magnitude::{decode_cleanup_and_magnitude_sign_phase, v_n_scratch_words};
 use super::refinement::apply_magnitude_refinement_phase;
 use super::significance::{
     apply_significance_propagation_phase, build_sigma_from_cleanup_phase, sigma_stride,
@@ -54,7 +54,9 @@ pub(super) fn decode_impl<const PHASE_LIMIT: u8, O: HtDecodeObserver>(
         return None;
     }
 
-    if missing_msbs == 29 && num_passes > 1 {
+    // Refinement passes below bitplane 1 (`p < 2`) have no bits to refine;
+    // decode the cleanup pass alone.
+    if missing_msbs >= 29 && num_passes > 1 {
         num_passes = 1;
     }
 
@@ -69,7 +71,7 @@ pub(super) fn decode_impl<const PHASE_LIMIT: u8, O: HtDecodeObserver>(
 
     let quad_rows = height.div_ceil(2) as usize;
     let sstr = cleanup_symbol_stride(width);
-    let v_n_width = width.div_ceil(2) as usize + 2;
+    let v_n_width = v_n_scratch_words(width);
     let v_n_scratch = resized_u32_scratch(&mut scratch_buffers.v_n, v_n_width)?;
     let cleanup_only = PHASE_LIMIT == PHASE_LIMIT_CLEANUP || num_passes == 1;
     let scratch = if cleanup_only {
@@ -199,7 +201,7 @@ pub(super) fn decode_cleanup_to_f32_impl<const IRREVERSIBLE_MIDPOINT: bool>(
     let scup = cleanup_segment_suffix_length(cleanup_data, lcup)?;
     let quad_rows = height.div_ceil(2) as usize;
     let sstr = cleanup_symbol_stride(width);
-    let v_n_width = width.div_ceil(2) as usize + 2;
+    let v_n_width = v_n_scratch_words(width);
     let scratch = resized_u16_scratch(&mut scratch_buffers.cleanup, sstr * (quad_rows + 1))?;
     let v_n_scratch = resized_u32_scratch(&mut scratch_buffers.v_n, v_n_width)?;
 

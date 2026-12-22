@@ -417,6 +417,31 @@ pub fn j2k_cases(seeds: &[J2kSeed], count: usize) -> Vec<MalformedCase> {
     )
 }
 
+/// Cases that once showed a GPU decoder accepting an input the CPU rejects.
+/// Their indices lie past the default case counts, so every run adds them
+/// to its schedule ([`j2k_regression_cases`]).
+///
+/// In all five a classic code-block claims coding passes but holds no data.
+/// The CPU rejects the block: it claims more passes than its bit-planes
+/// hold, or its passes fail the style's termination and segmentation checks
+/// on an empty segment. Metal's classic kernel read it as an empty block.
+pub const J2K_REGRESSION_CASE_IDS: &[&str] = &[
+    "j2k/file-all_modes_gray_97_j2k/header-field/8601",
+    "j2k/file-all_modes_gray_97_j2k/header-field/17883",
+    "j2k/fuzz-classic_gray8_lrcp_j2c/payload-byteset/9075",
+    "j2k/fuzz-classic_gray1_j2c/payload-many/10093",
+    "j2k/fuzz-classic_gray1_j2c/payload-bitflip/10297",
+];
+
+/// The cases of [`J2K_REGRESSION_CASE_IDS`] whose seeds are in `seeds`.
+#[must_use]
+pub fn j2k_regression_cases(seeds: &[J2kSeed]) -> Vec<MalformedCase> {
+    J2K_REGRESSION_CASE_IDS
+        .iter()
+        .filter_map(|id| j2k_case_by_id(seeds, id))
+        .collect()
+}
+
 /// Regenerate the case named `id` from `seeds`.
 #[must_use]
 pub fn j2k_case_by_id(seeds: &[J2kSeed], id: &str) -> Option<MalformedCase> {

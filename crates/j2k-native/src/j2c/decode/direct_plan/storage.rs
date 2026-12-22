@@ -33,7 +33,7 @@ pub(super) fn build_component_plan_from_storage(
     classic_payloads: Option<&mut ClassicPayloadCollector<'_>>,
     component_grid: bool,
 ) -> Result<J2kDirectGrayscalePlan> {
-    let component_info = component_info(tile, component_idx, component_grid)?;
+    let component_info = component_info(tile, header, component_idx, component_grid)?;
     let tile_decompositions = component_decompositions(storage, component_idx)?;
     let (step_capacity, active_decomposition_count) = component_step_capacity(
         component_info,
@@ -106,6 +106,7 @@ pub(super) fn build_component_plan_from_storage(
 
 fn component_info<'a>(
     tile: &'a Tile<'_>,
+    header: &Header<'_>,
     component_idx: usize,
     component_grid: bool,
 ) -> Result<&'a ComponentInfo> {
@@ -115,10 +116,18 @@ fn component_info<'a>(
             .ok_or(DecodingError::DirectPlanUnsupported(
                 DirectPlanUnsupportedReason::ComponentIndexOutOfRange,
             ))?;
-    if !component_grid
-        && (component_info.size_info.horizontal_resolution != 1
-            || component_info.size_info.vertical_resolution != 1)
-    {
+    // A component lies on the grid the plan writes when its sampling is the
+    // one every component shares, which the header's shrink factors hold:
+    // (1, 1) unless they all share another one.
+    let sampling = (
+        u32::from(component_info.size_info.horizontal_resolution),
+        u32::from(component_info.size_info.vertical_resolution),
+    );
+    let output_sampling = (
+        header.size_data.x_shrink_factor,
+        header.size_data.y_shrink_factor,
+    );
+    if !component_grid && sampling != output_sampling {
         bail!(DecodingError::DirectPlanUnsupported(
             DirectPlanUnsupportedReason::ComponentUnitSampled
         ));

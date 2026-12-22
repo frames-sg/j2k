@@ -77,10 +77,15 @@ impl<'a> NativeOutputPlan<'a> {
     }
 }
 
+/// Whether the window's samples go straight to native output. That route adds
+/// the level shift to integer samples and doesn't round them first, so
+/// components with quantized steps take the ordinary one.
 fn supports_window(tile: &WindowedTile<'_>, depth: u8, signed: bool) -> bool {
     match tile.components {
         WindowedTileComponents::Gray(component) => {
-            component.bit_depth == depth && component.signed == signed
+            component.bit_depth == depth
+                && component.signed == signed
+                && !component::has_quantized_steps(component)
         }
         WindowedTileComponents::Rgb(components) => {
             let Some(color) = tile.tile.color_geometry() else {
@@ -89,9 +94,9 @@ fn supports_window(tile: &WindowedTile<'_>, depth: u8, signed: bool) -> bool {
             let addend = super::canonical_rgb_store_addend(depth, signed, color.mct);
             color.transform == crate::J2kWaveletTransform::Reversible53
                 && color.bit_depths == [depth; 3]
-                && components
-                    .iter()
-                    .all(|c| c.bit_depth == depth && c.signed == signed)
+                && components.iter().all(|c| {
+                    c.bit_depth == depth && c.signed == signed && !component::has_quantized_steps(c)
+                })
                 && tile
                     .stores
                     .iter()

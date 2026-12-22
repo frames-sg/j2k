@@ -62,6 +62,10 @@ opj_decompress -quiet -i image.jp2 -d 512,512,1536,1536 -r 1 -o tile.bmp
 | `-quiet` | Print no notes or warnings |
 | `-h` | Print the option summary |
 
+When every component shares one sampling factor other than 1, the output is
+the grid those components lie on, as `opj_decompress` writes it without
+`-upsample`, and `-d` keeps the component samples the area holds.
+
 These are rejected with an error that names the option: `-l` above 0, `-t`,
 `-c`, `-p`, `-x`, `-upsample`, `-split-pnm`, `-allow-partial`, `-ImgDir`,
 `-OutFor`, `.jpt` input, and `.pgx`, `.raw`, `.rawl`, `.yuv`, and `.tga`

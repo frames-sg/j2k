@@ -618,7 +618,7 @@ mod tests {
         run_malformed_cases, CaseReport, CpuReference, FindingKind, MalformedCase, MalformedConfig,
         MalformedTarget, SeedExclusion, TargetFactory,
     };
-    use crate::malformed::{CpuOutput, ErrorStage, GpuOutput};
+    use crate::malformed::{CanaryWindow, CpuOutput, ErrorStage, GpuOutput};
 
     /// Sleeps for 100 ms per unit of the first byte, panics on 0xff, and
     /// returns an unusable-session error on 0xfe, which the CPU rejects too.
@@ -767,9 +767,10 @@ mod tests {
         NeighbourFails,
         NeighbourMissingReference,
         NotReached,
+        WritesOutsideWindow,
     }
 
-    const SCENARIOS: [Scenario; 14] = [
+    const SCENARIOS: [Scenario; 15] = [
         Scenario::Identical,
         Scenario::Differs,
         Scenario::AcceptsCpuRejects,
@@ -784,6 +785,7 @@ mod tests {
         Scenario::NeighbourFails,
         Scenario::NeighbourMissingReference,
         Scenario::NotReached,
+        Scenario::WritesOutsideWindow,
     ];
 
     struct ParityScripted;
@@ -839,6 +841,7 @@ mod tests {
                     unsupported: None,
                 }),
                 Scenario::NeighbourMissingReference => ok.with_neighbour(neighbour_ok),
+                Scenario::WritesOutsideWindow => decode_into_window_with_a_stray_write(),
             }
         }
 
@@ -864,6 +867,23 @@ mod tests {
 
         fn health_check(&mut self) -> Result<(), String> {
             Ok(())
+        }
+    }
+
+    /// A target's report for a decode into a caller buffer that wrote the
+    /// CPU's pixels into the window, and one byte into the padding of its
+    /// first row.
+    fn decode_into_window_with_a_stray_write() -> CaseReport {
+        // One row of the three pixel bytes, with two bytes of padding, at
+        // byte 2 of an 8-byte buffer.
+        let window = CanaryWindow::new(8, 2, 5, 3, 1).expect("the window fits");
+        let mut buffer = window.filled();
+        buffer[2..5].copy_from_slice(&pixels());
+        buffer[6] = !CanaryWindow::canary(6);
+        let report = CaseReport::decoded(Ok(window.window_bytes(&buffer)), true);
+        match window.writes_outside(&buffer) {
+            Some(detail) => report.with_finding(FindingKind::OutOfBoundsWrite, detail),
+            None => report,
         }
     }
 
@@ -1013,5 +1033,29 @@ mod tests {
         );
         assert!(!summary.contains("never reaches the device: seed s "));
         assert!(summary.contains("excluded seed cmyk: the batch path decodes only RGB"));
+    }
+
+    #[test]
+    fn a_write_outside_a_destination_window_is_a_finding_beside_parity() {
+        let tally = parity_run(&[14]);
+        let findings = tally
+            .findings
+            .iter()
+            .map(|finding| (finding.kind, finding.detail.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].0, FindingKind::OutOfBoundsWrite);
+        assert!(
+            findings[0]
+                .1
+                .contains("buffer byte 6 (in the padding of row 0)"),
+            "{}",
+            findings[0].1
+        );
+        // The window itself holds the CPU's pixels.
+        assert_eq!(tally.identical, 1);
+        assert!(tally
+            .summary()
+            .contains("kind=OutOfBoundsWrite case=t/s/parity/14"));
     }
 }

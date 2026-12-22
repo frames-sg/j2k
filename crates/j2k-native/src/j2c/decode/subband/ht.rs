@@ -2,7 +2,7 @@
 
 use super::{
     add_roi_shift_to_bitplanes, apply_roi_maxshift_inverse_i64, code_block_required_by_index,
-    collect_pending_ht_blocks, count_ht_code_blocks, ht_block_decode,
+    collect_pending_ht_blocks, count_ht_code_blocks, cover_band_block, ht_block_decode,
     ht_code_block_has_decodable_passes, should_decode_ht_sub_band_in_parallel, stored_placement,
     tier1_code_blocks, ComponentInfo, CpuDecodeParallelism, DecodeAllocationBudget, DecodingError,
     DecompositionStorage, Header, HtCodeBlockBatchJob, HtCodeBlockDecodeJob, HtCodeBlockDecoder,
@@ -321,6 +321,12 @@ pub(super) fn decode_sub_band_ht_blocks(
                 profile_enabled,
             )? {
                 let placement = stored_placement(code_block, sub_band);
+                cover_band_block(
+                    &mut storage.coefficients,
+                    &mut storage.tier1_band_columns,
+                    sub_band,
+                    placement,
+                )?;
                 let whole = placement.is_whole(code_block.rect.width(), code_block.rect.height());
                 let stored_stride = sub_band.storage_rect.width();
                 let base_store = &mut storage.coefficients[sub_band.coefficients.clone()];
@@ -390,8 +396,15 @@ pub(super) fn decode_sub_band_ht_blocks(
                 profile_enabled,
             )?;
 
+            let placement = stored_placement(code_block, sub_band);
+            cover_band_block(
+                &mut storage.coefficients,
+                &mut storage.tier1_band_columns,
+                sub_band,
+                placement,
+            )?;
             let base_store = &mut storage.coefficients[sub_band.coefficients.clone()];
-            stored_placement(code_block, sub_band).store_rows(
+            placement.store_rows(
                 tile_ctx.ht_block_decode_context.coefficient_rows(),
                 base_store,
                 sub_band.storage_rect.width() as usize,

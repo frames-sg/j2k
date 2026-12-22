@@ -2,10 +2,10 @@
 
 J2K is a JPEG 2000 and HTJ2K codec for Rust. It decodes and encodes classic
 JPEG 2000 (Part 1) and High-Throughput JPEG 2000 (Part 15), reads and writes
-JP2 and JPH files, and has a JPEG codec alongside. Everything runs on the
-CPU; an NVIDIA GPU (CUDA) or an Apple GPU (Metal) can take over the heavy
-stages where that was measured to be faster. Python, C, and C++ bindings and
-a command-line tool are built on the same code.
+JP2 and JPH files, and has JPEG and JPEG-LS codecs alongside. Everything
+runs on the CPU; an NVIDIA GPU (CUDA) or an Apple GPU (Metal) can take over
+the heavy stages where that was measured to be faster. Python, C, and C++
+bindings and a command-line tool are built on the same code.
 
 This book is for people using J2K. It assumes you know Rust and roughly what
 JPEG 2000 is, and it explains how the pieces fit together; the API

@@ -66,7 +66,7 @@ mod inner {
     #[derive(Copy, Clone)]
     #[repr(C, align(32))]
     pub(crate) struct f32x8<S: Simd> {
-        inner: fearless_simd::f32x8<S>,
+        pub(super) inner: fearless_simd::f32x8<S>,
     }
 
     impl<S: Simd> f32x8<S> {
@@ -336,8 +336,8 @@ mod inner {
     #[derive(Copy, Clone)]
     #[repr(C, align(32))]
     pub(crate) struct f32x8<S: Simd> {
-        val: [f32; SIMD_WIDTH],
-        _marker: PhantomData<S>,
+        pub(super) val: [f32; SIMD_WIDTH],
+        pub(super) _marker: PhantomData<S>,
     }
 
     impl<S: Simd> f32x8<S> {
@@ -971,6 +971,34 @@ pub(crate) fn simd_lift_update<S: Simd>(
 #[inline(always)]
 pub(crate) fn simd_lift_mirror<S: Simd>(high: f32x8<S>) -> f32x8<S> {
     high.slide::<1>(high)
+}
+
+mod int_lanes;
+pub(crate) use int_lanes::i32x8;
+
+/// The native SIMD level, the portable fallback and, on x86, each lower
+/// level the CPU supports, so a test can run every dispatched variant.
+#[cfg(all(test, feature = "simd"))]
+pub(crate) fn test_levels() -> alloc::vec::Vec<Level> {
+    let native = Level::new();
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    let lower = [
+        native.as_avx2().map(Level::Avx2),
+        native.as_sse4_2().map(Level::Sse4_2),
+        native.as_sse2().map(Level::Sse2),
+    ];
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    let lower: [Option<Level>; 0] = [];
+    [native, Level::fallback()]
+        .into_iter()
+        .chain(lower.into_iter().flatten())
+        .collect()
+}
+
+/// The only level of a build without SIMD.
+#[cfg(all(test, not(feature = "simd")))]
+pub(crate) fn test_levels() -> alloc::vec::Vec<Level> {
+    alloc::vec![Level::new()]
 }
 
 /// Runs `f` inside a `dispatch!`, for crates above this one that convert

@@ -6,9 +6,47 @@ use super::{
     flatten_cuda_color_components, flatten_cuda_color_components_with_budget, native_decode_error,
     parse_at_scale, parse_with_host_cap, profile, rgba_bit_depths_from_rgb,
     CudaHtj2kColorDecodePlans, CudaHtj2kDecodePlan, CudaHtj2kDecodeProfileDetail,
-    CudaHtj2kProfileReport, CudaHtj2kTransform, DecodeSettings, DeviceDecodePlan, Downscale, Error,
-    NativeDecoderContext, PixelFormat, Rect,
+    CudaHtj2kProfileReport, CudaHtj2kTransform, DecodeSettings, DeviceDecodePlan, Error,
+    NativeDecoderContext, PixelFormat, Rect, UNIT_COMPONENT_SAMPLING,
 };
+
+/// The size of a component of sampling `sampling` in an origin-zero image of
+/// `dimensions`.
+pub(in crate::decoder) fn sampled_dimensions(
+    dimensions: (u32, u32),
+    sampling: (u8, u8),
+) -> (u32, u32) {
+    (
+        dimensions.0.div_ceil(u32::from(sampling.0.max(1))),
+        dimensions.1.div_ceil(u32::from(sampling.1.max(1))),
+    )
+}
+
+/// Check that each component of a component-grid `plan` has the size its
+/// sampling gives it, which the replication onto the image grid relies on.
+pub(super) fn check_component_grid(
+    plan: &j2k_native::J2kDirectColorPlan,
+    sampling: [(u8, u8); 3],
+) -> Result<(), Error> {
+    let sized_by_sampling = plan.component_plans.len() == sampling.len()
+        && plan
+            .component_plans
+            .iter()
+            .zip(sampling)
+            .all(|(component, (sx, sy))| {
+                sx != 0
+                    && sy != 0
+                    && component.dimensions == sampled_dimensions(plan.dimensions, (sx, sy))
+            });
+    if sized_by_sampling {
+        return Ok(());
+    }
+    Err(Error::capability_rejected(
+        j2k_core::CapabilityRejection::geometry_mismatch(
+            super::super::CUDA_HTJ2K_PLAN_INVARIANT_FAILED,
+        ),
+    ))
+}
 
 #[cfg(feature = "cuda-runtime")]
 pub(in crate::decoder) fn build_cuda_color_plan_from_bytes_for_device_plan_with_profile<'a>(
@@ -29,13 +67,10 @@ pub(in crate::decoder) fn build_cuda_color_plan_from_bytes_for_device_plan_with_
         .map_err(native_decode_error)?;
     let plan_us = profile::elapsed_us(plan_start);
     let full = Rect::full(device_plan.source_dims());
-    let selected_rect = if device_plan.source_rect() == full {
-        None
-    } else if device_plan.scale() == Downscale::None {
-        Some(device_plan.source_rect())
-    } else {
-        Some(device_plan.output_rect())
-    };
+    // A region is planned on the grid the decode writes: the source
+    // rectangle itself at full resolution, unless every component shares a
+    // sampling other than (1, 1).
+    let selected_rect = (device_plan.source_rect() != full).then(|| device_plan.output_rect());
 
     let flatten_start = profile::profile_now(true);
     let (payload, components) = flatten_cuda_color_components(
@@ -58,6 +93,7 @@ pub(in crate::decoder) fn build_cuda_color_plan_from_bytes_for_device_plan_with_
         output_index: 0,
         dimensions: device_plan.output_dims(),
         mct_dimensions: native_plan.dimensions,
+        sampling: UNIT_COMPONENT_SAMPLING,
         bit_depths: rgba_bit_depths_from_rgb(native_plan.bit_depths),
         mct: native_plan.mct,
         transform: CudaHtj2kTransform::from_native(native_plan.transform),
@@ -113,9 +149,14 @@ pub(in crate::decoder) fn build_cuda_htj2k_color_plans_from_bytes_with_profile_a
         total_start,
         parse_us,
         plan_us,
+        UNIT_COMPONENT_SAMPLING,
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the shared finish takes the plan, its budget and the timings its callers measured"
+)]
 pub(super) fn finish_color_plan(
     native_plan: &j2k_native::J2kDirectColorPlan,
     fmt: PixelFormat,
@@ -124,6 +165,7 @@ pub(super) fn finish_color_plan(
     total_start: Option<j2k_profile::ProfileInstant>,
     parse_us: u128,
     plan_us: u128,
+    sampling: [(u8, u8); 3],
 ) -> Result<CudaHtj2kColorDecodePlans, Error> {
     let flatten_start = profile::profile_now(true);
     host_budget.account_bytes(
@@ -153,6 +195,7 @@ pub(super) fn finish_color_plan(
         output_index: 0,
         dimensions: native_plan.dimensions,
         mct_dimensions: native_plan.dimensions,
+        sampling,
         bit_depths: rgba_bit_depths_from_rgb(native_plan.bit_depths),
         mct: native_plan.mct,
         transform: CudaHtj2kTransform::from_native(native_plan.transform),

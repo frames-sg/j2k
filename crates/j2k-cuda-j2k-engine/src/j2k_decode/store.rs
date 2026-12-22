@@ -22,6 +22,7 @@ mod color_native_batch;
 mod color_native_rgba_batch;
 mod destination;
 mod destination_groups;
+mod expand;
 mod grayscale_batch;
 pub use grayscale_batch::CudaQueuedJ2kStoreBatch;
 mod validation;

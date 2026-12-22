@@ -159,6 +159,10 @@ impl Codec {
 
     /// Decode many JPEG tiles to J2K surfaces using a caller-owned CUDA session.
     ///
+    /// The tiles decode in order. The first tile that fails ends the call
+    /// with its error and no surfaces, so one damaged tile fails the whole
+    /// call; decode tiles in separate calls to keep the others' results.
+    ///
     /// The returned collection keeps its exact vector capacity charged to
     /// `session`; each host-backed surface separately retains its exact host
     /// allocation charge until that surface is dropped.

@@ -63,6 +63,7 @@ pub(crate) enum CudaKernel {
     J2kIdwtVertical97MultiCols4,
     J2kIdwtVertical53,
     J2kIdwtVertical97,
+    J2kExpandSampledPlane,
     J2kInverseMct,
     J2kStoreGray16,
     J2kStoreGray16Batch,
@@ -228,6 +229,7 @@ impl CudaKernel {
             Self::J2kIdwtVertical97MultiCols4 => b"j2k_idwt_vertical_97_multi_cols4\0",
             Self::J2kIdwtVertical53 => b"j2k_idwt_vertical_53\0",
             Self::J2kIdwtVertical97 => b"j2k_idwt_vertical_97\0",
+            Self::J2kExpandSampledPlane => b"j2k_expand_sampled_plane\0",
             Self::J2kInverseMct => b"j2k_inverse_mct\0",
             Self::J2kStoreGray16 => b"j2k_store_gray16\0",
             Self::J2kStoreGray16Batch => b"j2k_store_gray16_batch\0",
@@ -610,6 +612,10 @@ mod tests {
             ),
             (CudaKernel::J2kIdwtVertical53, "j2k_idwt_vertical_53"),
             (CudaKernel::J2kIdwtVertical97, "j2k_idwt_vertical_97"),
+            (
+                CudaKernel::J2kExpandSampledPlane,
+                "j2k_expand_sampled_plane",
+            ),
             (CudaKernel::J2kInverseMct, "j2k_inverse_mct"),
             (CudaKernel::J2kStoreGray16, "j2k_store_gray16"),
             (CudaKernel::J2kStoreGray16Batch, "j2k_store_gray16_batch"),
@@ -757,6 +763,7 @@ mod tests {
         assert_ptx_entrypoints(
             j2k_decode_store_ptx(),
             &[
+                CudaKernel::J2kExpandSampledPlane,
                 CudaKernel::J2kInverseMct,
                 CudaKernel::J2kStoreGray16,
                 CudaKernel::J2kStoreGray16Batch,

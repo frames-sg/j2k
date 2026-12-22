@@ -24,7 +24,7 @@ use j2k_test_support::{
 };
 
 use crate::j2c::codestream::FORCE_EXACT_INTEGER_DECODE;
-use crate::j2c::keeping_wide_samples;
+use crate::j2c::{keeping_wide_samples, with_integer_lanes};
 use crate::{
     encode, encode_htj2k, encode_precomputed_htj2k_53_with_mct, encode_precomputed_j2k_53_with_mct,
     CpuDecodeParallelism, DecodeSettings, DecoderContext, EncodeOptions, Image,
@@ -84,15 +84,19 @@ fn integer_switches(bytes: &[u8]) -> (usize, usize) {
     integer_switches_with(bytes, CpuDecodeParallelism::Serial)
 }
 
+/// The components and RCT tiles the data check switches to integers, with
+/// the `i32` lanes, which skip it, off.
 fn integer_switches_with(bytes: &[u8], parallelism: CpuDecodeParallelism) -> (usize, usize) {
-    let image = Image::new(bytes, &DecodeSettings::default()).expect("parse");
-    let mut context = DecoderContext::default();
-    context.set_cpu_decode_parallelism(parallelism);
-    image
-        .decode_native_with_context(&mut context)
-        .expect("native decode");
-    let counters = &context.tile_decode_context.debug_counters;
-    (counters.integer_idwt_components, counters.integer_rct_tiles)
+    with_integer_lanes(false, || {
+        let image = Image::new(bytes, &DecodeSettings::default()).expect("parse");
+        let mut context = DecoderContext::default();
+        context.set_cpu_decode_parallelism(parallelism);
+        image
+            .decode_native_with_context(&mut context)
+            .expect("native decode");
+        let counters = &context.tile_decode_context.debug_counters;
+        (counters.integer_idwt_components, counters.integer_rct_tiles)
+    })
 }
 
 /// The full and region native decodes, the 8-bit decode and the full
@@ -236,6 +240,19 @@ fn assert_wide_samples_decode_like_the_integer_transforms(
 
 #[test]
 fn reversible_streams_past_the_f32_range_decode_like_the_integer_transforms() {
+    // Each decode runs with the `i32` lanes off and on; the switches
+    // are the data check's, which the lanes skip where they run.
+    for lanes in [false, true] {
+        with_integer_lanes(
+            lanes,
+            streams_past_the_f32_range_decode_like_the_integer_transforms,
+        );
+    }
+}
+
+/// [`reversible_streams_past_the_f32_range_decode_like_the_integer_transforms`]
+/// with the lanes on or off.
+fn streams_past_the_f32_range_decode_like_the_integer_transforms() {
     let everywhere = |_, _| true;
     for high_throughput in [false, true] {
         let coder = if high_throughput { "HT" } else { "classic" };
@@ -426,19 +443,25 @@ pub(super) fn crafted_codestream(
 
 #[test]
 fn crafted_coefficients_past_the_f32_range_take_the_integer_transforms() {
-    for high_throughput in [false, true] {
-        for (components, mct) in [(1_u16, false), (3, true)] {
-            let label = alloc::format!(
-                "{} x{components} crafted",
-                if high_throughput { "HT" } else { "classic" }
-            );
-            let bytes = crafted_codestream(high_throughput, components, mct, 1);
-            assert_eq!(
-                integer_switches(&bytes),
-                (usize::from(components), usize::from(mct)),
-                "{label}"
-            );
-            assert_matches_integer_decode(&bytes, &label);
-        }
+    // Each decode runs with the `i32` lanes off and on; the switches
+    // are the data check's, which the lanes skip where they run.
+    for lanes in [false, true] {
+        with_integer_lanes(lanes, || {
+            for high_throughput in [false, true] {
+                for (components, mct) in [(1_u16, false), (3, true)] {
+                    let label = alloc::format!(
+                        "{} x{components} crafted",
+                        if high_throughput { "HT" } else { "classic" }
+                    );
+                    let bytes = crafted_codestream(high_throughput, components, mct, 1);
+                    assert_eq!(
+                        integer_switches(&bytes),
+                        (usize::from(components), usize::from(mct)),
+                        "{label}"
+                    );
+                    assert_matches_integer_decode(&bytes, &label);
+                }
+            }
+        });
     }
 }

@@ -143,8 +143,8 @@ pub(crate) fn decode(
 /// refuse, and components that differ in sampling, precision or signedness,
 /// which its PNM writer splits into one file per component and its PNG and
 /// TIFF writers refuse. Components that all share a sampling other than
-/// `(1, 1)` are refused too: this command doesn't write their component
-/// grid at its own precision.
+/// `(1, 1)` are written as `opj_decompress` writes them without `-upsample`:
+/// on the grid they lie on.
 fn check_components(components: &[J2kComponentInfo]) -> Result<(), String> {
     let Some(first) = components.first() else {
         return Err("the image has no components".into());
@@ -172,13 +172,6 @@ fn check_components(components: &[J2kComponentInfo]) -> Result<(), String> {
              only images whose components share them"
                 .into(),
         );
-    }
-    if (first.x_rsiz, first.y_rsiz) != (1, 1) {
-        return Err(format!(
-            "every component is subsampled {}x{}; this command doesn't decode uniformly \
-             subsampled images",
-            first.x_rsiz, first.y_rsiz
-        ));
     }
     Ok(())
 }
@@ -325,9 +318,10 @@ fn decode_native(
 }
 
 /// Native component planes of samples shorter than 8 bits or signed 8-bit,
-/// and the reduced rectangle they cover. The facade decodes these planes for
-/// a region at full resolution and for the whole image at a reduction, so a
-/// reduced region decodes the whole reduced image and the caller crops it.
+/// and the reduced rectangle they cover, on the grid the decode writes. The
+/// facade decodes these planes for a region at full resolution and for the
+/// whole image at a reduction, so a reduced region decodes the whole reduced
+/// image and the caller crops it.
 fn decode_planes(
     decoder: &mut J2kDecoder<'_>,
     region: Rect,
@@ -342,7 +336,12 @@ fn decode_planes(
     .map_err(|error| NativeError::Route(format!("failed to decode image: {error}")))?;
     let (width, height) = components.dimensions();
     let covering = if reduce == 0 {
-        region
+        // The component samples the region holds: the region itself unless
+        // every component shares a sampling other than (1, 1).
+        decoder
+            .reference_grid()
+            .reduced_region(region, 0)
+            .ok_or_else(|| NativeError::Route("the decode area lies outside the image".into()))?
     } else {
         Rect {
             x: 0,
@@ -543,9 +542,9 @@ mod tests {
             assert!(error.contains("components differ"), "{error}");
         }
         assert!(check_components(&[]).is_err());
+        // Components that all share one sampling are decoded on their grid.
         let subsampled = [component(8, false, (2, 1)); 3];
-        let error = check_components(&subsampled).expect_err("uniformly subsampled");
-        assert!(error.contains("subsampled 2x1"), "{error}");
+        assert_eq!(check_components(&subsampled), Ok(()));
     }
 
     #[test]
