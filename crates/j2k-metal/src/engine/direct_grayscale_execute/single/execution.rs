@@ -185,7 +185,7 @@ impl SingleGrayscaleExecution<'_> {
         let output = take_f32_scratch_buffer(self.runtime, prepared_idwt_output_len(idwt)?)?;
         let dispatch = SingleIdwtDispatch {
             kernels: self.runtime.decode()?,
-            sub_bands: sub_band_buffers(&ll, &hl, &lh, &hh),
+            sub_bands: IdwtSubBandBuffers::from_slices(&ll, &hl, &lh, &hh),
             params,
             decoded: &output.buffer,
             decoded_offset: 0,
@@ -252,7 +252,7 @@ impl SingleGrayscaleExecution<'_> {
             return Ok(false);
         };
         let source = FusedIdwtStoreSource {
-            sub_bands: sub_band_buffers(&ll, &hl, &lh, &hh),
+            sub_bands: IdwtSubBandBuffers::from_slices(&ll, &hl, &lh, &hh),
             params,
             transform: idwt.step.transform,
         };
@@ -462,24 +462,6 @@ fn is_gray(fmt: PixelFormat) -> bool {
         fmt,
         PixelFormat::Gray8 | PixelFormat::Gray16 | PixelFormat::GrayI16
     )
-}
-
-fn sub_band_buffers<'b>(
-    ll: &'b DirectBandSlice,
-    hl: &'b DirectBandSlice,
-    lh: &'b DirectBandSlice,
-    hh: &'b DirectBandSlice,
-) -> IdwtSubBandBuffers<'b> {
-    IdwtSubBandBuffers {
-        ll: &ll.buffer,
-        ll_offset: ll.offset_bytes,
-        hl: &hl.buffer,
-        hl_offset: hl.offset_bytes,
-        lh: &lh.buffer,
-        lh_offset: lh.offset_bytes,
-        hh: &hh.buffer,
-        hh_offset: hh.offset_bytes,
-    }
 }
 
 fn step_reads_band(step: &PreparedDirectGrayscaleStep, band: j2k_native::J2kDirectBandId) -> bool {

@@ -2,9 +2,8 @@
 
 use super::{
     checked_buffer_read_vec, checked_buffer_write, size_of, try_transcode_vec_with_capacity,
-    Buffer, DctGridToDwt97Job, DctGridToHtj2k97CodeBlockJob, Device, MetalSupportError,
-    MetalTranscodeError, DWT97_BLOCK_COEFFICIENTS, METAL_DCT97_UNSUPPORTED_GRID,
-    METAL_READBACK_CHUNK_BYTES,
+    Buffer, Device, MetalSupportError, MetalTranscodeError, DWT97_BLOCK_COEFFICIENTS,
+    METAL_DCT97_UNSUPPORTED_GRID, METAL_READBACK_CHUNK_BYTES,
 };
 use objc2_metal::MTLBuffer as _;
 
@@ -19,29 +18,15 @@ const READBACK_CHUNK_VALUES: usize = METAL_READBACK_CHUNK_BYTES / size_of::<u32>
 const DWT97_UPLOAD_CHUNK_BLOCKS: usize = 64;
 const DWT97_UPLOAD_CHUNK_VALUES: usize = DWT97_UPLOAD_CHUNK_BLOCKS * DWT97_BLOCK_COEFFICIENTS;
 
-pub(super) fn dwt97_batch_blocks_buffer(
+pub(super) fn dwt97_batch_blocks_buffer<'a>(
     device: &Device,
-    jobs: &[DctGridToDwt97Job<'_>],
+    blocks: impl Iterator<Item = &'a [[[f64; 8]; 8]]> + Clone,
 ) -> Result<Buffer, MetalTranscodeError> {
-    let value_count = dwt97_jobs_value_count(jobs.iter().map(|job| job.blocks.len()))?;
+    let value_count = dwt97_jobs_value_count(blocks.clone().map(<[_]>::len))?;
     let mut buffer = output_buffer(device, value_count)?;
     let mut offset = 0;
-    for job in jobs {
-        offset += write_dwt97_blocks_to_buffer_at(&mut buffer, offset, job.blocks)?;
-    }
-    debug_assert_eq!(offset, value_count);
-    Ok(buffer)
-}
-
-pub(super) fn dwt97_codeblock_batch_blocks_buffer(
-    device: &Device,
-    jobs: &[DctGridToHtj2k97CodeBlockJob<'_>],
-) -> Result<Buffer, MetalTranscodeError> {
-    let value_count = dwt97_jobs_value_count(jobs.iter().map(|job| job.blocks.len()))?;
-    let mut buffer = output_buffer(device, value_count)?;
-    let mut offset = 0;
-    for job in jobs {
-        offset += write_dwt97_blocks_to_buffer_at(&mut buffer, offset, job.blocks)?;
+    for item in blocks {
+        offset += write_dwt97_blocks_to_buffer_at(&mut buffer, offset, item)?;
     }
     debug_assert_eq!(offset, value_count);
     Ok(buffer)

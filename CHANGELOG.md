@@ -277,6 +277,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 - CUDA reuses the decoder's parsed image for grayscale and RGB plans
   when the input is strict and complete and the requested resolution matches.
 
+- Python Metal batch decoding submits compatible output groups together, and
+  classic RGB groups can share one Tier-1 dispatch.
+
 ### Command line
 
 - If a sample buffer is too large to allocate, `j2k decode` and

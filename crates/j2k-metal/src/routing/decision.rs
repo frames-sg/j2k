@@ -160,10 +160,7 @@ pub(crate) fn reversible_transforms_proven_exact(
 /// don't parse: the decode then reports the error.
 #[cfg(target_os = "macos")]
 pub(crate) fn input_transforms_proven_exact(bytes: &[u8]) -> bool {
-    j2k_native::Image::new(bytes, &j2k_native::DecodeSettings::default())
-        .ok()
-        .and_then(|image| image.reversible_transforms_fit_f32().ok())
-        .unwrap_or(true)
+    j2k_native::input_transforms_proven_exact(bytes)
 }
 
 pub(crate) fn decision_error(decision: RouteDecision) -> Option<Error> {

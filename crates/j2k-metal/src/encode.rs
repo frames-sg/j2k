@@ -181,8 +181,6 @@ use self::resident_plan::plan_resident_lossless_buffer_encode;
 #[cfg(target_os = "macos")]
 use self::resident_schedule::submit_planned_resident_lossless_tiles;
 #[cfg(target_os = "macos")]
-use self::resident_submit::duration_share;
-#[cfg(target_os = "macos")]
 use self::resident_validation::{
     validate_lossless_roundtrip_on_metal_region_with_session,
     validate_lossless_roundtrip_on_metal_tile_with_session,
@@ -201,6 +199,8 @@ use self::routing::{
 pub use self::unavailable::{
     encode_lossless_batch_with_report, submit_lossless_batch, submit_lossless_batch_to_metal,
 };
+#[cfg(target_os = "macos")]
+use crate::engine::duration_share;
 
 #[cfg(test)]
 mod tests;

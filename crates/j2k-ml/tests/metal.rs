@@ -6,60 +6,18 @@ use std::sync::Arc;
 
 use burn_core::tensor::DType;
 use j2k::{
-    encode_j2k_lossless, prepare_batch, wrap_j2k_codestream, BatchDecodeOptions, BatchItemError,
-    BatchLayout, CpuBatchDecoder, CpuBatchSamples, DecodeRequest, DecodeSettings, Downscale,
-    EncodedImage, J2kBlockCodingMode, J2kChannelAssociation, J2kChannelDefinition, J2kChannelType,
-    J2kEncodeValidation, J2kFileBoxMetadata, J2kFileColorSpec, J2kFileWrapOptions,
-    J2kLosslessEncodeOptions, J2kLosslessSamples, Rect,
+    encode_j2k_lossless, prepare_batch, BatchDecodeOptions, BatchItemError, BatchLayout,
+    CpuBatchDecoder, CpuBatchSamples, DecodeRequest, DecodeSettings, Downscale, EncodedImage,
+    J2kBlockCodingMode, J2kEncodeValidation, J2kLosslessEncodeOptions, J2kLosslessSamples, Rect,
 };
-use j2k_core::Colorspace;
 use j2k_ml::{BurnBatchTensor, BurnDecodeError, MetalUploadBurnDecoder};
 use j2k_native::{encode_htj2k, EncodeOptions};
+use j2k_test_support::rgba::wrap_rgba_jph;
 use j2k_test_support::{
     generated_htj2k_rgba_fixture, htj2k_rgb8_97_fixture, metal_runtime_gate,
     openhtj2k_refinement_fixture, openhtj2k_refinement_odd_fixture, openhtj2k_refinement_pixels,
     Htj2kRgbaAlpha, Htj2kRgbaSampleProfile,
 };
-
-fn wrap_rgba_jph(codestream: &[u8], alpha: Htj2kRgbaAlpha) -> Vec<u8> {
-    let alpha_type = match alpha {
-        Htj2kRgbaAlpha::Straight => J2kChannelType::Opacity,
-        Htj2kRgbaAlpha::Premultiplied => J2kChannelType::PremultipliedOpacity,
-    };
-    let channel_definitions = [
-        J2kChannelDefinition {
-            channel_index: 0,
-            channel_type: J2kChannelType::Color,
-            association: J2kChannelAssociation::Color { index: 1 },
-        },
-        J2kChannelDefinition {
-            channel_index: 1,
-            channel_type: J2kChannelType::Color,
-            association: J2kChannelAssociation::Color { index: 2 },
-        },
-        J2kChannelDefinition {
-            channel_index: 2,
-            channel_type: J2kChannelType::Color,
-            association: J2kChannelAssociation::Color { index: 3 },
-        },
-        J2kChannelDefinition {
-            channel_index: 3,
-            channel_type: alpha_type,
-            association: J2kChannelAssociation::WholeImage,
-        },
-    ];
-    wrap_j2k_codestream(
-        codestream,
-        J2kFileWrapOptions::jph()
-            .with_color(J2kFileColorSpec::Enumerated(Colorspace::SRgb))
-            .with_metadata(J2kFileBoxMetadata {
-                palette: None,
-                component_mappings: &[],
-                channel_definitions: &channel_definitions,
-            }),
-    )
-    .expect("wrap explicit HTJ2K RGBA image")
-}
 
 fn unsupported_ht_direct_width_rgb() -> Arc<[u8]> {
     let width = 512_u32;

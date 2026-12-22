@@ -6,8 +6,12 @@ use core::mem::size_of;
 
 use j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;
 #[cfg(target_os = "macos")]
-use j2k_core::{try_host_vec_filled, try_host_vec_with_capacity, HostAllocationError};
+use j2k_core::{HostPhaseBudget, HostPhaseError};
 use j2k_jpeg::JpegEncodeError;
+
+/// The phase each encode host vector is checked against, alone.
+#[cfg(target_os = "macos")]
+const ENCODE_HOST_VECTOR: &str = "Metal JPEG encode host vector";
 
 /// Check one returned entropy owner using its requested or actual capacity.
 pub(crate) fn checked_single_output_bytes(
@@ -48,14 +52,20 @@ pub(crate) fn checked_batch_runtime_bytes<MetalParams, Status>(
     ]))
 }
 
+/// A fallible vector under the default host cap, checked before allocating.
 #[cfg(target_os = "macos")]
 pub(crate) fn try_vec_with_capacity<T>(capacity: usize) -> Result<Vec<T>, crate::Error> {
-    try_host_vec_with_capacity(capacity).map_err(host_allocation_error)
+    HostPhaseBudget::new(ENCODE_HOST_VECTOR)
+        .try_vec_with_capacity(capacity)
+        .map_err(host_phase_error)
 }
 
+/// A filled fallible vector under the default host cap, checked before allocating.
 #[cfg(target_os = "macos")]
 pub(crate) fn try_vec_filled<T: Clone>(len: usize, value: T) -> Result<Vec<T>, crate::Error> {
-    try_host_vec_filled(len, value).map_err(host_allocation_error)
+    HostPhaseBudget::new(ENCODE_HOST_VECTOR)
+        .try_vec_filled(len, value)
+        .map_err(host_phase_error)
 }
 
 #[cfg(target_os = "macos")]
@@ -87,9 +97,21 @@ fn checked_peak(requested: usize) -> Result<usize, JpegEncodeError> {
 }
 
 #[cfg(target_os = "macos")]
-fn host_allocation_error(error: HostAllocationError) -> crate::Error {
-    JpegEncodeError::HostAllocationFailed {
-        bytes: error.requested_bytes(),
+fn host_phase_error(error: HostPhaseError) -> crate::Error {
+    match error {
+        HostPhaseError::AllocationFailed {
+            requested_bytes, ..
+        } => JpegEncodeError::HostAllocationFailed {
+            bytes: requested_bytes,
+        },
+        HostPhaseError::LimitExceeded {
+            requested_bytes,
+            cap_bytes,
+            ..
+        } => JpegEncodeError::MemoryCapExceeded {
+            requested: requested_bytes,
+            cap: cap_bytes,
+        },
     }
     .into()
 }
@@ -155,6 +177,30 @@ mod tests {
             Err(JpegEncodeError::MemoryCapExceeded { requested, cap })
                 if requested > DEFAULT_MAX_HOST_ALLOCATION_BYTES
                     && cap == DEFAULT_MAX_HOST_ALLOCATION_BYTES
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn host_vectors_over_the_cap_are_refused_before_allocating() {
+        let over = DEFAULT_MAX_HOST_ALLOCATION_BYTES + 1;
+        let refused = |result: Result<Vec<u8>, crate::Error>| {
+            matches!(
+                result,
+                Err(crate::Error::Encode(JpegEncodeError::MemoryCapExceeded { requested, cap }))
+                    if requested == over && cap == DEFAULT_MAX_HOST_ALLOCATION_BYTES
+            )
+        };
+        assert!(refused(try_vec_with_capacity(over)));
+        assert!(refused(try_vec_filled(over, 0)));
+        assert!(refused(try_collect_exact(std::iter::repeat_n(0, over))));
+        assert_eq!(try_vec_filled(3, 7_u8).expect("small"), [7, 7, 7]);
+        assert!(matches!(
+            try_vec_with_capacity::<u32>(usize::MAX),
+            Err(crate::Error::Encode(JpegEncodeError::MemoryCapExceeded {
+                requested: usize::MAX,
+                cap: DEFAULT_MAX_HOST_ALLOCATION_BYTES,
+            }))
         ));
     }
 

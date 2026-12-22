@@ -9,20 +9,6 @@ use super::target::BatchTarget;
 use crate::{compute, Codec, Error, MetalBackendSession, MetalBatchOutputBuffer, Surface};
 use j2k_core::{Downscale, Rect};
 
-const fn unsupported_reason(op: Rgb8MetalBatchOp) -> &'static str {
-    match op {
-        Rgb8MetalBatchOp::Full => {
-            "JPEG Metal reusable batch output currently supports batchable full-tile RGB8 fast 4:2:0, 4:2:2, or 4:4:4 inputs"
-        }
-        Rgb8MetalBatchOp::Scaled(_) => {
-            "JPEG Metal reusable scaled batch output currently supports batchable RGB8 fast 4:2:0, 4:2:2, or 4:4:4 inputs with half, quarter, or eighth scaling"
-        }
-        Rgb8MetalBatchOp::RegionScaled { .. } => {
-            "JPEG Metal reusable region-scaled batch output currently supports batchable RGB8 fast 4:2:0, 4:2:2, or 4:4:4 inputs with matching output shapes"
-        }
-    }
-}
-
 impl Codec {
     /// Decode a batched RGB8 JPEG request into a caller-owned Metal buffer.
     ///
@@ -40,7 +26,6 @@ impl Codec {
         target.decode(
             request,
             session,
-            unsupported_reason(request.op),
             MetalBatchOutputBuffer::ensure_rgb8_tiles,
             compute::batch_entry::decode_full_rgb8_batch_into_output_with_session,
             compute::batch_entry::decode_region_scaled_rgb8_batch_into_output_with_session,

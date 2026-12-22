@@ -25,13 +25,12 @@ use super::{
     encode_batched_mct_rgb8_to_surfaces_in_command_buffer,
     encode_fused_idwt_mct_rgb8_to_surface_in_command_buffer,
     encode_mct_rgb8_to_surface_in_command_buffer, encode_plane_stage_to_surface_in_command_buffer,
-    encode_repeated_mct_rgb8_to_surfaces_in_command_buffer, flattened_hybrid_cpu_tier1_enabled,
-    metal_profile_stages_enabled, record_hybrid_stacked_component_batch,
-    record_stacked_component_batch, should_flatten_hybrid_cpu_tier1_color_batch,
-    DirectColorBatchCommandBuffers, DirectHybridStageTimings, DirectScratchBuffer,
-    DirectStatusCheck, DirectTier1Mode, Error, FlattenedCpuTier1Cache, MetalRuntime,
-    NativeColorSpace, PixelFormat, PlaneStage, PreparedDirectColorPlan,
-    PreparedDirectGrayscalePlan, SharedClassicTier1Group, Surface,
+    flattened_hybrid_cpu_tier1_enabled, metal_profile_stages_enabled,
+    record_hybrid_stacked_component_batch, record_stacked_component_batch,
+    should_flatten_hybrid_cpu_tier1_color_batch, DirectColorBatchCommandBuffers,
+    DirectHybridStageTimings, DirectScratchBuffer, DirectStatusCheck, DirectTier1Mode, Error,
+    FlattenedCpuTier1Cache, MctBatch, MetalRuntime, NativeColorSpace, PixelFormat, PlaneStage,
+    PreparedDirectColorPlan, PreparedDirectGrayscalePlan, SharedClassicTier1Group, Surface,
 };
 use j2k_native::J2kWaveletTransform;
 
@@ -362,16 +361,7 @@ fn fused_level_source(
 ) -> FusedIdwtStoreSource<'_> {
     let [ll, hl, lh, hh] = bands;
     FusedIdwtStoreSource {
-        sub_bands: IdwtSubBandBuffers {
-            ll: &ll.buffer,
-            ll_offset: ll.offset_bytes,
-            hl: &hl.buffer,
-            hl_offset: hl.offset_bytes,
-            lh: &lh.buffer,
-            lh_offset: lh.offset_bytes,
-            hh: &hh.buffer,
-            hh_offset: hh.offset_bytes,
-        },
+        sub_bands: IdwtSubBandBuffers::from_slices(ll, hl, lh, hh),
         params: *params,
         transform,
     }
@@ -491,23 +481,17 @@ fn encode_stacked_mct_rgb8_surfaces(
     };
     let encode_started = metal_profile_stages_enabled().then(Instant::now);
     let mct_plane_buffers = [&plane0.buffer, &plane1.buffer, &plane2.buffer];
-    let surfaces = if let Some(count) = preflight.repeated_count {
-        encode_repeated_mct_rgb8_to_surfaces_in_command_buffer(
-            runtime,
-            command_buffers.mct_pack,
-            mct_plane_buffers,
-            preflight.first,
-            count,
-        )?
-    } else {
-        encode_batched_mct_rgb8_to_surfaces_in_command_buffer(
-            runtime,
-            command_buffers.mct_pack,
-            mct_plane_buffers,
-            preflight.first,
-            preflight.execution_plans.len(),
-        )?
-    };
+    let batch = preflight.repeated_count.map_or_else(
+        || MctBatch::Distinct(preflight.execution_plans.len()),
+        MctBatch::Repeated,
+    );
+    let surfaces = encode_batched_mct_rgb8_to_surfaces_in_command_buffer(
+        runtime,
+        command_buffers.mct_pack,
+        mct_plane_buffers,
+        preflight.first,
+        batch,
+    )?;
     if let Some(started) = encode_started {
         stage_timings.metal_mct_pack_encode += elapsed_us(started);
     }

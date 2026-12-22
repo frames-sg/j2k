@@ -8,6 +8,29 @@ use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLBlitCommandEncoder, MTLCommandEncoder, MTLOrigin, MTLSize, MTLTexture};
 
 #[cfg(target_os = "macos")]
+fn encode_rgb_fixture(
+    bytes: &[u8],
+    dimensions: (u32, u32),
+    quality: u8,
+    subsampling: JpegSubsampling,
+    restart_interval: Option<u16>,
+) -> Result<j2k_jpeg::EncodedJpeg, j2k_jpeg::JpegEncodeError> {
+    encode_jpeg_baseline(
+        JpegSamples::Rgb8 {
+            data: bytes,
+            width: dimensions.0,
+            height: dimensions.1,
+        },
+        JpegEncodeOptions {
+            quality,
+            subsampling,
+            restart_interval,
+            backend: JpegBackend::Cpu,
+        },
+    )
+}
+
+#[cfg(target_os = "macos")]
 fn patterned_index_byte(index: usize) -> u8 {
     u8::try_from(index % 256).expect("modulo 256 fits in u8")
 }
@@ -126,6 +149,20 @@ fn assert_reusable_rgba_texture_tiles(
     }
 }
 
+#[cfg(target_os = "macos")]
+fn assert_reusable_rgba_texture_pair(
+    session: &MetalBackendSession,
+    output: &MetalBatchTextureOutput,
+    tiles: Vec<Result<MetalTextureTile, Error>>,
+    dimensions: (u32, u32),
+    expected: &[u8],
+) {
+    assert_eq!(output.tile_capacity(), 2);
+    assert_eq!(output.dimensions(), dimensions);
+    assert_eq!(output.pixel_format(), PixelFormat::Rgba8);
+    assert_reusable_rgba_texture_tiles(session, output, tiles, dimensions, &[expected, expected]);
+}
+
 use j2k_jpeg::adapter::{build_fast420_packet, build_fast444_packet};
 #[cfg(target_os = "macos")]
 use j2k_jpeg::adapter::{build_fast422_packet, build_gray_packet, JpegHuffmanTable};
@@ -188,6 +225,41 @@ fn auto_route_prefers_cpu_host_for_nonrestart_packets() {
         ),
         routing::RouteDecision::CpuHost
     );
+}
+
+#[cfg(target_os = "macos")]
+fn assert_reusable_rgb8_buffer_surfaces(
+    output: &MetalBatchOutputBuffer,
+    surfaces: Vec<Result<Surface, Error>>,
+    dimensions: (u32, u32),
+    expected_tiles: &[&[u8]],
+) {
+    assert_eq!(surfaces.len(), expected_tiles.len());
+    assert_eq!(output.dimensions(), dimensions);
+    assert_eq!(output.tile_capacity(), expected_tiles.len());
+    for (index, result) in surfaces.into_iter().enumerate() {
+        let surface = result.expect("surface");
+        assert_eq!(surface.residency(), SurfaceResidency::MetalResidentDecode);
+        assert_eq!(surface.dimensions(), dimensions);
+        assert_eq!(surface.pixel_format(), PixelFormat::Rgb8);
+        let (buffer, offset) = surface.metal_buffer_trusted().expect("metal buffer");
+        assert!(std::ptr::eq(buffer, output.buffer_trusted()));
+        assert_eq!(offset, index * output.tile_stride_bytes());
+        assert_eq!(
+            surface.as_bytes().expect("surface byte access"),
+            expected_tiles[index]
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn assert_reusable_rgb8_buffer_pair(
+    output: &MetalBatchOutputBuffer,
+    surfaces: Vec<Result<Surface, Error>>,
+    dimensions: (u32, u32),
+    expected: &[u8],
+) {
+    assert_reusable_rgb8_buffer_surfaces(output, surfaces, dimensions, &[expected, expected]);
 }
 
 #[test]
@@ -1098,48 +1170,12 @@ fn assert_table_mixed_full_buffer_groups_resident(
         pixel[2] = pixel[2].wrapping_sub(delta);
     }
 
-    let jpeg_a = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_a,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: first_quality,
-            subsampling,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode first table-mixed full buffer jpeg");
-    let jpeg_b = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_b,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: second_quality,
-            subsampling,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode second table-mixed full buffer jpeg");
-    let jpeg_c = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_c,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: first_quality,
-            subsampling,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode third table-mixed full buffer jpeg");
+    let jpeg_a = encode_rgb_fixture(&rgb_a, dimensions, first_quality, subsampling, None)
+        .expect("encode first table-mixed full buffer jpeg");
+    let jpeg_b = encode_rgb_fixture(&rgb_b, dimensions, second_quality, subsampling, None)
+        .expect("encode second table-mixed full buffer jpeg");
+    let jpeg_c = encode_rgb_fixture(&rgb_c, dimensions, first_quality, subsampling, None)
+        .expect("encode third table-mixed full buffer jpeg");
 
     match subsampling {
         JpegSubsampling::Ybr420 => {
@@ -1357,22 +1393,7 @@ fn rgb8_decoder_scaled_batch_can_write_into_fixed_metal_output_buffer() {
     )
     .expect("decode cached decoder scaled batch into fixed reusable output");
 
-    assert_eq!(surfaces.len(), 2);
-    assert_eq!(output.dimensions(), (4, 4));
-    assert_eq!(output.tile_capacity(), 2);
-    for (index, result) in surfaces.into_iter().enumerate() {
-        let surface = result.expect("surface");
-        assert_eq!(surface.residency(), SurfaceResidency::MetalResidentDecode);
-        assert_eq!(surface.dimensions(), (4, 4));
-        assert_eq!(surface.pixel_format(), PixelFormat::Rgb8);
-        let (buffer, offset) = surface.metal_buffer_trusted().expect("metal buffer");
-        assert!(std::ptr::eq(buffer, output.buffer_trusted()));
-        assert_eq!(offset, index * output.tile_stride_bytes());
-        assert_eq!(
-            surface.as_bytes().expect("surface byte access"),
-            expected.as_slice()
-        );
-    }
+    assert_reusable_rgb8_buffer_pair(&output, surfaces, (4, 4), &expected);
 }
 
 #[cfg(target_os = "macos")]
@@ -1416,20 +1437,7 @@ fn rgb8_region_scaled_batch_decode_can_write_into_reusable_metal_output_buffer()
     )
     .expect("decode region scaled into reusable output");
 
-    assert_eq!(surfaces.len(), 2);
-    for (index, result) in surfaces.into_iter().enumerate() {
-        let surface = result.expect("surface");
-        assert_eq!(surface.residency(), SurfaceResidency::MetalResidentDecode);
-        assert_eq!(surface.dimensions(), (scaled.w, scaled.h));
-        assert_eq!(surface.pixel_format(), PixelFormat::Rgb8);
-        let (buffer, offset) = surface.metal_buffer_trusted().expect("metal buffer");
-        assert!(std::ptr::eq(buffer, output.buffer_trusted()));
-        assert_eq!(offset, index * output.tile_stride_bytes());
-        assert_eq!(
-            surface.as_bytes().expect("surface byte access"),
-            expected.as_slice()
-        );
-    }
+    assert_reusable_rgb8_buffer_pair(&output, surfaces, (scaled.w, scaled.h), &expected);
 }
 
 #[cfg(target_os = "macos")]
@@ -1632,20 +1640,8 @@ fn rgb8_restart_fast420_region_scaled_batch_decode_writes_reusable_metal_output_
     let scale = Downscale::Half;
     let scaled = roi.scaled_covering(scale);
     let rgb = j2k_test_support::patterned_rgb8(dimensions.0, dimensions.1);
-    let jpeg = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 90,
-            subsampling: JpegSubsampling::Ybr420,
-            restart_interval: Some(4),
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode restart-coded fast420 region-scaled jpeg");
+    let jpeg = encode_rgb_fixture(&rgb, dimensions, 90, JpegSubsampling::Ybr420, Some(4))
+        .expect("encode restart-coded fast420 region-scaled jpeg");
     let packet = build_fast420_packet(&jpeg.data).expect("restart fast420 packet");
     assert_ne!(packet.restart_interval_mcus, 0);
     assert_ne!(packet.restart_offsets, [] as [u32; 0]);
@@ -1675,20 +1671,7 @@ fn rgb8_restart_fast420_region_scaled_batch_decode_writes_reusable_metal_output_
     )
     .expect("decode restart-coded region-scaled tiles into reusable output buffer");
 
-    assert_eq!(surfaces.len(), 2);
-    for (index, surface) in surfaces.into_iter().enumerate() {
-        let surface = surface.expect("surface");
-        assert_eq!(surface.residency(), SurfaceResidency::MetalResidentDecode);
-        assert_eq!(surface.dimensions(), (scaled.w, scaled.h));
-        assert_eq!(surface.pixel_format(), PixelFormat::Rgb8);
-        let (buffer, offset) = surface.metal_buffer_trusted().expect("metal buffer");
-        assert!(std::ptr::eq(buffer, output.buffer_trusted()));
-        assert_eq!(offset, index * output.tile_stride_bytes());
-        assert_eq!(
-            surface.as_bytes().expect("surface byte access"),
-            expected.as_slice()
-        );
-    }
+    assert_reusable_rgb8_buffer_pair(&output, surfaces, (scaled.w, scaled.h), &expected);
 }
 
 #[cfg(target_os = "macos")]
@@ -1710,20 +1693,8 @@ fn assert_restart_region_scaled_buffer_batch_writes_reusable_metal_output(
     let scale = Downscale::Half;
     let scaled = roi.scaled_covering(scale);
     let rgb = j2k_test_support::patterned_rgb8(dimensions.0, dimensions.1);
-    let jpeg = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 90,
-            subsampling,
-            restart_interval: Some(256),
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode restart-coded region-scaled jpeg");
+    let jpeg = encode_rgb_fixture(&rgb, dimensions, 90, subsampling, Some(256))
+        .expect("encode restart-coded region-scaled jpeg");
     match subsampling {
         JpegSubsampling::Ybr422 => {
             let packet = build_fast422_packet(&jpeg.data).expect("restart fast422 packet");
@@ -1763,20 +1734,7 @@ fn assert_restart_region_scaled_buffer_batch_writes_reusable_metal_output(
     )
     .expect("decode restart-coded region-scaled tiles into reusable output buffer");
 
-    assert_eq!(surfaces.len(), 2);
-    for (index, surface) in surfaces.into_iter().enumerate() {
-        let surface = surface.expect("surface");
-        assert_eq!(surface.residency(), SurfaceResidency::MetalResidentDecode);
-        assert_eq!(surface.dimensions(), (scaled.w, scaled.h));
-        assert_eq!(surface.pixel_format(), PixelFormat::Rgb8);
-        let (buffer, offset) = surface.metal_buffer_trusted().expect("metal buffer");
-        assert!(std::ptr::eq(buffer, output.buffer_trusted()));
-        assert_eq!(offset, index * output.tile_stride_bytes());
-        assert_eq!(
-            surface.as_bytes().expect("surface byte access"),
-            expected.as_slice()
-        );
-    }
+    assert_reusable_rgb8_buffer_pair(&output, surfaces, (scaled.w, scaled.h), &expected);
 }
 
 #[cfg(target_os = "macos")]
@@ -1841,48 +1799,12 @@ fn assert_table_mixed_region_scaled_buffer_groups_resident(
         pixel[2] = pixel[2].wrapping_add(delta);
     }
 
-    let jpeg_a = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_a,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: first_quality,
-            subsampling,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode first table-mixed region-scaled buffer jpeg");
-    let jpeg_b = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_b,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: second_quality,
-            subsampling,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode second table-mixed region-scaled buffer jpeg");
-    let jpeg_c = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_c,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: first_quality,
-            subsampling,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode third table-mixed region-scaled buffer jpeg");
+    let jpeg_a = encode_rgb_fixture(&rgb_a, dimensions, first_quality, subsampling, None)
+        .expect("encode first table-mixed region-scaled buffer jpeg");
+    let jpeg_b = encode_rgb_fixture(&rgb_b, dimensions, second_quality, subsampling, None)
+        .expect("encode second table-mixed region-scaled buffer jpeg");
+    let jpeg_c = encode_rgb_fixture(&rgb_c, dimensions, first_quality, subsampling, None)
+        .expect("encode third table-mixed region-scaled buffer jpeg");
 
     match subsampling {
         JpegSubsampling::Ybr420 => {
@@ -2053,23 +1975,13 @@ fn rgb8_fast444_region_scaled_batch_decode_can_write_into_reusable_metal_texture
     )
     .expect("decode region scaled into reusable textures");
 
-    assert_eq!(tiles.len(), 2);
-    assert_eq!(output.tile_capacity(), 2);
-    assert_eq!(output.dimensions(), (scaled.w, scaled.h));
-    assert_eq!(output.pixel_format(), PixelFormat::Rgba8);
-    for (index, tile) in tiles.into_iter().enumerate() {
-        let tile = tile.expect("texture tile");
-        assert_eq!(tile.dimensions(), (scaled.w, scaled.h));
-        assert_eq!(tile.pixel_format(), PixelFormat::Rgba8);
-        assert!(std::ptr::eq(
-            tile.texture_trusted(),
-            output.texture_trusted(index).expect("output texture")
-        ));
-        assert_eq!(
-            download_rgba8_texture(&session, tile.texture_trusted(), tile.dimensions()),
-            expected_rgba
-        );
-    }
+    assert_reusable_rgba_texture_pair(
+        &session,
+        &output,
+        tiles,
+        (scaled.w, scaled.h),
+        &expected_rgba,
+    );
 }
 
 #[cfg(target_os = "macos")]

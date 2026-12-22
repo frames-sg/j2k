@@ -21,10 +21,6 @@ const DEFAULT_AUTO_MIN_SAMPLES: usize = 224 * 224;
 // public threshold setters when they have host-local evidence.
 const DEFAULT_AUTO_DWT97_MIN_SAMPLES: usize = usize::MAX;
 const DEFAULT_AUTO_REVERSIBLE_MIN_SAMPLES: usize = usize::MAX;
-const DEFAULT_AUTO_REVERSIBLE_BATCH_MIN_JOBS: usize = 32;
-const DEFAULT_AUTO_REVERSIBLE_BATCH_MIN_SAMPLES: usize = 224 * 224 * 32;
-const DEFAULT_AUTO_DWT97_BATCH_MIN_JOBS: usize = 32;
-const DEFAULT_AUTO_DWT97_BATCH_MIN_SAMPLES: usize = 224 * 224 * 32;
 // Auto avoids the staged 9/7 Metal path for very large tile axes by default;
 // strict Metal and caller-lowered thresholds remain explicit policy decisions.
 const MAX_AUTO_DWT97_STAGED_BATCH_AXIS: usize = 1024;
@@ -74,12 +70,15 @@ impl MetalDctToWaveletStageAccelerator {
             min_auto_samples: DEFAULT_AUTO_MIN_SAMPLES,
             min_auto_dwt97_samples: DEFAULT_AUTO_DWT97_MIN_SAMPLES,
             min_auto_reversible_samples: DEFAULT_AUTO_REVERSIBLE_MIN_SAMPLES,
-            min_auto_reversible_batch_jobs: DEFAULT_AUTO_REVERSIBLE_BATCH_MIN_JOBS,
-            min_auto_reversible_batch_samples: DEFAULT_AUTO_REVERSIBLE_BATCH_MIN_SAMPLES,
+            min_auto_reversible_batch_jobs:
+                TranscodeStageDispatchMode::DEFAULT_GPU_AUTO_BATCH_MIN_JOBS,
+            min_auto_reversible_batch_samples:
+                TranscodeStageDispatchMode::DEFAULT_GPU_AUTO_BATCH_MIN_SAMPLES,
             counters: DctToWaveletStageCounters::new(),
             last_dwt97_batch_stage_timings: None,
-            min_auto_dwt97_batch_jobs: DEFAULT_AUTO_DWT97_BATCH_MIN_JOBS,
-            min_auto_dwt97_batch_samples: DEFAULT_AUTO_DWT97_BATCH_MIN_SAMPLES,
+            min_auto_dwt97_batch_jobs: TranscodeStageDispatchMode::DEFAULT_GPU_AUTO_BATCH_MIN_JOBS,
+            min_auto_dwt97_batch_samples:
+                TranscodeStageDispatchMode::DEFAULT_GPU_AUTO_BATCH_MIN_SAMPLES,
             #[cfg(target_os = "macos")]
             session: None,
         }
@@ -266,9 +265,17 @@ impl MetalDctToWaveletStageAccelerator {
     }
 
     #[cfg(target_os = "macos")]
-    fn recover<T>(&self, error: MetalTranscodeError) -> Result<Option<T>, TranscodeStageError> {
-        self.mode
-            .recover(error, MetalTranscodeError::is_recoverable)
+    fn finish_dispatch<T>(
+        &mut self,
+        event: CounterEvent,
+        result: Result<T, MetalTranscodeError>,
+    ) -> Result<Option<T>, TranscodeStageError> {
+        self.mode.finish_dispatch(
+            &mut self.counters,
+            event,
+            result,
+            MetalTranscodeError::is_recoverable,
+        )
     }
 
     /// Dispatch a same-geometry batch of reversible integer 5/3 DCT-grid projection jobs.
@@ -288,13 +295,12 @@ impl MetalDctToWaveletStageAccelerator {
         if jobs.is_empty() {
             return Ok(Some(Vec::new()));
         }
-        let total_samples = jobs.iter().fold(0usize, |total, job| {
-            total.saturating_add(job.width.saturating_mul(job.height))
-        });
-        if self.mode.is_auto()
-            && (jobs.len() < self.min_auto_reversible_batch_jobs
-                || total_samples < self.min_auto_reversible_batch_samples)
-        {
+        if self.mode.declines_batch(
+            jobs.len(),
+            jobs.iter().map(|job| (job.width, job.height)),
+            self.min_auto_reversible_batch_jobs,
+            self.min_auto_reversible_batch_samples,
+        ) {
             return Ok(None);
         }
 
@@ -304,14 +310,9 @@ impl MetalDctToWaveletStageAccelerator {
         }
         #[cfg(target_os = "macos")]
         {
-            match metal::dispatch_dct_grid_to_reversible_dwt53_batch(self.metal_session(), jobs) {
-                Ok(output) => {
-                    self.counters
-                        .record(CounterEvent::ReversibleDwt53BatchDispatch, 1);
-                    Ok(Some(output))
-                }
-                Err(error) => self.recover(error),
-            }
+            let result =
+                metal::dispatch_dct_grid_to_reversible_dwt53_batch(self.metal_session(), jobs);
+            self.finish_dispatch(CounterEvent::ReversibleDwt53BatchDispatch, result)
         }
     }
 }

@@ -160,6 +160,14 @@ inline J2kStoreWindowIndices j2k_store_window_indices(
     };
 }
 
+template<typename Params>
+inline J2kStoreWindowIndices j2k_component_indices(
+    constant Params &params, uint2 gid, uint input_base, uint output_base
+) {
+    return j2k_store_window_indices(params.input_width, params.output_width, params.source_x,
+        params.source_y, params.output_x, params.output_y, gid, input_base, output_base);
+}
+
 kernel void j2k_store_component(
     device const float *input [[buffer(0)]],
     device float *output [[buffer(1)]],
@@ -170,17 +178,7 @@ kernel void j2k_store_component(
         return;
     }
 
-    const J2kStoreWindowIndices indices = j2k_store_window_indices(
-        params.input_width,
-        params.output_width,
-        params.source_x,
-        params.source_y,
-        params.output_x,
-        params.output_y,
-        gid,
-        0u,
-        0u
-    );
+    const J2kStoreWindowIndices indices = j2k_component_indices(params, gid, 0u, 0u);
     output[indices.dst_idx] =
         j2k_shift_centered_sample(input[indices.src_idx], params.addend, params.round_centered != 0u);
 }
@@ -196,19 +194,38 @@ kernel void j2k_store_component_repeated(
     }
 
     const uint output_plane_len = params.output_width * params.output_height;
-    const J2kStoreWindowIndices indices = j2k_store_window_indices(
-        params.input_width,
-        params.output_width,
-        params.source_x,
-        params.source_y,
-        params.output_x,
-        params.output_y,
-        gid.xy,
-        gid.z * params.input_instance_stride,
-        gid.z * output_plane_len
-    );
+    const J2kStoreWindowIndices indices = j2k_component_indices(params, gid.xy, gid.z * params.input_instance_stride, gid.z * output_plane_len);
     output[indices.dst_idx] =
         j2k_shift_centered_sample(input[indices.src_idx], params.addend, params.round_centered != 0u);
+}
+
+inline void j2k_store_repeated_gray_sample(device uchar *output, uint index, float value, constant J2kRepeatedGrayStoreParams &params) {
+    output[index] = scale_to_u8(value, params.max_value, params.u8_scale);
+}
+
+inline void j2k_store_repeated_gray_sample(device ushort *output, uint index, float value, constant J2kRepeatedGrayStoreParams &params) {
+    output[index] = pack_sample_to_u16(value, params.max_value, params.u16_scale, params.is_signed != 0u);
+}
+
+inline void j2k_store_repeated_gray_sample(device short *output, uint index, float value, constant J2kRepeatedGrayStoreParams &params) {
+    output[index] = j2k_pack_native_i16(
+        value,
+        params.max_value
+    );
+}
+
+template<typename Sample>
+inline void j2k_store_repeated_gray(device const float *input, device Sample *output,
+    constant J2kRepeatedGrayStoreParams &params, uint3 gid) {
+    if (gid.x >= params.copy_width || gid.y >= params.copy_height || gid.z >= params.batch_count) {
+        return;
+    }
+
+    const uint input_plane_len = params.input_width * params.input_height;
+    const uint output_plane_len = params.output_width * params.output_height;
+    const J2kStoreWindowIndices indices = j2k_component_indices(params, gid.xy, gid.z * input_plane_len, gid.z * output_plane_len);
+    j2k_store_repeated_gray_sample(output, indices.dst_idx,
+        j2k_shift_centered_sample(input[indices.src_idx], params.addend, true), params);
 }
 
 kernel void j2k_store_component_repeated_gray_u8(
@@ -217,24 +234,7 @@ kernel void j2k_store_component_repeated_gray_u8(
     constant J2kRepeatedGrayStoreParams &params [[buffer(2)]],
     uint3 gid [[thread_position_in_grid]]
 ) {
-    if (gid.x >= params.copy_width || gid.y >= params.copy_height || gid.z >= params.batch_count) {
-        return;
-    }
-
-    const uint input_plane_len = params.input_width * params.input_height;
-    const uint output_plane_len = params.output_width * params.output_height;
-    const J2kStoreWindowIndices indices = j2k_store_window_indices(
-        params.input_width,
-        params.output_width,
-        params.source_x,
-        params.source_y,
-        params.output_x,
-        params.output_y,
-        gid.xy,
-        gid.z * input_plane_len,
-        gid.z * output_plane_len
-    );
-    output[indices.dst_idx] = scale_to_u8(j2k_shift_centered_sample(input[indices.src_idx], params.addend, true), params.max_value, params.u8_scale);
+    j2k_store_repeated_gray(input, output, params, gid);
 }
 
 kernel void j2k_store_component_repeated_gray_u16(
@@ -243,24 +243,7 @@ kernel void j2k_store_component_repeated_gray_u16(
     constant J2kRepeatedGrayStoreParams &params [[buffer(2)]],
     uint3 gid [[thread_position_in_grid]]
 ) {
-    if (gid.x >= params.copy_width || gid.y >= params.copy_height || gid.z >= params.batch_count) {
-        return;
-    }
-
-    const uint input_plane_len = params.input_width * params.input_height;
-    const uint output_plane_len = params.output_width * params.output_height;
-    const J2kStoreWindowIndices indices = j2k_store_window_indices(
-        params.input_width,
-        params.output_width,
-        params.source_x,
-        params.source_y,
-        params.output_x,
-        params.output_y,
-        gid.xy,
-        gid.z * input_plane_len,
-        gid.z * output_plane_len
-    );
-    output[indices.dst_idx] = pack_sample_to_u16(j2k_shift_centered_sample(input[indices.src_idx], params.addend, true), params.max_value, params.u16_scale, params.is_signed != 0u);
+    j2k_store_repeated_gray(input, output, params, gid);
 }
 
 kernel void j2k_store_component_repeated_gray_i16(
@@ -269,27 +252,7 @@ kernel void j2k_store_component_repeated_gray_i16(
     constant J2kRepeatedGrayStoreParams &params [[buffer(2)]],
     uint3 gid [[thread_position_in_grid]]
 ) {
-    if (gid.x >= params.copy_width || gid.y >= params.copy_height || gid.z >= params.batch_count) {
-        return;
-    }
-
-    const uint input_plane_len = params.input_width * params.input_height;
-    const uint output_plane_len = params.output_width * params.output_height;
-    const J2kStoreWindowIndices indices = j2k_store_window_indices(
-        params.input_width,
-        params.output_width,
-        params.source_x,
-        params.source_y,
-        params.output_x,
-        params.output_y,
-        gid.xy,
-        gid.z * input_plane_len,
-        gid.z * output_plane_len
-    );
-    output[indices.dst_idx] = j2k_pack_native_i16(
-        j2k_shift_centered_sample(input[indices.src_idx], params.addend, true),
-        params.max_value
-    );
+    j2k_store_repeated_gray(input, output, params, gid);
 }
 
 kernel void j2k_store_component_repeated_gray_u8_contiguous(
@@ -322,6 +285,11 @@ kernel void j2k_store_component_repeated_gray_u16_contiguous(
     output[gid] = pack_sample_to_u16(j2k_shift_centered_sample(input[gid], params.addend, true), params.max_value, params.u16_scale, params.is_signed != 0u);
 }
 
+inline J2kStoreWindowIndices j2k_gray_output_indices(constant J2kGrayStoreParams &params, uint2 gid) {
+    return j2k_store_window_indices(params.input_width, params.output_stride, params.source_x,
+        params.source_y, params.output_x, params.output_y, gid, 0u, params.output_item_offset);
+}
+
 kernel void j2k_store_component_gray_u8(
     device const float *input [[buffer(0)]],
     device uchar *output [[buffer(1)]],
@@ -332,17 +300,7 @@ kernel void j2k_store_component_gray_u8(
         return;
     }
 
-    const J2kStoreWindowIndices indices = j2k_store_window_indices(
-        params.input_width,
-        params.output_stride,
-        params.source_x,
-        params.source_y,
-        params.output_x,
-        params.output_y,
-        gid,
-        0u,
-        params.output_item_offset
-    );
+    const J2kStoreWindowIndices indices = j2k_gray_output_indices(params, gid);
     output[indices.dst_idx] = scale_to_u8(j2k_shift_centered_sample(input[indices.src_idx], params.addend, true), params.max_value, params.u8_scale);
 }
 
@@ -356,17 +314,7 @@ kernel void j2k_store_component_gray_u16(
         return;
     }
 
-    const J2kStoreWindowIndices indices = j2k_store_window_indices(
-        params.input_width,
-        params.output_stride,
-        params.source_x,
-        params.source_y,
-        params.output_x,
-        params.output_y,
-        gid,
-        0u,
-        params.output_item_offset
-    );
+    const J2kStoreWindowIndices indices = j2k_gray_output_indices(params, gid);
     output[indices.dst_idx] = pack_to_u16(j2k_shift_centered_sample(input[indices.src_idx], params.addend, true), params.max_value, params.u16_scale);
 }
 
@@ -382,17 +330,7 @@ kernel void j2k_store_component_gray_i8_widened_u16(
         return;
     }
 
-    const J2kStoreWindowIndices indices = j2k_store_window_indices(
-        params.input_width,
-        params.output_stride,
-        params.source_x,
-        params.source_y,
-        params.output_x,
-        params.output_y,
-        gid,
-        0u,
-        params.output_item_offset
-    );
+    const J2kStoreWindowIndices indices = j2k_gray_output_indices(params, gid);
     output[indices.dst_idx] = j2k_pack_signed_narrow_u16(
         j2k_shift_centered_sample(input[indices.src_idx], params.addend, true),
         params.max_value
@@ -409,17 +347,7 @@ kernel void j2k_store_component_gray_i16(
         return;
     }
 
-    const J2kStoreWindowIndices indices = j2k_store_window_indices(
-        params.input_width,
-        params.output_stride,
-        params.source_x,
-        params.source_y,
-        params.output_x,
-        params.output_y,
-        gid,
-        0u,
-        params.output_item_offset
-    );
+    const J2kStoreWindowIndices indices = j2k_gray_output_indices(params, gid);
     output[indices.dst_idx] = j2k_pack_native_i16(
         j2k_shift_centered_sample(input[indices.src_idx], params.addend, true),
         params.max_value

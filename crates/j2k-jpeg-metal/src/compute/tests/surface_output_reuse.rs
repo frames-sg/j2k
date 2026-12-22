@@ -50,7 +50,7 @@ fn decode_batch(runtime: &MetalRuntime, jpegs: &[Arc<[u8]>]) -> Vec<Surface> {
         .expect("packet lookup")
         .expect("fast packets");
     try_decode_fast_subsampled_full_rgb_batch_to_surfaces::<JpegFast420PacketV1>(
-        runtime, &requests, &packets,
+        runtime, &requests, &packets, None,
     )
     .expect("batch decode")
     .expect("batch stays on Metal")

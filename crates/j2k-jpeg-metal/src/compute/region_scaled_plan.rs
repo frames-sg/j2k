@@ -9,8 +9,8 @@ use super::{
     checked_u32, fast444_scaled_region_params, fast_subsampled_full_mcu_scaled_window,
     fast_subsampled_scaled_params, fast_subsampled_scaled_region_params,
     fast_subsampled_windowed_pack_params_for_dims, plane_mode_to_u32, FastRegionScaledMetal,
-    FastSubsampledPacket, JpegFast444ScaledParams, JpegFastRegionScaledBatchParams,
-    JpegWindowedPackBatchParams, JpegWindowedTexturePackBatchParams, PlaneMode, OUT_RGB,
+    FastSubsampledPacket, JpegFastRegionScaledBatchParams, JpegWindowedPackBatchParams,
+    JpegWindowedTexturePackBatchParams, PlaneMode, OUT_RGB,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -225,28 +225,33 @@ pub(super) fn fast_subsampled_region_scaled_batch_plan<P: FastSubsampledPacket>(
     })
 }
 
-struct FastRegionScaledGroup {
+struct RegionGroup<K> {
     indices: Vec<usize>,
     scale: j2k_core::Downscale,
-    plan: RegionScaledBatchPlan,
+    plan: K,
 }
 
-pub(super) fn fast_subsampled_region_scaled_batch_groups<P: FastRegionScaledMetal>(
+struct RegionGroupLabels {
+    grouping: &'static str,
+    groups: &'static str,
+    indices: &'static str,
+    output: &'static str,
+}
+
+fn group_regions<P: FastSubsampledPacket, K: PartialEq>(
     requests: &[batch::QueuedRequest],
     packets: &[(&P, PlaneMode)],
+    labels: &RegionGroupLabels,
+    make_plan: impl Fn(&P, j2k_core::Rect, j2k_core::Downscale, PlaneMode) -> Result<Option<K>, Error>,
 ) -> Result<Option<Vec<Vec<usize>>>, Error> {
-    let mut budget = crate::plan_owner_ledger::batch_execution_budget(
-        "JPEG Metal region-scaled batch grouping",
-        requests,
-    )?;
+    let mut budget = crate::plan_owner_ledger::batch_execution_budget(labels.grouping, requests)?;
     budget.preflight(&[
-        crate::batch_allocation::BatchMetadataRequest::of::<FastRegionScaledGroup>(requests.len()),
+        crate::batch_allocation::BatchMetadataRequest::of::<RegionGroup<K>>(requests.len()),
         crate::batch_allocation::BatchMetadataRequest::of::<Vec<usize>>(requests.len()),
         crate::batch_allocation::BatchMetadataRequest::of::<usize>(requests.len()),
         crate::batch_allocation::BatchMetadataRequest::of::<Vec<usize>>(requests.len()),
     ])?;
-    let mut groups: Vec<FastRegionScaledGroup> =
-        budget.try_vec(requests.len(), "JPEG Metal region-scaled batch groups")?;
+    let mut groups: Vec<RegionGroup<K>> = budget.try_vec(requests.len(), labels.groups)?;
     'packet: for (index, (request, (packet, mode))) in
         requests.iter().zip(packets.iter().copied()).enumerate()
     {
@@ -259,67 +264,73 @@ pub(super) fn fast_subsampled_region_scaled_batch_groups<P: FastRegionScaledMeta
         let batch::BatchOp::RegionScaled { roi, scale } = request.op else {
             return Ok(None);
         };
-        let segment_count = packet.entropy_checkpoints().len();
-        let segment_count_u32 = checked_u32(
-            segment_count,
-            &format!(
-                "{} region scaled texture batch segment count",
-                P::FAMILY_NAME
-            ),
-        )?;
-        let Some(plan) = fast_subsampled_region_scaled_batch_plan(
-            packet,
-            roi,
-            scale,
-            1,
-            segment_count_u32,
-            mode,
-        ) else {
+        let Some(plan) = make_plan(packet, roi, scale, mode)? else {
             return Ok(None);
         };
-
         for group in &mut groups {
             let (first, first_mode) = packets[group.indices[0]];
             let first_segment_count = first.entropy_checkpoints().len();
             if mode == first_mode
                 && scale == group.scale
                 && plan == group.plan
-                && fast_subsampled_packets_share_full_rgb_batch_shape(
-                    first,
-                    packet,
-                    first_segment_count,
-                )
+                && fast_packets_share_batch_shape(first, packet, first_segment_count, false)
             {
-                crate::batch_allocation::try_reserve_for_push(
-                    &mut group.indices,
-                    "JPEG Metal region-scaled grouped indices",
-                )?;
+                crate::batch_allocation::try_reserve_for_push(&mut group.indices, labels.indices)?;
                 group.indices.push(index);
                 continue 'packet;
             }
         }
-        let mut indices = budget.try_vec(1, "JPEG Metal region-scaled grouped indices")?;
+        let mut indices = budget.try_vec(1, labels.indices)?;
         indices.push(index);
-        groups.push(FastRegionScaledGroup {
+        groups.push(RegionGroup {
             indices,
             scale,
             plan,
         });
     }
-    let mut output_budget = crate::plan_owner_ledger::batch_execution_budget(
-        "JPEG Metal region-scaled batch grouping",
-        requests,
-    )?;
-    output_budget.account_capacity::<FastRegionScaledGroup>(groups.capacity())?;
+    let mut output_budget =
+        crate::plan_owner_ledger::batch_execution_budget(labels.grouping, requests)?;
+    output_budget.account_capacity::<RegionGroup<K>>(groups.capacity())?;
     for group in &groups {
         output_budget.account_capacity::<usize>(group.indices.capacity())?;
     }
-    let mut indices = output_budget.try_vec(
-        groups.len(),
-        "JPEG Metal ordered region-scaled index groups",
-    )?;
+    let mut indices = output_budget.try_vec(groups.len(), labels.output)?;
     indices.extend(groups.into_iter().map(|group| group.indices));
     Ok(Some(indices))
+}
+
+pub(super) fn fast_subsampled_region_scaled_batch_groups<P: FastRegionScaledMetal>(
+    requests: &[batch::QueuedRequest],
+    packets: &[(&P, PlaneMode)],
+) -> Result<Option<Vec<Vec<usize>>>, Error> {
+    group_regions(
+        requests,
+        packets,
+        &RegionGroupLabels {
+            grouping: "JPEG Metal region-scaled batch grouping",
+            groups: "JPEG Metal region-scaled batch groups",
+            indices: "JPEG Metal region-scaled grouped indices",
+            output: "JPEG Metal ordered region-scaled index groups",
+        },
+        |packet, roi, scale, mode| {
+            let segment_count = packet.entropy_checkpoints().len();
+            let segment_count_u32 = checked_u32(
+                segment_count,
+                &format!(
+                    "{} region scaled texture batch segment count",
+                    P::FAMILY_NAME
+                ),
+            )?;
+            Ok(fast_subsampled_region_scaled_batch_plan(
+                packet,
+                roi,
+                scale,
+                1,
+                segment_count_u32,
+                mode,
+            ))
+        },
+    )
 }
 
 pub(super) fn fast444_packets_share_region_scaled_batch_shape(
@@ -330,96 +341,25 @@ pub(super) fn fast444_packets_share_region_scaled_batch_shape(
     fast_packets_share_batch_shape(first, packet, segment_count, false)
 }
 
-struct Fast444RegionScaledGroup {
-    indices: Vec<usize>,
-    mode: PlaneMode,
-    scale: j2k_core::Downscale,
-    params: JpegFast444ScaledParams,
-}
-
 pub(super) fn fast444_region_scaled_batch_groups(
     requests: &[batch::QueuedRequest],
     packets: &[(&JpegFast444PacketV1, PlaneMode)],
 ) -> Result<Option<Vec<Vec<usize>>>, Error> {
-    let mut budget = crate::plan_owner_ledger::batch_execution_budget(
-        "JPEG Metal fast444 region-scaled batch grouping",
+    group_regions(
         requests,
-    )?;
-    budget.preflight(&[
-        crate::batch_allocation::BatchMetadataRequest::of::<Fast444RegionScaledGroup>(
-            requests.len(),
-        ),
-        crate::batch_allocation::BatchMetadataRequest::of::<Vec<usize>>(requests.len()),
-        crate::batch_allocation::BatchMetadataRequest::of::<usize>(requests.len()),
-        crate::batch_allocation::BatchMetadataRequest::of::<Vec<usize>>(requests.len()),
-    ])?;
-    let mut groups: Vec<Fast444RegionScaledGroup> = budget.try_vec(
-        requests.len(),
-        "JPEG Metal fast444 region-scaled batch groups",
-    )?;
-    'packet: for (index, (request, (packet, mode))) in
-        requests.iter().zip(packets.iter().copied()).enumerate()
-    {
-        if packet.restart_interval_mcus != 0
-            || packet.entropy_bytes.is_empty()
-            || packet.entropy_checkpoints.is_empty()
-        {
-            return Ok(None);
-        }
-        let batch::BatchOp::RegionScaled { roi, scale } = request.op else {
-            return Ok(None);
-        };
-        let scaled = roi.scaled_covering(scale);
-        let scaled_roi = j2k_jpeg::Rect {
-            x: scaled.x,
-            y: scaled.y,
-            w: scaled.w,
-            h: scaled.h,
-        };
-        let Some(params) = fast444_scaled_region_params(packet, scale, scaled_roi) else {
-            return Ok(None);
-        };
-
-        for group in &mut groups {
-            let (first, _) = packets[group.indices[0]];
-            if mode == group.mode
-                && scale == group.scale
-                && params == group.params
-                && fast444_packets_share_region_scaled_batch_shape(
-                    first,
-                    packet,
-                    first.entropy_checkpoints.len(),
-                )
-            {
-                crate::batch_allocation::try_reserve_for_push(
-                    &mut group.indices,
-                    "JPEG Metal fast444 region-scaled grouped indices",
-                )?;
-                group.indices.push(index);
-                continue 'packet;
-            }
-        }
-        let mut indices = budget.try_vec(1, "JPEG Metal fast444 region-scaled grouped indices")?;
-        indices.push(index);
-        groups.push(Fast444RegionScaledGroup {
-            indices,
-            mode,
-            scale,
-            params,
-        });
-    }
-    let mut output_budget = crate::plan_owner_ledger::batch_execution_budget(
-        "JPEG Metal fast444 region-scaled batch grouping",
-        requests,
-    )?;
-    output_budget.account_capacity::<Fast444RegionScaledGroup>(groups.capacity())?;
-    for group in &groups {
-        output_budget.account_capacity::<usize>(group.indices.capacity())?;
-    }
-    let mut indices = output_budget.try_vec(
-        groups.len(),
-        "JPEG Metal ordered fast444 region-scaled index groups",
-    )?;
-    indices.extend(groups.into_iter().map(|group| group.indices));
-    Ok(Some(indices))
+        packets,
+        &RegionGroupLabels {
+            grouping: "JPEG Metal fast444 region-scaled batch grouping",
+            groups: "JPEG Metal fast444 region-scaled batch groups",
+            indices: "JPEG Metal fast444 region-scaled grouped indices",
+            output: "JPEG Metal ordered fast444 region-scaled index groups",
+        },
+        |packet, roi, scale, _| {
+            Ok(fast444_scaled_region_params(
+                packet,
+                scale,
+                super::core_rect_to_jpeg(roi.scaled_covering(scale)),
+            ))
+        },
+    )
 }

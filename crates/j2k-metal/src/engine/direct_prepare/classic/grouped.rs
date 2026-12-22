@@ -4,13 +4,13 @@
 
 use super::super::{
     ClassicTier1Inputs, DirectTier1Mode, Error, J2kClassicCleanupBatchJob, J2kClassicSegment,
-    PreparedClassicSubBand, PreparedClassicSubBandGroup, PreparedClassicSubBandGroupMember,
+    PreparedBandGroupMember, PreparedClassicSubBand, PreparedClassicSubBandGroup,
     PreparedDirectGrayscaleStep,
 };
 
 #[cfg(target_os = "macos")]
 struct ClassicGroupOwners {
-    members: Vec<PreparedClassicSubBandGroupMember>,
+    members: Vec<PreparedBandGroupMember>,
     jobs: Vec<J2kClassicCleanupBatchJob>,
     segments: Vec<J2kClassicSegment>,
     coded_data: Vec<u8>,
@@ -126,7 +126,7 @@ fn append_classic_group_sub_band(
     sub_band: &PreparedClassicSubBand,
     output_base: usize,
 ) -> Result<usize, Error> {
-    owners.members.push(PreparedClassicSubBandGroupMember {
+    owners.members.push(PreparedBandGroupMember {
         band_id: sub_band.band_id,
         offset_elements: output_base,
         window: sub_band.window(),

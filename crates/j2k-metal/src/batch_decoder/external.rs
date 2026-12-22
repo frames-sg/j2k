@@ -199,31 +199,81 @@ impl MetalBatchDecoder {
         &mut self,
         groups: impl IntoIterator<Item = (&'g PreparedBatchGroup, MetalImageDestination)>,
     ) -> Result<Vec<Result<SubmittedMetalGroupDecodeInto, MetalBatchGroupError>>, Error> {
+        self.submit_group_views_into(groups.into_iter().map(|(group, destination)| {
+            (
+                group.into(),
+                destination,
+                super::automatic_cpu_tier1_workers(group.options()),
+            )
+        }))
+    }
+
+    /// Submit several exact-operation groups into caller-owned Metal
+    /// allocations without waiting on the CPU.
+    ///
+    /// This is the operation-group counterpart of
+    /// [`Self::submit_prepared_groups_into`]. Results follow input group order;
+    /// non-fatal failures retain their operation indices.
+    #[doc(hidden)]
+    #[cfg(target_os = "macos")]
+    pub fn submit_operation_groups_into<'g>(
+        &mut self,
+        groups: impl IntoIterator<Item = (&'g j2k::PreparedDeviceOperationGroup, MetalImageDestination)>,
+    ) -> Result<Vec<Result<SubmittedMetalGroupDecodeInto, MetalBatchGroupError>>, Error> {
+        let automatic_cpu_workers = super::automatic_cpu_tier1_workers(self.options);
+        self.submit_group_views_into(
+            groups
+                .into_iter()
+                .map(|(group, destination)| (group.into(), destination, automatic_cpu_workers)),
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn submit_group_views_into<'g>(
+        &mut self,
+        groups: impl IntoIterator<
+            Item = (
+                ResidentGroupView<'g>,
+                MetalImageDestination,
+                Option<std::num::NonZeroUsize>,
+            ),
+        >,
+    ) -> Result<Vec<Result<SubmittedMetalGroupDecodeInto, MetalBatchGroupError>>, Error> {
         let groups = groups.into_iter();
         let mut budget =
             crate::batch_allocation::BatchMetadataBudget::new("J2K submitted external groups");
         let mut prepared = budget.try_vec(groups.size_hint().0, "J2K prepared external groups")?;
-        for (group, destination) in groups {
+        for (group, destination, automatic_cpu_workers) in groups {
             crate::batch_allocation::try_reserve_for_push(
                 &mut prepared,
                 "J2K prepared external groups",
             )?;
             prepared.push(
-                match self.prepare_external_group(
-                    group.into(),
-                    destination,
-                    super::automatic_cpu_tier1_workers(group.options()),
-                ) {
+                match group.check_cancelled().and_then(|()| {
+                    self.prepare_external_group(group, destination, automatic_cpu_workers)
+                }) {
                     Ok(external) => Ok(external),
                     Err(source) if source.session_is_unusable() => return Err(source),
-                    Err(source) => Err(MetalBatchGroupError::new(group, source)),
+                    Err(source) => Err(MetalBatchGroupError::for_sources(
+                        group.source_indices,
+                        source,
+                    )),
                 },
             );
         }
 
+        reject_cancelled_external_groups(&mut prepared, |_| true);
+
         // Budgeted groups decode first, a run at a time, before any other
         // group's command buffer holds its memory.
         let budgeted = self.decode_budgeted_external_groups(&prepared)?;
+
+        // Budgeted groups may run synchronously for a while. Recheck the
+        // still-uncommitted color and grayscale groups before their command
+        // buffers are built; completed budgeted work is already committed.
+        reject_cancelled_external_groups(&mut prepared, |external| {
+            !matches!(&external.plans, GroupPlans::Budgeted(_))
+        });
 
         let runtime = self.backend_session().runtime()?;
         let mut color = budget.try_vec(prepared.len(), "J2K submitted external color groups")?;
@@ -412,6 +462,30 @@ impl MetalBatchDecoder {
             completion: MetalBatchGroupCompletion::from_view(group)?,
             automatic_cpu_workers,
         })
+    }
+}
+
+/// Cancellation observed after allocation still stops the group before any
+/// command buffer is committed. Replacing the entry drops its destination.
+fn reject_cancelled_external_groups(
+    prepared: &mut [Result<ExternalGroup<'_>, MetalBatchGroupError>],
+    should_check: impl Fn(&ExternalGroup<'_>) -> bool,
+) {
+    for entry in prepared {
+        let cancellation = if let Ok(external) = entry.as_ref() {
+            if should_check(external) {
+                external.group.check_cancelled().err().map(|source| {
+                    MetalBatchGroupError::for_sources(external.group.source_indices, source)
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(error) = cancellation {
+            *entry = Err(error);
+        }
     }
 }
 

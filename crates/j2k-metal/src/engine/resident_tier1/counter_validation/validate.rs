@@ -11,6 +11,7 @@ use super::super::{
     J2kResidentClassicTier1TokenEmitReadback, J2kResidentEncodeStageStats, J2kTier1TokenSegment,
     ParallelIterator, CLASSIC_TIER1_TOKEN_SEGMENT_CAPACITY, J2K_ENCODE_STATUS_OK,
 };
+use super::counter_value;
 
 #[cfg(target_os = "macos")]
 pub(in crate::engine) fn compare_classic_tier1_symbol_plan_and_pass_plan_counters(
@@ -84,21 +85,9 @@ pub(in crate::engine) fn record_classic_tier1_token_emit_counters(
                 counter.detail,
             ));
         }
-        let mq_symbol_count =
-            usize::try_from(counter.mq_symbol_count).map_err(|_| Error::MetalKernel {
-                message: "J2K Metal classic Tier-1 token-emitter MQ count exceeds usize"
-                    .to_string(),
-            })?;
-        let raw_bit_count =
-            usize::try_from(counter.raw_bit_count).map_err(|_| Error::MetalKernel {
-                message: "J2K Metal classic Tier-1 token-emitter raw bit count exceeds usize"
-                    .to_string(),
-            })?;
-        let segment_count =
-            usize::try_from(counter.segment_count).map_err(|_| Error::MetalKernel {
-                message: "J2K Metal classic Tier-1 token-emitter segment count exceeds usize"
-                    .to_string(),
-            })?;
+        let mq_symbol_count = counter_value(counter.mq_symbol_count, "token-emitter MQ count")?;
+        let raw_bit_count = counter_value(counter.raw_bit_count, "token-emitter raw bit count")?;
+        let segment_count = counter_value(counter.segment_count, "token-emitter segment count")?;
         let token_bytes = mq_symbol_count
             .saturating_mul(6)
             .saturating_add(raw_bit_count)
@@ -123,15 +112,10 @@ pub(in crate::engine) fn record_classic_tier1_token_emit_counters(
         stage_stats.max_tier1_token_emit_segments_per_block = stage_stats
             .max_tier1_token_emit_segments_per_block
             .max(segment_count);
-        stage_stats.tier1_token_emit_mq_symbol_hash_xor ^= usize::try_from(counter.mq_symbol_hash)
-            .map_err(|_| Error::MetalKernel {
-                message: "J2K Metal classic Tier-1 token-emitter MQ hash exceeds usize".to_string(),
-            })?;
-        stage_stats.tier1_token_emit_raw_bit_hash_xor ^= usize::try_from(counter.raw_bit_hash)
-            .map_err(|_| Error::MetalKernel {
-                message: "J2K Metal classic Tier-1 token-emitter raw hash exceeds usize"
-                    .to_string(),
-            })?;
+        stage_stats.tier1_token_emit_mq_symbol_hash_xor ^=
+            counter_value(counter.mq_symbol_hash, "token-emitter MQ hash")?;
+        stage_stats.tier1_token_emit_raw_bit_hash_xor ^=
+            counter_value(counter.raw_bit_hash, "token-emitter raw hash")?;
     }
     Ok(())
 }
@@ -156,56 +140,7 @@ pub(in crate::engine) fn compare_classic_tier1_symbol_plan_and_token_emit_counte
         token_emit.count,
         "classic Tier-1 token-emit comparison counters",
     )?;
-    for (idx, (plan, emit)) in symbol_plan_counters
-        .iter()
-        .zip(token_emit_counters)
-        .enumerate()
-    {
-        let plan_values = [
-            plan.code,
-            plan.detail,
-            plan.coding_passes,
-            plan.missing_bit_planes,
-            plan.segment_count,
-            plan.mq_symbol_count,
-            plan.raw_bit_count,
-            plan.cleanup_mq_symbol_count,
-            plan.sigprop_mq_symbol_count,
-            plan.magref_mq_symbol_count,
-            plan.raw_sigprop_bit_count,
-            plan.raw_magref_bit_count,
-            plan.cleanup_sign_symbol_count,
-            plan.sigprop_sign_symbol_count,
-            plan.mq_symbol_hash,
-            plan.raw_bit_hash,
-        ];
-        let emit_values = [
-            emit.code,
-            emit.detail,
-            emit.coding_passes,
-            emit.missing_bit_planes,
-            emit.segment_count,
-            emit.mq_symbol_count,
-            emit.raw_bit_count,
-            emit.cleanup_mq_symbol_count,
-            emit.sigprop_mq_symbol_count,
-            emit.magref_mq_symbol_count,
-            emit.raw_sigprop_bit_count,
-            emit.raw_magref_bit_count,
-            emit.cleanup_sign_symbol_count,
-            emit.sigprop_sign_symbol_count,
-            emit.mq_symbol_hash,
-            emit.raw_bit_hash,
-        ];
-        if plan_values != emit_values {
-            return Err(Error::MetalKernel {
-                message: format!(
-                    "J2K Metal classic Tier-1 token-emitter diverged from symbol plan at block {idx}"
-                ),
-            });
-        }
-    }
-    Ok(())
+    compare_token_counters(&symbol_plan_counters, &token_emit_counters, "token-emitter")
 }
 
 #[cfg(target_os = "macos")]
@@ -220,9 +155,7 @@ pub(in crate::engine) fn validate_classic_tier1_split_token_emit_counters(
             message: "J2K Metal classic Tier-1 split-token readback has empty stride".to_string(),
         });
     }
-    let count = usize::try_from(readback.job_count).map_err(|_| Error::MetalKernel {
-        message: "J2K Metal classic Tier-1 split-token counter count exceeds usize".to_string(),
-    })?;
+    let count = counter_value(readback.job_count, "split-token counter count")?;
     let counters = checked_buffer_slice::<J2kClassicTier1SymbolPlanCounters>(
         &readback.counter_buffer,
         count,
@@ -245,9 +178,7 @@ pub(in crate::engine) fn compare_classic_tier1_symbol_plan_and_split_token_emit_
     symbol_plan: &J2kResidentClassicTier1SymbolPlanReadback,
     split_emit: &J2kResidentClassicTier1SplitTokenBuffers,
 ) -> Result<(), Error> {
-    let split_count = usize::try_from(split_emit.job_count).map_err(|_| Error::MetalKernel {
-        message: "J2K Metal classic Tier-1 split-token comparison count exceeds usize".to_string(),
-    })?;
+    let split_count = counter_value(split_emit.job_count, "split-token comparison count")?;
     if symbol_plan.count != split_count {
         return Err(Error::MetalKernel {
             message: "J2K Metal classic Tier-1 split-token comparison count mismatch".to_string(),
@@ -263,54 +194,28 @@ pub(in crate::engine) fn compare_classic_tier1_symbol_plan_and_split_token_emit_
         split_count,
         "classic Tier-1 split-token emit comparison counters",
     )?;
-    for (idx, (plan, emit)) in symbol_plan_counters
+    compare_token_counters(
+        &symbol_plan_counters,
+        &split_emit_counters,
+        "split-token emitter",
+    )
+}
+
+fn compare_token_counters(
+    planned: &[J2kClassicTier1SymbolPlanCounters],
+    emitted: &[J2kClassicTier1SymbolPlanCounters],
+    stage: &str,
+) -> Result<(), Error> {
+    if let Some(index) = planned
         .iter()
-        .zip(split_emit_counters)
-        .enumerate()
+        .zip(emitted)
+        .position(|(plan, emit)| plan != emit)
     {
-        let plan_values = [
-            plan.code,
-            plan.detail,
-            plan.coding_passes,
-            plan.missing_bit_planes,
-            plan.segment_count,
-            plan.mq_symbol_count,
-            plan.raw_bit_count,
-            plan.cleanup_mq_symbol_count,
-            plan.sigprop_mq_symbol_count,
-            plan.magref_mq_symbol_count,
-            plan.raw_sigprop_bit_count,
-            plan.raw_magref_bit_count,
-            plan.cleanup_sign_symbol_count,
-            plan.sigprop_sign_symbol_count,
-            plan.mq_symbol_hash,
-            plan.raw_bit_hash,
-        ];
-        let emit_values = [
-            emit.code,
-            emit.detail,
-            emit.coding_passes,
-            emit.missing_bit_planes,
-            emit.segment_count,
-            emit.mq_symbol_count,
-            emit.raw_bit_count,
-            emit.cleanup_mq_symbol_count,
-            emit.sigprop_mq_symbol_count,
-            emit.magref_mq_symbol_count,
-            emit.raw_sigprop_bit_count,
-            emit.raw_magref_bit_count,
-            emit.cleanup_sign_symbol_count,
-            emit.sigprop_sign_symbol_count,
-            emit.mq_symbol_hash,
-            emit.raw_bit_hash,
-        ];
-        if plan_values != emit_values {
-            return Err(Error::MetalKernel {
-                message: format!(
-                    "J2K Metal classic Tier-1 split-token emitter diverged from symbol plan at block {idx}"
-                ),
-            });
-        }
+        return Err(Error::MetalKernel {
+            message: format!(
+                "J2K Metal classic Tier-1 {stage} diverged from symbol plan at block {index}"
+            ),
+        });
     }
     Ok(())
 }
@@ -332,9 +237,7 @@ fn classic_tier1_token_pack_output_len(
             ),
         });
     }
-    let segment_count = usize::try_from(counter.segment_count).map_err(|_| Error::MetalKernel {
-        message: "J2K Metal classic Tier-1 token-pack segment count exceeds usize".to_string(),
-    })?;
+    let segment_count = counter_value(counter.segment_count, "token-pack segment count")?;
     if segment_count > CLASSIC_TIER1_TOKEN_SEGMENT_CAPACITY {
         return Err(Error::MetalKernel {
             message: "J2K Metal classic Tier-1 token-pack segment count exceeds capacity"

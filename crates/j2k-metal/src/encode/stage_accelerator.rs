@@ -393,6 +393,12 @@ impl MetalEncodeStageAccelerator {
         self.packetization_dispatches
     }
 
+    fn host_stage_enabled(&self, stage: MetalEncodeDispatchStages) -> bool {
+        self.dispatch_stages.contains(stage)
+            && !self.auto_host_output_force_cpu_fallback
+            && self.host_output_stage_supported()
+    }
+
     fn host_output_stage_supported(&self) -> bool {
         self.route_profile == MetalEncodeRouteProfile::Explicit || self.host_output_stages_enabled
     }
@@ -434,6 +440,22 @@ pub(super) fn metal_dispatch_option<T>(
         Err(crate::Error::MetalUnavailable) => Ok(None),
         Err(source) => Err(J2kEncodeStageError::backend("metal", operation, source)),
     }
+}
+
+#[cfg(target_os = "macos")]
+fn counted_dispatch<T>(
+    result: Result<T, crate::Error>,
+    operation: &'static str,
+    dispatched: bool,
+    counters: &mut [&mut usize],
+) -> J2kEncodeStageResult<Option<T>> {
+    let output = metal_dispatch_option(result, operation)?;
+    if output.is_some() && dispatched {
+        for counter in counters {
+            **counter = counter.saturating_add(1);
+        }
+    }
+    Ok(output)
 }
 
 /// Uploads `job`'s pixels through a pooled staging buffer, encodes the tile
@@ -546,12 +568,7 @@ impl J2kEncodeStageAccelerator for MetalEncodeStageAccelerator {
         job: J2kDeinterleaveToF32Job<'_>,
     ) -> J2kEncodeStageResult<Option<Vec<Vec<f32>>>> {
         self.deinterleave_attempts = self.deinterleave_attempts.saturating_add(1);
-        if !self
-            .dispatch_stages
-            .contains(MetalEncodeDispatchStages::DEINTERLEAVE)
-            || self.auto_host_output_force_cpu_fallback
-            || !self.host_output_stage_supported()
-        {
+        if !self.host_stage_enabled(MetalEncodeDispatchStages::DEINTERLEAVE) {
             let _ = job;
             return Ok(None);
         }
@@ -642,12 +659,7 @@ impl J2kEncodeStageAccelerator for MetalEncodeStageAccelerator {
 
     fn encode_forward_rct(&mut self, job: J2kForwardRctJob<'_>) -> J2kEncodeStageResult<bool> {
         self.forward_rct_attempts = self.forward_rct_attempts.saturating_add(1);
-        if !self
-            .dispatch_stages
-            .contains(MetalEncodeDispatchStages::FORWARD_RCT)
-            || self.auto_host_output_force_cpu_fallback
-            || !self.host_output_stage_supported()
-        {
+        if !self.host_stage_enabled(MetalEncodeDispatchStages::FORWARD_RCT) {
             let _ = job;
             return Ok(false);
         }
@@ -669,12 +681,7 @@ impl J2kEncodeStageAccelerator for MetalEncodeStageAccelerator {
 
     fn encode_forward_ict(&mut self, job: J2kForwardIctJob<'_>) -> J2kEncodeStageResult<bool> {
         self.forward_ict_attempts = self.forward_ict_attempts.saturating_add(1);
-        if !self
-            .dispatch_stages
-            .contains(MetalEncodeDispatchStages::FORWARD_ICT)
-            || self.auto_host_output_force_cpu_fallback
-            || !self.host_output_stage_supported()
-        {
+        if !self.host_stage_enabled(MetalEncodeDispatchStages::FORWARD_ICT) {
             let _ = job;
             return Ok(false);
         }
@@ -716,27 +723,13 @@ impl J2kEncodeStageAccelerator for MetalEncodeStageAccelerator {
         origin: (u32, u32),
     ) -> J2kEncodeStageResult<Option<J2kForwardDwt53Output>> {
         self.forward_dwt53_attempts = self.forward_dwt53_attempts.saturating_add(1);
-        if job.num_levels == 0 {
-            return Ok(None);
-        }
-        if self.auto_host_output_force_cpu_fallback {
-            let _ = job;
-            return Ok(None);
-        }
-        if !self.host_output_stage_supported() {
-            let _ = job;
-            return Ok(None);
-        }
-        if !self
-            .dispatch_stages
-            .contains(MetalEncodeDispatchStages::FORWARD_DWT53)
+        if job.num_levels == 0 || !self.host_stage_enabled(MetalEncodeDispatchStages::FORWARD_DWT53)
         {
-            let _ = job;
             return Ok(None);
         }
         #[cfg(target_os = "macos")]
         {
-            let output = metal_dispatch_option(
+            counted_dispatch(
                 compute::encode_forward_dwt53(
                     job.samples,
                     job.width,
@@ -745,11 +738,9 @@ impl J2kEncodeStageAccelerator for MetalEncodeStageAccelerator {
                     origin,
                 ),
                 "forward 5/3 DWT encode",
-            )?;
-            if output.is_some() {
-                self.forward_dwt53_dispatches = self.forward_dwt53_dispatches.saturating_add(1);
-            }
-            Ok(output)
+                true,
+                &mut [&mut self.forward_dwt53_dispatches],
+            )
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -771,27 +762,15 @@ impl J2kEncodeStageAccelerator for MetalEncodeStageAccelerator {
         origin: (u32, u32),
     ) -> J2kEncodeStageResult<Option<J2kForwardDwt97Output>> {
         self.forward_dwt97_attempts = self.forward_dwt97_attempts.saturating_add(1);
-        if job.num_levels == 0 || (job.width < 2 && job.height < 2) {
-            return Ok(None);
-        }
-        if self.auto_host_output_force_cpu_fallback {
-            let _ = job;
-            return Ok(None);
-        }
-        if !self.host_output_stage_supported() {
-            let _ = job;
-            return Ok(None);
-        }
-        if !self
-            .dispatch_stages
-            .contains(MetalEncodeDispatchStages::FORWARD_DWT97)
+        if job.num_levels == 0
+            || (job.width < 2 && job.height < 2)
+            || !self.host_stage_enabled(MetalEncodeDispatchStages::FORWARD_DWT97)
         {
-            let _ = job;
             return Ok(None);
         }
         #[cfg(target_os = "macos")]
         {
-            let output = metal_dispatch_option(
+            counted_dispatch(
                 compute::encode_forward_dwt97(
                     job.samples,
                     job.width,
@@ -800,11 +779,9 @@ impl J2kEncodeStageAccelerator for MetalEncodeStageAccelerator {
                     origin,
                 ),
                 "forward 9/7 DWT encode",
-            )?;
-            if output.is_some() {
-                self.forward_dwt97_dispatches = self.forward_dwt97_dispatches.saturating_add(1);
-            }
-            Ok(output)
+                true,
+                &mut [&mut self.forward_dwt97_dispatches],
+            )
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -818,12 +795,7 @@ impl J2kEncodeStageAccelerator for MetalEncodeStageAccelerator {
         job: J2kQuantizeSubbandJob<'_>,
     ) -> J2kEncodeStageResult<Option<Vec<i32>>> {
         self.quantize_subband_attempts = self.quantize_subband_attempts.saturating_add(1);
-        if !self
-            .dispatch_stages
-            .contains(MetalEncodeDispatchStages::QUANTIZE_SUBBAND)
-            || self.auto_host_output_force_cpu_fallback
-            || !self.host_output_stage_supported()
-        {
+        if !self.host_stage_enabled(MetalEncodeDispatchStages::QUANTIZE_SUBBAND) {
             let _ = job;
             return Ok(None);
         }
@@ -869,15 +841,12 @@ impl J2kEncodeStageAccelerator for MetalEncodeStageAccelerator {
         }
         #[cfg(target_os = "macos")]
         {
-            let encoded = metal_dispatch_option(
+            counted_dispatch(
                 compute::encode_classic_tier1_code_block(job),
                 "classic Tier-1 encode",
-            )?;
-            if encoded.is_some() {
-                self.tier1_code_block_dispatches =
-                    self.tier1_code_block_dispatches.saturating_add(1);
-            }
-            Ok(encoded)
+                true,
+                &mut [&mut self.tier1_code_block_dispatches],
+            )
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -900,15 +869,12 @@ impl J2kEncodeStageAccelerator for MetalEncodeStageAccelerator {
         }
         #[cfg(target_os = "macos")]
         {
-            let encoded = metal_dispatch_option(
+            counted_dispatch(
                 compute::encode_classic_tier1_code_blocks(jobs),
                 "classic Tier-1 batch encode",
-            )?;
-            if encoded.is_some() && !jobs.is_empty() {
-                self.tier1_code_block_dispatches =
-                    self.tier1_code_block_dispatches.saturating_add(1);
-            }
-            Ok(encoded)
+                !jobs.is_empty(),
+                &mut [&mut self.tier1_code_block_dispatches],
+            )
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -932,14 +898,12 @@ impl J2kEncodeStageAccelerator for MetalEncodeStageAccelerator {
         }
         #[cfg(target_os = "macos")]
         {
-            let encoded = metal_dispatch_option(
+            counted_dispatch(
                 compute::encode_ht_cleanup_code_block(job),
                 "HTJ2K code-block encode",
-            )?;
-            if encoded.is_some() {
-                self.ht_code_block_dispatches = self.ht_code_block_dispatches.saturating_add(1);
-            }
-            Ok(encoded)
+                true,
+                &mut [&mut self.ht_code_block_dispatches],
+            )
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -963,14 +927,12 @@ impl J2kEncodeStageAccelerator for MetalEncodeStageAccelerator {
         }
         #[cfg(target_os = "macos")]
         {
-            let encoded = metal_dispatch_option(
+            counted_dispatch(
                 compute::encode_ht_cleanup_code_blocks(jobs),
                 "HTJ2K code-block batch encode",
-            )?;
-            if encoded.is_some() && !jobs.is_empty() {
-                self.ht_code_block_dispatches = self.ht_code_block_dispatches.saturating_add(1);
-            }
-            Ok(encoded)
+                !jobs.is_empty(),
+                &mut [&mut self.ht_code_block_dispatches],
+            )
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -994,16 +956,15 @@ impl J2kEncodeStageAccelerator for MetalEncodeStageAccelerator {
         }
         #[cfg(target_os = "macos")]
         {
-            let encoded = metal_dispatch_option(
+            counted_dispatch(
                 compute::encode_ht_code_block_sets(jobs),
                 "HTJ2K candidate-set batch encode",
-            )?;
-            if encoded.is_some() && !jobs.is_empty() {
-                self.ht_code_block_dispatches = self.ht_code_block_dispatches.saturating_add(1);
-                self.ht_candidate_set_dispatches =
-                    self.ht_candidate_set_dispatches.saturating_add(1);
-            }
-            Ok(encoded)
+                !jobs.is_empty(),
+                &mut [
+                    &mut self.ht_code_block_dispatches,
+                    &mut self.ht_candidate_set_dispatches,
+                ],
+            )
         }
         #[cfg(not(target_os = "macos"))]
         {

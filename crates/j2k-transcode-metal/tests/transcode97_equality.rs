@@ -8,13 +8,17 @@
 //! Set `J2K_REQUIRE_METAL_RUNTIME=1` to fail instead of skipping when no
 //! Metal device is available.
 
+#[cfg(target_os = "macos")]
+use j2k_transcode::JpegToHtj2kOptions;
 use j2k_transcode::{
     JpegTileBatchInput, JpegToHtj2kError, JpegToHtj2kTranscoder, TranscodePrecision,
     TranscodeStageError,
 };
 use j2k_transcode_metal::MetalDctToWaveletStageAccelerator;
 #[cfg(target_os = "macos")]
-use j2k_transcode_test_support::transcode97_matrix::{matrix_jpegs, MatrixVariant};
+use j2k_transcode_test_support::transcode97_matrix::{
+    matrix_jpegs, matrix_options_for, ROUTE_VARIANTS,
+};
 use j2k_transcode_test_support::transcode97_matrix::{matrix_options, MATRIX_VARIANTS};
 
 #[cfg(target_os = "macos")]
@@ -30,8 +34,12 @@ fn explicit_metal_matches_cpu_bytes_for_the_matrix() {
     }
     let mut transcoder = JpegToHtj2kTranscoder::default();
     for jpeg in matrix_jpegs() {
-        for variant in MATRIX_VARIANTS {
-            let options = matrix_options(variant);
+        for variant in MATRIX_VARIANTS.into_iter().chain(ROUTE_VARIANTS) {
+            // Route variants the encoder takes for no JPEG of this kind (an
+            // explicit tile with subsampled components) are skipped.
+            let Some(options) = matrix_options_for(variant, &jpeg.bytes) else {
+                continue;
+            };
             let cpu = transcoder
                 .transcode(&jpeg.bytes, &options)
                 .unwrap_or_else(|error| panic!("CPU {} / {}: {error}", jpeg.name, variant.name))
@@ -62,7 +70,8 @@ fn explicit_metal_matches_cpu_bytes_for_the_matrix() {
                 jpeg.name, variant.name
             );
 
-            assert_metal_batch_matches(&mut transcoder, &jpeg.bytes, variant, &cpu, jpeg.name);
+            let context = format!("{} / {}", jpeg.name, variant.name);
+            assert_metal_batch_matches(&mut transcoder, &jpeg.bytes, &options, &cpu, &context);
         }
     }
 }
@@ -71,28 +80,24 @@ fn explicit_metal_matches_cpu_bytes_for_the_matrix() {
 fn assert_metal_batch_matches(
     transcoder: &mut JpegToHtj2kTranscoder,
     bytes: &[u8],
-    variant: MatrixVariant,
+    options: &JpegToHtj2kOptions,
     cpu: &[u8],
-    name: &str,
+    context: &str,
 ) {
-    let options = matrix_options(variant);
     let tiles = [JpegTileBatchInput { bytes }; 3];
     let mut accelerator = MetalDctToWaveletStageAccelerator::new_explicit();
     let batch = transcoder
-        .transcode_batch_with_accelerator(&tiles, &options, &mut accelerator)
-        .unwrap_or_else(|error| panic!("Metal batch {name} / {}: {error}", variant.name));
+        .transcode_batch_with_accelerator(&tiles, options, &mut accelerator)
+        .unwrap_or_else(|error| panic!("Metal batch {context}: {error}"));
     assert!(
         batch.report.timings.accelerator_work_observed(),
-        "Metal batch {name} / {} did not dispatch",
-        variant.name
+        "Metal batch {context} did not dispatch"
     );
     for tile in batch.tiles {
-        let tile = tile
-            .unwrap_or_else(|error| panic!("Metal batch tile {name} / {}: {error}", variant.name));
+        let tile = tile.unwrap_or_else(|error| panic!("Metal batch tile {context}: {error}"));
         assert_eq!(
             tile.codestream, cpu,
-            "Metal batch bytes differ from CPU for {name} / {}",
-            variant.name
+            "Metal batch bytes differ from CPU for {context}"
         );
     }
 }

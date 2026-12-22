@@ -21,8 +21,8 @@ use objc2_metal::{MTLPixelFormat, MTLResourceOptions};
 #[cfg(target_os = "macos")]
 pub(crate) use crate::abi::{
     JpegBaselineEncodeHuffmanTable, JpegBaselineEncodeParams, JpegBaselineEncodeStatus,
-    JpegBaselineEntropyEncodeBatchJob, JpegBaselineEntropyEncodeJob, JpegDecodeStatus,
-    JpegEntropyCheckpointHost, JpegFast420BatchParams, JpegFast420Params, JpegFast420ScaledParams,
+    JpegBaselineEntropyEncodeJob, JpegDecodeStatus, JpegEntropyCheckpointHost,
+    JpegFast420BatchParams, JpegFast420Params, JpegFast420ScaledParams,
     JpegFast420TextureBatchParams, JpegFast420WindowedPackParams, JpegFast444Params,
     JpegFast444ScaledParams, JpegFast444TextureBatchParams, JpegFastRegionScaledBatchParams,
     JpegPackParams, JpegRgb8ToRgbaTextureParams, JpegTexturePackBatchParams,
@@ -51,6 +51,8 @@ mod batch_support;
 mod command;
 #[cfg(target_os = "macos")]
 pub(crate) mod encode;
+mod entropy_decode;
+mod fast444_plan;
 mod fast_packets;
 #[cfg(target_os = "macos")]
 pub(crate) mod hybrid;
@@ -83,11 +85,9 @@ pub(crate) mod viewport_compose;
 use self::batch_full::try_decode_fast_subsampled_full_rgb_batch_to_surfaces_with_mode_and_output;
 #[cfg(target_os = "macos")]
 use self::batch_full::{
-    try_decode_fast444_full_rgb_batch_to_surfaces,
-    try_decode_fast444_full_rgb_batch_to_surfaces_into_output,
+    try_decode_fast444_full_rgb_batch_to_surfaces_with_output,
     try_decode_fast444_full_rgba_batch_to_textures,
     try_decode_fast_subsampled_full_rgb_batch_to_surfaces,
-    try_decode_fast_subsampled_full_rgb_batch_to_surfaces_into_output,
     try_decode_fast_subsampled_full_rgba_batch_to_textures,
 };
 use self::batch_plan::{
@@ -96,14 +96,10 @@ use self::batch_plan::{
 };
 #[cfg(target_os = "macos")]
 use self::batch_region::{
-    try_decode_fast420_region_scaled_rgb_batch_to_surfaces,
-    try_decode_fast420_region_scaled_rgb_batch_to_surfaces_into_output,
+    try_decode_fast420_region_scaled_rgb_batch_to_surfaces_with_output,
     try_decode_fast420_region_scaled_rgba_batch_to_textures,
-    try_decode_fast422_region_scaled_rgb_batch_to_surfaces,
-    try_decode_fast422_region_scaled_rgb_batch_to_surfaces_into_output,
+    try_decode_fast422_region_scaled_rgb_batch_to_surfaces_with_output,
     try_decode_fast422_region_scaled_rgba_batch_to_textures,
-    try_decode_fast444_region_scaled_rgb_batch_to_surfaces,
-    try_decode_fast444_region_scaled_rgb_batch_to_surfaces_into_output,
     try_decode_fast444_region_scaled_rgba_batch_to_textures,
     try_decode_fast_subsampled_region_scaled_rgb_batch_to_surfaces_with_output,
     try_decode_repeated_region_scaled_batch_to_surfaces,
@@ -119,14 +115,15 @@ use self::batch_support::{
 #[cfg(all(test, target_os = "macos"))]
 use self::batch_support::{fast420_batch_timing_value_enabled, fast420_batch_timing_value_mode};
 use self::fast_packets::{
-    checked_entropy_segment_count, entropy_checkpoints_buffer, entropy_decode_thread_count,
-    fast444_params, fast444_region_params, fast444_scaled_params, fast444_scaled_region_params,
-    fast_subsampled_full_mcu_scaled_window, fast_subsampled_full_mcu_window,
-    fast_subsampled_params, fast_subsampled_region_params, fast_subsampled_scaled_params,
-    fast_subsampled_scaled_region_params, fast_subsampled_windowed_pack_params_for_dims,
-    mcu_range_for_rect, restart_offsets_buffer, restart_work_for_mcu_range, FastRegionScaledMetal,
+    entropy_checkpoints_buffer, entropy_decode_thread_count, fast444_params, fast444_region_params,
+    fast444_scaled_params, fast444_scaled_region_params, fast_subsampled_full_mcu_scaled_window,
+    fast_subsampled_full_mcu_window, fast_subsampled_params, fast_subsampled_region_params,
+    fast_subsampled_scaled_params, fast_subsampled_scaled_region_params,
+    fast_subsampled_windowed_pack_params_for_dims, restart_offsets_buffer, FastRegionScaledMetal,
     FastScratchKeys, FastSubsampledMetal, FastSubsampledPacket, FastTextureRepairCtx,
 };
+#[cfg(test)]
+use self::fast_packets::{mcu_range_for_rect, restart_work_for_mcu_range};
 #[cfg(all(test, target_os = "macos"))]
 use self::kernel_helpers::choose_1d_threadgroup_width;
 #[cfg(target_os = "macos")]

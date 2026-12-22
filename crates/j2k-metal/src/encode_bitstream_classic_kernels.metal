@@ -33,14 +33,7 @@ inline void j2k_encode_classic_code_blocks_dispatch(
         return;
     }
     const J2kClassicEncodeBatchJob job = jobs[gid];
-    J2kClassicEncodeParams params;
-    params.width = job.width;
-    params.height = job.height;
-    params.sub_band_type = job.sub_band_type;
-    params.total_bitplanes = job.total_bitplanes;
-    params.style_flags = job.style_flags;
-    params.output_capacity = job.output_capacity;
-    params.segment_capacity = job.segment_capacity;
+    J2kClassicEncodeParams params = j2k_classic_encode_params(job);
 
     device const int *job_coefficients = coefficients + job.coefficient_offset;
     device uchar *job_out = out + job.output_offset;

@@ -92,5 +92,5 @@ pub(crate) use self::types::{
     J2kPendingResidentLosslessCodestreamBatch, J2kPreparedLosslessDeviceCodeBlocks,
     J2kResidentHtEncodedBlock, J2kResidentLosslessHtCodeBlocks, J2kResidentLosslessTier1CodeBlocks,
     J2kResidentPacketizationEncodeJob, J2kResidentPacketizationResolution,
-    J2kResidentPacketizationSubband, ResidentLosslessTier1Metal,
+    J2kResidentPacketizationSubband, ResidentLosslessTier1Metal, ResidentTier1Buffers,
 };

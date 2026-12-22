@@ -5,10 +5,8 @@ use std::mem::size_of;
 
 use crate::metal_types::Buffer;
 
-use crate::engine::direct_grayscale_execute::extend_preallocated_retained_buffers;
-
 use super::super::direct_roi::{checked_f32_span, BandRequiredRegion};
-use super::super::{DirectScratchBuffer, DirectStatusCheck, Error, J2kDirectBandId};
+use super::super::{Error, J2kDirectBandId};
 
 #[derive(Clone)]
 pub(in super::super) struct DirectBandSlice {
@@ -102,21 +100,6 @@ pub(super) fn allocate_preflighted_direct_band_sets(
             .push(budget.try_vec(band_capacity, "J2K Metal repeated grayscale band metadata")?);
     }
     Ok(band_sets)
-}
-
-pub(super) fn retain_metal_tier1_output(
-    output: DirectScratchBuffer,
-    buffers: Vec<Buffer>,
-    status_check: DirectStatusCheck,
-    retained_buffers: &mut Vec<Buffer>,
-    status_checks: &mut Vec<DirectStatusCheck>,
-    scratch_buffers: &mut Vec<DirectScratchBuffer>,
-) -> Result<Buffer, Error> {
-    extend_preallocated_retained_buffers(retained_buffers, buffers)?;
-    status_checks.push(status_check);
-    let buffer = output.buffer.clone();
-    scratch_buffers.push(output);
-    Ok(buffer)
 }
 
 pub(in super::super) fn lookup_direct_band_slice_entry(

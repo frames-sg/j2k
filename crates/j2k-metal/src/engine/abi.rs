@@ -247,34 +247,25 @@ pub(crate) struct J2kIdwtSingleDecompositionParams {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct J2kRepeatedIdwtSingleDecompositionParams {
-    pub(crate) x0: u32,
-    pub(crate) y0: u32,
-    pub(crate) output_x: u32,
-    pub(crate) output_y: u32,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) ll_x: u32,
-    pub(crate) ll_y: u32,
-    pub(crate) ll_width: u32,
-    pub(crate) ll_height: u32,
-    pub(crate) hl_x: u32,
-    pub(crate) hl_y: u32,
-    pub(crate) hl_width: u32,
-    pub(crate) hl_height: u32,
-    pub(crate) lh_x: u32,
-    pub(crate) lh_y: u32,
-    pub(crate) lh_width: u32,
-    pub(crate) lh_height: u32,
-    pub(crate) hh_x: u32,
-    pub(crate) hh_y: u32,
-    pub(crate) hh_width: u32,
-    pub(crate) hh_height: u32,
+    /// The shader reads the single-image geometry before the per-band strides.
+    pub(crate) geometry: J2kIdwtSingleDecompositionParams,
     pub(crate) ll_instance_stride: u32,
     pub(crate) hl_instance_stride: u32,
     pub(crate) lh_instance_stride: u32,
     pub(crate) hh_instance_stride: u32,
     pub(crate) batch_count: u32,
 }
+
+#[cfg(target_os = "macos")]
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(size_of::<J2kIdwtSingleDecompositionParams>() == 22 * size_of::<u32>());
+    assert!(
+        offset_of!(J2kRepeatedIdwtSingleDecompositionParams, ll_instance_stride)
+            == size_of::<J2kIdwtSingleDecompositionParams>()
+    );
+    assert!(size_of::<J2kRepeatedIdwtSingleDecompositionParams>() == 27 * size_of::<u32>());
+};
 
 /// One lifting step of the original per-step 9/7 kernels, now used only by
 /// the full-grid reference oracle in the lifting parity tests.
@@ -777,7 +768,7 @@ pub(crate) struct J2kClassicTier1DensityCounters {
 
 #[cfg(target_os = "macos")]
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct J2kClassicTier1SymbolPlanCounters {
     pub(crate) code: u32,
     pub(crate) detail: u32,

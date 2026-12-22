@@ -1,59 +1,44 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-struct J2kIdwtSingleDecompositionParams {
-    uint x0;
-    uint y0;
-    uint output_x;
-    uint output_y;
-    uint width;
-    uint height;
-    uint ll_x;
-    uint ll_y;
-    uint ll_width;
-    uint ll_height;
-    uint hl_x;
-    uint hl_y;
-    uint hl_width;
-    uint hl_height;
-    uint lh_x;
-    uint lh_y;
-    uint lh_width;
-    uint lh_height;
-    uint hh_x;
-    uint hh_y;
-    uint hh_width;
+// Shared register layout for one level, used by both dispatch ABIs.
+#define J2K_IDWT_GEOMETRY_FIELDS \
+    uint x0; \
+    uint y0; \
+    uint output_x; \
+    uint output_y; \
+    uint width; \
+    uint height; \
+    uint ll_x; \
+    uint ll_y; \
+    uint ll_width; \
+    uint ll_height; \
+    uint hl_x; \
+    uint hl_y; \
+    uint hl_width; \
+    uint hl_height; \
+    uint lh_x; \
+    uint lh_y; \
+    uint lh_width; \
+    uint lh_height; \
+    uint hh_x; \
+    uint hh_y; \
+    uint hh_width; \
     uint hh_height;
+
+struct J2kIdwtSingleDecompositionParams {
+    J2K_IDWT_GEOMETRY_FIELDS
 };
 
 struct J2kRepeatedIdwtSingleDecompositionParams {
-    uint x0;
-    uint y0;
-    uint output_x;
-    uint output_y;
-    uint width;
-    uint height;
-    uint ll_x;
-    uint ll_y;
-    uint ll_width;
-    uint ll_height;
-    uint hl_x;
-    uint hl_y;
-    uint hl_width;
-    uint hl_height;
-    uint lh_x;
-    uint lh_y;
-    uint lh_width;
-    uint lh_height;
-    uint hh_x;
-    uint hh_y;
-    uint hh_width;
-    uint hh_height;
+    J2K_IDWT_GEOMETRY_FIELDS
     uint ll_instance_stride;
     uint hl_instance_stride;
     uint lh_instance_stride;
     uint hh_instance_stride;
     uint batch_count;
 };
+
+#undef J2K_IDWT_GEOMETRY_FIELDS
 
 inline uint ceil_div2_u32(uint value) {
     return (value + 1u) >> 1u;
@@ -320,6 +305,54 @@ kernel void j2k_idwt_irreversible97_interleave_horizontal_scale_batched(
     out[out_idx] = sample;
 }
 
+inline void j2k_reconstruct_horizontal_53(device float *row_ptr, uint width, uint origin) {
+    if (width == 1u) {
+        if ((origin & 1u) != 0u) {
+            row_ptr[0] = reversible53_lone_sample(row_ptr[0]);
+        }
+        return;
+    }
+
+    const uint first_even_x = origin & 1u;
+    const uint first_odd_x = 1u - first_even_x;
+
+    if (first_even_x == 0u) {
+        const uint left = periodic_symmetric_extension_left_u32(0u, 1u);
+        const uint right = periodic_symmetric_extension_right_u32(0u, 1u, width);
+        row_ptr[0] = reversible53_predict(row_ptr[0], row_ptr[left], row_ptr[right]);
+    }
+
+    const uint even_middle_start = first_even_x == 0u ? 2u : 1u;
+    for (uint x = even_middle_start; x + 1u < width; x += 2u) {
+        row_ptr[x] = reversible53_predict(row_ptr[x], row_ptr[x - 1u], row_ptr[x + 1u]);
+    }
+
+    if (((width - 1u) & 1u) == first_even_x) {
+        const uint x = width - 1u;
+        const uint left = periodic_symmetric_extension_left_u32(x, 1u);
+        const uint right = periodic_symmetric_extension_right_u32(x, 1u, width);
+        row_ptr[x] = reversible53_predict(row_ptr[x], row_ptr[left], row_ptr[right]);
+    }
+
+    if (first_odd_x == 0u) {
+        const uint left = periodic_symmetric_extension_left_u32(0u, 1u);
+        const uint right = periodic_symmetric_extension_right_u32(0u, 1u, width);
+        row_ptr[0] = reversible53_update(row_ptr[0], row_ptr[left], row_ptr[right]);
+    }
+
+    const uint odd_middle_start = first_odd_x == 0u ? 2u : 1u;
+    for (uint x = odd_middle_start; x + 1u < width; x += 2u) {
+        row_ptr[x] = reversible53_update(row_ptr[x], row_ptr[x - 1u], row_ptr[x + 1u]);
+    }
+
+    if (((width - 1u) & 1u) == first_odd_x) {
+        const uint x = width - 1u;
+        const uint left = periodic_symmetric_extension_left_u32(x, 1u);
+        const uint right = periodic_symmetric_extension_right_u32(x, 1u, width);
+        row_ptr[x] = reversible53_update(row_ptr[x], row_ptr[left], row_ptr[right]);
+    }
+}
+
 kernel void j2k_idwt_reversible53_horizontal_pass(
     device float *out [[buffer(0)]],
     constant J2kIdwtSingleDecompositionParams &params [[buffer(1)]],
@@ -331,51 +364,7 @@ kernel void j2k_idwt_reversible53_horizontal_pass(
 
     device float *row_ptr = out + gid * params.width;
 
-    if (params.width == 1u) {
-        if (((params.x0 + params.output_x) & 1u) != 0u) {
-            row_ptr[0] = reversible53_lone_sample(row_ptr[0]);
-        }
-        return;
-    }
-
-    const uint first_even_x = (params.x0 + params.output_x) & 1u;
-    const uint first_odd_x = 1u - first_even_x;
-
-    if (first_even_x == 0u) {
-        const uint left = periodic_symmetric_extension_left_u32(0u, 1u);
-        const uint right = periodic_symmetric_extension_right_u32(0u, 1u, params.width);
-        row_ptr[0] = reversible53_predict(row_ptr[0], row_ptr[left], row_ptr[right]);
-    }
-
-    const uint even_middle_start = first_even_x == 0u ? 2u : 1u;
-    for (uint x = even_middle_start; x + 1u < params.width; x += 2u) {
-        row_ptr[x] = reversible53_predict(row_ptr[x], row_ptr[x - 1u], row_ptr[x + 1u]);
-    }
-
-    if (((params.width - 1u) & 1u) == first_even_x) {
-        const uint x = params.width - 1u;
-        const uint left = periodic_symmetric_extension_left_u32(x, 1u);
-        const uint right = periodic_symmetric_extension_right_u32(x, 1u, params.width);
-        row_ptr[x] = reversible53_predict(row_ptr[x], row_ptr[left], row_ptr[right]);
-    }
-
-    if (first_odd_x == 0u) {
-        const uint left = periodic_symmetric_extension_left_u32(0u, 1u);
-        const uint right = periodic_symmetric_extension_right_u32(0u, 1u, params.width);
-        row_ptr[0] = reversible53_update(row_ptr[0], row_ptr[left], row_ptr[right]);
-    }
-
-    const uint odd_middle_start = first_odd_x == 0u ? 2u : 1u;
-    for (uint x = odd_middle_start; x + 1u < params.width; x += 2u) {
-        row_ptr[x] = reversible53_update(row_ptr[x], row_ptr[x - 1u], row_ptr[x + 1u]);
-    }
-
-    if (((params.width - 1u) & 1u) == first_odd_x) {
-        const uint x = params.width - 1u;
-        const uint left = periodic_symmetric_extension_left_u32(x, 1u);
-        const uint right = periodic_symmetric_extension_right_u32(x, 1u, params.width);
-        row_ptr[x] = reversible53_update(row_ptr[x], row_ptr[left], row_ptr[right]);
-    }
+    j2k_reconstruct_horizontal_53(row_ptr, params.width, params.x0 + params.output_x);
 }
 
 kernel void j2k_idwt_reversible53_horizontal_pass_batched(
@@ -390,51 +379,7 @@ kernel void j2k_idwt_reversible53_horizontal_pass_batched(
     const uint plane_len = params.width * params.height;
     device float *row_ptr = out + gid.y * plane_len + gid.x * params.width;
 
-    if (params.width == 1u) {
-        if (((params.x0 + params.output_x) & 1u) != 0u) {
-            row_ptr[0] = reversible53_lone_sample(row_ptr[0]);
-        }
-        return;
-    }
-
-    const uint first_even_x = (params.x0 + params.output_x) & 1u;
-    const uint first_odd_x = 1u - first_even_x;
-
-    if (first_even_x == 0u) {
-        const uint left = periodic_symmetric_extension_left_u32(0u, 1u);
-        const uint right = periodic_symmetric_extension_right_u32(0u, 1u, params.width);
-        row_ptr[0] = reversible53_predict(row_ptr[0], row_ptr[left], row_ptr[right]);
-    }
-
-    const uint even_middle_start = first_even_x == 0u ? 2u : 1u;
-    for (uint x = even_middle_start; x + 1u < params.width; x += 2u) {
-        row_ptr[x] = reversible53_predict(row_ptr[x], row_ptr[x - 1u], row_ptr[x + 1u]);
-    }
-
-    if (((params.width - 1u) & 1u) == first_even_x) {
-        const uint x = params.width - 1u;
-        const uint left = periodic_symmetric_extension_left_u32(x, 1u);
-        const uint right = periodic_symmetric_extension_right_u32(x, 1u, params.width);
-        row_ptr[x] = reversible53_predict(row_ptr[x], row_ptr[left], row_ptr[right]);
-    }
-
-    if (first_odd_x == 0u) {
-        const uint left = periodic_symmetric_extension_left_u32(0u, 1u);
-        const uint right = periodic_symmetric_extension_right_u32(0u, 1u, params.width);
-        row_ptr[0] = reversible53_update(row_ptr[0], row_ptr[left], row_ptr[right]);
-    }
-
-    const uint odd_middle_start = first_odd_x == 0u ? 2u : 1u;
-    for (uint x = odd_middle_start; x + 1u < params.width; x += 2u) {
-        row_ptr[x] = reversible53_update(row_ptr[x], row_ptr[x - 1u], row_ptr[x + 1u]);
-    }
-
-    if (((params.width - 1u) & 1u) == first_odd_x) {
-        const uint x = params.width - 1u;
-        const uint left = periodic_symmetric_extension_left_u32(x, 1u);
-        const uint right = periodic_symmetric_extension_right_u32(x, 1u, params.width);
-        row_ptr[x] = reversible53_update(row_ptr[x], row_ptr[left], row_ptr[right]);
-    }
+    j2k_reconstruct_horizontal_53(row_ptr, params.width, params.x0 + params.output_x);
 }
 
 kernel void j2k_idwt_reversible53_vertical_pass(

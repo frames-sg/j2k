@@ -8,30 +8,6 @@ use super::super::{
 use super::texture::try_decode_fast_subsampled_full_rgba_batch_to_textures;
 
 #[cfg(target_os = "macos")]
-pub(in crate::compute) fn try_decode_fast444_full_rgb_batch_to_surfaces(
-    runtime: &MetalRuntime,
-    requests: &[batch::QueuedRequest],
-    packets: &[BatchedFastPacket<'_>],
-) -> Result<Option<Vec<Result<Surface, Error>>>, Error> {
-    try_decode_fast444_full_rgb_batch_to_surfaces_with_output(runtime, requests, packets, None)
-}
-
-#[cfg(target_os = "macos")]
-pub(in crate::compute) fn try_decode_fast444_full_rgb_batch_to_surfaces_into_output(
-    runtime: &MetalRuntime,
-    requests: &[batch::QueuedRequest],
-    packets: &[BatchedFastPacket<'_>],
-    output: &crate::MetalBatchOutputBuffer,
-) -> Result<Option<Vec<Result<Surface, Error>>>, Error> {
-    try_decode_fast444_full_rgb_batch_to_surfaces_with_output(
-        runtime,
-        requests,
-        packets,
-        Some(output),
-    )
-}
-
-#[cfg(target_os = "macos")]
 fn fast444_full_region_scaled_requests(
     requests: &[batch::QueuedRequest],
     packets: &[BatchedFastPacket<'_>],
@@ -64,7 +40,7 @@ fn fast444_full_region_scaled_requests(
 }
 
 #[cfg(target_os = "macos")]
-fn try_decode_fast444_full_rgb_batch_to_surfaces_with_output(
+pub(in crate::compute) fn try_decode_fast444_full_rgb_batch_to_surfaces_with_output(
     runtime: &MetalRuntime,
     requests: &[batch::QueuedRequest],
     packets: &[BatchedFastPacket<'_>],

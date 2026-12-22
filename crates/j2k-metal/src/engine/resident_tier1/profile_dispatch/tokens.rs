@@ -31,92 +31,14 @@ pub(in crate::engine) fn dispatch_classic_tier1_split_token_emit_for_cpu_pack(
         });
     }
 
-    let counter_bytes = tier1_jobs
-        .len()
-        .max(1)
-        .checked_mul(size_of::<J2kClassicTier1SymbolPlanCounters>())
-        .ok_or_else(|| Error::MetalKernel {
-            message: "J2K Metal classic split-token counter size overflow".to_string(),
-        })?;
-    let counter_buffer = new_shared_buffer(&runtime.device, counter_bytes)?;
-    let mq_token_buffer_len = tier1_jobs
-        .len()
-        .max(1)
-        .checked_mul(CLASSIC_TIER1_TOKEN_ARENA_BYTES)
-        .ok_or_else(|| Error::MetalKernel {
-            message: "J2K Metal classic split-token MQ buffer size overflow".to_string(),
-        })?;
-    let mq_token_buffer = new_shared_buffer(&runtime.device, mq_token_buffer_len)?;
-    let raw_token_buffer_len = tier1_jobs
-        .len()
-        .max(1)
-        .checked_mul(CLASSIC_TIER1_TOKEN_ARENA_BYTES)
-        .ok_or_else(|| Error::MetalKernel {
-            message: "J2K Metal classic split-token raw buffer size overflow".to_string(),
-        })?;
-    let raw_token_buffer = new_shared_buffer(&runtime.device, raw_token_buffer_len)?;
-    let segment_buffer_len = tier1_jobs
-        .len()
-        .max(1)
-        .checked_mul(CLASSIC_TIER1_TOKEN_SEGMENT_CAPACITY)
-        .and_then(|count| count.checked_mul(size_of::<J2kClassicTier1TokenSegment>()))
-        .ok_or_else(|| Error::MetalKernel {
-            message: "J2K Metal classic split-token segment buffer size overflow".to_string(),
-        })?;
-    let segment_buffer = new_shared_buffer(&runtime.device, segment_buffer_len)?;
-    let job_count = u32::try_from(tier1_jobs.len()).map_err(|_| Error::MetalKernel {
-        message: "J2K Metal classic split-token job count exceeds u32".to_string(),
-    })?;
-    let mq_token_stride_bytes =
-        u32::try_from(CLASSIC_TIER1_TOKEN_ARENA_BYTES).map_err(|_| Error::MetalKernel {
-            message: "J2K Metal classic split-token MQ arena stride exceeds u32".to_string(),
-        })?;
-    let raw_token_stride_bytes =
-        u32::try_from(CLASSIC_TIER1_TOKEN_ARENA_BYTES).map_err(|_| Error::MetalKernel {
-            message: "J2K Metal classic split-token raw arena stride exceeds u32".to_string(),
-        })?;
-    let token_segment_stride =
-        u32::try_from(CLASSIC_TIER1_TOKEN_SEGMENT_CAPACITY).map_err(|_| Error::MetalKernel {
-            message: "J2K Metal classic split-token segment stride exceeds u32".to_string(),
-        })?;
-
-    let encoder = new_compute_command_encoder(command_buffer)?;
-    label_compute_encoder(&encoder, "J2K classic Tier-1 split token emit");
-    encoder.setComputePipelineState(&runtime.profile()?.split_token_emit);
-    encoder.set_buffer(0, Some(coefficient_buffer), 0);
-    encoder.set_buffer(1, Some(tier1_job_buffer), 0);
-    encoder.set_buffer(2, Some(&counter_buffer), 0);
-    encoder.set_buffer(3, Some(&mq_token_buffer), 0);
-    encoder.set_buffer(4, Some(&raw_token_buffer), 0);
-    encoder.set_buffer(5, Some(&segment_buffer), 0);
-    encoder.set_bytes::<u32>(6, &mq_token_stride_bytes);
-    encoder.set_bytes::<u32>(7, &raw_token_stride_bytes);
-    encoder.set_bytes::<u32>(8, &token_segment_stride);
-    encoder.set_bytes::<u32>(9, &job_count);
-    encoder.dispatch_threads(
-        j2k_metal_support::mtl_size(u64::from(job_count), 1, 1),
-        j2k_metal_support::mtl_size(
-            runtime
-                .profile()?
-                .split_token_emit
-                .threadExecutionWidth()
-                .max(1) as u64,
-            1,
-            1,
-        ),
-    );
-    encoder.endEncoding();
-
-    Ok(J2kResidentClassicTier1SplitTokenBuffers {
-        counter_buffer,
-        mq_token_buffer,
-        raw_token_buffer,
-        segment_buffer,
-        job_count,
-        mq_token_stride_bytes,
-        raw_token_stride_bytes,
-        token_segment_stride,
-    })
+    dispatch_split_tokens(
+        runtime,
+        command_buffer,
+        coefficient_buffer,
+        tier1_job_buffer,
+        tier1_jobs.len(),
+        SplitTokenStorage::Cpu,
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -141,10 +63,6 @@ pub(in crate::engine) fn dispatch_classic_tier1_split_token_emit_profile(
 }
 
 #[cfg(target_os = "macos")]
-#[expect(
-    clippy::too_many_lines,
-    reason = "profile dispatch keeps Metal bindings and retained buffers in ABI order"
-)]
 pub(in crate::engine) fn dispatch_classic_tier1_split_token_emit_for_gpu_pack(
     runtime: &MetalRuntime,
     command_buffer: &CommandBufferRef,
@@ -164,67 +82,75 @@ pub(in crate::engine) fn dispatch_classic_tier1_split_token_emit_for_gpu_pack(
         test_counters::record_classic_split_mq_byte_gpu_token_pack_dispatch();
     }
 
-    let counter_buffer = take_recyclable_private_buffer(
+    dispatch_split_tokens(
         runtime,
-        tier1_jobs
-            .len()
-            .max(1)
-            .checked_mul(size_of::<J2kClassicTier1SymbolPlanCounters>())
-            .ok_or_else(|| Error::MetalKernel {
-                message: "J2K Metal classic split GPU token counter buffer size overflow"
-                    .to_string(),
-            })?,
-        recyclable_private_buffers,
-    )?;
-    let mq_token_arena_bytes = if use_mq_byte_emit {
+        command_buffer,
+        coefficient_buffer,
+        tier1_job_buffer,
+        tier1_jobs.len(),
+        SplitTokenStorage::Gpu {
+            pool: recyclable_private_buffers,
+            mq_bytes: use_mq_byte_emit,
+        },
+    )
+}
+
+enum SplitTokenStorage<'a> {
+    Cpu,
+    Gpu {
+        pool: &'a mut Vec<crate::buffer_pool::PooledBuffer>,
+        mq_bytes: bool,
+    },
+}
+
+fn dispatch_split_tokens(
+    runtime: &MetalRuntime,
+    command_buffer: &CommandBufferRef,
+    coefficient_buffer: &Buffer,
+    tier1_job_buffer: &Buffer,
+    count: usize,
+    mut storage: SplitTokenStorage<'_>,
+) -> Result<J2kResidentClassicTier1SplitTokenBuffers, Error> {
+    let (stage, counter_name) = match storage {
+        SplitTokenStorage::Cpu => ("split-token", "counter"),
+        SplitTokenStorage::Gpu { .. } => ("split GPU token", "counter buffer"),
+    };
+    let use_mq_byte_emit = matches!(storage, SplitTokenStorage::Gpu { mq_bytes: true, .. });
+    let mq_stride = if use_mq_byte_emit {
         CLASSIC_TIER1_MQ_BYTE_TOKEN_ARENA_BYTES
     } else {
         CLASSIC_TIER1_TOKEN_ARENA_BYTES
     };
-    let mq_token_buffer_len = tier1_jobs
-        .len()
-        .max(1)
-        .checked_mul(mq_token_arena_bytes)
-        .ok_or_else(|| Error::MetalKernel {
-            message: "J2K Metal classic split GPU token MQ buffer size overflow".to_string(),
-        })?;
-    let mq_token_buffer =
-        take_recyclable_private_buffer(runtime, mq_token_buffer_len, recyclable_private_buffers)?;
-    let raw_token_buffer_len = tier1_jobs
-        .len()
-        .max(1)
-        .checked_mul(CLASSIC_TIER1_TOKEN_ARENA_BYTES)
-        .ok_or_else(|| Error::MetalKernel {
-            message: "J2K Metal classic split GPU token raw buffer size overflow".to_string(),
-        })?;
-    let raw_token_buffer =
-        take_recyclable_private_buffer(runtime, raw_token_buffer_len, recyclable_private_buffers)?;
-    let segment_buffer_len = tier1_jobs
-        .len()
-        .max(1)
-        .checked_mul(CLASSIC_TIER1_TOKEN_SEGMENT_CAPACITY)
-        .and_then(|count| count.checked_mul(size_of::<J2kClassicTier1TokenSegment>()))
-        .ok_or_else(|| Error::MetalKernel {
-            message: "J2K Metal classic split GPU token segment buffer size overflow".to_string(),
-        })?;
-    let segment_buffer =
-        take_recyclable_private_buffer(runtime, segment_buffer_len, recyclable_private_buffers)?;
-    let job_count = u32::try_from(tier1_jobs.len()).map_err(|_| Error::MetalKernel {
-        message: "J2K Metal classic split GPU token job count exceeds u32".to_string(),
-    })?;
-    let mq_token_stride_bytes =
-        u32::try_from(mq_token_arena_bytes).map_err(|_| Error::MetalKernel {
-            message: "J2K Metal classic split GPU token MQ arena stride exceeds u32".to_string(),
-        })?;
-    let raw_token_stride_bytes =
-        u32::try_from(CLASSIC_TIER1_TOKEN_ARENA_BYTES).map_err(|_| Error::MetalKernel {
-            message: "J2K Metal classic split GPU token raw arena stride exceeds u32".to_string(),
-        })?;
-    let token_segment_stride =
-        u32::try_from(CLASSIC_TIER1_TOKEN_SEGMENT_CAPACITY).map_err(|_| Error::MetalKernel {
-            message: "J2K Metal classic split GPU token segment stride exceeds u32".to_string(),
-        })?;
-
+    let mut allocate = |stride: usize, name: &str| {
+        let bytes = count
+            .max(1)
+            .checked_mul(stride)
+            .ok_or_else(|| Error::MetalKernel {
+                message: format!("J2K Metal classic {stage} {name} size overflow"),
+            })?;
+        match &mut storage {
+            SplitTokenStorage::Cpu => new_shared_buffer(&runtime.device, bytes),
+            SplitTokenStorage::Gpu { pool, .. } => {
+                take_recyclable_private_buffer(runtime, bytes, pool)
+            }
+        }
+    };
+    let counter_buffer = allocate(size_of::<J2kClassicTier1SymbolPlanCounters>(), counter_name)?;
+    let mq_token_buffer = allocate(mq_stride, "MQ buffer")?;
+    let raw_token_buffer = allocate(CLASSIC_TIER1_TOKEN_ARENA_BYTES, "raw buffer")?;
+    let segment_buffer = allocate(
+        CLASSIC_TIER1_TOKEN_SEGMENT_CAPACITY * size_of::<J2kClassicTier1TokenSegment>(),
+        "segment buffer",
+    )?;
+    let as_u32 = |value, name| {
+        u32::try_from(value).map_err(|_| Error::MetalKernel {
+            message: format!("J2K Metal classic {stage} {name} exceeds u32"),
+        })
+    };
+    let job_count = as_u32(count, "job count")?;
+    let mq_token_stride_bytes = as_u32(mq_stride, "MQ arena stride")?;
+    let raw_token_stride_bytes = as_u32(CLASSIC_TIER1_TOKEN_ARENA_BYTES, "raw arena stride")?;
+    let token_segment_stride = as_u32(CLASSIC_TIER1_TOKEN_SEGMENT_CAPACITY, "segment stride")?;
     let emit_pipeline = if use_mq_byte_emit {
         &runtime.profile()?.split_mq_byte_token_emit
     } else {
@@ -289,26 +215,42 @@ pub(in crate::engine) fn dispatch_classic_tier1_token_emit_for_gpu_pack(
             })?,
         recyclable_private_buffers,
     )?;
-    let token_buffer_len = tier1_jobs
-        .len()
+    emit_tokens(
+        runtime,
+        command_buffer,
+        coefficient_buffer,
+        tier1_job_buffer,
+        tier1_jobs.len(),
+        counter_buffer,
+        |bytes| take_recyclable_private_buffer(runtime, bytes, recyclable_private_buffers),
+    )
+}
+
+pub(super) fn emit_tokens(
+    runtime: &MetalRuntime,
+    command_buffer: &CommandBufferRef,
+    coefficient_buffer: &Buffer,
+    tier1_job_buffer: &Buffer,
+    count: usize,
+    counter_buffer: Buffer,
+    mut allocate: impl FnMut(usize) -> Result<Buffer, Error>,
+) -> Result<J2kResidentClassicTier1GpuTokenBuffers, Error> {
+    let token_buffer_len = count
         .max(1)
         .checked_mul(CLASSIC_TIER1_TOKEN_ARENA_BYTES)
         .ok_or_else(|| Error::MetalKernel {
             message: "J2K Metal classic Tier-1 token buffer size overflow".to_string(),
         })?;
-    let token_buffer =
-        take_recyclable_private_buffer(runtime, token_buffer_len, recyclable_private_buffers)?;
-    let segment_buffer_len = tier1_jobs
-        .len()
+    let token_buffer = allocate(token_buffer_len)?;
+    let segment_buffer_len = count
         .max(1)
         .checked_mul(CLASSIC_TIER1_TOKEN_SEGMENT_CAPACITY)
         .and_then(|count| count.checked_mul(size_of::<J2kClassicTier1TokenSegment>()))
         .ok_or_else(|| Error::MetalKernel {
             message: "J2K Metal classic Tier-1 token segment buffer size overflow".to_string(),
         })?;
-    let segment_buffer =
-        take_recyclable_private_buffer(runtime, segment_buffer_len, recyclable_private_buffers)?;
-    let job_count = u32::try_from(tier1_jobs.len()).map_err(|_| Error::MetalKernel {
+    let segment_buffer = allocate(segment_buffer_len)?;
+    let job_count = u32::try_from(count).map_err(|_| Error::MetalKernel {
         message: "J2K Metal classic Tier-1 token-emitter job count exceeds u32".to_string(),
     })?;
     let token_stride_bytes =

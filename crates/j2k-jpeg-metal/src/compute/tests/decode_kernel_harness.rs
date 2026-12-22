@@ -976,10 +976,10 @@ fn run_full_rgb_batch(
     let results = match sampling {
         Sampling::S420 => try_decode_fast_subsampled_full_rgb_batch_to_surfaces::<
             JpegFast420PacketV1,
-        >(runtime, requests, packets),
+        >(runtime, requests, packets, None),
         Sampling::S422 => try_decode_fast_subsampled_full_rgb_batch_to_surfaces::<
             JpegFast422PacketV1,
-        >(runtime, requests, packets),
+        >(runtime, requests, packets, None),
         Sampling::S444 => unreachable!("4:4:4 full batches use the region-scaled kernels"),
     };
     results
@@ -1190,9 +1190,12 @@ fn host_overhead_loop() {
         while start.elapsed().as_secs() < 4 {
             let results = if reuse_output {
                 let _access = output.lock_for_safe_access().expect("output access");
-                try_decode_fast_subsampled_full_rgb_batch_to_surfaces_into_output::<
-                    JpegFast420PacketV1,
-                >(&runtime, &requests, &packets, &output)
+                try_decode_fast_subsampled_full_rgb_batch_to_surfaces::<JpegFast420PacketV1>(
+                    &runtime,
+                    &requests,
+                    &packets,
+                    Some(&output),
+                )
                 .expect("batch decode")
                 .expect("stays on Metal")
             } else {

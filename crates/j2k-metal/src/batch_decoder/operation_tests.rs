@@ -2,109 +2,28 @@
 
 //! Exact Metal operations against the CPU operation oracle.
 
-use std::sync::Arc;
-
 use j2k::{
-    wrap_j2k_codestream, BatchDecodeOptions, BatchLayout, CpuBatchDecoder, CpuBatchSamples,
-    EncodedImage, J2kCancellationToken, J2kChannelAssociation, J2kChannelDefinition,
-    J2kChannelType, J2kDecodeControl, J2kFileBoxMetadata, J2kFileColorSpec, J2kFileWrapOptions,
+    BatchDecodeOptions, BatchLayout, EncodedImage, J2kCancellationToken, J2kDecodeControl,
     PreparedBatch, PreparedImageOperation, Rect,
 };
-use j2k_core::Colorspace;
-use j2k_native::{encode, encode_htj2k, EncodeOptions};
+use j2k_test_support::j2k_reference::{
+    batch_options, cpu_operations as reference_cpu_operations, deep_textured, exact_operations,
+    prepare_single,
+};
 
 use super::MetalBatchDecoder;
 
 fn options() -> BatchDecodeOptions {
-    let mut options = BatchDecodeOptions::default();
-    options.layout = BatchLayout::Nhwc;
-    options
+    batch_options(BatchLayout::Nhwc)
 }
 
-/// Odd-sized textured image with a five-level ladder and 16 x 16 code-blocks.
-/// Four components are wrapped as sRGB with straight alpha.
-fn deep_textured(components: u16, ht: bool, reversible: bool) -> Arc<[u8]> {
-    let (width, height) = (301_u32, 259_u32);
-    let pixels: Vec<u8> = (0..width * height * u32::from(components))
-        .map(|index| {
-            let pixel = index / u32::from(components);
-            let (x, y) = (pixel % width, pixel / width);
-            u8::try_from((x * 7 + y * 13 + (x * y) / 5 + index % 3 * 41) & 0xff).expect("masked")
-        })
-        .collect();
-    let options = EncodeOptions {
-        reversible,
-        use_mct: components == 3,
-        num_decomposition_levels: 5,
-        code_block_width_exp: 4,
-        code_block_height_exp: 4,
-        ..EncodeOptions::default()
-    };
-    let encoder = if ht { encode_htj2k } else { encode };
-    let codestream = encoder(&pixels, width, height, components, 8, false, &options)
-        .expect("encode deep textured fixture");
-    if components != 4 {
-        return codestream.into();
-    }
-    let definitions: Vec<_> = (0..4_u16)
-        .map(|channel| J2kChannelDefinition {
-            channel_index: channel,
-            channel_type: if channel == 3 {
-                J2kChannelType::Opacity
-            } else {
-                J2kChannelType::Color
-            },
-            association: if channel == 3 {
-                J2kChannelAssociation::WholeImage
-            } else {
-                J2kChannelAssociation::Color { index: channel + 1 }
-            },
-        })
-        .collect();
-    wrap_j2k_codestream(
-        &codestream,
-        if ht {
-            J2kFileWrapOptions::jph()
-        } else {
-            J2kFileWrapOptions::jp2()
-        }
-        .with_color(J2kFileColorSpec::Enumerated(Colorspace::SRgb))
-        .with_metadata(J2kFileBoxMetadata {
-            channel_definitions: &definitions,
-            ..J2kFileBoxMetadata::empty()
-        }),
-    )
-    .expect("wrap RGBA fixture")
-    .into()
-}
-
-fn prepare(bytes: Arc<[u8]>) -> PreparedBatch {
-    let prepared =
-        j2k::prepare_batch(vec![EncodedImage::full(bytes)], options()).expect("prepare source");
-    assert!(prepared.errors().is_empty(), "{:?}", prepared.errors());
-    prepared
+fn prepare(bytes: std::sync::Arc<[u8]>) -> PreparedBatch {
+    prepare_single(bytes, BatchLayout::Nhwc)
 }
 
 /// Per-operation samples and decoded rectangles from the CPU operation path.
 fn cpu_operations(operations: &[PreparedImageOperation<'_>]) -> Vec<(Rect, Vec<u8>)> {
-    let result = CpuBatchDecoder::new(options())
-        .decode_operations(operations)
-        .expect("CPU operation oracle");
-    assert!(result.errors().is_empty(), "{:?}", result.errors());
-    let mut images = vec![(Rect::full((0, 0)), Vec::new()); operations.len()];
-    for group in result.groups() {
-        let CpuBatchSamples::U8(samples) = group.samples() else {
-            panic!("8-bit fixtures decode to U8");
-        };
-        let per_image = samples.len() / group.source_indices().len();
-        for (position, &index) in group.source_indices().iter().enumerate() {
-            images[index] = (
-                group.decoded_rects()[position],
-                samples[position * per_image..][..per_image].to_vec(),
-            );
-        }
-    }
-    images
+    reference_cpu_operations(operations, BatchLayout::Nhwc)
 }
 
 fn metal_operations(
@@ -128,35 +47,6 @@ fn metal_operations(
         }
     }
     images
-}
-
-fn exact_operations(prepared: &PreparedBatch) -> Vec<PreparedImageOperation<'_>> {
-    let image = &prepared.groups()[0].images()[0];
-    let full = Rect::full((301, 259));
-    let edge = Rect {
-        x: 260,
-        y: 200,
-        w: 41,
-        h: 59,
-    };
-    let interior = Rect {
-        x: 37,
-        y: 21,
-        w: 129,
-        h: 97,
-    };
-    [
-        (full, 0),
-        (full, 4),
-        (full, 5),
-        (edge, 0),
-        (edge, 4),
-        (interior, 2),
-        (interior, 5),
-    ]
-    .into_iter()
-    .map(|(roi, levels)| PreparedImageOperation::new(image, roi, levels))
-    .collect()
 }
 
 #[test]
@@ -365,6 +255,56 @@ fn a_group_cancelled_after_preparation_is_never_committed() {
     assert_eq!(decoder.submissions().expect("submissions"), before);
 }
 
+#[test]
+fn multi_group_submission_isolates_cancellation_after_preparation() {
+    if !j2k_test_support::metal_runtime_gate(module_path!()) {
+        return;
+    }
+    let mut decoder =
+        MetalBatchDecoder::system_default_with_options(options()).expect("Metal decoder");
+    let prepared = prepare(deep_textured(1, true, true));
+    let image = &prepared.groups()[0].images()[0];
+    let token = J2kCancellationToken::new();
+    let mut control = J2kDecodeControl::default();
+    control.cancellation = Some(token.clone());
+    let operations = [
+        PreparedImageOperation::new(image, Rect::full((301, 259)), 0),
+        PreparedImageOperation::new(image, Rect::full((301, 259)), 4).with_control(&control),
+    ];
+    let device = j2k::prepare_device_operations(&operations, options()).expect("device operations");
+    assert!(device.errors().is_empty(), "{:?}", device.errors());
+    assert_eq!(
+        device.groups().len(),
+        2,
+        "different reductions form two groups"
+    );
+    let (owners, requests) = operation_group_requests(&decoder, device.groups());
+
+    token.cancel();
+    let before = decoder.submissions().expect("submissions");
+    let submitted = decoder
+        .submit_operation_groups_into(requests)
+        .expect("submit operation groups");
+    assert_eq!(submitted.len(), 2);
+    let mut submitted = submitted.into_iter();
+    submitted
+        .next()
+        .expect("valid group result")
+        .expect("valid group submission")
+        .wait()
+        .expect("complete valid operation group");
+    let Err(error) = submitted.next().expect("cancelled group result") else {
+        panic!("cancelled operation group was submitted")
+    };
+    assert_eq!(error.source_indices(), [1]);
+    assert!(matches!(
+        error.source(),
+        crate::Error::Decode(j2k::J2kError::Cancelled)
+    ));
+    assert_eq!(decoder.submissions().expect("submissions"), before + 1);
+    drop(owners);
+}
+
 /// Submits `operations` as one external operation group and checks that every
 /// operation decoded its Tier-1 code blocks on the CPU and matches `expected`.
 fn assert_external_operation_group_uses_cpu_tier1(
@@ -376,52 +316,130 @@ fn assert_external_operation_group_uses_cpu_tier1(
     assert!(device.errors().is_empty(), "{:?}", device.errors());
     assert_eq!(device.groups().len(), 1);
     let group = &device.groups()[0];
-    let fmt = group
-        .info()
-        .native_pixel_format()
-        .expect("native RGB format");
-    let (width, height) = group.info().dimensions;
-    let row_bytes = width as usize * fmt.bytes_per_pixel();
-    let image_bytes = row_bytes * height as usize;
-    let output = j2k_metal_support::checked_shared_buffer_for_len::<u8>(
-        decoder.backend_session().device(),
-        image_bytes * group.source_indices().len(),
-    )
-    .expect("operation destination allocation");
-    let layout = j2k_metal_support::MetalImageLayout::new_batch(
-        0,
-        (width, height),
-        row_bytes,
-        fmt,
+    let target = super::shared_tier1_tests::group_destination(
+        decoder,
+        group.info(),
         group.source_indices().len(),
-        image_bytes,
-    )
-    .expect("operation destination layout");
-    // SAFETY: the fresh allocation has one logical writer until completion.
-    let destination = unsafe {
-        j2k_metal_support::MetalImageDestination::from_exclusive_buffer(output.clone(), layout)
-            .expect("operation destination")
-    };
+    );
     let submitted = decoder
-        .submit_operation_group_into(group, destination)
+        .submit_operation_group_into(group, target.destination)
         .expect("submit operation group");
     assert_eq!(submitted.cpu_tier1_images_for_test(), operations.len());
     submitted.wait().expect("complete operation group");
     // SAFETY: completion released the destination's exclusive write guard.
     let bytes = unsafe {
         j2k_metal_support::checked_buffer_read_vec::<u8>(
-            &output,
+            &target.output,
             0,
-            image_bytes * group.source_indices().len(),
+            target.image_bytes * group.source_indices().len(),
         )
         .expect("operation destination bytes")
     };
     for (slot, &index) in group.source_indices().iter().enumerate() {
         assert!(
-            bytes[slot * image_bytes..][..image_bytes] == expected[index].1[..],
+            bytes[slot * target.image_bytes..][..target.image_bytes] == expected[index].1[..],
             "external operation {index} differs from the CPU"
         );
     }
+}
+
+#[test]
+fn classic_rgb_exact_operation_groups_share_one_tier1_dispatch() {
+    if !j2k_test_support::metal_runtime_gate(module_path!()) {
+        return;
+    }
+    let mut decoder =
+        MetalBatchDecoder::system_default_with_options(options()).expect("Metal decoder");
+    let prepared = j2k::prepare_batch(super::shared_tier1_tests::two_group_inputs(), options())
+        .expect("prepare two classic RGB groups");
+    assert!(prepared.errors().is_empty(), "{:?}", prepared.errors());
+    assert_eq!(prepared.groups().len(), 2);
+    let operations = prepared
+        .groups()
+        .iter()
+        .flat_map(|group| {
+            let dimensions = group.info().dimensions;
+            group
+                .images()
+                .iter()
+                .map(move |image| PreparedImageOperation::new(image, Rect::full(dimensions), 0))
+        })
+        .collect::<Vec<_>>();
+    let expected = cpu_operations(&operations);
+    crate::engine::reset_shared_classic_tier1_passes_for_test();
+    let actual = external_operation_groups(&mut decoder, &operations);
+    assert_eq!(crate::engine::shared_classic_tier1_passes_for_test(), 1);
+    assert_eq!(actual, expected);
+}
+
+fn external_operation_groups(
+    decoder: &mut MetalBatchDecoder,
+    operations: &[PreparedImageOperation<'_>],
+) -> Vec<(Rect, Vec<u8>)> {
+    let device = j2k::prepare_device_operations(operations, options()).expect("device operations");
+    assert!(device.errors().is_empty(), "{:?}", device.errors());
+    assert!(device.groups().len() > 1);
+    let (owners, requests) = operation_group_requests(decoder, device.groups());
+    let submitted = decoder
+        .submit_operation_groups_into(requests)
+        .expect("submit operation groups");
+    assert_eq!(submitted.len(), device.groups().len());
+    let mut actual = vec![(Rect::full((0, 0)), Vec::new()); operations.len()];
+    for ((result, group), (output, image_bytes)) in
+        submitted.into_iter().zip(device.groups()).zip(owners)
+    {
+        let completion = result
+            .expect("operation group submission")
+            .wait()
+            .expect("operation group completion");
+        assert_eq!(
+            completion.decoded_rects().len(),
+            group.source_indices().len()
+        );
+        assert_eq!(completion.warnings().len(), group.source_indices().len());
+        // SAFETY: every destination completed and released exclusive access.
+        let bytes = unsafe {
+            j2k_metal_support::checked_buffer_read_vec::<u8>(
+                &output,
+                0,
+                image_bytes * group.source_indices().len(),
+            )
+            .expect("exact operation destination bytes")
+        };
+        for (slot, &index) in group.source_indices().iter().enumerate() {
+            actual[index] = (
+                completion.decoded_rects()[slot],
+                bytes[slot * image_bytes..][..image_bytes].to_vec(),
+            );
+        }
+    }
+    actual
+}
+
+type OperationOwners = Vec<(crate::metal_types::Buffer, usize)>;
+type OperationRequests<'a> = Vec<(
+    &'a j2k::PreparedDeviceOperationGroup,
+    j2k_metal_support::MetalImageDestination,
+)>;
+
+fn operation_group_requests<'a>(
+    decoder: &MetalBatchDecoder,
+    groups: &'a [j2k::PreparedDeviceOperationGroup],
+) -> (OperationOwners, OperationRequests<'a>) {
+    groups
+        .iter()
+        .map(|group| {
+            let target = super::shared_tier1_tests::group_destination(
+                decoder,
+                group.info(),
+                group.source_indices().len(),
+            );
+            (
+                (target.output, target.image_bytes),
+                (group, target.destination),
+            )
+        })
+        .unzip()
 }
 
 /// Eight distinct sampled classic RGB8 sources cross the automatic CPU Tier-1

@@ -5,7 +5,7 @@ use super::super::{
     batch, validate_rgba_texture_batch_output, Error, FastBatchDecodeMode, FastSubsampledMetal,
     MetalRuntime, PixelFormat, PlaneMode,
 };
-use super::ordered_grouped_results;
+
 use super::texture::{try_submit_compatible_full_rgba_texture_batch, PendingTextureBatch};
 
 struct PendingTextureGroup<'runtime> {
@@ -213,7 +213,7 @@ pub(super) fn try_decode_grouped_fast_subsampled_full_rgba_batch_to_textures<
         )?;
     }
 
-    ordered_grouped_results(
+    crate::compute::batch_support::ordered_grouped_results(
         &mut result_budget,
         merged_results,
         "JPEG Metal ordered grouped full texture results",

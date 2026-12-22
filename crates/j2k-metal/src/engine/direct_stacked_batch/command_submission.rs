@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::metal_types::{Buffer, ComputeCommandEncoderRef};
+use std::time::Instant;
 
-use crate::batch_allocation::BatchMetadataBudget;
+use crate::engine::direct_grayscale_execute::{
+    extend_preallocated_retained_buffers, upload_cpu_decoded_coefficients,
+};
+use crate::engine::{elapsed_us, CpuTier1DecodeSubstageCounters};
+use crate::metal_types::{prelude::*, Buffer, ComputeCommandEncoderRef};
+
+use crate::batch_allocation::{BatchMetadataBudget, BatchMetadataRequest};
 
 use super::super::{
     metal_profile_stages_enabled, DirectColorBatchCommandBuffers, DirectHybridStageTimings,
@@ -39,6 +45,82 @@ struct SubmissionContext<'a, 'p, 'r> {
     /// Where the last wavelet level may store a grayscale group directly.
     gray_output: Option<StackedGrayOutput<'a>>,
     resources: &'r mut StackedComponentResources,
+}
+
+impl SubmissionContext<'_, '_, '_> {
+    fn tier1_submission_budget<Band, Input>(
+        &self,
+        what: &'static str,
+    ) -> Result<BatchMetadataBudget, Error> {
+        let input_count = planned_cpu_input_count(
+            self.tier1_mode,
+            self.flattened_cpu_tier1_cache.is_some(),
+            self.broadcast_tier1_inputs,
+            self.plans.len(),
+        );
+        let budget = BatchMetadataBudget::new(what);
+        budget.preflight(&[
+            BatchMetadataRequest::of::<&Band>(self.plans.len()),
+            BatchMetadataRequest::of::<Input>(input_count),
+        ])?;
+        Ok(budget)
+    }
+
+    fn retain_metal_tier1_output(
+        &mut self,
+        output: DirectScratchBuffer,
+        buffers: Vec<Buffer>,
+        status: DirectStatusCheck,
+    ) -> Result<Buffer, Error> {
+        if let Some(encoder) = self.compute_encoder {
+            encoder.memory_barrier_with_resources(&[&output.buffer]);
+        }
+        extend_preallocated_retained_buffers(self.retained_buffers, buffers)?;
+        self.status_checks.push(status);
+        let buffer = output.buffer.clone();
+        self.scratch_buffers.push(output);
+        Ok(buffer)
+    }
+
+    fn prepare_cpu_band_buffer<I>(
+        &mut self,
+        step_idx: usize,
+        per_instance_len: usize,
+        inputs: impl ExactSizeIterator<Item = I>,
+        budget: &mut BatchMetadataBudget,
+        what: &'static str,
+        decode: impl FnOnce(&[I], Option<&CpuTier1DecodeSubstageCounters>) -> Result<Vec<f32>, Error>,
+    ) -> Result<Buffer, Error> {
+        let count = if self.broadcast_tier1_inputs {
+            inputs.len().min(1)
+        } else {
+            inputs.len()
+        };
+        if let Some(cache) = self.flattened_cpu_tier1_cache {
+            return cache.buffer_for(self.component_idx, step_idx, per_instance_len, count);
+        }
+
+        let inputs = try_collect_submission_items(budget, inputs.take(count).map(Ok), what)?;
+        let started = self.profile_stages.then(Instant::now);
+        let counters = self
+            .profile_stages
+            .then(CpuTier1DecodeSubstageCounters::default);
+        let coefficients = decode(&inputs, counters.as_ref())?;
+        if let Some(started) = started {
+            self.stage_timings.cpu_tier1 += elapsed_us(started);
+        }
+        if let Some(counters) = counters {
+            counters.add_to_stage_timings(self.stage_timings);
+        }
+
+        let started = self.profile_stages.then(Instant::now);
+        let buffer =
+            upload_cpu_decoded_coefficients(self.runtime, &coefficients, self.retained_buffers)?;
+        if let Some(started) = started {
+            self.stage_timings.coefficient_upload += elapsed_us(started);
+        }
+        Ok(buffer)
+    }
 }
 
 fn planned_cpu_input_count(

@@ -68,16 +68,7 @@ impl RepeatedGrayscaleExecution<'_> {
             DirectIdwtCommandBuffers::single(self.command_buffer),
             RepeatedIdwtDispatch {
                 kernels: self.runtime.decode()?,
-                sub_bands: IdwtSubBandBuffers {
-                    ll: &ll.buffer,
-                    ll_offset: ll.offset_bytes,
-                    hl: &hl.buffer,
-                    hl_offset: hl.offset_bytes,
-                    lh: &lh.buffer,
-                    lh_offset: lh.offset_bytes,
-                    hh: &hh.buffer,
-                    hh_offset: hh.offset_bytes,
-                },
+                sub_bands: IdwtSubBandBuffers::from_slices(&ll, &hl, &lh, &hh),
                 params,
                 decoded: &output.buffer,
             },
@@ -118,16 +109,7 @@ impl RepeatedGrayscaleExecution<'_> {
             let output = take_f32_scratch_buffer(self.runtime, span.total_elements)?;
             let dispatch = SingleIdwtDispatch {
                 kernels: self.runtime.decode()?,
-                sub_bands: IdwtSubBandBuffers {
-                    ll: &ll.buffer,
-                    ll_offset: ll.offset_bytes,
-                    hl: &hl.buffer,
-                    hl_offset: hl.offset_bytes,
-                    lh: &lh.buffer,
-                    lh_offset: lh.offset_bytes,
-                    hh: &hh.buffer,
-                    hh_offset: hh.offset_bytes,
-                },
+                sub_bands: IdwtSubBandBuffers::from_slices(&ll, &hl, &lh, &hh),
                 params,
                 decoded: &output.buffer,
                 decoded_offset: 0,

@@ -4,68 +4,26 @@
 use crate::metal_types::prelude::*;
 
 use super::super::resident_packet_plan::PreparedLosslessBatchTile;
-use super::super::resident_tier1::J2kResidentTier1StatusReadback;
+
 use super::{
     build_resident_batch_packet_plan, classic_cod_block_style_from_flags,
-    classic_packet_output_capacity, collect_prepared_batch_retention, copied_slice_buffer,
-    dispatch_batched_packet_payload_copy, finish_resident_encode_split_command_buffer_timed,
-    hybrid_stage_signpost, label_command_buffer, label_compute_encoder,
-    metal_profile_stages_enabled, new_compute_command_encoder, new_shared_buffer,
-    prepare_classic_tier1, prepared_lossless_batch_tiles, schedule_resident_tier1_status_readback,
-    size_of, take_recyclable_private_buffer, with_runtime_for_session,
-    zeroed_recyclable_shared_buffer, zeroed_shared_buffer, Buffer, ClassicTier1Prepared, Duration,
-    Error, Instant, J2kBatchedPacketPayloadCopyDispatch, J2kClassicEncodeOutputCapacityMode,
-    J2kCodestreamAssemblyStatus, J2kPacketBlock, J2kPacketEncodeStatus, J2kPacketPayloadCopyJob,
+    classic_packet_output_capacity, copied_slice_buffer, dispatch_batched_packet_payload_copy,
+    finish_resident_encode_split_command_buffer_timed, hybrid_stage_signpost, label_command_buffer,
+    label_compute_encoder, metal_profile_stages_enabled, new_compute_command_encoder,
+    new_shared_buffer, prepare_classic_tier1, prepared_lossless_batch_tiles,
+    schedule_resident_tier1_status_readback, size_of, with_runtime_for_session,
+    zeroed_recyclable_shared_buffer, zeroed_shared_buffer, ClassicTier1Prepared, Duration, Error,
+    Instant, J2kBatchedPacketPayloadCopyDispatch, J2kClassicEncodeOutputCapacityMode,
+    J2kCodestreamAssemblyStatus, J2kPacketBlock, J2kPacketEncodeStatus,
     J2kPendingResidentLosslessCodestreamBatch, J2kResidentBatchEncodeItem,
     J2kResidentEncodeGpuStage, J2kResidentEncodeStageStats, J2kResidentPacketBlockParams,
-    MetalRuntime, ResidentBatchPacketPlan, ResidentBatchPacketPlanParams,
+    MetalRuntime, PacketWorkspace, ResidentBatchPacketPlanParams, ResidentPacketBuffers,
     ResidentTier1StatusReadbackRequest, PACKET_PAYLOAD_COPY_STRIPES_PER_JOB,
     SIGNPOST_ENCODE_HYBRID_CLASSIC_CODESTREAM_ASSEMBLY_COMMAND_ENCODE,
     SIGNPOST_ENCODE_HYBRID_CLASSIC_PACKETIZATION_COMMAND_ENCODE,
     SIGNPOST_ENCODE_HYBRID_CLASSIC_PACKET_BUFFER_SETUP, SIGNPOST_ENCODE_HYBRID_CLASSIC_PACKET_PLAN,
     SIGNPOST_ENCODE_HYBRID_CLASSIC_PAYLOAD_COPY_COMMAND_ENCODE,
 };
-
-struct ClassicBatchSubmission {
-    tier1: ClassicTier1Prepared,
-    codestream_buffer: Buffer,
-    codestream_offsets: Vec<usize>,
-    codestream_capacities: Vec<usize>,
-    codestream_status_buffer: Buffer,
-    packet_status_buffer: Buffer,
-    tier1_status_readback: Option<J2kResidentTier1StatusReadback>,
-    packet_buffers: ClassicPacketBuffers,
-    stage_stats: J2kResidentEncodeStageStats,
-}
-
-struct ClassicPacketBuffers {
-    packet_resolution: Buffer,
-    packet_subband: Buffer,
-    resident_block: Buffer,
-    packet_descriptor: Buffer,
-    state_block: Buffer,
-    packet_payload_copy_job: Buffer,
-    header: Buffer,
-    scratch: Buffer,
-    packet_job: Buffer,
-    codestream_job: Buffer,
-}
-
-impl ClassicPacketBuffers {
-    fn retain_in(self, retained: &mut Vec<Buffer>, packet_status: &Buffer) {
-        retained.push(self.packet_resolution);
-        retained.push(self.packet_subband);
-        retained.push(self.resident_block);
-        retained.push(self.packet_descriptor);
-        retained.push(self.state_block);
-        retained.push(self.packet_payload_copy_job);
-        retained.push(self.header);
-        retained.push(self.scratch);
-        retained.push(self.packet_job);
-        retained.push(packet_status.clone());
-        retained.push(self.codestream_job);
-    }
-}
 
 #[cfg(target_os = "macos")]
 #[expect(
@@ -77,7 +35,7 @@ fn submit_classic_packet_stages(
     prepared_tiles: &[PreparedLosslessBatchTile],
     output_capacity_mode: J2kClassicEncodeOutputCapacityMode,
     profile_stages: bool,
-) -> Result<ClassicBatchSubmission, Error> {
+) -> Result<super::PacketSubmission, Error> {
     let mut classic_packet_plan_duration = Duration::ZERO;
     let mut classic_packet_buffer_setup_duration = Duration::ZERO;
     let packet_block_prep_duration = Duration::ZERO;
@@ -121,23 +79,7 @@ fn submit_classic_packet_stages(
     let classic_packet_plan_started = profile_stages.then(Instant::now);
     let classic_packet_plan_signpost =
         hybrid_stage_signpost(SIGNPOST_ENCODE_HYBRID_CLASSIC_PACKET_PLAN);
-    let ResidentBatchPacketPlan {
-        packet_resolutions,
-        packet_subbands,
-        resident_blocks,
-        packet_descriptors,
-        state_blocks,
-        packet_jobs,
-        assembly_jobs,
-        packet_output_capacity_total,
-        packet_payload_copy_job_capacity_total,
-        max_payload_copy_jobs_per_tile,
-        header_capacity_total,
-        scratch_words_total,
-        codestream_capacity_total,
-        codestream_offsets,
-        codestream_capacities,
-    } = build_resident_batch_packet_plan(
+    let plan = build_resident_batch_packet_plan(
         prepared_tiles,
         &tile_tier1_job_bases,
         ResidentBatchPacketPlanParams {
@@ -163,58 +105,33 @@ fn submit_classic_packet_stages(
     let classic_packet_buffer_setup_started = profile_stages.then(Instant::now);
     let classic_packet_buffer_setup_signpost =
         hybrid_stage_signpost(SIGNPOST_ENCODE_HYBRID_CLASSIC_PACKET_BUFFER_SETUP);
-    let packet_resolution_buffer = copied_slice_buffer(&runtime.device, &packet_resolutions)?;
-    let packet_subband_buffer = copied_slice_buffer(&runtime.device, &packet_subbands)?;
-    let resident_block_buffer = copied_slice_buffer(&runtime.device, &resident_blocks)?;
-    let packet_descriptor_buffer = copied_slice_buffer(&runtime.device, &packet_descriptors)?;
-    let state_block_buffer = copied_slice_buffer(&runtime.device, &state_blocks)?;
-    let packet_payload_copy_job_buffer = take_recyclable_private_buffer(
-        runtime,
-        packet_payload_copy_job_capacity_total
-            .max(1)
-            .checked_mul(size_of::<J2kPacketPayloadCopyJob>())
-            .ok_or_else(|| Error::MetalKernel {
-                message: "J2K Metal batch packet payload-copy buffer size overflow".to_string(),
-            })?,
-        &mut recyclable_private_buffers,
-    )?;
-    let header_buffer = take_recyclable_private_buffer(
-        runtime,
-        header_capacity_total.max(1),
-        &mut recyclable_private_buffers,
-    )?;
-    let scratch_buffer = take_recyclable_private_buffer(
-        runtime,
-        scratch_words_total.max(1) * size_of::<u32>(),
-        &mut recyclable_private_buffers,
-    )?;
-    let packet_job_buffer = copied_slice_buffer(&runtime.device, &packet_jobs)?;
+    let packet_resolution_buffer = copied_slice_buffer(&runtime.device, &plan.packet_resolutions)?;
+    let packet_subband_buffer = copied_slice_buffer(&runtime.device, &plan.packet_subbands)?;
+    let resident_block_buffer = copied_slice_buffer(&runtime.device, &plan.resident_blocks)?;
+    let packet_descriptor_buffer = copied_slice_buffer(&runtime.device, &plan.packet_descriptors)?;
+    let state_block_buffer = copied_slice_buffer(&runtime.device, &plan.state_blocks)?;
+    let workspace =
+        PacketWorkspace::allocate(runtime, &mut recyclable_private_buffers, &plan, "J2K")?;
+    let packet_job_buffer = copied_slice_buffer(&runtime.device, &plan.packet_jobs)?;
     let packet_status_buffer = zeroed_recyclable_shared_buffer(
         runtime,
-        packet_jobs.len().max(1) * size_of::<J2kPacketEncodeStatus>(),
+        plan.packet_jobs.len().max(1) * size_of::<J2kPacketEncodeStatus>(),
         &mut recyclable_shared_buffers,
     )?;
-    let codestream_job_buffer = copied_slice_buffer(&runtime.device, &assembly_jobs)?;
-    let codestream_buffer = new_shared_buffer(&runtime.device, codestream_capacity_total.max(1))?;
+    let codestream_job_buffer = copied_slice_buffer(&runtime.device, &plan.assembly_jobs)?;
+    let codestream_buffer =
+        new_shared_buffer(&runtime.device, plan.codestream_capacity_total.max(1))?;
     let codestream_status_buffer = zeroed_shared_buffer(
         &runtime.device,
-        assembly_jobs.len() * size_of::<J2kCodestreamAssemblyStatus>(),
+        plan.assembly_jobs.len() * size_of::<J2kCodestreamAssemblyStatus>(),
     )?;
     drop(classic_packet_buffer_setup_signpost);
     if let Some(started) = classic_packet_buffer_setup_started {
         classic_packet_buffer_setup_duration = started.elapsed();
     }
 
-    let resident_block_params = J2kResidentPacketBlockParams {
-        block_count: u32::try_from(resident_blocks.len()).map_err(|_| Error::MetalKernel {
-            message: "J2K Metal batch resident block count exceeds u32".to_string(),
-        })?,
-        tier1_job_count,
-    };
-
-    let tile_count = u64::try_from(packet_jobs.len()).map_err(|_| Error::MetalKernel {
-        message: "J2K Metal batch tile count exceeds u64".to_string(),
-    })?;
+    let (resident_block_params, tile_count) =
+        plan.resident_dispatch_geometry(tier1_job_count, "J2K")?;
     let command_encode_started = profile_stages.then(Instant::now);
     let signpost =
         hybrid_stage_signpost(SIGNPOST_ENCODE_HYBRID_CLASSIC_PACKETIZATION_COMMAND_ENCODE);
@@ -226,13 +143,13 @@ fn submit_classic_packet_stages(
     encoder.set_buffer(2, Some(&resident_block_buffer), 0);
     encoder.set_buffer(3, Some(&tier1_output_buffer), 0);
     encoder.set_buffer(4, Some(&codestream_buffer), 0);
-    encoder.set_buffer(5, Some(&header_buffer), 0);
-    encoder.set_buffer(6, Some(&scratch_buffer), 0);
+    encoder.set_buffer(5, Some(&workspace.header), 0);
+    encoder.set_buffer(6, Some(&workspace.scratch), 0);
     encoder.set_buffer(7, Some(&packet_job_buffer), 0);
     encoder.set_buffer(8, Some(&packet_status_buffer), 0);
     encoder.set_buffer(9, Some(&packet_descriptor_buffer), 0);
     encoder.set_buffer(10, Some(&state_block_buffer), 0);
-    encoder.set_buffer(11, Some(&packet_payload_copy_job_buffer), 0);
+    encoder.set_buffer(11, Some(&workspace.payload_copy_jobs), 0);
     encoder.set_buffer(12, Some(&tier1_job_buffer), 0);
     encoder.set_buffer(13, Some(&tier1_status_buffer), 0);
     encoder.set_buffer(14, Some(&tier1_segment_buffer), 0);
@@ -273,9 +190,9 @@ fn submit_classic_packet_stages(
             packet_output_buffer: &codestream_buffer,
             packet_job_buffer: &packet_job_buffer,
             packet_status_buffer: &packet_status_buffer,
-            packet_payload_copy_job_buffer: &packet_payload_copy_job_buffer,
+            packet_payload_copy_job_buffer: &workspace.payload_copy_jobs,
             tile_count,
-            max_payload_copy_jobs_per_tile: max_payload_copy_jobs_per_tile as u64,
+            max_payload_copy_jobs_per_tile: plan.max_payload_copy_jobs_per_tile as u64,
             label: "J2K packetization payload copy",
             signpost_name: SIGNPOST_ENCODE_HYBRID_CLASSIC_PAYLOAD_COPY_COMMAND_ENCODE,
         },
@@ -294,15 +211,7 @@ fn submit_classic_packet_stages(
         label_command_buffer(&command_buffer, "j2k classic resident codestream assembly");
     }
 
-    let max_packet_output_capacity = packet_jobs
-        .iter()
-        .map(|job| job.output_capacity)
-        .max()
-        .unwrap_or(0);
-    let max_packet_output_capacity =
-        usize::try_from(max_packet_output_capacity).map_err(|_| Error::MetalKernel {
-            message: "J2K Metal batch max packet output capacity exceeds usize".to_string(),
-        })?;
+    let max_packet_output_capacity = plan.max_packet_output_capacity("J2K")?;
     let command_encode_started = profile_stages.then(Instant::now);
     let signpost =
         hybrid_stage_signpost(SIGNPOST_ENCODE_HYBRID_CLASSIC_CODESTREAM_ASSEMBLY_COMMAND_ENCODE);
@@ -311,29 +220,20 @@ fn submit_classic_packet_stages(
     // blocks are smaller, and Metal API validation rejects a binding
     // shorter than one element.
     let unread_packet_blocks = zeroed_shared_buffer(&runtime.device, size_of::<J2kPacketBlock>())?;
-    let encoder = new_compute_command_encoder(&command_buffer)?;
-    label_compute_encoder(&encoder, "J2K codestream assembly");
-    encoder.setComputePipelineState(&runtime.encode()?.lossless_codestream_assemble_batched);
-    encoder.set_buffer(0, Some(&codestream_buffer), 0);
-    encoder.set_buffer(1, Some(&packet_status_buffer), 0);
-    encoder.set_buffer(2, Some(&codestream_buffer), 0);
-    encoder.set_buffer(3, Some(&codestream_job_buffer), 0);
-    encoder.set_buffer(4, Some(&codestream_status_buffer), 0);
-    encoder.set_buffer(5, Some(&unread_packet_blocks), 0);
-    encoder.set_buffer(6, Some(&packet_job_buffer), 0);
-    encoder.dispatch_threads(
-        j2k_metal_support::mtl_size(tile_count, 1, 1),
-        j2k_metal_support::mtl_size(
-            runtime
-                .encode()?
-                .lossless_codestream_assemble_batched
-                .threadExecutionWidth()
-                .max(1) as u64,
-            1,
-            1,
-        ),
-    );
-    encoder.endEncoding();
+    super::assemble_codestreams(
+        runtime,
+        &command_buffer,
+        "J2K codestream assembly",
+        tile_count,
+        &super::AssemblyBuffers {
+            codestream: &codestream_buffer,
+            packet_status: &packet_status_buffer,
+            jobs: &codestream_job_buffer,
+            status: &codestream_status_buffer,
+            packet_blocks: &unread_packet_blocks,
+            packet_jobs: &packet_job_buffer,
+        },
+    )?;
     drop(signpost);
     command_buffer = finish_resident_encode_split_command_buffer_timed(
         command_buffer,
@@ -364,16 +264,15 @@ fn submit_classic_packet_stages(
             classic_command_buffer_commit_duration.saturating_add(started.elapsed());
     }
 
-    let packet_job_count = packet_jobs.len();
-    let packet_buffers = ClassicPacketBuffers {
+    let packet_job_count = plan.packet_jobs.len();
+    let packet_buffers = ResidentPacketBuffers {
         packet_resolution: packet_resolution_buffer,
         packet_subband: packet_subband_buffer,
         resident_block: resident_block_buffer,
         packet_descriptor: packet_descriptor_buffer,
+        packet_block: None,
         state_block: state_block_buffer,
-        packet_payload_copy_job: packet_payload_copy_job_buffer,
-        header: header_buffer,
-        scratch: scratch_buffer,
+        workspace,
         packet_job: packet_job_buffer,
         codestream_job: codestream_job_buffer,
     };
@@ -387,10 +286,10 @@ fn submit_classic_packet_stages(
         packet_block_prep_duration,
         packetization_duration,
         codestream_assembly_duration,
-        packet_payload_copy_job_capacity_total,
-        max_packet_payload_copy_jobs_per_tile: max_payload_copy_jobs_per_tile,
+        packet_payload_copy_job_capacity_total: plan.packet_payload_copy_job_capacity_total,
+        max_packet_payload_copy_jobs_per_tile: plan.max_payload_copy_jobs_per_tile,
         packet_payload_copy_launched_stripe_count_total: packet_job_count
-            .saturating_mul(max_payload_copy_jobs_per_tile)
+            .saturating_mul(plan.max_payload_copy_jobs_per_tile)
             .saturating_mul(PACKET_PAYLOAD_COPY_STRIPES_PER_JOB as usize),
         tier1_output_capacity_total,
         max_tier1_output_capacity,
@@ -400,146 +299,43 @@ fn submit_classic_packet_stages(
             .map(|job| job.segment_capacity as usize)
             .max()
             .unwrap_or(0),
-        packet_output_capacity_total,
+        packet_output_capacity_total: plan.packet_output_capacity_total,
         max_packet_output_capacity,
         codestream_payload_copy_launched_thread_count_total: 0,
         code_block_count: tier1_jobs.len(),
         ..J2kResidentEncodeStageStats::default()
     };
 
-    Ok(ClassicBatchSubmission {
-        tier1: ClassicTier1Prepared {
-            command_buffer,
+    Ok(super::PacketSubmission {
+        command: command_buffer,
+        tier1_buffers: [
             coefficient_buffer,
-            tier1_jobs,
-            tier1_job_count,
             tier1_job_buffer,
             tier1_output_buffer,
             tier1_status_buffer,
-            tier1_segment_buffer,
-            tile_tier1_job_bases,
-            tile_tier1_output_capacities,
-            tier1_output_capacity_total,
-            max_tier1_output_capacity,
-            tier1_segment_capacity_total,
-            recyclable_private_buffers,
-            recyclable_shared_buffers,
-            gpu_stage_command_buffers,
-            classic_tier1_density_readback,
-            classic_tier1_raw_pack_buffer,
-            classic_tier1_arithmetic_pack_buffer,
-            classic_tier1_symbol_plan_readback,
-            classic_tier1_pass_plan_readback,
-            classic_tier1_token_emit_readback,
-            classic_tier1_split_token_emit_readback,
-            classic_gpu_token_pack_used,
-            classic_resident_style_flags,
-            classic_tier1_setup_duration,
-            classic_block_encode_duration,
-            classic_command_buffer_commit_duration,
-        },
-        codestream_buffer,
-        codestream_offsets,
-        codestream_capacities,
-        codestream_status_buffer,
-        packet_status_buffer,
-        tier1_status_readback,
-        packet_buffers,
-        stage_stats,
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn finish_classic_batch(
-    session: &crate::MetalBackendSession,
-    prepared_tiles: Vec<PreparedLosslessBatchTile>,
-    profile_stages: bool,
-    submitted: ClassicBatchSubmission,
-) -> Result<J2kPendingResidentLosslessCodestreamBatch, Error> {
-    let ClassicBatchSubmission {
-        tier1,
-        codestream_buffer,
-        codestream_offsets,
-        codestream_capacities,
-        codestream_status_buffer,
-        packet_status_buffer,
-        tier1_status_readback,
-        packet_buffers,
-        stage_stats,
-    } = submitted;
-    let ClassicTier1Prepared {
-        command_buffer,
-        coefficient_buffer,
-        tier1_jobs: _,
-        tier1_job_count: _,
-        tier1_job_buffer,
-        tier1_output_buffer,
-        tier1_status_buffer,
-        tier1_segment_buffer,
-        tile_tier1_job_bases: _,
-        tile_tier1_output_capacities: _,
-        tier1_output_capacity_total: _,
-        max_tier1_output_capacity: _,
-        tier1_segment_capacity_total: _,
-        mut recyclable_private_buffers,
-        recyclable_shared_buffers,
-        mut gpu_stage_command_buffers,
-        classic_tier1_density_readback,
-        classic_tier1_raw_pack_buffer,
-        classic_tier1_arithmetic_pack_buffer,
-        classic_tier1_symbol_plan_readback,
-        classic_tier1_pass_plan_readback,
-        classic_tier1_token_emit_readback,
-        classic_tier1_split_token_emit_readback,
-        classic_gpu_token_pack_used,
-        classic_resident_style_flags: _,
-        classic_tier1_setup_duration: _,
-        classic_block_encode_duration: _,
-        classic_command_buffer_commit_duration: _,
-    } = tier1;
-    let (retained_command_buffers, mut retained_buffers) = collect_prepared_batch_retention(
-        profile_stages,
-        prepared_tiles,
-        &mut gpu_stage_command_buffers,
-        &mut recyclable_private_buffers,
-    )?;
-    retained_buffers.push(coefficient_buffer);
-    retained_buffers.push(tier1_job_buffer);
-    retained_buffers.push(tier1_output_buffer);
-    retained_buffers.push(tier1_status_buffer);
-    retained_buffers.push(tier1_segment_buffer);
-    if let Some(buffer) = classic_tier1_raw_pack_buffer {
-        retained_buffers.push(buffer);
-    }
-    if let Some(buffer) = classic_tier1_arithmetic_pack_buffer {
-        retained_buffers.push(buffer);
-    }
-    packet_buffers.retain_in(&mut retained_buffers, &packet_status_buffer);
-
-    Ok(J2kPendingResidentLosslessCodestreamBatch {
-        runtime: session.runtime()?,
-        buffer: codestream_buffer,
-        byte_offsets: codestream_offsets,
-        capacities: codestream_capacities,
-        status_buffer: codestream_status_buffer,
-        packet_status_buffer,
-        tier1_status_readback,
-        classic_tier1_density_readback,
-        classic_tier1_symbol_plan_readback,
-        classic_tier1_pass_plan_readback,
-        classic_tier1_token_emit_readback,
-        classic_tier1_split_token_emit_readback,
-        classic_gpu_token_pack_used,
-        command_buffer: command_buffer.clone(),
-        retained_command_buffers,
-        _retained_buffers: retained_buffers,
+        ],
         recyclable_private_buffers,
         recyclable_shared_buffers,
         gpu_stage_command_buffers,
+        classic: super::ClassicPacketResults {
+            segment: Some(tier1_segment_buffer),
+            raw_pack: classic_tier1_raw_pack_buffer,
+            arithmetic_pack: classic_tier1_arithmetic_pack_buffer,
+            density: classic_tier1_density_readback,
+            symbols: classic_tier1_symbol_plan_readback,
+            passes: classic_tier1_pass_plan_readback,
+            tokens: classic_tier1_token_emit_readback,
+            split_tokens: classic_tier1_split_token_emit_readback,
+            gpu_token_pack: classic_gpu_token_pack_used,
+        },
+        codestream_buffer,
+        codestream_offsets: plan.codestream_offsets,
+        codestream_capacities: plan.codestream_capacities,
+        codestream_status_buffer,
+        packet_status_buffer,
+        tier1_status_readback,
+        packet_buffers,
         stage_stats,
-        status_stage: "J2K batched codestream assembly",
-        length_error: "J2K Metal batched codestream output length exceeds usize",
-        capacity_error: "J2K Metal batched codestream output length exceeds buffer",
     })
 }
 
@@ -564,6 +360,6 @@ pub(crate) fn submit_lossless_codestream_buffers_from_prepared_classic_batch(
             output_capacity_mode,
             profile_stages,
         )?;
-        finish_classic_batch(session, prepared_tiles, profile_stages, submitted)
+        submitted.finish(session, prepared_tiles, profile_stages)
     })
 }

@@ -677,29 +677,12 @@ pub(super) fn extract_forward_dwt53_output(
     }
 
     for shape in &mut shapes {
-        shape.hl = extract_subband(
+        extract_detail_bands(
             transformed,
             full_width_usize,
-            shape.low_width,
-            0,
-            shape.high_width,
-            shape.low_height,
-        )?;
-        shape.lh = extract_subband(
-            transformed,
-            full_width_usize,
-            0,
-            shape.low_height,
-            shape.low_width,
-            shape.high_height,
-        )?;
-        shape.hh = extract_subband(
-            transformed,
-            full_width_usize,
-            shape.low_width,
-            shape.low_height,
-            shape.high_width,
-            shape.high_height,
+            (shape.low_width, shape.low_height),
+            (shape.high_width, shape.high_height),
+            [&mut shape.hl, &mut shape.lh, &mut shape.hh],
         )?;
     }
     shapes.reverse();
@@ -756,29 +739,12 @@ pub(super) fn extract_forward_dwt97_output(
     }
 
     for shape in &mut shapes {
-        shape.hl = extract_subband(
+        extract_detail_bands(
             transformed,
             full_width_usize,
-            shape.low_width,
-            0,
-            shape.high_width,
-            shape.low_height,
-        )?;
-        shape.lh = extract_subband(
-            transformed,
-            full_width_usize,
-            0,
-            shape.low_height,
-            shape.low_width,
-            shape.high_height,
-        )?;
-        shape.hh = extract_subband(
-            transformed,
-            full_width_usize,
-            shape.low_width,
-            shape.low_height,
-            shape.high_width,
-            shape.high_height,
+            (shape.low_width, shape.low_height),
+            (shape.high_width, shape.high_height),
+            [&mut shape.hl, &mut shape.lh, &mut shape.hh],
         )?;
     }
     shapes.reverse();
@@ -789,6 +755,19 @@ pub(super) fn extract_forward_dwt97_output(
         ll_height,
         levels: shapes,
     })
+}
+
+fn extract_detail_bands(
+    transformed: &[f32],
+    stride: usize,
+    low: (u32, u32),
+    high: (u32, u32),
+    [hl, lh, hh]: [&mut Vec<f32>; 3],
+) -> Result<(), Error> {
+    *hl = extract_subband(transformed, stride, low.0, 0, high.0, low.1)?;
+    *lh = extract_subband(transformed, stride, 0, low.1, low.0, high.1)?;
+    *hh = extract_subband(transformed, stride, low.0, low.1, high.0, high.1)?;
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]

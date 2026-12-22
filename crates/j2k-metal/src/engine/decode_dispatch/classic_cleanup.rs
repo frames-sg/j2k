@@ -24,11 +24,8 @@ use self::status_sources::{classic_status_sources, repeated_classic_status_sourc
 
 #[cfg(target_os = "macos")]
 pub(in crate::engine) use self::distinct_batch::{
-    encode_distinct_classic_batches_to_buffer_in_encoder,
-    encode_distinct_classic_sub_band_groups_to_buffer_in_command_buffer,
-    encode_distinct_classic_sub_band_groups_to_buffer_in_encoder,
-    encode_distinct_classic_sub_bands_to_buffer_in_command_buffer,
-    encode_distinct_classic_sub_bands_to_buffer_in_encoder, DistinctClassicBatch,
+    encode_distinct_classic_batches_in_command_buffer,
+    encode_distinct_classic_batches_to_buffer_in_encoder, DistinctClassicBatch,
 };
 
 #[cfg(target_os = "macos")]

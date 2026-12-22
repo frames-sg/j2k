@@ -129,37 +129,50 @@ impl ComponentPlaneExecution<'_> {
         )
     }
 
+    fn decode_band(
+        &mut self,
+        elements: usize,
+        encode: impl FnOnce(&mut Self, &Buffer) -> Result<(Vec<Buffer>, DirectStatusCheck), Error>,
+        decode_cpu: impl FnOnce(Option<&CpuTier1DecodeSubstageCounters>) -> Result<Vec<f32>, Error>,
+    ) -> Result<Buffer, Error> {
+        match self.tier1_mode {
+            DirectTier1Mode::CpuUpload => self.decode_and_upload_cpu(decode_cpu),
+            DirectTier1Mode::Metal => {
+                let output = take_f32_scratch_buffer(self.runtime, elements)?;
+                let (buffers, status) = encode(self, &output.buffer)?;
+                extend_preallocated_retained_buffers(self.retained_buffers, buffers)?;
+                self.status_checks.push(status);
+                self.encoder
+                    .memory_barrier_with_resources(&[&output.buffer]);
+                let buffer = output.buffer.clone();
+                self.scratch_buffers.push(output);
+                Ok(buffer)
+            }
+        }
+    }
+
     fn encode_ht_group(&mut self, group: &PreparedHtSubBandGroup) -> Result<(), Error> {
         let output_span = checked_f32_span(
             group.total_coefficients,
             1,
             "HTJ2K MetalDirect grouped coefficients",
         )?;
-        let buffer = match self.tier1_mode {
-            DirectTier1Mode::Metal => {
-                let output = take_f32_scratch_buffer(self.runtime, output_span.elements)?;
+        let buffer = self.decode_band(
+            output_span.elements,
+            |this, output| {
                 let sparse_zero_rects =
-                    sparse_zero_rects(group, &self.sparse_bands, &mut self.band_cells)?;
-                let (buffers, status_check) =
-                    encode_prepared_ht_sub_band_group_to_buffer_in_encoder(
-                        self.runtime,
-                        self.encoder,
-                        group,
-                        sparse_zero_rects.as_deref().unwrap_or(&group.zero_rects),
-                        &output.buffer,
-                    )?;
-                extend_preallocated_retained_buffers(self.retained_buffers, buffers)?;
-                self.status_checks.push(status_check);
-                self.encoder
-                    .memory_barrier_with_resources(&[&output.buffer]);
-                let buffer = output.buffer.clone();
-                self.scratch_buffers.push(output);
-                buffer
-            }
-            DirectTier1Mode::CpuUpload => self.decode_and_upload_cpu(|counters| {
-                decode_prepared_ht_sub_band_group_on_cpu_profile(group, counters)
-            })?,
-        };
+                    sparse_zero_rects(group, &this.sparse_bands, &mut this.band_cells)?;
+
+                encode_prepared_ht_sub_band_group_to_buffer_in_encoder(
+                    this.runtime,
+                    this.encoder,
+                    group,
+                    sparse_zero_rects.as_deref().unwrap_or(&group.zero_rects),
+                    output,
+                )
+            },
+            |counters| decode_prepared_ht_sub_band_group_on_cpu_profile(group, counters),
+        )?;
         let members = group.members.iter();
         push_member_band_slices(
             &mut self.bands,
@@ -174,29 +187,19 @@ impl ComponentPlaneExecution<'_> {
             sub_band.height as usize,
             "classic J2K MetalDirect sub-band",
         )?;
-        let buffer = match self.tier1_mode {
-            DirectTier1Mode::Metal => {
-                let output = take_f32_scratch_buffer(self.runtime, output_span.elements)?;
-                let (buffers, status_check) =
-                    encode_prepared_classic_sub_band_to_buffer_in_encoder(
-                        self.runtime,
-                        self.encoder,
-                        sub_band,
-                        &output.buffer,
-                        self.scratch_buffers,
-                    )?;
-                extend_preallocated_retained_buffers(self.retained_buffers, buffers)?;
-                self.status_checks.push(status_check);
-                self.encoder
-                    .memory_barrier_with_resources(&[&output.buffer]);
-                let buffer = output.buffer.clone();
-                self.scratch_buffers.push(output);
-                buffer
-            }
-            DirectTier1Mode::CpuUpload => self.decode_and_upload_cpu(|counters| {
-                decode_prepared_classic_sub_band_on_cpu_profile(sub_band, counters)
-            })?,
-        };
+        let buffer = self.decode_band(
+            output_span.elements,
+            |this, output| {
+                encode_prepared_classic_sub_band_to_buffer_in_encoder(
+                    this.runtime,
+                    this.encoder,
+                    sub_band,
+                    output,
+                    this.scratch_buffers,
+                )
+            },
+            |counters| decode_prepared_classic_sub_band_on_cpu_profile(sub_band, counters),
+        )?;
         self.bands.push(DirectBandSlice {
             band_id: sub_band.band_id,
             buffer,
@@ -212,27 +215,18 @@ impl ComponentPlaneExecution<'_> {
             sub_band.height as usize,
             "HTJ2K MetalDirect sub-band",
         )?;
-        let buffer = match self.tier1_mode {
-            DirectTier1Mode::Metal => {
-                let output = take_f32_scratch_buffer(self.runtime, output_span.elements)?;
-                let (buffers, status_check) = encode_prepared_ht_sub_band_to_buffer_in_encoder(
-                    self.runtime,
-                    self.encoder,
+        let buffer = self.decode_band(
+            output_span.elements,
+            |this, output| {
+                encode_prepared_ht_sub_band_to_buffer_in_encoder(
+                    this.runtime,
+                    this.encoder,
                     sub_band,
-                    &output.buffer,
-                )?;
-                extend_preallocated_retained_buffers(self.retained_buffers, buffers)?;
-                self.status_checks.push(status_check);
-                self.encoder
-                    .memory_barrier_with_resources(&[&output.buffer]);
-                let buffer = output.buffer.clone();
-                self.scratch_buffers.push(output);
-                buffer
-            }
-            DirectTier1Mode::CpuUpload => self.decode_and_upload_cpu(|counters| {
-                decode_prepared_ht_sub_band_on_cpu_profile(sub_band, counters)
-            })?,
-        };
+                    output,
+                )
+            },
+            |counters| decode_prepared_ht_sub_band_on_cpu_profile(sub_band, counters),
+        )?;
         self.bands.push(DirectBandSlice {
             band_id: sub_band.band_id,
             buffer,
@@ -252,16 +246,7 @@ impl ComponentPlaneExecution<'_> {
         let encode_started = self.profile_stages.then(Instant::now);
         let dispatch = SingleIdwtDispatch {
             kernels: self.runtime.decode()?,
-            sub_bands: IdwtSubBandBuffers {
-                ll: &ll.buffer,
-                ll_offset: ll.offset_bytes,
-                hl: &hl.buffer,
-                hl_offset: hl.offset_bytes,
-                lh: &lh.buffer,
-                lh_offset: lh.offset_bytes,
-                hh: &hh.buffer,
-                hh_offset: hh.offset_bytes,
-            },
+            sub_bands: IdwtSubBandBuffers::from_slices(&ll, &hl, &lh, &hh),
             params,
             decoded: &output.buffer,
             decoded_offset: 0,

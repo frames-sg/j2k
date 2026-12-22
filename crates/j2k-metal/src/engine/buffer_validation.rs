@@ -36,36 +36,13 @@ pub(crate) fn validate_metal_buffer_matches_bytes(
 
     with_runtime_for_session(session, |runtime| {
         let expected_buffer = new_shared_buffer_with_slice(&runtime.device, expected)?;
-        let status_buffer =
-            zeroed_shared_buffer(&runtime.device, size_of::<J2kValidateBytesStatus>())?;
-        let params = J2kValidateBytesParams { byte_len };
-
-        let command_buffer = new_command_buffer(&runtime.queue)?;
-        label_command_buffer(&command_buffer, "j2k lossless coefficient prep");
-        let encoder = new_compute_command_encoder(&command_buffer)?;
-        encoder.setComputePipelineState(&runtime.buffers()?.validate_bytes_equal);
-        encoder.set_buffer(0, Some(actual_buffer), actual_offset);
-        encoder.set_buffer(1, Some(&expected_buffer), 0);
-        encoder.set_buffer(2, Some(&status_buffer), 0);
-        encoder.set_bytes::<J2kValidateBytesParams>(3, &params);
-        dispatch_single_thread(&encoder);
-        encoder.endEncoding();
-        commit_and_wait_metal(&command_buffer)?;
-
-        let status = checked_buffer_read::<J2kValidateBytesStatus>(
-            &status_buffer,
-            "byte validation status",
-        )?;
-        if status.code == 0 {
-            return Ok(());
-        }
-
-        Err(Error::MetalKernel {
-            message: format!(
-                "J2K Metal validation mismatch at byte {}: expected {}, got {}",
-                status.index, status.expected, status.actual
-            ),
-        })
+        compare_metal_bytes(
+            runtime,
+            (&expected_buffer, 0),
+            (actual_buffer, actual_offset),
+            byte_len,
+            "j2k lossless coefficient prep",
+        )
     })
 }
 
@@ -91,38 +68,49 @@ pub(crate) fn validate_metal_buffers_match(
     })?;
 
     with_runtime_for_session(session, |runtime| {
-        let status_buffer =
-            zeroed_shared_buffer(&runtime.device, size_of::<J2kValidateBytesStatus>())?;
-        let params = J2kValidateBytesParams {
-            byte_len: byte_len_u32,
-        };
+        compare_metal_bytes(
+            runtime,
+            (expected_buffer, expected_offset),
+            (actual_buffer, actual_offset),
+            byte_len_u32,
+            "j2k lossless coefficient prep batch",
+        )
+    })
+}
 
-        let command_buffer = new_command_buffer(&runtime.queue)?;
-        label_command_buffer(&command_buffer, "j2k lossless coefficient prep batch");
-        let encoder = new_compute_command_encoder(&command_buffer)?;
-        encoder.setComputePipelineState(&runtime.buffers()?.validate_bytes_equal);
-        encoder.set_buffer(0, Some(actual_buffer), actual_offset);
-        encoder.set_buffer(1, Some(expected_buffer), expected_offset);
-        encoder.set_buffer(2, Some(&status_buffer), 0);
-        encoder.set_bytes::<J2kValidateBytesParams>(3, &params);
-        dispatch_single_thread(&encoder);
-        encoder.endEncoding();
-        commit_and_wait_metal(&command_buffer)?;
+fn compare_metal_bytes(
+    runtime: &super::MetalRuntime,
+    expected: (&BufferRef, u64),
+    actual: (&BufferRef, u64),
+    byte_len: u32,
+    label: &str,
+) -> Result<(), Error> {
+    let status_buffer = zeroed_shared_buffer(&runtime.device, size_of::<J2kValidateBytesStatus>())?;
+    let params = J2kValidateBytesParams { byte_len };
 
-        let status = checked_buffer_read::<J2kValidateBytesStatus>(
-            &status_buffer,
-            "byte validation status",
-        )?;
-        if status.code == 0 {
-            return Ok(());
-        }
+    let command_buffer = new_command_buffer(&runtime.queue)?;
+    label_command_buffer(&command_buffer, label);
+    let encoder = new_compute_command_encoder(&command_buffer)?;
+    encoder.setComputePipelineState(&runtime.buffers()?.validate_bytes_equal);
+    encoder.set_buffer(0, Some(actual.0), actual.1);
+    encoder.set_buffer(1, Some(expected.0), expected.1);
+    encoder.set_buffer(2, Some(&status_buffer), 0);
+    encoder.set_bytes::<J2kValidateBytesParams>(3, &params);
+    dispatch_single_thread(&encoder);
+    encoder.endEncoding();
+    commit_and_wait_metal(&command_buffer)?;
 
-        Err(Error::MetalKernel {
-            message: format!(
-                "J2K Metal validation mismatch at byte {}: expected {}, got {}",
-                status.index, status.expected, status.actual
-            ),
-        })
+    let status =
+        checked_buffer_read::<J2kValidateBytesStatus>(&status_buffer, "byte validation status")?;
+    if status.code == 0 {
+        return Ok(());
+    }
+
+    Err(Error::MetalKernel {
+        message: format!(
+            "J2K Metal validation mismatch at byte {}: expected {}, got {}",
+            status.index, status.expected, status.actual
+        ),
     })
 }
 

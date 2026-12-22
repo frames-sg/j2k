@@ -6,11 +6,10 @@ use super::abi::{J2kClassicCleanupBatchJob, J2kClassicSegment, J2kHtCleanupBatch
 use super::direct_roi::BandRequiredRegion;
 use super::{
     classic_style_flags, ClassicTier1Inputs, CpuTier1CoefficientCache, DirectTier1Mode, Error,
-    J2kDirectGrayscalePlan, J2kDirectGrayscaleStep, PreparedClassicSubBand,
-    PreparedClassicSubBandGroup, PreparedClassicSubBandGroupMember, PreparedDirectColorPlan,
+    J2kDirectGrayscalePlan, J2kDirectGrayscaleStep, PreparedBandGroupMember,
+    PreparedClassicSubBand, PreparedClassicSubBandGroup, PreparedDirectColorPlan,
     PreparedDirectGrayscalePlan, PreparedDirectGrayscaleStep, PreparedDirectIdwt,
     PreparedHtPayloadSource, PreparedHtSubBand, PreparedHtSubBandGroup,
-    PreparedHtSubBandGroupMember,
 };
 #[cfg(target_os = "macos")]
 use j2k_native::{

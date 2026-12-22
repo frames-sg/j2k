@@ -35,3 +35,17 @@ pub(crate) const fn dtype(sample_type: NativeSampleType) -> Result<DType, BurnDe
         _ => return Err(BurnDecodeError::UnsupportedCodecContract),
     })
 }
+
+#[cfg(any(feature = "cuda", all(feature = "metal", target_os = "macos")))]
+pub(crate) fn ensure_dtypes<B: burn_core::tensor::backend::Backend>(
+    prepared: &j2k::PreparedBatch,
+    device: &B::Device,
+) -> Result<(), BurnDecodeError> {
+    for group in prepared.groups() {
+        let dtype = dtype(group.info().sample_type)?;
+        if !B::supports_dtype(device, dtype) {
+            return Err(BurnDecodeError::UnsupportedDType { dtype });
+        }
+    }
+    Ok(())
+}

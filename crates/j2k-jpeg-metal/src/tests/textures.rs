@@ -4,6 +4,98 @@ use super::*;
 
 mod residency;
 
+fn cpu_rgba(input: &[u8], request: DecodeRequest) -> Vec<u8> {
+    let (rgb, _) = CpuDecoder::new(input)
+        .expect("CPU reference decoder")
+        .decode_request(request)
+        .expect("CPU reference pixels");
+    rgb_to_rgba_opaque(&rgb)
+}
+
+macro_rules! assert_mixed_packet_tables {
+    ($build:ident, $inputs:expr) => {{
+        let [packet_a, packet_b, packet_c] =
+            $inputs.map(|bytes| $build(bytes).expect("fast JPEG packet"));
+        assert_eq!(packet_a.y_quant, packet_c.y_quant);
+        assert_eq!(packet_a.cb_quant, packet_c.cb_quant);
+        assert_eq!(packet_a.cr_quant, packet_c.cr_quant);
+        assert_eq!(packet_a.y_dc_table, packet_c.y_dc_table);
+        assert_eq!(packet_a.y_ac_table, packet_c.y_ac_table);
+        assert_eq!(
+            packet_a.entropy_checkpoints.len(),
+            packet_c.entropy_checkpoints.len()
+        );
+        assert_ne!(packet_a.y_quant, packet_b.y_quant);
+    }};
+}
+
+fn check_mixed_texture_pixels(
+    session: &MetalBackendSession,
+    inputs: [&[u8]; 3],
+    dimensions: (u32, u32),
+    op: Rgb8MetalBatchOp,
+    reference: DecodeRequest,
+    expected_allocations: Option<usize>,
+) {
+    let output =
+        MetalBatchTextureOutput::new_rgba8_tiles(session, dimensions, 3).expect("texture output");
+    let expected = inputs.map(|bytes| cpu_rgba(bytes, reference));
+    assert_ne!(expected[0], expected[1]);
+    assert_ne!(expected[0], expected[2]);
+    assert_ne!(expected[1], expected[2]);
+    if expected_allocations.is_some() {
+        compute::reset_jpeg_private_buffer_allocations_for_test();
+    }
+    let tiles = decode_rgb8_texture_batch_with_session(
+        Rgb8MetalBatchSource::Bytes(&inputs),
+        op,
+        MetalTextureBatchTarget::Reusable(&output),
+        session,
+    )
+    .expect("decode into reusable textures");
+    assert_reusable_rgba_texture_tiles(
+        session,
+        &output,
+        tiles,
+        dimensions,
+        &expected.each_ref().map(Vec::as_slice),
+    );
+    if let Some(count) = expected_allocations {
+        assert_eq!(compute::jpeg_private_buffer_allocations_for_test(), count);
+    }
+}
+
+fn check_reusable_component_planes(
+    session: &MetalBackendSession,
+    dimensions: (u32, u32),
+    first: &[u8],
+    different: Option<&[u8]>,
+) {
+    let output =
+        MetalBatchTextureOutput::new_rgba8_tiles(session, dimensions, 2).expect("texture output");
+    let inputs = [first, different.unwrap_or(first)];
+    let expected = cpu_rgba(first, DecodeRequest::full(PixelFormat::Rgb8));
+    let second = different.map(|bytes| cpu_rgba(bytes, DecodeRequest::full(PixelFormat::Rgb8)));
+    if let Some(other) = &second {
+        assert_ne!(&expected, other);
+    }
+    let expected_tiles = [expected.as_slice(), second.as_deref().unwrap_or(&expected)];
+    compute::reset_jpeg_private_buffer_allocations_for_test();
+    let tiles = decode_rgb8_texture_batch_with_session(
+        Rgb8MetalBatchSource::Bytes(&inputs),
+        Rgb8MetalBatchOp::Full,
+        MetalTextureBatchTarget::Reusable(&output),
+        session,
+    )
+    .expect("decode into reusable textures");
+    assert_reusable_rgba_texture_tiles(session, &output, tiles, dimensions, &expected_tiles);
+    assert_eq!(
+        compute::jpeg_private_buffer_allocations_for_test(),
+        3,
+        "texture decode allocates only the three reusable component planes"
+    );
+}
+
 fn metal_session() -> Option<MetalBackendSession> {
     should_run_metal_runtime()
         .then(|| MetalBackendSession::system_default().expect("Metal backend session"))
@@ -461,31 +553,17 @@ fn rgb8_fast422_region_scaled_batch_decode_can_write_into_reusable_metal_texture
     )
     .expect("decode region scaled into reusable textures");
 
-    assert_eq!(tiles.len(), 2);
-    assert_eq!(output.tile_capacity(), 2);
-    assert_eq!(output.dimensions(), (scaled.w, scaled.h));
-    assert_eq!(output.pixel_format(), PixelFormat::Rgba8);
-    for (index, tile) in tiles.into_iter().enumerate() {
-        let tile = tile.expect("texture tile");
-        assert_eq!(tile.dimensions(), (scaled.w, scaled.h));
-        assert_eq!(tile.pixel_format(), PixelFormat::Rgba8);
-        assert!(std::ptr::eq(
-            tile.texture_trusted(),
-            output.texture_trusted(index).expect("output texture")
-        ));
-        assert_eq!(
-            download_rgba8_texture(&session, tile.texture_trusted(), tile.dimensions()),
-            expected_rgba
-        );
-    }
+    assert_reusable_rgba_texture_pair(
+        &session,
+        &output,
+        tiles,
+        (scaled.w, scaled.h),
+        &expected_rgba,
+    );
 }
 
 #[cfg(target_os = "macos")]
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the end-to-end fast422 case verifies mixed tables, resident texture reuse, grouped dispatches, and CPU parity together"
-)]
 fn rgb8_table_mixed_fast422_region_scaled_texture_batch_groups_resident_dispatches() {
     let Some(session) = metal_session() else {
         return;
@@ -517,146 +595,40 @@ fn rgb8_table_mixed_fast422_region_scaled_texture_batch_groups_resident_dispatch
         pixel[2] = pixel[2].wrapping_add(delta);
     }
 
-    let jpeg_a = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_a,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 90,
-            subsampling: JpegSubsampling::Ybr422,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode first fast422 region-scaled table group jpeg");
-    let jpeg_b = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_b,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 71,
-            subsampling: JpegSubsampling::Ybr422,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode second fast422 region-scaled table group jpeg");
-    let jpeg_c = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_c,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 90,
-            subsampling: JpegSubsampling::Ybr422,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode third fast422 region-scaled table group jpeg");
-    let packet_a = build_fast422_packet(&jpeg_a.data).expect("first fast422 packet");
-    let packet_b = build_fast422_packet(&jpeg_b.data).expect("second fast422 packet");
-    let packet_c = build_fast422_packet(&jpeg_c.data).expect("third fast422 packet");
-    assert_eq!(packet_a.y_quant, packet_c.y_quant);
-    assert_eq!(packet_a.cb_quant, packet_c.cb_quant);
-    assert_eq!(packet_a.cr_quant, packet_c.cr_quant);
-    assert_eq!(packet_a.y_dc_table, packet_c.y_dc_table);
-    assert_eq!(packet_a.y_ac_table, packet_c.y_ac_table);
-    assert_eq!(
-        packet_a.entropy_checkpoints.len(),
-        packet_c.entropy_checkpoints.len()
-    );
-    assert_ne!(packet_a.y_quant, packet_b.y_quant);
+    let jpeg_a = encode_rgb_fixture(&rgb_a, dimensions, 90, JpegSubsampling::Ybr422, None)
+        .expect("encode first fast422 region-scaled table group jpeg");
+    let jpeg_b = encode_rgb_fixture(&rgb_b, dimensions, 71, JpegSubsampling::Ybr422, None)
+        .expect("encode second fast422 region-scaled table group jpeg");
+    let jpeg_c = encode_rgb_fixture(&rgb_c, dimensions, 90, JpegSubsampling::Ybr422, None)
+        .expect("encode third fast422 region-scaled table group jpeg");
 
-    let output = MetalBatchTextureOutput::new_rgba8_tiles(&session, (scaled.w, scaled.h), 3)
-        .expect("texture output");
     let inputs = [
         jpeg_a.data.as_slice(),
         jpeg_b.data.as_slice(),
         jpeg_c.data.as_slice(),
     ];
-    let (expected_rgb_a, _) = CpuDecoder::new(&jpeg_a.data)
-        .expect("first cpu decoder")
-        .decode_request(DecodeRequest::region_scaled(
-            PixelFormat::Rgb8,
-            j2k_jpeg::Rect {
-                x: roi.x,
-                y: roi.y,
-                w: roi.w,
-                h: roi.h,
-            },
-            scale,
-        ))
-        .expect("first cpu region scaled decode");
-    let (expected_rgb_b, _) = CpuDecoder::new(&jpeg_b.data)
-        .expect("second cpu decoder")
-        .decode_request(DecodeRequest::region_scaled(
-            PixelFormat::Rgb8,
-            j2k_jpeg::Rect {
-                x: roi.x,
-                y: roi.y,
-                w: roi.w,
-                h: roi.h,
-            },
-            scale,
-        ))
-        .expect("second cpu region scaled decode");
-    let (expected_rgb_c, _) = CpuDecoder::new(&jpeg_c.data)
-        .expect("third cpu decoder")
-        .decode_request(DecodeRequest::region_scaled(
-            PixelFormat::Rgb8,
-            j2k_jpeg::Rect {
-                x: roi.x,
-                y: roi.y,
-                w: roi.w,
-                h: roi.h,
-            },
-            scale,
-        ))
-        .expect("third cpu region scaled decode");
-    let expected_tiles = [
-        rgb_to_rgba_opaque(&expected_rgb_a),
-        rgb_to_rgba_opaque(&expected_rgb_b),
-        rgb_to_rgba_opaque(&expected_rgb_c),
-    ];
-    assert_ne!(expected_tiles[0], expected_tiles[1]);
-    assert_ne!(expected_tiles[0], expected_tiles[2]);
-    assert_ne!(expected_tiles[1], expected_tiles[2]);
-
-    let tiles = decode_rgb8_texture_batch_with_session(
-        Rgb8MetalBatchSource::Bytes(&inputs),
-        Rgb8MetalBatchOp::RegionScaled { roi, scale },
-        MetalTextureBatchTarget::Reusable(&output),
+    assert_mixed_packet_tables!(build_fast422_packet, inputs);
+    check_mixed_texture_pixels(
         &session,
-    )
-    .expect("decode table-mixed fast422 region-scaled tiles into reusable textures");
-
-    assert_eq!(tiles.len(), 3);
-    for (index, tile) in tiles.into_iter().enumerate() {
-        let tile = tile.expect("texture tile");
-        assert_eq!(tile.dimensions(), (scaled.w, scaled.h));
-        assert_eq!(tile.pixel_format(), PixelFormat::Rgba8);
-        assert!(std::ptr::eq(
-            tile.texture_trusted(),
-            output.texture_trusted(index).expect("output texture")
-        ));
-        let actual_rgba =
-            download_rgba8_texture(&session, tile.texture_trusted(), tile.dimensions());
-        assert_eq!(actual_rgba.as_slice(), expected_tiles[index].as_slice());
-    }
+        inputs,
+        (scaled.w, scaled.h),
+        Rgb8MetalBatchOp::RegionScaled { roi, scale },
+        DecodeRequest::region_scaled(
+            PixelFormat::Rgb8,
+            j2k_jpeg::Rect {
+                x: roi.x,
+                y: roi.y,
+                w: roi.w,
+                h: roi.h,
+            },
+            scale,
+        ),
+        None,
+    );
 }
 
 #[cfg(target_os = "macos")]
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the end-to-end fast444 case verifies mixed tables, resident texture reuse, grouped dispatches, and CPU parity together"
-)]
 fn rgb8_table_mixed_fast444_region_scaled_texture_batch_groups_resident_dispatches() {
     let Some(session) = metal_session() else {
         return;
@@ -690,138 +662,36 @@ fn rgb8_table_mixed_fast444_region_scaled_texture_batch_groups_resident_dispatch
         pixel[2] ^= delta;
     }
 
-    let jpeg_a = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_a,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 91,
-            subsampling: JpegSubsampling::Ybr444,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode first fast444 region-scaled table group jpeg");
-    let jpeg_b = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_b,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 70,
-            subsampling: JpegSubsampling::Ybr444,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode second fast444 region-scaled table group jpeg");
-    let jpeg_c = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_c,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 91,
-            subsampling: JpegSubsampling::Ybr444,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode third fast444 region-scaled table group jpeg");
-    let packet_a = build_fast444_packet(&jpeg_a.data).expect("first fast444 packet");
-    let packet_b = build_fast444_packet(&jpeg_b.data).expect("second fast444 packet");
-    let packet_c = build_fast444_packet(&jpeg_c.data).expect("third fast444 packet");
-    assert_eq!(packet_a.y_quant, packet_c.y_quant);
-    assert_eq!(packet_a.cb_quant, packet_c.cb_quant);
-    assert_eq!(packet_a.cr_quant, packet_c.cr_quant);
-    assert_eq!(packet_a.y_dc_table, packet_c.y_dc_table);
-    assert_eq!(packet_a.y_ac_table, packet_c.y_ac_table);
-    assert_eq!(
-        packet_a.entropy_checkpoints.len(),
-        packet_c.entropy_checkpoints.len()
-    );
-    assert_ne!(packet_a.y_quant, packet_b.y_quant);
+    let jpeg_a = encode_rgb_fixture(&rgb_a, dimensions, 91, JpegSubsampling::Ybr444, None)
+        .expect("encode first fast444 region-scaled table group jpeg");
+    let jpeg_b = encode_rgb_fixture(&rgb_b, dimensions, 70, JpegSubsampling::Ybr444, None)
+        .expect("encode second fast444 region-scaled table group jpeg");
+    let jpeg_c = encode_rgb_fixture(&rgb_c, dimensions, 91, JpegSubsampling::Ybr444, None)
+        .expect("encode third fast444 region-scaled table group jpeg");
 
-    let output = MetalBatchTextureOutput::new_rgba8_tiles(&session, (scaled.w, scaled.h), 3)
-        .expect("texture output");
     let inputs = [
         jpeg_a.data.as_slice(),
         jpeg_b.data.as_slice(),
         jpeg_c.data.as_slice(),
     ];
-    let (expected_rgb_a, _) = CpuDecoder::new(&jpeg_a.data)
-        .expect("first cpu decoder")
-        .decode_request(DecodeRequest::region_scaled(
-            PixelFormat::Rgb8,
-            j2k_jpeg::Rect {
-                x: roi.x,
-                y: roi.y,
-                w: roi.w,
-                h: roi.h,
-            },
-            scale,
-        ))
-        .expect("first cpu region scaled decode");
-    let (expected_rgb_b, _) = CpuDecoder::new(&jpeg_b.data)
-        .expect("second cpu decoder")
-        .decode_request(DecodeRequest::region_scaled(
-            PixelFormat::Rgb8,
-            j2k_jpeg::Rect {
-                x: roi.x,
-                y: roi.y,
-                w: roi.w,
-                h: roi.h,
-            },
-            scale,
-        ))
-        .expect("second cpu region scaled decode");
-    let (expected_rgb_c, _) = CpuDecoder::new(&jpeg_c.data)
-        .expect("third cpu decoder")
-        .decode_request(DecodeRequest::region_scaled(
-            PixelFormat::Rgb8,
-            j2k_jpeg::Rect {
-                x: roi.x,
-                y: roi.y,
-                w: roi.w,
-                h: roi.h,
-            },
-            scale,
-        ))
-        .expect("third cpu region scaled decode");
-    let expected_tiles = [
-        rgb_to_rgba_opaque(&expected_rgb_a),
-        rgb_to_rgba_opaque(&expected_rgb_b),
-        rgb_to_rgba_opaque(&expected_rgb_c),
-    ];
-    assert_ne!(expected_tiles[0], expected_tiles[1]);
-    assert_ne!(expected_tiles[0], expected_tiles[2]);
-    assert_ne!(expected_tiles[1], expected_tiles[2]);
-
-    let tiles = decode_rgb8_texture_batch_with_session(
-        Rgb8MetalBatchSource::Bytes(&inputs),
-        Rgb8MetalBatchOp::RegionScaled { roi, scale },
-        MetalTextureBatchTarget::Reusable(&output),
+    assert_mixed_packet_tables!(build_fast444_packet, inputs);
+    check_mixed_texture_pixels(
         &session,
-    )
-    .expect("decode table-mixed fast444 region-scaled tiles into reusable textures");
-
-    assert_eq!(tiles.len(), 3);
-    for (index, tile) in tiles.into_iter().enumerate() {
-        let tile = tile.expect("texture tile");
-        assert_eq!(tile.dimensions(), (scaled.w, scaled.h));
-        assert_eq!(tile.pixel_format(), PixelFormat::Rgba8);
-        assert!(std::ptr::eq(
-            tile.texture_trusted(),
-            output.texture_trusted(index).expect("output texture")
-        ));
-        let actual_rgba =
-            download_rgba8_texture(&session, tile.texture_trusted(), tile.dimensions());
-        assert_eq!(actual_rgba.as_slice(), expected_tiles[index].as_slice());
-    }
+        inputs,
+        (scaled.w, scaled.h),
+        Rgb8MetalBatchOp::RegionScaled { roi, scale },
+        DecodeRequest::region_scaled(
+            PixelFormat::Rgb8,
+            j2k_jpeg::Rect {
+                x: roi.x,
+                y: roi.y,
+                w: roi.w,
+                h: roi.h,
+            },
+            scale,
+        ),
+        None,
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -864,23 +734,13 @@ fn rgb8_fast420_region_scaled_batch_decode_can_write_into_reusable_metal_texture
     )
     .expect("decode region scaled into reusable textures");
 
-    assert_eq!(tiles.len(), 2);
-    assert_eq!(output.tile_capacity(), 2);
-    assert_eq!(output.dimensions(), (scaled.w, scaled.h));
-    assert_eq!(output.pixel_format(), PixelFormat::Rgba8);
-    for (index, tile) in tiles.into_iter().enumerate() {
-        let tile = tile.expect("texture tile");
-        assert_eq!(tile.dimensions(), (scaled.w, scaled.h));
-        assert_eq!(tile.pixel_format(), PixelFormat::Rgba8);
-        assert!(std::ptr::eq(
-            tile.texture_trusted(),
-            output.texture_trusted(index).expect("output texture")
-        ));
-        assert_eq!(
-            download_rgba8_texture(&session, tile.texture_trusted(), tile.dimensions()),
-            expected_rgba
-        );
-    }
+    assert_reusable_rgba_texture_pair(
+        &session,
+        &output,
+        tiles,
+        (scaled.w, scaled.h),
+        &expected_rgba,
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -927,20 +787,13 @@ fn rgb8_decoder_region_scaled_batch_resizes_reusable_metal_textures() {
 
     assert_eq!(output.dimensions(), (scaled.w, scaled.h));
     assert_eq!(output.tile_capacity(), 2);
-    assert_eq!(tiles.len(), 2);
-    for (index, tile) in tiles.into_iter().enumerate() {
-        let tile = tile.expect("texture tile");
-        assert_eq!(tile.dimensions(), (scaled.w, scaled.h));
-        assert_eq!(tile.pixel_format(), PixelFormat::Rgba8);
-        assert!(std::ptr::eq(
-            tile.texture_trusted(),
-            output.texture_trusted(index).expect("output texture")
-        ));
-        assert_eq!(
-            download_rgba8_texture(&session, tile.texture_trusted(), tile.dimensions()),
-            expected_rgba
-        );
-    }
+    assert_reusable_rgba_texture_pair(
+        &session,
+        &output,
+        tiles,
+        (scaled.w, scaled.h),
+        &expected_rgba,
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -985,22 +838,13 @@ fn rgb8_decoder_region_scaled_batch_can_write_into_fixed_metal_textures() {
     )
     .expect("decode cached decoder region-scaled batch into fixed reusable textures");
 
-    assert_eq!(tiles.len(), 2);
-    assert_eq!(output.dimensions(), (scaled.w, scaled.h));
-    assert_eq!(output.tile_capacity(), 2);
-    for (index, tile) in tiles.into_iter().enumerate() {
-        let tile = tile.expect("texture tile");
-        assert_eq!(tile.dimensions(), (scaled.w, scaled.h));
-        assert_eq!(tile.pixel_format(), PixelFormat::Rgba8);
-        assert!(std::ptr::eq(
-            tile.texture_trusted(),
-            output.texture_trusted(index).expect("output texture")
-        ));
-        assert_eq!(
-            download_rgba8_texture(&session, tile.texture_trusted(), tile.dimensions()),
-            expected_rgba
-        );
-    }
+    assert_reusable_rgba_texture_pair(
+        &session,
+        &output,
+        tiles,
+        (scaled.w, scaled.h),
+        &expected_rgba,
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -1019,20 +863,8 @@ fn rgb8_restart_fast420_region_scaled_batch_decode_writes_reusable_metal_texture
     let scale = Downscale::Half;
     let scaled = roi.scaled_covering(scale);
     let rgb = j2k_test_support::patterned_rgb8(dimensions.0, dimensions.1);
-    let jpeg = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 90,
-            subsampling: JpegSubsampling::Ybr420,
-            restart_interval: Some(4),
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode restart-coded fast420 region-scaled texture jpeg");
+    let jpeg = encode_rgb_fixture(&rgb, dimensions, 90, JpegSubsampling::Ybr420, Some(4))
+        .expect("encode restart-coded fast420 region-scaled texture jpeg");
     let packet = build_fast420_packet(&jpeg.data).expect("restart fast420 packet");
     assert_ne!(packet.restart_interval_mcus, 0);
     assert_ne!(packet.restart_offsets, [] as [u32; 0]);
@@ -1063,20 +895,13 @@ fn rgb8_restart_fast420_region_scaled_batch_decode_writes_reusable_metal_texture
     )
     .expect("decode restart-coded region-scaled tiles into reusable textures");
 
-    assert_eq!(tiles.len(), 2);
-    for (index, tile) in tiles.into_iter().enumerate() {
-        let tile = tile.expect("texture tile");
-        assert_eq!(tile.dimensions(), (scaled.w, scaled.h));
-        assert_eq!(tile.pixel_format(), PixelFormat::Rgba8);
-        assert!(std::ptr::eq(
-            tile.texture_trusted(),
-            output.texture_trusted(index).expect("output texture")
-        ));
-        assert_eq!(
-            download_rgba8_texture(&session, tile.texture_trusted(), tile.dimensions()),
-            expected_rgba
-        );
-    }
+    assert_reusable_rgba_texture_pair(
+        &session,
+        &output,
+        tiles,
+        (scaled.w, scaled.h),
+        &expected_rgba,
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -1096,20 +921,8 @@ fn assert_restart_region_scaled_texture_batch_writes_reusable_metal_output(
     let scale = Downscale::Half;
     let scaled = roi.scaled_covering(scale);
     let rgb = j2k_test_support::patterned_rgb8(dimensions.0, dimensions.1);
-    let jpeg = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 90,
-            subsampling,
-            restart_interval: Some(256),
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode restart-coded region-scaled texture jpeg");
+    let jpeg = encode_rgb_fixture(&rgb, dimensions, 90, subsampling, Some(256))
+        .expect("encode restart-coded region-scaled texture jpeg");
     match subsampling {
         JpegSubsampling::Ybr422 => {
             let packet = build_fast422_packet(&jpeg.data).expect("restart fast422 packet");
@@ -1150,20 +963,13 @@ fn assert_restart_region_scaled_texture_batch_writes_reusable_metal_output(
     )
     .expect("decode restart-coded region-scaled tiles into reusable textures");
 
-    assert_eq!(tiles.len(), 2);
-    for (index, tile) in tiles.into_iter().enumerate() {
-        let tile = tile.expect("texture tile");
-        assert_eq!(tile.dimensions(), (scaled.w, scaled.h));
-        assert_eq!(tile.pixel_format(), PixelFormat::Rgba8);
-        assert!(std::ptr::eq(
-            tile.texture_trusted(),
-            output.texture_trusted(index).expect("output texture")
-        ));
-        assert_eq!(
-            download_rgba8_texture(&session, tile.texture_trusted(), tile.dimensions()),
-            expected_rgba
-        );
-    }
+    assert_reusable_rgba_texture_pair(
+        &session,
+        &output,
+        tiles,
+        (scaled.w, scaled.h),
+        &expected_rgba,
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -1186,10 +992,6 @@ fn rgb8_restart_fast444_region_scaled_batch_decode_writes_reusable_metal_texture
 
 #[cfg(target_os = "macos")]
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the end-to-end fast420 case verifies mixed tables, resident texture reuse, grouped dispatches, and CPU parity together"
-)]
 fn rgb8_table_mixed_fast420_region_scaled_texture_batch_groups_resident_dispatches() {
     let Some(session) = metal_session() else {
         return;
@@ -1223,138 +1025,36 @@ fn rgb8_table_mixed_fast420_region_scaled_texture_batch_groups_resident_dispatch
         pixel[2] = pixel[2].wrapping_sub(delta);
     }
 
-    let jpeg_a = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_a,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 90,
-            subsampling: JpegSubsampling::Ybr420,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode first fast420 region-scaled table group jpeg");
-    let jpeg_b = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_b,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 72,
-            subsampling: JpegSubsampling::Ybr420,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode second fast420 region-scaled table group jpeg");
-    let jpeg_c = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_c,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 90,
-            subsampling: JpegSubsampling::Ybr420,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode third fast420 region-scaled table group jpeg");
-    let packet_a = build_fast420_packet(&jpeg_a.data).expect("first fast420 packet");
-    let packet_b = build_fast420_packet(&jpeg_b.data).expect("second fast420 packet");
-    let packet_c = build_fast420_packet(&jpeg_c.data).expect("third fast420 packet");
-    assert_eq!(packet_a.y_quant, packet_c.y_quant);
-    assert_eq!(packet_a.cb_quant, packet_c.cb_quant);
-    assert_eq!(packet_a.cr_quant, packet_c.cr_quant);
-    assert_eq!(packet_a.y_dc_table, packet_c.y_dc_table);
-    assert_eq!(packet_a.y_ac_table, packet_c.y_ac_table);
-    assert_eq!(
-        packet_a.entropy_checkpoints.len(),
-        packet_c.entropy_checkpoints.len()
-    );
-    assert_ne!(packet_a.y_quant, packet_b.y_quant);
+    let jpeg_a = encode_rgb_fixture(&rgb_a, dimensions, 90, JpegSubsampling::Ybr420, None)
+        .expect("encode first fast420 region-scaled table group jpeg");
+    let jpeg_b = encode_rgb_fixture(&rgb_b, dimensions, 72, JpegSubsampling::Ybr420, None)
+        .expect("encode second fast420 region-scaled table group jpeg");
+    let jpeg_c = encode_rgb_fixture(&rgb_c, dimensions, 90, JpegSubsampling::Ybr420, None)
+        .expect("encode third fast420 region-scaled table group jpeg");
 
-    let output = MetalBatchTextureOutput::new_rgba8_tiles(&session, (scaled.w, scaled.h), 3)
-        .expect("texture output");
     let inputs = [
         jpeg_a.data.as_slice(),
         jpeg_b.data.as_slice(),
         jpeg_c.data.as_slice(),
     ];
-    let (expected_rgb_a, _) = CpuDecoder::new(&jpeg_a.data)
-        .expect("first cpu decoder")
-        .decode_request(DecodeRequest::region_scaled(
-            PixelFormat::Rgb8,
-            j2k_jpeg::Rect {
-                x: roi.x,
-                y: roi.y,
-                w: roi.w,
-                h: roi.h,
-            },
-            scale,
-        ))
-        .expect("first cpu region scaled decode");
-    let (expected_rgb_b, _) = CpuDecoder::new(&jpeg_b.data)
-        .expect("second cpu decoder")
-        .decode_request(DecodeRequest::region_scaled(
-            PixelFormat::Rgb8,
-            j2k_jpeg::Rect {
-                x: roi.x,
-                y: roi.y,
-                w: roi.w,
-                h: roi.h,
-            },
-            scale,
-        ))
-        .expect("second cpu region scaled decode");
-    let (expected_rgb_c, _) = CpuDecoder::new(&jpeg_c.data)
-        .expect("third cpu decoder")
-        .decode_request(DecodeRequest::region_scaled(
-            PixelFormat::Rgb8,
-            j2k_jpeg::Rect {
-                x: roi.x,
-                y: roi.y,
-                w: roi.w,
-                h: roi.h,
-            },
-            scale,
-        ))
-        .expect("third cpu region scaled decode");
-    let expected_tiles = [
-        rgb_to_rgba_opaque(&expected_rgb_a),
-        rgb_to_rgba_opaque(&expected_rgb_b),
-        rgb_to_rgba_opaque(&expected_rgb_c),
-    ];
-    assert_ne!(expected_tiles[0], expected_tiles[1]);
-    assert_ne!(expected_tiles[0], expected_tiles[2]);
-    assert_ne!(expected_tiles[1], expected_tiles[2]);
-
-    let tiles = decode_rgb8_texture_batch_with_session(
-        Rgb8MetalBatchSource::Bytes(&inputs),
-        Rgb8MetalBatchOp::RegionScaled { roi, scale },
-        MetalTextureBatchTarget::Reusable(&output),
+    assert_mixed_packet_tables!(build_fast420_packet, inputs);
+    check_mixed_texture_pixels(
         &session,
-    )
-    .expect("decode table-mixed fast420 region-scaled tiles into reusable textures");
-
-    assert_eq!(tiles.len(), 3);
-    for (index, tile) in tiles.into_iter().enumerate() {
-        let tile = tile.expect("texture tile");
-        assert_eq!(tile.dimensions(), (scaled.w, scaled.h));
-        assert_eq!(tile.pixel_format(), PixelFormat::Rgba8);
-        assert!(std::ptr::eq(
-            tile.texture_trusted(),
-            output.texture_trusted(index).expect("output texture")
-        ));
-        let actual_rgba =
-            download_rgba8_texture(&session, tile.texture_trusted(), tile.dimensions());
-        assert_eq!(actual_rgba.as_slice(), expected_tiles[index].as_slice());
-    }
+        inputs,
+        (scaled.w, scaled.h),
+        Rgb8MetalBatchOp::RegionScaled { roi, scale },
+        DecodeRequest::region_scaled(
+            PixelFormat::Rgb8,
+            j2k_jpeg::Rect {
+                x: roi.x,
+                y: roi.y,
+                w: roi.w,
+                h: roi.h,
+            },
+            scale,
+        ),
+        None,
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -1491,39 +1191,11 @@ fn rgb8_fast444_texture_batch_decode_uses_reusable_component_planes() {
     let Some(session) = metal_session() else {
         return;
     };
-    let output =
-        MetalBatchTextureOutput::new_rgba8_tiles(&session, (8, 8), 2).expect("texture output");
-    let inputs = [BASELINE_444, BASELINE_444];
-    let (expected_rgb, _) = CpuDecoder::new(BASELINE_444)
-        .expect("cpu decoder")
-        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-        .expect("cpu decode");
-    let expected_rgba = rgb_to_rgba_opaque(&expected_rgb);
-
-    compute::reset_jpeg_private_buffer_allocations_for_test();
-    let tiles = decode_rgb8_texture_batch_with_session(
-        Rgb8MetalBatchSource::Bytes(&inputs),
-        Rgb8MetalBatchOp::Full,
-        MetalTextureBatchTarget::Reusable(&output),
-        &session,
-    )
-    .expect("decode into reusable textures");
-
-    let expected_tiles = [expected_rgba.as_slice(), expected_rgba.as_slice()];
-    assert_reusable_rgba_texture_tiles(&session, &output, tiles, (8, 8), &expected_tiles);
-    assert_eq!(
-        compute::jpeg_private_buffer_allocations_for_test(),
-        3,
-        "4:4:4 texture batch decode should stage one set of private Y/Cb/Cr planes"
-    );
+    check_reusable_component_planes(&session, (8, 8), BASELINE_444, None);
 }
 
 #[cfg(target_os = "macos")]
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the end-to-end fast444 case verifies mixed tables, resident texture reuse, grouped dispatches, allocation counts, and CPU parity together"
-)]
 fn rgb8_table_mixed_fast444_texture_batch_groups_resident_dispatches() {
     let Some(session) = metal_session() else {
         return;
@@ -1547,116 +1219,26 @@ fn rgb8_table_mixed_fast444_texture_batch_groups_resident_dispatches() {
         pixel[2] = pixel[2].wrapping_add(delta);
     }
 
-    let jpeg_a = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_a,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 92,
-            subsampling: JpegSubsampling::Ybr444,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode first fast444 table group jpeg");
-    let jpeg_b = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_b,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 71,
-            subsampling: JpegSubsampling::Ybr444,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode second fast444 table group jpeg");
-    let jpeg_c = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_c,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 92,
-            subsampling: JpegSubsampling::Ybr444,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode third fast444 table group jpeg");
-    let packet_a = build_fast444_packet(&jpeg_a.data).expect("first fast444 packet");
-    let packet_b = build_fast444_packet(&jpeg_b.data).expect("second fast444 packet");
-    let packet_c = build_fast444_packet(&jpeg_c.data).expect("third fast444 packet");
-    assert_eq!(packet_a.y_quant, packet_c.y_quant);
-    assert_eq!(packet_a.cb_quant, packet_c.cb_quant);
-    assert_eq!(packet_a.cr_quant, packet_c.cr_quant);
-    assert_eq!(packet_a.y_dc_table, packet_c.y_dc_table);
-    assert_eq!(packet_a.y_ac_table, packet_c.y_ac_table);
-    assert_eq!(
-        packet_a.entropy_checkpoints.len(),
-        packet_c.entropy_checkpoints.len()
-    );
-    assert_ne!(packet_a.y_quant, packet_b.y_quant);
+    let jpeg_a = encode_rgb_fixture(&rgb_a, dimensions, 92, JpegSubsampling::Ybr444, None)
+        .expect("encode first fast444 table group jpeg");
+    let jpeg_b = encode_rgb_fixture(&rgb_b, dimensions, 71, JpegSubsampling::Ybr444, None)
+        .expect("encode second fast444 table group jpeg");
+    let jpeg_c = encode_rgb_fixture(&rgb_c, dimensions, 92, JpegSubsampling::Ybr444, None)
+        .expect("encode third fast444 table group jpeg");
 
-    let output =
-        MetalBatchTextureOutput::new_rgba8_tiles(&session, dimensions, 3).expect("texture output");
     let inputs = [
         jpeg_a.data.as_slice(),
         jpeg_b.data.as_slice(),
         jpeg_c.data.as_slice(),
     ];
-    let (expected_rgb_a, _) = CpuDecoder::new(&jpeg_a.data)
-        .expect("first cpu decoder")
-        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-        .expect("first cpu decode");
-    let (expected_rgb_b, _) = CpuDecoder::new(&jpeg_b.data)
-        .expect("second cpu decoder")
-        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-        .expect("second cpu decode");
-    let (expected_rgb_c, _) = CpuDecoder::new(&jpeg_c.data)
-        .expect("third cpu decoder")
-        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-        .expect("third cpu decode");
-    let expected_tiles = [
-        rgb_to_rgba_opaque(&expected_rgb_a),
-        rgb_to_rgba_opaque(&expected_rgb_b),
-        rgb_to_rgba_opaque(&expected_rgb_c),
-    ];
-    assert_ne!(expected_tiles[0], expected_tiles[1]);
-    assert_ne!(expected_tiles[0], expected_tiles[2]);
-    assert_ne!(expected_tiles[1], expected_tiles[2]);
-
-    compute::reset_jpeg_private_buffer_allocations_for_test();
-    let tiles = decode_rgb8_texture_batch_with_session(
-        Rgb8MetalBatchSource::Bytes(&inputs),
-        Rgb8MetalBatchOp::Full,
-        MetalTextureBatchTarget::Reusable(&output),
+    assert_mixed_packet_tables!(build_fast444_packet, inputs);
+    check_mixed_texture_pixels(
         &session,
-    )
-    .expect("decode table-mixed fast444 tiles into reusable textures");
-
-    assert_eq!(tiles.len(), 3);
-    for (index, tile) in tiles.into_iter().enumerate() {
-        let tile = tile.expect("texture tile");
-        assert_eq!(tile.dimensions(), dimensions);
-        assert_eq!(tile.pixel_format(), PixelFormat::Rgba8);
-        assert!(std::ptr::eq(
-            tile.texture_trusted(),
-            output.texture_trusted(index).expect("output texture")
-        ));
-        let actual_rgba =
-            download_rgba8_texture(&session, tile.texture_trusted(), tile.dimensions());
-        assert_eq!(actual_rgba.as_slice(), expected_tiles[index].as_slice());
-    }
-    assert_eq!(
-        compute::jpeg_private_buffer_allocations_for_test(),
-        6,
-        "table-mixed resident 4:4:4 texture groups should stage Y/Cb/Cr planes once per in-flight group"
+        inputs,
+        dimensions,
+        Rgb8MetalBatchOp::Full,
+        DecodeRequest::full(PixelFormat::Rgb8),
+        Some(6),
     );
 }
 
@@ -1666,31 +1248,7 @@ fn rgb8_fast422_texture_batch_decode_uses_reusable_component_planes() {
     let Some(session) = metal_session() else {
         return;
     };
-    let output =
-        MetalBatchTextureOutput::new_rgba8_tiles(&session, (16, 8), 2).expect("texture output");
-    let inputs = [BASELINE_422, BASELINE_422];
-    let (expected_rgb, _) = CpuDecoder::new(BASELINE_422)
-        .expect("cpu decoder")
-        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-        .expect("cpu decode");
-    let expected_rgba = rgb_to_rgba_opaque(&expected_rgb);
-
-    compute::reset_jpeg_private_buffer_allocations_for_test();
-    let tiles = decode_rgb8_texture_batch_with_session(
-        Rgb8MetalBatchSource::Bytes(&inputs),
-        Rgb8MetalBatchOp::Full,
-        MetalTextureBatchTarget::Reusable(&output),
-        &session,
-    )
-    .expect("decode into reusable textures");
-
-    let expected_tiles = [expected_rgba.as_slice(), expected_rgba.as_slice()];
-    assert_reusable_rgba_texture_tiles(&session, &output, tiles, (16, 8), &expected_tiles);
-    assert_eq!(
-        compute::jpeg_private_buffer_allocations_for_test(),
-        3,
-        "subsampled texture decode allocates only three reusable component planes"
-    );
+    check_reusable_component_planes(&session, (16, 8), BASELINE_422, None);
 }
 
 #[cfg(target_os = "macos")]
@@ -1701,53 +1259,13 @@ fn rgb8_wide_fast422_texture_batch_decode_uses_reusable_component_planes() {
     };
     let dimensions = (48, 16);
     let rgb = j2k_test_support::patterned_rgb8(dimensions.0, dimensions.1);
-    let jpeg = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 92,
-            subsampling: JpegSubsampling::Ybr422,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode 4:2:2 source jpeg");
-    let output =
-        MetalBatchTextureOutput::new_rgba8_tiles(&session, dimensions, 2).expect("texture output");
-    let inputs = [jpeg.data.as_slice(), jpeg.data.as_slice()];
-    let (expected_rgb, _) = CpuDecoder::new(&jpeg.data)
-        .expect("cpu decoder")
-        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-        .expect("cpu decode");
-    let expected_rgba = rgb_to_rgba_opaque(&expected_rgb);
-
-    compute::reset_jpeg_private_buffer_allocations_for_test();
-    let tiles = decode_rgb8_texture_batch_with_session(
-        Rgb8MetalBatchSource::Bytes(&inputs),
-        Rgb8MetalBatchOp::Full,
-        MetalTextureBatchTarget::Reusable(&output),
-        &session,
-    )
-    .expect("decode into reusable textures");
-
-    let expected_tiles = [expected_rgba.as_slice(), expected_rgba.as_slice()];
-    assert_reusable_rgba_texture_tiles(&session, &output, tiles, dimensions, &expected_tiles);
-    assert_eq!(
-        compute::jpeg_private_buffer_allocations_for_test(),
-        3,
-        "subsampled texture decode allocates only three reusable component planes"
-    );
+    let jpeg = encode_rgb_fixture(&rgb, dimensions, 92, JpegSubsampling::Ybr422, None)
+        .expect("encode 4:2:2 source jpeg");
+    check_reusable_component_planes(&session, dimensions, jpeg.data.as_slice(), None);
 }
 
 #[cfg(target_os = "macos")]
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the end-to-end fast422 case verifies mixed tables, resident texture reuse, grouped dispatches, allocation counts, and CPU parity together"
-)]
 fn rgb8_table_mixed_fast422_texture_batch_groups_resident_dispatches() {
     let Some(session) = metal_session() else {
         return;
@@ -1773,116 +1291,26 @@ fn rgb8_table_mixed_fast422_texture_batch_groups_resident_dispatches() {
         pixel[2] = pixel[2].wrapping_add(delta.rotate_right(1));
     }
 
-    let jpeg_a = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_a,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 91,
-            subsampling: JpegSubsampling::Ybr422,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode first fast422 table group jpeg");
-    let jpeg_b = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_b,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 73,
-            subsampling: JpegSubsampling::Ybr422,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode second fast422 table group jpeg");
-    let jpeg_c = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_c,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 91,
-            subsampling: JpegSubsampling::Ybr422,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode third fast422 table group jpeg");
-    let packet_a = build_fast422_packet(&jpeg_a.data).expect("first fast422 packet");
-    let packet_b = build_fast422_packet(&jpeg_b.data).expect("second fast422 packet");
-    let packet_c = build_fast422_packet(&jpeg_c.data).expect("third fast422 packet");
-    assert_eq!(packet_a.y_quant, packet_c.y_quant);
-    assert_eq!(packet_a.cb_quant, packet_c.cb_quant);
-    assert_eq!(packet_a.cr_quant, packet_c.cr_quant);
-    assert_eq!(packet_a.y_dc_table, packet_c.y_dc_table);
-    assert_eq!(packet_a.y_ac_table, packet_c.y_ac_table);
-    assert_eq!(
-        packet_a.entropy_checkpoints.len(),
-        packet_c.entropy_checkpoints.len()
-    );
-    assert_ne!(packet_a.y_quant, packet_b.y_quant);
+    let jpeg_a = encode_rgb_fixture(&rgb_a, dimensions, 91, JpegSubsampling::Ybr422, None)
+        .expect("encode first fast422 table group jpeg");
+    let jpeg_b = encode_rgb_fixture(&rgb_b, dimensions, 73, JpegSubsampling::Ybr422, None)
+        .expect("encode second fast422 table group jpeg");
+    let jpeg_c = encode_rgb_fixture(&rgb_c, dimensions, 91, JpegSubsampling::Ybr422, None)
+        .expect("encode third fast422 table group jpeg");
 
-    let output =
-        MetalBatchTextureOutput::new_rgba8_tiles(&session, dimensions, 3).expect("texture output");
     let inputs = [
         jpeg_a.data.as_slice(),
         jpeg_b.data.as_slice(),
         jpeg_c.data.as_slice(),
     ];
-    let (expected_rgb_a, _) = CpuDecoder::new(&jpeg_a.data)
-        .expect("first cpu decoder")
-        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-        .expect("first cpu decode");
-    let (expected_rgb_b, _) = CpuDecoder::new(&jpeg_b.data)
-        .expect("second cpu decoder")
-        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-        .expect("second cpu decode");
-    let (expected_rgb_c, _) = CpuDecoder::new(&jpeg_c.data)
-        .expect("third cpu decoder")
-        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-        .expect("third cpu decode");
-    let expected_tiles = [
-        rgb_to_rgba_opaque(&expected_rgb_a),
-        rgb_to_rgba_opaque(&expected_rgb_b),
-        rgb_to_rgba_opaque(&expected_rgb_c),
-    ];
-    assert_ne!(expected_tiles[0], expected_tiles[1]);
-    assert_ne!(expected_tiles[0], expected_tiles[2]);
-    assert_ne!(expected_tiles[1], expected_tiles[2]);
-
-    compute::reset_jpeg_private_buffer_allocations_for_test();
-    let tiles = decode_rgb8_texture_batch_with_session(
-        Rgb8MetalBatchSource::Bytes(&inputs),
-        Rgb8MetalBatchOp::Full,
-        MetalTextureBatchTarget::Reusable(&output),
+    assert_mixed_packet_tables!(build_fast422_packet, inputs);
+    check_mixed_texture_pixels(
         &session,
-    )
-    .expect("decode table-mixed fast422 tiles into reusable textures");
-
-    assert_eq!(tiles.len(), 3);
-    for (index, tile) in tiles.into_iter().enumerate() {
-        let tile = tile.expect("texture tile");
-        assert_eq!(tile.dimensions(), dimensions);
-        assert_eq!(tile.pixel_format(), PixelFormat::Rgba8);
-        assert!(std::ptr::eq(
-            tile.texture_trusted(),
-            output.texture_trusted(index).expect("output texture")
-        ));
-        let actual_rgba =
-            download_rgba8_texture(&session, tile.texture_trusted(), tile.dimensions());
-        assert_eq!(actual_rgba.as_slice(), expected_tiles[index].as_slice());
-    }
-    assert_eq!(
-        compute::jpeg_private_buffer_allocations_for_test(),
-        6,
-        "two in-flight table groups each retain three reusable component planes"
+        inputs,
+        dimensions,
+        Rgb8MetalBatchOp::Full,
+        DecodeRequest::full(PixelFormat::Rgb8),
+        Some(6),
     );
 }
 
@@ -1892,43 +1320,7 @@ fn rgb8_fast420_texture_batch_decode_uses_reusable_component_planes() {
     let Some(session) = metal_session() else {
         return;
     };
-    let output =
-        MetalBatchTextureOutput::new_rgba8_tiles(&session, (16, 16), 2).expect("texture output");
-    let inputs = [BASELINE_420, BASELINE_420];
-    let (expected_rgb, _) = CpuDecoder::new(BASELINE_420)
-        .expect("cpu decoder")
-        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-        .expect("cpu decode");
-    let expected_rgba = rgb_to_rgba_opaque(&expected_rgb);
-
-    compute::reset_jpeg_private_buffer_allocations_for_test();
-    let tiles = decode_rgb8_texture_batch_with_session(
-        Rgb8MetalBatchSource::Bytes(&inputs),
-        Rgb8MetalBatchOp::Full,
-        MetalTextureBatchTarget::Reusable(&output),
-        &session,
-    )
-    .expect("decode into reusable textures");
-
-    assert_eq!(tiles.len(), 2);
-    for (index, tile) in tiles.into_iter().enumerate() {
-        let tile = tile.expect("texture tile");
-        assert_eq!(tile.dimensions(), (16, 16));
-        assert_eq!(tile.pixel_format(), PixelFormat::Rgba8);
-        assert!(std::ptr::eq(
-            tile.texture_trusted(),
-            output.texture_trusted(index).expect("output texture")
-        ));
-        assert_eq!(
-            download_rgba8_texture(&session, tile.texture_trusted(), tile.dimensions()),
-            expected_rgba
-        );
-    }
-    assert_eq!(
-        compute::jpeg_private_buffer_allocations_for_test(),
-        3,
-        "subsampled texture decode allocates only three reusable component planes"
-    );
+    check_reusable_component_planes(&session, (16, 16), BASELINE_420, None);
 }
 
 #[cfg(target_os = "macos")]
@@ -1939,45 +1331,9 @@ fn rgb8_wide_row_fast420_texture_batch_decode_uses_reusable_component_planes() {
     };
     let dimensions = (32, 16);
     let rgb = j2k_test_support::patterned_rgb8(dimensions.0, dimensions.1);
-    let jpeg = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 92,
-            subsampling: JpegSubsampling::Ybr420,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode 4:2:0 source jpeg");
-    let output =
-        MetalBatchTextureOutput::new_rgba8_tiles(&session, dimensions, 2).expect("texture output");
-    let inputs = [jpeg.data.as_slice(), jpeg.data.as_slice()];
-    let (expected_rgb, _) = CpuDecoder::new(&jpeg.data)
-        .expect("cpu decoder")
-        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-        .expect("cpu decode");
-    let expected_rgba = rgb_to_rgba_opaque(&expected_rgb);
-
-    compute::reset_jpeg_private_buffer_allocations_for_test();
-    let tiles = decode_rgb8_texture_batch_with_session(
-        Rgb8MetalBatchSource::Bytes(&inputs),
-        Rgb8MetalBatchOp::Full,
-        MetalTextureBatchTarget::Reusable(&output),
-        &session,
-    )
-    .expect("decode into reusable textures");
-
-    let expected_tiles = [expected_rgba.as_slice(), expected_rgba.as_slice()];
-    assert_reusable_rgba_texture_tiles(&session, &output, tiles, dimensions, &expected_tiles);
-    assert_eq!(
-        compute::jpeg_private_buffer_allocations_for_test(),
-        3,
-        "subsampled texture decode allocates only three reusable component planes"
-    );
+    let jpeg = encode_rgb_fixture(&rgb, dimensions, 92, JpegSubsampling::Ybr420, None)
+        .expect("encode 4:2:0 source jpeg");
+    check_reusable_component_planes(&session, dimensions, jpeg.data.as_slice(), None);
 }
 
 #[cfg(target_os = "macos")]
@@ -1988,45 +1344,9 @@ fn rgb8_multi_row_fast420_texture_batch_decode_uses_reusable_component_planes() 
     };
     let dimensions = (16, 32);
     let rgb = j2k_test_support::patterned_rgb8(dimensions.0, dimensions.1);
-    let jpeg = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 92,
-            subsampling: JpegSubsampling::Ybr420,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode 4:2:0 source jpeg");
-    let output =
-        MetalBatchTextureOutput::new_rgba8_tiles(&session, dimensions, 2).expect("texture output");
-    let inputs = [jpeg.data.as_slice(), jpeg.data.as_slice()];
-    let (expected_rgb, _) = CpuDecoder::new(&jpeg.data)
-        .expect("cpu decoder")
-        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-        .expect("cpu decode");
-    let expected_rgba = rgb_to_rgba_opaque(&expected_rgb);
-
-    compute::reset_jpeg_private_buffer_allocations_for_test();
-    let tiles = decode_rgb8_texture_batch_with_session(
-        Rgb8MetalBatchSource::Bytes(&inputs),
-        Rgb8MetalBatchOp::Full,
-        MetalTextureBatchTarget::Reusable(&output),
-        &session,
-    )
-    .expect("decode into reusable textures");
-
-    let expected_tiles = [expected_rgba.as_slice(), expected_rgba.as_slice()];
-    assert_reusable_rgba_texture_tiles(&session, &output, tiles, dimensions, &expected_tiles);
-    assert_eq!(
-        compute::jpeg_private_buffer_allocations_for_test(),
-        3,
-        "subsampled texture decode allocates only three reusable component planes"
-    );
+    let jpeg = encode_rgb_fixture(&rgb, dimensions, 92, JpegSubsampling::Ybr420, None)
+        .expect("encode 4:2:0 source jpeg");
+    check_reusable_component_planes(&session, dimensions, jpeg.data.as_slice(), None);
 }
 
 #[cfg(target_os = "macos")]
@@ -2037,45 +1357,9 @@ fn rgb8_multi_axis_fast420_texture_batch_decode_uses_reusable_component_planes()
     };
     for dimensions in [(32, 32), (48, 48)] {
         let rgb = j2k_test_support::patterned_rgb8(dimensions.0, dimensions.1);
-        let jpeg = encode_jpeg_baseline(
-            JpegSamples::Rgb8 {
-                data: &rgb,
-                width: dimensions.0,
-                height: dimensions.1,
-            },
-            JpegEncodeOptions {
-                quality: 92,
-                subsampling: JpegSubsampling::Ybr420,
-                restart_interval: None,
-                backend: JpegBackend::Cpu,
-            },
-        )
-        .expect("encode 4:2:0 source jpeg");
-        let output = MetalBatchTextureOutput::new_rgba8_tiles(&session, dimensions, 2)
-            .expect("texture output");
-        let inputs = [jpeg.data.as_slice(), jpeg.data.as_slice()];
-        let (expected_rgb, _) = CpuDecoder::new(&jpeg.data)
-            .expect("cpu decoder")
-            .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-            .expect("cpu decode");
-        let expected_rgba = rgb_to_rgba_opaque(&expected_rgb);
-
-        compute::reset_jpeg_private_buffer_allocations_for_test();
-        let tiles = decode_rgb8_texture_batch_with_session(
-            Rgb8MetalBatchSource::Bytes(&inputs),
-            Rgb8MetalBatchOp::Full,
-            MetalTextureBatchTarget::Reusable(&output),
-            &session,
-        )
-        .expect("decode into reusable textures");
-
-        let expected_tiles = [expected_rgba.as_slice(), expected_rgba.as_slice()];
-        assert_reusable_rgba_texture_tiles(&session, &output, tiles, dimensions, &expected_tiles);
-        assert_eq!(
-            compute::jpeg_private_buffer_allocations_for_test(),
-            3,
-            "subsampled texture decode allocates only three reusable component planes"
-        );
+        let jpeg = encode_rgb_fixture(&rgb, dimensions, 92, JpegSubsampling::Ybr420, None)
+            .expect("encode 4:2:0 source jpeg");
+        check_reusable_component_planes(&session, dimensions, jpeg.data.as_slice(), None);
     }
 }
 
@@ -2087,45 +1371,9 @@ fn rgb8_chunked_multi_axis_fast420_texture_batch_decode_uses_reusable_component_
     };
     let dimensions = (736, 720);
     let rgb = j2k_test_support::patterned_rgb8(dimensions.0, dimensions.1);
-    let jpeg = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 90,
-            subsampling: JpegSubsampling::Ybr420,
-            restart_interval: None,
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode chunked 4:2:0 source jpeg");
-    let output =
-        MetalBatchTextureOutput::new_rgba8_tiles(&session, dimensions, 2).expect("texture output");
-    let inputs = [jpeg.data.as_slice(), jpeg.data.as_slice()];
-    let (expected_rgb, _) = CpuDecoder::new(&jpeg.data)
-        .expect("cpu decoder")
-        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-        .expect("cpu decode");
-    let expected_rgba = rgb_to_rgba_opaque(&expected_rgb);
-
-    compute::reset_jpeg_private_buffer_allocations_for_test();
-    let tiles = decode_rgb8_texture_batch_with_session(
-        Rgb8MetalBatchSource::Bytes(&inputs),
-        Rgb8MetalBatchOp::Full,
-        MetalTextureBatchTarget::Reusable(&output),
-        &session,
-    )
-    .expect("decode into reusable textures");
-
-    let expected_tiles = [expected_rgba.as_slice(), expected_rgba.as_slice()];
-    assert_reusable_rgba_texture_tiles(&session, &output, tiles, dimensions, &expected_tiles);
-    assert_eq!(
-        compute::jpeg_private_buffer_allocations_for_test(),
-        3,
-        "subsampled texture decode allocates only three reusable component planes"
-    );
+    let jpeg = encode_rgb_fixture(&rgb, dimensions, 90, JpegSubsampling::Ybr420, None)
+        .expect("encode chunked 4:2:0 source jpeg");
+    check_reusable_component_planes(&session, dimensions, jpeg.data.as_slice(), None);
 }
 
 #[cfg(target_os = "macos")]
@@ -2136,45 +1384,9 @@ fn rgb8_restart_fast420_texture_batch_decode_uses_reusable_component_planes() {
     };
     let dimensions = (48, 48);
     let rgb = j2k_test_support::patterned_rgb8(dimensions.0, dimensions.1);
-    let jpeg = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 90,
-            subsampling: JpegSubsampling::Ybr420,
-            restart_interval: Some(2),
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode restart 4:2:0 source jpeg");
-    let output =
-        MetalBatchTextureOutput::new_rgba8_tiles(&session, dimensions, 2).expect("texture output");
-    let inputs = [jpeg.data.as_slice(), jpeg.data.as_slice()];
-    let (expected_rgb, _) = CpuDecoder::new(&jpeg.data)
-        .expect("cpu decoder")
-        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-        .expect("cpu decode");
-    let expected_rgba = rgb_to_rgba_opaque(&expected_rgb);
-
-    compute::reset_jpeg_private_buffer_allocations_for_test();
-    let tiles = decode_rgb8_texture_batch_with_session(
-        Rgb8MetalBatchSource::Bytes(&inputs),
-        Rgb8MetalBatchOp::Full,
-        MetalTextureBatchTarget::Reusable(&output),
-        &session,
-    )
-    .expect("decode into reusable textures");
-
-    let expected_tiles = [expected_rgba.as_slice(), expected_rgba.as_slice()];
-    assert_reusable_rgba_texture_tiles(&session, &output, tiles, dimensions, &expected_tiles);
-    assert_eq!(
-        compute::jpeg_private_buffer_allocations_for_test(),
-        3,
-        "subsampled texture decode allocates only three reusable component planes"
-    );
+    let jpeg = encode_rgb_fixture(&rgb, dimensions, 90, JpegSubsampling::Ybr420, Some(2))
+        .expect("encode restart 4:2:0 source jpeg");
+    check_reusable_component_planes(&session, dimensions, jpeg.data.as_slice(), None);
 }
 
 #[cfg(target_os = "macos")]
@@ -2196,88 +1408,17 @@ fn rgb8_distinct_restart_fast420_texture_batch_decode_uses_reusable_component_pl
     }
     assert_ne!(rgb_a, rgb_b);
 
-    let jpeg_a = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_a,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 90,
-            subsampling: JpegSubsampling::Ybr420,
-            restart_interval: Some(4),
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode first restart 4:2:0 source jpeg");
-    let jpeg_b = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_b,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 90,
-            subsampling: JpegSubsampling::Ybr420,
-            restart_interval: Some(4),
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode second restart 4:2:0 source jpeg");
+    let jpeg_a = encode_rgb_fixture(&rgb_a, dimensions, 90, JpegSubsampling::Ybr420, Some(4))
+        .expect("encode first restart 4:2:0 source jpeg");
+    let jpeg_b = encode_rgb_fixture(&rgb_b, dimensions, 90, JpegSubsampling::Ybr420, Some(4))
+        .expect("encode second restart 4:2:0 source jpeg");
     assert_ne!(jpeg_a.data, jpeg_b.data);
 
-    let output =
-        MetalBatchTextureOutput::new_rgba8_tiles(&session, dimensions, 2).expect("texture output");
-    let inputs = [jpeg_a.data.as_slice(), jpeg_b.data.as_slice()];
-    let (expected_rgb_a, _) = CpuDecoder::new(&jpeg_a.data)
-        .expect("first cpu decoder")
-        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-        .expect("first cpu decode");
-    let (expected_rgb_b, _) = CpuDecoder::new(&jpeg_b.data)
-        .expect("second cpu decoder")
-        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-        .expect("second cpu decode");
-    let expected_tiles = [
-        rgb_to_rgba_opaque(&expected_rgb_a),
-        rgb_to_rgba_opaque(&expected_rgb_b),
-    ];
-    assert_ne!(expected_tiles[0], expected_tiles[1]);
-
-    compute::reset_jpeg_private_buffer_allocations_for_test();
-    let tiles = decode_rgb8_texture_batch_with_session(
-        Rgb8MetalBatchSource::Bytes(&inputs),
-        Rgb8MetalBatchOp::Full,
-        MetalTextureBatchTarget::Reusable(&output),
-        &session,
-    )
-    .expect("decode distinct restart tiles into reusable textures");
-
-    assert_eq!(tiles.len(), 2);
-    for (index, tile) in tiles.into_iter().enumerate() {
-        let tile = tile.expect("texture tile");
-        assert_eq!(tile.dimensions(), dimensions);
-        assert_eq!(tile.pixel_format(), PixelFormat::Rgba8);
-        assert!(std::ptr::eq(
-            tile.texture_trusted(),
-            output.texture_trusted(index).expect("output texture")
-        ));
-        let actual_rgba =
-            download_rgba8_texture(&session, tile.texture_trusted(), tile.dimensions());
-        assert_eq!(actual_rgba.as_slice(), expected_tiles[index].as_slice());
-    }
-    assert_eq!(
-        compute::jpeg_private_buffer_allocations_for_test(),
-        3,
-        "subsampled texture decode allocates only three reusable component planes"
-    );
+    check_reusable_component_planes(&session, dimensions, &jpeg_a.data, Some(&jpeg_b.data));
 }
 
 #[cfg(target_os = "macos")]
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the end-to-end restart case verifies mixed tables, resident texture reuse, grouped dispatches, allocation counts, and CPU parity together"
-)]
 fn rgb8_table_mixed_restart_fast420_texture_batch_groups_resident_dispatches() {
     let Some(session) = metal_session() else {
         return;
@@ -2301,115 +1442,25 @@ fn rgb8_table_mixed_restart_fast420_texture_batch_groups_resident_dispatches() {
         pixel[2] = pixel[2].wrapping_add(delta);
     }
 
-    let jpeg_a = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_a,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 90,
-            subsampling: JpegSubsampling::Ybr420,
-            restart_interval: Some(4),
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode first table group jpeg");
-    let jpeg_b = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_b,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 74,
-            subsampling: JpegSubsampling::Ybr420,
-            restart_interval: Some(4),
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode second table group jpeg");
-    let jpeg_c = encode_jpeg_baseline(
-        JpegSamples::Rgb8 {
-            data: &rgb_c,
-            width: dimensions.0,
-            height: dimensions.1,
-        },
-        JpegEncodeOptions {
-            quality: 90,
-            subsampling: JpegSubsampling::Ybr420,
-            restart_interval: Some(4),
-            backend: JpegBackend::Cpu,
-        },
-    )
-    .expect("encode third table group jpeg");
-    let packet_a = build_fast420_packet(&jpeg_a.data).expect("first fast420 packet");
-    let packet_b = build_fast420_packet(&jpeg_b.data).expect("second fast420 packet");
-    let packet_c = build_fast420_packet(&jpeg_c.data).expect("third fast420 packet");
-    assert_eq!(packet_a.y_quant, packet_c.y_quant);
-    assert_eq!(packet_a.cb_quant, packet_c.cb_quant);
-    assert_eq!(packet_a.cr_quant, packet_c.cr_quant);
-    assert_eq!(packet_a.y_dc_table, packet_c.y_dc_table);
-    assert_eq!(packet_a.y_ac_table, packet_c.y_ac_table);
-    assert_eq!(
-        packet_a.entropy_checkpoints.len(),
-        packet_c.entropy_checkpoints.len()
-    );
-    assert_ne!(packet_a.y_quant, packet_b.y_quant);
+    let jpeg_a = encode_rgb_fixture(&rgb_a, dimensions, 90, JpegSubsampling::Ybr420, Some(4))
+        .expect("encode first table group jpeg");
+    let jpeg_b = encode_rgb_fixture(&rgb_b, dimensions, 74, JpegSubsampling::Ybr420, Some(4))
+        .expect("encode second table group jpeg");
+    let jpeg_c = encode_rgb_fixture(&rgb_c, dimensions, 90, JpegSubsampling::Ybr420, Some(4))
+        .expect("encode third table group jpeg");
 
-    let output =
-        MetalBatchTextureOutput::new_rgba8_tiles(&session, dimensions, 3).expect("texture output");
     let inputs = [
         jpeg_a.data.as_slice(),
         jpeg_b.data.as_slice(),
         jpeg_c.data.as_slice(),
     ];
-    let (expected_rgb_a, _) = CpuDecoder::new(&jpeg_a.data)
-        .expect("first cpu decoder")
-        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-        .expect("first cpu decode");
-    let (expected_rgb_b, _) = CpuDecoder::new(&jpeg_b.data)
-        .expect("second cpu decoder")
-        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-        .expect("second cpu decode");
-    let (expected_rgb_c, _) = CpuDecoder::new(&jpeg_c.data)
-        .expect("third cpu decoder")
-        .decode_request(DecodeRequest::full(PixelFormat::Rgb8))
-        .expect("third cpu decode");
-    let expected_tiles = [
-        rgb_to_rgba_opaque(&expected_rgb_a),
-        rgb_to_rgba_opaque(&expected_rgb_b),
-        rgb_to_rgba_opaque(&expected_rgb_c),
-    ];
-    assert_ne!(expected_tiles[0], expected_tiles[1]);
-    assert_ne!(expected_tiles[0], expected_tiles[2]);
-    assert_ne!(expected_tiles[1], expected_tiles[2]);
-
-    compute::reset_jpeg_private_buffer_allocations_for_test();
-    let tiles = decode_rgb8_texture_batch_with_session(
-        Rgb8MetalBatchSource::Bytes(&inputs),
-        Rgb8MetalBatchOp::Full,
-        MetalTextureBatchTarget::Reusable(&output),
+    assert_mixed_packet_tables!(build_fast420_packet, inputs);
+    check_mixed_texture_pixels(
         &session,
-    )
-    .expect("decode table-mixed restart tiles into reusable textures");
-
-    assert_eq!(tiles.len(), 3);
-    for (index, tile) in tiles.into_iter().enumerate() {
-        let tile = tile.expect("texture tile");
-        assert_eq!(tile.dimensions(), dimensions);
-        assert_eq!(tile.pixel_format(), PixelFormat::Rgba8);
-        assert!(std::ptr::eq(
-            tile.texture_trusted(),
-            output.texture_trusted(index).expect("output texture")
-        ));
-        let actual_rgba =
-            download_rgba8_texture(&session, tile.texture_trusted(), tile.dimensions());
-        assert_eq!(actual_rgba.as_slice(), expected_tiles[index].as_slice());
-    }
-    assert_eq!(
-        compute::jpeg_private_buffer_allocations_for_test(),
-        6,
-        "two in-flight table groups each retain three reusable component planes"
+        inputs,
+        dimensions,
+        Rgb8MetalBatchOp::Full,
+        DecodeRequest::full(PixelFormat::Rgb8),
+        Some(6),
     );
 }

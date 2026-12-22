@@ -218,6 +218,147 @@ pub(in crate::engine) fn dispatch_forward_rct_on_buffers(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum DwtTargets<'a> {
+    Single(&'a Buffer, &'a Buffer),
+    Components(&'a [Buffer], &'a [Buffer], u32),
+}
+
+#[derive(Clone, Copy)]
+enum Axis {
+    Vertical,
+    Horizontal,
+}
+
+impl Axis {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Vertical => "J2K coefficient prep DWT 5/3 vertical",
+            Self::Horizontal => "J2K coefficient prep DWT 5/3 horizontal",
+        }
+    }
+
+    fn command_label(self) -> &'static str {
+        match self {
+            Self::Vertical => "j2k coefficient prep DWT 5/3 vertical",
+            Self::Horizontal => "j2k coefficient prep DWT 5/3 horizontal",
+        }
+    }
+}
+
+impl DwtTargets<'_> {
+    fn encode(
+        &self,
+        runtime: &MetalRuntime,
+        command: &CommandBufferRef,
+        params: J2kForwardDwt53Params,
+        axis: Axis,
+        active_is_input: bool,
+    ) -> Result<(), Error> {
+        let kernels = runtime.encode()?;
+        let threads = match axis {
+            Axis::Vertical => params.current_width,
+            Axis::Horizontal => params.low_width,
+        };
+        match *self {
+            Self::Single(input, scratch) => {
+                let (src, dst) = active_forward_dwt53_buffers(input, scratch, active_is_input);
+                let pipeline = match axis {
+                    Axis::Vertical => &kernels.fdwt53_vertical,
+                    Axis::Horizontal => &kernels.fdwt53_horizontal,
+                };
+                dispatch_forward_dwt53_pass(
+                    pipeline,
+                    command,
+                    src,
+                    dst,
+                    params,
+                    threads,
+                    axis.label(),
+                )
+            }
+            Self::Components(planes, scratch, component_count) => {
+                let (src, dst) = if active_is_input {
+                    (planes, scratch)
+                } else {
+                    (scratch, planes)
+                };
+                let pipeline = match axis {
+                    Axis::Vertical => &kernels.fdwt53_vertical_batched,
+                    Axis::Horizontal => &kernels.fdwt53_horizontal_batched,
+                };
+                let batch = J2kForwardDwt53BatchedParams {
+                    full_width: params.full_width,
+                    current_width: params.current_width,
+                    current_height: params.current_height,
+                    low_width: params.low_width,
+                    low_height: params.low_height,
+                    component_count,
+                };
+                dispatch_forward_dwt53_batched_pass(
+                    pipeline,
+                    command,
+                    src,
+                    dst,
+                    batch,
+                    threads,
+                    axis.label(),
+                )
+            }
+        }
+    }
+}
+
+// A profiled pass commits one command buffer per axis; otherwise every pass uses the caller's command buffer.
+fn dispatch_dwt_levels(
+    runtime: &MetalRuntime,
+    shared_command: Option<&CommandBufferRef>,
+    dimensions: (u32, u32),
+    num_levels: u8,
+    targets: DwtTargets<'_>,
+) -> Result<ForwardDwt53SplitProfile<bool>, Error> {
+    let (mut width, mut height) = dimensions;
+    let mut passes = ForwardDwt53SplitProfile {
+        active: true,
+        vertical_command_buffers: Vec::new(),
+        horizontal_command_buffers: Vec::new(),
+    };
+    for _ in 0..num_levels {
+        if width < 2 && height < 2 {
+            break;
+        }
+        let params = J2kForwardDwt53Params {
+            x_phase: 0,
+            y_phase: 0,
+            full_width: dimensions.0,
+            current_width: width,
+            current_height: height,
+            low_width: width.div_ceil(2),
+            low_height: height.div_ceil(2),
+        };
+        for (axis, size) in [(Axis::Vertical, height), (Axis::Horizontal, width)] {
+            if size < 2 {
+                continue;
+            }
+            if let Some(command) = shared_command {
+                targets.encode(runtime, command, params, axis, passes.active)?;
+            } else {
+                let command = new_resident_encode_command_buffer(runtime, axis.command_label())?;
+                targets.encode(runtime, &command, params, axis, passes.active)?;
+                command.commit();
+                match axis {
+                    Axis::Vertical => passes.vertical_command_buffers.push(command),
+                    Axis::Horizontal => passes.horizontal_command_buffers.push(command),
+                }
+            }
+            passes.active = !passes.active;
+        }
+        width = params.low_width;
+        height = params.low_height;
+    }
+    Ok(passes)
+}
+
 #[cfg(target_os = "macos")]
 pub(in crate::engine) fn dispatch_forward_dwt53_on_buffers(
     runtime: &MetalRuntime,
@@ -228,61 +369,15 @@ pub(in crate::engine) fn dispatch_forward_dwt53_on_buffers(
     height: u32,
     num_levels: u8,
 ) -> Result<Buffer, Error> {
-    let mut current_width = width;
-    let mut current_height = height;
-    let mut levels_run = 0u8;
-    let mut active_is_input = true;
-
-    while levels_run < num_levels && (current_width >= 2 || current_height >= 2) {
-        let low_width = current_width.div_ceil(2);
-        let low_height = current_height.div_ceil(2);
-        let params = J2kForwardDwt53Params {
-            x_phase: 0,
-            y_phase: 0,
-            full_width: width,
-            current_width,
-            current_height,
-            low_width,
-            low_height,
-        };
-
-        if current_height >= 2 {
-            let (src, dst) = active_forward_dwt53_buffers(input, scratch, active_is_input);
-            dispatch_forward_dwt53_pass(
-                &runtime.encode()?.fdwt53_vertical,
-                command_buffer,
-                src,
-                dst,
-                params,
-                params.current_width,
-                "J2K coefficient prep DWT 5/3 vertical",
-            )?;
-            active_is_input = !active_is_input;
-        }
-        if current_width >= 2 {
-            let (src, dst) = active_forward_dwt53_buffers(input, scratch, active_is_input);
-            dispatch_forward_dwt53_pass(
-                &runtime.encode()?.fdwt53_horizontal,
-                command_buffer,
-                src,
-                dst,
-                params,
-                params.low_width,
-                "J2K coefficient prep DWT 5/3 horizontal",
-            )?;
-            active_is_input = !active_is_input;
-        }
-
-        current_width = low_width;
-        current_height = low_height;
-        levels_run = levels_run.saturating_add(1);
-    }
-
-    if active_is_input {
-        Ok(input.to_owned())
-    } else {
-        Ok(scratch.to_owned())
-    }
+    let passes = dispatch_dwt_levels(
+        runtime,
+        Some(command_buffer),
+        (width, height),
+        num_levels,
+        DwtTargets::Single(input, scratch),
+    )?;
+    let active = if passes.active { input } else { scratch }.to_owned();
+    Ok(active)
 }
 
 #[cfg(target_os = "macos")]
@@ -312,75 +407,27 @@ pub(in crate::engine) fn dispatch_forward_dwt53_components_on_buffers(
         num_levels,
         component_count,
     } = dispatch;
-    let mut current_width = width;
-    let mut current_height = height;
-    let mut levels_run = 0u8;
-    let mut active_is_input = true;
     let component_count_u32 = u32::try_from(component_count).map_err(|_| Error::MetalKernel {
         message: "JPEG 2000 component count exceeds u32".to_string(),
     })?;
 
-    while levels_run < num_levels && (current_width >= 2 || current_height >= 2) {
-        let low_width = current_width.div_ceil(2);
-        let low_height = current_height.div_ceil(2);
-        let params = J2kForwardDwt53BatchedParams {
-            full_width: width,
-            current_width,
-            current_height,
-            low_width,
-            low_height,
-            component_count: component_count_u32,
-        };
-
-        if current_height >= 2 {
-            let (inputs, outputs) = if active_is_input {
-                (plane_buffers, scratch_buffers)
-            } else {
-                (scratch_buffers, plane_buffers)
-            };
-            dispatch_forward_dwt53_batched_pass(
-                &runtime.encode()?.fdwt53_vertical_batched,
-                command_buffer,
-                inputs,
-                outputs,
-                params,
-                params.current_width,
-                "J2K coefficient prep DWT 5/3 vertical",
-            )?;
-            active_is_input = !active_is_input;
-        }
-        if current_width >= 2 {
-            let (inputs, outputs) = if active_is_input {
-                (plane_buffers, scratch_buffers)
-            } else {
-                (scratch_buffers, plane_buffers)
-            };
-            dispatch_forward_dwt53_batched_pass(
-                &runtime.encode()?.fdwt53_horizontal_batched,
-                command_buffer,
-                inputs,
-                outputs,
-                params,
-                params.low_width,
-                "J2K coefficient prep DWT 5/3 horizontal",
-            )?;
-            active_is_input = !active_is_input;
-        }
-
-        current_width = low_width;
-        current_height = low_height;
-        levels_run = levels_run.saturating_add(1);
-    }
-
-    let active_buffers = if active_is_input {
+    let passes = dispatch_dwt_levels(
+        runtime,
+        Some(command_buffer),
+        (width, height),
+        num_levels,
+        DwtTargets::Components(plane_buffers, scratch_buffers, component_count_u32),
+    )?;
+    let buffers = if passes.active {
         plane_buffers
     } else {
         scratch_buffers
     };
-    crate::batch_allocation::try_clone_slice(
-        &active_buffers[..component_count],
+    let active = crate::batch_allocation::try_clone_slice(
+        &buffers[..component_count],
         "J2K Metal active DWT buffer handles",
-    )
+    )?;
+    Ok(active)
 }
 
 #[cfg(target_os = "macos")]
@@ -392,79 +439,18 @@ pub(in crate::engine) fn dispatch_forward_dwt53_on_buffers_split_profile(
     height: u32,
     num_levels: u8,
 ) -> Result<ForwardDwt53SplitProfile<Buffer>, Error> {
-    let mut current_width = width;
-    let mut current_height = height;
-    let mut levels_run = 0u8;
-    let mut active_is_input = true;
-    let mut vertical_command_buffers = Vec::new();
-    let mut horizontal_command_buffers = Vec::new();
-
-    while levels_run < num_levels && (current_width >= 2 || current_height >= 2) {
-        let low_width = current_width.div_ceil(2);
-        let low_height = current_height.div_ceil(2);
-        let params = J2kForwardDwt53Params {
-            x_phase: 0,
-            y_phase: 0,
-            full_width: width,
-            current_width,
-            current_height,
-            low_width,
-            low_height,
-        };
-
-        if current_height >= 2 {
-            let command_buffer = new_resident_encode_command_buffer(
-                runtime,
-                "j2k coefficient prep DWT 5/3 vertical",
-            )?;
-            let (src, dst) = active_forward_dwt53_buffers(input, scratch, active_is_input);
-            dispatch_forward_dwt53_pass(
-                &runtime.encode()?.fdwt53_vertical,
-                &command_buffer,
-                src,
-                dst,
-                params,
-                params.current_width,
-                "J2K coefficient prep DWT 5/3 vertical",
-            )?;
-            command_buffer.commit();
-            vertical_command_buffers.push(command_buffer);
-            active_is_input = !active_is_input;
-        }
-        if current_width >= 2 {
-            let command_buffer = new_resident_encode_command_buffer(
-                runtime,
-                "j2k coefficient prep DWT 5/3 horizontal",
-            )?;
-            let (src, dst) = active_forward_dwt53_buffers(input, scratch, active_is_input);
-            dispatch_forward_dwt53_pass(
-                &runtime.encode()?.fdwt53_horizontal,
-                &command_buffer,
-                src,
-                dst,
-                params,
-                params.low_width,
-                "J2K coefficient prep DWT 5/3 horizontal",
-            )?;
-            command_buffer.commit();
-            horizontal_command_buffers.push(command_buffer);
-            active_is_input = !active_is_input;
-        }
-
-        current_width = low_width;
-        current_height = low_height;
-        levels_run = levels_run.saturating_add(1);
-    }
-
-    let active = if active_is_input {
-        input.to_owned()
-    } else {
-        scratch.to_owned()
-    };
+    let passes = dispatch_dwt_levels(
+        runtime,
+        None,
+        (width, height),
+        num_levels,
+        DwtTargets::Single(input, scratch),
+    )?;
+    let active = if passes.active { input } else { scratch }.to_owned();
     Ok(ForwardDwt53SplitProfile {
         active,
-        vertical_command_buffers,
-        horizontal_command_buffers,
+        vertical_command_buffers: passes.vertical_command_buffers,
+        horizontal_command_buffers: passes.horizontal_command_buffers,
     })
 }
 
@@ -478,92 +464,30 @@ pub(in crate::engine) fn dispatch_forward_dwt53_components_split_profile(
     num_levels: u8,
     component_count: usize,
 ) -> Result<ForwardDwt53SplitProfile<Vec<Buffer>>, Error> {
-    let mut current_width = width;
-    let mut current_height = height;
-    let mut levels_run = 0u8;
-    let mut active_is_input = true;
-    let mut vertical_command_buffers = Vec::new();
-    let mut horizontal_command_buffers = Vec::new();
     let component_count_u32 = u32::try_from(component_count).map_err(|_| Error::MetalKernel {
         message: "JPEG 2000 component count exceeds u32".to_string(),
     })?;
 
-    while levels_run < num_levels && (current_width >= 2 || current_height >= 2) {
-        let low_width = current_width.div_ceil(2);
-        let low_height = current_height.div_ceil(2);
-        let params = J2kForwardDwt53BatchedParams {
-            full_width: width,
-            current_width,
-            current_height,
-            low_width,
-            low_height,
-            component_count: component_count_u32,
-        };
-
-        if current_height >= 2 {
-            let command_buffer = new_resident_encode_command_buffer(
-                runtime,
-                "j2k coefficient prep DWT 5/3 vertical",
-            )?;
-            let (inputs, outputs) = if active_is_input {
-                (plane_buffers, scratch_buffers)
-            } else {
-                (scratch_buffers, plane_buffers)
-            };
-            dispatch_forward_dwt53_batched_pass(
-                &runtime.encode()?.fdwt53_vertical_batched,
-                &command_buffer,
-                inputs,
-                outputs,
-                params,
-                params.current_width,
-                "J2K coefficient prep DWT 5/3 vertical",
-            )?;
-            command_buffer.commit();
-            vertical_command_buffers.push(command_buffer);
-            active_is_input = !active_is_input;
-        }
-        if current_width >= 2 {
-            let command_buffer = new_resident_encode_command_buffer(
-                runtime,
-                "j2k coefficient prep DWT 5/3 horizontal",
-            )?;
-            let (inputs, outputs) = if active_is_input {
-                (plane_buffers, scratch_buffers)
-            } else {
-                (scratch_buffers, plane_buffers)
-            };
-            dispatch_forward_dwt53_batched_pass(
-                &runtime.encode()?.fdwt53_horizontal_batched,
-                &command_buffer,
-                inputs,
-                outputs,
-                params,
-                params.low_width,
-                "J2K coefficient prep DWT 5/3 horizontal",
-            )?;
-            command_buffer.commit();
-            horizontal_command_buffers.push(command_buffer);
-            active_is_input = !active_is_input;
-        }
-
-        current_width = low_width;
-        current_height = low_height;
-        levels_run = levels_run.saturating_add(1);
-    }
-
-    let active_buffers = if active_is_input {
+    let passes = dispatch_dwt_levels(
+        runtime,
+        None,
+        (width, height),
+        num_levels,
+        DwtTargets::Components(plane_buffers, scratch_buffers, component_count_u32),
+    )?;
+    let buffers = if passes.active {
         plane_buffers
     } else {
         scratch_buffers
     };
+    let active = crate::batch_allocation::try_clone_slice(
+        &buffers[..component_count],
+        "J2K Metal split DWT active buffer handles",
+    )?;
     Ok(ForwardDwt53SplitProfile {
-        active: crate::batch_allocation::try_clone_slice(
-            &active_buffers[..component_count],
-            "J2K Metal split DWT active buffer handles",
-        )?,
-        vertical_command_buffers,
-        horizontal_command_buffers,
+        active,
+        vertical_command_buffers: passes.vertical_command_buffers,
+        horizontal_command_buffers: passes.horizontal_command_buffers,
     })
 }
 

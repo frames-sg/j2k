@@ -10,8 +10,8 @@ use crate::profile_env::{label_command_buffer, label_compute_encoder};
 use super::super::abi::{J2kHtEncodeBatchJob, J2kHtEncodeStatus};
 use super::super::{
     checked_buffer_slice, commit_and_wait_metal, copied_slice_buffer, ht_encode_output_capacity,
-    new_command_buffer, new_compute_command_encoder, new_shared_buffer, with_runtime,
-    zeroed_shared_buffer, EncodedHtJ2kCodeBlock, EncodedHtJ2kCodeBlockSet, Error,
+    j2k_u32_param, new_command_buffer, new_compute_command_encoder, new_shared_buffer,
+    with_runtime, zeroed_shared_buffer, EncodedHtJ2kCodeBlock, EncodedHtJ2kCodeBlockSet, Error,
     J2kHtCodeBlockEncodeJob, J2kHtCodeBlockSetEncodeJob, MetalRuntime,
 };
 use super::{checked_type_buffer_bytes, read_ht_encoded_code_block};
@@ -203,11 +203,11 @@ fn prepare_ht_batch<J: MetalHtCodeBlockJobSource>(
             });
         }
         let output_capacity = ht_encode_output_capacity(job.width, job.height)?;
-        let coefficient_offset = checked_u32(
+        let coefficient_offset = j2k_u32_param(
             coefficients.len(),
             "HTJ2K Metal encode coefficient table exceeds u32",
         )?;
-        let output_offset = checked_u32(
+        let output_offset = j2k_u32_param(
             output_capacity_total,
             "HTJ2K Metal encode output table exceeds u32",
         )?;
@@ -219,7 +219,7 @@ fn prepare_ht_batch<J: MetalHtCodeBlockJobSource>(
             total_bitplanes: u32::from(job.total_bitplanes),
             cleanup_bitplane: u32::from(job.cleanup_bitplane),
             target_coding_passes: u32::from(job.target_coding_passes),
-            output_capacity: checked_u32(
+            output_capacity: j2k_u32_param(
                 output_capacity,
                 "HTJ2K Metal encode output capacity exceeds u32",
             )?,
@@ -249,12 +249,6 @@ fn ht_job_coefficient_count(job: MetalHtCodeBlockJob<'_>) -> Result<usize, Error
         .ok_or_else(|| Error::MetalKernel {
             message: "HTJ2K Metal encode coefficient count overflow".to_string(),
         })
-}
-
-fn checked_u32(value: usize, message: &'static str) -> Result<u32, Error> {
-    u32::try_from(value).map_err(|_| Error::MetalKernel {
-        message: message.to_string(),
-    })
 }
 
 pub(crate) fn encode_ht_code_block_sets(

@@ -44,7 +44,7 @@ pub(super) enum J2kResidentEncodeGpuStage {
     CodestreamAssembly,
 }
 
-pub(super) fn duration_share(duration: Duration, count: usize) -> Duration {
+pub(crate) fn duration_share(duration: Duration, count: usize) -> Duration {
     if count == 0 {
         return Duration::ZERO;
     }
@@ -52,136 +52,62 @@ pub(super) fn duration_share(duration: Duration, count: usize) -> Duration {
     Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "exhaustive stage-to-counter mapping is clearer in one match"
-)]
 pub(super) fn record_completed_resident_encode_gpu_stages(
     stats: &mut J2kResidentEncodeStageStats,
     command_buffers: &[J2kResidentEncodeGpuStageCommandBuffer],
 ) {
+    use J2kResidentEncodeGpuStage as Stage;
+
     for stage_command_buffer in command_buffers {
         let Some(duration) =
             completed_command_buffer_gpu_duration(&stage_command_buffer.command_buffer)
         else {
             continue;
         };
+        let add = |counter: &mut Duration| *counter = counter.saturating_add(duration);
         match stage_command_buffer.stage {
-            J2kResidentEncodeGpuStage::CoefficientPrep => {
-                stats.coefficient_prep_gpu_duration =
-                    stats.coefficient_prep_gpu_duration.saturating_add(duration);
+            Stage::CoefficientPrep => add(&mut stats.coefficient_prep_gpu_duration),
+            Stage::CoefficientDeinterleaveRct => {
+                add(&mut stats.coefficient_deinterleave_rct_gpu_duration);
+                add(&mut stats.coefficient_prep_gpu_duration);
             }
-            J2kResidentEncodeGpuStage::CoefficientDeinterleaveRct => {
-                stats.coefficient_deinterleave_rct_gpu_duration = stats
-                    .coefficient_deinterleave_rct_gpu_duration
-                    .saturating_add(duration);
-                stats.coefficient_prep_gpu_duration =
-                    stats.coefficient_prep_gpu_duration.saturating_add(duration);
+            Stage::CoefficientDwt53 => {
+                add(&mut stats.coefficient_dwt53_gpu_duration);
+                add(&mut stats.coefficient_prep_gpu_duration);
             }
-            J2kResidentEncodeGpuStage::CoefficientDwt53 => {
-                stats.coefficient_dwt53_gpu_duration = stats
-                    .coefficient_dwt53_gpu_duration
-                    .saturating_add(duration);
-                stats.coefficient_prep_gpu_duration =
-                    stats.coefficient_prep_gpu_duration.saturating_add(duration);
+            Stage::CoefficientDwt53Vertical => {
+                add(&mut stats.coefficient_dwt53_vertical_gpu_duration);
+                add(&mut stats.coefficient_dwt53_gpu_duration);
+                add(&mut stats.coefficient_prep_gpu_duration);
             }
-            J2kResidentEncodeGpuStage::CoefficientDwt53Vertical => {
-                stats.coefficient_dwt53_vertical_gpu_duration = stats
-                    .coefficient_dwt53_vertical_gpu_duration
-                    .saturating_add(duration);
-                stats.coefficient_dwt53_gpu_duration = stats
-                    .coefficient_dwt53_gpu_duration
-                    .saturating_add(duration);
-                stats.coefficient_prep_gpu_duration =
-                    stats.coefficient_prep_gpu_duration.saturating_add(duration);
+            Stage::CoefficientDwt53Horizontal => {
+                add(&mut stats.coefficient_dwt53_horizontal_gpu_duration);
+                add(&mut stats.coefficient_dwt53_gpu_duration);
+                add(&mut stats.coefficient_prep_gpu_duration);
             }
-            J2kResidentEncodeGpuStage::CoefficientDwt53Horizontal => {
-                stats.coefficient_dwt53_horizontal_gpu_duration = stats
-                    .coefficient_dwt53_horizontal_gpu_duration
-                    .saturating_add(duration);
-                stats.coefficient_dwt53_gpu_duration = stats
-                    .coefficient_dwt53_gpu_duration
-                    .saturating_add(duration);
-                stats.coefficient_prep_gpu_duration =
-                    stats.coefficient_prep_gpu_duration.saturating_add(duration);
+            Stage::CoefficientExtract => {
+                add(&mut stats.coefficient_extract_gpu_duration);
+                add(&mut stats.coefficient_prep_gpu_duration);
             }
-            J2kResidentEncodeGpuStage::CoefficientExtract => {
-                stats.coefficient_extract_gpu_duration = stats
-                    .coefficient_extract_gpu_duration
-                    .saturating_add(duration);
-                stats.coefficient_prep_gpu_duration =
-                    stats.coefficient_prep_gpu_duration.saturating_add(duration);
+            Stage::CoefficientCopy => add(&mut stats.coefficient_copy_gpu_duration),
+            Stage::ClassicBlock => add(&mut stats.classic_block_gpu_duration),
+            Stage::ClassicTier1Density => add(&mut stats.classic_tier1_density_gpu_duration),
+            Stage::ClassicTier1RawPack => add(&mut stats.classic_tier1_raw_pack_gpu_duration),
+            Stage::ClassicTier1ArithmeticPack => {
+                add(&mut stats.classic_tier1_arithmetic_pack_gpu_duration);
             }
-            J2kResidentEncodeGpuStage::CoefficientCopy => {
-                stats.coefficient_copy_gpu_duration =
-                    stats.coefficient_copy_gpu_duration.saturating_add(duration);
+            Stage::ClassicTier1SymbolPlan => add(&mut stats.classic_tier1_symbol_plan_gpu_duration),
+            Stage::ClassicTier1PassPlan => add(&mut stats.classic_tier1_pass_plan_gpu_duration),
+            Stage::ClassicTier1TokenEmit => add(&mut stats.classic_tier1_token_emit_gpu_duration),
+            Stage::ClassicTier1SplitTokenEmit => {
+                add(&mut stats.classic_tier1_split_token_emit_gpu_duration);
             }
-            J2kResidentEncodeGpuStage::ClassicBlock => {
-                stats.classic_block_gpu_duration =
-                    stats.classic_block_gpu_duration.saturating_add(duration);
-            }
-            J2kResidentEncodeGpuStage::ClassicTier1Density => {
-                stats.classic_tier1_density_gpu_duration = stats
-                    .classic_tier1_density_gpu_duration
-                    .saturating_add(duration);
-            }
-            J2kResidentEncodeGpuStage::ClassicTier1RawPack => {
-                stats.classic_tier1_raw_pack_gpu_duration = stats
-                    .classic_tier1_raw_pack_gpu_duration
-                    .saturating_add(duration);
-            }
-            J2kResidentEncodeGpuStage::ClassicTier1ArithmeticPack => {
-                stats.classic_tier1_arithmetic_pack_gpu_duration = stats
-                    .classic_tier1_arithmetic_pack_gpu_duration
-                    .saturating_add(duration);
-            }
-            J2kResidentEncodeGpuStage::ClassicTier1SymbolPlan => {
-                stats.classic_tier1_symbol_plan_gpu_duration = stats
-                    .classic_tier1_symbol_plan_gpu_duration
-                    .saturating_add(duration);
-            }
-            J2kResidentEncodeGpuStage::ClassicTier1PassPlan => {
-                stats.classic_tier1_pass_plan_gpu_duration = stats
-                    .classic_tier1_pass_plan_gpu_duration
-                    .saturating_add(duration);
-            }
-            J2kResidentEncodeGpuStage::ClassicTier1TokenEmit => {
-                stats.classic_tier1_token_emit_gpu_duration = stats
-                    .classic_tier1_token_emit_gpu_duration
-                    .saturating_add(duration);
-            }
-            J2kResidentEncodeGpuStage::ClassicTier1SplitTokenEmit => {
-                stats.classic_tier1_split_token_emit_gpu_duration = stats
-                    .classic_tier1_split_token_emit_gpu_duration
-                    .saturating_add(duration);
-            }
-            J2kResidentEncodeGpuStage::ClassicTier1TokenPack => {
-                stats.classic_tier1_token_pack_gpu_duration = stats
-                    .classic_tier1_token_pack_gpu_duration
-                    .saturating_add(duration);
-            }
-            J2kResidentEncodeGpuStage::HtBlock => {
-                stats.ht_block_gpu_duration = stats.ht_block_gpu_duration.saturating_add(duration);
-            }
-            J2kResidentEncodeGpuStage::PacketBlockPrep => {
-                stats.packet_block_prep_gpu_duration = stats
-                    .packet_block_prep_gpu_duration
-                    .saturating_add(duration);
-            }
-            J2kResidentEncodeGpuStage::Packetization => {
-                stats.packetization_gpu_duration =
-                    stats.packetization_gpu_duration.saturating_add(duration);
-            }
-            J2kResidentEncodeGpuStage::PacketPayloadCopy => {
-                stats.packet_payload_copy_gpu_duration = stats
-                    .packet_payload_copy_gpu_duration
-                    .saturating_add(duration);
-            }
-            J2kResidentEncodeGpuStage::CodestreamAssembly => {
-                stats.codestream_assembly_gpu_duration = stats
-                    .codestream_assembly_gpu_duration
-                    .saturating_add(duration);
-            }
+            Stage::ClassicTier1TokenPack => add(&mut stats.classic_tier1_token_pack_gpu_duration),
+            Stage::HtBlock => add(&mut stats.ht_block_gpu_duration),
+            Stage::PacketBlockPrep => add(&mut stats.packet_block_prep_gpu_duration),
+            Stage::Packetization => add(&mut stats.packetization_gpu_duration),
+            Stage::PacketPayloadCopy => add(&mut stats.packet_payload_copy_gpu_duration),
+            Stage::CodestreamAssembly => add(&mut stats.codestream_assembly_gpu_duration),
         }
     }
 }

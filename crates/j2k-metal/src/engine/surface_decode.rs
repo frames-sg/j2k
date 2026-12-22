@@ -15,9 +15,13 @@ use super::{
 use crate::error::native_decode_error;
 use crate::{Error, Surface};
 
-/// The native integer path bypasses Metal reconstruction hooks. Reject
-/// this route before decoding when the header cannot prove the device
-/// transforms exact. Only automatic selection can use the CPU instead.
+/// Rejects `image` before the native decoder runs with Metal hooks when its
+/// header doesn't prove the `f32` reversible transforms exact. The native
+/// decoder takes such tiles with integers, or switches them to integers
+/// after its check of the decoded coefficients, and either bypasses the
+/// hooks, so the request would be reconstructed on the CPU though Metal was
+/// asked for. Automatic selection keeps such images on the CPU before this
+/// route.
 #[cfg(target_os = "macos")]
 fn require_exact_device_transforms(image: &NativeImage<'_>) -> Result<(), Error> {
     if crate::routing::reversible_transforms_proven_exact(image)? {

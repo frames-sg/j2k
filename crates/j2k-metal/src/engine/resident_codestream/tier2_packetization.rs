@@ -3,14 +3,16 @@
 #[cfg(target_os = "macos")]
 use crate::metal_types::prelude::*;
 
+use super::packet_descriptors::{
+    PacketAllocationCounts, PacketDescriptors, PacketLayout, PacketSource,
+};
 use super::{
     checked_buffer_read, checked_buffer_slice, commit_and_wait_metal, copied_slice_buffer,
     dispatch_single_thread, encode_status_error, new_command_buffer, new_compute_command_encoder,
-    new_private_buffer, new_shared_buffer, packet_tree_node_count, size_of, split_u64_words,
-    with_runtime, zeroed_shared_buffer, Error, J2kPacketBlock, J2kPacketDescriptor,
-    J2kPacketEncodeParams, J2kPacketEncodeStatus, J2kPacketResolution, J2kPacketStateBlock,
-    J2kPacketSubband, J2kPacketizationBlockCodingMode, J2kPacketizationEncodeJob, MetalRuntime,
-    J2K_ENCODE_STATUS_OK,
+    new_private_buffer, new_shared_buffer, packet_tree_node_count, size_of, with_runtime,
+    zeroed_shared_buffer, Error, J2kPacketBlock, J2kPacketDescriptor, J2kPacketEncodeParams,
+    J2kPacketEncodeStatus, J2kPacketResolution, J2kPacketStateBlock, J2kPacketSubband,
+    J2kPacketizationBlockCodingMode, J2kPacketizationEncodeJob, MetalRuntime, J2K_ENCODE_STATUS_OK,
 };
 
 #[cfg(target_os = "macos")]
@@ -34,16 +36,6 @@ struct Tier2PacketizationPlan {
     header_capacity: usize,
     output_capacity: usize,
     params: J2kPacketEncodeParams,
-}
-
-struct Tier2PacketAllocationCounts {
-    resolutions: usize,
-    subbands: usize,
-    blocks: usize,
-    payload_bytes: usize,
-    unique_states: usize,
-    state_blocks: usize,
-    descriptors: usize,
 }
 
 #[cfg(target_os = "macos")]
@@ -73,7 +65,7 @@ fn tier2_packet_block_count(
 #[cfg(target_os = "macos")]
 fn tier2_packet_allocation_counts(
     job: J2kPacketizationEncodeJob<'_>,
-) -> Result<Tier2PacketAllocationCounts, Error> {
+) -> Result<PacketAllocationCounts, Error> {
     let subbands = crate::batch_allocation::checked_count_sum(
         job.resolutions
             .iter()
@@ -95,59 +87,15 @@ fn tier2_packet_allocation_counts(
             .map(|block| block.data.len()),
         "J2K Metal Tier-2 packet payload",
     )?;
-    let mut unique_states = 0usize;
-    let mut state_blocks = 0usize;
-    for (index, descriptor) in job.packet_descriptors.iter().enumerate() {
-        if job.packet_descriptors[..index]
-            .iter()
-            .any(|previous| previous.state_index == descriptor.state_index)
-        {
-            continue;
-        }
-        unique_states = crate::batch_allocation::checked_count_sum(
-            [unique_states, 1],
-            "J2K Metal Tier-2 packet states",
-        )?;
-        state_blocks = crate::batch_allocation::checked_count_sum(
-            [
-                state_blocks,
-                tier2_packet_block_count(job, descriptor.packet_index)?,
-            ],
-            "J2K Metal Tier-2 packet state blocks",
-        )?;
-    }
-    Ok(Tier2PacketAllocationCounts {
-        resolutions: job.resolutions.len(),
+    PacketAllocationCounts::new(
+        job.resolutions.len(),
         subbands,
         blocks,
         payload_bytes,
-        unique_states,
-        state_blocks,
-        descriptors: job.packet_descriptors.len(),
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn tier2_packet_allocation_requests(
-    counts: &Tier2PacketAllocationCounts,
-) -> [crate::batch_allocation::BatchMetadataRequest; 7] {
-    [
-        crate::batch_allocation::BatchMetadataRequest::of::<J2kPacketResolution>(
-            counts.resolutions,
-        ),
-        crate::batch_allocation::BatchMetadataRequest::of::<J2kPacketSubband>(counts.subbands),
-        crate::batch_allocation::BatchMetadataRequest::of::<J2kPacketBlock>(counts.blocks),
-        crate::batch_allocation::BatchMetadataRequest::of::<u8>(counts.payload_bytes),
-        crate::batch_allocation::BatchMetadataRequest::of::<(u32, u32, usize)>(
-            counts.unique_states,
-        ),
-        crate::batch_allocation::BatchMetadataRequest::of::<J2kPacketStateBlock>(
-            counts.state_blocks,
-        ),
-        crate::batch_allocation::BatchMetadataRequest::of::<J2kPacketDescriptor>(
-            counts.descriptors,
-        ),
-    ]
+        job.packet_descriptors,
+        PacketSource::Host,
+        |index| tier2_packet_block_count(job, index),
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -161,7 +109,7 @@ fn plan_tier2_packetization(
     let counts = tier2_packet_allocation_counts(job)?;
     let mut budget =
         crate::batch_allocation::BatchMetadataBudget::new("J2K Metal Tier-2 packet metadata");
-    budget.preflight(&tier2_packet_allocation_requests(&counts))?;
+    budget.preflight(&counts.requests::<J2kPacketBlock>())?;
     let mut resolutions =
         budget.try_vec(counts.resolutions, "J2K Metal Tier-2 packet resolutions")?;
     let mut subbands = budget.try_vec(counts.subbands, "J2K Metal Tier-2 packet subbands")?;
@@ -225,115 +173,25 @@ fn plan_tier2_packetization(
         });
     }
 
-    let mut state_block_offsets = budget.try_vec(
-        counts.unique_states,
-        "J2K Metal Tier-2 packet state offsets",
-    )?;
-    let mut state_blocks =
-        budget.try_vec(counts.state_blocks, "J2K Metal Tier-2 packet state blocks")?;
-    let mut descriptors =
-        budget.try_vec(counts.descriptors, "J2K Metal Tier-2 packet descriptors")?;
-    for descriptor in job.packet_descriptors {
-        let packet_index =
-            usize::try_from(descriptor.packet_index).map_err(|_| Error::MetalKernel {
-                message: "Tier-2 Metal packet descriptor packet index exceeds usize".to_string(),
-            })?;
-        let resolution = resolutions
-            .get(packet_index)
-            .ok_or_else(|| Error::MetalKernel {
-                message: "Tier-2 Metal packet descriptor packet index out of range".to_string(),
-            })?;
-        let subband_start =
-            usize::try_from(resolution.subband_offset).map_err(|_| Error::MetalKernel {
-                message: "Tier-2 Metal packet descriptor subband offset exceeds usize".to_string(),
-            })?;
-        let subband_count =
-            usize::try_from(resolution.subband_count).map_err(|_| Error::MetalKernel {
-                message: "Tier-2 Metal packet descriptor subband count exceeds usize".to_string(),
-            })?;
-        let subband_end =
-            subband_start
-                .checked_add(subband_count)
-                .ok_or_else(|| Error::MetalKernel {
-                    message: "Tier-2 Metal packet descriptor subband range overflow".to_string(),
-                })?;
-        if subband_end > subbands.len() {
-            return Err(Error::MetalKernel {
-                message: "Tier-2 Metal packet descriptor subband range out of bounds".to_string(),
-            });
-        }
-        let mut packet_block_count = 0usize;
-        for subband in &subbands[subband_start..subband_end] {
-            packet_block_count = packet_block_count
-                .checked_add(usize::try_from(subband.block_count).map_err(|_| {
-                    Error::MetalKernel {
-                        message: "Tier-2 Metal packet descriptor block count exceeds usize"
-                            .to_string(),
-                    }
-                })?)
-                .ok_or_else(|| Error::MetalKernel {
-                    message: "Tier-2 Metal packet descriptor block count overflow".to_string(),
-                })?;
-        }
-
-        let (state_block_offset, existing_count) = if let Some(&(_, offset, count)) =
-            state_block_offsets
-                .iter()
-                .find(|(state_index, _, _)| *state_index == descriptor.state_index)
-        {
-            (offset, count)
-        } else {
-            let offset = u32::try_from(state_blocks.len()).map_err(|_| Error::MetalKernel {
-                message: "Tier-2 Metal packet state block offset exceeds u32".to_string(),
-            })?;
-            for subband in &subbands[subband_start..subband_end] {
-                let block_start =
-                    usize::try_from(subband.block_offset).map_err(|_| Error::MetalKernel {
-                        message: "Tier-2 Metal packet state block offset exceeds usize".to_string(),
-                    })?;
-                let block_count =
-                    usize::try_from(subband.block_count).map_err(|_| Error::MetalKernel {
-                        message: "Tier-2 Metal packet state block count exceeds usize".to_string(),
-                    })?;
-                let block_end =
-                    block_start
-                        .checked_add(block_count)
-                        .ok_or_else(|| Error::MetalKernel {
-                            message: "Tier-2 Metal packet state block range overflow".to_string(),
-                        })?;
-                if block_end > blocks.len() {
-                    return Err(Error::MetalKernel {
-                        message: "Tier-2 Metal packet state block range out of bounds".to_string(),
-                    });
-                }
-                for block in &blocks[block_start..block_end] {
-                    state_blocks.push(J2kPacketStateBlock {
-                        previously_included: block.previously_included,
-                        l_block: block.l_block,
-                    });
-                }
-            }
-            state_block_offsets.push((descriptor.state_index, offset, packet_block_count));
-            (offset, packet_block_count)
-        };
-        if existing_count != packet_block_count {
-            return Err(Error::MetalKernel {
-                message: "Tier-2 Metal packet descriptor state layout mismatch".to_string(),
-            });
-        }
-
-        let (precinct_lo, precinct_hi) = split_u64_words(descriptor.precinct);
-        descriptors.push(J2kPacketDescriptor {
-            packet_index: descriptor.packet_index,
-            state_index: descriptor.state_index,
-            layer: u32::from(descriptor.layer),
-            resolution: descriptor.resolution,
-            component: u32::from(descriptor.component),
-            precinct_lo,
-            precinct_hi,
-            state_block_offset,
-        });
+    let PacketDescriptors {
+        descriptors,
+        state_blocks,
+    } = PacketLayout {
+        resolutions: &resolutions,
+        subbands: &subbands,
+        blocks: &blocks,
     }
+    .build_descriptors(
+        job.packet_descriptors,
+        &mut budget,
+        counts.unique_states,
+        counts.state_blocks,
+        PacketSource::Host,
+        |block| J2kPacketStateBlock {
+            previously_included: block.previously_included,
+            l_block: block.l_block,
+        },
+    )?;
 
     let header_capacity = blocks
         .len()

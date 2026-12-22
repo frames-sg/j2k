@@ -3,20 +3,15 @@
 use crate::metal_types::prelude::*;
 
 use super::super::super::{
-    batch, batch_entropy_buffers, bind_fast_decode_entropy_inputs, checked_u32,
-    commit_and_wait_jpeg, copy_rgb8_surfaces_to_rgba_textures, dispatch_1d_pipeline,
+    batch, bind_fast_decode_entropy_inputs, checked_u32, dispatch_1d_pipeline,
     dispatch_rgba_texture_pack, fast444_packets_share_region_scaled_batch_shape,
     fast444_region_scaled_batch_groups, fast444_scaled_region_params, fast_packet_huffman_tables,
-    new_command_buffer, new_compute_command_encoder, plane_mode_to_u32,
-    texture_batch_error_results, texture_batch_success_results, validate_rgba_texture_batch_output,
-    BatchEntropyBufferKeys, BatchEntropyBufferPlan, BatchEntropyBuffers, BatchedFastPacket, Buffer,
-    CommandBufferRef, Error, FastDecodeEntropyInputs, JpegDecodeStatus, JpegFast444PacketV1,
-    JpegFastRegionScaledBatchParams, JpegTexturePackBatchParams, MetalRuntime, PixelFormat,
-    PlaneMode, Rect,
+    new_compute_command_encoder, plane_mode_to_u32, validate_rgba_texture_batch_output,
+    BatchEntropyBuffers, BatchedFastPacket, Buffer, CommandBufferRef, Error,
+    FastDecodeEntropyInputs, JpegFast444PacketV1, JpegFastRegionScaledBatchParams,
+    JpegTexturePackBatchParams, MetalRuntime, PixelFormat, PlaneMode, Rect,
 };
-use super::super::common::{
-    decode_region_scaled_packet_surface, fast444_region_packets, first_region_scaled_op,
-};
+use super::super::common::{fast444_region_packets, first_region_scaled_op};
 use super::super::rgb::fast444_region_scaled_rgb_output_shape;
 
 #[cfg(target_os = "macos")]
@@ -57,56 +52,16 @@ fn try_decode_fast444_restart_region_scaled_rgba_batch_to_textures(
     let Some(out_dims) = first_shape else {
         return Ok(Some(Vec::new()));
     };
-    let mut result_budget = crate::plan_owner_ledger::batch_execution_budget(
-        "JPEG Metal restart fast444 texture results",
-        requests,
-    )?;
-    let mut surfaces = result_budget.try_vec(
-        requests.len(),
-        "JPEG Metal restart fast444 texture source surfaces",
-    )?;
-    for (request, (packet, mode)) in requests.iter().zip(fast444_packets.iter().copied()) {
-        let batched_packet = BatchedFastPacket::Fast444(packet, mode);
-        surfaces.push(decode_region_scaled_packet_surface(
-            runtime,
-            request,
-            &batched_packet,
-        ));
-    }
-
-    let mut group_indices =
-        result_budget.try_vec(requests.len(), "JPEG Metal restart fast444 texture indices")?;
-    group_indices.extend(0..requests.len());
-    let copied = copy_rgb8_surfaces_to_rgba_textures(
+    super::decode_restart_textures(
         runtime,
+        requests,
+        fast444_packets
+            .iter()
+            .map(|&(packet, mode)| BatchedFastPacket::Fast444(packet, mode)),
         output,
         out_dims,
-        requests.len(),
-        &group_indices,
-        surfaces,
-        result_budget.live_bytes(),
-    )?;
-    let mut merged_results = result_budget.try_filled(
-        requests.len(),
-        None,
-        "JPEG Metal restart fast444 texture merged results",
-    )?;
-    for (index, result) in copied {
-        merged_results[index] = Some(result);
-    }
-
-    let mut results = result_budget.try_vec(
-        requests.len(),
-        "JPEG Metal ordered restart fast444 texture results",
-    )?;
-    for (index, result) in merged_results.into_iter().enumerate() {
-        results.push(result.ok_or_else(|| Error::MetalKernel {
-            message: format!(
-                "JPEG Metal restart fast444 region scaled texture result for tile {index} was missing"
-            ),
-        })?);
-    }
-    Ok(Some(results))
+        "fast444",
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -257,14 +212,6 @@ fn encode_fast444_region_texture_decode(
 }
 
 #[cfg(target_os = "macos")]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the fast444 texture path keeps validation, Metal resource ownership, command encoding, and completion checks in submission order"
-)]
-#[expect(
-    clippy::similar_names,
-    reason = "Cb and Cr are normative JPEG component names"
-)]
 pub(in crate::compute) fn try_decode_fast444_region_scaled_rgba_batch_to_textures(
     runtime: &MetalRuntime,
     requests: &[batch::QueuedRequest],
@@ -320,104 +267,37 @@ pub(in crate::compute) fn try_decode_fast444_region_scaled_rgba_batch_to_texture
     else {
         return Ok(None);
     };
-    validate_rgba_texture_batch_output(
-        output,
-        shape.out_dims,
-        shape.tile_count,
-        shape.out_tile_len,
-    )?;
-
-    let mut batch_scratch = runtime.batch_scratch()?;
-    let Some(entropy_buffers) = batch_entropy_buffers(
+    super::dispatch_region_textures(
         runtime,
         requests,
-        &mut batch_scratch,
-        BatchEntropyBufferPlan {
-            keys: BatchEntropyBufferKeys {
-                payload: "fast444_region_scaled_texture_entropy",
-                offsets: "fast444_region_scaled_texture_entropy_offsets",
-                lens: "fast444_region_scaled_texture_entropy_lens",
-                checkpoints: "fast444_region_scaled_texture_entropy_checkpoints",
-            },
+        fast444_packets.iter().map(|&(p, _)| p),
+        output,
+        &super::TextureBatch {
+            dimensions: shape.out_dims,
             tile_count: shape.tile_count,
-            segment_count: shape.segment_count,
+            tile_bytes: shape.out_tile_len,
+            segments: shape.segment_count,
+            threads: shape.total_decode_threads,
+            luma_len: shape.plane_len,
+            chroma_len: shape.plane_len,
+            status_budget: "JPEG Metal fast444 region texture statuses",
+            status_allocation: "JPEG Metal fast444 region texture decode statuses",
         },
-        fast444_packets
-            .iter()
-            .map(|(packet, _)| packet.entropy_bytes.as_slice()),
-        fast444_packets
-            .iter()
-            .map(|(packet, _)| packet.entropy_checkpoints.as_slice()),
-    )?
-    else {
-        return Ok(None);
-    };
-
-    let y_plane = batch_scratch.private_buffer(
-        &runtime.device,
-        "fast444_region_scaled_texture_y",
-        shape.plane_len * shape.tile_count,
-    )?;
-    let cb_plane = batch_scratch.private_buffer(
-        &runtime.device,
-        "fast444_region_scaled_texture_cb",
-        shape.plane_len * shape.tile_count,
-    )?;
-    let cr_plane = batch_scratch.private_buffer(
-        &runtime.device,
-        "fast444_region_scaled_texture_cr",
-        shape.plane_len * shape.tile_count,
-    )?;
-    let mut status_budget = crate::plan_owner_ledger::batch_execution_budget(
-        "JPEG Metal fast444 region texture statuses",
-        requests,
-    )?;
-    let statuses = status_budget.try_filled(
-        shape.total_decode_threads as usize,
-        JpegDecodeStatus::default(),
-        "JPEG Metal fast444 region texture decode statuses",
-    )?;
-    let status_buffer = batch_scratch.shared_buffer_with_slice(
-        &runtime.device,
-        "fast444_region_scaled_texture_status",
-        &statuses,
-    )?;
-
-    let command_buffer = new_command_buffer(&runtime.queue)?;
-    encode_fast444_region_texture_decode(
-        runtime,
-        &command_buffer,
-        first,
-        &entropy_buffers,
-        &status_buffer,
-        [&y_plane, &cb_plane, &cr_plane],
-        shape,
-    )?;
-    dispatch_rgba_texture_pack(
-        &command_buffer,
-        &runtime.pipelines.pack_444_rgba_texture,
-        (&y_plane, &cb_plane, &cr_plane),
-        output,
-        shape.pack_params,
-        shape.tile_count,
-        shape.out_dims,
-    )?;
-
-    commit_and_wait_jpeg(&command_buffer)?;
-    // Keep scratch leased until the CPU has consumed the GPU status below.
-
-    if let Some(results) =
-        texture_batch_error_results(requests, &status_buffer, shape.total_decode_threads)?
-    {
-        return Ok(Some(results));
-    }
-
-    Ok(Some(texture_batch_success_results(
-        requests,
-        output,
-        shape.out_dims,
-        requests.len(),
-    )?))
+        |command, entropy, status, planes| {
+            encode_fast444_region_texture_decode(
+                runtime, command, first, entropy, status, planes, shape,
+            )?;
+            dispatch_rgba_texture_pack(
+                command,
+                &runtime.pipelines.pack_444_rgba_texture,
+                planes.into(),
+                output,
+                shape.pack_params,
+                shape.tile_count,
+                shape.out_dims,
+            )
+        },
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -448,66 +328,16 @@ fn try_decode_grouped_fast444_region_scaled_rgba_batch_to_textures(
         validate_rgba_texture_batch_output(output, out_dims, requests.len(), out_tile_len)?;
     }
 
-    let mut result_budget = crate::plan_owner_ledger::batch_execution_budget(
-        "JPEG Metal grouped fast444 texture results",
+    super::decode_grouped_textures(
+        runtime,
         requests,
-    )?;
-    let mut merged_results = result_budget.try_filled(
-        requests.len(),
-        None,
-        "JPEG Metal grouped fast444 texture result slots",
-    )?;
-    for group_indices in groups {
-        let group_output = output.clone_slots(&group_indices)?;
-        let mut group_budget = crate::plan_owner_ledger::batch_execution_budget(
-            "JPEG Metal grouped fast444 texture sub-batch",
-            requests,
-        )?;
-        let mut group_requests = group_budget.try_vec(
-            group_indices.len(),
-            "JPEG Metal grouped fast444 texture requests",
-        )?;
-        group_requests.extend(group_indices.iter().map(|&index| requests[index].clone()));
-        let mut group_packets = group_budget.try_vec(
-            group_indices.len(),
-            "JPEG Metal grouped fast444 texture packets",
-        )?;
-        group_packets.extend(group_indices.iter().map(|&index| {
+        output,
+        groups,
+        "fast444",
+        |index| {
             let (packet, mode) = fast444_packets[index];
             BatchedFastPacket::Fast444(packet, mode)
-        }));
-        batch::stamp_execution_owner_baseline(&mut group_requests, 0, group_budget.live_bytes());
-
-        let Some(group_results) = try_decode_fast444_region_scaled_rgba_batch_to_textures(
-            runtime,
-            &group_requests,
-            &group_packets,
-            &group_output,
-        )?
-        else {
-            return Ok(None);
-        };
-        if group_results.len() != group_indices.len() {
-            return Err(Error::MetalKernel {
-                message: "JPEG Metal grouped fast444 region scaled texture result count mismatch"
-                    .to_string(),
-            });
-        }
-        for (original_index, result) in group_indices.into_iter().zip(group_results) {
-            merged_results[original_index] = Some(result);
-        }
-    }
-
-    let mut results = result_budget.try_vec(
-        requests.len(),
-        "JPEG Metal ordered grouped fast444 texture results",
-    )?;
-    for (index, result) in merged_results.into_iter().enumerate() {
-        results.push(result.ok_or_else(|| Error::MetalKernel {
-            message: format!(
-                "JPEG Metal grouped fast444 region scaled texture result for tile {index} was missing"
-            ),
-        })?);
-    }
-    Ok(Some(results))
+        },
+        try_decode_fast444_region_scaled_rgba_batch_to_textures,
+    )
 }

@@ -12,10 +12,9 @@ use super::super::{
     new_private_buffer, new_shared_buffer, size_of, Buffer, CommandBufferRef, Error,
     J2kClassicEncodeBatchJob, J2kClassicEncodePipelineKind, J2kClassicTier1DensityCounters,
     J2kClassicTier1PassPlanCounters, J2kClassicTier1SymbolPlanCounters,
-    J2kClassicTier1TokenSegment, J2kResidentClassicTier1DensityReadback,
-    J2kResidentClassicTier1PassPlanReadback, J2kResidentClassicTier1SymbolPlanReadback,
-    J2kResidentClassicTier1TokenEmitReadback, MetalRuntime, CLASSIC_TIER1_TOKEN_ARENA_BYTES,
-    CLASSIC_TIER1_TOKEN_SEGMENT_CAPACITY,
+    J2kResidentClassicTier1DensityReadback, J2kResidentClassicTier1PassPlanReadback,
+    J2kResidentClassicTier1SymbolPlanReadback, J2kResidentClassicTier1TokenEmitReadback,
+    MetalRuntime, CLASSIC_TIER1_TOKEN_ARENA_BYTES, CLASSIC_TIER1_TOKEN_SEGMENT_CAPACITY,
 };
 
 #[cfg(target_os = "macos")]
@@ -26,44 +25,30 @@ pub(in crate::engine) fn dispatch_classic_tier1_density_profile(
     tier1_job_buffer: &Buffer,
     tier1_jobs: &[J2kClassicEncodeBatchJob],
 ) -> Result<Option<J2kResidentClassicTier1DensityReadback>, Error> {
-    if !metal_profile_classic_tier1_density_enabled() || tier1_jobs.is_empty() {
+    if !profile_enabled(
+        tier1_jobs,
+        metal_profile_classic_tier1_density_enabled(),
+        "density",
+    )? {
         return Ok(None);
     }
-    if classic_encode_code_blocks_pipeline_kind(tier1_jobs)
-        != J2kClassicEncodePipelineKind::BypassU16_32
-    {
-        return Err(Error::MetalKernel {
-            message: "J2K Metal classic Tier-1 density profiling currently supports only bypass_u16_32 resident jobs".to_string(),
-        });
-    }
 
-    let counter_bytes = tier1_jobs
-        .len()
-        .max(1)
-        .checked_mul(size_of::<J2kClassicTier1DensityCounters>())
-        .ok_or_else(|| Error::MetalKernel {
-            message: "J2K Metal classic Tier-1 density counter size overflow".to_string(),
-        })?;
-    let counter_buffer = new_shared_buffer(&runtime.device, counter_bytes)?;
-    let job_count = u32::try_from(tier1_jobs.len()).map_err(|_| Error::MetalKernel {
-        message: "J2K Metal classic Tier-1 density job count exceeds u32".to_string(),
-    })?;
+    let counter_buffer = profile_counter_buffer::<J2kClassicTier1DensityCounters>(
+        runtime,
+        tier1_jobs.len(),
+        "density",
+    )?;
+    let job_count = profile_job_count(tier1_jobs.len(), "density")?;
     let encoder = new_compute_command_encoder(command_buffer)?;
     label_compute_encoder(&encoder, "J2K classic Tier-1 density profile");
-    encoder.setComputePipelineState(&runtime.profile()?.density);
-    encoder.set_buffer(0, Some(coefficient_buffer), 0);
-    encoder.set_buffer(1, Some(tier1_job_buffer), 0);
-    encoder.set_buffer(2, Some(&counter_buffer), 0);
-    encoder.set_bytes::<u32>(3, &job_count);
-    encoder.dispatch_threads(
-        j2k_metal_support::mtl_size(u64::from(job_count), 1, 1),
-        j2k_metal_support::mtl_size(
-            runtime.profile()?.density.threadExecutionWidth().max(1) as u64,
-            1,
-            1,
-        ),
+    dispatch_profile_jobs(
+        &encoder,
+        &runtime.profile()?.density,
+        coefficient_buffer,
+        tier1_job_buffer,
+        &counter_buffer,
+        job_count,
     );
-    encoder.endEncoding();
     Ok(Some(J2kResidentClassicTier1DensityReadback {
         buffer: counter_buffer,
         count: tier1_jobs.len(),
@@ -79,38 +64,27 @@ pub(in crate::engine) fn dispatch_classic_tier1_raw_pack_profile(
     tier1_jobs: &[J2kClassicEncodeBatchJob],
     tier1_output_capacity_total: usize,
 ) -> Result<Option<Buffer>, Error> {
-    if !metal_profile_classic_tier1_raw_pack_enabled() || tier1_jobs.is_empty() {
+    if !profile_enabled(
+        tier1_jobs,
+        metal_profile_classic_tier1_raw_pack_enabled(),
+        "raw-pack",
+    )? {
         return Ok(None);
-    }
-    if classic_encode_code_blocks_pipeline_kind(tier1_jobs)
-        != J2kClassicEncodePipelineKind::BypassU16_32
-    {
-        return Err(Error::MetalKernel {
-            message: "J2K Metal classic Tier-1 raw-pack profiling currently supports only bypass_u16_32 resident jobs".to_string(),
-        });
     }
 
     let raw_output_buffer =
         new_private_buffer(&runtime.device, tier1_output_capacity_total.max(1))?;
-    let job_count = u32::try_from(tier1_jobs.len()).map_err(|_| Error::MetalKernel {
-        message: "J2K Metal classic Tier-1 raw-pack job count exceeds u32".to_string(),
-    })?;
+    let job_count = profile_job_count(tier1_jobs.len(), "raw-pack")?;
     let encoder = new_compute_command_encoder(command_buffer)?;
     label_compute_encoder(&encoder, "J2K classic Tier-1 raw-pack profile");
-    encoder.setComputePipelineState(&runtime.profile()?.raw_pack);
-    encoder.set_buffer(0, Some(coefficient_buffer), 0);
-    encoder.set_buffer(1, Some(tier1_job_buffer), 0);
-    encoder.set_buffer(2, Some(&raw_output_buffer), 0);
-    encoder.set_bytes::<u32>(3, &job_count);
-    encoder.dispatch_threads(
-        j2k_metal_support::mtl_size(u64::from(job_count), 1, 1),
-        j2k_metal_support::mtl_size(
-            runtime.profile()?.raw_pack.threadExecutionWidth().max(1) as u64,
-            1,
-            1,
-        ),
+    dispatch_profile_jobs(
+        &encoder,
+        &runtime.profile()?.raw_pack,
+        coefficient_buffer,
+        tier1_job_buffer,
+        &raw_output_buffer,
+        job_count,
     );
-    encoder.endEncoding();
     Ok(Some(raw_output_buffer))
 }
 
@@ -123,42 +97,27 @@ pub(in crate::engine) fn dispatch_classic_tier1_arithmetic_pack_profile(
     tier1_jobs: &[J2kClassicEncodeBatchJob],
     tier1_output_capacity_total: usize,
 ) -> Result<Option<Buffer>, Error> {
-    if !metal_profile_classic_tier1_arithmetic_pack_enabled() || tier1_jobs.is_empty() {
+    if !profile_enabled(
+        tier1_jobs,
+        metal_profile_classic_tier1_arithmetic_pack_enabled(),
+        "arithmetic-pack",
+    )? {
         return Ok(None);
-    }
-    if classic_encode_code_blocks_pipeline_kind(tier1_jobs)
-        != J2kClassicEncodePipelineKind::BypassU16_32
-    {
-        return Err(Error::MetalKernel {
-            message: "J2K Metal classic Tier-1 arithmetic-pack profiling currently supports only bypass_u16_32 resident jobs".to_string(),
-        });
     }
 
     let arithmetic_output_buffer =
         new_private_buffer(&runtime.device, tier1_output_capacity_total.max(1))?;
-    let job_count = u32::try_from(tier1_jobs.len()).map_err(|_| Error::MetalKernel {
-        message: "J2K Metal classic Tier-1 arithmetic-pack job count exceeds u32".to_string(),
-    })?;
+    let job_count = profile_job_count(tier1_jobs.len(), "arithmetic-pack")?;
     let encoder = new_compute_command_encoder(command_buffer)?;
     label_compute_encoder(&encoder, "J2K classic Tier-1 arithmetic-pack profile");
-    encoder.setComputePipelineState(&runtime.profile()?.arithmetic_pack);
-    encoder.set_buffer(0, Some(coefficient_buffer), 0);
-    encoder.set_buffer(1, Some(tier1_job_buffer), 0);
-    encoder.set_buffer(2, Some(&arithmetic_output_buffer), 0);
-    encoder.set_bytes::<u32>(3, &job_count);
-    encoder.dispatch_threads(
-        j2k_metal_support::mtl_size(u64::from(job_count), 1, 1),
-        j2k_metal_support::mtl_size(
-            runtime
-                .profile()?
-                .arithmetic_pack
-                .threadExecutionWidth()
-                .max(1) as u64,
-            1,
-            1,
-        ),
+    dispatch_profile_jobs(
+        &encoder,
+        &runtime.profile()?.arithmetic_pack,
+        coefficient_buffer,
+        tier1_job_buffer,
+        &arithmetic_output_buffer,
+        job_count,
     );
-    encoder.endEncoding();
     Ok(Some(arithmetic_output_buffer))
 }
 
@@ -170,44 +129,30 @@ pub(in crate::engine) fn dispatch_classic_tier1_symbol_plan_profile(
     tier1_job_buffer: &Buffer,
     tier1_jobs: &[J2kClassicEncodeBatchJob],
 ) -> Result<Option<J2kResidentClassicTier1SymbolPlanReadback>, Error> {
-    if !metal_profile_classic_tier1_symbol_plan_enabled() || tier1_jobs.is_empty() {
+    if !profile_enabled(
+        tier1_jobs,
+        metal_profile_classic_tier1_symbol_plan_enabled(),
+        "symbol-plan",
+    )? {
         return Ok(None);
     }
-    if classic_encode_code_blocks_pipeline_kind(tier1_jobs)
-        != J2kClassicEncodePipelineKind::BypassU16_32
-    {
-        return Err(Error::MetalKernel {
-            message: "J2K Metal classic Tier-1 symbol-plan profiling currently supports only bypass_u16_32 resident jobs".to_string(),
-        });
-    }
 
-    let counter_bytes = tier1_jobs
-        .len()
-        .max(1)
-        .checked_mul(size_of::<J2kClassicTier1SymbolPlanCounters>())
-        .ok_or_else(|| Error::MetalKernel {
-            message: "J2K Metal classic Tier-1 symbol counter size overflow".to_string(),
-        })?;
-    let counter_buffer = new_shared_buffer(&runtime.device, counter_bytes)?;
-    let job_count = u32::try_from(tier1_jobs.len()).map_err(|_| Error::MetalKernel {
-        message: "J2K Metal classic Tier-1 symbol-plan job count exceeds u32".to_string(),
-    })?;
+    let counter_buffer = profile_counter_buffer::<J2kClassicTier1SymbolPlanCounters>(
+        runtime,
+        tier1_jobs.len(),
+        "symbol",
+    )?;
+    let job_count = profile_job_count(tier1_jobs.len(), "symbol-plan")?;
     let encoder = new_compute_command_encoder(command_buffer)?;
     label_compute_encoder(&encoder, "J2K classic Tier-1 symbol plan");
-    encoder.setComputePipelineState(&runtime.profile()?.symbol_plan);
-    encoder.set_buffer(0, Some(coefficient_buffer), 0);
-    encoder.set_buffer(1, Some(tier1_job_buffer), 0);
-    encoder.set_buffer(2, Some(&counter_buffer), 0);
-    encoder.set_bytes::<u32>(3, &job_count);
-    encoder.dispatch_threads(
-        j2k_metal_support::mtl_size(u64::from(job_count), 1, 1),
-        j2k_metal_support::mtl_size(
-            runtime.profile()?.symbol_plan.threadExecutionWidth().max(1) as u64,
-            1,
-            1,
-        ),
+    dispatch_profile_jobs(
+        &encoder,
+        &runtime.profile()?.symbol_plan,
+        coefficient_buffer,
+        tier1_job_buffer,
+        &counter_buffer,
+        job_count,
     );
-    encoder.endEncoding();
     Ok(Some(J2kResidentClassicTier1SymbolPlanReadback {
         buffer: counter_buffer,
         count: tier1_jobs.len(),
@@ -222,44 +167,30 @@ pub(in crate::engine) fn dispatch_classic_tier1_pass_plan_profile(
     tier1_job_buffer: &Buffer,
     tier1_jobs: &[J2kClassicEncodeBatchJob],
 ) -> Result<Option<J2kResidentClassicTier1PassPlanReadback>, Error> {
-    if !metal_profile_classic_tier1_pass_plan_enabled() || tier1_jobs.is_empty() {
+    if !profile_enabled(
+        tier1_jobs,
+        metal_profile_classic_tier1_pass_plan_enabled(),
+        "pass-plan",
+    )? {
         return Ok(None);
     }
-    if classic_encode_code_blocks_pipeline_kind(tier1_jobs)
-        != J2kClassicEncodePipelineKind::BypassU16_32
-    {
-        return Err(Error::MetalKernel {
-            message: "J2K Metal classic Tier-1 pass-plan profiling currently supports only bypass_u16_32 resident jobs".to_string(),
-        });
-    }
 
-    let counter_bytes = tier1_jobs
-        .len()
-        .max(1)
-        .checked_mul(size_of::<J2kClassicTier1PassPlanCounters>())
-        .ok_or_else(|| Error::MetalKernel {
-            message: "J2K Metal classic Tier-1 pass counter size overflow".to_string(),
-        })?;
-    let counter_buffer = new_shared_buffer(&runtime.device, counter_bytes)?;
-    let job_count = u32::try_from(tier1_jobs.len()).map_err(|_| Error::MetalKernel {
-        message: "J2K Metal classic Tier-1 pass-plan job count exceeds u32".to_string(),
-    })?;
+    let counter_buffer = profile_counter_buffer::<J2kClassicTier1PassPlanCounters>(
+        runtime,
+        tier1_jobs.len(),
+        "pass",
+    )?;
+    let job_count = profile_job_count(tier1_jobs.len(), "pass-plan")?;
     let encoder = new_compute_command_encoder(command_buffer)?;
     label_compute_encoder(&encoder, "J2K classic Tier-1 pass plan");
-    encoder.setComputePipelineState(&runtime.profile()?.pass_plan);
-    encoder.set_buffer(0, Some(coefficient_buffer), 0);
-    encoder.set_buffer(1, Some(tier1_job_buffer), 0);
-    encoder.set_buffer(2, Some(&counter_buffer), 0);
-    encoder.set_bytes::<u32>(3, &job_count);
-    encoder.dispatch_threads(
-        j2k_metal_support::mtl_size(u64::from(job_count), 1, 1),
-        j2k_metal_support::mtl_size(
-            runtime.profile()?.pass_plan.threadExecutionWidth().max(1) as u64,
-            1,
-            1,
-        ),
+    dispatch_profile_jobs(
+        &encoder,
+        &runtime.profile()?.pass_plan,
+        coefficient_buffer,
+        tier1_job_buffer,
+        &counter_buffer,
+        job_count,
     );
-    encoder.endEncoding();
     Ok(Some(J2kResidentClassicTier1PassPlanReadback {
         buffer: counter_buffer,
         count: tier1_jobs.len(),
@@ -274,80 +205,90 @@ pub(in crate::engine) fn dispatch_classic_tier1_token_emit_profile(
     tier1_job_buffer: &Buffer,
     tier1_jobs: &[J2kClassicEncodeBatchJob],
 ) -> Result<Option<J2kResidentClassicTier1TokenEmitReadback>, Error> {
-    if !metal_profile_classic_tier1_token_emit_enabled() || tier1_jobs.is_empty() {
+    if !profile_enabled(
+        tier1_jobs,
+        metal_profile_classic_tier1_token_emit_enabled(),
+        "token-emitter",
+    )? {
         return Ok(None);
     }
-    if classic_encode_code_blocks_pipeline_kind(tier1_jobs)
-        != J2kClassicEncodePipelineKind::BypassU16_32
-    {
-        return Err(Error::MetalKernel {
-            message: "J2K Metal classic Tier-1 token-emitter profiling currently supports only bypass_u16_32 resident jobs".to_string(),
-        });
-    }
 
-    let counter_bytes = tier1_jobs
-        .len()
-        .max(1)
-        .checked_mul(size_of::<J2kClassicTier1SymbolPlanCounters>())
-        .ok_or_else(|| Error::MetalKernel {
-            message: "J2K Metal classic Tier-1 token counter size overflow".to_string(),
-        })?;
-    let counter_buffer = new_shared_buffer(&runtime.device, counter_bytes)?;
-    let token_buffer_len = tier1_jobs
-        .len()
-        .max(1)
-        .checked_mul(CLASSIC_TIER1_TOKEN_ARENA_BYTES)
-        .ok_or_else(|| Error::MetalKernel {
-            message: "J2K Metal classic Tier-1 token buffer size overflow".to_string(),
-        })?;
-    let token_buffer = new_shared_buffer(&runtime.device, token_buffer_len)?;
-    let segment_buffer_len = tier1_jobs
-        .len()
-        .max(1)
-        .checked_mul(CLASSIC_TIER1_TOKEN_SEGMENT_CAPACITY)
-        .and_then(|count| count.checked_mul(size_of::<J2kClassicTier1TokenSegment>()))
-        .ok_or_else(|| Error::MetalKernel {
-            message: "J2K Metal classic Tier-1 token segment buffer size overflow".to_string(),
-        })?;
-    let segment_buffer = new_shared_buffer(&runtime.device, segment_buffer_len)?;
-    let job_count = u32::try_from(tier1_jobs.len()).map_err(|_| Error::MetalKernel {
-        message: "J2K Metal classic Tier-1 token-emitter job count exceeds u32".to_string(),
-    })?;
-    let token_stride_bytes =
-        u32::try_from(CLASSIC_TIER1_TOKEN_ARENA_BYTES).map_err(|_| Error::MetalKernel {
-            message: "J2K Metal classic Tier-1 token arena stride exceeds u32".to_string(),
-        })?;
-    let token_segment_stride =
-        u32::try_from(CLASSIC_TIER1_TOKEN_SEGMENT_CAPACITY).map_err(|_| Error::MetalKernel {
-            message: "J2K Metal classic Tier-1 token segment stride exceeds u32".to_string(),
-        })?;
-
-    let encoder = new_compute_command_encoder(command_buffer)?;
-    label_compute_encoder(&encoder, "J2K classic Tier-1 token emit");
-    encoder.setComputePipelineState(&runtime.profile()?.token_emit);
-    encoder.set_buffer(0, Some(coefficient_buffer), 0);
-    encoder.set_buffer(1, Some(tier1_job_buffer), 0);
-    encoder.set_buffer(2, Some(&counter_buffer), 0);
-    encoder.set_buffer(3, Some(&token_buffer), 0);
-    encoder.set_buffer(4, Some(&segment_buffer), 0);
-    encoder.set_bytes::<u32>(5, &token_stride_bytes);
-    encoder.set_bytes::<u32>(6, &token_segment_stride);
-    encoder.set_bytes::<u32>(7, &job_count);
-    encoder.dispatch_threads(
-        j2k_metal_support::mtl_size(u64::from(job_count), 1, 1),
-        j2k_metal_support::mtl_size(
-            runtime.profile()?.token_emit.threadExecutionWidth().max(1) as u64,
-            1,
-            1,
-        ),
-    );
-    encoder.endEncoding();
-    Ok(Some(J2kResidentClassicTier1TokenEmitReadback {
+    let counter_buffer = profile_counter_buffer::<J2kClassicTier1SymbolPlanCounters>(
+        runtime,
+        tier1_jobs.len(),
+        "token",
+    )?;
+    let buffers = super::tokens::emit_tokens(
+        runtime,
+        command_buffer,
+        coefficient_buffer,
+        tier1_job_buffer,
+        tier1_jobs.len(),
         counter_buffer,
-        token_buffer: Some(token_buffer),
-        segment_buffer: Some(segment_buffer),
+        |bytes| new_shared_buffer(&runtime.device, bytes),
+    )?;
+    Ok(Some(J2kResidentClassicTier1TokenEmitReadback {
+        counter_buffer: buffers.counter_buffer,
+        token_buffer: Some(buffers.token_buffer),
+        segment_buffer: Some(buffers.segment_buffer),
         token_stride_bytes: CLASSIC_TIER1_TOKEN_ARENA_BYTES,
         token_segment_stride: CLASSIC_TIER1_TOKEN_SEGMENT_CAPACITY,
         count: tier1_jobs.len(),
     }))
+}
+
+fn profile_enabled(
+    jobs: &[J2kClassicEncodeBatchJob],
+    enabled: bool,
+    stage: &str,
+) -> Result<bool, Error> {
+    if !enabled || jobs.is_empty() {
+        return Ok(false);
+    }
+    if classic_encode_code_blocks_pipeline_kind(jobs) != J2kClassicEncodePipelineKind::BypassU16_32
+    {
+        return Err(Error::MetalKernel {
+            message: format!(
+                "J2K Metal classic Tier-1 {stage} profiling currently supports only bypass_u16_32 resident jobs"
+            ),
+        });
+    }
+    Ok(true)
+}
+
+fn profile_counter_buffer<T>(
+    runtime: &MetalRuntime,
+    count: usize,
+    stage: &str,
+) -> Result<Buffer, Error> {
+    let bytes = count
+        .max(1)
+        .checked_mul(size_of::<T>())
+        .ok_or_else(|| Error::MetalKernel {
+            message: format!("J2K Metal classic Tier-1 {stage} counter size overflow"),
+        })?;
+    new_shared_buffer(&runtime.device, bytes)
+}
+
+fn profile_job_count(count: usize, stage: &str) -> Result<u32, Error> {
+    u32::try_from(count).map_err(|_| Error::MetalKernel {
+        message: format!("J2K Metal classic Tier-1 {stage} job count exceeds u32"),
+    })
+}
+
+fn dispatch_profile_jobs(
+    encoder: &crate::metal_types::ComputeCommandEncoderRef,
+    pipeline: &crate::metal_types::ComputePipelineState,
+    coefficients: &Buffer,
+    jobs: &Buffer,
+    output: &Buffer,
+    count: u32,
+) {
+    encoder.setComputePipelineState(pipeline);
+    encoder.set_buffer(0, Some(coefficients), 0);
+    encoder.set_buffer(1, Some(jobs), 0);
+    encoder.set_buffer(2, Some(output), 0);
+    encoder.set_bytes::<u32>(3, &count);
+    j2k_metal_support::dispatch_1d_pipeline(encoder, pipeline, u64::from(count));
+    encoder.endEncoding();
 }

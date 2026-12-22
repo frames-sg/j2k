@@ -156,16 +156,7 @@ impl SubmissionContext<'_, '_, '_> {
             encoder,
             pipeline,
             FusedStackedGrayStore {
-                sub_bands: IdwtSubBandBuffers {
-                    ll: &ll.buffer,
-                    ll_offset: ll.offset_bytes,
-                    hl: &hl.buffer,
-                    hl_offset: hl.offset_bytes,
-                    lh: &lh.buffer,
-                    lh_offset: lh.offset_bytes,
-                    hh: &hh.buffer,
-                    hh_offset: hh.offset_bytes,
-                },
+                sub_bands: IdwtSubBandBuffers::from_slices(&ll, &hl, &lh, &hh),
                 params,
                 transform: idwt.step.transform,
                 output: output.buffer,
@@ -210,16 +201,7 @@ impl SubmissionContext<'_, '_, '_> {
         let ([ll, hl, lh, hh], params) = self.stacked_idwt_inputs(step_idx, idwt)?;
         let dispatch = RepeatedIdwtDispatch {
             kernels: self.runtime.decode()?,
-            sub_bands: IdwtSubBandBuffers {
-                ll: &ll.buffer,
-                ll_offset: ll.offset_bytes,
-                hl: &hl.buffer,
-                hl_offset: hl.offset_bytes,
-                lh: &lh.buffer,
-                lh_offset: lh.offset_bytes,
-                hh: &hh.buffer,
-                hh_offset: hh.offset_bytes,
-            },
+            sub_bands: IdwtSubBandBuffers::from_slices(&ll, &hl, &lh, &hh),
             params,
             decoded: output,
         };
@@ -273,16 +255,7 @@ impl SubmissionContext<'_, '_, '_> {
                 prepared_idwt_params(step, idwt_input_windows_from_slices(&ll, &hl, &lh, &hh));
             let dispatch = SingleIdwtDispatch {
                 kernels: self.runtime.decode()?,
-                sub_bands: IdwtSubBandBuffers {
-                    ll: &ll.buffer,
-                    ll_offset: ll.offset_bytes,
-                    hl: &hl.buffer,
-                    hl_offset: hl.offset_bytes,
-                    lh: &lh.buffer,
-                    lh_offset: lh.offset_bytes,
-                    hh: &hh.buffer,
-                    hh_offset: hh.offset_bytes,
-                },
+                sub_bands: IdwtSubBandBuffers::from_slices(&ll, &hl, &lh, &hh),
                 params,
                 decoded: output,
                 decoded_offset: checked_f32_instance_offset(

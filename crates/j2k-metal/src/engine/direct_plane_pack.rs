@@ -321,12 +321,18 @@ pub(super) fn encode_fused_idwt_mct_rgb8_to_surface_in_command_buffer(
 }
 
 #[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+pub(super) enum MctBatch {
+    Distinct(usize),
+    Repeated(usize),
+}
+
 pub(super) fn encode_batched_mct_rgb8_to_surfaces_in_command_buffer(
     runtime: &MetalRuntime,
     command_buffer: &CommandBufferRef,
     planes: [&Buffer; 3],
     plan: &PreparedDirectColorPlan,
-    count: usize,
+    batch: MctBatch,
 ) -> Result<Vec<Surface>, Error> {
     let (dims, bit_depths, signed, transform) = (
         plan.dimensions,
@@ -334,30 +340,52 @@ pub(super) fn encode_batched_mct_rgb8_to_surfaces_in_command_buffer(
         plan.signed,
         plan.transform,
     );
-    let count_u32 = u32::try_from(count).map_err(|_| Error::MetalKernel {
-        message: "J2K MetalDirect color batch count exceeds u32".to_string(),
-    })?;
-    let (pitch_bytes, surface_bytes) = checked_metal_surface_len(
-        dims,
-        PixelFormat::Rgb8.bytes_per_pixel(),
-        "J2K MetalDirect color batch output size overflow",
-    )?;
+    let repeated = matches!(batch, MctBatch::Repeated(_));
+    let (count, dispatch_count) = match batch {
+        MctBatch::Distinct(count) => (
+            count,
+            u32::try_from(count).map_err(|_| Error::MetalKernel {
+                message: "J2K MetalDirect color batch count exceeds u32".to_string(),
+            })?,
+        ),
+        MctBatch::Repeated(count) => (count, 1),
+    };
+    let size_error = if repeated {
+        "J2K MetalDirect repeated color batch output size overflow"
+    } else {
+        "J2K MetalDirect color batch output size overflow"
+    };
+    let (pitch_bytes, surface_bytes) =
+        checked_metal_surface_len(dims, PixelFormat::Rgb8.bytes_per_pixel(), size_error)?;
     let total_bytes = surface_bytes
         .checked_mul(count)
         .ok_or_else(|| Error::MetalKernel {
-            message: "J2K MetalDirect color batch output size overflow".to_string(),
+            message: size_error.to_string(),
         })?;
     let mut surfaces = allocate_direct_surface_handles(
         count,
-        "J2K MetalDirect color batch surface metadata",
-        "J2K MetalDirect color batch surface handles",
+        if repeated {
+            "J2K MetalDirect repeated color batch surface metadata"
+        } else {
+            "J2K MetalDirect color batch surface metadata"
+        },
+        if repeated {
+            "J2K MetalDirect repeated color batch surface handles"
+        } else {
+            "J2K MetalDirect color batch surface handles"
+        },
     )?;
     let out_buffer = runtime.new_output_buffer(total_bytes)?;
     let plane_stride = dims
         .0
         .checked_mul(dims.1)
         .ok_or_else(|| Error::MetalKernel {
-            message: "J2K MetalDirect color batch plane stride overflow".to_string(),
+            message: (if repeated {
+                "J2K MetalDirect repeated color batch plane stride overflow"
+            } else {
+                "J2K MetalDirect color batch plane stride overflow"
+            })
+            .to_string(),
         })?;
     let (max_values, u8_scales, _) = j2k_pack_scale_arrays([
         u32::from(bit_depths[0]),
@@ -370,33 +398,33 @@ pub(super) fn encode_batched_mct_rgb8_to_surfaces_in_command_buffer(
         height: dims.1,
         out_stride: j2k_u32_param(pitch_bytes, "J2K Metal output stride exceeds u32")?,
         transform: mct_transform_code(transform),
-        batch_count: count_u32,
+        batch_count: dispatch_count,
         plane_stride,
         output_stride: u32::try_from(surface_bytes).map_err(|_| Error::MetalKernel {
-            message: "J2K MetalDirect color batch surface stride exceeds u32".to_string(),
+            message: (if repeated {
+                "J2K MetalDirect repeated color batch surface stride exceeds u32"
+            } else {
+                "J2K MetalDirect color batch surface stride exceeds u32"
+            })
+            .to_string(),
         })?,
         addends: mct_level_shifts(bit_depths, signed),
         max_values: [max_values[0], max_values[1], max_values[2]],
         u8_scales: [u8_scales[0], u8_scales[1], u8_scales[2]],
     };
 
-    let signpost = hybrid_stage_signpost(SIGNPOST_DECODE_HYBRID_MCT_PACK_COMMAND_ENCODE);
-    let encoder = new_compute_command_encoder(command_buffer)?;
-    label_compute_encoder(&encoder, "J2K decode hybrid batched MCT RGB8 pack");
-    encoder.setComputePipelineState(&runtime.decode()?.pack_mct_rgb8_batched);
-    encoder.set_buffer(0, Some(planes[0]), 0);
-    encoder.set_buffer(1, Some(planes[1]), 0);
-    encoder.set_buffer(2, Some(planes[2]), 0);
-    encoder.set_buffer(3, Some(&out_buffer), 0);
-    encoder.set_bytes::<J2kBatchedMctRgb8PackParams>(4, &params);
-    dispatch_3d_pipeline(
-        &encoder,
-        &runtime.decode()?.pack_mct_rgb8_batched,
-        (dims.0, dims.1, count_u32),
-    );
-    encoder.endEncoding();
-    drop(signpost);
+    encode_mct_batch_pack(
+        runtime,
+        command_buffer,
+        planes,
+        &out_buffer,
+        &params,
+        repeated,
+    )?;
 
+    if repeated && surface_bytes > 0 && count > 1 {
+        copy_repeated_rgb8(command_buffer, &out_buffer, surface_bytes, count)?;
+    }
     for index in 0..count {
         surfaces.push(Surface::from_metal_buffer_with_offset(
             out_buffer.clone(),
@@ -408,130 +436,91 @@ pub(super) fn encode_batched_mct_rgb8_to_surfaces_in_command_buffer(
     Ok(surfaces)
 }
 
-#[cfg(target_os = "macos")]
-#[expect(
-    clippy::too_many_lines,
-    reason = "Metal dispatch and retained-resource ordering must remain linear"
-)]
-pub(super) fn encode_repeated_mct_rgb8_to_surfaces_in_command_buffer(
+fn encode_mct_batch_pack(
     runtime: &MetalRuntime,
     command_buffer: &CommandBufferRef,
     planes: [&Buffer; 3],
-    plan: &PreparedDirectColorPlan,
-    count: usize,
-) -> Result<Vec<Surface>, Error> {
-    let (dims, bit_depths, signed, transform) = (
-        plan.dimensions,
-        plan.bit_depths,
-        plan.signed,
-        plan.transform,
-    );
-    let (pitch_bytes, surface_bytes) = checked_metal_surface_len(
-        dims,
-        PixelFormat::Rgb8.bytes_per_pixel(),
-        "J2K MetalDirect repeated color batch output size overflow",
-    )?;
-    let total_bytes = surface_bytes
-        .checked_mul(count)
-        .ok_or_else(|| Error::MetalKernel {
-            message: "J2K MetalDirect repeated color batch output size overflow".to_string(),
-        })?;
-    let mut surfaces = allocate_direct_surface_handles(
-        count,
-        "J2K MetalDirect repeated color batch surface metadata",
-        "J2K MetalDirect repeated color batch surface handles",
-    )?;
-    let out_buffer = runtime.new_output_buffer(total_bytes)?;
-    let plane_stride = dims
-        .0
-        .checked_mul(dims.1)
-        .ok_or_else(|| Error::MetalKernel {
-            message: "J2K MetalDirect repeated color batch plane stride overflow".to_string(),
-        })?;
-    let (max_values, u8_scales, _) = j2k_pack_scale_arrays([
-        u32::from(bit_depths[0]),
-        u32::from(bit_depths[1]),
-        u32::from(bit_depths[2]),
-        0,
-    ]);
-    let params = J2kBatchedMctRgb8PackParams {
-        width: dims.0,
-        height: dims.1,
-        out_stride: j2k_u32_param(pitch_bytes, "J2K Metal output stride exceeds u32")?,
-        transform: mct_transform_code(transform),
-        batch_count: 1,
-        plane_stride,
-        output_stride: u32::try_from(surface_bytes).map_err(|_| Error::MetalKernel {
-            message: "J2K MetalDirect repeated color batch surface stride exceeds u32".to_string(),
-        })?,
-        addends: mct_level_shifts(bit_depths, signed),
-        max_values: [max_values[0], max_values[1], max_values[2]],
-        u8_scales: [u8_scales[0], u8_scales[1], u8_scales[2]],
-    };
-
+    out_buffer: &Buffer,
+    params: &J2kBatchedMctRgb8PackParams,
+    repeated: bool,
+) -> Result<(), Error> {
     let signpost = hybrid_stage_signpost(SIGNPOST_DECODE_HYBRID_MCT_PACK_COMMAND_ENCODE);
     let encoder = new_compute_command_encoder(command_buffer)?;
-    label_compute_encoder(&encoder, "J2K decode hybrid repeated MCT RGB8 pack");
+    label_compute_encoder(
+        &encoder,
+        if repeated {
+            "J2K decode hybrid repeated MCT RGB8 pack"
+        } else {
+            "J2K decode hybrid batched MCT RGB8 pack"
+        },
+    );
     encoder.setComputePipelineState(&runtime.decode()?.pack_mct_rgb8_batched);
     encoder.set_buffer(0, Some(planes[0]), 0);
     encoder.set_buffer(1, Some(planes[1]), 0);
     encoder.set_buffer(2, Some(planes[2]), 0);
-    encoder.set_buffer(3, Some(&out_buffer), 0);
-    encoder.set_bytes::<J2kBatchedMctRgb8PackParams>(4, &params);
-    dispatch_2d_pipeline(&encoder, &runtime.decode()?.pack_mct_rgb8_batched, dims);
+    encoder.set_buffer(3, Some(out_buffer), 0);
+    encoder.set_bytes::<J2kBatchedMctRgb8PackParams>(4, params);
+    if repeated {
+        dispatch_2d_pipeline(
+            &encoder,
+            &runtime.decode()?.pack_mct_rgb8_batched,
+            (params.width, params.height),
+        );
+    } else {
+        dispatch_3d_pipeline(
+            &encoder,
+            &runtime.decode()?.pack_mct_rgb8_batched,
+            (params.width, params.height, params.batch_count),
+        );
+    }
     encoder.endEncoding();
     drop(signpost);
+    Ok(())
+}
 
-    if surface_bytes > 0 && count > 1 {
-        let blit = new_blit_command_encoder(command_buffer)?;
-        if metal_profile_stages_enabled() {
-            blit.setLabel(Some(&NSString::from_str(
-                "J2K decode hybrid repeated output blit",
-            )));
-        }
-        let mut copied = 1usize;
-        while copied < count {
-            let copy_count = copied.min(count - copied);
-            let dst_offset =
-                copied
-                    .checked_mul(surface_bytes)
-                    .ok_or_else(|| Error::MetalKernel {
-                        message: "J2K MetalDirect repeated output destination offset overflow"
-                            .to_string(),
-                    })?;
-            let copy_bytes =
-                copy_count
-                    .checked_mul(surface_bytes)
-                    .ok_or_else(|| Error::MetalKernel {
-                        message: "J2K MetalDirect repeated output copy size overflow".to_string(),
-                    })?;
-            blit.copy_from_buffer(
-                &out_buffer,
-                0,
-                &out_buffer,
-                u64::try_from(dst_offset).map_err(|_| Error::MetalKernel {
-                    message: "J2K MetalDirect repeated output destination offset exceeds u64"
-                        .to_string(),
-                })?,
-                u64::try_from(copy_bytes).map_err(|_| Error::MetalKernel {
-                    message: "J2K MetalDirect repeated output copy size exceeds u64".to_string(),
-                })?,
-            )?;
-            record_hybrid_repeated_output_blit();
-            copied += copy_count;
-        }
-        blit.endEncoding();
+fn copy_repeated_rgb8(
+    command_buffer: &CommandBufferRef,
+    out_buffer: &Buffer,
+    surface_bytes: usize,
+    count: usize,
+) -> Result<(), Error> {
+    let blit = new_blit_command_encoder(command_buffer)?;
+    if metal_profile_stages_enabled() {
+        blit.setLabel(Some(&NSString::from_str(
+            "J2K decode hybrid repeated output blit",
+        )));
     }
-
-    for index in 0..count {
-        surfaces.push(Surface::from_metal_buffer_with_offset(
-            out_buffer.clone(),
-            dims,
-            PixelFormat::Rgb8,
-            index * surface_bytes,
-        )?);
+    let mut copied = 1usize;
+    while copied < count {
+        let copy_count = copied.min(count - copied);
+        let dst_offset = copied
+            .checked_mul(surface_bytes)
+            .ok_or_else(|| Error::MetalKernel {
+                message: "J2K MetalDirect repeated output destination offset overflow".to_string(),
+            })?;
+        let copy_bytes =
+            copy_count
+                .checked_mul(surface_bytes)
+                .ok_or_else(|| Error::MetalKernel {
+                    message: "J2K MetalDirect repeated output copy size overflow".to_string(),
+                })?;
+        blit.copy_from_buffer(
+            out_buffer,
+            0,
+            out_buffer,
+            u64::try_from(dst_offset).map_err(|_| Error::MetalKernel {
+                message: "J2K MetalDirect repeated output destination offset exceeds u64"
+                    .to_string(),
+            })?,
+            u64::try_from(copy_bytes).map_err(|_| Error::MetalKernel {
+                message: "J2K MetalDirect repeated output copy size exceeds u64".to_string(),
+            })?,
+        )?;
+        record_hybrid_repeated_output_blit();
+        copied += copy_count;
     }
-    Ok(surfaces)
+    blit.endEncoding();
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]

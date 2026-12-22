@@ -22,28 +22,7 @@ fn repeated_params(
     batch: u32,
 ) -> J2kRepeatedIdwtSingleDecompositionParams {
     J2kRepeatedIdwtSingleDecompositionParams {
-        x0: p.x0,
-        y0: p.y0,
-        output_x: p.output_x,
-        output_y: p.output_y,
-        width: p.width,
-        height: p.height,
-        ll_x: p.ll_x,
-        ll_y: p.ll_y,
-        ll_width: p.ll_width,
-        ll_height: p.ll_height,
-        hl_x: p.hl_x,
-        hl_y: p.hl_y,
-        hl_width: p.hl_width,
-        hl_height: p.hl_height,
-        lh_x: p.lh_x,
-        lh_y: p.lh_y,
-        lh_width: p.lh_width,
-        lh_height: p.lh_height,
-        hh_x: p.hh_x,
-        hh_y: p.hh_y,
-        hh_width: p.hh_width,
-        hh_height: p.hh_height,
+        geometry: p,
         ll_instance_stride: p.ll_width * p.ll_height + 3,
         hl_instance_stride: p.hl_width * p.hl_height + 5,
         lh_instance_stride: p.lh_width * p.lh_height + 7,
@@ -82,7 +61,11 @@ fn reference_interleave_scale(
     encoder.set_buffer(4, Some(decoded), decoded_offset as u64);
     if let Some(p) = repeated {
         encoder.set_bytes::<J2kRepeatedIdwtSingleDecompositionParams>(5, &p);
-        dispatch_3d_pipeline(encoder, pipeline, (p.width, p.height, p.batch_count));
+        dispatch_3d_pipeline(
+            encoder,
+            pipeline,
+            (p.geometry.width, p.geometry.height, p.batch_count),
+        );
     } else {
         encoder.set_bytes::<J2kIdwtSingleDecompositionParams>(5, &params);
         dispatch_2d_pipeline(encoder, pipeline, (params.width, params.height));
@@ -119,7 +102,11 @@ fn reference_reversible53_vertical(
         encoder.set_bytes::<J2kRepeatedIdwtSingleDecompositionParams>(1, &params);
         let threads = pipeline.threadExecutionWidth().max(1);
         encoder.dispatch_threads(
-            j2k_metal_support::mtl_size(u64::from(params.width), u64::from(params.batch_count), 1),
+            j2k_metal_support::mtl_size(
+                u64::from(params.geometry.width),
+                u64::from(params.batch_count),
+                1,
+            ),
             j2k_metal_support::mtl_size(threads as u64, 1, 1),
         );
     } else {
@@ -334,7 +321,11 @@ fn compare_interleave(
                 dispatch_3d_pipeline(
                     &encoder,
                     pipeline,
-                    (repeated.width, repeated.height, repeated.batch_count),
+                    (
+                        repeated.geometry.width,
+                        repeated.geometry.height,
+                        repeated.batch_count,
+                    ),
                 );
             }
             encoder.memory_barrier_with_resources(&[decoded]);

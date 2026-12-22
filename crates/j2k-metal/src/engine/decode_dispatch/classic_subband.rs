@@ -175,7 +175,7 @@ fn zero_repeated_classic_output(
 }
 
 #[cfg(target_os = "macos")]
-fn empty_repeated_classic_execution(
+pub(in crate::engine) fn empty_classic_execution(
     runtime: &MetalRuntime,
 ) -> Result<(Vec<Buffer>, DirectStatusCheck), Error> {
     let empty = new_shared_buffer(&runtime.device, 1)?;
@@ -215,7 +215,7 @@ fn encode_repeated_classic_batch_to_buffer_in_command_buffer(
         zero_repeated_classic_output(runtime, command_buffer, output, word_count)?;
     }
     if count == 0 || batch.jobs.is_empty() {
-        return empty_repeated_classic_execution(runtime);
+        return empty_classic_execution(runtime);
     }
     let total_jobs = batch
         .jobs
@@ -331,70 +331,14 @@ pub(in crate::engine) fn encode_prepared_classic_sub_band_to_buffer_in_encoder(
     output: &Buffer,
     scratch_buffers: &mut Vec<DirectScratchBuffer>,
 ) -> Result<(Vec<Buffer>, DirectStatusCheck), Error> {
-    if job.jobs.is_empty() {
-        dispatch_zero_u32_buffer_in_encoder(
-            runtime,
-            encoder,
-            output,
-            job.width as usize * job.height as usize,
-        )?;
-        let empty = new_shared_buffer(&runtime.device, 1)?;
-        return Ok((
-            crate::batch_allocation::try_vec_from_array(
-                [empty.clone()],
-                "J2K Metal empty classic retained buffer",
-            )?,
-            DirectStatusCheck::Classic {
-                buffer: empty,
-                len: 0,
-                source_indices: Some(Vec::new()),
-            },
-        ));
-    }
-
-    let buffers = job.tier1_buffers(runtime)?;
-    let coded_buffer = buffers.coded.clone();
-    let jobs_buffer = buffers.jobs.clone();
-    let segments_buffer = buffers.segments.clone();
-    let use_plain_fast_path = classic_batch_uses_plain_fast_path(&job.jobs, &job.segments)
-        && runtime
-            .decode()?
-            .classic_cleanup_plain_batched
-            .maxTotalThreadsPerThreadgroup()
-            >= 32;
-    let coefficients_scratch = take_classic_coefficients_scratch_buffer(runtime, job.jobs.len())?;
-    if job.zero_fill {
-        dispatch_zero_u32_buffer_in_encoder(
-            runtime,
-            encoder,
-            output,
-            job.width as usize * job.height as usize,
-        )?;
-        encoder.memory_barrier_with_resources(&[output]);
-    }
-    let (status_check, states_scratch) = dispatch_classic_cleanup_batched_in_encoder(
+    encode_classic_batch_in_encoder(
+        runtime,
         encoder,
-        ClassicCleanupBatchDispatch {
-            runtime,
-            kernels: runtime.decode()?,
-            coded_data: &coded_buffer,
-            jobs: &jobs_buffer,
-            job_count: job.jobs.len(),
-            use_plain_fast_path,
-            segments: &segments_buffer,
-            decoded: output,
-            coefficients_scratch: &coefficients_scratch.buffer,
-        },
-        None,
-    )?;
-    let mut retained_buffers =
-        crate::batch_allocation::try_vec(4, "J2K Metal classic subband retained buffers")?;
-    retained_buffers.extend([coded_buffer, jobs_buffer, segments_buffer]);
-    scratch_buffers.push(coefficients_scratch);
-    if let Some(states_scratch) = states_scratch {
-        retained_buffers.push(states_scratch);
-    }
-    Ok((retained_buffers, status_check))
+        ClassicBatchView::from_sub_band(job),
+        output,
+        scratch_buffers,
+        "J2K Metal classic subband retained buffers",
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -405,35 +349,43 @@ pub(in crate::engine) fn encode_prepared_classic_sub_band_group_to_buffer_in_enc
     output: &Buffer,
     scratch_buffers: &mut Vec<DirectScratchBuffer>,
 ) -> Result<(Vec<Buffer>, DirectStatusCheck), Error> {
-    if group.jobs.is_empty() {
-        dispatch_zero_u32_buffer_in_encoder(runtime, encoder, output, group.total_coefficients)?;
-        let empty = new_shared_buffer(&runtime.device, 1)?;
-        return Ok((
-            crate::batch_allocation::try_vec_from_array(
-                [empty.clone()],
-                "J2K Metal empty classic retained buffer",
-            )?,
-            DirectStatusCheck::Classic {
-                buffer: empty,
-                len: 0,
-                source_indices: Some(Vec::new()),
-            },
-        ));
+    encode_classic_batch_in_encoder(
+        runtime,
+        encoder,
+        ClassicBatchView::from_group(group),
+        output,
+        scratch_buffers,
+        "J2K Metal classic group retained buffers",
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn encode_classic_batch_in_encoder(
+    runtime: &MetalRuntime,
+    encoder: &ComputeCommandEncoderRef,
+    batch: ClassicBatchView<'_>,
+    output: &Buffer,
+    scratch_buffers: &mut Vec<DirectScratchBuffer>,
+    retained_label: &'static str,
+) -> Result<(Vec<Buffer>, DirectStatusCheck), Error> {
+    if batch.jobs.is_empty() {
+        dispatch_zero_u32_buffer_in_encoder(runtime, encoder, output, batch.output_plane_len)?;
+        return empty_classic_execution(runtime);
     }
 
-    let buffers = group.tier1_buffers(runtime)?;
+    let buffers = batch.tier1_buffers(runtime)?;
     let coded_buffer = buffers.coded.clone();
     let jobs_buffer = buffers.jobs.clone();
     let segments_buffer = buffers.segments.clone();
-    let use_plain_fast_path = classic_batch_uses_plain_fast_path(&group.jobs, &group.segments)
+    let use_plain_fast_path = classic_batch_uses_plain_fast_path(batch.jobs, batch.segments)
         && runtime
             .decode()?
             .classic_cleanup_plain_batched
             .maxTotalThreadsPerThreadgroup()
             >= 32;
-    let coefficients_scratch = take_classic_coefficients_scratch_buffer(runtime, group.jobs.len())?;
-    if group.zero_fill {
-        dispatch_zero_u32_buffer_in_encoder(runtime, encoder, output, group.total_coefficients)?;
+    let coefficients_scratch = take_classic_coefficients_scratch_buffer(runtime, batch.jobs.len())?;
+    if batch.zero_fill {
+        dispatch_zero_u32_buffer_in_encoder(runtime, encoder, output, batch.output_plane_len)?;
         encoder.memory_barrier_with_resources(&[output]);
     }
     let (status_check, states_scratch) = dispatch_classic_cleanup_batched_in_encoder(
@@ -443,7 +395,7 @@ pub(in crate::engine) fn encode_prepared_classic_sub_band_group_to_buffer_in_enc
             kernels: runtime.decode()?,
             coded_data: &coded_buffer,
             jobs: &jobs_buffer,
-            job_count: group.jobs.len(),
+            job_count: batch.jobs.len(),
             use_plain_fast_path,
             segments: &segments_buffer,
             decoded: output,
@@ -451,8 +403,7 @@ pub(in crate::engine) fn encode_prepared_classic_sub_band_group_to_buffer_in_enc
         },
         None,
     )?;
-    let mut retained_buffers =
-        crate::batch_allocation::try_vec(4, "J2K Metal classic group retained buffers")?;
+    let mut retained_buffers = crate::batch_allocation::try_vec(4, retained_label)?;
     retained_buffers.extend([coded_buffer, jobs_buffer, segments_buffer]);
     scratch_buffers.push(coefficients_scratch);
     if let Some(states_scratch) = states_scratch {

@@ -11,20 +11,6 @@ use crate::{
 };
 use j2k_core::{Downscale, Rect};
 
-const fn unsupported_reason(op: Rgb8MetalBatchOp) -> &'static str {
-    match op {
-        Rgb8MetalBatchOp::Full => {
-            "JPEG Metal texture batch output currently supports batchable full-tile RGB8 fast 4:2:0, 4:2:2, or 4:4:4 inputs"
-        }
-        Rgb8MetalBatchOp::Scaled(_) => {
-            "JPEG Metal texture scaled batch output currently supports batchable RGB8 fast 4:2:0, 4:2:2, or 4:4:4 inputs with half, quarter, or eighth scaling"
-        }
-        Rgb8MetalBatchOp::RegionScaled { .. } => {
-            "JPEG Metal texture region-scaled batch output currently supports batchable RGB8 fast 4:2:0, 4:2:2, or 4:4:4 inputs with matching output shapes"
-        }
-    }
-}
-
 impl Codec {
     /// Decode a batched RGB8 JPEG request into caller-owned Metal RGBA8 textures.
     pub fn decode_rgb8_batch_into_textures_with_session(
@@ -39,7 +25,6 @@ impl Codec {
         target.decode(
             request,
             session,
-            unsupported_reason(request.op),
             MetalBatchTextureOutput::ensure_rgba8_tiles,
             compute::batch_entry::decode_full_rgb8_batch_into_textures_with_session,
             compute::batch_entry::decode_region_scaled_rgb8_batch_into_textures_with_session,

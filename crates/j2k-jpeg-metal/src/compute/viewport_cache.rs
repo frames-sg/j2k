@@ -483,37 +483,48 @@ fn surface_from_plane_buffer(
 }
 
 #[cfg(target_os = "macos")]
-impl ComponentRowWriter for PlaneStage {
-    fn write_gray_row(&mut self, y: u32, gray_row: &[u8]) -> Result<(), j2k_jpeg::JpegError> {
-        self.row_target()
-            .write_gray_row(y, gray_row)
-            .map_err(jpeg_plane_write_error)
-    }
+macro_rules! impl_component_row_writer {
+    ($writer:ty) => {
+        impl ComponentRowWriter for $writer {
+            fn write_gray_row(
+                &mut self,
+                y: u32,
+                gray_row: &[u8],
+            ) -> Result<(), j2k_jpeg::JpegError> {
+                self.row_target()
+                    .write_gray_row(y, gray_row)
+                    .map_err(jpeg_plane_write_error)
+            }
 
-    fn write_ycbcr_row(
-        &mut self,
-        y: u32,
-        y_row: &[u8],
-        chroma_blue_row: &[u8],
-        chroma_red_row: &[u8],
-    ) -> Result<(), j2k_jpeg::JpegError> {
-        self.row_target()
-            .write_ycbcr_row(y, y_row, chroma_blue_row, chroma_red_row)
-            .map_err(jpeg_plane_write_error)
-    }
+            fn write_ycbcr_row(
+                &mut self,
+                y: u32,
+                y_row: &[u8],
+                chroma_blue_row: &[u8],
+                chroma_red_row: &[u8],
+            ) -> Result<(), j2k_jpeg::JpegError> {
+                self.row_target()
+                    .write_ycbcr_row(y, y_row, chroma_blue_row, chroma_red_row)
+                    .map_err(jpeg_plane_write_error)
+            }
 
-    fn write_rgb_row(
-        &mut self,
-        y: u32,
-        r_row: &[u8],
-        g_row: &[u8],
-        b_row: &[u8],
-    ) -> Result<(), j2k_jpeg::JpegError> {
-        self.row_target()
-            .write_rgb_row(y, r_row, g_row, b_row)
-            .map_err(jpeg_plane_write_error)
-    }
+            fn write_rgb_row(
+                &mut self,
+                y: u32,
+                r_row: &[u8],
+                g_row: &[u8],
+                b_row: &[u8],
+            ) -> Result<(), j2k_jpeg::JpegError> {
+                self.row_target()
+                    .write_rgb_row(y, r_row, g_row, b_row)
+                    .map_err(jpeg_plane_write_error)
+            }
+        }
+    };
 }
+
+#[cfg(target_os = "macos")]
+impl_component_row_writer!(PlaneStage);
 
 #[cfg(target_os = "macos")]
 impl PlaneStage {
@@ -729,37 +740,7 @@ pub(super) fn cached_plane_stage(
 }
 
 #[cfg(target_os = "macos")]
-impl ComponentRowWriter for ViewportPlaneWriter<'_> {
-    fn write_gray_row(&mut self, y: u32, gray_row: &[u8]) -> Result<(), j2k_jpeg::JpegError> {
-        self.row_target()
-            .write_gray_row(y, gray_row)
-            .map_err(jpeg_plane_write_error)
-    }
-
-    fn write_ycbcr_row(
-        &mut self,
-        y: u32,
-        y_row: &[u8],
-        chroma_blue_row: &[u8],
-        chroma_red_row: &[u8],
-    ) -> Result<(), j2k_jpeg::JpegError> {
-        self.row_target()
-            .write_ycbcr_row(y, y_row, chroma_blue_row, chroma_red_row)
-            .map_err(jpeg_plane_write_error)
-    }
-
-    fn write_rgb_row(
-        &mut self,
-        y: u32,
-        r_row: &[u8],
-        g_row: &[u8],
-        b_row: &[u8],
-    ) -> Result<(), j2k_jpeg::JpegError> {
-        self.row_target()
-            .write_rgb_row(y, r_row, g_row, b_row)
-            .map_err(jpeg_plane_write_error)
-    }
-}
+impl_component_row_writer!(ViewportPlaneWriter<'_>);
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {

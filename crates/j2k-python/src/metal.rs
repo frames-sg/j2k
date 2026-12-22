@@ -5,9 +5,13 @@
 use std::{ffi::c_void, sync::Mutex};
 
 use j2k::{
-    BatchDecodeOptions, BatchGroupInfo, NativeSampleType, PreparedBatch, PreparedImageOperation,
+    BatchDecodeOptions, BatchGroupInfo, NativeSampleType, PreparedBatch, PreparedBatchGroup,
+    PreparedDeviceOperationGroup, PreparedImageOperation,
 };
-use j2k_metal::{MetalBatchDecoder, SubmittedMetalGroupDecodeInto};
+use j2k_metal::{
+    MetalBatchDecoder, MetalBatchGroupCompletion, MetalBatchGroupError,
+    SubmittedMetalGroupDecodeInto,
+};
 use j2k_metal_support::{checked_private_buffer, MetalImageDestination, MetalImageLayout};
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::MTLBuffer;
@@ -52,6 +56,14 @@ pub(crate) struct MetalDecoder {
     decoder: Mutex<MetalBatchDecoder>,
 }
 
+struct MetalGroupOwner<'g> {
+    info: &'g BatchGroupInfo,
+    source_indices: &'g [usize],
+    buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
+    layout: MetalImageLayout,
+    dtype: DType,
+}
+
 impl MetalDecoder {
     pub fn new(options: BatchDecodeOptions) -> PyResult<Self> {
         // Apple Silicon exposes one integrated GPU; its system-default Metal
@@ -64,7 +76,7 @@ impl MetalDecoder {
     }
 
     pub fn decode(&self, prepared: &PreparedBatch) -> PyResult<Decoded> {
-        let mut decoded = Decoded {
+        let decoded = Decoded {
             errors: prepared
                 .errors()
                 .iter()
@@ -76,17 +88,15 @@ impl MetalDecoder {
             .decoder
             .lock()
             .map_err(|_| PyRuntimeError::new_err("Metal decoder is poisoned"))?;
-        for group in prepared.groups() {
-            let output = decode_group(
-                &mut decoder,
-                group.info(),
-                group.source_indices(),
-                |decoder, destination| decoder.submit_prepared_group_into(group, destination),
-            );
-            push_group(&mut decoded, output, group.source_indices())?;
-        }
-        drop(decoder);
-        Ok(decoded)
+        decode_groups(
+            &mut decoder,
+            prepared.groups(),
+            decoded,
+            PreparedBatchGroup::info,
+            PreparedBatchGroup::source_indices,
+            |_| Ok(()),
+            MetalBatchDecoder::submit_prepared_groups_into,
+        )
     }
 
     /// Decode exact region/reduction operations. Indices in the result refer
@@ -97,7 +107,7 @@ impl MetalDecoder {
         options: BatchDecodeOptions,
     ) -> PyResult<Decoded> {
         let prepared = j2k::prepare_device_operations(operations, options).map_err(value_error)?;
-        let mut decoded = Decoded {
+        let decoded = Decoded {
             errors: prepared
                 .errors()
                 .iter()
@@ -109,18 +119,81 @@ impl MetalDecoder {
             .decoder
             .lock()
             .map_err(|_| PyRuntimeError::new_err("Metal decoder is poisoned"))?;
-        for group in prepared.groups() {
-            let output = decode_group(
-                &mut decoder,
-                group.info(),
-                group.source_indices(),
-                |decoder, destination| decoder.submit_operation_group_into(group, destination),
-            );
-            push_group(&mut decoded, output, group.source_indices())?;
-        }
-        drop(decoder);
-        Ok(decoded)
+        decode_groups(
+            &mut decoder,
+            prepared.groups(),
+            decoded,
+            PreparedDeviceOperationGroup::info,
+            PreparedDeviceOperationGroup::source_indices,
+            |group| group.check_cancelled().map_err(value_error),
+            MetalBatchDecoder::submit_operation_groups_into,
+        )
     }
+}
+
+fn decode_groups<'g, G>(
+    decoder: &mut MetalBatchDecoder,
+    groups: &'g [G],
+    mut decoded: Decoded,
+    info: impl Copy + Fn(&'g G) -> &'g BatchGroupInfo,
+    source_indices: impl Copy + Fn(&'g G) -> &'g [usize],
+    preflight: impl Copy + Fn(&G) -> PyResult<()>,
+    submit: impl FnOnce(
+        &mut MetalBatchDecoder,
+        Vec<(&'g G, MetalImageDestination)>,
+    ) -> Result<
+        Vec<Result<SubmittedMetalGroupDecodeInto, MetalBatchGroupError>>,
+        j2k_metal::Error,
+    >,
+) -> PyResult<Decoded> {
+    let mut owners = crate::owned_capacity(groups.len())?;
+    let mut targets = crate::owned_capacity(groups.len())?;
+    for group in groups {
+        let prepared = preflight(group)
+            .and_then(|()| prepare_group(decoder, info(group), source_indices(group)));
+        match prepared {
+            Ok((owner, destination)) => {
+                owners.push(Ok(owner));
+                targets.push((group, destination));
+            }
+            Err(error) => owners.push(Err(error)),
+        }
+    }
+
+    let successful_count = targets.len();
+    let submitted = if targets.is_empty() {
+        Vec::new()
+    } else {
+        submit(decoder, targets).map_err(value_error)?
+    };
+    if submitted.len() != successful_count {
+        // Dropping every returned guard safely retires any committed work.
+        drop(submitted);
+        return Err(PyRuntimeError::new_err(
+            "Metal multi-group submission returned the wrong result count",
+        ));
+    }
+
+    let mut submitted = submitted.into_iter();
+    for (group, owner) in groups.iter().zip(owners) {
+        let output = match owner {
+            Err(error) => Err(error),
+            Ok(owner) => match submitted.next().ok_or_else(|| {
+                PyRuntimeError::new_err("Metal multi-group submission omitted a result")
+            })? {
+                Ok(submission) => submission
+                    .wait()
+                    .map_err(value_error)
+                    .and_then(|completion| owner.materialize(completion)),
+                Err(error) => {
+                    let (_, source) = error.into_parts();
+                    Err(value_error(source))
+                }
+            },
+        };
+        push_group(&mut decoded, output, source_indices(group))?;
+    }
+    Ok(decoded)
 }
 
 fn push_group(
@@ -138,17 +211,11 @@ fn push_group(
     Ok(())
 }
 
-/// Decode one homogeneous group into a fresh private allocation that the
-/// returned tensor solely owns.
-fn decode_group(
-    decoder: &mut MetalBatchDecoder,
-    info: &BatchGroupInfo,
-    source_indices: &[usize],
-    submit: impl FnOnce(
-        &mut MetalBatchDecoder,
-        MetalImageDestination,
-    ) -> Result<SubmittedMetalGroupDecodeInto, j2k_metal::Error>,
-) -> PyResult<MaterializedGroup> {
+fn prepare_group<'g>(
+    decoder: &MetalBatchDecoder,
+    info: &'g BatchGroupInfo,
+    source_indices: &'g [usize],
+) -> PyResult<(MetalGroupOwner<'g>, MetalImageDestination)> {
     let image_count = source_indices.len();
     let dtype = match info.sample_type {
         NativeSampleType::U8 => DType::U8,
@@ -184,27 +251,40 @@ fn decode_group(
     let destination =
         unsafe { MetalImageDestination::from_exclusive_buffer(buffer.clone(), layout) }
             .map_err(value_error)?;
-    let completion = submit(decoder, destination)
-        .and_then(|submission| submission.wait())
-        .map_err(value_error)?;
-    let (rects, warnings) = completion.into_parts();
-    Ok(MaterializedGroup {
-        meta: GroupMeta::of(info),
-        recovered: owned_items((0..image_count).map(|_| false))?,
-        indices: owned_items(source_indices.iter().copied())?,
-        rects,
-        warnings: warnings
-            .into_iter()
-            .map(|v| v.iter().map(ToString::to_string).collect())
-            .collect(),
-        tensor: Tensor::new(
-            Samples::Metal(MetalSamples {
-                buffer,
-                len: layout.byte_len() / usize::from(dtype.bits / 8),
-            }),
-            shape(info, image_count)?,
+    Ok((
+        MetalGroupOwner {
+            info,
+            source_indices,
+            buffer,
+            layout,
             dtype,
-            (8, 0),
-        )?,
-    })
+        },
+        destination,
+    ))
+}
+
+impl MetalGroupOwner<'_> {
+    fn materialize(self, completion: MetalBatchGroupCompletion) -> PyResult<MaterializedGroup> {
+        let image_count = self.source_indices.len();
+        let (rects, warnings) = completion.into_parts();
+        Ok(MaterializedGroup {
+            meta: GroupMeta::of(self.info),
+            recovered: owned_items((0..image_count).map(|_| false))?,
+            indices: owned_items(self.source_indices.iter().copied())?,
+            rects,
+            warnings: warnings
+                .into_iter()
+                .map(|v| v.iter().map(ToString::to_string).collect())
+                .collect(),
+            tensor: Tensor::new(
+                Samples::Metal(MetalSamples {
+                    buffer: self.buffer,
+                    len: self.layout.byte_len() / usize::from(self.dtype.bits / 8),
+                }),
+                shape(self.info, image_count)?,
+                self.dtype,
+                (8, 0),
+            )?,
+        })
+    }
 }

@@ -189,97 +189,65 @@ pub(super) fn validate_grid(
     Ok(())
 }
 
+fn validate_batch_grids(
+    mut jobs: impl Iterator<Item = (usize, [usize; 4])>,
+    unsupported_grid: &'static str,
+) -> Result<(), MetalTranscodeError> {
+    let Some((blocks, first)) = jobs.next() else {
+        return Ok(());
+    };
+    let [cols, rows, width, height] = first;
+    validate_grid(blocks, cols, rows, width, height, unsupported_grid)?;
+    for (count, shape) in jobs {
+        let [cols, rows, width, height] = shape;
+        validate_grid(count, cols, rows, width, height, unsupported_grid)?;
+        if shape != first {
+            return Err(MetalTranscodeError::UnsupportedJob(unsupported_grid));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate_reversible_batch_geometry(
     jobs: &[DctGridToReversibleDwt53Job<'_>],
 ) -> Result<(), MetalTranscodeError> {
-    let Some(first) = jobs.first() else {
-        return Ok(());
-    };
-
-    for job in jobs {
-        validate_grid(
-            job.dequantized_blocks.len(),
-            job.block_cols,
-            job.block_rows,
-            job.width,
-            job.height,
-            METAL_REVERSIBLE_DCT53_UNSUPPORTED_GRID,
-        )?;
-
-        if job.block_cols != first.block_cols
-            || job.block_rows != first.block_rows
-            || job.width != first.width
-            || job.height != first.height
-        {
-            return Err(MetalTranscodeError::UnsupportedJob(
-                METAL_REVERSIBLE_DCT53_UNSUPPORTED_GRID,
-            ));
-        }
-    }
-
-    Ok(())
+    validate_batch_grids(
+        jobs.iter().map(|job| {
+            (
+                job.dequantized_blocks.len(),
+                [job.block_cols, job.block_rows, job.width, job.height],
+            )
+        }),
+        METAL_REVERSIBLE_DCT53_UNSUPPORTED_GRID,
+    )
 }
 
 pub(super) fn validate_dwt97_batch_geometry(
     jobs: &[DctGridToDwt97Job<'_>],
 ) -> Result<(), MetalTranscodeError> {
-    let Some(first) = jobs.first() else {
-        return Ok(());
-    };
-
-    for job in jobs {
-        validate_grid(
-            job.blocks.len(),
-            job.block_cols,
-            job.block_rows,
-            job.width,
-            job.height,
-            METAL_DCT97_UNSUPPORTED_GRID,
-        )?;
-
-        if job.block_cols != first.block_cols
-            || job.block_rows != first.block_rows
-            || job.width != first.width
-            || job.height != first.height
-        {
-            return Err(MetalTranscodeError::UnsupportedJob(
-                METAL_DCT97_UNSUPPORTED_GRID,
-            ));
-        }
-    }
-
-    Ok(())
+    validate_batch_grids(
+        jobs.iter().map(|job| {
+            (
+                job.blocks.len(),
+                [job.block_cols, job.block_rows, job.width, job.height],
+            )
+        }),
+        METAL_DCT97_UNSUPPORTED_GRID,
+    )
 }
 
 pub(super) fn validate_dwt97_codeblock_batch_geometry(
     jobs: &[DctGridToHtj2k97CodeBlockJob<'_>],
 ) -> Result<(), MetalTranscodeError> {
-    let Some(first) = jobs.first() else {
-        return Ok(());
-    };
-
-    for job in jobs {
-        validate_grid(
-            job.blocks.len(),
-            job.block_cols,
-            job.block_rows,
-            job.width,
-            job.height,
-            METAL_DCT97_UNSUPPORTED_GRID,
-        )?;
-
-        if job.block_cols != first.block_cols
-            || job.block_rows != first.block_rows
-            || job.width != first.width
-            || job.height != first.height
-        {
-            return Err(MetalTranscodeError::UnsupportedJob(
-                METAL_DCT97_UNSUPPORTED_GRID,
-            ));
-        }
-    }
-
-    Ok(())
+    validate_batch_grids(
+        jobs.iter().map(|job| {
+            (
+                job.blocks.len(),
+                [job.block_cols, job.block_rows, job.width, job.height],
+            )
+        }),
+        METAL_DCT97_UNSUPPORTED_GRID,
+    )
 }
 
 pub(super) fn validate_htj2k97_codeblock_options(

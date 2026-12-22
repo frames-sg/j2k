@@ -143,7 +143,7 @@ pub fn decode_rgb8_batch_to_device_with_session(
 
 #[expect(
     clippy::too_many_lines,
-    reason = "the decoder dispatcher keeps the ordered fast-packet routes and CPU fallback together so backend selection stays deterministic"
+    reason = "the dispatcher defines the four operation-specific CPU and Metal calls around one shared routing core"
 )]
 pub(crate) fn decode_surface_from_decoder(
     decoder: &CpuDecoder<'_>,
@@ -155,159 +155,177 @@ pub(crate) fn decode_surface_from_decoder(
     external_live_bytes: usize,
 ) -> Result<Surface, Error> {
     match op {
-        batch::BatchOp::Full => match backend {
-            BackendRequest::Cpu => decode_full_cpu_upload(decoder, pool, fmt, external_live_bytes),
-            BackendRequest::Auto | BackendRequest::Metal => {
-                let decision = choose_route(decoder, backend, fmt, op, packets);
-                if let Some(err) = routing::decision_error(decision) {
-                    return Err(err);
-                }
-                match decision {
-                    routing::RouteDecision::CpuHost => {
-                        decode_full_cpu_upload(decoder, pool, fmt, external_live_bytes)
-                    }
-                    routing::RouteDecision::MetalKernel => {
-                        #[cfg(target_os = "macos")]
-                        {
-                            reject_cpu_staged_metal_upload(single_decode::decode_to_surface(
-                                decoder,
-                                pool,
-                                fmt,
-                                packets,
-                                external_live_bytes,
-                            )?)
-                        }
-                        #[cfg(not(target_os = "macos"))]
-                        {
-                            let _ = (decoder, pool, fmt, packets);
-                            Err(Error::MetalUnavailable)
-                        }
-                    }
-                    routing::RouteDecision::MetalHybrid => {
-                        #[cfg(target_os = "macos")]
-                        {
-                            crate::compute::hybrid::decode_hybrid_op_to_surface(decoder, fmt, op)
-                        }
-                        #[cfg(not(target_os = "macos"))]
-                        {
-                            Err(Error::MetalUnavailable)
-                        }
-                    }
-                    routing::RouteDecision::RejectExplicitMetal { .. }
-                    | routing::RouteDecision::RejectUnsupportedBackend { .. }
-                    | routing::RouteDecision::MetalUnavailable => unreachable!("handled above"),
-                }
-            }
-            BackendRequest::Cuda => Err(Error::UnsupportedBackend { request: backend }),
-        },
-        batch::BatchOp::Region(roi) => match backend {
-            BackendRequest::Cpu => {
-                decode_region_cpu_upload(decoder, pool, fmt, roi, external_live_bytes)
-            }
-            BackendRequest::Auto | BackendRequest::Metal => {
-                let decision = choose_route(decoder, backend, fmt, op, packets);
-                if let Some(err) = routing::decision_error(decision) {
-                    return Err(err);
-                }
-                match decision {
-                    routing::RouteDecision::CpuHost => {
-                        decode_region_cpu_upload(decoder, pool, fmt, roi, external_live_bytes)
-                    }
-                    routing::RouteDecision::MetalKernel => {
-                        #[cfg(target_os = "macos")]
-                        {
-                            reject_cpu_staged_metal_upload(single_decode::decode_region_to_surface(
-                                decoder,
-                                pool,
-                                fmt,
-                                roi.into(),
-                                packets,
-                                external_live_bytes,
-                            )?)
-                        }
-                        #[cfg(not(target_os = "macos"))]
-                        {
-                            let _ = (decoder, pool, fmt, roi, packets);
-                            Err(Error::MetalUnavailable)
-                        }
-                    }
-                    routing::RouteDecision::MetalHybrid => {
-                        #[cfg(target_os = "macos")]
-                        {
-                            crate::compute::hybrid::decode_hybrid_op_to_surface(decoder, fmt, op)
-                        }
-                        #[cfg(not(target_os = "macos"))]
-                        {
-                            Err(Error::MetalUnavailable)
-                        }
-                    }
-                    routing::RouteDecision::RejectExplicitMetal { .. }
-                    | routing::RouteDecision::RejectUnsupportedBackend { .. }
-                    | routing::RouteDecision::MetalUnavailable => unreachable!("handled above"),
-                }
-            }
-            BackendRequest::Cuda => Err(Error::UnsupportedBackend { request: backend }),
-        },
-        batch::BatchOp::Scaled(scale) => match backend {
-            BackendRequest::Cpu => {
-                decode_scaled_cpu_upload(decoder, pool, fmt, scale, external_live_bytes)
-            }
-            BackendRequest::Auto | BackendRequest::Metal => {
-                let decision = choose_route(decoder, backend, fmt, op, packets);
-                if let Some(err) = routing::decision_error(decision) {
-                    return Err(err);
-                }
-                match decision {
-                    routing::RouteDecision::CpuHost => {
-                        decode_scaled_cpu_upload(decoder, pool, fmt, scale, external_live_bytes)
-                    }
-                    routing::RouteDecision::MetalKernel => {
-                        #[cfg(target_os = "macos")]
-                        {
-                            reject_cpu_staged_metal_upload(single_decode::decode_scaled_to_surface(
-                                decoder,
-                                pool,
-                                fmt,
-                                scale,
-                                packets,
-                                external_live_bytes,
-                            )?)
-                        }
-                        #[cfg(not(target_os = "macos"))]
-                        {
-                            let _ = (decoder, pool, fmt, scale, packets);
-                            Err(Error::MetalUnavailable)
-                        }
-                    }
-                    routing::RouteDecision::MetalHybrid => {
-                        #[cfg(target_os = "macos")]
-                        {
-                            crate::compute::hybrid::decode_hybrid_op_to_surface(decoder, fmt, op)
-                        }
-                        #[cfg(not(target_os = "macos"))]
-                        {
-                            Err(Error::MetalUnavailable)
-                        }
-                    }
-                    routing::RouteDecision::RejectExplicitMetal { .. }
-                    | routing::RouteDecision::RejectUnsupportedBackend { .. }
-                    | routing::RouteDecision::MetalUnavailable => unreachable!("handled above"),
-                }
-            }
-            BackendRequest::Cuda => Err(Error::UnsupportedBackend { request: backend }),
-        },
-        batch::BatchOp::RegionScaled { roi, scale } => decode_region_scaled_surface_from_decoder(
+        batch::BatchOp::Full => decode_routed_surface(
             decoder,
             pool,
-            RegionScaledSurfaceRequest {
-                fmt,
-                roi,
-                scale,
-                backend,
-                packets,
-                external_live_bytes,
+            fmt,
+            backend,
+            op,
+            packets,
+            |pool| decode_full_cpu_upload(decoder, pool, fmt, external_live_bytes),
+            |pool| {
+                #[cfg(target_os = "macos")]
+                {
+                    single_decode::decode_to_surface(
+                        decoder,
+                        pool,
+                        fmt,
+                        packets,
+                        external_live_bytes,
+                    )
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = (decoder, pool, fmt, packets, external_live_bytes);
+                    Err(Error::MetalUnavailable)
+                }
             },
         ),
+        batch::BatchOp::Region(roi) => decode_routed_surface(
+            decoder,
+            pool,
+            fmt,
+            backend,
+            op,
+            packets,
+            |pool| decode_region_cpu_upload(decoder, pool, fmt, roi, external_live_bytes),
+            |pool| {
+                #[cfg(target_os = "macos")]
+                {
+                    single_decode::decode_region_to_surface(
+                        decoder,
+                        pool,
+                        fmt,
+                        roi.into(),
+                        packets,
+                        external_live_bytes,
+                    )
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = (decoder, pool, fmt, roi, packets, external_live_bytes);
+                    Err(Error::MetalUnavailable)
+                }
+            },
+        ),
+        batch::BatchOp::Scaled(scale) => decode_routed_surface(
+            decoder,
+            pool,
+            fmt,
+            backend,
+            op,
+            packets,
+            |pool| decode_scaled_cpu_upload(decoder, pool, fmt, scale, external_live_bytes),
+            |pool| {
+                #[cfg(target_os = "macos")]
+                {
+                    single_decode::decode_scaled_to_surface(
+                        decoder,
+                        pool,
+                        fmt,
+                        scale,
+                        packets,
+                        external_live_bytes,
+                    )
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = (decoder, pool, fmt, scale, packets, external_live_bytes);
+                    Err(Error::MetalUnavailable)
+                }
+            },
+        ),
+        batch::BatchOp::RegionScaled { roi, scale } => decode_routed_surface(
+            decoder,
+            pool,
+            fmt,
+            backend,
+            op,
+            packets,
+            |pool| {
+                decode_region_scaled_cpu_upload(
+                    decoder,
+                    pool,
+                    fmt,
+                    roi,
+                    scale,
+                    BackendRequest::Cpu,
+                    external_live_bytes,
+                )
+            },
+            |pool| {
+                #[cfg(target_os = "macos")]
+                {
+                    single_decode::decode_region_scaled_to_surface(
+                        decoder,
+                        pool,
+                        fmt,
+                        roi.into(),
+                        scale,
+                        packets,
+                        external_live_bytes,
+                    )
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = (decoder, pool, fmt, roi, scale, packets, external_live_bytes);
+                    Err(Error::MetalUnavailable)
+                }
+            },
+        ),
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared route completion keeps the request facts and two backend operations together"
+)]
+fn decode_routed_surface(
+    decoder: &CpuDecoder<'_>,
+    pool: &mut CpuScratchPool,
+    fmt: PixelFormat,
+    backend: BackendRequest,
+    op: batch::BatchOp,
+    packets: JpegFastPackets<'_>,
+    cpu: impl FnOnce(&mut CpuScratchPool) -> Result<Surface, Error>,
+    metal: impl FnOnce(&mut CpuScratchPool) -> Result<Surface, Error>,
+) -> Result<Surface, Error> {
+    match backend {
+        BackendRequest::Cpu => cpu(pool),
+        BackendRequest::Auto | BackendRequest::Metal => {
+            let decision = choose_route(decoder, backend, fmt, op, packets);
+            if let Some(error) = routing::decision_error(decision) {
+                return Err(error);
+            }
+            match decision {
+                routing::RouteDecision::CpuHost => cpu(pool),
+                routing::RouteDecision::MetalKernel => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        reject_cpu_staged_metal_upload(metal(pool)?)
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        let _ = metal;
+                        Err(Error::MetalUnavailable)
+                    }
+                }
+                routing::RouteDecision::MetalHybrid => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        crate::compute::hybrid::decode_hybrid_op_to_surface(decoder, fmt, op)
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        Err(Error::MetalUnavailable)
+                    }
+                }
+                routing::RouteDecision::RejectExplicitMetal { .. }
+                | routing::RouteDecision::RejectUnsupportedBackend { .. }
+                | routing::RouteDecision::MetalUnavailable => unreachable!("handled above"),
+            }
+        }
+        BackendRequest::Cuda => Err(Error::UnsupportedBackend { request: backend }),
     }
 }
 
@@ -362,104 +380,6 @@ fn decode_scaled_cpu_upload(
         BackendRequest::Cpu,
         external_live_bytes,
     )
-}
-
-#[derive(Clone, Copy)]
-struct RegionScaledSurfaceRequest<'a> {
-    fmt: PixelFormat,
-    roi: Rect,
-    scale: Downscale,
-    backend: BackendRequest,
-    packets: JpegFastPackets<'a>,
-    external_live_bytes: usize,
-}
-
-fn decode_region_scaled_surface_from_decoder(
-    decoder: &CpuDecoder<'_>,
-    pool: &mut CpuScratchPool,
-    request: RegionScaledSurfaceRequest<'_>,
-) -> Result<Surface, Error> {
-    let RegionScaledSurfaceRequest {
-        fmt,
-        roi,
-        scale,
-        backend,
-        packets,
-        external_live_bytes,
-    } = request;
-    match backend {
-        BackendRequest::Cpu => decode_region_scaled_cpu_upload(
-            decoder,
-            pool,
-            fmt,
-            roi,
-            scale,
-            BackendRequest::Cpu,
-            external_live_bytes,
-        ),
-        BackendRequest::Auto | BackendRequest::Metal => {
-            let decision = choose_route(
-                decoder,
-                backend,
-                fmt,
-                batch::BatchOp::RegionScaled { roi, scale },
-                packets,
-            );
-            if let Some(err) = routing::decision_error(decision) {
-                return Err(err);
-            }
-            match decision {
-                routing::RouteDecision::CpuHost => decode_region_scaled_cpu_upload(
-                    decoder,
-                    pool,
-                    fmt,
-                    roi,
-                    scale,
-                    BackendRequest::Cpu,
-                    external_live_bytes,
-                ),
-                routing::RouteDecision::MetalKernel => {
-                    #[cfg(target_os = "macos")]
-                    {
-                        reject_cpu_staged_metal_upload(
-                            single_decode::decode_region_scaled_to_surface(
-                                decoder,
-                                pool,
-                                fmt,
-                                roi.into(),
-                                scale,
-                                packets,
-                                external_live_bytes,
-                            )?,
-                        )
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    {
-                        let _ = (decoder, pool, fmt, roi, scale, packets);
-                        Err(Error::MetalUnavailable)
-                    }
-                }
-                routing::RouteDecision::MetalHybrid => {
-                    #[cfg(target_os = "macos")]
-                    {
-                        crate::compute::hybrid::decode_hybrid_op_to_surface(
-                            decoder,
-                            fmt,
-                            batch::BatchOp::RegionScaled { roi, scale },
-                        )
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    {
-                        Err(Error::MetalUnavailable)
-                    }
-                }
-                routing::RouteDecision::RejectExplicitMetal { .. }
-                | routing::RouteDecision::RejectUnsupportedBackend { .. }
-                | routing::RouteDecision::MetalUnavailable => unreachable!("handled above"),
-            }
-        }
-        BackendRequest::Cuda => Err(Error::UnsupportedBackend { request: backend }),
-    }
 }
 
 #[cfg(target_os = "macos")]

@@ -123,8 +123,8 @@ fn dispatch_reversible53_fused_2d_repeated(
     encoder.set_bytes::<J2kRepeatedIdwtSingleDecompositionParams>(5, &params);
     encoder.dispatch_threadgroups(
         j2k_metal_support::mtl_size(
-            u64::from(params.width.div_ceil(IDWT53_2D_TILE_W)),
-            u64::from(params.height.div_ceil(IDWT53_2D_TILE_H)),
+            u64::from(params.geometry.width.div_ceil(IDWT53_2D_TILE_W)),
+            u64::from(params.geometry.height.div_ceil(IDWT53_2D_TILE_H)),
             u64::from(params.batch_count),
         ),
         j2k_metal_support::mtl_size(IDWT53_2D_LANES, IDWT53_2D_ROWS, 1),
@@ -204,7 +204,11 @@ fn dispatch_reversible53_horizontal_repeated(
     encoder.set_bytes::<J2kRepeatedIdwtSingleDecompositionParams>(1, &params);
     let threads = serial.threadExecutionWidth().max(1);
     encoder.dispatch_threads(
-        j2k_metal_support::mtl_size(u64::from(params.height), u64::from(params.batch_count), 1),
+        j2k_metal_support::mtl_size(
+            u64::from(params.geometry.height),
+            u64::from(params.batch_count),
+            1,
+        ),
         j2k_metal_support::mtl_size(threads as u64, 1, 1),
     );
 }
@@ -255,11 +259,16 @@ fn dispatch_reversible53_vertical_repeated(
     let fused = &kernels.idwt_reversible53_vertical_fused_batched;
     encoder.set_buffer(0, Some(decoded), 0);
     encoder.set_bytes::<J2kRepeatedIdwtSingleDecompositionParams>(1, &params);
-    if supports_reversible53_vertical_fused(kernels, fused, params.width, params.height) {
+    if supports_reversible53_vertical_fused(
+        kernels,
+        fused,
+        params.geometry.width,
+        params.geometry.height,
+    ) {
         encoder.setComputePipelineState(fused);
         encoder.dispatch_threadgroups(
             j2k_metal_support::mtl_size(
-                u64::from(params.width.div_ceil(IDWT53_COLS_PER_GROUP)),
+                u64::from(params.geometry.width.div_ceil(IDWT53_COLS_PER_GROUP)),
                 1,
                 u64::from(params.batch_count),
             ),
@@ -274,7 +283,11 @@ fn dispatch_reversible53_vertical_repeated(
         encoder.setComputePipelineState(serial);
         let threads = serial.threadExecutionWidth().max(1);
         encoder.dispatch_threads(
-            j2k_metal_support::mtl_size(u64::from(params.width), u64::from(params.batch_count), 1),
+            j2k_metal_support::mtl_size(
+                u64::from(params.geometry.width),
+                u64::from(params.batch_count),
+                1,
+            ),
             j2k_metal_support::mtl_size(threads as u64, 1, 1),
         );
     }
@@ -334,8 +347,14 @@ fn dispatch_reversible53_interleave_horizontal_fused_repeated(
     encoder.set_bytes::<J2kRepeatedIdwtSingleDecompositionParams>(5, &dispatch.params);
     encoder.dispatch_threadgroups(
         j2k_metal_support::mtl_size(
-            u64::from(dispatch.params.width.div_ceil(IDWT53_ROW_TILE)),
-            u64::from(dispatch.params.height.div_ceil(IDWT53_ROWS_PER_GROUP)),
+            u64::from(dispatch.params.geometry.width.div_ceil(IDWT53_ROW_TILE)),
+            u64::from(
+                dispatch
+                    .params
+                    .geometry
+                    .height
+                    .div_ceil(IDWT53_ROWS_PER_GROUP),
+            ),
             u64::from(dispatch.params.batch_count),
         ),
         j2k_metal_support::mtl_size(
@@ -362,6 +381,66 @@ pub(in crate::engine) use irreversible::{
 pub(crate) fn decode_reversible53_single_decomposition_idwt(
     job: J2kSingleDecompositionIdwtJob<'_>,
     output: &mut [f32],
+) -> Result<(), Error> {
+    decode_single_level_to_host(job, output, |command_buffer, dispatch| {
+        let params = dispatch.params;
+        let use_fused = supports_reversible53_interleave_horizontal_fused(
+            dispatch.kernels,
+            &dispatch
+                .kernels
+                .idwt_reversible53_interleave_horizontal_fused,
+            params.width,
+            params.height,
+        );
+
+        let encoder = new_compute_command_encoder(command_buffer)?;
+        if use_fused {
+            dispatch_reversible53_interleave_horizontal_fused_single(&encoder, dispatch);
+        } else {
+            encoder.setComputePipelineState(&dispatch.kernels.idwt_interleave);
+            encoder.set_buffer(0, Some(dispatch.sub_bands.ll), 0);
+            encoder.set_buffer(1, Some(dispatch.sub_bands.hl), 0);
+            encoder.set_buffer(2, Some(dispatch.sub_bands.lh), 0);
+            encoder.set_buffer(3, Some(dispatch.sub_bands.hh), 0);
+            encoder.set_buffer(4, Some(dispatch.decoded), 0);
+            encoder.set_bytes::<J2kIdwtSingleDecompositionParams>(5, &params);
+            dispatch_2d_pipeline(
+                &encoder,
+                &dispatch.kernels.idwt_interleave,
+                (params.width, params.height),
+            );
+        }
+        encoder.endEncoding();
+
+        if !use_fused {
+            let encoder = new_compute_command_encoder(command_buffer)?;
+            dispatch_reversible53_horizontal_single(
+                &encoder,
+                dispatch.kernels,
+                dispatch.decoded,
+                0,
+                params,
+            );
+            encoder.endEncoding();
+        }
+
+        let encoder = new_compute_command_encoder(command_buffer)?;
+        dispatch_reversible53_vertical_single(
+            &encoder,
+            dispatch.kernels,
+            dispatch.decoded,
+            0,
+            params,
+        );
+        encoder.endEncoding();
+        Ok(())
+    })
+}
+
+fn decode_single_level_to_host(
+    job: J2kSingleDecompositionIdwtJob<'_>,
+    output: &mut [f32],
+    encode: impl FnOnce(&CommandBufferRef, SingleIdwtDispatch<'_>) -> Result<(), Error>,
 ) -> Result<(), Error> {
     with_runtime(|runtime| {
         let (required_len, required_bytes) =
@@ -415,49 +494,7 @@ pub(crate) fn decode_reversible53_single_decomposition_idwt(
             decoded: &decoded,
             decoded_offset: 0,
         };
-        let use_fused = supports_reversible53_interleave_horizontal_fused(
-            dispatch.kernels,
-            &dispatch
-                .kernels
-                .idwt_reversible53_interleave_horizontal_fused,
-            params.width,
-            params.height,
-        );
-
-        let encoder = new_compute_command_encoder(&command_buffer)?;
-        if use_fused {
-            dispatch_reversible53_interleave_horizontal_fused_single(&encoder, dispatch);
-        } else {
-            encoder.setComputePipelineState(&runtime.decode()?.idwt_interleave);
-            encoder.set_buffer(0, Some(&ll), 0);
-            encoder.set_buffer(1, Some(&hl), 0);
-            encoder.set_buffer(2, Some(&lh), 0);
-            encoder.set_buffer(3, Some(&hh), 0);
-            encoder.set_buffer(4, Some(&decoded), 0);
-            encoder.set_bytes::<J2kIdwtSingleDecompositionParams>(5, &params);
-            dispatch_2d_pipeline(
-                &encoder,
-                &runtime.decode()?.idwt_interleave,
-                (params.width, params.height),
-            );
-        }
-        encoder.endEncoding();
-
-        if !use_fused {
-            let encoder = new_compute_command_encoder(&command_buffer)?;
-            dispatch_reversible53_horizontal_single(
-                &encoder,
-                runtime.decode()?,
-                &decoded,
-                0,
-                params,
-            );
-            encoder.endEncoding();
-        }
-
-        let encoder = new_compute_command_encoder(&command_buffer)?;
-        dispatch_reversible53_vertical_single(&encoder, runtime.decode()?, &decoded, 0, params);
-        encoder.endEncoding();
+        encode(&command_buffer, dispatch)?;
         commit_and_wait_metal(&command_buffer)?;
         checked_buffer_copy_into(&decoded, 0, &mut output[..required_len], "IDWT output")?;
         Ok(())
@@ -475,6 +512,38 @@ pub(in crate::engine) struct IdwtSubBandBuffers<'a> {
     pub(in crate::engine) lh_offset: usize,
     pub(in crate::engine) hh: &'a Buffer,
     pub(in crate::engine) hh_offset: usize,
+}
+
+#[cfg(target_os = "macos")]
+impl<'a> IdwtSubBandBuffers<'a> {
+    pub(in crate::engine) fn from_slices(
+        ll: &'a crate::engine::DirectBandSlice,
+        hl: &'a crate::engine::DirectBandSlice,
+        lh: &'a crate::engine::DirectBandSlice,
+        hh: &'a crate::engine::DirectBandSlice,
+    ) -> Self {
+        Self {
+            ll: &ll.buffer,
+            ll_offset: ll.offset_bytes,
+            hl: &hl.buffer,
+            hl_offset: hl.offset_bytes,
+            lh: &lh.buffer,
+            lh_offset: lh.offset_bytes,
+            hh: &hh.buffer,
+            hh_offset: hh.offset_bytes,
+        }
+    }
+
+    fn bind(self, encoder: &ComputeCommandEncoderRef, first_slot: u64) {
+        for (slot, (buffer, offset)) in (first_slot..).zip([
+            (self.ll, self.ll_offset),
+            (self.hl, self.hl_offset),
+            (self.lh, self.lh_offset),
+            (self.hh, self.hh_offset),
+        ]) {
+            encoder.set_buffer(slot, Some(buffer), offset as u64);
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -584,8 +653,8 @@ pub(in crate::engine) fn dispatch_reversible53_repeated_buffers_in_command_buffe
         &dispatch
             .kernels
             .idwt_reversible53_interleave_horizontal_fused_batched,
-        dispatch.params.width,
-        dispatch.params.height,
+        dispatch.params.geometry.width,
+        dispatch.params.geometry.height,
     );
     let fused_dispatch = dispatch;
     let RepeatedIdwtDispatch {
@@ -621,7 +690,11 @@ pub(in crate::engine) fn dispatch_reversible53_repeated_buffers_in_command_buffe
         dispatch_3d_pipeline(
             &encoder,
             &kernels.idwt_interleave_batched,
-            (params.width, params.height, params.batch_count),
+            (
+                params.geometry.width,
+                params.geometry.height,
+                params.batch_count,
+            ),
         );
     }
     encoder.endEncoding();
@@ -651,8 +724,8 @@ pub(in crate::engine) fn dispatch_reversible53_repeated_buffers_in_encoder_with_
     if supports_fused_2d_idwt(
         dispatch.kernels,
         &dispatch.kernels.idwt_reversible53_fused_2d_batched,
-        dispatch.params.width,
-        dispatch.params.height,
+        dispatch.params.geometry.width,
+        dispatch.params.geometry.height,
     ) {
         dispatch_reversible53_fused_2d_repeated(encoder, dispatch);
         encoder.memory_barrier_with_resources(&[dispatch.decoded]);
@@ -663,8 +736,8 @@ pub(in crate::engine) fn dispatch_reversible53_repeated_buffers_in_encoder_with_
         &dispatch
             .kernels
             .idwt_reversible53_interleave_horizontal_fused_batched,
-        dispatch.params.width,
-        dispatch.params.height,
+        dispatch.params.geometry.width,
+        dispatch.params.geometry.height,
     );
     if use_fused {
         dispatch_reversible53_interleave_horizontal_fused_repeated(encoder, dispatch);
@@ -696,7 +769,11 @@ pub(in crate::engine) fn dispatch_reversible53_repeated_buffers_in_encoder_with_
         dispatch_3d_pipeline(
             encoder,
             &kernels.idwt_interleave_batched,
-            (params.width, params.height, params.batch_count),
+            (
+                params.geometry.width,
+                params.geometry.height,
+                params.batch_count,
+            ),
         );
         encoder.memory_barrier_with_resources(&[decoded]);
 
@@ -762,64 +839,18 @@ pub(in crate::engine) fn dispatch_fused_idwt_gray_store(
         source.transform,
         kind,
     ));
-    for (index, buffer, offset) in [
-        (0, source.sub_bands.ll, source.sub_bands.ll_offset),
-        (1, source.sub_bands.hl, source.sub_bands.hl_offset),
-        (2, source.sub_bands.lh, source.sub_bands.lh_offset),
-        (3, source.sub_bands.hh, source.sub_bands.hh_offset),
-    ] {
-        encoder.set_buffer(index, Some(buffer), offset as u64);
-    }
+    source.sub_bands.bind(encoder, 0);
     encoder.set_buffer(4, Some(output), output_offset_bytes as u64);
     encoder.set_bytes::<J2kIdwtSingleDecompositionParams>(5, &params);
-    let tile = match source.transform {
-        super::J2kWaveletTransform::Reversible53 => {
-            encoder.set_bytes::<super::J2kGrayStoreParams>(6, store);
-            (IDWT53_2D_TILE_W, IDWT53_2D_TILE_H)
-        }
+    let store_slot = match source.transform {
+        super::J2kWaveletTransform::Reversible53 => 6,
         super::J2kWaveletTransform::Irreversible97 => {
-            #[cfg(test)]
-            {
-                // One stage sequence for the level, and one launch covering
-                // each of its samples once.
-                crate::engine::test_counters::record_idwt97_stage_sequence();
-                crate::engine::test_counters::record_idwt97_logical_dispatch((
-                    params.width,
-                    params.height,
-                    1,
-                ));
-            }
-            // The single-image 9/7 route's high-pass gain.
-            let high_pass = j2k_codec_math::dwt::IDWT97_OPENJPEG_TWO_INV_KAPPA_F32 * 0.5;
-            encoder.set_bytes::<super::J2kIdwt97LiftSteps>(
-                6,
-                &irreversible::irreversible97_horizontal_lift_steps(
-                    params.x0 + params.output_x,
-                    high_pass,
-                ),
-            );
-            encoder.set_bytes::<super::J2kIdwt97LiftSteps>(
-                7,
-                &irreversible::irreversible97_horizontal_lift_steps(
-                    params.y0 + params.output_y,
-                    high_pass,
-                ),
-            );
-            encoder.set_bytes::<super::J2kGrayStoreParams>(8, store);
-            (
-                irreversible::IDWT97_2D_TILE_W,
-                irreversible::IDWT97_2D_TILE_H,
-            )
+            bind_fused_idwt97_lift_steps(encoder, 6, &params, 1);
+            8
         }
     };
-    encoder.dispatch_threadgroups(
-        j2k_metal_support::mtl_size(
-            u64::from(params.width.div_ceil(tile.0)),
-            u64::from(params.height.div_ceil(tile.1)),
-            1,
-        ),
-        j2k_metal_support::mtl_size(IDWT53_2D_LANES, IDWT53_2D_ROWS, 1),
-    );
+    encoder.set_bytes::<super::J2kGrayStoreParams>(store_slot, store);
+    dispatch_fused_idwt_grid(encoder, source.transform, &params, 1);
 }
 
 #[cfg(target_os = "macos")]
@@ -871,44 +902,55 @@ pub(in crate::engine) fn dispatch_fused_idwt_mct_rgb8(
         encoder.set_buffer(23, Some(cells), 0);
         encoder.set_bytes::<[crate::engine::abi::J2kBandCells; 9]>(24, band_cells);
     }
-    // The single-image 9/7 route's high-pass gain.
-    let high_pass = j2k_codec_math::dwt::IDWT97_OPENJPEG_TWO_INV_KAPPA_F32 * 0.5;
     for (component, source) in (0_u64..).zip(sources) {
-        let bands = source.sub_bands;
-        for (slot, buffer, offset) in [
-            (0, bands.ll, bands.ll_offset),
-            (1, bands.hl, bands.hl_offset),
-            (2, bands.lh, bands.lh_offset),
-            (3, bands.hh, bands.hh_offset),
-        ] {
-            encoder.set_buffer(4 * component + slot, Some(buffer), offset as u64);
-        }
+        source.sub_bands.bind(encoder, 4 * component);
         let params = source.params;
         encoder.set_bytes::<J2kIdwtSingleDecompositionParams>(14 + component, &params);
         if transform == super::J2kWaveletTransform::Irreversible97 {
-            #[cfg(test)]
-            {
-                crate::engine::test_counters::record_idwt97_stage_sequence();
-                crate::engine::test_counters::record_idwt97_logical_dispatch((
-                    params.width,
-                    params.height,
-                    1,
-                ));
-            }
-            for (slot, origin) in [
-                (17 + 2 * component, params.x0 + params.output_x),
-                (18 + 2 * component, params.y0 + params.output_y),
-            ] {
-                encoder.set_bytes::<super::J2kIdwt97LiftSteps>(
-                    slot,
-                    &irreversible::irreversible97_horizontal_lift_steps(origin, high_pass),
-                );
-            }
+            bind_fused_idwt97_lift_steps(encoder, 17 + 2 * component, &params, 1);
         }
     }
     encoder.set_buffer(12, Some(output), 0);
     encoder.set_bytes::<crate::engine::abi::J2kMctRgb8PackParams>(13, pack);
-    let params = sources[0].params;
+    dispatch_fused_idwt_grid(encoder, transform, &sources[0].params, 1);
+}
+
+#[cfg(target_os = "macos")]
+fn bind_fused_idwt97_lift_steps(
+    encoder: &ComputeCommandEncoderRef,
+    first_slot: u64,
+    params: &J2kIdwtSingleDecompositionParams,
+    batch_count: u32,
+) {
+    #[cfg(test)]
+    {
+        crate::engine::test_counters::record_idwt97_stage_sequence();
+        crate::engine::test_counters::record_idwt97_logical_dispatch((
+            params.width,
+            params.height,
+            batch_count,
+        ));
+    }
+    #[cfg(not(test))]
+    let _ = batch_count;
+    let high_pass = j2k_codec_math::dwt::IDWT97_OPENJPEG_TWO_INV_KAPPA_F32 * 0.5;
+    for (slot, origin) in
+        (first_slot..).zip([params.x0 + params.output_x, params.y0 + params.output_y])
+    {
+        encoder.set_bytes::<super::J2kIdwt97LiftSteps>(
+            slot,
+            &irreversible::irreversible97_horizontal_lift_steps(origin, high_pass),
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn dispatch_fused_idwt_grid(
+    encoder: &ComputeCommandEncoderRef,
+    transform: super::J2kWaveletTransform,
+    params: &J2kIdwtSingleDecompositionParams,
+    batch_count: u32,
+) {
     let tile = match transform {
         super::J2kWaveletTransform::Reversible53 => (IDWT53_2D_TILE_W, IDWT53_2D_TILE_H),
         super::J2kWaveletTransform::Irreversible97 => (
@@ -920,7 +962,7 @@ pub(in crate::engine) fn dispatch_fused_idwt_mct_rgb8(
         j2k_metal_support::mtl_size(
             u64::from(params.width.div_ceil(tile.0)),
             u64::from(params.height.div_ceil(tile.1)),
-            1,
+            u64::from(batch_count),
         ),
         j2k_metal_support::mtl_size(IDWT53_2D_LANES, IDWT53_2D_ROWS, 1),
     );
@@ -972,60 +1014,16 @@ pub(in crate::engine) fn dispatch_fused_idwt_stacked_gray_store(
         store,
     } = request;
     encoder.setComputePipelineState(pipeline);
-    for (index, buffer, offset) in [
-        (0, sub_bands.ll, sub_bands.ll_offset),
-        (1, sub_bands.hl, sub_bands.hl_offset),
-        (2, sub_bands.lh, sub_bands.lh_offset),
-        (3, sub_bands.hh, sub_bands.hh_offset),
-    ] {
-        encoder.set_buffer(index, Some(buffer), offset as u64);
-    }
+    sub_bands.bind(encoder, 0);
     encoder.set_buffer(4, Some(output), output_offset_bytes as u64);
     encoder.set_bytes::<J2kRepeatedIdwtSingleDecompositionParams>(5, &params);
-    let tile = match transform {
-        super::J2kWaveletTransform::Reversible53 => {
-            encoder.set_bytes::<super::J2kStackedGrayStoreParams>(6, &store);
-            (IDWT53_2D_TILE_W, IDWT53_2D_TILE_H)
-        }
+    let store_slot = match transform {
+        super::J2kWaveletTransform::Reversible53 => 6,
         super::J2kWaveletTransform::Irreversible97 => {
-            #[cfg(test)]
-            {
-                crate::engine::test_counters::record_idwt97_stage_sequence();
-                crate::engine::test_counters::record_idwt97_logical_dispatch((
-                    params.width,
-                    params.height,
-                    params.batch_count,
-                ));
-            }
-            // The batched 9/7 route's high-pass gain.
-            let high_pass = j2k_codec_math::dwt::IDWT97_OPENJPEG_TWO_INV_KAPPA_F32 * 0.5;
-            encoder.set_bytes::<super::J2kIdwt97LiftSteps>(
-                6,
-                &irreversible::irreversible97_horizontal_lift_steps(
-                    params.x0 + params.output_x,
-                    high_pass,
-                ),
-            );
-            encoder.set_bytes::<super::J2kIdwt97LiftSteps>(
-                7,
-                &irreversible::irreversible97_horizontal_lift_steps(
-                    params.y0 + params.output_y,
-                    high_pass,
-                ),
-            );
-            encoder.set_bytes::<super::J2kStackedGrayStoreParams>(8, &store);
-            (
-                irreversible::IDWT97_2D_TILE_W,
-                irreversible::IDWT97_2D_TILE_H,
-            )
+            bind_fused_idwt97_lift_steps(encoder, 6, &params.geometry, params.batch_count);
+            8
         }
     };
-    encoder.dispatch_threadgroups(
-        j2k_metal_support::mtl_size(
-            u64::from(params.width.div_ceil(tile.0)),
-            u64::from(params.height.div_ceil(tile.1)),
-            u64::from(params.batch_count),
-        ),
-        j2k_metal_support::mtl_size(IDWT53_2D_LANES, IDWT53_2D_ROWS, 1),
-    );
+    encoder.set_bytes::<super::J2kStackedGrayStoreParams>(store_slot, &store);
+    dispatch_fused_idwt_grid(encoder, transform, &params.geometry, params.batch_count);
 }
