@@ -7,15 +7,11 @@ use super::super::super::super::{
 use super::super::super::buffer_access::pooled_cuda_buffer;
 use crate::allocation::HostPhaseBudget;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct ClassicJobIdentity {
-    source_index: usize,
-    original_job_index: usize,
-}
+use crate::decoder::pending_completion::{map_tier1_status_error, Tier1JobIdentity};
 
 pub(in crate::decoder) struct QueuedComponentClassicDecode {
     queued: Option<j2k_cuda_j2k_engine::CudaQueuedClassicDecode>,
-    identities: Vec<ClassicJobIdentity>,
+    identities: Vec<Tier1JobIdentity>,
 }
 
 impl QueuedComponentClassicDecode {
@@ -32,7 +28,7 @@ impl QueuedComponentClassicDecode {
         queued
             .finish()
             .map(|_| ())
-            .map_err(|error| map_classic_status_error(error, &self.identities))
+            .map_err(|error| map_tier1_status_error(error, &self.identities))
     }
 }
 
@@ -93,7 +89,7 @@ pub(in crate::decoder) fn enqueue_component_classic_batches(
                 output_words: pending.output_words,
             });
             for _ in &pending.jobs {
-                identities.push(ClassicJobIdentity {
+                identities.push(Tier1JobIdentity {
                     source_index,
                     original_job_index: identities.len(),
                 });
@@ -138,23 +134,6 @@ pub(in crate::decoder) fn enqueue_component_classic_batches(
         queued: Some(queued),
         identities,
     }))
-}
-
-fn map_classic_status_error(
-    error: j2k_cuda_runtime::CudaError,
-    identities: &[ClassicJobIdentity],
-) -> Error {
-    let Some(job_index) = error.kernel_job_index() else {
-        return cuda_error(error);
-    };
-    let Some(identity) = identities.get(job_index) else {
-        return cuda_error(error);
-    };
-    Error::CudaTier1JobFailed {
-        source_index: identity.source_index,
-        original_job_index: identity.original_job_index,
-        source: error,
-    }
 }
 
 #[cfg(test)]

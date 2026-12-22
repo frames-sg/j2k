@@ -23,7 +23,7 @@ mod device {
     use j2k_transcode::{JpegTileBatchInput, JpegToHtj2kTranscoder};
     use j2k_transcode_cuda::CudaDctToWaveletStageAccelerator;
     use j2k_transcode_test_support::transcode97_matrix::{
-        matrix_jpegs, matrix_options, MATRIX_VARIANTS,
+        matrix_jpegs, matrix_options_for, MATRIX_VARIANTS, ROUTE_VARIANTS,
     };
 
     #[test]
@@ -33,8 +33,12 @@ mod device {
         }
         let mut transcoder = JpegToHtj2kTranscoder::default();
         for jpeg in matrix_jpegs() {
-            for variant in MATRIX_VARIANTS {
-                let options = matrix_options(variant);
+            for variant in MATRIX_VARIANTS.into_iter().chain(ROUTE_VARIANTS) {
+                // Route variants the encoder takes for no JPEG of this kind
+                // (an explicit tile with subsampled components) are skipped.
+                let Some(options) = matrix_options_for(variant, &jpeg.bytes) else {
+                    continue;
+                };
                 let label = format!("{} / {}", jpeg.name, variant.name);
                 let cpu = transcoder
                     .transcode(&jpeg.bytes, &options)

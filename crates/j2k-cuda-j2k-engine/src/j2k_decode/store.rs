@@ -17,6 +17,7 @@ use super::types::{
 };
 
 mod batch;
+mod batch_plan;
 mod color_native_batch;
 mod color_native_rgba_batch;
 mod destination;
@@ -30,6 +31,13 @@ use validation::{
     validate_inverse_mct_planes_disjoint, validate_store_buffer_context, validate_store_plane,
 };
 
+#[derive(Clone, Copy)]
+struct StoreWindow {
+    output_size: (u32, u32),
+    destination: (u32, u32),
+    copy_size: (u32, u32),
+}
+
 impl crate::J2kCudaEngine<'_> {
     /// Store a device f32 component plane as tightly packed Gray8 pixels.
     #[doc(hidden)]
@@ -38,50 +46,18 @@ impl crate::J2kCudaEngine<'_> {
         input: &CudaDeviceBuffer,
         job: CudaJ2kStoreGray8Job,
     ) -> Result<CudaKernelOutput, CudaError> {
-        validate_store_buffer_context(self.context, [input])?;
-        let output_bytes = checked_image_words(job.output_width, job.output_height, 1)?;
-        let pixels = checked_image_words(job.copy_width, job.copy_height, 1)?;
-        let full_coverage = validate_store_destination(
-            job.output_width,
-            job.output_height,
-            job.output_x,
-            job.output_y,
-            job.copy_width,
-            job.copy_height,
+        self.store_image(
+            &[(input, job.input_width, job.source_x, job.source_y)],
+            StoreWindow {
+                output_size: (job.output_width, job.output_height),
+                destination: (job.output_x, job.output_y),
+                copy_size: (job.copy_width, job.copy_height),
+            },
             1,
-        )?;
-        if pixels != 0 {
-            validate_store_plane(
-                input,
-                job.input_width,
-                job.source_x,
-                job.source_y,
-                job.copy_width,
-                job.copy_height,
-            )?;
-        }
-        let output = self.allocate(output_bytes)?;
-        if output_bytes == 0 || pixels == 0 {
-            let zero_fill_enqueued =
-                zero_unwritten_store_output(self.context, &output, output_bytes, full_coverage)?;
-            if zero_fill_enqueued {
-                self.synchronize()?;
-            }
-            return Ok(CudaKernelOutput {
-                buffer: output,
-                execution: CudaExecutionStats::default(),
-            });
-        }
-
-        let job_buffer = self.upload(store_gray8_job_as_bytes(&job))?;
-        if zero_unwritten_store_output(self.context, &output, output_bytes, full_coverage)? {
-            self.synchronize()?;
-        }
-        self.launch_j2k_store_gray8(input, &output, &job_buffer, pixels)?;
-        Ok(CudaKernelOutput {
-            buffer: output,
-            execution: CudaExecutionStats::new(1, 0, 1, false),
-        })
+            1,
+            store_gray8_job_as_bytes(&job),
+            |output, params, pixels| self.launch_j2k_store_gray8(input, output, params, pixels),
+        )
     }
 
     /// Store a device f32 component plane as tightly packed Gray16 pixels.
@@ -91,54 +67,73 @@ impl crate::J2kCudaEngine<'_> {
         input: &CudaDeviceBuffer,
         job: CudaJ2kStoreGray16Job,
     ) -> Result<CudaKernelOutput, CudaError> {
-        validate_store_buffer_context(self.context, [input])?;
-        let output_samples = checked_image_words(job.output_width, job.output_height, 1)?;
-        let output_bytes = output_samples
-            .checked_mul(std::mem::size_of::<u16>())
-            .ok_or(CudaError::LengthTooLarge {
-                len: output_samples,
-            })?;
-        let pixels = checked_image_words(job.copy_width, job.copy_height, 1)?;
-        let full_coverage = validate_store_destination(
-            job.output_width,
-            job.output_height,
-            job.output_x,
-            job.output_y,
-            job.copy_width,
-            job.copy_height,
+        self.store_image(
+            &[(input, job.input_width, job.source_x, job.source_y)],
+            StoreWindow {
+                output_size: (job.output_width, job.output_height),
+                destination: (job.output_x, job.output_y),
+                copy_size: (job.copy_width, job.copy_height),
+            },
             1,
+            2,
+            store_gray16_job_as_bytes(&job),
+            |output, params, pixels| self.launch_j2k_store_gray16(input, output, params, pixels),
+        )
+    }
+
+    fn store_image(
+        &self,
+        sources: &[(&CudaDeviceBuffer, u32, u32, u32)],
+        window: StoreWindow,
+        channels: u8,
+        bytes_per_sample: usize,
+        job: &[u8],
+        launch: impl FnOnce(&CudaDeviceBuffer, &CudaDeviceBuffer, usize) -> Result<(), CudaError>,
+    ) -> Result<CudaKernelOutput, CudaError> {
+        validate_store_buffer_context(
+            self.context,
+            sources.iter().map(|&(buffer, _, _, _)| buffer),
+        )?;
+        let (width, height) = window.output_size;
+        let (copy_width, copy_height) = window.copy_size;
+        let samples = checked_image_words(width, height, usize::from(channels))?;
+        let output_bytes = samples
+            .checked_mul(bytes_per_sample)
+            .ok_or(CudaError::LengthTooLarge { len: samples })?;
+        let pixels = checked_image_words(copy_width, copy_height, 1)?;
+        let full = validate_store_destination(
+            width,
+            height,
+            window.destination.0,
+            window.destination.1,
+            copy_width,
+            copy_height,
+            u32::from(channels),
         )?;
         if pixels != 0 {
-            validate_store_plane(
-                input,
-                job.input_width,
-                job.source_x,
-                job.source_y,
-                job.copy_width,
-                job.copy_height,
-            )?;
+            for &(plane, input_width, x, y) in sources {
+                validate_store_plane(plane, input_width, x, y, copy_width, copy_height)?;
+            }
         }
         let output = self.allocate(output_bytes)?;
-        if output_bytes == 0 || pixels == 0 {
-            let zero_fill_enqueued =
-                zero_unwritten_store_output(self.context, &output, output_bytes, full_coverage)?;
-            if zero_fill_enqueued {
+        let clear_output = || -> Result<(), CudaError> {
+            if zero_unwritten_store_output(self.context, &output, output_bytes, full)? {
                 self.synchronize()?;
             }
-            return Ok(CudaKernelOutput {
-                buffer: output,
-                execution: CudaExecutionStats::default(),
-            });
-        }
-
-        let job_buffer = self.upload(store_gray16_job_as_bytes(&job))?;
-        if zero_unwritten_store_output(self.context, &output, output_bytes, full_coverage)? {
-            self.synchronize()?;
-        }
-        self.launch_j2k_store_gray16(input, &output, &job_buffer, pixels)?;
+            Ok(())
+        };
+        let execution = if output_bytes == 0 || pixels == 0 {
+            clear_output()?;
+            CudaExecutionStats::default()
+        } else {
+            let params = self.upload(job)?;
+            clear_output()?;
+            launch(&output, &params, pixels)?;
+            CudaExecutionStats::new(1, 0, 1, false)
+        };
         Ok(CudaKernelOutput {
             buffer: output,
-            execution: CudaExecutionStats::new(1, 0, 1, false),
+            execution,
         })
     }
 
@@ -177,68 +172,24 @@ impl crate::J2kCudaEngine<'_> {
         plane2: &CudaDeviceBuffer,
         job: CudaJ2kStoreRgb8Job,
     ) -> Result<CudaKernelOutput, CudaError> {
-        validate_store_buffer_context(self.context, [plane0, plane1, plane2])?;
-        let channels = if job.rgba == 0 { 3u8 } else { 4u8 };
-        let output_bytes =
-            checked_image_words(job.output_width, job.output_height, usize::from(channels))?;
-        let pixels = checked_image_words(job.copy_width, job.copy_height, 1)?;
-        let full_coverage = validate_store_destination(
-            job.output_width,
-            job.output_height,
-            job.output_x,
-            job.output_y,
-            job.copy_width,
-            job.copy_height,
-            u32::from(channels),
-        )?;
-        if pixels != 0 {
-            validate_store_plane(
-                plane0,
-                job.input_width0,
-                job.source_x0,
-                job.source_y0,
-                job.copy_width,
-                job.copy_height,
-            )?;
-            validate_store_plane(
-                plane1,
-                job.input_width1,
-                job.source_x1,
-                job.source_y1,
-                job.copy_width,
-                job.copy_height,
-            )?;
-            validate_store_plane(
-                plane2,
-                job.input_width2,
-                job.source_x2,
-                job.source_y2,
-                job.copy_width,
-                job.copy_height,
-            )?;
-        }
-        let output = self.allocate(output_bytes)?;
-        if output_bytes == 0 || pixels == 0 {
-            let zero_fill_enqueued =
-                zero_unwritten_store_output(self.context, &output, output_bytes, full_coverage)?;
-            if zero_fill_enqueued {
-                self.synchronize()?;
-            }
-            return Ok(CudaKernelOutput {
-                buffer: output,
-                execution: CudaExecutionStats::default(),
-            });
-        }
-
-        let job_buffer = self.upload(store_rgb8_job_as_bytes(&job))?;
-        if zero_unwritten_store_output(self.context, &output, output_bytes, full_coverage)? {
-            self.synchronize()?;
-        }
-        self.launch_j2k_store_rgb8(plane0, plane1, plane2, &output, &job_buffer, pixels)?;
-        Ok(CudaKernelOutput {
-            buffer: output,
-            execution: CudaExecutionStats::new(1, 0, 1, false),
-        })
+        self.store_image(
+            &[
+                (plane0, job.input_width0, job.source_x0, job.source_y0),
+                (plane1, job.input_width1, job.source_x1, job.source_y1),
+                (plane2, job.input_width2, job.source_x2, job.source_y2),
+            ],
+            StoreWindow {
+                output_size: (job.output_width, job.output_height),
+                destination: (job.output_x, job.output_y),
+                copy_size: (job.copy_width, job.copy_height),
+            },
+            if job.rgba == 0 { 3 } else { 4 },
+            1,
+            store_rgb8_job_as_bytes(&job),
+            |output, params, pixels| {
+                self.launch_j2k_store_rgb8(plane0, plane1, plane2, output, params, pixels)
+            },
+        )
     }
 
     /// Store three device f32 component planes as tightly packed RGB16/RGBA16.
@@ -250,73 +201,24 @@ impl crate::J2kCudaEngine<'_> {
         plane2: &CudaDeviceBuffer,
         job: CudaJ2kStoreRgb16Job,
     ) -> Result<CudaKernelOutput, CudaError> {
-        validate_store_buffer_context(self.context, [plane0, plane1, plane2])?;
-        let channels = if job.rgba == 0 { 3u8 } else { 4u8 };
-        let output_samples =
-            checked_image_words(job.output_width, job.output_height, usize::from(channels))?;
-        let output_bytes = output_samples
-            .checked_mul(std::mem::size_of::<u16>())
-            .ok_or(CudaError::LengthTooLarge {
-                len: output_samples,
-            })?;
-        let pixels = checked_image_words(job.copy_width, job.copy_height, 1)?;
-        let full_coverage = validate_store_destination(
-            job.output_width,
-            job.output_height,
-            job.output_x,
-            job.output_y,
-            job.copy_width,
-            job.copy_height,
-            u32::from(channels),
-        )?;
-        if pixels != 0 {
-            validate_store_plane(
-                plane0,
-                job.input_width0,
-                job.source_x0,
-                job.source_y0,
-                job.copy_width,
-                job.copy_height,
-            )?;
-            validate_store_plane(
-                plane1,
-                job.input_width1,
-                job.source_x1,
-                job.source_y1,
-                job.copy_width,
-                job.copy_height,
-            )?;
-            validate_store_plane(
-                plane2,
-                job.input_width2,
-                job.source_x2,
-                job.source_y2,
-                job.copy_width,
-                job.copy_height,
-            )?;
-        }
-        let output = self.allocate(output_bytes)?;
-        if output_bytes == 0 || pixels == 0 {
-            let zero_fill_enqueued =
-                zero_unwritten_store_output(self.context, &output, output_bytes, full_coverage)?;
-            if zero_fill_enqueued {
-                self.synchronize()?;
-            }
-            return Ok(CudaKernelOutput {
-                buffer: output,
-                execution: CudaExecutionStats::default(),
-            });
-        }
-
-        let job_buffer = self.upload(store_rgb16_job_as_bytes(&job))?;
-        if zero_unwritten_store_output(self.context, &output, output_bytes, full_coverage)? {
-            self.synchronize()?;
-        }
-        self.launch_j2k_store_rgb16(plane0, plane1, plane2, &output, &job_buffer, pixels)?;
-        Ok(CudaKernelOutput {
-            buffer: output,
-            execution: CudaExecutionStats::new(1, 0, 1, false),
-        })
+        self.store_image(
+            &[
+                (plane0, job.input_width0, job.source_x0, job.source_y0),
+                (plane1, job.input_width1, job.source_x1, job.source_y1),
+                (plane2, job.input_width2, job.source_x2, job.source_y2),
+            ],
+            StoreWindow {
+                output_size: (job.output_width, job.output_height),
+                destination: (job.output_x, job.output_y),
+                copy_size: (job.copy_width, job.copy_height),
+            },
+            if job.rgba == 0 { 3 } else { 4 },
+            2,
+            store_rgb16_job_as_bytes(&job),
+            |output, params, pixels| {
+                self.launch_j2k_store_rgb16(plane0, plane1, plane2, output, params, pixels)
+            },
+        )
     }
 
     /// Apply inverse RCT/ICT and store tightly packed RGB8/RGBA8 in one dispatch.
@@ -350,77 +252,25 @@ impl crate::J2kCudaEngine<'_> {
         plane2: &CudaDeviceBuffer,
         job: CudaJ2kStoreRgb16MctJob,
     ) -> Result<CudaKernelOutput, CudaError> {
-        validate_store_buffer_context(self.context, [plane0, plane1, plane2])?;
         let store = job.store;
-        let channels = if store.rgba == 0 { 3u8 } else { 4u8 };
-        let output_samples = checked_image_words(
-            store.output_width,
-            store.output_height,
-            usize::from(channels),
-        )?;
-        let output_bytes = output_samples
-            .checked_mul(std::mem::size_of::<u16>())
-            .ok_or(CudaError::LengthTooLarge {
-                len: output_samples,
-            })?;
-        let pixels = checked_image_words(store.copy_width, store.copy_height, 1)?;
-        let full_coverage = validate_store_destination(
-            store.output_width,
-            store.output_height,
-            store.output_x,
-            store.output_y,
-            store.copy_width,
-            store.copy_height,
-            u32::from(channels),
-        )?;
-        if pixels != 0 {
-            validate_store_plane(
-                plane0,
-                store.input_width0,
-                store.source_x0,
-                store.source_y0,
-                store.copy_width,
-                store.copy_height,
-            )?;
-            validate_store_plane(
-                plane1,
-                store.input_width1,
-                store.source_x1,
-                store.source_y1,
-                store.copy_width,
-                store.copy_height,
-            )?;
-            validate_store_plane(
-                plane2,
-                store.input_width2,
-                store.source_x2,
-                store.source_y2,
-                store.copy_width,
-                store.copy_height,
-            )?;
-        }
-        let output = self.allocate(output_bytes)?;
-        if output_bytes == 0 || pixels == 0 {
-            let zero_fill_enqueued =
-                zero_unwritten_store_output(self.context, &output, output_bytes, full_coverage)?;
-            if zero_fill_enqueued {
-                self.synchronize()?;
-            }
-            return Ok(CudaKernelOutput {
-                buffer: output,
-                execution: CudaExecutionStats::default(),
-            });
-        }
-
-        let job_buffer = self.upload(store_rgb16_mct_job_as_bytes(&job))?;
-        if zero_unwritten_store_output(self.context, &output, output_bytes, full_coverage)? {
-            self.synchronize()?;
-        }
-        self.launch_j2k_store_rgb16_mct(plane0, plane1, plane2, &output, &job_buffer, pixels)?;
-        Ok(CudaKernelOutput {
-            buffer: output,
-            execution: CudaExecutionStats::new(1, 0, 1, false),
-        })
+        self.store_image(
+            &[
+                (plane0, store.input_width0, store.source_x0, store.source_y0),
+                (plane1, store.input_width1, store.source_x1, store.source_y1),
+                (plane2, store.input_width2, store.source_x2, store.source_y2),
+            ],
+            StoreWindow {
+                output_size: (store.output_width, store.output_height),
+                destination: (store.output_x, store.output_y),
+                copy_size: (store.copy_width, store.copy_height),
+            },
+            if store.rgba == 0 { 3 } else { 4 },
+            2,
+            store_rgb16_mct_job_as_bytes(&job),
+            |output, params, pixels| {
+                self.launch_j2k_store_rgb16_mct(plane0, plane1, plane2, output, params, pixels)
+            },
+        )
     }
 }
 

@@ -36,6 +36,20 @@ pub(super) struct CudaPlanOwners {
     transform: Option<CudaHtj2kTransform>,
 }
 
+pub(super) fn checked_u32(value: usize) -> Result<u32, Error> {
+    u32::try_from(value).map_err(|_| payload_too_large())
+}
+
+pub(super) fn checked_u64(value: usize) -> Result<u64, Error> {
+    u64::try_from(value).map_err(|_| payload_too_large())
+}
+
+fn payload_too_large() -> Error {
+    Error::capability_rejected(j2k_core::CapabilityRejection::resource_limit(
+        PLAN_PAYLOAD_TOO_LARGE,
+    ))
+}
+
 impl CudaPlanOwners {
     pub(super) fn from_plan_with_budget(
         plan: &J2kDirectGrayscalePlan,

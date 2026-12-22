@@ -10,15 +10,14 @@ use super::resident::{
     decode_to_cuda_resident_surface_impl, decode_to_cuda_resident_surface_with_profile_impl,
 };
 use super::{
-    checked_surface_len, submit_ready_device, validate_surface_request,
-    wrap_cpu_staged_cuda_surface, wrap_surface, BackendRequest, CpuBackedImageDecode, CpuDecoder,
-    CpuJ2kScratchPool, CudaHtj2kProfileReport, CudaSession, DecodeOutcome, DeviceDecodePlan,
-    DeviceDecodeRequest, Downscale, Error, ImageCodec, ImageDecodeDevice, ImageDecodeSubmit,
-    J2kDecodeWarning, J2kDecoder, J2kView, PixelFormat, ReadySubmission, Rect, Surface,
-    DEFAULT_MAX_HOST_ALLOCATION_BYTES,
+    submit_ready_device, validate_surface_request, wrap_cpu_staged_cuda_surface, wrap_surface,
+    BackendRequest, CpuBackedImageDecode, CpuDecoder, CpuJ2kScratchPool, CudaHtj2kProfileReport,
+    CudaSession, DecodeOutcome, DeviceDecodePlan, DeviceDecodeRequest, Downscale, Error,
+    ImageCodec, ImageDecodeDevice, ImageDecodeSubmit, J2kDecodeWarning, J2kDecoder, J2kView,
+    PixelFormat, ReadySubmission, Rect, Surface,
 };
 use crate::{
-    allocation::try_vec_filled,
+    allocation::allocate_cpu_surface,
     routing::{auto_cuda_available, auto_decode_uses_cuda, AutoDecodeOperation},
 };
 
@@ -58,7 +57,7 @@ impl<'a> J2kDecoder<'a> {
             self.cached_plan = None;
         }
         let dims = plan.output_dims();
-        let (mut out, stride) = allocate_cpu_surface(dims, fmt)?;
+        let (mut out, stride) = allocate_cpu_surface(dims, fmt, "j2k CUDA CPU-staged surface")?;
         match request {
             DeviceDecodeRequest::Full => {
                 self.inner
@@ -331,76 +330,55 @@ impl<'a> J2kDecoder<'a> {
     }
 }
 
-fn allocate_cpu_surface(dims: (u32, u32), fmt: PixelFormat) -> Result<(Vec<u8>, usize), Error> {
-    let (stride, len) = checked_surface_len(
-        dims,
-        fmt.bytes_per_pixel(),
-        DEFAULT_MAX_HOST_ALLOCATION_BYTES,
-        "j2k CUDA CPU-staged surface",
-    )?;
-    Ok((
-        try_vec_filled(len, 0u8, "j2k CUDA CPU-staged surface")?,
-        stride,
-    ))
+#[cfg(not(feature = "cuda-runtime"))]
+macro_rules! unavailable_cuda_decode_route {
+    ($(fn $name:ident($($argument:ident: $ty:ty),* $(,)?) -> $output:ty;)*) => {
+        $(
+            fn $name($($argument: $ty),*) -> Result<$output, Error> {
+                let _ = ($($argument),*);
+                Err(Error::CudaUnavailable)
+            }
+        )*
+    };
 }
 
 #[cfg(not(feature = "cuda-runtime"))]
-fn decode_to_cuda_resident_surface_impl(
-    _decoder: &mut J2kDecoder<'_>,
-    _session: &mut CudaSession,
-    _fmt: PixelFormat,
-) -> Result<Surface, Error> {
-    Err(Error::CudaUnavailable)
-}
-
-#[cfg(not(feature = "cuda-runtime"))]
-fn decode_to_cuda_resident_surface_with_profile_impl(
-    _decoder: &mut J2kDecoder<'_>,
-    _session: &mut CudaSession,
-    _fmt: PixelFormat,
-) -> Result<(Surface, CudaHtj2kProfileReport), Error> {
-    Err(Error::CudaUnavailable)
-}
-
-#[cfg(not(feature = "cuda-runtime"))]
-fn decode_region_to_cuda_resident_surface_impl(
-    _decoder: &mut J2kDecoder<'_>,
-    _session: &mut CudaSession,
-    _fmt: PixelFormat,
-    _roi: Rect,
-) -> Result<Surface, Error> {
-    Err(Error::CudaUnavailable)
-}
-
-#[cfg(not(feature = "cuda-runtime"))]
-fn decode_scaled_to_cuda_resident_surface_impl(
-    _decoder: &mut J2kDecoder<'_>,
-    _session: &mut CudaSession,
-    _fmt: PixelFormat,
-    _scale: Downscale,
-) -> Result<Surface, Error> {
-    Err(Error::CudaUnavailable)
-}
-
-#[cfg(not(feature = "cuda-runtime"))]
-fn decode_region_scaled_to_cuda_resident_surface_impl(
-    _decoder: &mut J2kDecoder<'_>,
-    _session: &mut CudaSession,
-    _fmt: PixelFormat,
-    _roi: Rect,
-    _scale: Downscale,
-) -> Result<Surface, Error> {
-    Err(Error::CudaUnavailable)
-}
-
-#[cfg(not(feature = "cuda-runtime"))]
-fn decode_batch_to_cuda_resident_surface_with_profile_control(
-    _inputs: &[&[u8]],
-    _session: &mut CudaSession,
-    _fmt: PixelFormat,
-    _collect_stage_timings: bool,
-) -> Result<(Vec<Surface>, CudaHtj2kProfileReport), Error> {
-    Err(Error::CudaUnavailable)
+unavailable_cuda_decode_route! {
+    fn decode_to_cuda_resident_surface_impl(
+        decoder: &mut J2kDecoder<'_>,
+        session: &mut CudaSession,
+        fmt: PixelFormat,
+    ) -> Surface;
+    fn decode_to_cuda_resident_surface_with_profile_impl(
+        decoder: &mut J2kDecoder<'_>,
+        session: &mut CudaSession,
+        fmt: PixelFormat,
+    ) -> (Surface, CudaHtj2kProfileReport);
+    fn decode_region_to_cuda_resident_surface_impl(
+        decoder: &mut J2kDecoder<'_>,
+        session: &mut CudaSession,
+        fmt: PixelFormat,
+        roi: Rect,
+    ) -> Surface;
+    fn decode_scaled_to_cuda_resident_surface_impl(
+        decoder: &mut J2kDecoder<'_>,
+        session: &mut CudaSession,
+        fmt: PixelFormat,
+        scale: Downscale,
+    ) -> Surface;
+    fn decode_region_scaled_to_cuda_resident_surface_impl(
+        decoder: &mut J2kDecoder<'_>,
+        session: &mut CudaSession,
+        fmt: PixelFormat,
+        roi: Rect,
+        scale: Downscale,
+    ) -> Surface;
+    fn decode_batch_to_cuda_resident_surface_with_profile_control(
+        inputs: &[&[u8]],
+        session: &mut CudaSession,
+        fmt: PixelFormat,
+        collect_stage_timings: bool,
+    ) -> (Vec<Surface>, CudaHtj2kProfileReport);
 }
 
 #[doc(hidden)]
@@ -462,6 +440,21 @@ impl<'a> ImageDecodeDevice<'a> for J2kDecoder<'a> {
     type DeviceSurface = Surface;
 }
 
+impl J2kDecoder<'_> {
+    fn submit_op_to_device(
+        &mut self,
+        session: &mut CudaSession,
+        fmt: PixelFormat,
+        operation: DeviceDecodeRequest,
+        backend: BackendRequest,
+    ) -> Result<ReadySubmission<Surface, Error>, Error> {
+        validate_surface_request(backend)?;
+        Ok(submit_ready_device(session, |session| {
+            self.decode_op_to_surface_impl(session, fmt, operation, backend)
+        }))
+    }
+}
+
 #[doc(hidden)]
 impl<'a> ImageDecodeSubmit<'a> for J2kDecoder<'a> {
     type Session = CudaSession;
@@ -474,10 +467,7 @@ impl<'a> ImageDecodeSubmit<'a> for J2kDecoder<'a> {
         fmt: PixelFormat,
         backend: BackendRequest,
     ) -> Result<Self::SubmittedSurface, Self::Error> {
-        validate_surface_request(backend)?;
-        Ok(submit_ready_device(session, |session| {
-            self.decode_op_to_surface_impl(session, fmt, DeviceDecodeRequest::Full, backend)
-        }))
+        self.submit_op_to_device(session, fmt, DeviceDecodeRequest::Full, backend)
     }
 
     fn submit_region_to_device(
@@ -487,15 +477,7 @@ impl<'a> ImageDecodeSubmit<'a> for J2kDecoder<'a> {
         roi: Rect,
         backend: BackendRequest,
     ) -> Result<Self::SubmittedSurface, Self::Error> {
-        validate_surface_request(backend)?;
-        Ok(submit_ready_device(session, |session| {
-            self.decode_op_to_surface_impl(
-                session,
-                fmt,
-                DeviceDecodeRequest::Region { roi },
-                backend,
-            )
-        }))
+        self.submit_op_to_device(session, fmt, DeviceDecodeRequest::Region { roi }, backend)
     }
 
     fn submit_scaled_to_device(
@@ -505,15 +487,7 @@ impl<'a> ImageDecodeSubmit<'a> for J2kDecoder<'a> {
         scale: Downscale,
         backend: BackendRequest,
     ) -> Result<Self::SubmittedSurface, Self::Error> {
-        validate_surface_request(backend)?;
-        Ok(submit_ready_device(session, |session| {
-            self.decode_op_to_surface_impl(
-                session,
-                fmt,
-                DeviceDecodeRequest::Scaled { scale },
-                backend,
-            )
-        }))
+        self.submit_op_to_device(session, fmt, DeviceDecodeRequest::Scaled { scale }, backend)
     }
 
     fn submit_region_scaled_to_device(
@@ -524,14 +498,11 @@ impl<'a> ImageDecodeSubmit<'a> for J2kDecoder<'a> {
         scale: Downscale,
         backend: BackendRequest,
     ) -> Result<Self::SubmittedSurface, Self::Error> {
-        validate_surface_request(backend)?;
-        Ok(submit_ready_device(session, |session| {
-            self.decode_op_to_surface_impl(
-                session,
-                fmt,
-                DeviceDecodeRequest::RegionScaled { roi, scale },
-                backend,
-            )
-        }))
+        self.submit_op_to_device(
+            session,
+            fmt,
+            DeviceDecodeRequest::RegionScaled { roi, scale },
+            backend,
+        )
     }
 }

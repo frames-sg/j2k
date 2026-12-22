@@ -118,24 +118,14 @@ impl Error {
 
 impl From<j2k_core::HostPhaseError> for Error {
     fn from(error: j2k_core::HostPhaseError) -> Self {
-        match error {
-            j2k_core::HostPhaseError::AllocationFailed {
-                requested_bytes,
-                what,
-            } => Self::HostAllocationFailed {
-                bytes: requested_bytes,
-                what,
-            },
-            j2k_core::HostPhaseError::LimitExceeded {
-                requested_bytes,
-                cap_bytes,
-                what,
-            } => Self::HostAllocationTooLarge {
-                requested: requested_bytes,
-                cap: cap_bytes,
+        error.map(
+            |bytes, what| Self::HostAllocationFailed { bytes, what },
+            |requested, cap, what| Self::HostAllocationTooLarge {
+                requested,
+                cap,
                 what,
             },
-        }
+        )
     }
 }
 

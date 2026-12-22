@@ -3,18 +3,14 @@
 use std::sync::Arc;
 
 use j2k::{
-    prepare_batch, wrap_j2k_codestream, BatchDecodeOptions, BatchLayout, CpuBatchDecoder,
-    CpuBatchSamples, DecodeRequest, EncodedImage, J2kChannelAssociation, J2kChannelDefinition,
-    J2kChannelType, J2kFileBoxMetadata, J2kFileColorSpec, J2kFileWrapOptions, NativeSampleType,
-    Rect,
+    prepare_batch, BatchDecodeOptions, BatchLayout, CpuBatchDecoder, CpuBatchSamples,
+    DecodeRequest, EncodedImage, NativeSampleType, Rect,
 };
-use j2k_core::{Colorspace, Downscale};
+use j2k_core::Downscale;
 use j2k_cuda::{CudaBatchDecoder, CudaSession};
 use j2k_cuda_runtime::{CudaContext, CudaExternalDeviceBufferViewMut};
-use j2k_test_support::{
-    generated_htj2k_rgba_fixture, Htj2kRgbaAlpha, Htj2kRgbaFixture, Htj2kRgbaSampleProfile,
-    Htj2kRgbaSamples,
-};
+use j2k_test_support::rgba::{wrap_classic_rgba_jp2, wrap_rgba_jph};
+use j2k_test_support::{generated_htj2k_rgba_fixture, Htj2kRgbaAlpha, Htj2kRgbaSampleProfile};
 
 #[test]
 fn exact_rgba_resident_and_external_match_cpu_across_codecs_types_geometry_and_layouts() {
@@ -52,10 +48,13 @@ fn exact_rgba_resident_and_external_match_cpu_across_codecs_types_geometry_and_l
     ] {
         let fixture = generated_htj2k_rgba_fixture(profile, Htj2kRgbaAlpha::Straight);
         let encodings = [
-            ("HTJ2K", Arc::<[u8]>::from(wrap_rgba_jph(&fixture))),
+            (
+                "HTJ2K",
+                Arc::<[u8]>::from(wrap_rgba_jph(&fixture.encoded, fixture.alpha)),
+            ),
             (
                 "classic JPEG 2000",
-                Arc::<[u8]>::from(wrap_classic_rgba_jp2(&fixture)),
+                Arc::<[u8]>::from(wrap_classic_rgba_jp2(&fixture, 2)),
             ),
         ];
         for (codec, encoded) in encodings {
@@ -82,7 +81,7 @@ fn exact_rgba_groups_above_the_decode_chunk_match_cpu_across_sample_types() {
         Htj2kRgbaSampleProfile::I16,
     ] {
         let fixture = generated_htj2k_rgba_fixture(profile, Htj2kRgbaAlpha::Straight);
-        let encoded = Arc::<[u8]>::from(wrap_rgba_jph(&fixture));
+        let encoded = Arc::<[u8]>::from(wrap_rgba_jph(&fixture.encoded, fixture.alpha));
         for layout in [BatchLayout::Nhwc, BatchLayout::Nchw] {
             assert_one_case(
                 &context,
@@ -200,86 +199,4 @@ fn samples_as_bytes(samples: &CpuBatchSamples) -> Vec<u8> {
             .collect(),
         other => panic!("unsupported RGBA oracle type: {other:?}"),
     }
-}
-
-fn wrap_rgba_jph(fixture: &Htj2kRgbaFixture) -> Vec<u8> {
-    wrap_rgba_container(&fixture.encoded, fixture.alpha, J2kFileWrapOptions::jph())
-}
-
-fn wrap_classic_rgba_jp2(fixture: &Htj2kRgbaFixture) -> Vec<u8> {
-    let pixels = samples_as_encoded_bytes(&fixture.samples);
-    let codestream = j2k_native::encode(
-        &pixels,
-        fixture.width,
-        fixture.height,
-        4,
-        fixture.bit_depth,
-        fixture.signed,
-        &j2k_native::EncodeOptions {
-            reversible: true,
-            num_decomposition_levels: 2,
-            use_mct: fixture.use_mct,
-            ..j2k_native::EncodeOptions::default()
-        },
-    )
-    .expect("encode classic RGBA fixture");
-    wrap_rgba_container(&codestream, fixture.alpha, J2kFileWrapOptions::jp2())
-}
-
-fn samples_as_encoded_bytes(samples: &Htj2kRgbaSamples) -> Vec<u8> {
-    match samples {
-        Htj2kRgbaSamples::U8(samples) => samples.clone(),
-        Htj2kRgbaSamples::U16(samples) => samples
-            .iter()
-            .flat_map(|sample| sample.to_le_bytes())
-            .collect(),
-        Htj2kRgbaSamples::I16(samples) => samples
-            .iter()
-            .flat_map(|sample| sample.to_le_bytes())
-            .collect(),
-    }
-}
-
-fn wrap_rgba_container(
-    codestream: &[u8],
-    alpha: Htj2kRgbaAlpha,
-    options: J2kFileWrapOptions<'_>,
-) -> Vec<u8> {
-    let alpha_type = match alpha {
-        Htj2kRgbaAlpha::Straight => J2kChannelType::Opacity,
-        Htj2kRgbaAlpha::Premultiplied => J2kChannelType::PremultipliedOpacity,
-    };
-    let definitions = [
-        J2kChannelDefinition {
-            channel_index: 0,
-            channel_type: J2kChannelType::Color,
-            association: J2kChannelAssociation::Color { index: 1 },
-        },
-        J2kChannelDefinition {
-            channel_index: 1,
-            channel_type: J2kChannelType::Color,
-            association: J2kChannelAssociation::Color { index: 2 },
-        },
-        J2kChannelDefinition {
-            channel_index: 2,
-            channel_type: J2kChannelType::Color,
-            association: J2kChannelAssociation::Color { index: 3 },
-        },
-        J2kChannelDefinition {
-            channel_index: 3,
-            channel_type: alpha_type,
-            association: J2kChannelAssociation::WholeImage,
-        },
-    ];
-    wrap_j2k_codestream(
-        codestream,
-        options
-            .with_color(J2kFileColorSpec::Enumerated(Colorspace::SRgb))
-            .with_metadata(J2kFileBoxMetadata {
-                palette: None,
-                component_mappings: &[],
-                channel_definitions: &definitions,
-            }),
-    )
-    .expect("wrap RGBA container")
 }

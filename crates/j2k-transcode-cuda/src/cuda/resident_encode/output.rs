@@ -66,64 +66,78 @@ pub(in crate::cuda) fn assemble_preencoded_components<J: Htj2k97ComponentJob>(
     )
 }
 
-pub(super) fn assemble_preencoded_components_with_budget<J: Htj2k97ComponentJob>(
-    jobs: &[J],
-    base_resolution_bands: Vec<PreencodedHtj2k97Subband>,
-    horizontal_detail_bands: Vec<PreencodedHtj2k97Subband>,
-    vertical_detail_bands: Vec<PreencodedHtj2k97Subband>,
-    diagonal_detail_bands: Vec<PreencodedHtj2k97Subband>,
-    budget: &mut ResidentMetadataBudget,
-) -> Result<Vec<PreencodedHtj2k97Component>, CudaTranscodeError> {
-    if base_resolution_bands.len() != jobs.len()
-        || horizontal_detail_bands.len() != jobs.len()
-        || vertical_detail_bands.len() != jobs.len()
-        || diagonal_detail_bands.len() != jobs.len()
-    {
-        return Err(CudaTranscodeError::Kernel(
-            "CUDA resident HTJ2K component assembly count mismatch",
-        ));
-    }
-    reserve_component_assembly_budget::<
-        PreencodedHtj2k97Component,
-        PreencodedHtj2k97Resolution,
-        PreencodedHtj2k97Subband,
-    >(
-        budget,
-        jobs.len(),
-        "CUDA resident component assembly metadata",
-    )?;
-
-    let mut components =
-        budget.try_vec_with_capacity_named(jobs.len(), "CUDA resident preencoded components")?;
-    for ((((job, base), horizontal), vertical), diagonal) in jobs
-        .iter()
-        .zip(base_resolution_bands)
-        .zip(horizontal_detail_bands)
-        .zip(vertical_detail_bands)
-        .zip(diagonal_detail_bands)
-    {
-        let low_resolution = PreencodedHtj2k97Resolution {
-            subbands: budget
-                .try_vec_from_array_named([base], "CUDA resident LL resolution subbands")?,
-        };
-        let high_resolution = PreencodedHtj2k97Resolution {
-            subbands: budget.try_vec_from_array_named(
-                [horizontal, vertical, diagonal],
-                "CUDA resident high-frequency resolution subbands",
-            )?,
-        };
-        components.push(PreencodedHtj2k97Component {
-            x_rsiz: job.x_rsiz(),
-            y_rsiz: job.y_rsiz(),
-            resolutions: budget.try_vec_from_array_named(
-                [low_resolution, high_resolution],
-                "CUDA resident component resolutions",
-            )?,
-        });
-    }
-
-    Ok(components)
+macro_rules! define_component_assembly {
+    (
+        $function:ident, $component:ident, $resolution:ident, $subband:ident,
+        $count_error:literal, $budget_phase:literal, $components_phase:literal,
+        $low_phase:literal, $high_phase:literal, $resolutions_phase:literal
+    ) => {
+        pub(super) fn $function<J: Htj2k97ComponentJob>(
+            jobs: &[J],
+            base_resolution_bands: Vec<$subband>,
+            horizontal_detail_bands: Vec<$subband>,
+            vertical_detail_bands: Vec<$subband>,
+            diagonal_detail_bands: Vec<$subband>,
+            budget: &mut ResidentMetadataBudget,
+        ) -> Result<Vec<$component>, CudaTranscodeError> {
+            if [
+                base_resolution_bands.len(),
+                horizontal_detail_bands.len(),
+                vertical_detail_bands.len(),
+                diagonal_detail_bands.len(),
+            ]
+            .into_iter()
+            .any(|count| count != jobs.len())
+            {
+                return Err(CudaTranscodeError::Kernel($count_error));
+            }
+            reserve_component_assembly_budget::<$component, $resolution, $subband>(
+                budget,
+                jobs.len(),
+                $budget_phase,
+            )?;
+            let mut components =
+                budget.try_vec_with_capacity_named(jobs.len(), $components_phase)?;
+            for ((((job, base), horizontal), vertical), diagonal) in jobs
+                .iter()
+                .zip(base_resolution_bands)
+                .zip(horizontal_detail_bands)
+                .zip(vertical_detail_bands)
+                .zip(diagonal_detail_bands)
+            {
+                let low_resolution = $resolution {
+                    subbands: budget.try_vec_from_array_named([base], $low_phase)?,
+                };
+                let high_resolution = $resolution {
+                    subbands: budget
+                        .try_vec_from_array_named([horizontal, vertical, diagonal], $high_phase)?,
+                };
+                components.push($component {
+                    x_rsiz: job.x_rsiz(),
+                    y_rsiz: job.y_rsiz(),
+                    resolutions: budget.try_vec_from_array_named(
+                        [low_resolution, high_resolution],
+                        $resolutions_phase,
+                    )?,
+                });
+            }
+            Ok(components)
+        }
+    };
 }
+
+define_component_assembly!(
+    assemble_preencoded_components_with_budget,
+    PreencodedHtj2k97Component,
+    PreencodedHtj2k97Resolution,
+    PreencodedHtj2k97Subband,
+    "CUDA resident HTJ2K component assembly count mismatch",
+    "CUDA resident component assembly metadata",
+    "CUDA resident preencoded components",
+    "CUDA resident LL resolution subbands",
+    "CUDA resident high-frequency resolution subbands",
+    "CUDA resident component resolutions"
+);
 
 pub(in crate::cuda) fn assemble_compact_preencoded_components<J: Htj2k97ComponentJob>(
     jobs: &[J],
@@ -154,64 +168,18 @@ pub(in crate::cuda) fn assemble_compact_preencoded_components<J: Htj2k97Componen
     )
 }
 
-pub(super) fn assemble_compact_preencoded_components_with_budget<J: Htj2k97ComponentJob>(
-    jobs: &[J],
-    base_resolution_bands: Vec<PreencodedHtj2k97CompactSubband>,
-    horizontal_detail_bands: Vec<PreencodedHtj2k97CompactSubband>,
-    vertical_detail_bands: Vec<PreencodedHtj2k97CompactSubband>,
-    diagonal_detail_bands: Vec<PreencodedHtj2k97CompactSubband>,
-    budget: &mut ResidentMetadataBudget,
-) -> Result<Vec<PreencodedHtj2k97CompactComponent>, CudaTranscodeError> {
-    if base_resolution_bands.len() != jobs.len()
-        || horizontal_detail_bands.len() != jobs.len()
-        || vertical_detail_bands.len() != jobs.len()
-        || diagonal_detail_bands.len() != jobs.len()
-    {
-        return Err(CudaTranscodeError::Kernel(
-            "CUDA resident HTJ2K compact component assembly count mismatch",
-        ));
-    }
-    reserve_component_assembly_budget::<
-        PreencodedHtj2k97CompactComponent,
-        PreencodedHtj2k97CompactResolution,
-        PreencodedHtj2k97CompactSubband,
-    >(
-        budget,
-        jobs.len(),
-        "CUDA compact resident component assembly metadata",
-    )?;
-
-    let mut components = budget
-        .try_vec_with_capacity_named(jobs.len(), "CUDA resident compact preencoded components")?;
-    for ((((job, base), horizontal), vertical), diagonal) in jobs
-        .iter()
-        .zip(base_resolution_bands)
-        .zip(horizontal_detail_bands)
-        .zip(vertical_detail_bands)
-        .zip(diagonal_detail_bands)
-    {
-        let low_resolution = PreencodedHtj2k97CompactResolution {
-            subbands: budget
-                .try_vec_from_array_named([base], "CUDA compact resident LL resolution subbands")?,
-        };
-        let high_resolution = PreencodedHtj2k97CompactResolution {
-            subbands: budget.try_vec_from_array_named(
-                [horizontal, vertical, diagonal],
-                "CUDA compact resident high-frequency resolution subbands",
-            )?,
-        };
-        components.push(PreencodedHtj2k97CompactComponent {
-            x_rsiz: job.x_rsiz(),
-            y_rsiz: job.y_rsiz(),
-            resolutions: budget.try_vec_from_array_named(
-                [low_resolution, high_resolution],
-                "CUDA compact resident component resolutions",
-            )?,
-        });
-    }
-
-    Ok(components)
-}
+define_component_assembly!(
+    assemble_compact_preencoded_components_with_budget,
+    PreencodedHtj2k97CompactComponent,
+    PreencodedHtj2k97CompactResolution,
+    PreencodedHtj2k97CompactSubband,
+    "CUDA resident HTJ2K compact component assembly count mismatch",
+    "CUDA compact resident component assembly metadata",
+    "CUDA resident compact preencoded components",
+    "CUDA compact resident LL resolution subbands",
+    "CUDA compact resident high-frequency resolution subbands",
+    "CUDA compact resident component resolutions"
+);
 
 pub(super) fn split_resident_subband_blocks(
     plan: &ResidentSubbandEncodePlan<'_>,
@@ -219,42 +187,17 @@ pub(super) fn split_resident_subband_blocks(
     encoded_blocks: &mut impl Iterator<Item = CudaHtj2kEncodedCodeBlock>,
     budget: &mut ResidentMetadataBudget,
 ) -> Result<Vec<PreencodedHtj2k97Subband>, CudaTranscodeError> {
-    let blocks_per_item =
-        plan.num_cbs_x
-            .checked_mul(plan.num_cbs_y)
-            .ok_or(CudaTranscodeError::Kernel(
-                "CUDA resident HTJ2K code-block count overflow",
-            ))?;
-    preflight_split_metadata::<PreencodedHtj2k97Subband, PreencodedHtj2k97CodeBlock>(
-        budget,
+    split_resident_blocks(
+        plan,
         item_count,
-        blocks_per_item,
-        "CUDA resident HTJ2K code-block metadata",
-    )?;
-    let mut shape_index = 0usize;
-    let mut subbands =
-        budget.try_vec_with_capacity_named(item_count, "CUDA resident HTJ2K subbands")?;
-    for _ in 0..item_count {
-        let mut code_blocks = budget.try_vec_with_capacity_named(
-            blocks_per_item,
-            "CUDA resident HTJ2K code-block metadata",
-        )?;
-        for _ in 0..blocks_per_item {
-            let (width, height) =
-                *plan
-                    .shapes
-                    .get(shape_index)
-                    .ok_or(CudaTranscodeError::Kernel(
-                        "CUDA resident HTJ2K shape count mismatch",
-                    ))?;
-            shape_index = shape_index.saturating_add(1);
-            let encoded = encoded_blocks.next().ok_or(CudaTranscodeError::Kernel(
-                "CUDA resident HTJ2K output count mismatch",
-            ))?;
+        encoded_blocks,
+        budget,
+        SplitLabels::standard(),
+        |encoded, width, height, budget| {
             let (data, cleanup_length, refinement_length, num_coding_passes, num_zero_bitplanes) =
                 encoded.into_parts();
             budget.account_vec(&data)?;
-            code_blocks.push(PreencodedHtj2k97CodeBlock {
+            Ok(PreencodedHtj2k97CodeBlock {
                 width,
                 height,
                 encoded: EncodedHtJ2kCodeBlock {
@@ -264,22 +207,16 @@ pub(super) fn split_resident_subband_blocks(
                     num_coding_passes,
                     num_zero_bitplanes,
                 },
-            });
-        }
-        subbands.push(PreencodedHtj2k97Subband {
+            })
+        },
+        |plan, code_blocks, x, y| PreencodedHtj2k97Subband {
             sub_band_type: plan.sub_band_type,
-            num_cbs_x: to_u32(plan.num_cbs_x)?,
-            num_cbs_y: to_u32(plan.num_cbs_y)?,
+            num_cbs_x: x,
+            num_cbs_y: y,
             total_bitplanes: plan.total_bitplanes,
             code_blocks,
-        });
-    }
-    if shape_index != plan.shapes.len() {
-        return Err(CudaTranscodeError::Kernel(
-            "CUDA resident HTJ2K shape count mismatch",
-        ));
-    }
-    Ok(subbands)
+        },
+    )
 }
 
 pub(super) fn split_resident_compact_subband_blocks(
@@ -288,38 +225,13 @@ pub(super) fn split_resident_compact_subband_blocks(
     encoded_blocks: &mut impl Iterator<Item = CudaHtj2kCompactEncodedCodeBlock>,
     budget: &mut ResidentMetadataBudget,
 ) -> Result<Vec<PreencodedHtj2k97CompactSubband>, CudaTranscodeError> {
-    let blocks_per_item =
-        plan.num_cbs_x
-            .checked_mul(plan.num_cbs_y)
-            .ok_or(CudaTranscodeError::Kernel(
-                "CUDA resident HTJ2K compact code-block count overflow",
-            ))?;
-    preflight_split_metadata::<PreencodedHtj2k97CompactSubband, PreencodedHtj2k97CompactCodeBlock>(
-        budget,
+    split_resident_blocks(
+        plan,
         item_count,
-        blocks_per_item,
-        "CUDA compact resident HTJ2K code-block metadata",
-    )?;
-    let mut shape_index = 0usize;
-    let mut subbands =
-        budget.try_vec_with_capacity_named(item_count, "CUDA compact resident HTJ2K subbands")?;
-    for _ in 0..item_count {
-        let mut code_blocks = budget.try_vec_with_capacity_named(
-            blocks_per_item,
-            "CUDA compact resident HTJ2K code-block metadata",
-        )?;
-        for _ in 0..blocks_per_item {
-            let (width, height) =
-                *plan
-                    .shapes
-                    .get(shape_index)
-                    .ok_or(CudaTranscodeError::Kernel(
-                        "CUDA resident HTJ2K compact shape count mismatch",
-                    ))?;
-            shape_index = shape_index.saturating_add(1);
-            let encoded = encoded_blocks.next().ok_or(CudaTranscodeError::Kernel(
-                "CUDA resident HTJ2K compact output count mismatch",
-            ))?;
+        encoded_blocks,
+        budget,
+        SplitLabels::compact(),
+        |encoded, width, height, _| {
             let (
                 payload_range,
                 cleanup_length,
@@ -327,7 +239,7 @@ pub(super) fn split_resident_compact_subband_blocks(
                 num_coding_passes,
                 num_zero_bitplanes,
             ) = encoded.into_parts();
-            code_blocks.push(PreencodedHtj2k97CompactCodeBlock {
+            Ok(PreencodedHtj2k97CompactCodeBlock {
                 width,
                 height,
                 payload_range,
@@ -335,20 +247,92 @@ pub(super) fn split_resident_compact_subband_blocks(
                 refinement_length,
                 num_coding_passes,
                 num_zero_bitplanes,
-            });
-        }
-        subbands.push(PreencodedHtj2k97CompactSubband {
+            })
+        },
+        |plan, code_blocks, x, y| PreencodedHtj2k97CompactSubband {
             sub_band_type: plan.sub_band_type,
-            num_cbs_x: to_u32(plan.num_cbs_x)?,
-            num_cbs_y: to_u32(plan.num_cbs_y)?,
+            num_cbs_x: x,
+            num_cbs_y: y,
             total_bitplanes: plan.total_bitplanes,
             code_blocks,
-        });
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+struct SplitLabels {
+    count_overflow: &'static str,
+    metadata: &'static str,
+    subbands: &'static str,
+    shape_mismatch: &'static str,
+    output_mismatch: &'static str,
+}
+
+impl SplitLabels {
+    const fn standard() -> Self {
+        Self {
+            count_overflow: "CUDA resident HTJ2K code-block count overflow",
+            metadata: "CUDA resident HTJ2K code-block metadata",
+            subbands: "CUDA resident HTJ2K subbands",
+            shape_mismatch: "CUDA resident HTJ2K shape count mismatch",
+            output_mismatch: "CUDA resident HTJ2K output count mismatch",
+        }
+    }
+
+    const fn compact() -> Self {
+        Self {
+            count_overflow: "CUDA resident HTJ2K compact code-block count overflow",
+            metadata: "CUDA compact resident HTJ2K code-block metadata",
+            subbands: "CUDA compact resident HTJ2K subbands",
+            shape_mismatch: "CUDA resident HTJ2K compact shape count mismatch",
+            output_mismatch: "CUDA resident HTJ2K compact output count mismatch",
+        }
+    }
+}
+
+fn split_resident_blocks<Input, Block, Subband>(
+    plan: &ResidentSubbandEncodePlan<'_>,
+    item_count: usize,
+    encoded_blocks: &mut impl Iterator<Item = Input>,
+    budget: &mut ResidentMetadataBudget,
+    labels: SplitLabels,
+    convert: impl Fn(Input, u32, u32, &mut ResidentMetadataBudget) -> Result<Block, CudaTranscodeError>,
+    make_subband: impl Fn(&ResidentSubbandEncodePlan<'_>, Vec<Block>, u32, u32) -> Subband,
+) -> Result<Vec<Subband>, CudaTranscodeError> {
+    let blocks_per_item = plan
+        .num_cbs_x
+        .checked_mul(plan.num_cbs_y)
+        .ok_or(CudaTranscodeError::Kernel(labels.count_overflow))?;
+    preflight_split_metadata::<Subband, Block>(
+        budget,
+        item_count,
+        blocks_per_item,
+        labels.metadata,
+    )?;
+    let mut shape_index = 0usize;
+    let mut subbands = budget.try_vec_with_capacity_named(item_count, labels.subbands)?;
+    for _ in 0..item_count {
+        let mut blocks = budget.try_vec_with_capacity_named(blocks_per_item, labels.metadata)?;
+        for _ in 0..blocks_per_item {
+            let (width, height) = *plan
+                .shapes
+                .get(shape_index)
+                .ok_or(CudaTranscodeError::Kernel(labels.shape_mismatch))?;
+            shape_index = shape_index.saturating_add(1);
+            let encoded = encoded_blocks
+                .next()
+                .ok_or(CudaTranscodeError::Kernel(labels.output_mismatch))?;
+            blocks.push(convert(encoded, width, height, budget)?);
+        }
+        subbands.push(make_subband(
+            plan,
+            blocks,
+            to_u32(plan.num_cbs_x)?,
+            to_u32(plan.num_cbs_y)?,
+        ));
     }
     if shape_index != plan.shapes.len() {
-        return Err(CudaTranscodeError::Kernel(
-            "CUDA resident HTJ2K compact shape count mismatch",
-        ));
+        return Err(CudaTranscodeError::Kernel(labels.shape_mismatch));
     }
     Ok(subbands)
 }

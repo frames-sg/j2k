@@ -4,9 +4,11 @@ mod compatibility;
 
 use crate::{
     bytes::{f32_slice_as_bytes, f32_slice_as_bytes_mut},
+    driver::CuDevicePtr,
     error::CudaError,
     execution::CudaExecutionStats,
     j2k_decode::CudaJ2kStridedInterleavedPixels,
+    memory::CudaDeviceBuffer,
 };
 
 use super::{
@@ -230,26 +232,9 @@ impl crate::J2kCudaEngine<'_> {
         &self,
         components: &mut CudaJ2kResidentComponents,
     ) -> Result<CudaExecutionStats, CudaError> {
-        validate_encode_buffer_context(self.context, [&components.buffer])?;
-        if components.num_components < 3 {
-            return Err(CudaError::InvalidArgument {
-                message: "forward RCT requires at least three resident component planes"
-                    .to_string(),
-            });
-        }
-        if components.num_pixels == 0 {
-            return Ok(CudaExecutionStats::default());
-        }
-
-        self.prepare_operation()?;
-        let plane0 = components.component_plane_device_ptr(0)?;
-        let plane1 = components.component_plane_device_ptr(1)?;
-        let plane2 = components.component_plane_device_ptr(2)?;
-        self.complete_launches(|| {
-            self.launch_j2k_forward_rct_ptrs(plane0, plane1, plane2, components.num_pixels)
-        })?;
-
-        Ok(CudaExecutionStats::new(1, 0, 0, false))
+        self.forward_mct_resident(components, "RCT", |plane0, plane1, plane2, len| {
+            self.launch_j2k_forward_rct_ptrs(plane0, plane1, plane2, len)
+        })
     }
 
     /// Run the irreversible color transform in place on resident component planes.
@@ -263,26 +248,9 @@ impl crate::J2kCudaEngine<'_> {
         &self,
         components: &mut CudaJ2kResidentComponents,
     ) -> Result<CudaExecutionStats, CudaError> {
-        validate_encode_buffer_context(self.context, [&components.buffer])?;
-        if components.num_components < 3 {
-            return Err(CudaError::InvalidArgument {
-                message: "forward ICT requires at least three resident component planes"
-                    .to_string(),
-            });
-        }
-        if components.num_pixels == 0 {
-            return Ok(CudaExecutionStats::default());
-        }
-
-        self.prepare_operation()?;
-        let plane0 = components.component_plane_device_ptr(0)?;
-        let plane1 = components.component_plane_device_ptr(1)?;
-        let plane2 = components.component_plane_device_ptr(2)?;
-        self.complete_launches(|| {
-            self.launch_j2k_forward_ict_ptrs(plane0, plane1, plane2, components.num_pixels)
-        })?;
-
-        Ok(CudaExecutionStats::new(1, 0, 0, false))
+        self.forward_mct_resident(components, "ICT", |plane0, plane1, plane2, len| {
+            self.launch_j2k_forward_ict_ptrs(plane0, plane1, plane2, len)
+        })
     }
 
     /// Run the reversible color transform stage on three component planes.
@@ -293,29 +261,9 @@ impl crate::J2kCudaEngine<'_> {
         plane1: &mut [f32],
         plane2: &mut [f32],
     ) -> Result<CudaExecutionStats, CudaError> {
-        if plane0.len() != plane1.len() || plane0.len() != plane2.len() {
-            return Err(CudaError::ImageTooLarge {
-                width: u32::try_from(plane0.len()).unwrap_or(u32::MAX),
-                height: 1,
-                channels: 3,
-            });
-        }
-        if plane0.is_empty() {
-            return Ok(CudaExecutionStats::default());
-        }
-
-        self.prepare_operation()?;
-        let buffer0 = self.upload(f32_slice_as_bytes(plane0))?;
-        let buffer1 = self.upload(f32_slice_as_bytes(plane1))?;
-        let buffer2 = self.upload(f32_slice_as_bytes(plane2))?;
-        self.complete_launches(|| {
-            self.launch_j2k_forward_rct_buffers(&buffer0, &buffer1, &buffer2, plane0.len())
-        })?;
-        buffer0.copy_to_host(f32_slice_as_bytes_mut(plane0))?;
-        buffer1.copy_to_host(f32_slice_as_bytes_mut(plane1))?;
-        buffer2.copy_to_host(f32_slice_as_bytes_mut(plane2))?;
-
-        Ok(CudaExecutionStats::new(1, 0, 0, false))
+        self.forward_mct(plane0, plane1, plane2, |buffer0, buffer1, buffer2, len| {
+            self.launch_j2k_forward_rct_buffers(buffer0, buffer1, buffer2, len)
+        })
     }
 
     /// Run the irreversible color transform stage on three component planes.
@@ -325,6 +273,48 @@ impl crate::J2kCudaEngine<'_> {
         plane0: &mut [f32],
         plane1: &mut [f32],
         plane2: &mut [f32],
+    ) -> Result<CudaExecutionStats, CudaError> {
+        self.forward_mct(plane0, plane1, plane2, |buffer0, buffer1, buffer2, len| {
+            self.launch_j2k_forward_ict_buffers(buffer0, buffer1, buffer2, len)
+        })
+    }
+
+    fn forward_mct_resident(
+        &self,
+        components: &mut CudaJ2kResidentComponents,
+        name: &str,
+        launch: impl FnOnce(CuDevicePtr, CuDevicePtr, CuDevicePtr, usize) -> Result<(), CudaError>,
+    ) -> Result<CudaExecutionStats, CudaError> {
+        validate_encode_buffer_context(self.context, [&components.buffer])?;
+        if components.num_components < 3 {
+            return Err(CudaError::InvalidArgument {
+                message: format!(
+                    "forward {name} requires at least three resident component planes"
+                ),
+            });
+        }
+        if components.num_pixels == 0 {
+            return Ok(CudaExecutionStats::default());
+        }
+        self.prepare_operation()?;
+        let plane0 = components.component_plane_device_ptr(0)?;
+        let plane1 = components.component_plane_device_ptr(1)?;
+        let plane2 = components.component_plane_device_ptr(2)?;
+        self.complete_launches(|| launch(plane0, plane1, plane2, components.num_pixels))?;
+        Ok(CudaExecutionStats::new(1, 0, 0, false))
+    }
+
+    fn forward_mct(
+        &self,
+        plane0: &mut [f32],
+        plane1: &mut [f32],
+        plane2: &mut [f32],
+        launch: impl FnOnce(
+            &CudaDeviceBuffer,
+            &CudaDeviceBuffer,
+            &CudaDeviceBuffer,
+            usize,
+        ) -> Result<(), CudaError>,
     ) -> Result<CudaExecutionStats, CudaError> {
         if plane0.len() != plane1.len() || plane0.len() != plane2.len() {
             return Err(CudaError::ImageTooLarge {
@@ -341,9 +331,7 @@ impl crate::J2kCudaEngine<'_> {
         let buffer0 = self.upload(f32_slice_as_bytes(plane0))?;
         let buffer1 = self.upload(f32_slice_as_bytes(plane1))?;
         let buffer2 = self.upload(f32_slice_as_bytes(plane2))?;
-        self.complete_launches(|| {
-            self.launch_j2k_forward_ict_buffers(&buffer0, &buffer1, &buffer2, plane0.len())
-        })?;
+        self.complete_launches(|| launch(&buffer0, &buffer1, &buffer2, plane0.len()))?;
         buffer0.copy_to_host(f32_slice_as_bytes_mut(plane0))?;
         buffer1.copy_to_host(f32_slice_as_bytes_mut(plane1))?;
         buffer2.copy_to_host(f32_slice_as_bytes_mut(plane2))?;

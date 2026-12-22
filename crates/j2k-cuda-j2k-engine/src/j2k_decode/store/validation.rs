@@ -4,11 +4,15 @@ use crate::{
     context::{ensure_context_ownership, CudaContext},
     error::CudaError,
     j2k_decode::types::{CudaJ2kStoreRgb8MctTarget, CudaJ2kStoreRgbNativeJob},
-    memory::CudaDeviceBuffer,
+    memory::{checked_image_words, CudaDeviceBuffer},
 };
 
 pub(super) const STORE_CONTEXT_MISMATCH: &str =
     "J2K MCT/store input buffers must belong to the launch context";
+pub(super) const NATIVE_COLOR_LAYOUT_NHWC: u32 = 0;
+pub(super) const NATIVE_COLOR_LAYOUT_NCHW: u32 = 1;
+pub(super) const NATIVE_COLOR_TRANSFORM_NONE: u32 = 0;
+pub(super) const NATIVE_COLOR_TRANSFORM_IRREVERSIBLE_NO_MCT: u32 = 3;
 
 pub(super) fn validate_store_context_matches(
     matches_context: impl IntoIterator<Item = bool>,
@@ -80,6 +84,80 @@ pub(super) fn validate_rgb_tile_compatibility(
         });
     }
     Ok(())
+}
+
+pub(super) struct NativeColorTargetMessages {
+    pub(super) family: &'static str,
+    pub(super) layout: &'static str,
+    pub(super) transform: &'static str,
+    pub(super) reserved: Option<&'static str>,
+}
+
+pub(super) struct NativeColorTargetValidation<'a, const CHANNELS: usize> {
+    pub(super) layout: u32,
+    pub(super) transform: u32,
+    pub(super) reserved: u32,
+    pub(super) bit_depths: [u32; CHANNELS],
+    pub(super) copy_width: u32,
+    pub(super) copy_height: u32,
+    pub(super) planes: [(&'a CudaDeviceBuffer, u32, u32, u32); CHANNELS],
+    pub(super) max_precision: u32,
+    pub(super) messages: NativeColorTargetMessages,
+}
+
+pub(super) fn validate_native_color_target<const CHANNELS: usize>(
+    target: &NativeColorTargetValidation<'_, CHANNELS>,
+) -> Result<usize, CudaError> {
+    if !matches!(
+        target.layout,
+        NATIVE_COLOR_LAYOUT_NHWC | NATIVE_COLOR_LAYOUT_NCHW
+    ) {
+        return Err(CudaError::InvalidArgument {
+            message: target.messages.layout.to_string(),
+        });
+    }
+    if !(NATIVE_COLOR_TRANSFORM_NONE..=NATIVE_COLOR_TRANSFORM_IRREVERSIBLE_NO_MCT)
+        .contains(&target.transform)
+    {
+        return Err(CudaError::InvalidArgument {
+            message: target.messages.transform.to_string(),
+        });
+    }
+    if target.reserved != 0 {
+        return Err(CudaError::InvalidArgument {
+            message: target
+                .messages
+                .reserved
+                .unwrap_or(target.messages.transform)
+                .to_string(),
+        });
+    }
+    if target
+        .bit_depths
+        .into_iter()
+        .any(|precision| precision == 0 || precision > target.max_precision)
+    {
+        return Err(CudaError::InvalidArgument {
+            message: format!(
+                "exact-native {} precision must fit in {}-bit storage",
+                target.messages.family, target.max_precision
+            ),
+        });
+    }
+    let pixels = checked_image_words(target.copy_width, target.copy_height, 1)?;
+    if pixels != 0 {
+        for (plane, input_width, source_x, source_y) in target.planes.iter().copied() {
+            validate_store_plane(
+                plane,
+                input_width,
+                source_x,
+                source_y,
+                target.copy_width,
+                target.copy_height,
+            )?;
+        }
+    }
+    Ok(pixels)
 }
 
 pub(super) fn validate_store_plane(

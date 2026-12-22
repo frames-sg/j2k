@@ -5,19 +5,7 @@ use crate::{
     bytes::{f32_slice_as_bytes_mut, i32_slice_as_bytes_mut},
 };
 use crate::{error::CudaError, CudaTranscodeEngine};
-
-pub(crate) fn ensure_context_ownership(
-    matches_context: impl IntoIterator<Item = bool>,
-    mismatch_message: &'static str,
-) -> Result<(), CudaError> {
-    if matches_context.into_iter().all(|matches| matches) {
-        Ok(())
-    } else {
-        Err(CudaError::InvalidArgument {
-            message: mismatch_message.to_string(),
-        })
-    }
-}
+pub(crate) use j2k_cuda_runtime::ensure_context_ownership;
 
 impl CudaTranscodeEngine<'_> {
     pub(crate) fn download_i32_band(
@@ -56,25 +44,11 @@ impl CudaTranscodeEngine<'_> {
         Ok(out)
     }
 
-    pub(crate) fn upload(
-        &self,
-        bytes: &[u8],
-    ) -> Result<j2k_cuda_runtime::CudaDeviceBuffer, CudaError> {
-        self.context.upload(bytes)
-    }
-
     pub(crate) fn upload_f32(
         &self,
         values: &[f32],
     ) -> Result<j2k_cuda_runtime::CudaDeviceBuffer, CudaError> {
         self.context.upload_f32(values)
-    }
-
-    pub(crate) fn allocate(
-        &self,
-        len: usize,
-    ) -> Result<j2k_cuda_runtime::CudaDeviceBuffer, CudaError> {
-        self.context.allocate(len)
     }
 
     pub(crate) fn time_default_stream_us<T>(

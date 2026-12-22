@@ -9,23 +9,23 @@ use j2k::{
 use j2k_core::{Downscale, PixelFormat, Rect};
 use j2k_native::{encode_htj2k, DecodeSettings, EncodeOptions};
 
-use super::completion::{map_grayscale_status_error, GrayscaleJobIdentity};
 use super::{prepare_grayscale_batch, prepare_grayscale_batch_with_cap, GrayscaleBatchInput};
+use crate::decoder::pending_completion::{map_tier1_status_error, Tier1JobIdentity};
 use crate::decoder::PreparedInputGeometry;
 
 #[test]
 fn grayscale_kernel_failure_maps_to_responsible_source_index() {
     let identities = [
-        GrayscaleJobIdentity {
+        Tier1JobIdentity {
             source_index: 3,
             original_job_index: 0,
         },
-        GrayscaleJobIdentity {
+        Tier1JobIdentity {
             source_index: 9,
             original_job_index: 1,
         },
     ];
-    let mapped = map_grayscale_status_error(
+    let mapped = map_tier1_status_error(
         j2k_cuda_runtime::CudaError::KernelJobStatus {
             kernel: "injected",
             job_index: 1,

@@ -9,6 +9,39 @@ use super::{
     combine_cuda_cleanup_errors, cuda_error, CudaDecodedComponent, CudaQueuedIdwtBatch, Error,
 };
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::decoder) struct Tier1JobIdentity {
+    pub(in crate::decoder) source_index: usize,
+    pub(in crate::decoder) original_job_index: usize,
+}
+
+impl Tier1JobIdentity {
+    pub(in crate::decoder) const fn new(original_job_index: usize, source_index: usize) -> Self {
+        Self {
+            source_index,
+            original_job_index,
+        }
+    }
+}
+
+pub(in crate::decoder) fn map_tier1_status_error(
+    error: j2k_cuda_runtime::CudaError,
+    identities: &[Tier1JobIdentity],
+) -> Error {
+    if let Some(identity) = error
+        .kernel_job_index()
+        .and_then(|index| identities.get(index))
+    {
+        Error::CudaTier1JobFailed {
+            source_index: identity.source_index,
+            original_job_index: identity.original_job_index,
+            source: error,
+        }
+    } else {
+        cuda_error(error)
+    }
+}
+
 pub(in crate::decoder) trait PendingCleanup: Sized {
     fn has_status_readback(&self) -> bool;
     fn finish(self) -> Result<(), Error>;

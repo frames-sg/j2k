@@ -62,7 +62,7 @@ fn irreversible_native_rgba_without_mct_rounds_every_plane_before_shift_when_run
     assert_eq!(actual, [118, 130, 126, 128]);
 }
 
-fn irreversible_rgba_job() -> CudaJ2kStoreRgbaNativeJob {
+pub(super) fn irreversible_rgba_job() -> CudaJ2kStoreRgbaNativeJob {
     CudaJ2kStoreRgbaNativeJob {
         input_width0: 1,
         input_width1: 1,

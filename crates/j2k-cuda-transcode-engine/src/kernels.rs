@@ -3,8 +3,8 @@
 use std::os::raw::c_uint;
 
 use crate::{build_flags::ensure_transcode_ptx_built, error::CudaError};
-use j2k_cuda_runtime::CudaKernelSpec;
 pub(crate) use j2k_cuda_runtime::CudaLaunchGeometry;
+use j2k_cuda_runtime::{x_blocks_launch_geometry, CudaKernelSpec};
 
 const SAMPLE_THREADS: usize = 256;
 
@@ -56,20 +56,6 @@ impl CudaKernel {
 
 pub(crate) fn copy_u8_launch_geometry(len: usize) -> Option<CudaLaunchGeometry> {
     x_blocks_launch_geometry(len, 1, SAMPLE_THREADS)
-}
-
-fn x_blocks_launch_geometry(
-    work_items: usize,
-    grid_y: usize,
-    threads_per_block: usize,
-) -> Option<CudaLaunchGeometry> {
-    if threads_per_block == 0 {
-        return None;
-    }
-    let blocks = c_uint::try_from(work_items.div_ceil(threads_per_block)).ok()?;
-    let grid_y = c_uint::try_from(grid_y).ok()?;
-    let block_x = c_uint::try_from(threads_per_block).ok()?;
-    CudaLaunchGeometry::new((blocks, grid_y, 1), (block_x, 1, 1))
 }
 
 pub(crate) fn transcode_dwt53_launch_geometry(

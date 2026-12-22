@@ -22,13 +22,14 @@ mod error;
 pub use error::{CudaRuntimeFailure, CudaTranscodeError, CUDA_UNAVAILABLE};
 
 use j2k_transcode::{
-    DctGridI16ToHtj2k97CodeBlockBatch, DctGridI16ToHtj2k97CodeBlockJob, DctGridToDwt53Job,
-    DctGridToDwt97Job, DctGridToHtj2k97CodeBlockJob, DctGridToReversibleDwt53Job,
-    DctToWaveletStageAccelerator, DctToWaveletStageCounterEvent as CounterEvent,
-    DctToWaveletStageCounters, Dwt53TwoDimensional, Dwt97BatchStageTimings, Dwt97TwoDimensional,
-    Htj2k97CodeBlockOptions, PreencodedHtj2k97CompactBatch, PreencodedHtj2k97CompactBatchGroups,
-    PreencodedHtj2k97Component, PrequantizedHtj2k97Component, ReversibleDwt53FirstLevel,
-    TranscodePrecision, TranscodeStageDispatchMode, TranscodeStageError,
+    htj2k97_subband_total_bitplanes, DctGridI16ToHtj2k97CodeBlockBatch,
+    DctGridI16ToHtj2k97CodeBlockJob, DctGridToDwt53Job, DctGridToDwt97Job,
+    DctGridToHtj2k97CodeBlockJob, DctGridToReversibleDwt53Job, DctToWaveletStageAccelerator,
+    DctToWaveletStageCounterEvent as CounterEvent, DctToWaveletStageCounters, Dwt53TwoDimensional,
+    Dwt97BatchStageTimings, Dwt97TwoDimensional, Htj2k97CodeBlockOptions, J2kSubBandType,
+    PreencodedHtj2k97CompactBatch, PreencodedHtj2k97CompactBatchGroups, PreencodedHtj2k97Component,
+    PrequantizedHtj2k97Component, ReversibleDwt53FirstLevel, TranscodePrecision,
+    TranscodeStageDispatchMode, TranscodeStageError,
 };
 
 /// Default minimum component sample count before Auto mode offers a single
@@ -36,11 +37,33 @@ use j2k_transcode::{
 /// same-geometry batch gates so WSI tile-component queues are offered
 /// consistently across GPU adapters.
 const DEFAULT_AUTO_MIN_SAMPLES: usize = 224 * 224;
-const DEFAULT_AUTO_REVERSIBLE_BATCH_MIN_JOBS: usize = 32;
-const DEFAULT_AUTO_REVERSIBLE_BATCH_MIN_SAMPLES: usize = 224 * 224 * 32;
-const DEFAULT_AUTO_DWT97_BATCH_MIN_JOBS: usize = 32;
-const DEFAULT_AUTO_DWT97_BATCH_MIN_SAMPLES: usize = 224 * 224 * 32;
 const DISABLE_COMPACT_PREENCODED_ENV: &str = "J2K_CUDA_DISABLE_COMPACT_PREENCODED";
+
+/// The most coded bitplanes the CUDA HT block encoder takes, one fewer than
+/// HTJ2K allows and the native encoder takes.
+///
+/// The resident 9/7 hooks HT-encode with the `cuda_oxide_htj2k_encode` kernel
+/// in `j2k-cuda-j2k-engine` (`HT_MAX_BITPLANES`). It packs magnitude-sign values in
+/// 32 bits, so at 31 bitplanes a magnitude above 2^30 would need the mask
+/// `(1 << 32) - 1`, and the kernel refuses such jobs. The resident hooks
+/// decline options past this limit before any device work; the transcoder
+/// then quantizes on the device and HT-encodes on the CPU.
+const RESIDENT_HT_MAX_CODED_BITPLANES: u8 = 30;
+
+/// Whether the resident HT encoder takes every subband these one-level
+/// code-block options produce.
+fn resident_ht_encode_accepts(options: Htj2k97CodeBlockOptions) -> bool {
+    [
+        J2kSubBandType::LowLow,
+        J2kSubBandType::HighLow,
+        J2kSubBandType::LowHigh,
+        J2kSubBandType::HighHigh,
+    ]
+    .into_iter()
+    .all(|subband| {
+        htj2k97_subband_total_bitplanes(options, subband) <= RESIDENT_HT_MAX_CODED_BITPLANES
+    })
+}
 
 /// Optional CUDA accelerator for `j2k-transcode` transform stages.
 #[derive(Debug, Clone)]
@@ -69,7 +92,8 @@ impl CudaDctToWaveletStageAccelerator {
 
     /// Create an explicit accelerator that keeps 9/7 code-block coefficients
     /// resident and HT-encodes them on the same CUDA context before CPU
-    /// packetization.
+    /// packetization. For one-level packet input requiring 31 coded bitplanes, CUDA
+    /// quantizes the coefficients and the CPU HT-encodes the blocks.
     #[must_use]
     pub const fn new_explicit_resident_ht_encode() -> Self {
         let mut accelerator = Self::with_mode(TranscodeStageDispatchMode::Explicit, 0);
@@ -83,10 +107,14 @@ impl CudaDctToWaveletStageAccelerator {
     pub const fn for_auto() -> Self {
         let mut accelerator =
             Self::with_mode(TranscodeStageDispatchMode::Auto, DEFAULT_AUTO_MIN_SAMPLES);
-        accelerator.min_auto_reversible_batch_jobs = DEFAULT_AUTO_REVERSIBLE_BATCH_MIN_JOBS;
-        accelerator.min_auto_reversible_batch_samples = DEFAULT_AUTO_REVERSIBLE_BATCH_MIN_SAMPLES;
-        accelerator.min_auto_dwt97_batch_jobs = DEFAULT_AUTO_DWT97_BATCH_MIN_JOBS;
-        accelerator.min_auto_dwt97_batch_samples = DEFAULT_AUTO_DWT97_BATCH_MIN_SAMPLES;
+        accelerator.min_auto_reversible_batch_jobs =
+            TranscodeStageDispatchMode::DEFAULT_GPU_AUTO_BATCH_MIN_JOBS;
+        accelerator.min_auto_reversible_batch_samples =
+            TranscodeStageDispatchMode::DEFAULT_GPU_AUTO_BATCH_MIN_SAMPLES;
+        accelerator.min_auto_dwt97_batch_jobs =
+            TranscodeStageDispatchMode::DEFAULT_GPU_AUTO_BATCH_MIN_JOBS;
+        accelerator.min_auto_dwt97_batch_samples =
+            TranscodeStageDispatchMode::DEFAULT_GPU_AUTO_BATCH_MIN_SAMPLES;
         accelerator
     }
 
@@ -211,29 +239,114 @@ impl CudaDctToWaveletStageAccelerator {
         self.counters.htj2k97_codeblock_batch_dispatches()
     }
 
-    /// Map a CUDA dispatch error to the trait outcome for the current mode:
-    /// Auto recovers from recoverable errors with `Ok(None)`; Explicit and hard
-    /// kernel failures propagate as `Err`.
+    fn begin_resident_ht_batch(
+        &mut self,
+        options: Htj2k97CodeBlockOptions,
+        batches: usize,
+    ) -> bool {
+        self.last_htj2k97_required_magnitude_bounds.clear();
+        self.last_dwt97_batch_stage_timings = None;
+        if !self.resident_ht_encode || !resident_ht_encode_accepts(options) {
+            return false;
+        }
+        self.counters
+            .record(CounterEvent::Dwt97BatchAttempt, batches);
+        self.counters
+            .record(CounterEvent::Htj2k97CodeblockBatchAttempt, batches);
+        true
+    }
+
+    fn auto_declines_dwt97_batch<I>(&self, job_count: usize, dimensions: impl FnOnce() -> I) -> bool
+    where
+        I: IntoIterator<Item = (usize, usize)>,
+    {
+        self.mode.declines_batch(
+            job_count,
+            dimensions(),
+            self.min_auto_dwt97_batch_jobs,
+            self.min_auto_dwt97_batch_samples,
+        )
+    }
+
     #[cfg(feature = "cuda-runtime")]
-    fn recover<T>(&self, error: CudaTranscodeError) -> Result<Option<T>, TranscodeStageError> {
-        self.mode.recover(error, CudaTranscodeError::is_recoverable)
+    fn record_resident_ht_dispatch(
+        &mut self,
+        batches: usize,
+        ht_dispatches: usize,
+        magnitude_bounds: Vec<u8>,
+        timings: Dwt97BatchStageTimings,
+    ) {
+        self.counters
+            .record(CounterEvent::Dwt97BatchDispatch, batches);
+        self.counters
+            .record(CounterEvent::Htj2k97CodeblockBatchDispatch, ht_dispatches);
+        self.last_htj2k97_required_magnitude_bounds = magnitude_bounds;
+        self.last_dwt97_batch_stage_timings = Some(timings);
+    }
+
+    #[cfg(feature = "cuda-runtime")]
+    fn finish_dispatch<T>(
+        &mut self,
+        event: CounterEvent,
+        result: Result<T, CudaTranscodeError>,
+    ) -> Result<Option<T>, TranscodeStageError> {
+        self.mode.finish_dispatch(
+            &mut self.counters,
+            event,
+            result,
+            CudaTranscodeError::is_recoverable,
+        )
+    }
+
+    fn resident_route<I>(
+        &mut self,
+        options: Htj2k97CodeBlockOptions,
+        group_count: usize,
+        job_count: usize,
+        dimensions: impl FnOnce() -> I,
+    ) -> ResidentRoute
+    where
+        I: IntoIterator<Item = (usize, usize)>,
+    {
+        if !self.begin_resident_ht_batch(options, group_count) {
+            return ResidentRoute::Decline;
+        }
+        if job_count == 0 {
+            return ResidentRoute::Empty;
+        }
+        if self.auto_declines_dwt97_batch(job_count, dimensions) {
+            return ResidentRoute::Decline;
+        }
+        ResidentRoute::Dispatch
+    }
+
+    #[cfg(feature = "cuda-runtime")]
+    fn finish_resident_dispatch<T>(
+        &mut self,
+        group_count: usize,
+        dispatch_count: Option<usize>,
+        result: Result<(T, Vec<u8>, Dwt97BatchStageTimings), CudaTranscodeError>,
+    ) -> Result<Option<T>, TranscodeStageError> {
+        match result {
+            Ok((output, required_magnitude_bounds, timings)) => {
+                self.record_resident_ht_dispatch(
+                    group_count,
+                    dispatch_count.unwrap_or(timings.ht_codeblock_dispatches),
+                    required_magnitude_bounds,
+                    timings,
+                );
+                Ok(Some(output))
+            }
+            Err(error) => self.mode.recover(error, CudaTranscodeError::is_recoverable),
+        }
     }
 }
 
-fn total_samples<'a, J: 'a>(jobs: &'a [J], dimensions: impl Fn(&'a J) -> (usize, usize)) -> usize {
-    jobs.iter()
-        .map(dimensions)
-        .fold(0usize, |total, (width, height)| {
-            total.saturating_add(width.saturating_mul(height))
-        })
-}
-
-fn htj2k97_i16_codeblock_batch_group_total_samples(
-    groups: &[DctGridI16ToHtj2k97CodeBlockBatch<'_, '_>],
-) -> usize {
-    groups.iter().fold(0usize, |total, group| {
-        total.saturating_add(total_samples(group.jobs, |job| (job.width, job.height)))
-    })
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResidentRoute {
+    Empty,
+    Decline,
+    Dispatch,
 }
 
 impl Default for CudaDctToWaveletStageAccelerator {
@@ -298,14 +411,8 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
 
         #[cfg(feature = "cuda-runtime")]
         {
-            match cuda::dispatch_reversible_dwt53(self.cuda_session(), job) {
-                Ok(output) => {
-                    self.counters
-                        .record(CounterEvent::ReversibleDwt53Dispatch, 1);
-                    Ok(Some(output))
-                }
-                Err(error) => self.recover(error),
-            }
+            let result = cuda::dispatch_reversible_dwt53(self.cuda_session(), job);
+            self.finish_dispatch(CounterEvent::ReversibleDwt53Dispatch, result)
         }
     }
 
@@ -319,11 +426,12 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
         if jobs.is_empty() {
             return Ok(Some(Vec::new()));
         }
-        if self.mode.is_auto()
-            && (jobs.len() < self.min_auto_reversible_batch_jobs
-                || total_samples(jobs, |job| (job.width, job.height))
-                    < self.min_auto_reversible_batch_samples)
-        {
+        if self.mode.declines_batch(
+            jobs.len(),
+            jobs.iter().map(|job| (job.width, job.height)),
+            self.min_auto_reversible_batch_jobs,
+            self.min_auto_reversible_batch_samples,
+        ) {
             return Ok(None);
         }
 
@@ -335,14 +443,8 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
 
         #[cfg(feature = "cuda-runtime")]
         {
-            match cuda::dispatch_reversible_dwt53_batch(self.cuda_session(), jobs) {
-                Ok(output) => {
-                    self.counters
-                        .record(CounterEvent::ReversibleDwt53BatchDispatch, 1);
-                    Ok(Some(output))
-                }
-                Err(error) => self.recover(error),
-            }
+            let result = cuda::dispatch_reversible_dwt53_batch(self.cuda_session(), jobs);
+            self.finish_dispatch(CounterEvent::ReversibleDwt53BatchDispatch, result)
         }
     }
 
@@ -364,13 +466,7 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
 
         #[cfg(feature = "cuda-runtime")]
         {
-            match cuda::dispatch_dwt53(job) {
-                Ok(output) => {
-                    self.counters.record(CounterEvent::Dwt53Dispatch, 1);
-                    Ok(Some(output))
-                }
-                Err(error) => self.recover(error),
-            }
+            self.finish_dispatch(CounterEvent::Dwt53Dispatch, cuda::dispatch_dwt53(job))
         }
     }
 
@@ -392,13 +488,8 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
 
         #[cfg(feature = "cuda-runtime")]
         {
-            match cuda::dispatch_dwt97(self.cuda_session(), job) {
-                Ok(output) => {
-                    self.counters.record(CounterEvent::Dwt97Dispatch, 1);
-                    Ok(Some(output))
-                }
-                Err(error) => self.recover(error),
-            }
+            let result = cuda::dispatch_dwt97(self.cuda_session(), job);
+            self.finish_dispatch(CounterEvent::Dwt97Dispatch, result)
         }
     }
 
@@ -412,11 +503,9 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
         if jobs.is_empty() {
             return Ok(Some(Vec::new()));
         }
-        if self.mode.is_auto()
-            && (jobs.len() < self.min_auto_dwt97_batch_jobs
-                || total_samples(jobs, |job| (job.width, job.height))
-                    < self.min_auto_dwt97_batch_samples)
-        {
+        if self.auto_declines_dwt97_batch(jobs.len(), || {
+            jobs.iter().map(|job| (job.width, job.height))
+        }) {
             return Ok(None);
         }
 
@@ -434,7 +523,7 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
                     self.last_dwt97_batch_stage_timings = Some(timings);
                     Ok(Some(output))
                 }
-                Err(error) => self.recover(error),
+                Err(error) => self.mode.recover(error, CudaTranscodeError::is_recoverable),
             }
         }
     }
@@ -454,11 +543,9 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
         if jobs.is_empty() {
             return Ok(Some(Vec::new()));
         }
-        if self.mode.is_auto()
-            && (jobs.len() < self.min_auto_dwt97_batch_jobs
-                || total_samples(jobs, |job| (job.width, job.height))
-                    < self.min_auto_dwt97_batch_samples)
-        {
+        if self.auto_declines_dwt97_batch(jobs.len(), || {
+            jobs.iter().map(|job| (job.width, job.height))
+        }) {
             return Ok(None);
         }
 
@@ -478,7 +565,7 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
                     self.last_dwt97_batch_stage_timings = Some(timings);
                     Ok(Some(output))
                 }
-                Err(error) => self.recover(error),
+                Err(error) => self.mode.recover(error, CudaTranscodeError::is_recoverable),
             }
         }
     }
@@ -488,25 +575,12 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
         jobs: &[DctGridToHtj2k97CodeBlockJob<'_>],
         options: Htj2k97CodeBlockOptions,
     ) -> Result<Option<Vec<PreencodedHtj2k97Component>>, TranscodeStageError> {
-        self.last_htj2k97_required_magnitude_bounds.clear();
-        if !self.resident_ht_encode {
-            return Ok(None);
-        }
-
-        self.counters.record(CounterEvent::Dwt97BatchAttempt, 1);
-        self.counters
-            .record(CounterEvent::Htj2k97CodeblockBatchAttempt, 1);
-        self.last_dwt97_batch_stage_timings = None;
-
-        if jobs.is_empty() {
-            return Ok(Some(Vec::new()));
-        }
-        if self.mode.is_auto()
-            && (jobs.len() < self.min_auto_dwt97_batch_jobs
-                || total_samples(jobs, |job| (job.width, job.height))
-                    < self.min_auto_dwt97_batch_samples)
-        {
-            return Ok(None);
+        match self.resident_route(options, 1, jobs.len(), || {
+            jobs.iter().map(|job| (job.width, job.height))
+        }) {
+            ResidentRoute::Empty => return Ok(Some(Vec::new())),
+            ResidentRoute::Decline => return Ok(None),
+            ResidentRoute::Dispatch => {}
         }
 
         #[cfg(not(feature = "cuda-runtime"))]
@@ -517,17 +591,9 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
 
         #[cfg(feature = "cuda-runtime")]
         {
-            match cuda::dispatch_htj2k97_preencoded_batch(self.cuda_session(), jobs, options) {
-                Ok((output, required_magnitude_bounds, timings)) => {
-                    self.counters.record(CounterEvent::Dwt97BatchDispatch, 1);
-                    self.counters
-                        .record(CounterEvent::Htj2k97CodeblockBatchDispatch, 1);
-                    self.last_dwt97_batch_stage_timings = Some(timings);
-                    self.last_htj2k97_required_magnitude_bounds = required_magnitude_bounds;
-                    Ok(Some(output))
-                }
-                Err(error) => self.recover(error),
-            }
+            let result =
+                cuda::dispatch_htj2k97_preencoded_batch(self.cuda_session(), jobs, options);
+            self.finish_resident_dispatch(1, Some(1), result)
         }
     }
 
@@ -536,25 +602,12 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
         jobs: &[DctGridI16ToHtj2k97CodeBlockJob<'_>],
         options: Htj2k97CodeBlockOptions,
     ) -> Result<Option<Vec<PreencodedHtj2k97Component>>, TranscodeStageError> {
-        self.last_htj2k97_required_magnitude_bounds.clear();
-        if !self.resident_ht_encode {
-            return Ok(None);
-        }
-
-        self.counters.record(CounterEvent::Dwt97BatchAttempt, 1);
-        self.counters
-            .record(CounterEvent::Htj2k97CodeblockBatchAttempt, 1);
-        self.last_dwt97_batch_stage_timings = None;
-
-        if jobs.is_empty() {
-            return Ok(Some(Vec::new()));
-        }
-        if self.mode.is_auto()
-            && (jobs.len() < self.min_auto_dwt97_batch_jobs
-                || total_samples(jobs, |job| (job.width, job.height))
-                    < self.min_auto_dwt97_batch_samples)
-        {
-            return Ok(None);
+        match self.resident_route(options, 1, jobs.len(), || {
+            jobs.iter().map(|job| (job.width, job.height))
+        }) {
+            ResidentRoute::Empty => return Ok(Some(Vec::new())),
+            ResidentRoute::Decline => return Ok(None),
+            ResidentRoute::Dispatch => {}
         }
 
         #[cfg(not(feature = "cuda-runtime"))]
@@ -565,17 +618,9 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
 
         #[cfg(feature = "cuda-runtime")]
         {
-            match cuda::dispatch_htj2k97_preencoded_i16_batch(self.cuda_session(), jobs, options) {
-                Ok((output, required_magnitude_bounds, timings)) => {
-                    self.counters.record(CounterEvent::Dwt97BatchDispatch, 1);
-                    self.counters
-                        .record(CounterEvent::Htj2k97CodeblockBatchDispatch, 1);
-                    self.last_dwt97_batch_stage_timings = Some(timings);
-                    self.last_htj2k97_required_magnitude_bounds = required_magnitude_bounds;
-                    Ok(Some(output))
-                }
-                Err(error) => self.recover(error),
-            }
+            let result =
+                cuda::dispatch_htj2k97_preencoded_i16_batch(self.cuda_session(), jobs, options);
+            self.finish_resident_dispatch(1, Some(1), result)
         }
     }
 
@@ -584,28 +629,17 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
         jobs: &[DctGridI16ToHtj2k97CodeBlockJob<'_>],
         options: Htj2k97CodeBlockOptions,
     ) -> Result<Option<PreencodedHtj2k97CompactBatch>, TranscodeStageError> {
-        self.last_htj2k97_required_magnitude_bounds.clear();
-        if !self.resident_ht_encode {
-            return Ok(None);
-        }
-
-        self.counters.record(CounterEvent::Dwt97BatchAttempt, 1);
-        self.counters
-            .record(CounterEvent::Htj2k97CodeblockBatchAttempt, 1);
-        self.last_dwt97_batch_stage_timings = None;
-
-        if jobs.is_empty() {
-            return Ok(Some(PreencodedHtj2k97CompactBatch {
-                payload: Vec::new(),
-                components: Vec::new(),
-            }));
-        }
-        if self.mode.is_auto()
-            && (jobs.len() < self.min_auto_dwt97_batch_jobs
-                || total_samples(jobs, |job| (job.width, job.height))
-                    < self.min_auto_dwt97_batch_samples)
-        {
-            return Ok(None);
+        match self.resident_route(options, 1, jobs.len(), || {
+            jobs.iter().map(|job| (job.width, job.height))
+        }) {
+            ResidentRoute::Empty => {
+                return Ok(Some(PreencodedHtj2k97CompactBatch {
+                    payload: Vec::new(),
+                    components: Vec::new(),
+                }))
+            }
+            ResidentRoute::Decline => return Ok(None),
+            ResidentRoute::Dispatch => {}
         }
 
         #[cfg(not(feature = "cuda-runtime"))]
@@ -616,21 +650,12 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
 
         #[cfg(feature = "cuda-runtime")]
         {
-            match cuda::dispatch_htj2k97_compact_preencoded_i16_batch(
+            let result = cuda::dispatch_htj2k97_compact_preencoded_i16_batch(
                 self.cuda_session(),
                 jobs,
                 options,
-            ) {
-                Ok((output, required_magnitude_bounds, timings)) => {
-                    self.counters.record(CounterEvent::Dwt97BatchDispatch, 1);
-                    self.counters
-                        .record(CounterEvent::Htj2k97CodeblockBatchDispatch, 1);
-                    self.last_dwt97_batch_stage_timings = Some(timings);
-                    self.last_htj2k97_required_magnitude_bounds = required_magnitude_bounds;
-                    Ok(Some(output))
-                }
-                Err(error) => self.recover(error),
-            }
+            );
+            self.finish_resident_dispatch(1, Some(1), result)
         }
     }
 
@@ -639,27 +664,15 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
         groups: &[DctGridI16ToHtj2k97CodeBlockBatch<'_, '_>],
         options: Htj2k97CodeBlockOptions,
     ) -> Result<Option<Vec<Vec<PreencodedHtj2k97Component>>>, TranscodeStageError> {
-        self.last_htj2k97_required_magnitude_bounds.clear();
-        if !self.resident_ht_encode {
-            return Ok(None);
-        }
-
-        self.counters
-            .record(CounterEvent::Dwt97BatchAttempt, groups.len());
-        self.counters
-            .record(CounterEvent::Htj2k97CodeblockBatchAttempt, groups.len());
-        self.last_dwt97_batch_stage_timings = None;
-
-        if groups.is_empty() {
-            return Ok(Some(Vec::new()));
-        }
         let total_jobs = groups.iter().map(|group| group.jobs.len()).sum::<usize>();
-        if self.mode.is_auto()
-            && (total_jobs < self.min_auto_dwt97_batch_jobs
-                || htj2k97_i16_codeblock_batch_group_total_samples(groups)
-                    < self.min_auto_dwt97_batch_samples)
-        {
-            return Ok(None);
+        match self.resident_route(options, groups.len(), total_jobs, || {
+            groups
+                .iter()
+                .flat_map(|group| group.jobs.iter().map(|job| (job.width, job.height)))
+        }) {
+            ResidentRoute::Empty => return Ok(Some(Vec::new())),
+            ResidentRoute::Decline => return Ok(None),
+            ResidentRoute::Dispatch => {}
         }
 
         #[cfg(not(feature = "cuda-runtime"))]
@@ -670,24 +683,12 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
 
         #[cfg(feature = "cuda-runtime")]
         {
-            match cuda::dispatch_htj2k97_preencoded_i16_batch_groups(
+            let result = cuda::dispatch_htj2k97_preencoded_i16_batch_groups(
                 self.cuda_session(),
                 groups,
                 options,
-            ) {
-                Ok((output, required_magnitude_bounds, timings)) => {
-                    self.counters
-                        .record(CounterEvent::Dwt97BatchDispatch, groups.len());
-                    self.counters.record(
-                        CounterEvent::Htj2k97CodeblockBatchDispatch,
-                        timings.ht_codeblock_dispatches,
-                    );
-                    self.last_dwt97_batch_stage_timings = Some(timings);
-                    self.last_htj2k97_required_magnitude_bounds = required_magnitude_bounds;
-                    Ok(Some(output))
-                }
-                Err(error) => self.recover(error),
-            }
+            );
+            self.finish_resident_dispatch(groups.len(), None, result)
         }
     }
 
@@ -696,30 +697,20 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
         groups: &[DctGridI16ToHtj2k97CodeBlockBatch<'_, '_>],
         options: Htj2k97CodeBlockOptions,
     ) -> Result<Option<PreencodedHtj2k97CompactBatchGroups>, TranscodeStageError> {
-        self.last_htj2k97_required_magnitude_bounds.clear();
-        if !self.resident_ht_encode {
-            return Ok(None);
-        }
-
-        self.counters
-            .record(CounterEvent::Dwt97BatchAttempt, groups.len());
-        self.counters
-            .record(CounterEvent::Htj2k97CodeblockBatchAttempt, groups.len());
-        self.last_dwt97_batch_stage_timings = None;
-
-        if groups.is_empty() {
-            return Ok(Some(PreencodedHtj2k97CompactBatchGroups {
-                payload: Vec::new(),
-                groups: Vec::new(),
-            }));
-        }
         let total_jobs = groups.iter().map(|group| group.jobs.len()).sum::<usize>();
-        if self.mode.is_auto()
-            && (total_jobs < self.min_auto_dwt97_batch_jobs
-                || htj2k97_i16_codeblock_batch_group_total_samples(groups)
-                    < self.min_auto_dwt97_batch_samples)
-        {
-            return Ok(None);
+        match self.resident_route(options, groups.len(), total_jobs, || {
+            groups
+                .iter()
+                .flat_map(|group| group.jobs.iter().map(|job| (job.width, job.height)))
+        }) {
+            ResidentRoute::Empty => {
+                return Ok(Some(PreencodedHtj2k97CompactBatchGroups {
+                    payload: Vec::new(),
+                    groups: Vec::new(),
+                }))
+            }
+            ResidentRoute::Decline => return Ok(None),
+            ResidentRoute::Dispatch => {}
         }
 
         #[cfg(not(feature = "cuda-runtime"))]
@@ -730,24 +721,12 @@ impl DctToWaveletStageAccelerator for CudaDctToWaveletStageAccelerator {
 
         #[cfg(feature = "cuda-runtime")]
         {
-            match cuda::dispatch_htj2k97_compact_preencoded_i16_batch_groups(
+            let result = cuda::dispatch_htj2k97_compact_preencoded_i16_batch_groups(
                 self.cuda_session(),
                 groups,
                 options,
-            ) {
-                Ok((output, required_magnitude_bounds, timings)) => {
-                    self.counters
-                        .record(CounterEvent::Dwt97BatchDispatch, groups.len());
-                    self.counters.record(
-                        CounterEvent::Htj2k97CodeblockBatchDispatch,
-                        timings.ht_codeblock_dispatches,
-                    );
-                    self.last_dwt97_batch_stage_timings = Some(timings);
-                    self.last_htj2k97_required_magnitude_bounds = required_magnitude_bounds;
-                    Ok(Some(output))
-                }
-                Err(error) => self.recover(error),
-            }
+            );
+            self.finish_resident_dispatch(groups.len(), None, result)
         }
     }
 
@@ -919,5 +898,101 @@ mod tests {
         assert_eq!(accelerator.dwt97_batch_dispatches(), 0);
         assert_eq!(accelerator.htj2k97_codeblock_batch_attempts(), 1);
         assert_eq!(accelerator.htj2k97_codeblock_batch_dispatches(), 0);
+    }
+
+    /// The scale at which one-level options first need `bitplanes`.
+    fn options_needing(bitplanes: u8) -> Htj2k97CodeBlockOptions {
+        let mut options = test_htj2k97_codeblock_options();
+        while !resident_ht_encode_needs(options, bitplanes) {
+            options.irreversible_quantization_scale *= 0.5;
+        }
+        options
+    }
+
+    fn resident_ht_encode_needs(options: Htj2k97CodeBlockOptions, bitplanes: u8) -> bool {
+        [
+            J2kSubBandType::LowLow,
+            J2kSubBandType::HighLow,
+            J2kSubBandType::LowHigh,
+            J2kSubBandType::HighHigh,
+        ]
+        .into_iter()
+        .map(|subband| htj2k97_subband_total_bitplanes(options, subband))
+        .max()
+        .is_some_and(|most| most >= bitplanes)
+    }
+
+    /// Options the shared validator accepts but the CUDA HT kernel cannot
+    /// encode (31 bitplanes) are declined by every resident hook before any
+    /// device work, even on an explicit accelerator, so the transcoder
+    /// offers the device quantize hook instead. Options within the kernel's
+    /// limit are not declined.
+    #[test]
+    fn resident_hooks_decline_options_past_the_kernel_bitplane_limit() {
+        let beyond = options_needing(RESIDENT_HT_MAX_CODED_BITPLANES + 1);
+        let within = options_needing(RESIDENT_HT_MAX_CODED_BITPLANES);
+        assert!(j2k_transcode::validate_htj2k97_codeblock_options(beyond).is_ok());
+        assert!(!resident_ht_encode_accepts(beyond));
+        assert!(resident_ht_encode_accepts(within));
+
+        let i16_blocks = vec![[0i16; 64]];
+        let i16_job = DctGridI16ToHtj2k97CodeBlockJob {
+            dequantized_blocks: &i16_blocks,
+            block_cols: 1,
+            block_rows: 1,
+            width: 8,
+            height: 8,
+            x_rsiz: 1,
+            y_rsiz: 1,
+        };
+        let f64_blocks = vec![[[0.0f64; 8]; 8]];
+        let f64_job = DctGridToHtj2k97CodeBlockJob {
+            blocks: &f64_blocks,
+            block_cols: 1,
+            block_rows: 1,
+            width: 8,
+            height: 8,
+            x_rsiz: 1,
+            y_rsiz: 1,
+        };
+        let jobs = [i16_job];
+        let groups = [DctGridI16ToHtj2k97CodeBlockBatch { jobs: &jobs }];
+
+        let mut accelerator = CudaDctToWaveletStageAccelerator::new_explicit_resident_ht_encode();
+        accelerator.last_dwt97_batch_stage_timings = Some(Dwt97BatchStageTimings::default());
+        assert!(matches!(
+            accelerator.dct_grid_to_htj2k97_preencoded_batch(&[f64_job], beyond),
+            Ok(None)
+        ));
+        assert!(accelerator.last_dwt97_batch_stage_timings().is_none());
+        assert!(matches!(
+            accelerator.dct_grid_i16_to_htj2k97_preencoded_batch(&jobs, beyond),
+            Ok(None)
+        ));
+        assert!(matches!(
+            accelerator.dct_grid_i16_to_htj2k97_compact_preencoded_batch(&jobs, beyond),
+            Ok(None)
+        ));
+        assert!(matches!(
+            accelerator.dct_grid_i16_to_htj2k97_preencoded_batch_groups(&groups, beyond),
+            Ok(None)
+        ));
+        assert!(matches!(
+            accelerator.dct_grid_i16_to_htj2k97_compact_preencoded_batch_groups(&groups, beyond),
+            Ok(None)
+        ));
+        assert_eq!(accelerator.htj2k97_codeblock_batch_attempts(), 0);
+
+        // Within the limit the hooks are not declined: without the runtime
+        // the explicit accelerator reports the missing device instead.
+        let within_result = accelerator.dct_grid_i16_to_htj2k97_preencoded_batch(&jobs, within);
+        #[cfg(not(feature = "cuda-runtime"))]
+        assert!(matches!(
+            within_result,
+            Err(TranscodeStageError::DeviceUnavailable)
+        ));
+        #[cfg(feature = "cuda-runtime")]
+        assert!(!matches!(within_result, Ok(None)));
+        assert_eq!(accelerator.htj2k97_codeblock_batch_attempts(), 1);
     }
 }

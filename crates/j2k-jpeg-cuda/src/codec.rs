@@ -3,7 +3,7 @@
 use j2k_core::{
     checked_surface_len, submit_ready_device, BackendRequest, Downscale, ImageCodec, PixelFormat,
     ReadySubmission, Rect, TileBatchDecodeDevice, TileBatchDecodeManyDevice, TileBatchDecodeSubmit,
-    TileRegionScaledDeviceDecodeRequest, DEFAULT_MAX_HOST_ALLOCATION_BYTES,
+    DEFAULT_MAX_HOST_ALLOCATION_BYTES,
 };
 #[cfg(feature = "cuda-runtime")]
 use j2k_cuda_runtime::CudaDeviceBuffer;
@@ -14,7 +14,7 @@ use j2k_jpeg::{
     JpegResolvedDecodePath, ScratchPool as CpuScratchPool, Warning as CpuWarning,
 };
 
-use crate::allocation::{try_collect_results_exact, try_vec_filled};
+use crate::allocation::HostPhaseBudget;
 use crate::batch::CudaJpegBatch;
 use crate::owned_decode::decode_owned_cuda_rgb8_from_decoder;
 #[cfg(feature = "cuda-runtime")]
@@ -36,6 +36,24 @@ struct RegionScaledSurfaceRequest<'a> {
     fmt: PixelFormat,
     roi: Rect,
     scale: Downscale,
+    backend: BackendRequest,
+}
+
+#[derive(Clone, Copy)]
+enum TileSubmitOperation {
+    Full,
+    Region(Rect),
+    Scaled(Downscale),
+    RegionScaled(Rect, Downscale),
+}
+
+struct TileSubmitRequest<'a> {
+    ctx: &'a mut CpuDecoderContext,
+    session: &'a mut CudaSession,
+    pool: &'a mut CpuScratchPool,
+    input: &'a [u8],
+    fmt: PixelFormat,
+    operation: TileSubmitOperation,
     backend: BackendRequest,
 }
 
@@ -320,6 +338,44 @@ impl Codec {
         )?;
         wrap_surface(out, dims, fmt, backend, session)
     }
+
+    fn submit_tile_op(
+        request: TileSubmitRequest<'_>,
+    ) -> Result<ReadySubmission<Surface, Error>, Error> {
+        let TileSubmitRequest {
+            ctx,
+            session,
+            pool,
+            input,
+            fmt,
+            operation,
+            backend,
+        } = request;
+        validate_surface_request(backend)?;
+        Ok(submit_ready_device(session, |session| match operation {
+            TileSubmitOperation::Full => {
+                Self::decode_tile_to_surface_impl(ctx, session, pool, input, fmt, backend)
+            }
+            TileSubmitOperation::Region(roi) => Self::decode_tile_region_to_surface_impl(
+                ctx, session, pool, input, fmt, roi, backend,
+            ),
+            TileSubmitOperation::Scaled(scale) => Self::decode_tile_scaled_to_surface_impl(
+                ctx, session, pool, input, fmt, scale, backend,
+            ),
+            TileSubmitOperation::RegionScaled(roi, scale) => {
+                Self::decode_tile_region_scaled_to_surface_impl(RegionScaledSurfaceRequest {
+                    ctx,
+                    session,
+                    pool,
+                    input,
+                    fmt,
+                    roi,
+                    scale,
+                    backend,
+                })
+            }
+        }))
+    }
 }
 
 fn allocate_cpu_surface(dims: (u32, u32), fmt: PixelFormat) -> Result<(Vec<u8>, usize), Error> {
@@ -330,7 +386,7 @@ fn allocate_cpu_surface(dims: (u32, u32), fmt: PixelFormat) -> Result<(Vec<u8>, 
         "JPEG CUDA CPU fallback surface",
     )?;
     Ok((
-        try_vec_filled(len, 0u8, "JPEG CUDA CPU fallback surface")?,
+        HostPhaseBudget::new("JPEG CUDA CPU fallback surface").try_vec_filled(len, 0u8)?,
         stride,
     ))
 }
@@ -342,77 +398,13 @@ impl TileBatchDecodeSubmit for Codec {
     type DeviceSurface = Surface;
     type SubmittedSurface = ReadySubmission<Surface, Error>;
 
-    fn submit_tile_to_device(
-        ctx: &mut Self::Context,
-        session: &mut Self::Session,
-        pool: &mut Self::Pool,
-        input: &[u8],
-        fmt: PixelFormat,
-        backend: BackendRequest,
-    ) -> Result<Self::SubmittedSurface, Self::Error> {
-        validate_surface_request(backend)?;
-        Ok(submit_ready_device(session, |session| {
-            Self::decode_tile_to_surface_impl(ctx, session, pool, input, fmt, backend)
-        }))
-    }
-
-    fn submit_tile_region_to_device(
-        ctx: &mut Self::Context,
-        session: &mut Self::Session,
-        pool: &mut Self::Pool,
-        input: &[u8],
-        fmt: PixelFormat,
-        roi: Rect,
-        backend: BackendRequest,
-    ) -> Result<Self::SubmittedSurface, Self::Error> {
-        validate_surface_request(backend)?;
-        Ok(submit_ready_device(session, |session| {
-            Self::decode_tile_region_to_surface_impl(ctx, session, pool, input, fmt, roi, backend)
-        }))
-    }
-
-    fn submit_tile_scaled_to_device(
-        ctx: &mut Self::Context,
-        session: &mut Self::Session,
-        pool: &mut Self::Pool,
-        input: &[u8],
-        fmt: PixelFormat,
-        scale: Downscale,
-        backend: BackendRequest,
-    ) -> Result<Self::SubmittedSurface, Self::Error> {
-        validate_surface_request(backend)?;
-        Ok(submit_ready_device(session, |session| {
-            Self::decode_tile_scaled_to_surface_impl(ctx, session, pool, input, fmt, scale, backend)
-        }))
-    }
-
-    fn submit_tile_region_scaled_to_device(
-        ctx: &mut Self::Context,
-        session: &mut Self::Session,
-        pool: &mut Self::Pool,
-        request: TileRegionScaledDeviceDecodeRequest<'_>,
-    ) -> Result<Self::SubmittedSurface, Self::Error> {
-        let TileRegionScaledDeviceDecodeRequest {
-            input,
-            fmt,
-            roi,
-            scale,
-            backend,
-        } = request;
-        validate_surface_request(backend)?;
-        Ok(submit_ready_device(session, |session| {
-            Self::decode_tile_region_scaled_to_surface_impl(RegionScaledSurfaceRequest {
-                ctx,
-                session,
-                pool,
-                input,
-                fmt,
-                roi,
-                scale,
-                backend,
-            })
-        }))
-    }
+    j2k_core::forward_tile_submit_methods!(
+        |ctx, session, pool, input, fmt, backend, operation| Self::submit_tile_op(TileSubmitRequest { ctx, session, pool, input, fmt, operation, backend });
+        full = TileSubmitOperation::Full,
+        region = TileSubmitOperation::Region,
+        scaled = TileSubmitOperation::Scaled,
+        region_scaled = TileSubmitOperation::RegionScaled,
+    );
 }
 
 #[doc(hidden)]
@@ -435,11 +427,10 @@ impl TileBatchDecodeManyDevice for Codec {
     ) -> Result<Vec<Self::DeviceSurface>, Self::Error> {
         let mut session = CudaSession::default();
         validate_surface_request(backend)?;
-        try_collect_results_exact(
+        HostPhaseBudget::new("CUDA JPEG decode batch surfaces").try_collect_results_exact(
             inputs.iter().map(|input| {
                 Self::decode_tile_to_surface_impl(ctx, &mut session, pool, input, fmt, backend)
             }),
-            "CUDA JPEG decode batch surfaces",
         )
     }
 }

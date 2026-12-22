@@ -4,38 +4,10 @@ use super::abi::{
     CudaClassicKernelJob, CudaClassicKernelSegment, CudaClassicKernelTables, CudaClassicStatus,
 };
 use j2k_core::accelerator::GpuAbi;
-use std::mem::{offset_of, size_of};
-
-macro_rules! prove_gpu_abi_layout {
-    ($ty:ty, $offset:expr;) => {
-        let _: [(); size_of::<$ty>()] = [(); $offset];
-    };
-    ($ty:ty, $offset:expr; $field:ident: $field_ty:ty $(, $rest:ident: $rest_ty:ty)*) => {
-        let _: [(); offset_of!($ty, $field)] = [(); $offset];
-        prove_gpu_abi_layout!($ty, $offset + size_of::<$field_ty>(); $($rest: $rest_ty),*);
-    };
-}
-
-macro_rules! impl_gpu_abi {
-    ($($ty:ty { $first:ident: $first_ty:ty $(, $field:ident: $field_ty:ty)* $(,)? }),+ $(,)?) => {
-        $(
-            const _: () = {
-                fn assert_field_types(value: &$ty) {
-                    let _: &$first_ty = &value.$first;
-                    $(let _: &$field_ty = &value.$field;)*
-                }
-                let _ = assert_field_types;
-                prove_gpu_abi_layout!($ty, 0; $first: $first_ty $(, $field: $field_ty)*);
-            };
-
-            // SAFETY: compile-time offsets prove a padding-free repr(C)
-            // representation composed solely of initialized numeric fields.
-            unsafe impl GpuAbi for $ty {
-                const NAME: &'static str = stringify!($ty);
-            }
-        )+
-    };
-}
+#[cfg(test)]
+use std::mem::offset_of;
+#[cfg(test)]
+use std::mem::size_of;
 
 impl_gpu_abi! {
     CudaClassicKernelJob {

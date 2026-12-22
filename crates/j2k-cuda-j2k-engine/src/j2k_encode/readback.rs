@@ -121,135 +121,58 @@ impl CudaJ2kDeinterleavedComponents {
     }
 }
 
-impl CudaDwt53Output {
-    /// Transformed coefficients downloaded to host memory.
-    pub fn transformed(&self) -> &[f32] {
-        &self.transformed
-    }
-
-    /// Per-level DWT shapes.
-    pub fn levels(&self) -> &[CudaDwt53LevelShape] {
-        &self.levels
-    }
-
-    /// Dimensions of the final low-low band.
-    pub fn ll_dimensions(&self) -> (u32, u32) {
-        (self.ll_width, self.ll_height)
-    }
-
-    /// CUDA execution counters for the transform.
-    pub fn execution(&self) -> CudaExecutionStats {
-        self.execution
-    }
+pub(super) fn download_dwt_coefficients(
+    buffer: &CudaDeviceBuffer,
+    sample_count: usize,
+    budget: &mut HostPhaseBudget,
+) -> Result<Vec<f32>, CudaError> {
+    let mut transformed = budget.try_vec_filled(sample_count, 0f32)?;
+    buffer.copy_to_host(f32_slice_as_bytes_mut(&mut transformed))?;
+    Ok(transformed)
 }
 
-impl CudaResidentDwt53Output {
-    /// Resident component-major transformed coefficient buffer.
-    pub fn buffer(&self) -> &CudaDeviceBuffer {
-        &self.buffer
-    }
-
-    /// Transformed coefficient count.
-    pub fn sample_count(&self) -> usize {
-        self.sample_count
-    }
-
-    /// Download transformed coefficients into host memory.
-    pub fn download_transformed(&self) -> Result<Vec<f32>, CudaError> {
-        let mut host_budget = HostPhaseBudget::new("CUDA forward 5/3 DWT readback");
-        self.download_transformed_with_budget(&mut host_budget)
-    }
-
-    pub(super) fn download_transformed_with_budget(
-        &self,
-        host_budget: &mut HostPhaseBudget,
-    ) -> Result<Vec<f32>, CudaError> {
-        let mut transformed = host_budget.try_vec_filled(self.sample_count, 0f32)?;
-        self.buffer
-            .copy_to_host(f32_slice_as_bytes_mut(&mut transformed))?;
-        Ok(transformed)
-    }
-
-    /// Per-level DWT shapes.
-    pub fn levels(&self) -> &[CudaDwt53LevelShape] {
-        &self.levels
-    }
-
-    /// Dimensions of the final low-low band.
-    pub fn ll_dimensions(&self) -> (u32, u32) {
-        (self.ll_width, self.ll_height)
-    }
-
-    /// CUDA execution counters for the transform.
-    pub fn execution(&self) -> CudaExecutionStats {
-        self.execution
-    }
+macro_rules! impl_dwt_output_accessors {
+    ($($output:ty),+ $(,)?) => {$(
+        impl $output {
+            /// Transformed coefficients downloaded to host memory.
+            pub fn transformed(&self) -> &[f32] { &self.transformed }
+            /// Per-level DWT shapes.
+            pub fn levels(&self) -> &[CudaDwt53LevelShape] { &self.levels }
+            /// Dimensions of the final low-low band.
+            pub fn ll_dimensions(&self) -> (u32, u32) { (self.ll_width, self.ll_height) }
+            /// CUDA execution counters for the transform.
+            pub fn execution(&self) -> CudaExecutionStats { self.execution }
+        }
+    )+};
 }
 
-impl CudaDwt97Output {
-    /// Transformed coefficients downloaded to host memory.
-    pub fn transformed(&self) -> &[f32] {
-        &self.transformed
-    }
-
-    /// Per-level DWT shapes.
-    pub fn levels(&self) -> &[CudaDwt53LevelShape] {
-        &self.levels
-    }
-
-    /// Dimensions of the final low-low band.
-    pub fn ll_dimensions(&self) -> (u32, u32) {
-        (self.ll_width, self.ll_height)
-    }
-
-    /// CUDA execution counters for the transform.
-    pub fn execution(&self) -> CudaExecutionStats {
-        self.execution
-    }
+macro_rules! impl_resident_dwt_output_accessors {
+    ($($output:ty => $phase:literal),+ $(,)?) => {$(
+        impl $output {
+            /// Resident component-major transformed coefficient buffer.
+            pub fn buffer(&self) -> &CudaDeviceBuffer { &self.buffer }
+            /// Transformed coefficient count.
+            pub fn sample_count(&self) -> usize { self.sample_count }
+            /// Download transformed coefficients into host memory.
+            pub fn download_transformed(&self) -> Result<Vec<f32>, CudaError> {
+                let mut budget = HostPhaseBudget::new($phase);
+                download_dwt_coefficients(&self.buffer, self.sample_count, &mut budget)
+            }
+            /// Per-level DWT shapes.
+            pub fn levels(&self) -> &[CudaDwt53LevelShape] { &self.levels }
+            /// Dimensions of the final low-low band.
+            pub fn ll_dimensions(&self) -> (u32, u32) { (self.ll_width, self.ll_height) }
+            /// CUDA execution counters for the transform.
+            pub fn execution(&self) -> CudaExecutionStats { self.execution }
+        }
+    )+};
 }
 
-impl CudaResidentDwt97Output {
-    /// Resident component-major transformed coefficient buffer.
-    pub fn buffer(&self) -> &CudaDeviceBuffer {
-        &self.buffer
-    }
-
-    /// Transformed coefficient count.
-    pub fn sample_count(&self) -> usize {
-        self.sample_count
-    }
-
-    /// Download transformed coefficients into host memory.
-    pub fn download_transformed(&self) -> Result<Vec<f32>, CudaError> {
-        let mut host_budget = HostPhaseBudget::new("CUDA forward 9/7 DWT readback");
-        self.download_transformed_with_budget(&mut host_budget)
-    }
-
-    pub(super) fn download_transformed_with_budget(
-        &self,
-        host_budget: &mut HostPhaseBudget,
-    ) -> Result<Vec<f32>, CudaError> {
-        let mut transformed = host_budget.try_vec_filled(self.sample_count, 0f32)?;
-        self.buffer
-            .copy_to_host(f32_slice_as_bytes_mut(&mut transformed))?;
-        Ok(transformed)
-    }
-
-    /// Per-level DWT shapes.
-    pub fn levels(&self) -> &[CudaDwt53LevelShape] {
-        &self.levels
-    }
-
-    /// Dimensions of the final low-low band.
-    pub fn ll_dimensions(&self) -> (u32, u32) {
-        (self.ll_width, self.ll_height)
-    }
-
-    /// CUDA execution counters for the transform.
-    pub fn execution(&self) -> CudaExecutionStats {
-        self.execution
-    }
-}
+impl_dwt_output_accessors!(CudaDwt53Output, CudaDwt97Output);
+impl_resident_dwt_output_accessors!(
+    CudaResidentDwt53Output => "CUDA forward 5/3 DWT readback",
+    CudaResidentDwt97Output => "CUDA forward 9/7 DWT readback",
+);
 
 impl CudaJ2kQuantizedSubband {
     /// Quantized sub-band coefficients downloaded to host memory.

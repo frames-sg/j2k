@@ -55,7 +55,7 @@ impl CudaTranscodeEngine<'_> {
             let bytes = count
                 .checked_mul(std::mem::size_of::<i32>())
                 .ok_or(CudaError::LengthTooLarge { len: count })?;
-            self.allocate(bytes)
+            self.context.allocate(bytes)
         };
         let low_low_count = low_width * low_height;
         let low_high_count = low_width * high_height;

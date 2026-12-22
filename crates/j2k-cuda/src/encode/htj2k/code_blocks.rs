@@ -646,25 +646,31 @@ fn encoded_ht_code_block_set_from_cuda(
 pub(in crate::encode) fn encoded_ht_code_blocks_from_cuda(
     encoded: j2k_cuda_j2k_engine::CudaHtj2kEncodedCodeBlocks,
 ) -> CudaStageResult<Vec<EncodedHtJ2kCodeBlock>> {
-    let mut host_budget = HostPhaseBudget::new("j2k CUDA HTJ2K encoded code-block conversion");
-    host_budget
-        .account_bytes(encoded.host_capacity_bytes())
-        .map_err(htj2k_allocation_error)?;
-    let code_blocks = encoded.into_code_blocks();
-    let mut outputs = host_budget
-        .try_vec_with_capacity(code_blocks.len())
-        .map_err(htj2k_allocation_error)?;
-    for code_block in code_blocks {
-        outputs.push(encoded_ht_code_block_from_cuda(code_block));
-    }
-    Ok(outputs)
+    convert_encoded_ht_blocks(
+        encoded,
+        "j2k CUDA HTJ2K encoded code-block conversion",
+        encoded_ht_code_block_from_cuda,
+    )
 }
 
 #[cfg(feature = "cuda-runtime")]
 pub(in crate::encode) fn encoded_ht_code_block_sets_from_cuda(
     encoded: j2k_cuda_j2k_engine::CudaHtj2kEncodedCodeBlocks,
 ) -> CudaStageResult<Vec<EncodedHtJ2kCodeBlockSet>> {
-    let mut host_budget = HostPhaseBudget::new("j2k CUDA encoded HT candidate conversion");
+    convert_encoded_ht_blocks(
+        encoded,
+        "j2k CUDA encoded HT candidate conversion",
+        encoded_ht_code_block_set_from_cuda,
+    )
+}
+
+#[cfg(feature = "cuda-runtime")]
+fn convert_encoded_ht_blocks<T>(
+    encoded: j2k_cuda_j2k_engine::CudaHtj2kEncodedCodeBlocks,
+    phase: &'static str,
+    convert: impl Fn(j2k_cuda_j2k_engine::CudaHtj2kEncodedCodeBlock) -> T,
+) -> CudaStageResult<Vec<T>> {
+    let mut host_budget = HostPhaseBudget::new(phase);
     host_budget
         .account_bytes(encoded.host_capacity_bytes())
         .map_err(htj2k_allocation_error)?;
@@ -673,7 +679,7 @@ pub(in crate::encode) fn encoded_ht_code_block_sets_from_cuda(
         .try_vec_with_capacity(code_blocks.len())
         .map_err(htj2k_allocation_error)?;
     for code_block in code_blocks {
-        outputs.push(encoded_ht_code_block_set_from_cuda(code_block));
+        outputs.push(convert(code_block));
     }
     Ok(outputs)
 }

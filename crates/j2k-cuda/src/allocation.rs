@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::Error;
-#[cfg(any(feature = "cuda-runtime", test))]
+#[cfg(feature = "cuda-runtime")]
 use j2k_core::HostAllocationError;
 pub(crate) use j2k_core::HostPhaseBudget;
+use j2k_core::{checked_surface_len, PixelFormat, DEFAULT_MAX_HOST_ALLOCATION_BYTES};
 
+#[cfg(any(feature = "cuda-runtime", test))]
 pub(crate) fn try_vec_with_capacity<T>(
     capacity: usize,
     what: &'static str,
@@ -20,15 +22,25 @@ pub(crate) fn try_vec_filled<T: Clone>(
     Ok(HostPhaseBudget::new(what).try_vec_filled(len, value)?)
 }
 
+pub(crate) fn allocate_cpu_surface(
+    dims: (u32, u32),
+    fmt: PixelFormat,
+    what: &'static str,
+) -> Result<(Vec<u8>, usize), Error> {
+    let (stride, len) = checked_surface_len(
+        dims,
+        fmt.bytes_per_pixel(),
+        DEFAULT_MAX_HOST_ALLOCATION_BYTES,
+        what,
+    )?;
+    Ok((try_vec_filled(len, 0u8, what)?, stride))
+}
+
 pub(crate) fn try_collect_results_exact<T, I>(iter: I, what: &'static str) -> Result<Vec<T>, Error>
 where
     I: ExactSizeIterator<Item = Result<T, Error>>,
 {
-    let mut values = try_vec_with_capacity(iter.len(), what)?;
-    for value in iter {
-        values.push(value?);
-    }
-    Ok(values)
+    HostPhaseBudget::new(what).try_collect_results_exact(iter)
 }
 
 #[cfg(feature = "cuda-runtime")]
@@ -43,22 +55,19 @@ pub(crate) fn try_collect_exact<T, I>(iter: I, what: &'static str) -> Result<Vec
 where
     I: ExactSizeIterator<Item = T>,
 {
-    let mut values = try_vec_with_capacity(iter.len(), what)?;
-    values.extend(iter);
-    Ok(values)
+    Ok(HostPhaseBudget::new(what).try_collect_exact(iter)?)
 }
 
+/// Grow `values` by `additional` while its whole capacity stays under the
+/// host cap, checked before the allocator is asked and on what it returns.
 #[cfg(any(feature = "cuda-runtime", test))]
 pub(crate) fn try_vec_reserve<T>(
     values: &mut Vec<T>,
     additional: usize,
     what: &'static str,
 ) -> Result<(), Error> {
-    let element_count = values.len().saturating_add(additional);
-    values
-        .try_reserve_exact(additional)
-        .map_err(|_| host_allocation_error::<T>(element_count, what))?;
-    HostPhaseBudget::new(what).account_vec(values)?;
+    let existing = j2k_core::host_capacity_bytes::<T>(values.capacity());
+    HostPhaseBudget::with_live_bytes(what, existing)?.try_vec_reserve(values, additional)?;
     Ok(())
 }
 
@@ -84,7 +93,7 @@ pub(crate) fn try_vec_extend_from_slice<T: Copy>(
     Ok(())
 }
 
-#[cfg(any(feature = "cuda-runtime", test))]
+#[cfg(feature = "cuda-runtime")]
 fn allocation_error(error: HostAllocationError, what: &'static str) -> Error {
     Error::HostAllocationFailed {
         bytes: error.requested_bytes(),
@@ -92,7 +101,7 @@ fn allocation_error(error: HostAllocationError, what: &'static str) -> Error {
     }
 }
 
-#[cfg(any(feature = "cuda-runtime", test))]
+#[cfg(feature = "cuda-runtime")]
 pub(crate) fn host_allocation_error<T>(element_count: usize, what: &'static str) -> Error {
     allocation_error(HostAllocationError::for_elements::<T>(element_count), what)
 }
@@ -151,15 +160,42 @@ mod tests {
             [4, 5]
         );
 
+        // The cap refuses the growth before the allocator is asked.
         let error = try_vec_reserve(&mut values, usize::MAX, "test values").unwrap_err();
         assert!(matches!(
             error,
-            Error::HostAllocationFailed {
-                bytes: usize::MAX,
+            Error::HostAllocationTooLarge {
+                requested: usize::MAX,
+                cap: j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES,
                 what: "test values"
             }
         ));
         assert_eq!(values, [1, 2, 3]);
+    }
+
+    #[test]
+    fn growth_past_the_cap_is_refused_before_allocating() {
+        let cap = j2k_core::DEFAULT_MAX_HOST_ALLOCATION_BYTES;
+        let mut values = Vec::<u8>::new();
+        assert!(matches!(
+            try_vec_reserve(&mut values, cap + cap / 2, "test values"),
+            Err(Error::HostAllocationTooLarge {
+                requested,
+                cap: limit,
+                what: "test values",
+            }) if requested == cap + cap / 2 && limit == cap
+        ));
+        assert_eq!(values.capacity(), 0, "nothing was allocated");
+
+        // The cap covers the whole vector, not only its growth. Zeroed pages
+        // stay untouched, so this holds no real memory.
+        let mut values = vec![0_u8; cap / 2 + 1];
+        let before = values.capacity();
+        assert!(matches!(
+            try_vec_reserve(&mut values, cap / 2, "test values"),
+            Err(Error::HostAllocationTooLarge { requested, .. }) if requested == cap + 1
+        ));
+        assert_eq!(values.capacity(), before, "nothing was reallocated");
     }
 
     #[test]

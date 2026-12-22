@@ -3,9 +3,9 @@
 //! Grayscale status identity mapping and pending output ownership.
 
 use super::{
-    cuda_error, Arc, CudaDecodedComponent, CudaDeviceBufferRange, CudaHtj2kProfileReport,
-    CudaQueuedIdwtBatch, CudaQueuedJ2kStoreBatch, Error, HostPhaseBudget, PendingCleanup,
-    PendingDecodeCompletion, Surface,
+    Arc, CudaDecodedComponent, CudaDeviceBufferRange, CudaHtj2kProfileReport, CudaQueuedIdwtBatch,
+    CudaQueuedJ2kStoreBatch, Error, HostPhaseBudget, PendingCleanup, PendingDecodeCompletion,
+    Surface,
 };
 use crate::decoder::pending_completion::{finish_decode_statuses, retire_decode_after_error};
 use j2k_cuda_j2k_engine::{CudaHtj2kDecodeResources, CudaQueuedHtj2kCleanup};
@@ -15,7 +15,6 @@ pub(crate) struct GrayscaleOwnedBatch {
     pub(crate) buffer: Arc<j2k_cuda_runtime::CudaDeviceBuffer>,
     pub(crate) ranges: Vec<CudaDeviceBufferRange>,
 }
-
 pub(super) enum GrayscaleBatchOutput {
     Owned(GrayscaleOwnedBatch),
     External(Vec<CudaDeviceBufferRange>),
@@ -96,22 +95,15 @@ pub(super) fn finish_synchronous_grayscale_batch(
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct GrayscaleJobIdentity {
-    pub(super) source_index: usize,
-    pub(super) original_job_index: usize,
-}
+use crate::decoder::pending_completion::{map_tier1_status_error, Tier1JobIdentity};
 
 pub(super) struct GrayscaleHtj2kCleanup {
     queued: Option<CudaQueuedHtj2kCleanup>,
-    identities: Vec<GrayscaleJobIdentity>,
+    identities: Vec<Tier1JobIdentity>,
 }
 
 impl GrayscaleHtj2kCleanup {
-    pub(super) fn new(
-        queued: CudaQueuedHtj2kCleanup,
-        identities: Vec<GrayscaleJobIdentity>,
-    ) -> Self {
+    pub(super) fn new(queued: CudaQueuedHtj2kCleanup, identities: Vec<Tier1JobIdentity>) -> Self {
         Self {
             queued: Some(queued),
             identities,
@@ -131,7 +123,7 @@ impl GrayscaleHtj2kCleanup {
         queued
             .finish()
             .map(|_| ())
-            .map_err(|error| map_grayscale_status_error(error, &self.identities))
+            .map_err(|error| map_tier1_status_error(error, &self.identities))
     }
 }
 
@@ -233,7 +225,7 @@ pub(super) fn grayscale_htj2k_job_identities(
     component_work: &[super::super::CudaComponentDecodeWork],
     source_indices: &[usize],
     live_host_bytes: usize,
-) -> Result<Vec<GrayscaleJobIdentity>, Error> {
+) -> Result<Vec<Tier1JobIdentity>, Error> {
     if component_work.len() != source_indices.len() {
         return Err(Error::capability_rejected(
             j2k_core::CapabilityRejection::geometry_mismatch(
@@ -259,7 +251,7 @@ pub(super) fn grayscale_htj2k_job_identities(
     for (work, source_index) in component_work.iter().zip(source_indices.iter().copied()) {
         for pending in &work.pending_dequant_bands {
             for _ in &pending.jobs {
-                identities.push(GrayscaleJobIdentity {
+                identities.push(Tier1JobIdentity {
                     source_index,
                     original_job_index: identities.len(),
                 });
@@ -267,21 +259,4 @@ pub(super) fn grayscale_htj2k_job_identities(
         }
     }
     Ok(identities)
-}
-
-pub(super) fn map_grayscale_status_error(
-    error: j2k_cuda_runtime::CudaError,
-    identities: &[GrayscaleJobIdentity],
-) -> Error {
-    let Some(job_index) = error.kernel_job_index() else {
-        return cuda_error(error);
-    };
-    let Some(identity) = identities.get(job_index) else {
-        return cuda_error(error);
-    };
-    Error::CudaTier1JobFailed {
-        source_index: identity.source_index,
-        original_job_index: identity.original_job_index,
-        source: error,
-    }
 }

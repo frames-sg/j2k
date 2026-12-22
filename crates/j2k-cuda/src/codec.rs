@@ -5,14 +5,13 @@ use j2k::{
     J2kDecodeWarning, J2kDecoder as CpuDecoder, J2kScratchPool as CpuJ2kScratchPool,
 };
 use j2k_core::{
-    checked_surface_len, submit_ready_device, BackendRequest, Downscale, ImageCodec, PixelFormat,
-    ReadySubmission, Rect, TileBatchDecode, TileBatchDecodeDevice, TileBatchDecodeManyDevice,
-    TileBatchDecodeSubmit, TileRegionScaledDecodeJob, TileRegionScaledDeviceDecodeRequest,
-    DEFAULT_MAX_HOST_ALLOCATION_BYTES,
+    submit_ready_device, BackendRequest, ImageCodec, PixelFormat, ReadySubmission, TileBatchDecode,
+    TileBatchDecodeDevice, TileBatchDecodeManyDevice, TileBatchDecodeSubmit,
+    TileRegionScaledDecodeJob,
 };
 
 use crate::{
-    allocation::{try_collect_results_exact, try_vec_filled},
+    allocation::{allocate_cpu_surface, try_collect_results_exact},
     routing::{auto_cuda_available, auto_repeated_decode_uses_cuda, inputs_repeat_one_slice},
     runtime::{validate_surface_request, wrap_surface},
 };
@@ -90,7 +89,7 @@ impl Codec {
         let grid = CpuDecoder::inspect_reference_grid(input)?;
         let plan = DeviceDecodePlan::for_reference_grid(grid, operation)?;
         let dims = plan.output_dims();
-        let (mut out, stride) = allocate_cpu_surface(dims, fmt)?;
+        let (mut out, stride) = allocate_cpu_surface(dims, fmt, "j2k CUDA CPU fallback surface")?;
         match operation {
             DeviceDecodeRequest::Full => {
                 CpuCodec::decode_tile(ctx, pool, input, &mut out, stride, fmt)?;
@@ -126,107 +125,17 @@ impl Codec {
         }
         wrap_surface(out, dims, fmt, backend, session)
     }
-}
 
-fn allocate_cpu_surface(dims: (u32, u32), fmt: PixelFormat) -> Result<(Vec<u8>, usize), Error> {
-    let (stride, len) = checked_surface_len(
-        dims,
-        fmt.bytes_per_pixel(),
-        DEFAULT_MAX_HOST_ALLOCATION_BYTES,
-        "j2k CUDA CPU fallback surface",
-    )?;
-    Ok((
-        try_vec_filled(len, 0u8, "j2k CUDA CPU fallback surface")?,
-        stride,
-    ))
-}
-
-#[doc(hidden)]
-impl TileBatchDecodeSubmit for Codec {
-    type Context = CpuJ2kContext;
-    type Session = CudaSession;
-    type DeviceSurface = Surface;
-    type SubmittedSurface = ReadySubmission<Surface, Error>;
-
-    fn submit_tile_to_device(
-        ctx: &mut Self::Context,
-        session: &mut Self::Session,
-        pool: &mut Self::Pool,
-        input: &[u8],
-        fmt: PixelFormat,
-        backend: BackendRequest,
-    ) -> Result<Self::SubmittedSurface, Self::Error> {
-        validate_surface_request(backend)?;
-        Ok(submit_ready_device(session, |session| {
-            Self::decode_tile_op_to_surface_impl(TileSurfaceRequest {
-                ctx,
-                session,
-                pool,
-                input,
-                fmt,
-                operation: DeviceDecodeRequest::Full,
-                backend,
-            })
-        }))
-    }
-
-    fn submit_tile_region_to_device(
-        ctx: &mut Self::Context,
-        session: &mut Self::Session,
-        pool: &mut Self::Pool,
-        input: &[u8],
-        fmt: PixelFormat,
-        roi: Rect,
-        backend: BackendRequest,
-    ) -> Result<Self::SubmittedSurface, Self::Error> {
-        validate_surface_request(backend)?;
-        Ok(submit_ready_device(session, |session| {
-            Self::decode_tile_op_to_surface_impl(TileSurfaceRequest {
-                ctx,
-                session,
-                pool,
-                input,
-                fmt,
-                operation: DeviceDecodeRequest::Region { roi },
-                backend,
-            })
-        }))
-    }
-
-    fn submit_tile_scaled_to_device(
-        ctx: &mut Self::Context,
-        session: &mut Self::Session,
-        pool: &mut Self::Pool,
-        input: &[u8],
-        fmt: PixelFormat,
-        scale: Downscale,
-        backend: BackendRequest,
-    ) -> Result<Self::SubmittedSurface, Self::Error> {
-        validate_surface_request(backend)?;
-        Ok(submit_ready_device(session, |session| {
-            Self::decode_tile_op_to_surface_impl(TileSurfaceRequest {
-                ctx,
-                session,
-                pool,
-                input,
-                fmt,
-                operation: DeviceDecodeRequest::Scaled { scale },
-                backend,
-            })
-        }))
-    }
-
-    fn submit_tile_region_scaled_to_device(
-        ctx: &mut Self::Context,
-        session: &mut Self::Session,
-        pool: &mut Self::Pool,
-        request: TileRegionScaledDeviceDecodeRequest<'_>,
-    ) -> Result<Self::SubmittedSurface, Self::Error> {
-        let TileRegionScaledDeviceDecodeRequest {
+    fn submit_tile_op(
+        request: TileSurfaceRequest<'_>,
+    ) -> Result<ReadySubmission<Surface, Error>, Error> {
+        let TileSurfaceRequest {
+            ctx,
+            session,
+            pool,
             input,
             fmt,
-            roi,
-            scale,
+            operation,
             backend,
         } = request;
         validate_surface_request(backend)?;
@@ -237,11 +146,27 @@ impl TileBatchDecodeSubmit for Codec {
                 pool,
                 input,
                 fmt,
-                operation: DeviceDecodeRequest::RegionScaled { roi, scale },
+                operation,
                 backend,
             })
         }))
     }
+}
+
+#[doc(hidden)]
+impl TileBatchDecodeSubmit for Codec {
+    type Context = CpuJ2kContext;
+    type Session = CudaSession;
+    type DeviceSurface = Surface;
+    type SubmittedSurface = ReadySubmission<Surface, Error>;
+
+    j2k_core::forward_tile_submit_methods!(
+        |ctx, session, pool, input, fmt, backend, operation| Self::submit_tile_op(TileSurfaceRequest { ctx, session, pool, input, fmt, operation, backend });
+        full = DeviceDecodeRequest::Full,
+        region = |roi| DeviceDecodeRequest::Region { roi },
+        scaled = |scale| DeviceDecodeRequest::Scaled { scale },
+        region_scaled = |roi, scale| DeviceDecodeRequest::RegionScaled { roi, scale },
+    );
 }
 
 #[doc(hidden)]

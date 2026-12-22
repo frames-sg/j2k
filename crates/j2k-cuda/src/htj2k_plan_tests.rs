@@ -1,3 +1,5 @@
+#[cfg(feature = "cuda-runtime")]
+use crate::direct_plan::CudaHtj2kCodeBlock;
 use crate::{CudaHtj2kTransform, J2kDecoder, SurfaceResidency};
 use j2k_core::{Downscale, PixelFormat, Rect};
 #[cfg(feature = "cuda-runtime")]
@@ -257,26 +259,14 @@ fn grayscale_plan_profile_reports_stable_cuda_htj2k_fields() {
 }
 
 #[cfg(feature = "cuda-runtime")]
-#[test]
-fn cuda_htj2k_entropy_kernel_matches_native_scalar_codeblock_when_required() {
-    if !cuda_runtime_gate(module_path!()) {
-        return;
-    }
-
-    let bytes = ht_gray8_fixture();
-    let mut decoder = J2kDecoder::new(&bytes).expect("decoder");
-    let (cuda_plan, _) = decoder
-        .build_cuda_htj2k_grayscale_plan_with_profile(PixelFormat::Gray8)
-        .expect("CUDA flat plan");
-    let block = cuda_plan
-        .code_blocks()
-        .first()
-        .copied()
-        .expect("at least one HT block");
+fn assert_cuda_block_matches_scalar(
+    payload: &[u8],
+    block: CudaHtj2kCodeBlock,
+    expects_refinement: bool,
+) {
     let payload_start = usize::try_from(block.payload_offset).expect("payload offset");
     let payload_end = payload_start + block.payload_len as usize;
-    let block_payload = &cuda_plan.payload()[payload_start..payload_end];
-
+    let block_payload = &payload[payload_start..payload_end];
     let mut expected = vec![0.0f32; block.width as usize * block.height as usize];
     decode_ht_code_block_scalar(
         HtCodeBlockDecodeJob {
@@ -297,7 +287,6 @@ fn cuda_htj2k_entropy_kernel_matches_native_scalar_codeblock_when_required() {
         &mut expected,
     )
     .expect("native scalar HT decode");
-
     let context = CudaContext::system_default().expect("CUDA context");
     let output = J2kCudaEngine::new(&context)
         .decode_htj2k_codeblocks(
@@ -313,8 +302,8 @@ fn cuda_htj2k_entropy_kernel_matches_native_scalar_codeblock_when_required() {
                 num_bitplanes: block.num_bitplanes,
                 roi_shift: 0,
                 number_of_coding_passes: block.number_of_coding_passes,
-                output_stride: block.width,
                 output_offset: 0,
+                output_stride: block.width,
                 dequantization_step: block.dequantization_step,
                 stripe_causal: block.stripe_causal != 0,
                 irreversible_midpoint: false,
@@ -328,9 +317,9 @@ fn cuda_htj2k_entropy_kernel_matches_native_scalar_codeblock_when_required() {
             expected.len(),
         )
         .expect("CUDA HT decode");
-
     assert_eq!(output.execution().decode_kernel_dispatches(), 2);
     assert!(output.stage_timings().ht_cleanup_us > 0);
+    assert_eq!(output.stage_timings().ht_refine_us > 0, expects_refinement);
     assert!(output.stage_timings().dequant_us > 0);
     assert!(output.statuses().iter().all(|status| status.is_ok()));
 
@@ -350,6 +339,26 @@ fn cuda_htj2k_entropy_kernel_matches_native_scalar_codeblock_when_required() {
 
 #[cfg(feature = "cuda-runtime")]
 #[test]
+fn cuda_htj2k_entropy_kernel_matches_native_scalar_codeblock_when_required() {
+    if !cuda_runtime_gate(module_path!()) {
+        return;
+    }
+
+    let bytes = ht_gray8_fixture();
+    let mut decoder = J2kDecoder::new(&bytes).expect("decoder");
+    let (cuda_plan, _) = decoder
+        .build_cuda_htj2k_grayscale_plan_with_profile(PixelFormat::Gray8)
+        .expect("CUDA flat plan");
+    let block = cuda_plan
+        .code_blocks()
+        .first()
+        .copied()
+        .expect("at least one HT block");
+    assert_cuda_block_matches_scalar(cuda_plan.payload(), block, false);
+}
+
+#[cfg(feature = "cuda-runtime")]
+#[test]
 fn cuda_htj2k_refinement_kernel_matches_native_scalar_codeblock_when_required() {
     if !cuda_runtime_gate(module_path!()) {
         return;
@@ -365,78 +374,5 @@ fn cuda_htj2k_refinement_kernel_matches_native_scalar_codeblock_when_required() 
         .copied()
         .find(|block| block.refinement_length > 0)
         .expect("fixture must contain a refinement block");
-    let payload_start = usize::try_from(block.payload_offset).expect("payload offset");
-    let payload_end = payload_start + block.payload_len as usize;
-    let block_payload = &cuda_plan.payload()[payload_start..payload_end];
-
-    let mut expected = vec![0.0f32; block.width as usize * block.height as usize];
-    decode_ht_code_block_scalar(
-        HtCodeBlockDecodeJob {
-            data: block_payload,
-            cleanup_length: block.cleanup_length,
-            refinement_length: block.refinement_length,
-            width: block.width,
-            height: block.height,
-            output_stride: block.width as usize,
-            missing_bit_planes: block.missing_bit_planes,
-            number_of_coding_passes: block.number_of_coding_passes,
-            num_bitplanes: block.num_bitplanes,
-            roi_shift: 0,
-            stripe_causal: block.stripe_causal != 0,
-            strict: true,
-            dequantization_step: block.dequantization_step,
-        },
-        &mut expected,
-    )
-    .expect("native scalar HT refinement decode");
-
-    let context = CudaContext::system_default().expect("CUDA context");
-    let output = J2kCudaEngine::new(&context)
-        .decode_htj2k_codeblocks(
-            block_payload,
-            &[CudaHtj2kCodeBlockJob {
-                payload_offset: 0,
-                width: block.width,
-                height: block.height,
-                payload_len: block.payload_len,
-                cleanup_length: block.cleanup_length,
-                refinement_length: block.refinement_length,
-                missing_bit_planes: block.missing_bit_planes,
-                num_bitplanes: block.num_bitplanes,
-                roi_shift: 0,
-                number_of_coding_passes: block.number_of_coding_passes,
-                output_stride: block.width,
-                output_offset: 0,
-                dequantization_step: block.dequantization_step,
-                stripe_causal: block.stripe_causal != 0,
-                irreversible_midpoint: false,
-            }],
-            CudaHtj2kDecodeTables {
-                vlc_table0: ht_vlc_table0(),
-                vlc_table1: ht_vlc_table1(),
-                uvlc_table0: ht_uvlc_table0(),
-                uvlc_table1: ht_uvlc_table1(),
-            },
-            expected.len(),
-        )
-        .expect("CUDA HT refinement decode");
-
-    assert_eq!(output.execution().decode_kernel_dispatches(), 2);
-    assert!(output.stage_timings().ht_cleanup_us > 0);
-    assert!(output.stage_timings().ht_refine_us > 0);
-    assert!(output.stage_timings().dequant_us > 0);
-    assert!(output.statuses().iter().all(|status| status.is_ok()));
-
-    let mut actual_bytes = vec![0u8; expected.len() * std::mem::size_of::<f32>()];
-    output
-        .coefficients()
-        .copy_to_host(&mut actual_bytes)
-        .expect("download coefficients");
-    let actual = actual_bytes
-        .as_chunks::<{ std::mem::size_of::<f32>() }>()
-        .0
-        .iter()
-        .map(|chunk| f32::from_ne_bytes(*chunk))
-        .collect::<Vec<_>>();
-    assert_eq!(actual, expected);
+    assert_cuda_block_matches_scalar(cuda_plan.payload(), block, true);
 }

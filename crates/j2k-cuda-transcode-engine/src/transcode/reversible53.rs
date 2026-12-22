@@ -72,7 +72,7 @@ impl CudaTranscodeEngine<'_> {
             let bytes = count
                 .checked_mul(std::mem::size_of::<i32>())
                 .ok_or(CudaError::LengthTooLarge { len: count })?;
-            self.allocate(bytes)
+            self.context.allocate(bytes)
         };
         let samples = alloc_i32(expected_coeffs)?;
         let v_low = alloc_i32(width * low_height)?;
@@ -82,7 +82,9 @@ impl CudaTranscodeEngine<'_> {
         let lh = alloc_i32(low_width * high_height)?;
         let hh = alloc_i32(high_width * high_height)?;
 
-        let blocks_dev = self.upload(i16_slice_as_bytes(dequantized_blocks))?;
+        let blocks_dev = self
+            .context
+            .upload(i16_slice_as_bytes(dequantized_blocks))?;
 
         self.launch_transcode_reversible53_idct(&blocks_dev, &samples, block_count)?;
         if low_height > 0 {

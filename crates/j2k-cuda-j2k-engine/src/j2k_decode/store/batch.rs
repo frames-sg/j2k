@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use crate::j2k_decode::store_launch::BatchStoreKernel;
 use crate::{
     allocation::HostPhaseBudget,
     bytes::store_rgb8_mct_batch_jobs_as_bytes,
@@ -260,7 +261,8 @@ impl crate::J2kCudaEngine<'_> {
         // SAFETY: this owned path retains every plane, output, and uploaded
         // job buffer through the immediate context completion boundary.
         unsafe {
-            self.launch_j2k_store_rgb8_mct_batch_enqueue(
+            self.launch_store_batch_async(
+                BatchStoreKernel::Rgb8Mct,
                 &jobs_buffer,
                 plan.max_pixels,
                 plan.active_job_count,
@@ -448,7 +450,8 @@ impl crate::J2kCudaEngine<'_> {
                     plan.active_job_count,
                 )?;
             } else {
-                self.launch_j2k_store_rgb8_mct_batch_enqueue(
+                self.launch_store_batch_async(
+                    BatchStoreKernel::Rgb8Mct,
                     jobs_buffer,
                     plan.max_pixels,
                     plan.active_job_count,

@@ -11,8 +11,9 @@ pub(crate) use geometry::{CUDA_MAX_GRID_DIM_X, CUDA_MAX_GRID_DIM_Y_Z};
 pub(crate) use shared::copy_u8_launch_geometry;
 #[cfg(feature = "cuda-oxide-copy-u8")]
 pub(crate) use shared::cuda_oxide_copy_u8_ptx;
+pub use shared::x_blocks_launch_geometry;
 #[cfg(test)]
-use shared::{x_blocks_launch_geometry, COPY_U8_THREADS, COPY_U8_THREADS_CUDA};
+use shared::{COPY_U8_THREADS, COPY_U8_THREADS_CUDA};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum CudaKernel {

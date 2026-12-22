@@ -217,45 +217,10 @@ pub struct CudaBufferPoolTakeTrace {
 }
 
 impl CudaBufferPool {
-    /// Acquire a device buffer with at least `len` bytes.
-    pub fn take(&self, len: usize) -> Result<CudaPooledDeviceBuffer, CudaError> {
-        self.inner
-            .context
-            .inner
-            .ensure_resource_lifetime_available()?;
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .map_err(|error| CudaError::StatePoisoned {
-                message: error.to_string(),
-            })?;
-        let (reusable_buffer, _) = pool_take_fit_buffer(&mut state.free, len);
-        let buffer = if let Some(buffer) = reusable_buffer {
-            buffer
-        } else {
-            drop(state);
-            self.inner.context.allocate(len)?
-        };
-        Ok(CudaPooledDeviceBuffer {
-            buffer: Some(buffer),
-            pending_upload: None,
-            requested_len: len,
-            pool: self.inner.clone(),
-        })
-    }
-
-    /// Return a raw device buffer to this pool.
-    pub fn recycle(&self, buffer: CudaDeviceBuffer) -> Result<(), CudaError> {
-        self.inner.recycle_buffer(buffer)
-    }
-
-    #[doc(hidden)]
-    /// Acquire a device buffer with diagnostics for profiling pool behavior.
-    pub fn take_with_trace(
+    fn take_buffer(
         &self,
         len: usize,
-    ) -> Result<(CudaPooledDeviceBuffer, CudaBufferPoolTakeTrace), CudaError> {
+    ) -> Result<(CudaDeviceBuffer, CudaBufferPoolTakeTrace), CudaError> {
         self.inner
             .context
             .inner
@@ -276,23 +241,44 @@ impl CudaBufferPool {
             drop(state);
             self.inner.context.allocate(len)?
         };
-        let allocation_byte_len = buffer.byte_len();
         let trace = CudaBufferPoolTakeTrace {
             requested_len: len,
             free_count_before,
             scanned_count,
             reused,
-            allocation_byte_len,
+            allocation_byte_len: buffer.byte_len(),
         };
-        Ok((
-            CudaPooledDeviceBuffer {
-                buffer: Some(buffer),
-                pending_upload: None,
-                requested_len: len,
-                pool: self.inner.clone(),
-            },
-            trace,
-        ))
+        Ok((buffer, trace))
+    }
+
+    fn checkout(&self, buffer: CudaDeviceBuffer, requested_len: usize) -> CudaPooledDeviceBuffer {
+        CudaPooledDeviceBuffer {
+            buffer: Some(buffer),
+            pending_upload: None,
+            requested_len,
+            pool: self.inner.clone(),
+        }
+    }
+
+    /// Acquire a device buffer with at least `len` bytes.
+    pub fn take(&self, len: usize) -> Result<CudaPooledDeviceBuffer, CudaError> {
+        let (buffer, _) = self.take_buffer(len)?;
+        Ok(self.checkout(buffer, len))
+    }
+
+    /// Return a raw device buffer to this pool.
+    pub fn recycle(&self, buffer: CudaDeviceBuffer) -> Result<(), CudaError> {
+        self.inner.recycle_buffer(buffer)
+    }
+
+    #[doc(hidden)]
+    /// Acquire a device buffer with diagnostics for profiling pool behavior.
+    pub fn take_with_trace(
+        &self,
+        len: usize,
+    ) -> Result<(CudaPooledDeviceBuffer, CudaBufferPoolTakeTrace), CudaError> {
+        let (buffer, trace) = self.take_buffer(len)?;
+        Ok((self.checkout(buffer, len), trace))
     }
 
     /// Upload host bytes into a pooled device buffer.

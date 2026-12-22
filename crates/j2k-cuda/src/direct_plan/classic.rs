@@ -6,8 +6,9 @@ use j2k_native::{
 };
 
 use super::{
-    required_regions::RequiredBandRegions, shared::CudaPlanOwners, CudaClassicCodeBlock,
-    CudaClassicSegment, CudaClassicSubband, Error, PLAN_PAYLOAD_TOO_LARGE,
+    required_regions::RequiredBandRegions,
+    shared::{checked_u32, checked_u64, CudaPlanOwners},
+    CudaClassicCodeBlock, CudaClassicSegment, CudaClassicSubband, Error,
 };
 use crate::error::NativeBackendError;
 
@@ -215,22 +216,6 @@ fn classic_style_flags(style: J2kCodeBlockStyle) -> u32 {
         | (u32::from(style.segmentation_symbols) * STYLE_SEGMENTATION_SYMBOLS)
         | (u32::from(style.selective_arithmetic_coding_bypass)
             * STYLE_SELECTIVE_ARITHMETIC_CODING_BYPASS)
-}
-
-fn checked_u32(value: usize) -> Result<u32, Error> {
-    u32::try_from(value).map_err(|_| {
-        Error::capability_rejected(j2k_core::CapabilityRejection::resource_limit(
-            PLAN_PAYLOAD_TOO_LARGE,
-        ))
-    })
-}
-
-fn checked_u64(value: usize) -> Result<u64, Error> {
-    u64::try_from(value).map_err(|_| {
-        Error::capability_rejected(j2k_core::CapabilityRejection::resource_limit(
-            PLAN_PAYLOAD_TOO_LARGE,
-        ))
-    })
 }
 
 #[cfg(test)]

@@ -8,6 +8,196 @@ use super::{
     Downscale, Error, HostPhaseBudget, J2kDecoder, J2kReferencedClassicPlan,
     J2kReferencedHtj2kPlan, NativeDecoderContext, PixelFormat, Rect,
 };
+#[cfg(feature = "cuda-runtime")]
+use j2k_native::{J2kRect, J2kReferencedTilePlan};
+
+#[cfg(feature = "cuda-runtime")]
+#[derive(Clone, Copy)]
+enum GrayscaleReference<'a> {
+    Ht(&'a J2kReferencedHtj2kPlan),
+    Classic(&'a J2kReferencedClassicPlan),
+}
+
+#[cfg(feature = "cuda-runtime")]
+impl<'a> GrayscaleReference<'a> {
+    fn output_rect(self) -> J2kRect {
+        match self {
+            Self::Ht(plan) => plan.output_rect(),
+            Self::Classic(plan) => plan.output_rect(),
+        }
+    }
+
+    fn tiles(self) -> &'a [J2kReferencedTilePlan] {
+        match self {
+            Self::Ht(plan) => plan.tiles(),
+            Self::Classic(plan) => plan.tiles(),
+        }
+    }
+
+    fn payload_count(self) -> usize {
+        match self {
+            Self::Ht(plan) => plan.payloads().len(),
+            Self::Classic(plan) => plan.payloads().len(),
+        }
+    }
+
+    fn messages(self) -> [&'static str; 5] {
+        match self {
+            Self::Ht(_) => [
+                "prepared CUDA grayscale tile plan output geometry is inconsistent",
+                "prepared CUDA grayscale batch received a color HTJ2K tile",
+                "prepared CUDA grayscale tile payload spans are not contiguous",
+                "prepared CUDA grayscale tile payload span overflows",
+                "prepared CUDA grayscale tile payload span is out of bounds",
+            ],
+            Self::Classic(_) => [
+                "prepared CUDA classic grayscale tile output geometry is inconsistent",
+                "prepared CUDA classic grayscale batch received a color tile",
+                "prepared CUDA classic grayscale tile payload spans are not contiguous",
+                "prepared CUDA classic grayscale tile payload span overflows",
+                "prepared CUDA classic grayscale tile payload span is out of bounds",
+            ],
+        }
+    }
+
+    fn validate(self) -> Result<(), Error> {
+        if let Self::Classic(plan) = self {
+            CudaHtj2kDecodePlan::validate_referenced_classic_payload_sequence(
+                plan.payloads(),
+                plan.ranges(),
+            )?;
+        }
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the referenced tile carries typed payloads while output owners stay shared"
+    )]
+    fn build_tile(
+        self,
+        input: &[u8],
+        tile: &J2kReferencedTilePlan,
+        payload_range: core::ops::Range<usize>,
+        fmt: PixelFormat,
+        output_rect: J2kRect,
+        output_dimensions: (u32, u32),
+        shared_payload: &mut Vec<u8>,
+        host_budget: &mut HostPhaseBudget,
+    ) -> Result<CudaHtj2kDecodePlan, Error> {
+        if matches!(self, Self::Ht(_)) {
+            CudaHtj2kDecodePlan::validate_referenced_classic_payload_sequence(
+                tile.classic_payloads(),
+                tile.classic_ranges(),
+            )?;
+        }
+        let geometry = tile.grayscale_geometry().ok_or(Error::capability_rejected(
+            j2k_core::CapabilityRejection::geometry_mismatch(self.messages()[1]),
+        ))?;
+        match self {
+            Self::Ht(plan) => CudaHtj2kDecodePlan::from_referenced_tile_grayscale_plan_into_shared(
+                geometry,
+                &plan.payloads()[payload_range],
+                tile.classic_payloads(),
+                tile.classic_ranges(),
+                input,
+                fmt,
+                (output_rect.x0, output_rect.y0),
+                output_dimensions,
+                shared_payload,
+                host_budget,
+            ),
+            Self::Classic(plan) => {
+                CudaHtj2kDecodePlan::from_referenced_classic_tile_grayscale_plan_into_shared(
+                    geometry,
+                    &plan.payloads()[payload_range],
+                    plan.ranges(),
+                    input,
+                    fmt,
+                    (output_rect.x0, output_rect.y0),
+                    output_dimensions,
+                    shared_payload,
+                    host_budget,
+                )
+            }
+        }
+    }
+}
+
+#[cfg(feature = "cuda-runtime")]
+fn build_cuda_grayscale_plans_from_referenced(
+    input: &[u8],
+    reference: GrayscaleReference<'_>,
+    fmt: PixelFormat,
+    output_dimensions: (u32, u32),
+    shared_payload: &mut Vec<u8>,
+    host_budget: &mut HostPhaseBudget,
+) -> Result<Vec<(CudaHtj2kDecodePlan, CudaHtj2kProfileReport)>, Error> {
+    let total_start = profile::profile_now(true);
+    reference.validate()?;
+    let output_rect = reference.output_rect();
+    if (output_rect.width(), output_rect.height()) != output_dimensions {
+        return Err(Error::capability_rejected(
+            j2k_core::CapabilityRejection::geometry_mismatch(reference.messages()[0]),
+        ));
+    }
+    let mut plans = host_budget.try_vec_with_capacity(reference.tiles().len())?;
+    let mut next_payload = 0usize;
+    let messages = reference.messages();
+    for tile in reference.tiles() {
+        let (payload_end, payload_range) = super::referenced_tile_payload_range(
+            reference.payload_count(),
+            tile,
+            next_payload,
+            [messages[2], messages[3], messages[4]],
+        )?;
+        let payload_start = shared_payload.len();
+        let flatten_start = profile::profile_now(true);
+        let cuda_plan = reference.build_tile(
+            input,
+            tile,
+            payload_range,
+            fmt,
+            output_rect,
+            output_dimensions,
+            shared_payload,
+            host_budget,
+        )?;
+        let report = CudaHtj2kProfileReport {
+            flatten_us: profile::elapsed_us(flatten_start),
+            total_us: profile::elapsed_us(total_start),
+            block_count: cuda_plan.block_count(),
+            classic_block_count: cuda_plan.classic_code_blocks().len(),
+            ht_block_count: match reference {
+                GrayscaleReference::Ht(_) => cuda_plan.code_blocks().len(),
+                GrayscaleReference::Classic(_) => 0,
+            },
+            payload_bytes: shared_payload.len().saturating_sub(payload_start),
+            residency: crate::SurfaceResidency::CudaResidentDecode,
+            detail: CudaHtj2kDecodeProfileDetail::default(),
+            ..CudaHtj2kProfileReport::default()
+        };
+        report.emit(match reference {
+            GrayscaleReference::Ht(_) => "prepared_tile_plan",
+            GrayscaleReference::Classic(_) => "prepared_classic_tile_plan",
+        });
+        plans.push((cuda_plan, report));
+        next_payload = payload_end;
+    }
+    if next_payload != reference.payload_count() {
+        return Err(Error::capability_rejected(
+            j2k_core::CapabilityRejection::geometry_mismatch(match reference {
+                GrayscaleReference::Ht(_) => {
+                    "prepared CUDA grayscale tile payloads contain trailing records"
+                }
+                GrayscaleReference::Classic(_) => {
+                    "prepared CUDA classic grayscale tile payloads contain trailing records"
+                }
+            }),
+        ));
+    }
+    Ok(plans)
+}
 
 pub(in crate::decoder) fn build_cuda_htj2k_grayscale_plan_from_bytes_with_profile<'a>(
     input: &'a [u8],
@@ -141,88 +331,14 @@ pub(in crate::decoder) fn build_cuda_htj2k_grayscale_plans_from_referenced_with_
     shared_payload: &mut Vec<u8>,
     host_budget: &mut HostPhaseBudget,
 ) -> Result<Vec<(CudaHtj2kDecodePlan, CudaHtj2kProfileReport)>, Error> {
-    let total_start = profile::profile_now(true);
-    let output_rect = referenced.output_rect();
-    if (output_rect.width(), output_rect.height()) != output_dimensions {
-        return Err(Error::capability_rejected(
-            j2k_core::CapabilityRejection::geometry_mismatch(
-                "prepared CUDA grayscale tile plan output geometry is inconsistent",
-            ),
-        ));
-    }
-    let mut plans = host_budget.try_vec_with_capacity(referenced.tiles().len())?;
-    let mut next_payload = 0usize;
-    for tile in referenced.tiles() {
-        CudaHtj2kDecodePlan::validate_referenced_classic_payload_sequence(
-            tile.classic_payloads(),
-            tile.classic_ranges(),
-        )?;
-        let geometry = tile.grayscale_geometry().ok_or(Error::capability_rejected(
-            j2k_core::CapabilityRejection::geometry_mismatch(
-                "prepared CUDA grayscale batch received a color HTJ2K tile",
-            ),
-        ))?;
-        let span = tile.payload_records();
-        if span.first_record != next_payload {
-            return Err(Error::capability_rejected(
-                j2k_core::CapabilityRejection::geometry_mismatch(
-                    "prepared CUDA grayscale tile payload spans are not contiguous",
-                ),
-            ));
-        }
-        let payload_end = span.end_record().ok_or(Error::capability_rejected(
-            j2k_core::CapabilityRejection::resource_limit(
-                "prepared CUDA grayscale tile payload span overflows",
-            ),
-        ))?;
-        let payloads = referenced
-            .payloads()
-            .get(span.first_record..payload_end)
-            .ok_or(Error::capability_rejected(
-                j2k_core::CapabilityRejection::geometry_mismatch(
-                    "prepared CUDA grayscale tile payload span is out of bounds",
-                ),
-            ))?;
-        let payload_start = shared_payload.len();
-        let flatten_start = profile::profile_now(true);
-        let cuda_plan = CudaHtj2kDecodePlan::from_referenced_tile_grayscale_plan_into_shared(
-            geometry,
-            payloads,
-            tile.classic_payloads(),
-            tile.classic_ranges(),
-            input,
-            fmt,
-            (output_rect.x0, output_rect.y0),
-            output_dimensions,
-            shared_payload,
-            host_budget,
-        )?;
-        let report = CudaHtj2kProfileReport {
-            parse_us: 0,
-            plan_us: 0,
-            flatten_us: profile::elapsed_us(flatten_start),
-            total_us: profile::elapsed_us(total_start),
-            block_count: cuda_plan.block_count(),
-            classic_block_count: cuda_plan.classic_code_blocks().len(),
-            ht_block_count: cuda_plan.code_blocks().len(),
-            payload_bytes: shared_payload.len().saturating_sub(payload_start),
-            dispatch_count: 0,
-            residency: crate::SurfaceResidency::CudaResidentDecode,
-            detail: CudaHtj2kDecodeProfileDetail::default(),
-            ..CudaHtj2kProfileReport::default()
-        };
-        report.emit("prepared_tile_plan");
-        plans.push((cuda_plan, report));
-        next_payload = payload_end;
-    }
-    if next_payload != referenced.payloads().len() {
-        return Err(Error::capability_rejected(
-            j2k_core::CapabilityRejection::geometry_mismatch(
-                "prepared CUDA grayscale tile payloads contain trailing records",
-            ),
-        ));
-    }
-    Ok(plans)
+    build_cuda_grayscale_plans_from_referenced(
+        input,
+        GrayscaleReference::Ht(referenced),
+        fmt,
+        output_dimensions,
+        shared_payload,
+        host_budget,
+    )
 }
 
 #[cfg(feature = "cuda-runtime")]
@@ -234,88 +350,14 @@ pub(in crate::decoder) fn build_cuda_classic_grayscale_plans_from_referenced_wit
     shared_payload: &mut Vec<u8>,
     host_budget: &mut HostPhaseBudget,
 ) -> Result<Vec<(CudaHtj2kDecodePlan, CudaHtj2kProfileReport)>, Error> {
-    let total_start = profile::profile_now(true);
-    CudaHtj2kDecodePlan::validate_referenced_classic_payload_sequence(
-        referenced.payloads(),
-        referenced.ranges(),
-    )?;
-    let output_rect = referenced.output_rect();
-    if (output_rect.width(), output_rect.height()) != output_dimensions {
-        return Err(Error::capability_rejected(
-            j2k_core::CapabilityRejection::geometry_mismatch(
-                "prepared CUDA classic grayscale tile output geometry is inconsistent",
-            ),
-        ));
-    }
-    let mut plans = host_budget.try_vec_with_capacity(referenced.tiles().len())?;
-    let mut next_payload = 0usize;
-    for tile in referenced.tiles() {
-        let geometry = tile.grayscale_geometry().ok_or(Error::capability_rejected(
-            j2k_core::CapabilityRejection::geometry_mismatch(
-                "prepared CUDA classic grayscale batch received a color tile",
-            ),
-        ))?;
-        let span = tile.payload_records();
-        if span.first_record != next_payload {
-            return Err(Error::capability_rejected(
-                j2k_core::CapabilityRejection::geometry_mismatch(
-                    "prepared CUDA classic grayscale tile payload spans are not contiguous",
-                ),
-            ));
-        }
-        let payload_end = span.end_record().ok_or(Error::capability_rejected(
-            j2k_core::CapabilityRejection::resource_limit(
-                "prepared CUDA classic grayscale tile payload span overflows",
-            ),
-        ))?;
-        let payloads = referenced
-            .payloads()
-            .get(span.first_record..payload_end)
-            .ok_or(Error::capability_rejected(
-                j2k_core::CapabilityRejection::geometry_mismatch(
-                    "prepared CUDA classic grayscale tile payload span is out of bounds",
-                ),
-            ))?;
-        let payload_start = shared_payload.len();
-        let flatten_start = profile::profile_now(true);
-        let cuda_plan =
-            CudaHtj2kDecodePlan::from_referenced_classic_tile_grayscale_plan_into_shared(
-                geometry,
-                payloads,
-                referenced.ranges(),
-                input,
-                fmt,
-                (output_rect.x0, output_rect.y0),
-                output_dimensions,
-                shared_payload,
-                host_budget,
-            )?;
-        let report = CudaHtj2kProfileReport {
-            parse_us: 0,
-            plan_us: 0,
-            flatten_us: profile::elapsed_us(flatten_start),
-            total_us: profile::elapsed_us(total_start),
-            block_count: cuda_plan.block_count(),
-            classic_block_count: cuda_plan.classic_code_blocks().len(),
-            ht_block_count: 0,
-            payload_bytes: shared_payload.len().saturating_sub(payload_start),
-            dispatch_count: 0,
-            residency: crate::SurfaceResidency::CudaResidentDecode,
-            detail: CudaHtj2kDecodeProfileDetail::default(),
-            ..CudaHtj2kProfileReport::default()
-        };
-        report.emit("prepared_classic_tile_plan");
-        plans.push((cuda_plan, report));
-        next_payload = payload_end;
-    }
-    if next_payload != referenced.payloads().len() {
-        return Err(Error::capability_rejected(
-            j2k_core::CapabilityRejection::geometry_mismatch(
-                "prepared CUDA classic grayscale tile payloads contain trailing records",
-            ),
-        ));
-    }
-    Ok(plans)
+    build_cuda_grayscale_plans_from_referenced(
+        input,
+        GrayscaleReference::Classic(referenced),
+        fmt,
+        output_dimensions,
+        shared_payload,
+        host_budget,
+    )
 }
 
 impl J2kDecoder<'_> {

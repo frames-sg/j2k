@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use crate::j2k_decode::store_launch::BatchStoreKernel;
 use crate::{
     allocation::HostPhaseBudget,
     bytes::store_rgb8_mct_batch_jobs_as_bytes,
@@ -113,33 +114,16 @@ impl crate::J2kCudaEngine<'_> {
             ));
         }
 
-        let jobs_buffer = self.upload(store_rgb8_mct_batch_jobs_as_bytes(&kernel_jobs))?;
-        // SAFETY: the returned completion guard retains `jobs_buffer`; the
-        // caller's unsafe contract retains every plane and destination range.
-        if let Err(error) = unsafe {
-            self.launch_j2k_store_rgb8_mct_batch_enqueue(
-                &jobs_buffer,
+        // SAFETY: the validated MCT jobs address planes and destination ranges
+        // held by the caller until completion; the guard retains the job data.
+        let queued = unsafe {
+            self.enqueue_store_descriptors(
+                BatchStoreKernel::Rgb8Mct,
+                store_rgb8_mct_batch_jobs_as_bytes(&kernel_jobs),
                 plan.max_pixels,
                 plan.active_job_count,
             )
-        } {
-            return self.synchronize_then_error(error);
-        }
-        let completion = self.create_event().and_then(|event| {
-            event.record_default_stream()?;
-            Ok(event)
-        });
-        let completion = match completion {
-            Ok(completion) => completion,
-            Err(error) => return self.synchronize_then_error(error),
-        };
-        Ok((
-            ranges,
-            CudaQueuedJ2kStoreBatch {
-                completion: Some(completion),
-                jobs: Some(jobs_buffer),
-                execution: CudaExecutionStats::new(1, 0, 1, false),
-            },
-        ))
+        }?;
+        Ok((ranges, queued))
     }
 }

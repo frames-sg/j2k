@@ -95,24 +95,8 @@ impl CudaHtj2kDecodePlan {
         if shared_payload.capacity() != 0 {
             host_budget.try_vec_reserve(shared_payload, self.payload.len())?;
         }
-        for block in &mut self.code_blocks {
-            block.payload_offset =
-                block
-                    .payload_offset
-                    .checked_add(base)
-                    .ok_or(Error::capability_rejected(
-                        j2k_core::CapabilityRejection::resource_limit(PLAN_PAYLOAD_TOO_LARGE),
-                    ))?;
-        }
-        for block in &mut self.classic_code_blocks {
-            block.payload_offset =
-                block
-                    .payload_offset
-                    .checked_add(base)
-                    .ok_or(Error::capability_rejected(
-                        j2k_core::CapabilityRejection::resource_limit(PLAN_PAYLOAD_TOO_LARGE),
-                    ))?;
-        }
+        rebase_block_payload_offsets(&mut self.code_blocks, base)?;
+        rebase_block_payload_offsets(&mut self.classic_code_blocks, base)?;
         if shared_payload.capacity() == 0 {
             *shared_payload = core::mem::take(&mut self.payload);
         } else {
@@ -165,24 +149,8 @@ impl CudaHtj2kDecodePlan {
         )
     )]
     pub(crate) fn rebase_payload_offsets(&mut self, base: u64) -> Result<(), Error> {
-        for block in &mut self.code_blocks {
-            block.payload_offset =
-                block
-                    .payload_offset
-                    .checked_add(base)
-                    .ok_or(Error::capability_rejected(
-                        j2k_core::CapabilityRejection::resource_limit(PLAN_PAYLOAD_TOO_LARGE),
-                    ))?;
-        }
-        for block in &mut self.classic_code_blocks {
-            block.payload_offset =
-                block
-                    .payload_offset
-                    .checked_add(base)
-                    .ok_or(Error::capability_rejected(
-                        j2k_core::CapabilityRejection::resource_limit(PLAN_PAYLOAD_TOO_LARGE),
-                    ))?;
-        }
+        rebase_block_payload_offsets(&mut self.code_blocks, base)?;
+        rebase_block_payload_offsets(&mut self.classic_code_blocks, base)?;
         Ok(())
     }
 
@@ -251,4 +219,30 @@ impl CudaHtj2kDecodePlan {
     pub(crate) fn dispatch_count_hint(&self) -> usize {
         self.block_count()
     }
+}
+
+trait PayloadOffset {
+    fn payload_offset_mut(&mut self) -> &mut u64;
+}
+
+impl PayloadOffset for CudaHtj2kCodeBlock {
+    fn payload_offset_mut(&mut self) -> &mut u64 {
+        &mut self.payload_offset
+    }
+}
+
+impl PayloadOffset for CudaClassicCodeBlock {
+    fn payload_offset_mut(&mut self) -> &mut u64 {
+        &mut self.payload_offset
+    }
+}
+
+fn rebase_block_payload_offsets(blocks: &mut [impl PayloadOffset], base: u64) -> Result<(), Error> {
+    for block in blocks {
+        let offset = block.payload_offset_mut();
+        *offset = offset.checked_add(base).ok_or(Error::capability_rejected(
+            j2k_core::CapabilityRejection::resource_limit(PLAN_PAYLOAD_TOO_LARGE),
+        ))?;
+    }
+    Ok(())
 }

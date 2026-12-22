@@ -7,7 +7,7 @@ use super::super::super::super::{CudaComponentDecodeWork, Error};
 use super::super::planning::{
     job_at, sort_selected_jobs_for_coalesced_targets, Htj2kJobLocation, SelectedHtj2kChunkJob,
 };
-use super::super::Htj2kChunkJobIdentity;
+use super::super::Tier1JobIdentity;
 use super::chunk_plan_invariant_error;
 use crate::allocation::HostPhaseBudget;
 
@@ -25,7 +25,7 @@ pub(super) struct LogicalPayload<'a> {
 pub(super) struct MaterializedHtj2kChunk<'a> {
     pub(super) payload_parts: Vec<&'a [u8]>,
     pub(super) jobs: Vec<CudaHtj2kCodeBlockJob>,
-    pub(super) identities: Vec<Htj2kChunkJobIdentity>,
+    pub(super) identities: Vec<Tier1JobIdentity>,
 }
 
 #[derive(Clone, Copy)]
@@ -93,7 +93,7 @@ pub(super) fn materialize_chunk_payload<'a>(
         selected.iter().map(|selected| {
             Ok((
                 *job_at(component_work, selected.location)?,
-                Htj2kChunkJobIdentity::new(selected.original_job_index, selected.source_index),
+                Tier1JobIdentity::new(selected.original_job_index, selected.source_index),
             ))
         }),
         payload_bytes,
@@ -103,9 +103,7 @@ pub(super) fn materialize_chunk_payload<'a>(
 
 fn materialize_chunk_jobs<'a>(
     logical_payload: &LogicalPayload<'a>,
-    input_jobs: impl ExactSizeIterator<
-        Item = Result<(CudaHtj2kCodeBlockJob, Htj2kChunkJobIdentity), Error>,
-    >,
+    input_jobs: impl ExactSizeIterator<Item = Result<(CudaHtj2kCodeBlockJob, Tier1JobIdentity), Error>>,
     payload_bytes: usize,
     budget: &mut HostPhaseBudget,
 ) -> Result<MaterializedHtj2kChunk<'a>, Error> {
@@ -229,7 +227,7 @@ fn append_payload_span<'a>(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_logical_payload, materialize_chunk_jobs, CudaHtj2kCodeBlockJob, Htj2kChunkJobIdentity,
+        build_logical_payload, materialize_chunk_jobs, CudaHtj2kCodeBlockJob, Tier1JobIdentity,
     };
     use crate::allocation::HostPhaseBudget;
 
@@ -244,7 +242,7 @@ mod tests {
             &logical,
             jobs.into_iter()
                 .enumerate()
-                .map(|(index, job)| Ok((job, Htj2kChunkJobIdentity::new(index, index + 10)))),
+                .map(|(index, job)| Ok((job, Tier1JobIdentity::new(index, index + 10)))),
             5,
             &mut budget,
         )
@@ -263,10 +261,7 @@ mod tests {
         );
         assert_eq!(
             materialized.identities,
-            [
-                Htj2kChunkJobIdentity::new(0, 10),
-                Htj2kChunkJobIdentity::new(1, 11),
-            ]
+            [Tier1JobIdentity::new(0, 10), Tier1JobIdentity::new(1, 11),]
         );
     }
 
@@ -279,7 +274,7 @@ mod tests {
             &logical,
             jobs.into_iter()
                 .enumerate()
-                .map(|(index, job)| Ok((job, Htj2kChunkJobIdentity::new(index, index)))),
+                .map(|(index, job)| Ok((job, Tier1JobIdentity::new(index, index)))),
             4,
             &mut budget,
         )
@@ -305,7 +300,7 @@ mod tests {
             &logical,
             jobs.into_iter()
                 .enumerate()
-                .map(|(index, job)| Ok((job, Htj2kChunkJobIdentity::new(index, index)))),
+                .map(|(index, job)| Ok((job, Tier1JobIdentity::new(index, index)))),
             0,
             &mut budget,
         )
@@ -319,7 +314,7 @@ mod tests {
     fn invalid_logical_ranges_and_payload_totals_are_rejected() {
         let mut budget = HostPhaseBudget::new("test invalid HT chunk payload");
         let logical = build_logical_payload(&[b"abc", b"def"], &mut budget).unwrap();
-        let identity = Htj2kChunkJobIdentity::new(0, 0);
+        let identity = Tier1JobIdentity::new(0, 0);
 
         assert!(materialize_chunk_jobs(
             &logical,

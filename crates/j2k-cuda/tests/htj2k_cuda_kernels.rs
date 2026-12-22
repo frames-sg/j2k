@@ -295,42 +295,38 @@ fn cuda_htj2k_encode_target_two_passes_round_trips_with_sigprop_segment_when_req
 }
 
 #[cfg(feature = "cuda-runtime")]
-#[test]
-fn cuda_htj2k_encode_target_three_passes_round_trips_with_magref_segment_when_required() {
-    if !cuda_runtime_gate(module_path!()) {
-        return;
-    }
-
-    let coefficients = [5, -7, 9, -11];
-
+fn assert_cuda_three_pass_round_trip(
+    coefficients: &[i32],
+    dimensions: (u32, u32),
+    expected_refinement_length: u32,
+    operation: &str,
+) {
     let runtime = CudaContext::system_default().expect("CUDA context");
     let engine = J2kCudaEngine::new(&runtime);
-    let uvlc_table = ht_uvlc_encode_table_bytes();
     let encoded = engine
         .encode_htj2k_codeblocks(
-            &coefficients,
+            coefficients,
             &[CudaHtj2kEncodeCodeBlockJob {
                 coefficient_offset: 0,
-                width: 2,
-                height: 2,
+                width: dimensions.0,
+                height: dimensions.1,
                 total_bitplanes: 4,
                 target_coding_passes: 3,
             }],
             CudaHtj2kEncodeTables {
                 vlc_table0: ht_vlc_encode_table0(),
                 vlc_table1: ht_vlc_encode_table1(),
-                uvlc_table,
+                uvlc_table: ht_uvlc_encode_table_bytes(),
             },
         )
-        .expect("CUDA three-pass HT encode");
+        .unwrap_or_else(|error| panic!("{operation}: {error}"));
     let block = encoded
         .code_blocks()
         .first()
         .expect("one encoded code block");
-
     assert_eq!(block.num_coding_passes(), 3);
     assert_eq!(block.num_zero_bitplanes(), 1);
-    assert_eq!(block.refinement_length(), 2);
+    assert_eq!(block.refinement_length(), expected_refinement_length);
     assert_eq!(
         block.cleanup_length() + block.refinement_length(),
         u32::try_from(block.data().len()).expect("test payload length fits u32")
@@ -342,9 +338,9 @@ fn cuda_htj2k_encode_target_three_passes_round_trips_with_magref_segment_when_re
             data: block.data(),
             cleanup_length: block.cleanup_length(),
             refinement_length: block.refinement_length(),
-            width: 2,
-            height: 2,
-            output_stride: 2,
+            width: dimensions.0,
+            height: dimensions.1,
+            output_stride: dimensions.0 as usize,
             missing_bit_planes: block.num_zero_bitplanes(),
             number_of_coding_passes: block.num_coding_passes(),
             num_bitplanes: 4,
@@ -355,8 +351,7 @@ fn cuda_htj2k_encode_target_three_passes_round_trips_with_magref_segment_when_re
         },
         &mut decoded,
     )
-    .expect("three-pass HT block decodes");
-
+    .unwrap_or_else(|error| panic!("{operation} decode: {error}"));
     assert_eq!(
         decoded,
         coefficients
@@ -368,73 +363,24 @@ fn cuda_htj2k_encode_target_three_passes_round_trips_with_magref_segment_when_re
 
 #[cfg(feature = "cuda-runtime")]
 #[test]
+fn cuda_htj2k_encode_target_three_passes_round_trips_with_magref_segment_when_required() {
+    if !cuda_runtime_gate(module_path!()) {
+        return;
+    }
+    assert_cuda_three_pass_round_trip(&[5, -7, 9, -11], (2, 2), 2, "CUDA three-pass HT encode");
+}
+
+#[cfg(feature = "cuda-runtime")]
+#[test]
 fn cuda_htj2k_encode_target_three_passes_stuffs_magref_all_one_bytes_when_required() {
     if !cuda_runtime_gate(module_path!()) {
         return;
     }
-
-    let coefficients = [7; 8];
-
-    let runtime = CudaContext::system_default().expect("CUDA context");
-    let engine = J2kCudaEngine::new(&runtime);
-    let uvlc_table = ht_uvlc_encode_table_bytes();
-    let encoded = engine
-        .encode_htj2k_codeblocks(
-            &coefficients,
-            &[CudaHtj2kEncodeCodeBlockJob {
-                coefficient_offset: 0,
-                width: 4,
-                height: 2,
-                total_bitplanes: 4,
-                target_coding_passes: 3,
-            }],
-            CudaHtj2kEncodeTables {
-                vlc_table0: ht_vlc_encode_table0(),
-                vlc_table1: ht_vlc_encode_table1(),
-                uvlc_table,
-            },
-        )
-        .expect("CUDA three-pass HT encode with stuffed MagRef bytes");
-    let block = encoded
-        .code_blocks()
-        .first()
-        .expect("one encoded code block");
-
-    assert_eq!(block.num_coding_passes(), 3);
-    assert_eq!(block.num_zero_bitplanes(), 1);
-    assert_eq!(block.refinement_length(), 3);
-    assert_eq!(
-        block.cleanup_length() + block.refinement_length(),
-        u32::try_from(block.data().len()).expect("test payload length fits u32")
-    );
-
-    let mut decoded = vec![0.0f32; coefficients.len()];
-    decode_ht_code_block_scalar(
-        HtCodeBlockDecodeJob {
-            data: block.data(),
-            cleanup_length: block.cleanup_length(),
-            refinement_length: block.refinement_length(),
-            width: 4,
-            height: 2,
-            output_stride: 4,
-            missing_bit_planes: block.num_zero_bitplanes(),
-            number_of_coding_passes: block.num_coding_passes(),
-            num_bitplanes: 4,
-            roi_shift: 0,
-            stripe_causal: false,
-            strict: true,
-            dequantization_step: 1.0,
-        },
-        &mut decoded,
-    )
-    .expect("stuffed MagRef HT block decodes");
-
-    assert_eq!(
-        decoded,
-        coefficients
-            .iter()
-            .map(|value| f32::from(i16::try_from(*value).expect("test coefficient fits i16")))
-            .collect::<Vec<_>>()
+    assert_cuda_three_pass_round_trip(
+        &[7; 8],
+        (4, 2),
+        3,
+        "CUDA three-pass HT encode with stuffed MagRef bytes",
     );
 }
 
@@ -444,69 +390,11 @@ fn cuda_htj2k_encode_target_three_passes_round_trips_nonzero_sigprop_when_requir
     if !cuda_runtime_gate(module_path!()) {
         return;
     }
-
-    let coefficients = [0, 3, -5, 7];
-
-    let runtime = CudaContext::system_default().expect("CUDA context");
-    let engine = J2kCudaEngine::new(&runtime);
-    let uvlc_table = ht_uvlc_encode_table_bytes();
-    let encoded = engine
-        .encode_htj2k_codeblocks(
-            &coefficients,
-            &[CudaHtj2kEncodeCodeBlockJob {
-                coefficient_offset: 0,
-                width: 2,
-                height: 2,
-                total_bitplanes: 4,
-                target_coding_passes: 3,
-            }],
-            CudaHtj2kEncodeTables {
-                vlc_table0: ht_vlc_encode_table0(),
-                vlc_table1: ht_vlc_encode_table1(),
-                uvlc_table,
-            },
-        )
-        .expect("CUDA three-pass HT encode with nonzero SigProp");
-    let block = encoded
-        .code_blocks()
-        .first()
-        .expect("one encoded code block");
-
-    assert_eq!(block.num_coding_passes(), 3);
-    assert_eq!(block.num_zero_bitplanes(), 1);
-    assert_eq!(block.refinement_length(), 2);
-    assert_eq!(
-        block.cleanup_length() + block.refinement_length(),
-        u32::try_from(block.data().len()).expect("test payload length fits u32")
-    );
-
-    let mut decoded = vec![0.0f32; coefficients.len()];
-    decode_ht_code_block_scalar(
-        HtCodeBlockDecodeJob {
-            data: block.data(),
-            cleanup_length: block.cleanup_length(),
-            refinement_length: block.refinement_length(),
-            width: 2,
-            height: 2,
-            output_stride: 2,
-            missing_bit_planes: block.num_zero_bitplanes(),
-            number_of_coding_passes: block.num_coding_passes(),
-            num_bitplanes: 4,
-            roi_shift: 0,
-            stripe_causal: false,
-            strict: true,
-            dequantization_step: 1.0,
-        },
-        &mut decoded,
-    )
-    .expect("nonzero SigProp HT block decodes");
-
-    assert_eq!(
-        decoded,
-        coefficients
-            .iter()
-            .map(|value| f32::from(i16::try_from(*value).expect("test coefficient fits i16")))
-            .collect::<Vec<_>>()
+    assert_cuda_three_pass_round_trip(
+        &[0, 3, -5, 7],
+        (2, 2),
+        2,
+        "CUDA three-pass HT encode with nonzero SigProp",
     );
 }
 
@@ -669,30 +557,28 @@ fn cuda_forward_ict_kernel_matches_cpu_transform_when_required() {
 }
 
 #[cfg(feature = "cuda-runtime")]
-#[test]
-fn cuda_htj2k_packetization_kernel_matches_native_scalar_cleanup_packet_when_required() {
-    if !cuda_runtime_gate(module_path!()) {
-        return;
-    }
-
-    let payload = [0x12, 0x34, 0x56, 0x78];
-    let code_block = J2kPacketizationCodeBlock {
-        data: &payload,
-        ht_cleanup_length: 0,
-        ht_refinement_length: 0,
-        num_coding_passes: 1,
-        num_zero_bitplanes: 2,
-        previously_included: false,
-        l_block: 3,
-        block_coding_mode: J2kPacketizationBlockCodingMode::HighThroughput,
-    };
-    let subband = J2kPacketizationSubband {
-        code_blocks: vec![code_block],
-        num_cbs_x: 1,
-        num_cbs_y: 1,
-    };
+fn assert_cuda_single_packet_matches_scalar(
+    payload: &[u8],
+    cleanup_length: u32,
+    refinement_length: u32,
+    num_coding_passes: u8,
+    operation: &str,
+) {
     let resolution = J2kPacketizationResolution {
-        subbands: vec![subband],
+        subbands: vec![J2kPacketizationSubband {
+            code_blocks: vec![J2kPacketizationCodeBlock {
+                data: payload,
+                ht_cleanup_length: cleanup_length,
+                ht_refinement_length: refinement_length,
+                num_coding_passes,
+                num_zero_bitplanes: 2,
+                previously_included: false,
+                l_block: 3,
+                block_coding_mode: J2kPacketizationBlockCodingMode::HighThroughput,
+            }],
+            num_cbs_x: 1,
+            num_cbs_y: 1,
+        }],
     };
     let descriptor = J2kPacketizationPacketDescriptor {
         packet_index: 0,
@@ -711,14 +597,11 @@ fn cuda_htj2k_packetization_kernel_matches_native_scalar_cleanup_packet_when_req
         packet_descriptors: &[descriptor],
         resolutions: &[resolution],
     })
-    .expect("native scalar packetization");
-
+    .unwrap_or_else(|error| panic!("{operation}: {error}"));
     let runtime = CudaContext::system_default().expect("CUDA context");
-    let engine = J2kCudaEngine::new(&runtime);
-    let payload_len = u32::try_from(payload.len()).expect("test payload length fits in u32");
-    let packetized = engine
+    let packetized = J2kCudaEngine::new(&runtime)
         .packetize_htj2k_cleanup_packets_with_tag_state(
-            &payload,
+            payload,
             &[CudaHtj2kPacketizationPacket {
                 block_start: 0,
                 block_count: 1,
@@ -735,10 +618,10 @@ fn cuda_htj2k_packetization_kernel_matches_native_scalar_cleanup_packet_when_req
             }],
             &[CudaHtj2kPacketizationBlock {
                 data_offset: 0,
-                data_len: payload_len,
-                cleanup_length: 0,
-                refinement_length: 0,
-                num_coding_passes: 1,
+                data_len: u32::try_from(payload.len()).expect("test payload length fits in u32"),
+                cleanup_length,
+                refinement_length,
+                num_coding_passes: u32::from(num_coding_passes),
                 num_zero_bitplanes: 2,
                 l_block: 3,
                 previously_included: 0,
@@ -747,12 +630,26 @@ fn cuda_htj2k_packetization_kernel_matches_native_scalar_cleanup_packet_when_req
             &[],
             &[],
         )
-        .expect("CUDA packetization");
-
+        .unwrap_or_else(|error| panic!("{operation}: {error}"));
     assert_eq!(packetized.execution().kernel_dispatches(), 1);
     assert!(packetized.stage_timings().packetize_us > 0);
     assert!(packetized.statuses().iter().all(|status| status.is_ok()));
     assert_eq!(packetized.data(), expected);
+}
+
+#[cfg(feature = "cuda-runtime")]
+#[test]
+fn cuda_htj2k_packetization_kernel_matches_native_scalar_cleanup_packet_when_required() {
+    if !cuda_runtime_gate(module_path!()) {
+        return;
+    }
+    assert_cuda_single_packet_matches_scalar(
+        &[0x12, 0x34, 0x56, 0x78],
+        0,
+        0,
+        1,
+        "native scalar packetization",
+    );
 }
 
 #[cfg(feature = "cuda-runtime")]
@@ -892,79 +789,80 @@ fn cuda_htj2k_packetization_kernel_matches_native_scalar_refinement_pass_packet_
     if !cuda_runtime_gate(module_path!()) {
         return;
     }
+    assert_cuda_single_packet_matches_scalar(
+        &[0x12, 0x34, 0x56, 0x78, 0x9a],
+        3,
+        2,
+        3,
+        "native scalar refinement packetization",
+    );
+}
 
-    let payload = [0x12, 0x34, 0x56, 0x78, 0x9a];
-    let code_block = J2kPacketizationCodeBlock {
-        data: &payload,
-        ht_cleanup_length: 3,
-        ht_refinement_length: 2,
-        num_coding_passes: 3,
-        num_zero_bitplanes: 2,
-        previously_included: false,
-        l_block: 3,
-        block_coding_mode: J2kPacketizationBlockCodingMode::HighThroughput,
-    };
-    let subband = J2kPacketizationSubband {
-        code_blocks: vec![code_block],
-        num_cbs_x: 1,
-        num_cbs_y: 1,
-    };
-    let resolution = J2kPacketizationResolution {
-        subbands: vec![subband],
-    };
-    let descriptor = J2kPacketizationPacketDescriptor {
-        packet_index: 0,
+#[cfg(feature = "cuda-runtime")]
+fn assert_two_layer_packetization(
+    payloads: [&[u8]; 2],
+    cuda_blocks: [CudaHtj2kPacketizationBlock; 2],
+) {
+    let resolutions = payloads.map(|data| J2kPacketizationResolution {
+        subbands: vec![J2kPacketizationSubband {
+            code_blocks: vec![J2kPacketizationCodeBlock {
+                data,
+                ht_cleanup_length: 0,
+                ht_refinement_length: 0,
+                num_coding_passes: u8::from(!data.is_empty()),
+                num_zero_bitplanes: 2,
+                previously_included: false,
+                l_block: 3,
+                block_coding_mode: J2kPacketizationBlockCodingMode::HighThroughput,
+            }],
+            num_cbs_x: 1,
+            num_cbs_y: 1,
+        }],
+    });
+    let descriptors = [0u8, 1].map(|layer| J2kPacketizationPacketDescriptor {
+        packet_index: u32::from(layer),
         state_index: 0,
-        layer: 0,
+        layer,
         resolution: 0,
         component: 0,
         precinct: 0,
-    };
+    });
     let expected = j2k_native::encode_j2k_packetization_scalar(J2kPacketizationEncodeJob {
-        resolution_count: 1,
-        num_layers: 1,
+        resolution_count: 2,
+        num_layers: 2,
         num_components: 1,
-        code_block_count: 1,
+        code_block_count: 2,
         progression_order: J2kPacketizationProgressionOrder::Lrcp,
-        packet_descriptors: &[descriptor],
-        resolutions: &[resolution],
+        packet_descriptors: &descriptors,
+        resolutions: &resolutions,
     })
-    .expect("native scalar refinement packetization");
+    .expect("native scalar two-layer packetization");
 
+    let packets = [0u32, 1].map(|index| CudaHtj2kPacketizationPacket {
+        block_start: index,
+        block_count: 1,
+        subband_start: index,
+        subband_count: 1,
+        output_capacity: 512,
+        layer: index,
+    });
+    let subbands = [0u32, 1].map(|index| CudaHtj2kPacketizationSubband {
+        block_start: index,
+        block_count: 1,
+        num_cbs_x: 1,
+        num_cbs_y: 1,
+    });
     let runtime = CudaContext::system_default().expect("CUDA context");
-    let engine = J2kCudaEngine::new(&runtime);
-    let packetized = engine
+    let packetized = J2kCudaEngine::new(&runtime)
         .packetize_htj2k_cleanup_packets_with_tag_state(
-            &payload,
-            &[CudaHtj2kPacketizationPacket {
-                block_start: 0,
-                block_count: 1,
-                subband_start: 0,
-                subband_count: 1,
-                output_capacity: 512,
-                layer: 0,
-            }],
-            &[CudaHtj2kPacketizationSubband {
-                block_start: 0,
-                block_count: 1,
-                num_cbs_x: 1,
-                num_cbs_y: 1,
-            }],
-            &[CudaHtj2kPacketizationBlock {
-                data_offset: 0,
-                data_len: u32::try_from(payload.len()).expect("test payload length fits in u32"),
-                cleanup_length: 3,
-                refinement_length: 2,
-                num_coding_passes: 3,
-                num_zero_bitplanes: 2,
-                l_block: 3,
-                previously_included: 0,
-                inclusion_layer: 0,
-            }],
+            &payloads.concat(),
+            &packets,
+            &subbands,
+            &cuda_blocks,
             &[],
             &[],
         )
-        .expect("CUDA refinement packetization");
+        .expect("CUDA two-layer packetization");
 
     assert_eq!(packetized.execution().kernel_dispatches(), 1);
     assert!(packetized.stage_timings().packetize_us > 0);
@@ -974,10 +872,6 @@ fn cuda_htj2k_packetization_kernel_matches_native_scalar_refinement_pass_packet_
 
 #[cfg(feature = "cuda-runtime")]
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "previous-inclusion fixture preserves one byte-exact native/CUDA comparison"
-)]
 fn cuda_htj2k_packetization_kernel_matches_native_scalar_previously_included_layer_when_required() {
     if !cuda_runtime_gate(module_path!()) {
         return;
@@ -985,295 +879,73 @@ fn cuda_htj2k_packetization_kernel_matches_native_scalar_previously_included_lay
 
     let first_payload = [0x11u8; 20];
     let second_payload = [0x22u8; 5];
-    let first_block = J2kPacketizationCodeBlock {
-        data: &first_payload,
-        ht_cleanup_length: 0,
-        ht_refinement_length: 0,
-        num_coding_passes: 1,
-        num_zero_bitplanes: 2,
-        previously_included: false,
-        l_block: 3,
-        block_coding_mode: J2kPacketizationBlockCodingMode::HighThroughput,
-    };
-    let second_block = J2kPacketizationCodeBlock {
-        data: &second_payload,
-        ht_cleanup_length: 0,
-        ht_refinement_length: 0,
-        num_coding_passes: 1,
-        num_zero_bitplanes: 2,
-        previously_included: false,
-        l_block: 3,
-        block_coding_mode: J2kPacketizationBlockCodingMode::HighThroughput,
-    };
-    let resolutions = [
-        J2kPacketizationResolution {
-            subbands: vec![J2kPacketizationSubband {
-                code_blocks: vec![first_block],
-                num_cbs_x: 1,
-                num_cbs_y: 1,
-            }],
-        },
-        J2kPacketizationResolution {
-            subbands: vec![J2kPacketizationSubband {
-                code_blocks: vec![second_block],
-                num_cbs_x: 1,
-                num_cbs_y: 1,
-            }],
-        },
-    ];
-    let descriptors = [
-        J2kPacketizationPacketDescriptor {
-            packet_index: 0,
-            state_index: 0,
-            layer: 0,
-            resolution: 0,
-            component: 0,
-            precinct: 0,
-        },
-        J2kPacketizationPacketDescriptor {
-            packet_index: 1,
-            state_index: 0,
-            layer: 1,
-            resolution: 0,
-            component: 0,
-            precinct: 0,
-        },
-    ];
-    let expected = j2k_native::encode_j2k_packetization_scalar(J2kPacketizationEncodeJob {
-        resolution_count: 2,
-        num_layers: 2,
-        num_components: 1,
-        code_block_count: 2,
-        progression_order: J2kPacketizationProgressionOrder::Lrcp,
-        packet_descriptors: &descriptors,
-        resolutions: &resolutions,
-    })
-    .expect("native scalar stateful packetization");
-
-    let payload = [first_payload.as_slice(), second_payload.as_slice()].concat();
-    let runtime = CudaContext::system_default().expect("CUDA context");
-    let engine = J2kCudaEngine::new(&runtime);
-    let packetized = engine
-        .packetize_htj2k_cleanup_packets_with_tag_state(
-            &payload,
-            &[
-                CudaHtj2kPacketizationPacket {
-                    block_start: 0,
-                    block_count: 1,
-                    subband_start: 0,
-                    subband_count: 1,
-                    output_capacity: 512,
-                    layer: 0,
-                },
-                CudaHtj2kPacketizationPacket {
-                    block_start: 1,
-                    block_count: 1,
-                    subband_start: 1,
-                    subband_count: 1,
-                    output_capacity: 512,
-                    layer: 1,
-                },
-            ],
-            &[
-                CudaHtj2kPacketizationSubband {
-                    block_start: 0,
-                    block_count: 1,
-                    num_cbs_x: 1,
-                    num_cbs_y: 1,
-                },
-                CudaHtj2kPacketizationSubband {
-                    block_start: 1,
-                    block_count: 1,
-                    num_cbs_x: 1,
-                    num_cbs_y: 1,
-                },
-            ],
-            &[
-                CudaHtj2kPacketizationBlock {
-                    data_offset: 0,
-                    data_len: u32::try_from(first_payload.len())
-                        .expect("test payload length fits in u32"),
-                    cleanup_length: 0,
-                    refinement_length: 0,
-                    num_coding_passes: 1,
-                    num_zero_bitplanes: 2,
-                    l_block: 3,
-                    previously_included: 0,
-                    inclusion_layer: 0,
-                },
-                CudaHtj2kPacketizationBlock {
-                    data_offset: u32::try_from(first_payload.len())
-                        .expect("test payload length fits in u32"),
-                    data_len: u32::try_from(second_payload.len())
-                        .expect("test payload length fits in u32"),
-                    cleanup_length: 0,
-                    refinement_length: 0,
-                    num_coding_passes: 1,
-                    num_zero_bitplanes: 2,
-                    l_block: 5,
-                    previously_included: 1,
-                    inclusion_layer: 0,
-                },
-            ],
-            &[],
-            &[],
-        )
-        .expect("CUDA stateful packetization");
-
-    assert_eq!(packetized.execution().kernel_dispatches(), 1);
-    assert!(packetized.stage_timings().packetize_us > 0);
-    assert!(packetized.statuses().iter().all(|status| status.is_ok()));
-    assert_eq!(packetized.data(), expected);
+    assert_two_layer_packetization(
+        [&first_payload, &second_payload],
+        [
+            CudaHtj2kPacketizationBlock {
+                data_offset: 0,
+                data_len: u32::try_from(first_payload.len())
+                    .expect("test payload length fits in u32"),
+                cleanup_length: 0,
+                refinement_length: 0,
+                num_coding_passes: 1,
+                num_zero_bitplanes: 2,
+                l_block: 3,
+                previously_included: 0,
+                inclusion_layer: 0,
+            },
+            CudaHtj2kPacketizationBlock {
+                data_offset: u32::try_from(first_payload.len())
+                    .expect("test payload length fits in u32"),
+                data_len: u32::try_from(second_payload.len())
+                    .expect("test payload length fits in u32"),
+                cleanup_length: 0,
+                refinement_length: 0,
+                num_coding_passes: 1,
+                num_zero_bitplanes: 2,
+                l_block: 5,
+                previously_included: 1,
+                inclusion_layer: 0,
+            },
+        ],
+    );
 }
 
 #[cfg(feature = "cuda-runtime")]
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "deferred-inclusion fixture preserves one byte-exact native/CUDA comparison"
-)]
 fn cuda_htj2k_packetization_kernel_matches_native_scalar_deferred_first_inclusion_when_required() {
     if !cuda_runtime_gate(module_path!()) {
         return;
     }
 
     let payload = [0x44u8; 5];
-    let first_block = J2kPacketizationCodeBlock {
-        data: &[],
-        ht_cleanup_length: 0,
-        ht_refinement_length: 0,
-        num_coding_passes: 0,
-        num_zero_bitplanes: 2,
-        previously_included: false,
-        l_block: 3,
-        block_coding_mode: J2kPacketizationBlockCodingMode::HighThroughput,
-    };
-    let second_block = J2kPacketizationCodeBlock {
-        data: &payload,
-        ht_cleanup_length: 0,
-        ht_refinement_length: 0,
-        num_coding_passes: 1,
-        num_zero_bitplanes: 2,
-        previously_included: false,
-        l_block: 3,
-        block_coding_mode: J2kPacketizationBlockCodingMode::HighThroughput,
-    };
-    let resolutions = [
-        J2kPacketizationResolution {
-            subbands: vec![J2kPacketizationSubband {
-                code_blocks: vec![first_block],
-                num_cbs_x: 1,
-                num_cbs_y: 1,
-            }],
-        },
-        J2kPacketizationResolution {
-            subbands: vec![J2kPacketizationSubband {
-                code_blocks: vec![second_block],
-                num_cbs_x: 1,
-                num_cbs_y: 1,
-            }],
-        },
-    ];
-    let descriptors = [
-        J2kPacketizationPacketDescriptor {
-            packet_index: 0,
-            state_index: 0,
-            layer: 0,
-            resolution: 0,
-            component: 0,
-            precinct: 0,
-        },
-        J2kPacketizationPacketDescriptor {
-            packet_index: 1,
-            state_index: 0,
-            layer: 1,
-            resolution: 0,
-            component: 0,
-            precinct: 0,
-        },
-    ];
-    let expected = j2k_native::encode_j2k_packetization_scalar(J2kPacketizationEncodeJob {
-        resolution_count: 2,
-        num_layers: 2,
-        num_components: 1,
-        code_block_count: 2,
-        progression_order: J2kPacketizationProgressionOrder::Lrcp,
-        packet_descriptors: &descriptors,
-        resolutions: &resolutions,
-    })
-    .expect("native scalar deferred inclusion packetization");
-
-    let runtime = CudaContext::system_default().expect("CUDA context");
-    let engine = J2kCudaEngine::new(&runtime);
-    let packetized = engine
-        .packetize_htj2k_cleanup_packets_with_tag_state(
-            &payload,
-            &[
-                CudaHtj2kPacketizationPacket {
-                    block_start: 0,
-                    block_count: 1,
-                    subband_start: 0,
-                    subband_count: 1,
-                    output_capacity: 512,
-                    layer: 0,
-                },
-                CudaHtj2kPacketizationPacket {
-                    block_start: 1,
-                    block_count: 1,
-                    subband_start: 1,
-                    subband_count: 1,
-                    output_capacity: 512,
-                    layer: 1,
-                },
-            ],
-            &[
-                CudaHtj2kPacketizationSubband {
-                    block_start: 0,
-                    block_count: 1,
-                    num_cbs_x: 1,
-                    num_cbs_y: 1,
-                },
-                CudaHtj2kPacketizationSubband {
-                    block_start: 1,
-                    block_count: 1,
-                    num_cbs_x: 1,
-                    num_cbs_y: 1,
-                },
-            ],
-            &[
-                CudaHtj2kPacketizationBlock {
-                    data_offset: 0,
-                    data_len: 0,
-                    cleanup_length: 0,
-                    refinement_length: 0,
-                    num_coding_passes: 0,
-                    num_zero_bitplanes: 2,
-                    l_block: 3,
-                    previously_included: 0,
-                    inclusion_layer: 1,
-                },
-                CudaHtj2kPacketizationBlock {
-                    data_offset: 0,
-                    data_len: u32::try_from(payload.len())
-                        .expect("test payload length fits in u32"),
-                    cleanup_length: 0,
-                    refinement_length: 0,
-                    num_coding_passes: 1,
-                    num_zero_bitplanes: 2,
-                    l_block: 3,
-                    previously_included: 0,
-                    inclusion_layer: 1,
-                },
-            ],
-            &[],
-            &[],
-        )
-        .expect("CUDA deferred inclusion packetization");
-
-    assert_eq!(packetized.execution().kernel_dispatches(), 1);
-    assert!(packetized.stage_timings().packetize_us > 0);
-    assert!(packetized.statuses().iter().all(|status| status.is_ok()));
-    assert_eq!(packetized.data(), expected);
+    assert_two_layer_packetization(
+        [&[], &payload],
+        [
+            CudaHtj2kPacketizationBlock {
+                data_offset: 0,
+                data_len: 0,
+                cleanup_length: 0,
+                refinement_length: 0,
+                num_coding_passes: 0,
+                num_zero_bitplanes: 2,
+                l_block: 3,
+                previously_included: 0,
+                inclusion_layer: 1,
+            },
+            CudaHtj2kPacketizationBlock {
+                data_offset: 0,
+                data_len: u32::try_from(payload.len()).expect("test payload length fits in u32"),
+                cleanup_length: 0,
+                refinement_length: 0,
+                num_coding_passes: 1,
+                num_zero_bitplanes: 2,
+                l_block: 3,
+                previously_included: 0,
+                inclusion_layer: 1,
+            },
+        ],
+    );
 }
 
 #[cfg(feature = "cuda-runtime")]

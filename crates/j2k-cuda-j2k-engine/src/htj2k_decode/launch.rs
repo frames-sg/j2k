@@ -20,12 +20,6 @@ use super::{
     },
 };
 
-macro_rules! cuda_kernel_params {
-    ($($arg:ident),+ $(,)?) => {
-        [$(cuda_kernel_param(&mut $arg)),+]
-    };
-}
-
 /// Device arguments shared by both multi-block HTJ2K decode routes.
 #[derive(Clone, Copy)]
 struct MultiDecodeArgs {
@@ -278,22 +272,7 @@ impl crate::J2kCudaEngine<'_> {
         params: &mut [*mut std::ffi::c_void; N],
         mode: CudaLaunchMode,
     ) -> Result<(), CudaError> {
-        let spec = kernel.spec()?;
-        match mode {
-            CudaLaunchMode::Sync => {
-                // SAFETY: callers construct the exact ABI array for the selected
-                // engine-owned entry point and retain every referenced buffer.
-                unsafe { self.context.launch_compiled_kernel(spec, geometry, params) }
-            }
-            CudaLaunchMode::Async => {
-                // SAFETY: the owning queued guard retains all referenced
-                // buffers and establishes completion before reuse.
-                unsafe {
-                    self.context
-                        .launch_compiled_kernel_async(spec, geometry, params)
-                }
-            }
-        }
+        self.launch_kernel_in_mode(kernel.spec()?, geometry, params, mode)
     }
 
     pub(super) fn launch_j2k_dequantize_htj2k_codeblocks(
@@ -309,7 +288,7 @@ impl crate::J2kCudaEngine<'_> {
         let geometry = htj2k_codeblock_sample_launch_geometry(job_count)
             .ok_or(CudaError::LengthTooLarge { len: job_count })?;
 
-        self.launch_j2k_dequantize_kernel(
+        self.launch_htj2k_decode_kernel(
             CudaKernel::J2kDequantizeHtj2kCodeblocks,
             geometry,
             &mut params,
@@ -328,7 +307,7 @@ impl crate::J2kCudaEngine<'_> {
         let geometry = htj2k_codeblock_sample_launch_geometry(job_count)
             .ok_or(CudaError::LengthTooLarge { len: job_count })?;
 
-        self.launch_j2k_dequantize_kernel(
+        self.launch_htj2k_decode_kernel(
             CudaKernel::J2kDequantizeHtj2kCodeblocksMulti,
             geometry,
             &mut params,
@@ -347,36 +326,11 @@ impl crate::J2kCudaEngine<'_> {
         let geometry = htj2k_codeblock_sample_launch_geometry(job_count)
             .ok_or(CudaError::LengthTooLarge { len: job_count })?;
 
-        self.launch_j2k_dequantize_kernel(
+        self.launch_htj2k_decode_kernel(
             CudaKernel::J2kDequantizeHtj2kCleanupJobsMulti,
             geometry,
             &mut params,
             mode,
         )
-    }
-
-    fn launch_j2k_dequantize_kernel<const N: usize>(
-        &self,
-        kernel: CudaKernel,
-        geometry: CudaLaunchGeometry,
-        params: &mut [*mut std::ffi::c_void; N],
-        mode: CudaLaunchMode,
-    ) -> Result<(), CudaError> {
-        let spec = kernel.spec()?;
-        match mode {
-            CudaLaunchMode::Sync => {
-                // SAFETY: callers construct the exact ABI array for the selected
-                // engine-owned entry point and retain every referenced buffer.
-                unsafe { self.context.launch_compiled_kernel(spec, geometry, params) }
-            }
-            CudaLaunchMode::Async => {
-                // SAFETY: the owning queued guard retains all referenced
-                // buffers and establishes completion before reuse.
-                unsafe {
-                    self.context
-                        .launch_compiled_kernel_async(spec, geometry, params)
-                }
-            }
-        }
     }
 }

@@ -1,11 +1,74 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::{CudaContext, CudaJ2kStoreRgbNativeJob, CudaJ2kStoreRgbNativeTarget};
+use crate::{
+    CudaContext, CudaError, CudaJ2kStoreRgbNativeJob, CudaJ2kStoreRgbNativeTarget,
+    CudaJ2kStoreRgbaNativeJob, CudaJ2kStoreRgbaNativeTarget,
+};
 
 use super::color_native::exact_native_rgb_job;
 
 mod display_mct;
 mod rgba;
+
+fn assert_invalid_argument<T>(result: Result<T, CudaError>, expected: &str) {
+    match result {
+        Err(CudaError::InvalidArgument { message }) => assert_eq!(message, expected),
+        Err(error) => panic!("expected invalid argument '{expected}', got {error}"),
+        Ok(_) => panic!("expected invalid argument '{expected}'"),
+    }
+}
+
+#[test]
+fn native_color_metadata_errors_precede_precision_when_runtime_required() {
+    if !j2k_test_support::cuda_runtime_gate(module_path!()) {
+        return;
+    }
+    let context = CudaContext::system_default().expect("CUDA context");
+    let plane = context.upload_f32(&[0.0, 0.0]).expect("resident plane");
+    let engine = crate::J2kCudaEngine::new(&context);
+
+    let bad_layout = "layout must be NHWC or NCHW";
+    let bad_metadata = "transform or reserved field is invalid";
+    let bad_precision = "precision must fit in 8-bit storage";
+    // Remove one invalid field at a time. Only alpha exceeds the RGBA precision limit.
+    for (layout, transform, reserved, rgb_reason, alpha_reason) in [
+        (2, 4, 1, bad_layout, bad_layout),
+        (0, 4, 1, "transform selector is invalid", bad_metadata),
+        (0, 0, 1, "reserved field must be zero", bad_metadata),
+        (0, 0, 0, bad_precision, bad_precision),
+    ] {
+        let result =
+            engine.j2k_store_rgb8_native_batch_contiguous_device(&[CudaJ2kStoreRgbNativeTarget {
+                output_index: 0,
+                plane0: &plane,
+                plane1: &plane,
+                plane2: &plane,
+                job: CudaJ2kStoreRgbNativeJob {
+                    transform,
+                    reserved,
+                    ..exact_native_rgb_job(9, layout)
+                },
+            }]);
+        assert_invalid_argument(result, &format!("exact-native RGB {rgb_reason}"));
+        let result = engine.j2k_store_rgba8_native_batch_contiguous_device(&[
+            CudaJ2kStoreRgbaNativeTarget {
+                output_index: 0,
+                plane0: &plane,
+                plane1: &plane,
+                plane2: &plane,
+                plane3: &plane,
+                job: CudaJ2kStoreRgbaNativeJob {
+                    layout,
+                    transform,
+                    reserved,
+                    bit_depth3: 9,
+                    ..rgba::irreversible_rgba_job()
+                },
+            },
+        ]);
+        assert_invalid_argument(result, &format!("exact-native RGBA {alpha_reason}"));
+    }
+}
 
 #[test]
 fn irreversible_native_rgb_rounds_centered_ties_even_before_shift_when_runtime_required() {

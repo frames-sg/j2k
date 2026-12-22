@@ -132,11 +132,17 @@ fn cuda_status_and_packet_owners_exist_before_launch_or_completion() {
     );
 
     let encode = read("crates/j2k-cuda-j2k-engine/src/htj2k_encode/completion.rs");
+    // Both encode entry points finish through `complete_encode`, which owns
+    // the status allocation and the launch.
     for function in [
         "encode_htj2k_kernel_jobs_device_with_resources_and_pool",
         "encode_htj2k_multi_input_kernel_jobs_device_compact_with_resources_and_pool",
     ] {
-        FunctionCalls::parse("CUDA HTJ2K encode completion", &encode, function).assert_ordered(
+        FunctionCalls::parse("CUDA HTJ2K encode completion", &encode, function)
+            .assert_ordered("CUDA encode entry point", &["complete_encode"]);
+    }
+    FunctionCalls::parse("CUDA HTJ2K encode completion", &encode, "complete_encode")
+        .assert_ordered(
             "CUDA encode status allocation before launch",
             &[
                 "HostPhaseBudget::with_live_bytes",
@@ -145,7 +151,6 @@ fn cuda_status_and_packet_owners_exist_before_launch_or_completion() {
                 "time_default_stream_named_us",
             ],
         );
-    }
 
     let packetize = read("crates/j2k-cuda-j2k-engine/src/htj2k_packetize.rs");
     FunctionCalls::parse(

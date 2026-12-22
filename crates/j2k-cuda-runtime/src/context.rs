@@ -4,6 +4,21 @@ use std::sync::Arc;
 
 use crate::error::CudaError;
 
+/// Validate that every resource belongs to the expected CUDA context.
+#[doc(hidden)]
+pub fn ensure_context_ownership(
+    matches_context: impl IntoIterator<Item = bool>,
+    mismatch_message: &'static str,
+) -> Result<(), CudaError> {
+    if matches_context.into_iter().all(|matches| matches) {
+        Ok(())
+    } else {
+        Err(CudaError::InvalidArgument {
+            message: mismatch_message.to_string(),
+        })
+    }
+}
+
 mod creation;
 mod device;
 mod diagnostics;

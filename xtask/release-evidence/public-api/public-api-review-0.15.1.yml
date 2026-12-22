@@ -40,8 +40,8 @@ reviews:
   j2k-cuda-runtime:
     removed_fingerprint: "none"
     added_fingerprint: "none"
-    hidden_count: 255
-    hidden_fingerprint: "fnv1a64:57c61a4568990ce6"
+    hidden_count: 257
+    hidden_fingerprint: "fnv1a64:52afcb76c7d30276"
     rationale: "The public signatures match v0.15.0."
     hidden_rationale: "CUDA engines and adapters share launch geometry and context ownership checks."
   j2k-cuda-j2k-engine:

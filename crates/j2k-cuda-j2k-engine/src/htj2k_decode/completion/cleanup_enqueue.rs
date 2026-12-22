@@ -12,7 +12,9 @@ use super::super::{
     context_validation::validate_cleanup_context,
     launch::cleanup_scratch,
     planning::{
-        htj2k_cleanup_multi_kernel_jobs_with_live_host_bytes, htj2k_decode_multi_route_for_jobs,
+        htj2k_cleanup_multi_kernel_jobs_with_live_host_bytes,
+        htj2k_decode_multi_cleanup_dequant_route_for_jobs, htj2k_decode_multi_route_for_jobs,
+        Htj2kMultiDecodeRoute,
     },
     queued::CudaQueuedHtj2kCleanup,
     status_group::CudaQueuedHtj2kCleanupGroup,
@@ -21,6 +23,45 @@ use super::super::{
         Htj2kDecodeCodeblocksMultiLaunch,
     },
 };
+
+#[derive(Clone, Copy)]
+struct QueuedCleanupMode {
+    dequantize: bool,
+}
+
+impl QueuedCleanupMode {
+    fn route(
+        self,
+        jobs: &[super::super::types::CudaHtj2kCleanupMultiKernelJob],
+    ) -> Result<Htj2kMultiDecodeRoute, CudaError> {
+        if !self.dequantize {
+            return Ok(htj2k_decode_multi_route_for_jobs(jobs));
+        }
+        htj2k_decode_multi_cleanup_dequant_route_for_jobs(jobs).ok_or_else(|| {
+            CudaError::InvalidArgument {
+                message: "queued fused HTJ2K cleanup/dequantize requires cleanup-only jobs"
+                    .to_string(),
+            }
+        })
+    }
+
+    const fn phase(self, retained: bool) -> &'static str {
+        match (self.dequantize, retained) {
+            (false, false) => "CUDA queued HTJ2K cleanup metadata",
+            (false, true) => "CUDA queued HTJ2K cleanup retained metadata",
+            (true, false) => "CUDA queued fused HTJ2K cleanup/dequantize metadata",
+            (true, true) => "CUDA queued fused HTJ2K cleanup/dequantize retained metadata",
+        }
+    }
+
+    const fn missing_status(self) -> &'static str {
+        if self.dequantize {
+            "owned fused HTJ2K status allocation disappeared before launch"
+        } else {
+            "owned HTJ2K status allocation disappeared before launch"
+        }
+    }
+}
 
 impl crate::J2kCudaEngine<'_> {
     /// Enqueue HTJ2K cleanup passes for multiple output buffers. Cleanup-only work
@@ -74,7 +115,14 @@ impl crate::J2kCudaEngine<'_> {
         // SAFETY: this forwards the caller's complete target/resource lifetime
         // contract and requests an owned per-launch status allocation.
         unsafe {
-            self.enqueue_htj2k_cleanup_multi_impl(resources, targets, pool, live_host_bytes, None)
+            self.enqueue_htj2k_cleanup_multi_impl(
+                resources,
+                targets,
+                pool,
+                live_host_bytes,
+                None,
+                false,
+            )
         }
     }
 
@@ -103,18 +151,21 @@ impl crate::J2kCudaEngine<'_> {
                 pool,
                 live_host_bytes,
                 Some((status_group, status_offset)),
+                false,
             )
         }
     }
 
-    unsafe fn enqueue_htj2k_cleanup_multi_impl(
+    pub(super) unsafe fn enqueue_htj2k_cleanup_multi_impl(
         &self,
         resources: &CudaHtj2kDecodeResources,
         targets: &[CudaHtj2kCleanupTarget<'_>],
         pool: &CudaBufferPool,
         live_host_bytes: usize,
         status_group: Option<(&CudaQueuedHtj2kCleanupGroup, usize)>,
+        dequantize: bool,
     ) -> Result<CudaQueuedHtj2kCleanup, CudaError> {
+        let cleanup_mode = QueuedCleanupMode { dequantize };
         validate_cleanup_context(self.context, resources, targets, pool)?;
         let kernel_jobs = htj2k_cleanup_multi_kernel_jobs_with_live_host_bytes(
             targets,
@@ -129,20 +180,18 @@ impl crate::J2kCudaEngine<'_> {
                 status_count: 0,
                 status_offset: status_group.map_or(0, |(_, offset)| offset),
                 uses_external_status_group: status_group.is_some(),
-                kernel_name: "j2k_htj2k_decode_codeblocks_multi",
+                kernel_name: Htj2kMultiDecodeRoute::Cleanup { dequantize }.status_kernel_name(),
                 execution: CudaExecutionStats::default(),
                 pool_reuse_guard: None,
                 finish_host_live_bytes: 0,
             });
         }
+        let route = cleanup_mode.route(&kernel_jobs)?;
         self.prepare_operation()?;
-        let route = htj2k_decode_multi_route_for_jobs(&kernel_jobs);
         let tables = htj2k_decode_kernel_tables(resources)?;
 
-        let mut host_budget = HostPhaseBudget::with_live_bytes(
-            "CUDA queued HTJ2K cleanup metadata",
-            live_host_bytes,
-        )?;
+        let mut host_budget =
+            HostPhaseBudget::with_live_bytes(cleanup_mode.phase(false), live_host_bytes)?;
         host_budget.account_vec(&kernel_jobs)?;
         let mut queued_resources = host_budget.try_vec_with_capacity(2)?;
         let jobs_buffer =
@@ -153,10 +202,8 @@ impl crate::J2kCudaEngine<'_> {
             queued_resources.len() - 1
         });
         let dispatches = 1 + usize::from(scratch_index.is_some());
-        let mut finish_budget = HostPhaseBudget::with_live_bytes(
-            "CUDA queued HTJ2K cleanup retained metadata",
-            live_host_bytes,
-        )?;
+        let mut finish_budget =
+            HostPhaseBudget::with_live_bytes(cleanup_mode.phase(true), live_host_bytes)?;
         finish_budget.account_vec(&queued_resources)?;
         let status_buffer = status_group
             .is_none()
@@ -172,7 +219,7 @@ impl crate::J2kCudaEngine<'_> {
             None => (
                 pooled_device_buffer(status_buffer.as_ref().ok_or(
                     CudaError::InternalInvariant {
-                        what: "owned HTJ2K status allocation disappeared before launch",
+                        what: cleanup_mode.missing_status(),
                     },
                 )?)?,
                 0,

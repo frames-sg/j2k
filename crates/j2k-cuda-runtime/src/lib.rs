@@ -28,7 +28,8 @@ mod tests;
 #[cfg(test)]
 pub(crate) use context::CudaKernelName;
 pub use context::{
-    CudaContext, CudaContextDiagnostics, CudaExternalHostOwner, CudaExternalHostReservation,
+    ensure_context_ownership, CudaContext, CudaContextDiagnostics, CudaExternalHostOwner,
+    CudaExternalHostReservation,
 };
 pub use error::CudaError;
 #[doc(hidden)]
@@ -39,7 +40,7 @@ pub use execution::{
     CudaQueuedExecution, CudaSynchronizationOutcome,
 };
 pub use kernel::CudaKernelSpec;
-pub use kernels::CudaLaunchGeometry;
+pub use kernels::{x_blocks_launch_geometry, CudaLaunchGeometry};
 #[doc(hidden)]
 pub use memory::checked_image_words;
 pub use memory::{
