@@ -78,6 +78,7 @@ pub(crate) fn apply_inverse(
     if tile_ctx.defer_mct && backend.is_none() {
         tile_ctx.deferred_mct = Some(DeferredMct {
             last_level: tile_ctx.fused_last_level.take(),
+            integer_shifts: integer_rct_shifts(transform, &component_infos[..3]),
             ..output
         });
         return Ok(());
@@ -225,6 +226,33 @@ pub(crate) struct DeferredMct {
     /// The last IDWT level the decode also left to the pack: each plane
     /// holds its sub-bands rather than samples.
     last_level: Option<LastLevel>,
+    /// For a reversible transform of components coded without quantization,
+    /// whose coefficients are integers, the level shifts as integers (see
+    /// [`integer_rct_shifts`]).
+    integer_shifts: Option<[i16; 3]>,
+}
+
+/// The level shifts of `components` as integers when `transform` is the
+/// reversible one and every component is coded without quantization, so its
+/// coefficients, and the samples the exact `f32` transforms make of them,
+/// are integers.
+fn integer_rct_shifts(
+    transform: WaveletTransform,
+    components: &[ComponentInfo],
+) -> Option<[i16; 3]> {
+    let [first, second, third] = components else {
+        return None;
+    };
+    if transform != WaveletTransform::Reversible53
+        || !components
+            .iter()
+            .all(super::reversible_range::is_reversible)
+    {
+        return None;
+    }
+    let shift =
+        |component: &ComponentInfo| i16::try_from(component.unsigned_level_shift_i64()).ok();
+    Some([shift(first)?, shift(second)?, shift(third)?])
 }
 
 /// Samples per plane in one fused pack chunk: the three planes' scratch
@@ -270,6 +298,7 @@ impl DeferredMct {
             addends: if centered_output { [0.0; 3] } else { addends },
             rounding: centered_output.then_some(addends),
             last_level: None,
+            integer_shifts: None,
         }
     }
 
@@ -383,6 +412,7 @@ impl DeferredMct {
                 scratch,
                 output,
                 parallel,
+                self.integer_shifts.filter(|_| self.rounding.is_none()),
                 |rows, output| self.pack_rgb8_row(rows, output, &pack),
             );
         }
@@ -983,6 +1013,7 @@ mod tests {
                     addends,
                     rounding,
                     last_level: None,
+                    integer_shifts: None,
                 }
                 .pack_rgb8(
                     [&mut s0, &mut s1, &mut s2],
@@ -1094,6 +1125,7 @@ mod tests {
             addends: expected.map(|sample| 0.5 - sample),
             rounding: None,
             last_level: None,
+            integer_shifts: None,
         };
         let mut packed = [0_u8; 27];
         deferred.pack_ict_rgb8([&[y0; 9], &[y1; 9], &[y2; 9]], &mut packed);
@@ -1149,6 +1181,7 @@ mod tests {
                 addends,
                 rounding,
                 last_level: None,
+                integer_shifts: None,
             };
             let mut planes = [luma.to_vec(), cb.to_vec(), cr.to_vec()];
             let [r, g, b] = &mut planes;
@@ -1292,6 +1325,7 @@ mod tests {
             addends: [0.0; 3],
             rounding: Some([128.0; 3]),
             last_level: None,
+            integer_shifts: None,
         };
         let mut packed = [0_u8; 27];
         deferred.pack_ict_rgb8(

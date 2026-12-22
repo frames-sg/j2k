@@ -1434,17 +1434,17 @@ fn split_horizontal_scratch<'scratch>(
 
 /// Row `current` of `rows` (rows of `width` samples) mutably, with rows
 /// `above` and `below`, both different from `current`, shared.
-fn three_rows(
-    rows: &mut [f32],
+fn three_rows<T>(
+    rows: &mut [T],
     width: usize,
     current: usize,
     above: usize,
     below: usize,
-) -> (&mut [f32], &[f32], &[f32]) {
+) -> (&mut [T], &[T], &[T]) {
     let (before, rest) = rows.split_at_mut(current * width);
     let (current_row, after) = rest.split_at_mut(width);
-    let (before, after): (&[f32], &[f32]) = (before, after);
-    let neighbor = |index: usize| -> &[f32] {
+    let (before, after): (&[T], &[T]) = (before, after);
+    let neighbor = |index: usize| -> &[T] {
         if index < current {
             &before[index * width..][..width]
         } else {

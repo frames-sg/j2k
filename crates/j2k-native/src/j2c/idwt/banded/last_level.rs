@@ -27,6 +27,8 @@ use crate::{
     J2kWaveletTransform, Result, ValidationError,
 };
 
+mod narrow;
+
 /// A last level whose high bands remain in their component plane. The
 /// first LL stays in the IDWT output; each later LL occupies the previous
 /// plane's consumed coarse-coefficient prefix.
@@ -155,6 +157,15 @@ fn strip_rings(
 /// first component's `first_ll` band, and pass every row to `emit` with the
 /// three components' samples, which it may overwrite, and that row of
 /// `output`, three bytes per sample.
+///
+/// With `rct_shifts`, the bands hold integers and `emit` is the inverse RCT
+/// with those level shifts and the RGB8 pack: on ARM64, one thread then
+/// reconstructs, transforms and packs the level in 16-bit integers when its
+/// coefficients allow, with the same bytes.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the last level keeps its bands, scratch, output and both row finishes explicit"
+)]
 pub(crate) fn pack_last_level(
     level: LastLevel,
     planes: [&[f32]; 3],
@@ -162,6 +173,7 @@ pub(crate) fn pack_last_level(
     scratch: [&mut [f32]; 2],
     output: &mut [u8],
     parallel: bool,
+    rct_shifts: Option<[i16; 3]>,
     emit: impl Fn([&mut [f32]; 3], &mut [u8]) + Sync,
 ) -> Result<()> {
     let lls = [first_ll, planes[0], planes[1]];
@@ -173,6 +185,14 @@ pub(crate) fn pack_last_level(
     let pixels = crate::checked_decode_usize_product2(r.width, r.height)?;
     if output.len() != crate::checked_decode_usize_product2(pixels, 3)? {
         bail!(DecodingError::OutputBufferTooSmall);
+    }
+    // On x86-64 the `f32` path measured faster (AMD Zen 3).
+    if let Some(shifts) = rct_shifts.filter(|_| cfg!(target_arch = "aarch64")) {
+        if parallel_strip_layout(r.width, r.height, parallel)?.is_none()
+            && narrow::pack_narrow(&levels, shifts, output)?
+        {
+            return Ok(());
+        }
     }
     pack_rgb_levels(
         &levels,
