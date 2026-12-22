@@ -56,7 +56,13 @@ fn decode_cpu_full_batch_inner(
     )?;
     for request in requests {
         let decoder = J2kDecoder::new(request.input.as_ref())?;
-        let tile_dims = decoder.inner.info().dimensions;
+        // The grid the decode writes: smaller than the image area when every
+        // component shares one sampling other than (1, 1).
+        let tile_dims = j2k::DeviceDecodePlan::for_reference_grid(
+            decoder.inner.reference_grid(),
+            j2k::DeviceDecodeRequest::Full,
+        )?
+        .output_dims();
         let allocation = checked_cpu_batch_surface(tile_dims, fmt)?;
         dims.push(tile_dims);
         allocations.push(allocation);

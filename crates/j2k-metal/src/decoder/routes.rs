@@ -10,7 +10,13 @@ use crate::{routing, Error, MetalBackendSession, Surface};
 
 impl J2kDecoder<'_> {
     pub(super) fn decode_to_cpu_surface(&mut self, fmt: PixelFormat) -> Result<Surface, Error> {
-        let dims = self.inner.info().dimensions;
+        // The grid the decode writes: smaller than the image area when every
+        // component shares one sampling other than (1, 1).
+        let dims = DeviceDecodePlan::for_reference_grid(
+            self.inner.reference_grid(),
+            j2k::DeviceDecodeRequest::Full,
+        )?
+        .output_dims();
         let (mut out, stride) = allocate_cpu_surface(dims, fmt)?;
         self.inner
             .decode_into_with_scratch(&mut self.pool, &mut out, stride, fmt)?;
@@ -314,6 +320,10 @@ impl J2kDecoder<'_> {
             return Err(error);
         }
         #[cfg(target_os = "macos")]
+        if route == routing::RouteDecision::MetalKernel {
+            require_samples(plan.output_rect())?;
+        }
+        #[cfg(target_os = "macos")]
         let srgb = if route == routing::RouteDecision::MetalKernel {
             self.check_output_layout(request.fmt)?
         } else {
@@ -408,6 +418,23 @@ impl J2kDecoder<'_> {
         }
         result
     }
+}
+
+/// Rejects a request whose `output` holds no sample of the grid decodes
+/// write, such as one column between two sampled columns of an image whose
+/// components all share one subsampling, with the CPU decoder's error and
+/// before any Metal work.
+#[cfg(target_os = "macos")]
+pub(crate) fn require_samples(output: Rect) -> Result<(), Error> {
+    if output.w == 0 || output.h == 0 {
+        return Err(Error::Decode(
+            j2k_core::Unsupported {
+                what: "region has no samples at the requested reduction",
+            }
+            .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Proof that this request can pack its ICC-tagged samples unchanged.

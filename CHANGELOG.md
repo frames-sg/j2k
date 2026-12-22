@@ -268,6 +268,12 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### GPU
 
+- Metal decodes that run on the CPU now return the smaller component grid for
+  images whose components all share one subsampling. They returned a surface
+  of the image size whose last rows and columns were never decoded. A region
+  that holds no component sample is now the CPU's unsupported error on Metal
+  too.
+
 - Metal reuses the reference grid and matching parsed image when planning
   a crop. Changing resolution replaces the separately held image.
 

@@ -156,7 +156,7 @@ impl<'a> J2kDecoder<'a> {
             )?;
             match request.op {
                 MetalDecodeOp::Full => {
-                    let dims = self.inner.info().dimensions;
+                    let dims = plan.output_dims();
                     let (mut out, stride) = allocate_cpu_surface(dims, request.fmt)?;
                     self.inner.decode_into_with_scratch(
                         &mut self.pool,
