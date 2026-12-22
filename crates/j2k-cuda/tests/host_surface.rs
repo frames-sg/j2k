@@ -2026,6 +2026,273 @@ fn decode_tiles_to_device_explicit_cuda_returns_cuda_surfaces_or_clear_unavailab
     }
 }
 
+/// A 17x13 gray image sampled `sampling`, coded losslessly on its component
+/// grid.
+fn shared_subsampling_gray(sampling: (u8, u8)) -> Vec<u8> {
+    let grid = (
+        17_u32.div_ceil(u32::from(sampling.0)),
+        13_u32.div_ceil(u32::from(sampling.1)),
+    );
+    let samples: Vec<u8> = (0..grid.0 * grid.1)
+        .map(|index| u8::try_from(index * 37 % 251).expect("sample fits u8"))
+        .collect();
+    let planes = [j2k_native::EncodeTypedComponentPlane {
+        data: &samples,
+        x_rsiz: sampling.0,
+        y_rsiz: sampling.1,
+        bit_depth: 8,
+        signed: false,
+    }];
+    j2k_native::encode_typed_component_planes_53(
+        &planes,
+        17,
+        13,
+        &EncodeOptions {
+            num_decomposition_levels: 2,
+            ..EncodeOptions::default()
+        },
+    )
+    .expect("encode shared-subsampling gray")
+}
+
+/// The CPU decode of `bytes` at `scale` in tightly packed rows, and their
+/// dimensions.
+fn cpu_gray8_rows(bytes: &[u8], scale: Downscale) -> (Vec<u8>, (u32, u32)) {
+    let mut cpu = j2k::J2kDecoder::new(bytes).expect("CPU decoder");
+    let (width, height) = cpu.info().dimensions;
+    let stride = width as usize;
+    let mut out = vec![0_u8; stride * height as usize];
+    let written = cpu
+        .decode_scaled_into(
+            &mut j2k::J2kScratchPool::new(),
+            &mut out,
+            stride,
+            PixelFormat::Gray8,
+            scale,
+        )
+        .expect("CPU decode")
+        .decoded;
+    let rows = (0..written.h as usize)
+        .flat_map(|y| out[y * stride..][..written.w as usize].to_vec())
+        .collect();
+    (rows, (written.w, written.h))
+}
+
+/// The CPU decode of `roi` of `bytes` at `scale` in tightly packed rows,
+/// and their dimensions.
+fn cpu_gray8_region_rows(bytes: &[u8], roi: Rect, scale: Downscale) -> (Vec<u8>, (u32, u32)) {
+    let mut cpu = j2k::J2kDecoder::new(bytes).expect("CPU decoder");
+    let levels = u8::try_from(scale.denominator().trailing_zeros()).expect("levels");
+    let covered = cpu
+        .reference_grid()
+        .reduced_region(roi, levels)
+        .expect("valid region");
+    let mut out = vec![0_u8; (covered.w * covered.h) as usize];
+    let written = cpu
+        .decode_region_scaled_into(
+            &mut j2k::J2kScratchPool::new(),
+            &mut out,
+            covered.w as usize,
+            PixelFormat::Gray8,
+            roi,
+            scale,
+        )
+        .expect("CPU region decode")
+        .decoded;
+    assert_eq!(written, covered, "CPU region {roi:?} at {scale:?}");
+    (out, (written.w, written.h))
+}
+
+/// Components that all share one sampling other than `(1, 1)` decode to
+/// their smaller component grid. CPU surfaces of full, scaled and region
+/// decodes must have the size and samples the CPU decode writes: the grid,
+/// or the component samples a region holds. The surfaces once kept the
+/// image area's size around the grid, and regions were unsupported. An
+/// explicit CUDA decode of the same requests returns the same samples on a
+/// CUDA surface; it once declined these images.
+#[test]
+fn cpu_surfaces_of_shared_subsampling_take_the_component_grid() {
+    let roi = Rect {
+        x: 2,
+        y: 2,
+        w: 9,
+        h: 7,
+    };
+    for sampling in [(1, 2), (2, 1), (2, 2)] {
+        let bytes = shared_subsampling_gray(sampling);
+        for scale in [Downscale::None, Downscale::Half] {
+            let (expected, dimensions) = cpu_gray8_rows(&bytes, scale);
+            let mut decoder = J2kDecoder::new(&bytes).expect("decoder");
+            let mut ctx = j2k_cuda::J2kContext::default();
+            let mut pool = j2k_cuda::J2kScratchPool::new();
+            let surfaces = if scale == Downscale::None {
+                [
+                    decoder.decode_to_device(PixelFormat::Gray8, BackendRequest::Cpu),
+                    Codec::decode_tile_to_device(
+                        &mut ctx,
+                        &mut pool,
+                        &bytes,
+                        PixelFormat::Gray8,
+                        BackendRequest::Cpu,
+                    ),
+                ]
+            } else {
+                [
+                    decoder.decode_scaled_to_device(PixelFormat::Gray8, scale, BackendRequest::Cpu),
+                    Codec::decode_tile_scaled_to_device(
+                        &mut ctx,
+                        &mut pool,
+                        &bytes,
+                        PixelFormat::Gray8,
+                        scale,
+                        BackendRequest::Cpu,
+                    ),
+                ]
+            };
+            for (route, surface) in ["decoder", "tile"].into_iter().zip(surfaces) {
+                let label = format!("{sampling:?} {scale:?} {route}");
+                let surface = surface.unwrap_or_else(|error| panic!("{label}: {error}"));
+                assert_eq!(surface.dimensions(), dimensions, "{label}");
+                assert_eq!(
+                    surface.as_host_bytes(),
+                    Some(expected.as_slice()),
+                    "{label}"
+                );
+            }
+            assert_explicit_cuda_matches(&bytes, scale, &expected, dimensions);
+
+            let (expected, dimensions) = cpu_gray8_region_rows(&bytes, roi, scale);
+            let mut ctx = j2k_cuda::J2kContext::default();
+            let mut pool = j2k_cuda::J2kScratchPool::new();
+            let surfaces = [
+                J2kDecoder::new(&bytes)
+                    .expect("decoder")
+                    .decode_region_scaled_to_device(
+                        PixelFormat::Gray8,
+                        roi,
+                        scale,
+                        BackendRequest::Cpu,
+                    ),
+                Codec::decode_tile_region_scaled_to_device(
+                    &mut ctx,
+                    &mut pool,
+                    &bytes,
+                    PixelFormat::Gray8,
+                    roi,
+                    scale,
+                    BackendRequest::Cpu,
+                ),
+            ];
+            for (route, surface) in ["decoder", "tile"].into_iter().zip(surfaces) {
+                let label = format!("{sampling:?} {scale:?} region {route}");
+                let surface = surface.unwrap_or_else(|error| panic!("{label}: {error}"));
+                assert_eq!(surface.dimensions(), dimensions, "{label}");
+                assert_eq!(
+                    surface.as_host_bytes(),
+                    Some(expected.as_slice()),
+                    "{label}"
+                );
+            }
+            assert_explicit_cuda_region_matches(&bytes, roi, scale, &expected, dimensions);
+        }
+    }
+}
+
+/// An explicit CUDA decode of `roi` of `bytes` at `scale` returns the CPU's
+/// `expected` rows of `dimensions`, on a CUDA surface.
+fn assert_explicit_cuda_region_matches(
+    bytes: &[u8],
+    roi: Rect,
+    scale: Downscale,
+    expected: &[u8],
+    dimensions: (u32, u32),
+) {
+    if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
+        return;
+    }
+    let label = format!("explicit CUDA region {roi:?} {scale:?}");
+    let surface = J2kDecoder::new(bytes)
+        .expect("decoder")
+        .decode_region_scaled_to_device(PixelFormat::Gray8, roi, scale, BackendRequest::Cuda);
+    let surface = surface.unwrap_or_else(|error| panic!("{label}: {error}"));
+    assert!(surface.as_host_bytes().is_none(), "{label}: a CPU surface");
+    assert_eq!(surface.dimensions(), dimensions, "{label}");
+    let mut cuda = vec![0_u8; expected.len()];
+    surface
+        .download_into(&mut cuda, dimensions.0 as usize)
+        .expect("download CUDA surface");
+    assert_eq!(cuda, expected, "{label}");
+}
+
+/// An explicit CUDA decode of `bytes` at `scale` returns the CPU's
+/// `expected` rows of `dimensions`, on a CUDA surface.
+fn assert_explicit_cuda_matches(
+    bytes: &[u8],
+    scale: Downscale,
+    expected: &[u8],
+    dimensions: (u32, u32),
+) {
+    if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
+        return;
+    }
+    let label = format!("explicit CUDA {scale:?}");
+    let mut decoder = J2kDecoder::new(bytes).expect("decoder");
+    let surface = if scale == Downscale::None {
+        decoder.decode_to_device(PixelFormat::Gray8, BackendRequest::Cuda)
+    } else {
+        decoder.decode_scaled_to_device(PixelFormat::Gray8, scale, BackendRequest::Cuda)
+    };
+    let surface = surface.unwrap_or_else(|error| panic!("{label}: {error}"));
+    assert!(surface.as_host_bytes().is_none(), "{label}: a CPU surface");
+    assert_eq!(surface.dimensions(), dimensions, "{label}");
+    let mut cuda = vec![0_u8; expected.len()];
+    surface
+        .download_into(&mut cuda, dimensions.0 as usize)
+        .expect("download CUDA surface");
+    assert_eq!(cuda, expected, "{label}");
+}
+
+/// A lossless `size` image of three 8-bit components that all share
+/// `sampling`, with or without the reversible colour transform.
+fn shared_subsampling_rgb(sampling: (u8, u8), size: (u32, u32), ht: bool, mct: bool) -> Vec<u8> {
+    let grid = (
+        size.0.div_ceil(u32::from(sampling.0)),
+        size.1.div_ceil(u32::from(sampling.1)),
+    );
+    let samples = (0..3_u32)
+        .map(|component| {
+            (0..grid.0 * grid.1)
+                .map(|index| {
+                    u8::try_from((index * 37 + component * 91 + index / grid.0 * 11) % 256)
+                        .expect("sample fits u8")
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let planes = samples
+        .iter()
+        .map(|data| j2k_native::EncodeTypedComponentPlane {
+            data,
+            x_rsiz: sampling.0,
+            y_rsiz: sampling.1,
+            bit_depth: 8,
+            signed: false,
+        })
+        .collect::<Vec<_>>();
+    j2k_native::encode_typed_component_planes_53(
+        &planes,
+        size.0,
+        size.1,
+        &EncodeOptions {
+            num_decomposition_levels: 2,
+            use_mct: mct,
+            use_ht_block_coding: ht,
+            ..EncodeOptions::default()
+        },
+    )
+    .expect("encode shared-subsampling RGB")
+}
+
 /// The CPU decode of `roi` of `bytes` at `scale` as tightly packed RGB8
 /// rows, and their dimensions.
 fn cpu_rgb8_region_rows(bytes: &[u8], roi: Rect, scale: Downscale) -> (Vec<u8>, (u32, u32)) {
@@ -2050,6 +2317,65 @@ fn cpu_rgb8_region_rows(bytes: &[u8], roi: Rect, scale: Downscale) -> (Vec<u8>, 
         .decoded;
     assert_eq!(written, covered, "CPU region {roi:?} at {scale:?}");
     (out, (written.w, written.h))
+}
+
+/// Explicit CUDA decodes of RGB images whose components all share one
+/// sampling return the CPU's samples of the component grid, for the whole
+/// image, a region and their half-size decodes, with and without the
+/// reversible colour transform, classic and HTJ2K. A region between two
+/// component samples is the CPU's unsupported error.
+#[test]
+fn explicit_cuda_decodes_rgb_with_shared_subsampling_on_the_component_grid() {
+    if !cuda_runtime_and_strict_oxide_gate(module_path!()) {
+        return;
+    }
+    let size = (45_u32, 38_u32);
+    let roi = Rect {
+        x: 3,
+        y: 2,
+        w: 30,
+        h: 25,
+    };
+    for sampling in [(2_u8, 1_u8), (1, 2), (2, 2)] {
+        for (ht, mct) in [(false, false), (false, true), (true, false), (true, true)] {
+            let bytes = shared_subsampling_rgb(sampling, size, ht, mct);
+            for scale in [Downscale::None, Downscale::Half] {
+                for region in [Rect::full(size), roi] {
+                    let label = format!("{sampling:?} ht={ht} mct={mct} {scale:?} {region:?}");
+                    let (expected, dimensions) = cpu_rgb8_region_rows(&bytes, region, scale);
+                    let surface = J2kDecoder::new(&bytes)
+                        .expect("decoder")
+                        .decode_region_scaled_to_device(
+                            PixelFormat::Rgb8,
+                            region,
+                            scale,
+                            BackendRequest::Cuda,
+                        )
+                        .unwrap_or_else(|error| panic!("{label}: {error}"));
+                    assert!(surface.as_host_bytes().is_none(), "{label}: a CPU surface");
+                    assert_eq!(surface.dimensions(), dimensions, "{label}");
+                    let mut cuda = vec![0_u8; expected.len()];
+                    surface
+                        .download_into(&mut cuda, dimensions.0 as usize * 3)
+                        .expect("download CUDA surface");
+                    assert!(cuda == expected, "{label}: differs from the CPU decode");
+                }
+            }
+            if sampling.0 > 1 {
+                let between = Rect {
+                    x: 1,
+                    y: 0,
+                    w: 1,
+                    h: 1,
+                };
+                let error = J2kDecoder::new(&bytes)
+                    .expect("decoder")
+                    .decode_region_to_device(PixelFormat::Rgb8, between, BackendRequest::Cuda)
+                    .expect_err("a region without samples");
+                assert!(error.is_unsupported(), "{sampling:?}: {error}");
+            }
+        }
+    }
 }
 
 /// `Auto` keeps images whose components differ in sampling on the CPU,

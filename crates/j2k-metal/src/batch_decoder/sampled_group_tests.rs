@@ -459,16 +459,19 @@ fn sampled_region_requests_remain_a_metal_capability_rejection() {
 }
 
 /// Images whose components all share one sampling prepare for any decoder,
-/// on their component grid. The prepared Metal routes don't decode that
-/// grid, so every such group is an error from the Metal decoder, which never
-/// decodes it on the CPU instead.
+/// on their component grid. A group the Metal decoder decodes holds the CPU
+/// batch decoder's samples on that grid, on Metal; a shape its prepared
+/// routes don't cover is an error, never a CPU decode.
 #[test]
-fn shared_sampling_groups_are_metal_errors_not_cpu_decodes() {
+fn shared_sampling_groups_decode_on_metal_or_are_errors() {
     if !j2k_test_support::metal_runtime_gate(module_path!()) {
         return;
     }
     let gray = Arc::<[u8]>::from(
         j2k_test_support::shared_sampling_j2k_fixture(1, (2, 2), (33, 31), false).0,
+    );
+    let gray_ht = Arc::<[u8]>::from(
+        j2k_test_support::shared_sampling_j2k_fixture(1, (2, 1), (33, 31), true).0,
     );
     let rgb = sampled_rgb_with_factors((33, 31), [(2, 1); 3], 8, false, 7);
     let roi = Rect {
@@ -477,36 +480,78 @@ fn shared_sampling_groups_are_metal_errors_not_cpu_decodes() {
         w: 16,
         h: 9,
     };
-    for (name, encoded, dimensions) in [("gray", gray, (17, 16)), ("rgb", rgb, (17, 31))] {
+    let mut outcomes = Vec::new();
+    for (name, encoded) in [("gray", gray), ("gray-ht", gray_ht), ("rgb", rgb)] {
         for request in [DecodeRequest::Full, DecodeRequest::Region { roi }] {
+            let case = format!("{name} {request:?}");
+            let input = vec![EncodedImage::new(Arc::clone(&encoded), request)];
+            let expected = CpuBatchDecoder::new(options(BatchLayout::Nhwc))
+                .decode(input.clone())
+                .expect("CPU oracle");
+            assert!(
+                expected.errors().is_empty(),
+                "{case}: {:?}",
+                expected.errors()
+            );
             let mut decoder =
                 MetalBatchDecoder::system_default_with_options(options(BatchLayout::Nhwc))
                     .expect("persistent Metal decoder");
             let prepared = decoder
-                .prepare(vec![EncodedImage::new(Arc::clone(&encoded), request)])
+                .prepare(input)
                 .expect("prepare shared-sampling image");
-            assert!(prepared.errors().is_empty(), "{:?}", prepared.errors());
-            let image = &prepared.groups()[0].images()[0];
-            assert_eq!(image.preparation_depth(), PreparationDepth::MetadataOnly);
-            if request == DecodeRequest::Full {
-                assert_eq!(prepared.groups()[0].info().dimensions, dimensions, "{name}");
-            }
+            assert!(
+                prepared.errors().is_empty(),
+                "{case}: {:?}",
+                prepared.errors()
+            );
+            assert_eq!(
+                prepared.groups()[0].info().dimensions,
+                expected.groups()[0].info().dimensions,
+                "{case}"
+            );
             let (groups, errors, group_errors) = decoder
                 .decode_prepared(&prepared)
                 .expect("decode shared-sampling image")
                 .into_parts();
-            assert!(groups.is_empty(), "{name} {request:?}");
-            assert!(errors.is_empty(), "{name} {request:?}: {errors:?}");
-            assert_eq!(group_errors.len(), 1, "{name} {request:?}");
-            let (indices, error) = group_errors.into_iter().next().unwrap().into_parts();
-            assert_eq!(indices, [0]);
-            assert!(
-                matches!(
-                    error,
-                    Error::UnsupportedMetalRequest { .. } | Error::MetalDirectFallback { .. }
-                ),
-                "{name} {request:?}: {error}"
-            );
+            assert!(errors.is_empty(), "{case}: {errors:?}");
+            assert_eq!(groups.len() + group_errors.len(), 1, "{case}");
+            for group in &groups {
+                let cpu = cpu_bytes(expected.groups()[0].samples());
+                let [surface] = group.surfaces() else {
+                    panic!("{case}: one surface");
+                };
+                let actual = surface.as_bytes().expect("resident surface bytes");
+                assert!(
+                    actual.as_ref() == cpu.as_slice(),
+                    "{case}: differs from CPU"
+                );
+            }
+            for group_error in group_errors {
+                let (indices, error) = group_error.into_parts();
+                assert_eq!(indices, [0], "{case}");
+                assert!(
+                    matches!(
+                        error,
+                        Error::UnsupportedMetalRequest { .. } | Error::MetalDirectFallback { .. }
+                    ),
+                    "{case}: {error}"
+                );
+            }
+            outcomes.push((name, request == DecodeRequest::Full, !groups.is_empty()));
         }
     }
+    // Full gray images take the direct grayscale plan, which describes the
+    // component grid; colour and region requests have no prepared route.
+    assert_eq!(
+        outcomes,
+        [
+            ("gray", true, true),
+            ("gray", false, false),
+            ("gray-ht", true, true),
+            ("gray-ht", false, false),
+            ("rgb", true, false),
+            ("rgb", false, false),
+        ],
+        "(image, full request, decoded on Metal)"
+    );
 }

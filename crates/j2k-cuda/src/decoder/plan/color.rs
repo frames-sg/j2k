@@ -6,7 +6,7 @@ use super::{
     flatten_cuda_color_components, flatten_cuda_color_components_with_budget, native_decode_error,
     parse_at_scale, parse_with_host_cap, profile, rgba_bit_depths_from_rgb,
     CudaHtj2kColorDecodePlans, CudaHtj2kDecodePlan, CudaHtj2kDecodeProfileDetail,
-    CudaHtj2kProfileReport, CudaHtj2kTransform, DecodeSettings, DeviceDecodePlan, Downscale, Error,
+    CudaHtj2kProfileReport, CudaHtj2kTransform, DecodeSettings, DeviceDecodePlan, Error,
     NativeDecoderContext, PixelFormat, Rect,
 };
 
@@ -29,13 +29,10 @@ pub(in crate::decoder) fn build_cuda_color_plan_from_bytes_for_device_plan_with_
         .map_err(native_decode_error)?;
     let plan_us = profile::elapsed_us(plan_start);
     let full = Rect::full(device_plan.source_dims());
-    let selected_rect = if device_plan.source_rect() == full {
-        None
-    } else if device_plan.scale() == Downscale::None {
-        Some(device_plan.source_rect())
-    } else {
-        Some(device_plan.output_rect())
-    };
+    // A region is planned on the grid the decode writes: the source
+    // rectangle itself at full resolution, unless every component shares a
+    // sampling other than (1, 1).
+    let selected_rect = (device_plan.source_rect() != full).then(|| device_plan.output_rect());
 
     let flatten_start = profile::profile_now(true);
     let (payload, components) = flatten_cuda_color_components(

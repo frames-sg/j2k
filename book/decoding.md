@@ -209,7 +209,7 @@ take the same operations:
 | Output limit and cancellation | Yes | Yes | Yes |
 | Working-memory limit | Yes | No (`Unsupported`) | No (`Unsupported`) |
 | Components with different sampling | Yes | Full-image RGB only | No |
-| Components that all share one sampling other than 1 | Yes | No | No |
+| Components that all share one sampling other than 1 | Yes | Full-image gray only | No |
 
 Geometry, sample values, and grouping are the same on all three. On a GPU,
 cancellation is checked during preparation and before each group is

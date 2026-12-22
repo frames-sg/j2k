@@ -423,11 +423,11 @@ fn subsampled_operations_fail_their_group_instead_of_decoding_wrong_samples_when
 }
 
 /// Images whose components all share one sampling prepare for any decoder,
-/// on their component grid. CUDA's prepared routes need unit-sampled
-/// components, so every such group and operation is an error from the CUDA
-/// decoder, which never decodes it on the CPU instead.
+/// on their component grid. A group or operation the CUDA decoder decodes
+/// holds the CPU batch decoder's samples and rectangle, on CUDA; a shape
+/// its prepared routes don't cover is an error, never a CPU decode.
 #[test]
-fn shared_sampling_groups_are_cuda_errors_not_cpu_decodes_when_runtime_required() {
+fn shared_sampling_groups_decode_on_cuda_or_are_errors_when_runtime_required() {
     if !j2k_test_support::cuda_runtime_gate(module_path!()) {
         return;
     }
@@ -455,17 +455,6 @@ fn shared_sampling_groups_are_cuda_errors_not_cpu_decodes_when_runtime_required(
         );
         assert_eq!(prepared.groups()[0].info().dimensions, dimensions, "{name}");
 
-        let whole = decoder
-            .decode_prepared(&prepared)
-            .expect("CUDA prepared batch");
-        assert!(whole.groups().is_empty(), "{name}");
-        assert!(whole.errors().is_empty(), "{name}: {:?}", whole.errors());
-        let [group_error] = whole.group_errors() else {
-            panic!("{name}: one failed group, got {:?}", whole.group_errors());
-        };
-        assert_eq!(group_error.source_indices(), [0], "{name}");
-        assert!(unsupported(group_error.source()), "{name}: {group_error}");
-
         let region = Rect {
             x: 2,
             y: 3,
@@ -474,17 +463,67 @@ fn shared_sampling_groups_are_cuda_errors_not_cpu_decodes_when_runtime_required(
         };
         let operations =
             [Rect::full((33, 31)), region].map(|roi| PreparedImageOperation::new(image, roi, 0));
+        let expected = cpu_operations(&operations, BatchLayout::Nhwc);
+
+        // The prepared full image is operation 0.
+        let whole = decoder
+            .decode_prepared(&prepared)
+            .expect("CUDA prepared batch");
+        assert!(whole.errors().is_empty(), "{name}: {:?}", whole.errors());
+        assert_eq!(
+            whole.groups().len() + whole.group_errors().len(),
+            1,
+            "{name}"
+        );
+        for group_error in whole.group_errors() {
+            assert_eq!(group_error.source_indices(), [0], "{name}");
+            assert!(unsupported(group_error.source()), "{name}: {group_error}");
+        }
+        for group in whole.groups() {
+            let dense = group.dense_output();
+            let [range] = dense.ranges() else {
+                panic!("{name}: one image");
+            };
+            let mut samples = vec![0_u8; range.len];
+            dense
+                .buffer()
+                .copy_range_to_host(range.offset, &mut samples)
+                .expect("download prepared output");
+            assert_eq!(group.decoded_rects(), [expected[0].0], "{name}");
+            assert!(samples == expected[0].1, "{name}: differs from the CPU");
+        }
+
         let result = decoder
             .decode_operations(&operations)
             .expect("CUDA operations");
-        assert!(result.groups().is_empty(), "{name}");
         assert!(result.errors().is_empty(), "{name}: {:?}", result.errors());
-        let mut failed = Vec::new();
+        let mut seen = Vec::new();
         for group_error in result.group_errors() {
             assert!(unsupported(group_error.source()), "{name}: {group_error}");
-            failed.extend_from_slice(group_error.source_indices());
+            seen.extend_from_slice(group_error.source_indices());
         }
-        failed.sort_unstable();
-        assert_eq!(failed, [0, 1], "{name}");
+        for group in result.groups() {
+            let dense = group.dense_output();
+            for ((&index, &rect), range) in group
+                .source_indices()
+                .iter()
+                .zip(group.decoded_rects())
+                .zip(dense.ranges())
+            {
+                let mut samples = vec![0_u8; range.len];
+                dense
+                    .buffer()
+                    .copy_range_to_host(range.offset, &mut samples)
+                    .expect("download operation output");
+                assert_eq!((rect, samples), expected[index], "{name} op={index}");
+                seen.push(index);
+            }
+        }
+        seen.sort_unstable();
+        assert_eq!(
+            seen,
+            [0, 1],
+            "{name}: every operation decodes or is an error"
+        );
     }
 }

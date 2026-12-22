@@ -109,6 +109,9 @@ What runs on CUDA:
 - Decoding of classic JPEG 2000 and HTJ2K with the 5/3 or 9/7 wavelet, within
   the adapter's supported image and code-block profiles. Components deeper
   than 16 bits are not decoded on CUDA.
+- Images whose components all share one subsampling decode on their
+  component grid. Images whose components differ in sampling are declined as
+  unsupported, and `Auto` decodes them on the CPU.
 - Region decodes plan only the code blocks, packets, and wavelet levels the
   region needs, and run each inverse wavelet level over the region's window.
 - Under `Auto`: `Gray8` or `Rgb8` output of classic codestreams, lossy HTJ2K

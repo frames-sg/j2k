@@ -175,6 +175,18 @@ fn decode_color_cuda_resident_batch_surfaces_bounded(
     Ok((surfaces, aggregate))
 }
 
+/// `region`, a planned output rectangle, unless it holds no samples: a
+/// region between two samples of a grid every component shares returns the
+/// CPU decode's unsupported error, before any CUDA work.
+#[cfg(feature = "cuda-runtime")]
+fn region_with_samples(region: Rect) -> Result<Rect, Error> {
+    if region.w == 0 || region.h == 0 {
+        let what = "region has no samples at the requested reduction";
+        return Err(Error::Decode(j2k_core::Unsupported { what }.into()));
+    }
+    Ok(region)
+}
+
 #[cfg(feature = "cuda-runtime")]
 pub(in crate::decoder) fn decode_region_to_cuda_resident_surface_impl(
     decoder: &mut J2kDecoder<'_>,
@@ -190,16 +202,13 @@ pub(in crate::decoder) fn decode_region_to_cuda_resident_surface_impl(
     if plan.is_full_frame() {
         return decode_to_cuda_resident_surface_impl(decoder, session, fmt);
     }
+    // The samples the region holds on the grid the decode writes: the
+    // region itself unless every component shares a sampling other than
+    // (1, 1), when it is that component grid's rectangle.
+    let region = region_with_samples(plan.output_rect())?;
 
-    decode_single(
-        decoder,
-        session,
-        fmt,
-        Downscale::None,
-        Some(plan.source_rect()),
-        false,
-    )
-    .map(|(surface, _)| surface)
+    decode_single(decoder, session, fmt, Downscale::None, Some(region), false)
+        .map(|(surface, _)| surface)
 }
 
 #[cfg(feature = "cuda-runtime")]
@@ -237,7 +246,7 @@ pub(in crate::decoder) fn decode_region_scaled_to_cuda_resident_surface_impl(
         decoder.inner.reference_grid(),
         DeviceDecodeRequest::RegionScaled { roi, scale },
     )?;
-    let scaled_roi = plan.output_rect();
+    let scaled_roi = region_with_samples(plan.output_rect())?;
 
     decode_single(decoder, session, fmt, scale, Some(scaled_roi), false).map(|(surface, _)| surface)
 }

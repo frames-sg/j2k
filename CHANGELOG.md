@@ -268,6 +268,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### GPU
 
+- Explicit CUDA decodes now handle images whose components all share one
+  subsampling, for full, region and reduced requests in gray and RGB. CUDA
+  used to decline them. `MetalBatchDecoder` now decodes full gray images of
+  this kind on Metal.
+
 - Metal decodes that run on the CPU now return the smaller component grid for
   images whose components all share one subsampling. They returned a surface
   of the image size whose last rows and columns were never decoded. A region
