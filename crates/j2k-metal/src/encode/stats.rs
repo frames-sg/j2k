@@ -16,6 +16,10 @@ use super::MetalLosslessBufferEncodeOutcome;
 /// Unless a field explicitly says otherwise, timing fields are host-side
 /// `Instant` buckets for RCA and should not be read as exact GPU execution
 /// elapsed time.
+///
+/// With `J2K_METAL_PROFILE_STAGES` on, each completed batch also writes every
+/// field to two profile rows, `metal_encode_stage_durations_us` and
+/// `metal_encode_stage_counters`.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -473,6 +477,18 @@ macro_rules! stage_stat_timing_flag {
     ($class:ident, $any:ident, $self:ident, $field:ident) => {};
 }
 
+/// Profile-row rule for one stage-stat field: `dur` fields go to the
+/// durations row in microseconds, every other class to the counters row.
+#[cfg(any(target_os = "macos", test))]
+macro_rules! stage_stat_profile_field {
+    (dur, $out:ident, $self:ident, $field:ident) => {
+        $out.push_duration(concat!(stringify!($field), "_us"), $self.$field.as_micros());
+    };
+    ($class:ident, $out:ident, $self:ident, $field:ident) => {
+        $out.push_counter(stringify!($field), $self.$field as u128);
+    };
+}
+
 /// `From<compute::J2kResidentEncodeStageStats>` rule for one stage-stat
 /// field: `resident` fields copy from the compute-layer stats, `local`
 /// fields are facade-side only and keep their default.
@@ -508,7 +524,19 @@ macro_rules! j2k_metal_stage_stats_impls {
             pub fn add_assign(&mut self, other: Self) {
                 $(stage_stat_combine!($class, self, other, $field);)*
             }
+
+            /// Every field as profile-row fields, in table order.
+            #[cfg(any(target_os = "macos", test))]
+            pub(crate) fn profile_fields(&self) -> StageStatProfileFields {
+                let mut out = StageStatProfileFields::new();
+                $(stage_stat_profile_field!($class, out, self, $field);)*
+                out
+            }
         }
+
+        /// Number of fields in the stage-stat table.
+        #[cfg(any(target_os = "macos", test))]
+        pub(super) const STAGE_STAT_FIELD_COUNT: usize = [$(stringify!($field)),*].len();
 
         #[cfg(target_os = "macos")]
         impl From<compute::J2kResidentEncodeStageStats> for MetalLosslessEncodeStageStats {
@@ -673,6 +701,100 @@ j2k_metal_stage_stats_impls! {
     (chunk_count, count, local),
     (tile_count, count, local),
     (code_block_count, count, resident),
+}
+
+/// [`MetalLosslessEncodeStageStats`] as profile-row fields: the duration
+/// buckets in microseconds and the counters, in field-table order.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) struct StageStatProfileFields {
+    durations: [(&'static str, u128); STAGE_STAT_FIELD_COUNT],
+    duration_count: usize,
+    counters: [(&'static str, u128); STAGE_STAT_FIELD_COUNT],
+    counter_count: usize,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl StageStatProfileFields {
+    const fn new() -> Self {
+        Self {
+            durations: [("", 0); STAGE_STAT_FIELD_COUNT],
+            duration_count: 0,
+            counters: [("", 0); STAGE_STAT_FIELD_COUNT],
+            counter_count: 0,
+        }
+    }
+
+    fn push_duration(&mut self, name: &'static str, value: u128) {
+        if let Some(slot) = self.durations.get_mut(self.duration_count) {
+            *slot = (name, value);
+            self.duration_count += 1;
+        }
+    }
+
+    fn push_counter(&mut self, name: &'static str, value: u128) {
+        if let Some(slot) = self.counters.get_mut(self.counter_count) {
+            *slot = (name, value);
+            self.counter_count += 1;
+        }
+    }
+
+    /// Duration buckets in microseconds.
+    pub(crate) fn durations(&self) -> &[(&'static str, u128)] {
+        self.durations
+            .get(..self.duration_count)
+            .unwrap_or_default()
+    }
+
+    /// Counters, maxima and hashes.
+    pub(crate) fn counters(&self) -> &[(&'static str, u128)] {
+        self.counters.get(..self.counter_count).unwrap_or_default()
+    }
+}
+
+#[cfg(target_os = "macos")]
+std::thread_local! {
+    static METAL_ENCODE_STAGE_SUMMARY: std::cell::RefCell<j2k_profile::ProfileSummary> =
+        std::cell::RefCell::new(j2k_profile::ProfileSummary::default().emit_on_drop());
+}
+
+/// Writes a completed resident encode batch's stage stats as profile rows:
+/// `metal_encode_stage_durations_us` with every duration bucket and
+/// `metal_encode_stage_counters` with every counter. Does nothing while
+/// Metal stage profiling is off.
+#[cfg(target_os = "macos")]
+pub(super) fn emit_stage_stats_profile_rows(stats: &MetalLosslessEncodeStageStats) {
+    let mode = crate::profile::metal_profile_stage_mode();
+    if mode == j2k_profile::ProfileStageMode::Disabled {
+        return;
+    }
+    let fields = stats.profile_fields();
+    j2k_profile::emit_profile_row_u128(
+        mode,
+        &METAL_ENCODE_STAGE_SUMMARY,
+        "j2k",
+        "metal_encode_stage_durations_us",
+        "resident_lossless",
+        fields.durations(),
+    );
+    j2k_profile::emit_profile_row_u128(
+        mode,
+        &METAL_ENCODE_STAGE_SUMMARY,
+        "j2k",
+        "metal_encode_stage_counters",
+        "resident_lossless",
+        fields.counters(),
+    );
+}
+
+/// Takes the formatted stage-stat summary rows this thread recorded.
+#[cfg(all(target_os = "macos", test))]
+pub(super) fn take_stage_stats_summary_rows_for_test() -> Vec<String> {
+    METAL_ENCODE_STAGE_SUMMARY.with(|summary| {
+        summary
+            .borrow_mut()
+            .take_formatted_rows()
+            .expect("format Metal encode stage summary rows")
+    })
 }
 
 #[cfg(any(target_os = "macos", test))]

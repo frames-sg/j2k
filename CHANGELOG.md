@@ -272,6 +272,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### GPU
 
+- With `J2K_METAL_PROFILE_STAGES` on, each resident Metal encode batch now
+  writes its stage times and counters as the `metal_encode_stage_durations_us`
+  and `metal_encode_stage_counters` profile rows.
+
 - Explicit CUDA decodes into Gray16 or RGB16, including batches, now fail with
   the CPU decoder's error, before any GPU work, for images whose components
   have different precisions. They returned samples the CPU decoder refuses to

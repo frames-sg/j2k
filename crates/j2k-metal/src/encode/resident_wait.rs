@@ -86,6 +86,7 @@ fn wait_submitted_resident_lossless_buffer_encode_batch_once(
         });
     }
     submitted.stats.encode_wall_duration = submitted.encode_started.elapsed();
+    super::stats::emit_stage_stats_profile_rows(&submitted.stats.stage_stats);
     Ok(MetalLosslessBufferEncodeBatchOutcome {
         outcomes,
         stats: submitted.stats,
