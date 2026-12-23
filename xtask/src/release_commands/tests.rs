@@ -76,11 +76,12 @@ fn gpu_dispatchers_call_immutable_reusable_workflows() {
 }
 
 #[test]
-fn gpu_workflows_allow_only_owner_manual_runs_on_any_branch() {
+fn self_hosted_jobs_run_only_for_the_owner() {
     let mut gpu_jobs = 0;
     for source in [
         include_str!("../../../.github/workflows/gpu-validation-runner.yml"),
         include_str!("../../../.github/workflows/gpu-benchmarks-runner.yml"),
+        include_str!("../../../.github/workflows/mac-validation-runner.yml"),
     ] {
         let workflow: serde_yaml_ng::Value =
             serde_yaml_ng::from_str(source).expect("valid GPU workflow YAML");
@@ -126,19 +127,31 @@ fn gpu_workflows_allow_only_owner_manual_runs_on_any_branch() {
                 "cuda-full" | "metal-full" => "inputs.mode == 'full' && inputs.target == 'all'",
                 "cuda" => "inputs.lane == 'cuda'",
                 "metal" => "inputs.lane == 'metal'",
+                "mac-full" => "inputs.task == 'checks'",
+                "mac-c-package" => "inputs.task == 'c-package'",
                 _ => panic!("unreviewed self-hosted GPU job: {name}"),
             };
-            let expected = format!(
-                "${{{{ github.repository == 'frames-sg/j2k' && github.event_name == 'workflow_dispatch' && github.actor == 'jcwal1516' && github.triggering_actor == 'jcwal1516' && ({selection}) }}}}"
-            );
+            let expected = if name.starts_with("mac-") && name != "mac-checks" {
+                // Full validation also starts them when the owner pushes to main.
+                format!(
+                    "${{{{ github.repository == 'frames-sg/j2k' && github.actor == 'jcwal1516' && github.triggering_actor == 'jcwal1516' && (github.event_name == 'workflow_dispatch' || ((github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main')) && ({selection}) }}}}"
+                )
+            } else {
+                format!(
+                    "${{{{ github.repository == 'frames-sg/j2k' && github.event_name == 'workflow_dispatch' && github.actor == 'jcwal1516' && github.triggering_actor == 'jcwal1516' && ({selection}) }}}}"
+                )
+            };
             assert_eq!(
                 job["if"].as_str(),
                 Some(expected.as_str()),
-                "{name} must accept the owner's manual runs from any branch and reject other initiators or rerun actors"
+                "{name} must run only for the owner, and reject other initiators or rerun actors"
             );
         }
     }
-    assert_eq!(gpu_jobs, 7, "all GPU jobs retain the trusted owner guard");
+    assert_eq!(
+        gpu_jobs, 9,
+        "all self-hosted jobs retain the trusted owner guard"
+    );
 }
 
 #[cfg(unix)]

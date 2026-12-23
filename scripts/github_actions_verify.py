@@ -56,6 +56,7 @@ SHARED_GPU_EXACT_PATHS = frozenset(
         ".github/workflows/gpu-validation.yml",
         ".github/workflows/gpu-validation-runner.yml",
         ".github/workflows/gpu-benchmarks-runner.yml",
+        ".github/workflows/mac-validation-runner.yml",
         ".github/workflows/publish.yml",
         "scripts/ci_plan.py",
         "scripts/github_actions_verify.py",
