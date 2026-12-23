@@ -47,7 +47,7 @@ pub(crate) use self::classic_chunks::encode_classic_tier1_code_blocks;
 #[cfg(target_os = "macos")]
 mod ht_batch;
 #[cfg(target_os = "macos")]
-pub(crate) use self::ht_batch::{encode_ht_cleanup_code_blocks, encode_ht_code_block_sets};
+pub(crate) use self::ht_batch::{encode_ht_code_block_sets, encode_ht_code_blocks};
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
@@ -1091,15 +1091,11 @@ pub(crate) fn read_resident_ht_tier1_code_blocks_for_cpu_packetization(
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn encode_ht_cleanup_code_block(
+pub(crate) fn encode_ht_code_block(
     job: J2kHtCodeBlockEncodeJob<'_>,
 ) -> Result<EncodedHtJ2kCodeBlock, Error> {
     with_runtime(|runtime| {
-        if job.target_coding_passes != 1 {
-            return Err(Error::MetalKernel {
-                message: "HTJ2K Metal cleanup encode supports one coding pass".to_string(),
-            });
-        }
+        let (cleanup_bitplane, target_coding_passes) = ht_batch::passes_down_to_bitplane_0(&job);
         let expected_coefficients = usize::try_from(job.width)
             .ok()
             .and_then(|w| {
@@ -1124,8 +1120,8 @@ pub(crate) fn encode_ht_cleanup_code_block(
             width: job.width,
             height: job.height,
             total_bitplanes: u32::from(job.total_bitplanes),
-            cleanup_bitplane: 0,
-            target_coding_passes: 1,
+            cleanup_bitplane: u32::from(cleanup_bitplane),
+            target_coding_passes: u32::from(target_coding_passes),
             output_capacity: output_capacity_u32,
         };
         let coefficients =

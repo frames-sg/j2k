@@ -291,9 +291,14 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   CUDA encoders all had this. Re-encode affected images from the originals;
   single-layer and lossless files are fine.
 
-- In HTJ2K files with two or more quality layers, the CPU encoder no longer ends
-  a code block's data with a byte of `0xFF`, which the standard does not allow.
+- In HTJ2K files with two or more quality layers, no encoder ends a code
+  block's data with a byte of `0xFF` any more, which the standard does not allow.
   A zero byte now follows it.
+
+- The Metal and CUDA encoders write the same bytes as the CPU for lossy HTJ2K
+  files with two or more quality layers. Without a size for each layer, Metal
+  returned an error and CUDA left out part of the image data: 55.7 dB instead of
+  73.1 dB in our three-layer test. CUDA files were also larger than needed.
 
 - JPEG-to-HTJ2K transcoding rejects decreasing layer byte targets, invalid
   precincts, and invalid reversible code-block sizes before transforming the

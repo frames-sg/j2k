@@ -26,24 +26,13 @@ pub(in crate::encode) fn cuda_encode_ht_code_block(
     resources: &CudaHtj2kEncodeResources,
     job: J2kHtCodeBlockEncodeJob<'_>,
 ) -> CudaStageResult<j2k_cuda_j2k_engine::CudaHtj2kEncodedCodeBlocks> {
-    let coefficient_len = (job.width as usize)
-        .checked_mul(job.height as usize)
-        .ok_or_else(|| arithmetic_overflow("CUDA HTJ2K code-block encode coefficient count"))?;
-    if coefficient_len != job.coefficients.len() {
-        return Err(J2kEncodeStageError::invalid_request(
-            "CUDA HTJ2K code-block encode job has invalid coefficient length",
-        ));
-    }
-    let cuda_jobs = [CudaHtj2kEncodeCodeBlockJob {
-        coefficient_offset: 0,
-        width: job.width,
-        height: job.height,
-        total_bitplanes: job.total_bitplanes,
-        target_coding_passes: job.target_coding_passes,
-    }];
-    j2k_cuda_j2k_engine::J2kCudaEngine::new(context)
-        .encode_htj2k_codeblocks_with_resources(job.coefficients, &cuda_jobs, resources)
-        .map_err(|error| runtime_error("encode CUDA HTJ2K code block", error))
+    encode_sets(
+        context,
+        resources,
+        &mut core::iter::once(down_to_bitplane_0(&job)),
+        (1, job.coefficients.len()),
+        "encode CUDA HTJ2K code block",
+    )
 }
 
 #[cfg(feature = "cuda-runtime")]
@@ -52,53 +41,14 @@ pub(in crate::encode) fn cuda_encode_ht_code_blocks(
     resources: &CudaHtj2kEncodeResources,
     jobs: &[J2kHtCodeBlockEncodeJob<'_>],
 ) -> CudaStageResult<j2k_cuda_j2k_engine::CudaHtj2kEncodedCodeBlocks> {
-    let total_coefficients = jobs.iter().try_fold(0usize, |acc, job| {
-        let coefficient_len = (job.width as usize)
-            .checked_mul(job.height as usize)
-            .ok_or_else(|| arithmetic_overflow("CUDA HTJ2K code-block batch coefficient count"))?;
-        if coefficient_len != job.coefficients.len() {
-            return Err(J2kEncodeStageError::invalid_request(
-                "CUDA HTJ2K code-block encode job has invalid coefficient length",
-            ));
-        }
-        acc.checked_add(coefficient_len)
-            .ok_or_else(|| arithmetic_overflow("CUDA HTJ2K code-block batch coefficient count"))
-    })?;
-    let mut host_budget = HostPhaseBudget::new("j2k CUDA HTJ2K batch staging");
-    let mut coefficients = host_budget
-        .try_vec_with_capacity(total_coefficients)
-        .map_err(htj2k_allocation_error)?;
-    let mut cuda_jobs = host_budget
-        .try_vec_with_capacity(jobs.len())
-        .map_err(htj2k_allocation_error)?;
-    for job in jobs {
-        let coefficient_offset = u32::try_from(coefficients.len())
-            .map_err(|_| arithmetic_overflow("CUDA HTJ2K code-block batch coefficient offset"))?;
-        host_budget
-            .try_vec_extend_from_slice(&mut coefficients, job.coefficients)
-            .map_err(htj2k_allocation_error)?;
-        host_budget
-            .try_vec_push(
-                &mut cuda_jobs,
-                CudaHtj2kEncodeCodeBlockJob {
-                    coefficient_offset,
-                    width: job.width,
-                    height: job.height,
-                    total_bitplanes: job.total_bitplanes,
-                    target_coding_passes: job.target_coding_passes,
-                },
-            )
-            .map_err(htj2k_allocation_error)?;
-    }
-
-    j2k_cuda_j2k_engine::J2kCudaEngine::new(context)
-        .encode_htj2k_codeblocks_with_resources_and_live_host_bytes(
-            &coefficients,
-            &cuda_jobs,
-            resources,
-            host_budget.live_bytes(),
-        )
-        .map_err(|error| runtime_error("encode CUDA HTJ2K code-block batch", error))
+    let coefficients = coefficient_count(jobs.iter().map(|job| job.coefficients))?;
+    encode_sets(
+        context,
+        resources,
+        &mut jobs.iter().map(down_to_bitplane_0),
+        (jobs.len(), coefficients),
+        "encode CUDA HTJ2K code-block batch",
+    )
 }
 
 #[cfg(feature = "cuda-runtime")]
@@ -107,54 +57,100 @@ pub(in crate::encode) fn cuda_encode_ht_code_block_sets(
     resources: &CudaHtj2kEncodeResources,
     jobs: &[J2kHtCodeBlockSetEncodeJob<'_>],
 ) -> CudaStageResult<Option<j2k_cuda_j2k_engine::CudaHtj2kEncodedCodeBlocks>> {
-    let total_coefficients = jobs.iter().try_fold(0usize, |acc, job| {
-        let coefficient_len = (job.width as usize)
-            .checked_mul(job.height as usize)
-            .ok_or_else(|| arithmetic_overflow("CUDA HT candidate coefficient count"))?;
-        if coefficient_len != job.coefficients.len() {
-            return Err(J2kEncodeStageError::invalid_request(
-                "CUDA HT candidate job has invalid coefficient length",
-            ));
-        }
-        acc.checked_add(coefficient_len)
-            .ok_or_else(|| arithmetic_overflow("CUDA HT candidate coefficient count"))
-    })?;
-    if jobs.iter().any(|job| {
-        !matches!(
-            (job.cleanup_bitplane, job.target_coding_passes),
-            (0, 1) | (1 | 2, 3)
-        )
-    }) {
+    let supported = |job: &J2kHtCodeBlockSetEncodeJob<'_>| {
+        let passes = (job.cleanup_bitplane, job.target_coding_passes);
+        matches!(passes, (0, 1) | (1, 2) | (1 | 2, 3))
+            && job.total_bitplanes.saturating_add(kernel_shift(job)) <= 31
+    };
+    let coefficients = coefficient_count(jobs.iter().map(|job| job.coefficients))?;
+    if !jobs.iter().all(supported) {
         return Ok(None);
     }
-    let mut host_budget = HostPhaseBudget::new("j2k CUDA HT candidate staging");
+    encode_sets(
+        context,
+        resources,
+        &mut jobs.iter().copied(),
+        (jobs.len(), coefficients),
+        "encode CUDA HT candidate sets",
+    )
+    .map(Some)
+}
+
+/// The set whose last pass codes bit-plane 0, as on the CPU. A single
+/// bit-plane has none to refine.
+#[cfg(feature = "cuda-runtime")]
+fn down_to_bitplane_0<'a>(job: &J2kHtCodeBlockEncodeJob<'a>) -> J2kHtCodeBlockSetEncodeJob<'a> {
+    let (cleanup_bitplane, target_coding_passes) =
+        if job.total_bitplanes > 1 && job.target_coding_passes > 1 {
+            (1, job.target_coding_passes)
+        } else {
+            (0, 1)
+        };
+    J2kHtCodeBlockSetEncodeJob {
+        coefficients: job.coefficients,
+        width: job.width,
+        height: job.height,
+        total_bitplanes: job.total_bitplanes,
+        cleanup_bitplane,
+        target_coding_passes,
+    }
+}
+
+/// The kernel's cleanup pass codes bit-plane `target_coding_passes - 1`. A
+/// set that starts lower goes in with its samples shifted up by the
+/// difference, and with as many bit-planes more.
+#[cfg(feature = "cuda-runtime")]
+fn kernel_shift(job: &J2kHtCodeBlockSetEncodeJob<'_>) -> u8 {
+    job.target_coding_passes
+        .saturating_sub(1)
+        .saturating_sub(job.cleanup_bitplane)
+}
+
+#[cfg(feature = "cuda-runtime")]
+fn coefficient_count<'a>(mut blocks: impl Iterator<Item = &'a [i32]>) -> CudaStageResult<usize> {
+    blocks.try_fold(0usize, |count, block| {
+        count
+            .checked_add(block.len())
+            .ok_or_else(|| arithmetic_overflow("CUDA HTJ2K code-block batch coefficient count"))
+    })
+}
+
+/// Encodes `jobs`, of which there are `counts.0` with `counts.1` coefficients
+/// together, in one launch.
+#[cfg(feature = "cuda-runtime")]
+fn encode_sets(
+    context: &CudaContext,
+    resources: &CudaHtj2kEncodeResources,
+    jobs: &mut dyn Iterator<Item = J2kHtCodeBlockSetEncodeJob<'_>>,
+    counts: (usize, usize),
+    operation: &'static str,
+) -> CudaStageResult<j2k_cuda_j2k_engine::CudaHtj2kEncodedCodeBlocks> {
+    let mut host_budget = HostPhaseBudget::new("j2k CUDA HTJ2K batch staging");
     let mut coefficients = host_budget
-        .try_vec_with_capacity(total_coefficients)
+        .try_vec_with_capacity(counts.1)
         .map_err(htj2k_allocation_error)?;
     let mut cuda_jobs = host_budget
-        .try_vec_with_capacity(jobs.len())
+        .try_vec_with_capacity(counts.0)
         .map_err(htj2k_allocation_error)?;
     for job in jobs {
+        let coefficient_len = (job.width as usize)
+            .checked_mul(job.height as usize)
+            .ok_or_else(|| arithmetic_overflow("CUDA HTJ2K code-block batch coefficient count"))?;
+        if coefficient_len != job.coefficients.len() {
+            return Err(J2kEncodeStageError::invalid_request(
+                "CUDA HTJ2K code-block encode job has invalid coefficient length",
+            ));
+        }
         let coefficient_offset = u32::try_from(coefficients.len())
-            .map_err(|_| arithmetic_overflow("CUDA HT candidate coefficient offset"))?;
-        let shift = job
-            .target_coding_passes
-            .saturating_sub(1)
-            .saturating_sub(job.cleanup_bitplane);
-        let kernel_total_bitplanes = job
-            .total_bitplanes
-            .checked_add(shift)
-            .filter(|total| *total <= 31);
-        let Some(kernel_total_bitplanes) = kernel_total_bitplanes else {
-            return Ok(None);
-        };
-        for &coefficient in job.coefficients {
-            let Some(coefficient) = coefficient.checked_shl(u32::from(shift)) else {
-                return Ok(None);
-            };
-            host_budget
-                .try_vec_push(&mut coefficients, coefficient)
-                .map_err(htj2k_allocation_error)?;
+            .map_err(|_| arithmetic_overflow("CUDA HTJ2K code-block batch coefficient offset"))?;
+        host_budget
+            .try_vec_extend_from_slice(&mut coefficients, job.coefficients)
+            .map_err(htj2k_allocation_error)?;
+        let shift = kernel_shift(&job);
+        if shift > 0 {
+            for coefficient in &mut coefficients[coefficient_offset as usize..] {
+                *coefficient <<= shift;
+            }
         }
         host_budget
             .try_vec_push(
@@ -163,12 +159,13 @@ pub(in crate::encode) fn cuda_encode_ht_code_block_sets(
                     coefficient_offset,
                     width: job.width,
                     height: job.height,
-                    total_bitplanes: kernel_total_bitplanes,
+                    total_bitplanes: job.total_bitplanes.saturating_add(shift),
                     target_coding_passes: job.target_coding_passes,
                 },
             )
             .map_err(htj2k_allocation_error)?;
     }
+
     j2k_cuda_j2k_engine::J2kCudaEngine::new(context)
         .encode_htj2k_codeblocks_with_resources_and_live_host_bytes(
             &coefficients,
@@ -176,8 +173,7 @@ pub(in crate::encode) fn cuda_encode_ht_code_block_sets(
             resources,
             host_budget.live_bytes(),
         )
-        .map(Some)
-        .map_err(|error| runtime_error("encode CUDA HT candidate sets", error))
+        .map_err(|error| runtime_error(operation, error))
 }
 
 #[cfg(feature = "cuda-runtime")]
@@ -645,30 +641,47 @@ fn encoded_ht_code_block_set_from_cuda(
 #[cfg(feature = "cuda-runtime")]
 pub(in crate::encode) fn encoded_ht_code_blocks_from_cuda(
     encoded: j2k_cuda_j2k_engine::CudaHtj2kEncodedCodeBlocks,
+    jobs: &[J2kHtCodeBlockEncodeJob<'_>],
 ) -> CudaStageResult<Vec<EncodedHtJ2kCodeBlock>> {
     convert_encoded_ht_blocks(
         encoded,
         "j2k CUDA HTJ2K encoded code-block conversion",
-        encoded_ht_code_block_from_cuda,
+        |index, block| {
+            let mut block = encoded_ht_code_block_from_cuda(block);
+            if let (0, Some(job)) = (block.num_coding_passes, jobs.get(index)) {
+                block.num_zero_bitplanes = job.total_bitplanes;
+            }
+            block
+        },
     )
 }
 
 #[cfg(feature = "cuda-runtime")]
 pub(in crate::encode) fn encoded_ht_code_block_sets_from_cuda(
     encoded: j2k_cuda_j2k_engine::CudaHtj2kEncodedCodeBlocks,
+    jobs: &[J2kHtCodeBlockSetEncodeJob<'_>],
 ) -> CudaStageResult<Vec<EncodedHtJ2kCodeBlockSet>> {
     convert_encoded_ht_blocks(
         encoded,
         "j2k CUDA encoded HT candidate conversion",
-        encoded_ht_code_block_set_from_cuda,
+        |index, block| {
+            let mut block = encoded_ht_code_block_set_from_cuda(block);
+            if let (0, Some(job)) = (block.num_coding_passes, jobs.get(index)) {
+                block.num_zero_bitplanes = job.total_bitplanes;
+            }
+            block
+        },
     )
 }
 
+/// `convert` also gets the index of the block. All bit-planes of a block
+/// without passes are empty: those of its job, but the kernel counts the ones
+/// that [`kernel_shift`] added as well.
 #[cfg(feature = "cuda-runtime")]
 fn convert_encoded_ht_blocks<T>(
     encoded: j2k_cuda_j2k_engine::CudaHtj2kEncodedCodeBlocks,
     phase: &'static str,
-    convert: impl Fn(j2k_cuda_j2k_engine::CudaHtj2kEncodedCodeBlock) -> T,
+    convert: impl Fn(usize, j2k_cuda_j2k_engine::CudaHtj2kEncodedCodeBlock) -> T,
 ) -> CudaStageResult<Vec<T>> {
     let mut host_budget = HostPhaseBudget::new(phase);
     host_budget
@@ -678,8 +691,8 @@ fn convert_encoded_ht_blocks<T>(
     let mut outputs = host_budget
         .try_vec_with_capacity(code_blocks.len())
         .map_err(htj2k_allocation_error)?;
-    for code_block in code_blocks {
-        outputs.push(convert(code_block));
+    for (index, code_block) in code_blocks.into_iter().enumerate() {
+        outputs.push(convert(index, code_block));
     }
     Ok(outputs)
 }

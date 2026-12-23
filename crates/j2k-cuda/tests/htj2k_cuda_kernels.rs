@@ -10,8 +10,9 @@ use j2k_cuda_j2k_engine::{
 use j2k_cuda_runtime::CudaContext;
 #[cfg(feature = "cuda-runtime")]
 use j2k_native::{
-    decode_ht_code_block_scalar, encode_ht_code_block_scalar, forward_ict_reference,
-    ht_uvlc_encode_table_bytes, ht_vlc_encode_table0, ht_vlc_encode_table1, HtCodeBlockDecodeJob,
+    decode_ht_code_block_scalar, encode_ht_code_block_scalar,
+    encode_ht_code_block_scalar_with_passes, forward_ict_reference, ht_uvlc_encode_table_bytes,
+    ht_vlc_encode_table0, ht_vlc_encode_table1, HtCodeBlockDecodeJob,
     J2kPacketizationBlockCodingMode, J2kPacketizationCodeBlock, J2kPacketizationEncodeJob,
     J2kPacketizationPacketDescriptor, J2kPacketizationProgressionOrder, J2kPacketizationResolution,
     J2kPacketizationSubband,
@@ -298,7 +299,6 @@ fn cuda_htj2k_encode_target_two_passes_round_trips_with_sigprop_segment_when_req
 fn assert_cuda_three_pass_round_trip(
     coefficients: &[i32],
     dimensions: (u32, u32),
-    expected_refinement_length: u32,
     operation: &str,
 ) {
     let runtime = CudaContext::system_default().expect("CUDA context");
@@ -326,7 +326,12 @@ fn assert_cuda_three_pass_round_trip(
         .expect("one encoded code block");
     assert_eq!(block.num_coding_passes(), 3);
     assert_eq!(block.num_zero_bitplanes(), 1);
-    assert_eq!(block.refinement_length(), expected_refinement_length);
+    // The engine's three passes do not code bit-plane 0.
+    let halved: Vec<i32> = coefficients.iter().map(|value| value / 2).collect();
+    let cpu = encode_ht_code_block_scalar_with_passes(&halved, dimensions.0, dimensions.1, 3, 3)
+        .unwrap_or_else(|error| panic!("{operation} on the CPU: {error}"));
+    assert_eq!(block.refinement_length(), cpu.refinement_length);
+    assert_eq!(block.data(), cpu.data);
     assert_eq!(
         block.cleanup_length() + block.refinement_length(),
         u32::try_from(block.data().len()).expect("test payload length fits u32")
@@ -367,7 +372,7 @@ fn cuda_htj2k_encode_target_three_passes_round_trips_with_magref_segment_when_re
     if !cuda_runtime_gate(module_path!()) {
         return;
     }
-    assert_cuda_three_pass_round_trip(&[5, -7, 9, -11], (2, 2), 2, "CUDA three-pass HT encode");
+    assert_cuda_three_pass_round_trip(&[5, -7, 9, -11], (2, 2), "CUDA three-pass HT encode");
 }
 
 #[cfg(feature = "cuda-runtime")]
@@ -379,7 +384,6 @@ fn cuda_htj2k_encode_target_three_passes_stuffs_magref_all_one_bytes_when_requir
     assert_cuda_three_pass_round_trip(
         &[7; 8],
         (4, 2),
-        3,
         "CUDA three-pass HT encode with stuffed MagRef bytes",
     );
 }
@@ -393,7 +397,6 @@ fn cuda_htj2k_encode_target_three_passes_round_trips_nonzero_sigprop_when_requir
     assert_cuda_three_pass_round_trip(
         &[0, 3, -5, 7],
         (2, 2),
-        2,
         "CUDA three-pass HT encode with nonzero SigProp",
     );
 }

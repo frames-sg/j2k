@@ -758,7 +758,7 @@ impl J2kEncodeStageAccelerator for CudaEncodeStageAccelerator {
             let encoded = cuda_encode_ht_code_block(&context, resources.as_ref(), job)?;
             let dispatches = encoded.execution().kernel_dispatches();
             let ht_encode_us = encoded.stage_timings().ht_encode_us;
-            let mut outputs = encoded_ht_code_blocks_from_cuda(encoded)?;
+            let mut outputs = encoded_ht_code_blocks_from_cuda(encoded, &[job])?;
             let output = outputs.pop().ok_or_else(|| {
                 internal_invariant("CUDA HTJ2K code-block encode returned no output")
             })?;
@@ -796,7 +796,7 @@ impl J2kEncodeStageAccelerator for CudaEncodeStageAccelerator {
             let encoded = cuda_encode_ht_code_blocks(&context, resources.as_ref(), jobs)?;
             let dispatches = encoded.execution().kernel_dispatches();
             let ht_encode_us = encoded.stage_timings().ht_encode_us;
-            let outputs = encoded_ht_code_blocks_from_cuda(encoded)?;
+            let outputs = encoded_ht_code_blocks_from_cuda(encoded, jobs)?;
             emit_cuda_encode_route!(
                 ("op", "encode_ht_code_blocks"),
                 ("decision", "cuda_dispatch"),
@@ -833,7 +833,7 @@ impl J2kEncodeStageAccelerator for CudaEncodeStageAccelerator {
             };
             let dispatches = encoded.execution().kernel_dispatches();
             let ht_encode_us = encoded.stage_timings().ht_encode_us;
-            let outputs = encoded_ht_code_block_sets_from_cuda(encoded)?;
+            let outputs = encoded_ht_code_block_sets_from_cuda(encoded, jobs)?;
             emit_cuda_encode_route!(
                 ("op", "encode_ht_code_block_sets"),
                 ("decision", "cuda_dispatch"),
@@ -1006,7 +1006,7 @@ impl J2kEncodeStageAccelerator for CudaEncodeStageAccelerator {
                 .iter()
                 .map(|block| u64::from(block.status().detail))
                 .max();
-            let outputs = encoded_ht_code_blocks_from_cuda(encoded.encode)?;
+            let outputs = encoded_ht_code_blocks_from_cuda(encoded.encode, &[])?;
             self.ht_subband_dispatches = self.ht_subband_dispatches.saturating_add(1);
             self.quantize_subband_dispatches = self
                 .quantize_subband_dispatches

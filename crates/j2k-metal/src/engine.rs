@@ -434,8 +434,8 @@ mod tier1_encode;
 #[cfg(target_os = "macos")]
 pub(crate) use self::tier1_encode::{
     encode_classic_tier1_code_block, encode_classic_tier1_code_blocks,
-    encode_classic_tier1_prepared_device_code_blocks_resident, encode_ht_cleanup_code_block,
-    encode_ht_cleanup_code_blocks, encode_ht_code_block_sets,
+    encode_classic_tier1_prepared_device_code_blocks_resident, encode_ht_code_block,
+    encode_ht_code_block_sets, encode_ht_code_blocks,
     encode_ht_prepared_device_code_blocks_resident,
     read_resident_ht_tier1_code_blocks_for_cpu_packetization, recycle_resident_ht_tier1_buffers,
 };

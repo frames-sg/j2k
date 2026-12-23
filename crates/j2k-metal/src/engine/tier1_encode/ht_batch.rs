@@ -26,19 +26,30 @@ struct MetalHtCodeBlockJob<'a> {
     target_coding_passes: u8,
 }
 
+/// The cleanup bit-plane and the number of passes with which the last pass
+/// codes bit-plane 0, as on the CPU. A single bit-plane has none to refine.
+pub(super) fn passes_down_to_bitplane_0(job: &J2kHtCodeBlockEncodeJob<'_>) -> (u8, u8) {
+    if job.total_bitplanes > 1 && job.target_coding_passes > 1 {
+        (1, job.target_coding_passes)
+    } else {
+        (0, 1)
+    }
+}
+
 trait MetalHtCodeBlockJobSource {
     fn metal_job(&self) -> MetalHtCodeBlockJob<'_>;
 }
 
 impl MetalHtCodeBlockJobSource for J2kHtCodeBlockEncodeJob<'_> {
     fn metal_job(&self) -> MetalHtCodeBlockJob<'_> {
+        let (cleanup_bitplane, target_coding_passes) = passes_down_to_bitplane_0(self);
         MetalHtCodeBlockJob {
             coefficients: self.coefficients,
             width: self.width,
             height: self.height,
             total_bitplanes: self.total_bitplanes,
-            cleanup_bitplane: 0,
-            target_coding_passes: self.target_coding_passes,
+            cleanup_bitplane,
+            target_coding_passes,
         }
     }
 }
@@ -56,17 +67,17 @@ impl MetalHtCodeBlockJobSource for J2kHtCodeBlockSetEncodeJob<'_> {
     }
 }
 
-pub(crate) fn encode_ht_cleanup_code_blocks(
+pub(crate) fn encode_ht_code_blocks(
     jobs: &[J2kHtCodeBlockEncodeJob<'_>],
 ) -> Result<Vec<EncodedHtJ2kCodeBlock>, Error> {
-    with_runtime(|runtime| encode_ht_cleanup_code_blocks_with_runtime(runtime, jobs))
+    with_runtime(|runtime| encode_ht_code_blocks_with_runtime(runtime, jobs))
 }
 
-fn encode_ht_cleanup_code_blocks_with_runtime(
+fn encode_ht_code_blocks_with_runtime(
     runtime: &MetalRuntime,
     jobs: &[J2kHtCodeBlockEncodeJob<'_>],
 ) -> Result<Vec<EncodedHtJ2kCodeBlock>, Error> {
-    let blocks = encode_ht_cleanup_code_blocks_with_runtime_and_statuses(runtime, jobs)?;
+    let blocks = encode_ht_code_blocks_with_runtime_and_statuses(runtime, jobs)?;
     let mut budget = crate::batch_allocation::BatchMetadataBudget::new(
         "HTJ2K Metal encoded block projection metadata",
     );
@@ -81,19 +92,13 @@ fn encode_ht_cleanup_code_blocks_with_runtime(
     Ok(encoded)
 }
 
-fn encode_ht_cleanup_code_blocks_with_runtime_and_statuses(
+fn encode_ht_code_blocks_with_runtime_and_statuses(
     runtime: &MetalRuntime,
     jobs: &[J2kHtCodeBlockEncodeJob<'_>],
 ) -> Result<Vec<(EncodedHtJ2kCodeBlock, J2kHtEncodeStatus)>, Error> {
     if jobs.is_empty() {
         return Ok(Vec::new());
     }
-    if jobs.iter().any(|job| job.target_coding_passes != 1) {
-        return Err(Error::MetalKernel {
-            message: "HTJ2K Metal cleanup encode supports one coding pass".to_string(),
-        });
-    }
-
     encode_ht_code_block_jobs_with_runtime_and_statuses(runtime, jobs)
 }
 

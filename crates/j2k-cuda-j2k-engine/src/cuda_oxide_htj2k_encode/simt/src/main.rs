@@ -341,9 +341,11 @@ fn sigprop_write_bit(writer: &mut SigPropWriter, out: *mut u8, bit: u32) {
     writer.pos += 1;
 }
 
+/// Writes the last byte. A segment has at least one, and does not end with
+/// 0xFF (T.814 7.1.1): then a byte of zeros follows.
 #[inline(always)]
 fn sigprop_finish(writer: &mut SigPropWriter, out: *mut u8) {
-    if writer.used_bits == 0 {
+    if writer.used_bits == 0 && writer.pos != 0 && writer.previous_was_ff == 0 {
         return;
     }
     if writer.pos >= writer.capacity {
@@ -625,18 +627,10 @@ fn write_magref_segment(
     cleanup_threshold: u32,
     refinement_mask: u32,
     out: *mut u8,
-    magref_len: u32,
+    capacity: u32,
     expected_bits: u32,
+    bytes_written: &mut u32,
 ) -> u32 {
-    if magref_len == 0 {
-        return if expected_bits == 0 { 1 } else { 0 };
-    }
-    let mut idx = 0;
-    while idx < magref_len {
-        store_u8(out, idx, 0);
-        idx += 1;
-    }
-
     let mut bit_idx = 0;
     let mut byte_from_end = 0;
     let mut used_bits = 0;
@@ -666,10 +660,12 @@ fn write_magref_segment(
                                 let stuffed =
                                     unstuff != 0 && used_bits == 7 && (current & 0x7f) == 0x7f;
                                 if stuffed || used_bits == 8 {
-                                    if byte_from_end >= magref_len {
+                                    if byte_from_end >= capacity {
                                         return 0;
                                     }
-                                    store_u8(out, magref_len - 1 - byte_from_end, current);
+                                    if !out.is_null() {
+                                        store_u8(out, capacity - 1 - byte_from_end, current);
+                                    }
                                     byte_from_end += 1;
                                     unstuff = if current > 0x8f { 1 } else { 0 };
                                     current = 0;
@@ -687,17 +683,17 @@ fn write_magref_segment(
         y += 4;
     }
 
-    if used_bits != 0 {
-        if byte_from_end >= magref_len {
+    if used_bits != 0 || byte_from_end == 0 {
+        if byte_from_end >= capacity {
             return 0;
         }
-        store_u8(out, magref_len - 1 - byte_from_end, current);
+        if !out.is_null() {
+            store_u8(out, capacity - 1 - byte_from_end, current);
+        }
         byte_from_end += 1;
     }
-    if bit_idx != expected_bits || byte_from_end > magref_len {
-        return 0;
-    }
-    1
+    *bytes_written = byte_from_end;
+    if bit_idx == expected_bits { 1 } else { 0 }
 }
 
 #[inline(always)]
@@ -1663,13 +1659,8 @@ fn encode_ht_code_block_impl_with_max_and_assembly(
     let cleanup_len = ms_len + mel_len + vlc_len;
     let mut sigprop_len = 0;
     let mut magref_len = 0;
-    let mut refinement_len = 0;
-    if !cleanup_only && params.target_coding_passes == 2 {
-        sigprop_len = 1;
-        refinement_len = 1;
-    } else if !cleanup_only && params.target_coding_passes == 3 {
-        let sample_count = width * height;
-        let mut actual_sigprop_len = 0;
+    // Without an output, the writers count their bytes.
+    if !cleanup_only && params.target_coding_passes > 1 {
         if write_sigprop_segment(
             coefficients,
             coefficient_stride,
@@ -1679,16 +1670,32 @@ fn encode_ht_code_block_impl_with_max_and_assembly(
             refinement_mask,
             core::ptr::null_mut(),
             u32::MAX,
-            &mut actual_sigprop_len,
+            &mut sigprop_len,
         ) == 0
         {
             set_status(status, ENCODE_STATUS_UNSUPPORTED, 6, 0, 0, 0);
             return;
         }
-        sigprop_len = max_u32((sample_count + 7) >> 3, actual_sigprop_len);
-        magref_len = (significant_count + 6) / 7;
-        refinement_len = sigprop_len + magref_len;
     }
+    if !cleanup_only
+        && params.target_coding_passes == 3
+        && write_magref_segment(
+            coefficients,
+            coefficient_stride,
+            width,
+            height,
+            cleanup_threshold,
+            refinement_mask,
+            core::ptr::null_mut(),
+            u32::MAX,
+            significant_count,
+            &mut magref_len,
+        ) == 0
+    {
+        set_status(status, ENCODE_STATUS_UNSUPPORTED, 7, 0, 0, 0);
+        return;
+    }
+    let refinement_len = sigprop_len + magref_len;
 
     let total_len = cleanup_len + refinement_len;
     if cleanup_len < 2 || total_len > params.output_capacity {
@@ -1720,16 +1727,9 @@ fn encode_ht_code_block_impl_with_max_and_assembly(
             cleanup_prev,
             (u32::from(prev) & 0xf0 | (locator_bytes & 0x0f)) as u8,
         );
-        if !cleanup_only && refinement_len != 0 {
-            idx = 0;
-            while idx < refinement_len {
-                store_u8(out, cleanup_len + idx, 0);
-                idx += 1;
-            }
-        }
-        if !cleanup_only && params.target_coding_passes == 3 {
-            let mut actual_sigprop_len = 0;
-            if write_sigprop_segment(
+        if !cleanup_only
+            && params.target_coding_passes > 1
+            && write_sigprop_segment(
                 coefficients,
                 coefficient_stride,
                 width,
@@ -1738,12 +1738,11 @@ fn encode_ht_code_block_impl_with_max_and_assembly(
                 refinement_mask,
                 unsafe { out.add(cleanup_len as usize) },
                 sigprop_len,
-                &mut actual_sigprop_len,
+                &mut sigprop_len,
             ) == 0
-            {
-                set_status(status, ENCODE_STATUS_UNSUPPORTED, 6, 0, 0, 0);
-                return;
-            }
+        {
+            set_status(status, ENCODE_STATUS_UNSUPPORTED, 6, 0, 0, 0);
+            return;
         }
         if !cleanup_only
             && params.target_coding_passes == 3
@@ -1757,6 +1756,7 @@ fn encode_ht_code_block_impl_with_max_and_assembly(
                 unsafe { out.add((cleanup_len + sigprop_len) as usize) },
                 magref_len,
                 significant_count,
+                &mut magref_len,
             ) == 0
         {
             set_status(status, ENCODE_STATUS_UNSUPPORTED, 7, 0, 0, 0);

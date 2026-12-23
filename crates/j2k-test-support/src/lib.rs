@@ -17,6 +17,8 @@ mod dicom_matrix;
 mod dwt53;
 mod fixtures;
 mod gpu_gate;
+#[cfg(feature = "j2k-native-fixtures")]
+pub mod ht_parity;
 #[cfg(feature = "j2k-reference")]
 pub mod j2k_reference;
 mod jpeg_encode_matrix;

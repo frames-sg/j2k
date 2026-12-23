@@ -1112,9 +1112,8 @@ fn metal_htj2k_cleanup_kernel_matches_scalar_oracle() {
             target_coding_passes: 1,
         };
 
-        let gpu = compute::encode_ht_cleanup_code_block(job).expect("Metal HT encode");
-        let batch =
-            compute::encode_ht_cleanup_code_blocks(&[job, job]).expect("batched Metal HT encode");
+        let gpu = compute::encode_ht_code_block(job).expect("Metal HT encode");
+        let batch = compute::encode_ht_code_blocks(&[job, job]).expect("batched Metal HT encode");
         assert!(batch.iter().all(|block| block.data == gpu.data));
         let cpu = j2k_native::encode_ht_code_block_scalar(&coeffs, width, height, 8)
             .expect("scalar HT encode");
@@ -1231,6 +1230,37 @@ fn metal_htj2k_refinement_matches_scalar_across_column_groups() {
                 .expect("scalar refinement encode");
         assert_eq!(gpu[0].data, cpu.data, "{width}x{height}");
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn metal_ht_code_blocks_match_cpu_bytes_with_one_to_three_passes() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    j2k_test_support::ht_parity::assert_ht_blocks_match_cpu(|jobs| {
+        let batch = compute::encode_ht_code_blocks(jobs).expect("Metal HT batch encode");
+        // The single-block kernel, on some of them.
+        for (job, expected) in jobs.iter().zip(&batch).step_by(7) {
+            let single = compute::encode_ht_code_block(*job).expect("Metal HT encode");
+            assert_eq!(single.data, expected.data);
+            assert_eq!(single.refinement_length, expected.refinement_length);
+            assert_eq!(single.num_zero_bitplanes, expected.num_zero_bitplanes);
+        }
+        batch
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn metal_layered_htj2k_files_match_cpu_bytes() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    j2k_test_support::ht_parity::assert_layered_files_match_cpu(
+        MetalEncodeStageAccelerator::default,
+        |accelerator| accelerator.ht_code_block_dispatches() > 0,
+    );
 }
 
 #[cfg(target_os = "macos")]
