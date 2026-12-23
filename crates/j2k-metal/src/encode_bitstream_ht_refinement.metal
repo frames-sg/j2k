@@ -250,8 +250,8 @@ inline uint j2k_ht_write_sigprop_segment(
                 }
             }
             const uint combined_sig = new_sig | cs;
+            // Only this group: the next one still needs its entry from the stripe above.
             prev_row_sig[idx] = ushort(combined_sig & 0xFFFFu);
-            prev_row_sig[idx + 1u] = ushort((combined_sig >> 16u) & 0xFFFFu);
             const uint t = combined_sig;
             uint next_prev = combined_sig;
             next_prev |= (t & 0x7777u) << 1u;

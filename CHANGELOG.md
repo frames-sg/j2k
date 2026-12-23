@@ -288,6 +288,12 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   could reject the output, and unchecked streams could decode incorrectly.
   Re-encode affected images from the originals.
 
+- Lossy HTJ2K files with two or more quality layers no longer get wrong
+  refinement data, which lowered their decoded quality: by 2 to 4 dB at 2 bits
+  per pixel in our three-layer tests. The CPU, Metal and CUDA encoders all had
+  this. Re-encode affected images from the originals; single-layer and lossless
+  files are fine.
+
 - JPEG-to-HTJ2K transcoding rejects decreasing layer byte targets, invalid
   precincts, and invalid reversible code-block sizes before transforming the
   image.

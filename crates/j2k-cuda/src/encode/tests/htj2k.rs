@@ -194,6 +194,85 @@ fn cuda_htj2k_codeblock_candidates_preserve_exact_pass_boundaries_when_runtime_r
 
 #[cfg(feature = "cuda-runtime")]
 #[test]
+fn cuda_htj2k_refinement_decodes_like_scalar_across_column_groups_when_runtime_required() {
+    if !j2k_test_support::cuda_runtime_gate(module_path!()) {
+        return;
+    }
+
+    for (width, height) in [(4_u32, 64_u32), (8, 4), (8, 8), (33, 19), (64, 64)] {
+        let coefficients: Vec<i32> = (0..width * height)
+            .map(|idx| {
+                let mix = idx.wrapping_mul(0x9E37_79B1) >> 16;
+                let magnitude = match mix & 7 {
+                    0..=2 => 0,
+                    3..=6 => 1,
+                    _ => i32::try_from((mix >> 3) & 15).expect("four bits"),
+                };
+                if (mix >> 8) & 1 == 0 {
+                    magnitude
+                } else {
+                    -magnitude
+                }
+            })
+            .collect();
+        let decode = |data: &[u8], cleanup_length, refinement_length, missing_bit_planes| {
+            let mut decoded = vec![0.0; coefficients.len()];
+            j2k_native::decode_ht_code_block_scalar(
+                j2k_native::HtCodeBlockDecodeJob {
+                    data,
+                    cleanup_length,
+                    refinement_length,
+                    width,
+                    height,
+                    output_stride: width as usize,
+                    missing_bit_planes,
+                    number_of_coding_passes: 3,
+                    num_bitplanes: 5,
+                    roi_shift: 0,
+                    stripe_causal: false,
+                    strict: true,
+                    dequantization_step: 1.0,
+                },
+                &mut decoded,
+            )
+            .expect("decode refinement");
+            decoded
+        };
+        let gpu = CudaEncodeStageAccelerator::default()
+            .encode_ht_code_block_sets(&[J2kHtCodeBlockSetEncodeJob {
+                coefficients: &coefficients,
+                width,
+                height,
+                total_bitplanes: 5,
+                cleanup_bitplane: 1,
+                target_coding_passes: 3,
+            }])
+            .expect("CUDA refinement dispatch")
+            .expect("CUDA refinement output");
+        let cpu =
+            j2k_native::encode_ht_code_block_scalar_with_passes(&coefficients, width, height, 5, 3)
+                .expect("scalar refinement encode");
+        // CUDA pads its SigProp segment, so compare samples instead of bytes.
+        assert_eq!(
+            decode(
+                &gpu[0].data,
+                gpu[0].cleanup_length,
+                gpu[0].sigprop_length + gpu[0].magref_length,
+                gpu[0].num_zero_bitplanes,
+            ),
+            decode(
+                &cpu.data,
+                cpu.cleanup_length,
+                cpu.refinement_length,
+                cpu.num_zero_bitplanes,
+            ),
+            "{width}x{height}"
+        );
+    }
+}
+
+#[cfg(feature = "cuda-runtime")]
+#[test]
 fn cuda_htj2k_codeblock_batch_uses_single_dispatch_when_runtime_required() {
     if !j2k_test_support::cuda_runtime_gate(module_path!()) {
         return;
