@@ -8,7 +8,7 @@ on:
         type: choice
         required: true
         default: cuda
-        options: [cuda, metal, all]
+        options: [cuda, metal, mac, all]
       mode:
         description: "Quick validates selected lanes; full is release-grade and requires all"
         type: choice
@@ -31,7 +31,7 @@ concurrency:
 jobs:
   run:
     name: GPU
-    uses: frames-sg/j2k/.github/workflows/gpu-validation-runner.yml@81e90cad4d9f6640bc5ecc844ca00951b3288143
+    uses: frames-sg/j2k/.github/workflows/gpu-validation-runner.yml@ea14e5d99f3ae9c5178bba9666fcf99489651e56
     with:
       target: ${{ inputs.target }}
       mode: ${{ inputs.mode }}

@@ -36,7 +36,7 @@ jobs:
           TARGET: ${{ inputs.target }}
         run: |
           case "${TARGET}:${MODE}" in
-            cuda:quick|metal:quick|all:quick|all:full) ;;
+            cuda:quick|metal:quick|mac:quick|all:quick|all:full) ;;
             *) echo "invalid GPU target/mode combination" >&2; exit 1 ;;
           esac
 
@@ -143,6 +143,64 @@ jobs:
           echo "Metal quick wall time: ${elapsed}s (telemetry target: <=900s)" \
             | tee -a "${GITHUB_STEP_SUMMARY}"
           exit "${status}"
+
+  mac-checks:
+    name: macOS pull request checks
+    needs: [validate-inputs]
+    if: ${{ github.repository == 'frames-sg/j2k' && github.event_name == 'workflow_dispatch' && github.actor == 'jcwal1516' && github.triggering_actor == 'jcwal1516' && (inputs.mode == 'quick' && (inputs.target == 'mac' || inputs.target == 'all')) }}
+    runs-on: [self-hosted, macOS, ARM64, metal]
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      RUSTDOCFLAGS: "-D warnings"
+    # The same commands as the hosted macOS jobs in ci.yml and python-bindings.yml.
+    # Later steps still run after a failure, so one run reports every problem.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
+        with:
+          toolchain: "1.99.0"
+          components: clippy, llvm-tools-preview
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
+        with:
+          toolchain: nightly-2026-08-13
+          targets: aarch64-apple-darwin
+      - name: Prepare pinned tools
+        run: |
+          cargo install cargo-public-api --version 0.52.0 --locked
+          cargo install cargo-semver-checks --version 0.51.0 --locked
+          # The runner has no CMake, and its Python is too old for PyTorch.
+          python3 -m venv "${RUNNER_TEMP}/tools"
+          "${RUNNER_TEMP}/tools/bin/python" -m pip install --quiet cmake==4.5.1 uv==0.14.0
+          "${RUNNER_TEMP}/tools/bin/uv" venv --quiet --seed --python 3.12 "${RUNNER_TEMP}/wheel"
+          "${RUNNER_TEMP}/wheel/bin/python" -m pip install --quiet \
+            'numpy>=2,<3' torch==2.12.1 maturin==1.15.0
+      - name: Metal compile and pure tests
+        run: cargo xtask metal-compile --mode quick
+      - name: Public API review
+        if: ${{ !cancelled() }}
+        run: |
+          cargo xtask stable-api
+          cargo xtask semver
+      - name: C/C++ API
+        if: ${{ !cancelled() }}
+        run: |
+          export PATH="${RUNNER_TEMP}/tools/bin:${PATH}"
+          cargo test -p j2k-c --locked
+          python3 crates/j2k-c/scripts/package.py --output dist/j2k-c
+          bash crates/j2k-c/scripts/check_package.sh
+      - name: Python wheel
+        if: ${{ !cancelled() }}
+        run: |
+          export PATH="${RUNNER_TEMP}/wheel/bin:${PATH}"
+          maturin build --locked --release --manifest-path crates/j2k-python/Cargo.toml \
+            --out target/python-wheels --compatibility pypi --features metal
+          python -m pip install --no-deps --no-index --find-links target/python-wheels j2k
+          python -m unittest discover -s crates/j2k-python/tests -v
 
   cuda-full:
     name: CUDA full release validation
