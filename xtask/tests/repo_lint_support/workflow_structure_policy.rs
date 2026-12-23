@@ -127,9 +127,14 @@ fn every_action_reference_is_pinned_to_a_forty_hex_sha() {
 
 #[test]
 fn reusable_gpu_workflows_match_their_pinned_definitions() {
-    for dispatcher in ["gpu-validation.yml", "gpu-benchmarks.yml"] {
-        let caller = workflow(dispatcher);
-        let reference = caller.document["jobs"]["run"]["uses"]
+    for (caller, job) in [
+        ("gpu-validation.yml", "run"),
+        ("gpu-benchmarks.yml", "run"),
+        ("full-validation.yml", "mac"),
+        ("c-packages.yml", "mac"),
+    ] {
+        let caller = workflow(caller);
+        let reference = caller.document["jobs"][job]["uses"]
             .as_str()
             .expect("immutable GPU workflow call");
         let (path, revision) = reference
@@ -337,10 +342,10 @@ fn the_secret_scan_redacts_findings_and_scans_full_history() {
 
 #[test]
 fn stable_api_job_fetches_release_tags() {
-    let full_validation = workflow("full-validation.yml");
-    let root = value_mapping(&full_validation.document, &full_validation.file_name);
-    let stable_api = jobs(root, &full_validation.file_name)
-        .get(Value::String("stable-api".to_owned()))
+    let runner = workflow("mac-validation-runner.yml");
+    let root = value_mapping(&runner.document, &runner.file_name);
+    let stable_api = jobs(root, &runner.file_name)
+        .get(Value::String("mac-full".to_owned()))
         .and_then(Value::as_mapping)
         .expect("stable-api job");
     let steps = mapping_get(stable_api, "steps")

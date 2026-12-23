@@ -402,6 +402,24 @@ class OwnMacTests(unittest.TestCase):
                     self.assertIn(command, " ".join(workflow(hosted).split()))
                     self.assertIn(command, runner)
 
+    def test_the_own_mac_builds_the_c_package_as_the_hosted_job_does(self) -> None:
+        def commands(name: str) -> str:
+            text = workflow(name).replace("\\\n", " ")
+            for python in ("\"${RUNNER_TEMP}/python/bin/python\"", "python "):
+                text = text.replace(python, " ")
+            return " ".join(text.split())
+
+        for command in (
+            'crates/j2k-c/scripts/package.py --name "${PACKAGE}" --archive tar.gz',
+            'crates/j2k-c/scripts/test_package.py "${RUNNER_TEMP}/download/${PACKAGE}.tar.gz"'
+            ' --fixture "${RUNNER_TEMP}/fixture/fixture.j2c"'
+            ' --work "${RUNNER_TEMP}/consumer" --max-macos 11.0',
+            'MACOSX_DEPLOYMENT_TARGET: "11.0"',
+        ):
+            for name in ("c-packages.yml", "mac-validation-runner.yml"):
+                with self.subTest(name=name, command=command):
+                    self.assertIn(command, commands(name))
+
 
 class AggregateTests(unittest.TestCase):
     def test_required_jobs_must_succeed_and_optional_jobs_may_skip(self) -> None:

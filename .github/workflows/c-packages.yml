@@ -4,10 +4,18 @@ name: C packages
 # directory, and records their SHA-256 manifest. A manual dispatch is a dry run
 # that only produces artifacts. publish.yml calls this workflow on release tags
 # and attaches the artifacts to the draft GitHub Release; full-validation.yml
-# calls it so release candidates are packaged before they are tagged.
+# calls it so release candidates are packaged before they are tagged. Only the
+# latter builds the macOS package on the maintainer's Mac: released files come
+# from GitHub's runners.
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      own-mac:
+        description: "Build and test the macOS package on the maintainer's Mac instead of GitHub's"
+        type: boolean
+        required: false
+        default: false
     outputs:
       version:
         description: "Package version, from [workspace.package].version"
@@ -115,9 +123,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-aarch64
-            runner: macos-latest
-            archive: tar.gz
           - platform: windows-x86_64
             runner: windows-latest
             archive: zip
@@ -129,8 +134,6 @@ jobs:
     env:
       PACKAGE: j2k-c-${{ needs.version.outputs.version }}-${{ matrix.platform }}
       ARCHIVE: ${{ matrix.archive }}
-      # The oldest macOS the package supports; Windows builds ignore it.
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -166,10 +169,6 @@ jobs:
             runner: ubuntu-24.04-arm
             archive: tar.gz
             max-glibc: "2.28"
-          - platform: macos-aarch64
-            runner: macos-latest
-            archive: tar.gz
-            max-macos: "11.0"
           - platform: windows-x86_64
             runner: windows-latest
             archive: zip
@@ -182,7 +181,6 @@ jobs:
       PACKAGE: j2k-c-${{ needs.version.outputs.version }}-${{ matrix.platform }}
       ARCHIVE: ${{ matrix.archive }}
       MAX_GLIBC: ${{ matrix.max-glibc }}
-      MAX_MACOS: ${{ matrix.max-macos }}
     steps:
       # The checkout supplies the consumer test sources and the test script;
       # the package itself comes only from the downloaded archive.
@@ -207,26 +205,82 @@ jobs:
           if command -v cmake >/dev/null && command -v pkg-config >/dev/null; then
             exit 0
           fi
-          if [ "${RUNNER_OS}" = Linux ]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends cmake pkg-config
-          else
-            brew install cmake pkgconf
-          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake pkg-config
       - name: Test the unpacked package as a consumer
         run: |
           set -euo pipefail
           floor=()
           if [ -n "${MAX_GLIBC}" ]; then floor+=(--max-glibc "${MAX_GLIBC}"); fi
-          if [ -n "${MAX_MACOS}" ]; then floor+=(--max-macos "${MAX_MACOS}"); fi
           python crates/j2k-c/scripts/test_package.py \
             "${RUNNER_TEMP}/download/${PACKAGE}.${ARCHIVE}" \
             --fixture "${RUNNER_TEMP}/fixture/fixture.j2c" \
             --work "${RUNNER_TEMP}/consumer" ${floor[@]+"${floor[@]}"}
 
+  # One of these two builds the macOS package and tests it from its archive.
+  mac-hosted:
+    name: Build and test (macos-aarch64)
+    needs: [version, fixture]
+    if: ${{ !inputs.own-mac }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      PACKAGE: j2k-c-${{ needs.version.outputs.version }}-macos-aarch64
+      # The oldest macOS the package supports.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
+        with:
+          toolchain: "1.99.0"
+      - name: Build and archive the package
+        run: python crates/j2k-c/scripts/package.py --name "${PACKAGE}" --archive tar.gz
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.PACKAGE }}
+          path: |
+            dist/${{ env.PACKAGE }}.tar.gz
+            dist/${{ env.PACKAGE }}.tar.gz.sha256
+          if-no-files-found: error
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: ${{ env.PACKAGE }}
+          path: ${{ runner.temp }}/download
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: c-package-test-fixture
+          path: ${{ runner.temp }}/fixture
+      - name: Install CMake and pkg-config if the image lacks them
+        run: |
+          if ! command -v cmake >/dev/null || ! command -v pkg-config >/dev/null; then
+            brew install cmake pkgconf
+          fi
+      - name: Test the unpacked package as a consumer
+        run: |
+          python crates/j2k-c/scripts/test_package.py \
+            "${RUNNER_TEMP}/download/${PACKAGE}.tar.gz" \
+            --fixture "${RUNNER_TEMP}/fixture/fixture.j2c" \
+            --work "${RUNNER_TEMP}/consumer" --max-macos 11.0
+
+  mac:
+    name: Mac
+    needs: [version, fixture]
+    if: ${{ inputs.own-mac }}
+    uses: frames-sg/j2k/.github/workflows/mac-validation-runner.yml@2641d780bda7880e9a42d4002484970c55ea3669
+    with:
+      task: c-package
+      package: j2k-c-${{ needs.version.outputs.version }}-macos-aarch64
+
   manifest:
     name: Checksum manifest
-    needs: [version, test]
+    needs: [version, test, mac-hosted, mac]
+    # Without a condition, the skipped one of the two macOS jobs would skip this one.
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:

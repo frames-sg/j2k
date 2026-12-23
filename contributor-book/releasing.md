@@ -302,7 +302,9 @@ after creating the draft, delete the draft and re-run the failed job.
 
 Full validation calls the same workflow on every push to `main`, and the
 release candidate aggregate requires it, so a candidate that can't be
-packaged and tested on every platform fails before it is tagged. To check
+packaged and tested on every platform fails before it is tagged. There the
+macOS package is built on the maintainer's Mac (`own-mac`); the released one
+always comes from a GitHub runner. To check
 packaging on a branch without releasing, dispatch `c-packages.yml`; it only
 uploads workflow artifacts and uses no secrets.
 
