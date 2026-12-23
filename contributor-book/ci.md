@@ -23,6 +23,7 @@ decides which of the other jobs are needed.
 | Metal compile and pure tests | changes that can affect Metal | `cargo xtask metal-compile --mode quick` on hosted macOS. |
 | Public API review | changes that can affect a published API | `cargo xtask stable-api` and `cargo xtask semver` on macOS (see [Public API changes](public-api.md)). |
 | C/C++ API | changes that can affect `j2k-c` | Tests, packages, and builds the C and C++ consumers against the package on Ubuntu and macOS. |
+| Mac checks | the maintainer's own branches, instead of the macOS jobs above | Requires the macOS checks from a GPU validation run for the head commit ([below](#mac-checks)). |
 | GPU evidence policy | always | Requires a GPU validation run for the head commit when the change can affect CUDA or Metal. |
 | PR required checks | always | Fails unless every always-on job and every job the planner required succeeded. |
 
@@ -52,6 +53,17 @@ The `python-bindings.yml` workflow also runs on pull requests that touch the
 Python crate, the crates used by the portable wheels, or their shared test
 fixtures. It builds and tests CPU wheels on Ubuntu and CPU/MPS wheels on macOS.
 
+### Mac checks
+
+GitHub's macOS runners are often unavailable. Pull requests that the maintainer
+opens from a branch in this repository therefore run the macOS jobs on the
+self-hosted Metal runner: Metal, public API, C/C++ API, and the Python wheel.
+All other pull requests use GitHub's macOS runners.
+
+These checks are part of GPU validation, so they start only when the maintainer
+dispatches it (see [GPU validation](#gpu-validation)). Never give the runner a
+`pull_request` or `push` trigger, because anyone can open a pull request.
+
 ## GPU validation
 
 `.github/workflows/gpu-validation.yml` only runs on `workflow_dispatch`, never
@@ -70,16 +82,22 @@ needs one.
 gh workflow run gpu-validation.yml --ref <pr-branch> -f target=all -f mode=quick
 ```
 
-`target` is `cuda`, `metal`, or `all`. The GPU evidence policy job queries the
-dispatched runs for the pull request's head commit and fails until the
-required jobs have succeeded:
+`target` is `cuda`, `metal`, `mac` (the [Mac checks](#mac-checks)), or `all`.
+The GPU evidence policy job queries the dispatched runs for the pull request's
+head commit and fails until the required jobs have succeeded:
 
 - `GPU / CUDA quick validation` for changes that can affect CUDA;
 - `GPU / Metal quick validation` for changes that can affect Metal.
 
 When a GPU validation run succeeds, the `gpu-evidence-rerun.yml` workflow
 reruns the failed jobs of the latest PR checks run for that commit, if the GPU
-evidence policy job was the one that failed. You don't need to push again.
+evidence policy or Mac checks job was one that failed. You don't need to push
+again.
+
+The self-hosted jobs live in `gpu-validation-runner.yml`, and
+`gpu-validation.yml` calls it at a fixed commit. After changing it, update that
+commit and add the new one to the workflows allowed in the organization's
+runner group settings.
 
 The quick jobs run `cargo xtask release-cuda --mode quick` and
 `cargo xtask release-metal --mode quick`. Both fail on a skipped runtime test

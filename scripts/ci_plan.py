@@ -10,7 +10,7 @@ import os
 from pathlib import Path, PurePosixPath
 import subprocess
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any, Iterable, Mapping, Sequence
 
 
@@ -71,7 +71,14 @@ BROAD_PATHS = frozenset(
     }
 )
 BROAD_PREFIXES = (".cargo/", ".github/workflows/", "scripts/", "xtask/")
-CONDITIONAL_JOBS = ("rust-quality", "docs", "metal-compile", "public-api", "c-api")
+CONDITIONAL_JOBS = (
+    "rust-quality",
+    "docs",
+    "metal-compile",
+    "public-api",
+    "c-api",
+    "mac-checks",
+)
 
 
 class PlanError(RuntimeError):
@@ -88,6 +95,8 @@ class Plan:
     public_api: bool
     c_api: bool
     paths: tuple[str, ...]
+    # Set only when the maintainer's Mac runner replaces the hosted macOS jobs.
+    mac_checks: bool = False
 
     def expectations(self) -> dict[str, bool]:
         return {
@@ -96,6 +105,7 @@ class Plan:
             "metal-compile": self.metal_compile,
             "public-api": self.public_api,
             "c-api": self.c_api,
+            "mac-checks": self.mac_checks,
         }
 
 
@@ -348,6 +358,15 @@ def classify_paths(paths: Iterable[str], metadata: Mapping[str, Any]) -> Plan:
     )
 
 
+def with_own_mac(plan: Plan) -> Plan:
+    """Replace the hosted macOS jobs with the dispatched checks on the maintainer's Mac."""
+
+    # `python-bindings.yml` has no planner, so the wheel is planned here.
+    wheel = plan.rust and any(path.startswith("crates/j2k-python/") for path in plan.paths)
+    needed = plan.metal_compile or plan.public_api or plan.c_api or wheel
+    return replace(plan, metal_compile=False, public_api=False, mac_checks=needed)
+
+
 def validate_aggregate(
     expectations: Mapping[str, Any],
     results: Mapping[str, Any],
@@ -426,7 +445,7 @@ def _run(command: Sequence[str]) -> bytes:
     return completed.stdout
 
 
-def _write_outputs(plan: Plan, output_path: str | None) -> None:
+def _write_outputs(plan: Plan, output_path: str | None, *, own_mac: bool) -> None:
     values = {
         "rust": plan.rust,
         "docs": plan.docs,
@@ -435,6 +454,8 @@ def _write_outputs(plan: Plan, output_path: str | None) -> None:
         "metal_compile": plan.metal_compile,
         "public_api": plan.public_api,
         "c_api": plan.c_api,
+        "c_api_os": ["ubuntu-latest"] if own_mac else ["ubuntu-latest", "macos-latest"],
+        "mac_checks": plan.mac_checks,
         "expectations": plan.expectations(),
         "plan": asdict(plan),
     }
@@ -459,6 +480,12 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--base", required=True)
     plan.add_argument("--head", required=True)
     plan.add_argument("--github-output", default=os.environ.get("GITHUB_OUTPUT"))
+    plan.add_argument(
+        "--own-mac",
+        choices=("true", "false"),
+        default="false",
+        help="use the maintainer's Mac runner instead of hosted macOS jobs",
+    )
 
     aggregate = subparsers.add_parser("aggregate", help="validate conditional CI results")
     aggregate.add_argument("--expectations-json", required=True)
@@ -481,7 +508,11 @@ def run_command(args: argparse.Namespace) -> None:
         paths = parse_name_status(
             _run(["git", "diff", "--name-status", "-z", f"{args.base}...{args.head}"])
         )
-        _write_outputs(classify_paths(paths, metadata), args.github_output)
+        own_mac = args.own_mac == "true"
+        plan = classify_paths(paths, metadata)
+        if own_mac:
+            plan = with_own_mac(plan)
+        _write_outputs(plan, args.github_output, own_mac=own_mac)
         return
     if args.command == "aggregate":
         validate_aggregate(

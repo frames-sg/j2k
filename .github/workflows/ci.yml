@@ -27,6 +27,8 @@ jobs:
       metal_compile: ${{ steps.plan.outputs.metal_compile }}
       public_api: ${{ steps.plan.outputs.public_api }}
       c_api: ${{ steps.plan.outputs.c_api }}
+      c_api_os: ${{ steps.plan.outputs.c_api_os }}
+      mac_checks: ${{ steps.plan.outputs.mac_checks }}
       expectations: ${{ steps.plan.outputs.expectations }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -41,7 +43,9 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 scripts/ci_plan.py plan --base "${BASE_SHA}" --head "${HEAD_SHA}"
+          # The maintainer's own branches use the maintainer's Mac runner.
+          OWN_MAC: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'jcwal1516' }}
+        run: python3 scripts/ci_plan.py plan --base "${BASE_SHA}" --head "${HEAD_SHA}" --own-mac "${OWN_MAC}"
 
   github-actions-verifier:
     name: GitHub Actions verifier tests
@@ -192,7 +196,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.planner.outputs.c_api_os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -207,6 +211,28 @@ jobs:
       - run: cargo test -p j2k-c --locked
       - run: python3 crates/j2k-c/scripts/package.py --output dist/j2k-c
       - run: bash crates/j2k-c/scripts/check_package.sh
+
+  mac-checks:
+    name: Mac checks
+    needs: [planner]
+    if: ${{ needs.planner.outputs.mac_checks == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Require the dispatched macOS checks for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 scripts/github_actions_verify.py verify-workflow \
+            --repository "${REPOSITORY}" --workflow gpu-validation.yml \
+            --sha "${HEAD_SHA}" --event workflow_dispatch \
+            --required-job "GPU / macOS pull request checks"
 
   gpu-evidence:
     name: GPU evidence policy
@@ -261,6 +287,7 @@ jobs:
       - metal-compile
       - public-api
       - c-api
+      - mac-checks
       - gpu-evidence
     runs-on: ubuntu-latest
     env:

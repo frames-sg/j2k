@@ -13,7 +13,7 @@ from scripts.tests.test_github_actions_verify import (
 
 class RerunGpuEvidenceTests(unittest.TestCase):
     def test_only_latest_exact_sha_failed_evidence_is_retried(self) -> None:
-        for case in ("retry", "fork", "stale", "wrong-workflow", "push", "success",
+        for case in ("retry", "mac-checks", "other-job", "fork", "stale", "wrong-workflow", "push", "success",
                      "cancelled", "missing", "already-retried", "newer-success",
                      "gpu-failed", "gpu-push", "gpu-path", "wait"):
             with self.subTest(case=case), patch.object(rerun.subprocess, "run") as post, \
@@ -26,6 +26,10 @@ class RerunGpuEvidenceTests(unittest.TestCase):
                                    conclusion="failure", head_branch="fork-feature")
                 job = workflow_job("GPU evidence policy", conclusion="failure")
                 job["started_at"] = "2026-10-25T09:00:00Z"
+                if case == "mac-checks":
+                    job["name"] = "Mac checks"
+                if case == "other-job":
+                    job["name"] = "Rust quality"
                 if case == "stale":
                     run["head_sha"] = STALE_SHA
                 if case == "wrong-workflow":
@@ -45,7 +49,7 @@ class RerunGpuEvidenceTests(unittest.TestCase):
                     run["status"] = "in_progress"
                     sleep.side_effect = lambda _: run.update(status="completed")
                 rerun.retry(api, event, "frames-sg/j2k")
-                if case in ("retry", "fork", "wait"):
+                if case in ("retry", "mac-checks", "fork", "wait"):
                     post.assert_called_once_with(
                         ["gh", "api", "--method", "POST",
                          "repos/frames-sg/j2k/actions/runs/2/rerun-failed-jobs"], check=True)
