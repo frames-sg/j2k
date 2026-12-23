@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import unittest
 
 from scripts import ci_plan
@@ -57,6 +58,11 @@ def metadata() -> dict[str, object]:
             package("j2k-compare", ["j2k-core"], published=False),
         ],
     }
+
+
+def workflow(name: str) -> str:
+    root = Path(__file__).resolve().parents[2]
+    return (root / ".github/workflows" / name).read_text(encoding="utf-8")
 
 
 class DiffParserTests(unittest.TestCase):
@@ -321,10 +327,86 @@ class ClassificationTests(unittest.TestCase):
         self.assertFalse(plan.public_api)
 
 
+class OwnMacTests(unittest.TestCase):
+    def plan(self, *paths: str) -> ci_plan.Plan:
+        return ci_plan.with_own_mac(ci_plan.classify_paths(paths, metadata()))
+
+    def test_the_own_mac_replaces_every_hosted_mac_job(self) -> None:
+        for path in ("crates/j2k-core/src/lib.rs", ".github/workflows/ci.yml"):
+            with self.subTest(path=path):
+                expectations = self.plan(path).expectations()
+                self.assertTrue(expectations["mac-checks"])
+                self.assertTrue(expectations["rust-quality"])
+                self.assertFalse(expectations["metal-compile"])
+                self.assertFalse(expectations["public-api"])
+
+    def test_python_changes_need_the_mac_for_the_wheel(self) -> None:
+        self.assertTrue(self.plan("crates/j2k-python/src/lib.rs").mac_checks)
+
+    def test_documentation_needs_no_mac(self) -> None:
+        self.assertFalse(self.plan("book/gpu.md").mac_checks)
+        self.assertFalse(self.plan("crates/j2k-python/README.md").mac_checks)
+
+    def test_other_pull_requests_keep_the_hosted_mac_jobs(self) -> None:
+        plan = ci_plan.classify_paths(["crates/j2k-core/src/lib.rs"], metadata())
+        self.assertFalse(plan.mac_checks)
+        self.assertTrue(plan.metal_compile)
+        self.assertTrue(plan.public_api)
+
+    def test_the_aggregate_fails_without_the_mac_result(self) -> None:
+        expectations = self.plan("crates/j2k-core/src/lib.rs").expectations()
+        results = {
+            job: {"result": "success" if required else "skipped"}
+            for job, required in expectations.items()
+        }
+        ci_plan.validate_aggregate(expectations, results)
+        for result in ("failure", "skipped", "cancelled"):
+            with self.subTest(result=result):
+                with self.assertRaisesRegex(ci_plan.PlanError, "mac-checks"):
+                    ci_plan.validate_aggregate(
+                        expectations, {**results, "mac-checks": {"result": result}}
+                    )
+
+    def test_only_the_maintainers_branches_in_this_repository_use_the_own_mac(self) -> None:
+        for name in ("ci.yml", "python-bindings.yml"):
+            with self.subTest(name=name):
+                self.assertIn(
+                    "github.event.pull_request.head.repo.full_name == github.repository "
+                    "&& github.event.pull_request.user.login == 'jcwal1516'",
+                    " ".join(workflow(name).split()),
+                )
+
+    def test_the_own_mac_runs_the_hosted_commands_and_versions(self) -> None:
+        runner = " ".join(workflow("gpu-validation-runner.yml").replace("\\\n", " ").split())
+        for hosted, shared in (
+            ("ci.yml", (
+                "cargo xtask metal-compile --mode quick",
+                "cargo xtask stable-api",
+                "cargo xtask semver",
+                "cargo install cargo-semver-checks --version 0.51.0 --locked",
+                "cargo install cargo-public-api --version 0.52.0 --locked",
+                "cargo test -p j2k-c --locked",
+                "python3 crates/j2k-c/scripts/package.py --output dist/j2k-c",
+                "bash crates/j2k-c/scripts/check_package.sh",
+            )),
+            ("python-bindings.yml", (
+                "'numpy>=2,<3'",
+                "torch==2.12.1",
+                "--locked --release --manifest-path crates/j2k-python/Cargo.toml"
+                " --out target/python-wheels --compatibility pypi",
+                "python -m unittest discover -s crates/j2k-python/tests -v",
+            )),
+        ):
+            for command in shared:
+                with self.subTest(command=command):
+                    self.assertIn(command, " ".join(workflow(hosted).split()))
+                    self.assertIn(command, runner)
+
+
 class AggregateTests(unittest.TestCase):
     def test_required_jobs_must_succeed_and_optional_jobs_may_skip(self) -> None:
         ci_plan.validate_aggregate(
-            {"rust-quality": True, "docs": False, "metal-compile": False, "public-api": False, "c-api": False},
+            {"rust-quality": True, "docs": False, "metal-compile": False, "public-api": False, "c-api": False, "mac-checks": False},
             {
                 "planner": {"result": "success"},
                 "gpu-evidence": {"result": "success"},
@@ -333,6 +415,7 @@ class AggregateTests(unittest.TestCase):
                 "metal-compile": {"result": "skipped"},
                 "public-api": {"result": "skipped"},
                 "c-api": {"result": "skipped"},
+                "mac-checks": {"result": "skipped"},
             },
             always_required=("planner", "gpu-evidence"),
         )
@@ -340,20 +423,21 @@ class AggregateTests(unittest.TestCase):
     def test_planned_public_api_review_cannot_be_skipped(self) -> None:
         with self.assertRaisesRegex(ci_plan.PlanError, "public-api"):
             ci_plan.validate_aggregate(
-                {"rust-quality": True, "docs": False, "metal-compile": False, "public-api": True, "c-api": False},
+                {"rust-quality": True, "docs": False, "metal-compile": False, "public-api": True, "c-api": False, "mac-checks": False},
                 {
                     "rust-quality": {"result": "success"},
                     "docs": {"result": "skipped"},
                     "metal-compile": {"result": "skipped"},
                     "public-api": {"result": "skipped"},
                     "c-api": {"result": "skipped"},
+                    "mac-checks": {"result": "skipped"},
                 },
             )
 
     def test_expectation_map_must_name_every_conditional_job(self) -> None:
         with self.assertRaisesRegex(ci_plan.PlanError, "missing conditional jobs"):
             ci_plan.validate_aggregate(
-                {"rust-quality": True, "metal-compile": False, "public-api": False, "c-api": False},
+                {"rust-quality": True, "metal-compile": False, "public-api": False, "c-api": False, "mac-checks": False},
                 {
                     "rust-quality": {"result": "success"},
                     "docs": {"result": "skipped"},
@@ -364,23 +448,23 @@ class AggregateTests(unittest.TestCase):
     def test_missing_malformed_failed_and_unexpected_skips_fail_closed(self) -> None:
         cases = (
             (
-                {"rust-quality": True, "docs": False, "metal-compile": False, "public-api": False, "c-api": False},
+                {"rust-quality": True, "docs": False, "metal-compile": False, "public-api": False, "c-api": False, "mac-checks": False},
                 {},
             ),
             (
-                {"rust-quality": True, "docs": False, "metal-compile": False, "public-api": False, "c-api": False},
+                {"rust-quality": True, "docs": False, "metal-compile": False, "public-api": False, "c-api": False, "mac-checks": False},
                 {"rust-quality": "success"},
             ),
             (
-                {"rust-quality": True, "docs": False, "metal-compile": False, "public-api": False, "c-api": False},
+                {"rust-quality": True, "docs": False, "metal-compile": False, "public-api": False, "c-api": False, "mac-checks": False},
                 {"rust-quality": {"result": "failure"}},
             ),
             (
-                {"rust-quality": True, "docs": False, "metal-compile": False, "public-api": False, "c-api": False},
+                {"rust-quality": True, "docs": False, "metal-compile": False, "public-api": False, "c-api": False, "mac-checks": False},
                 {"rust-quality": {"result": "skipped"}},
             ),
             (
-                {"rust-quality": False, "docs": False, "metal-compile": False, "public-api": False, "c-api": False},
+                {"rust-quality": False, "docs": False, "metal-compile": False, "public-api": False, "c-api": False, "mac-checks": False},
                 {"rust-quality": {"result": "success"}, "planner": {"result": "cancelled"}},
             ),
         )

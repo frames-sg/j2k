@@ -32,7 +32,8 @@ def retry(api: GitHubApi, event: dict, repository: str) -> None:
             continue
         if run["status"] == "completed" and run["conclusion"] == "failure":
             for job in fetch_run_jobs(api, run["id"]):
-                if (job["name"] == "GPU evidence policy" and job["conclusion"] == "failure"
+                if (job["name"] in ("GPU evidence policy", "Mac checks")
+                        and job["conclusion"] == "failure"
                         and job["status"] == "completed"
                         and job["started_at"] < event["updated_at"]):
                     # A retry started after this evidence arrived must never be retried again.
