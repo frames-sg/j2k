@@ -260,10 +260,8 @@ fn write_sigprop_refinement_bits(
             }
 
             let combined_sig = new_sig | cs;
+            // Only this group: the next one still needs its entry from the stripe above.
             prev_row_sig[idx] = combined_sig as u16;
-            if idx + 1 < prev_row_sig.len() {
-                prev_row_sig[idx + 1] = (combined_sig >> 16) as u16;
-            }
 
             let t = combined_sig;
             let mut next_prev = combined_sig;

@@ -99,6 +99,88 @@ fn ht_strided_block_is_byte_exact_for_cleanup_and_refinement_passes() {
     }
 }
 
+/// Encode `coefficients` with `passes` coding passes. Returns the refinement
+/// bytes and what the decoder makes of the block.
+fn refinement_round_trip(
+    coefficients: &[i32],
+    width: u32,
+    height: u32,
+    passes: u8,
+) -> (Vec<u8>, Vec<f32>) {
+    const BITPLANES: u8 = 5;
+    let encoded = encode_code_block_with_passes(coefficients, width, height, BITPLANES, passes)
+        .expect("HT refinement encode");
+    let mut decoded = vec![0.0; coefficients.len()];
+    crate::decode_ht_code_block_scalar(
+        crate::HtCodeBlockDecodeJob {
+            data: &encoded.data,
+            cleanup_length: encoded.ht_cleanup_length,
+            refinement_length: encoded.ht_refinement_length,
+            width,
+            height,
+            output_stride: width as usize,
+            missing_bit_planes: encoded.num_zero_bitplanes,
+            number_of_coding_passes: encoded.num_coding_passes,
+            num_bitplanes: BITPLANES,
+            roi_shift: 0,
+            stripe_causal: false,
+            strict: true,
+            dequantization_step: 1.0,
+        },
+        &mut decoded,
+    )
+    .expect("HT refinement decode");
+    let refinement = encoded.data[encoded.ht_cleanup_length as usize..].to_vec();
+    (refinement, decoded)
+}
+
+#[test]
+fn sigprop_reads_the_stripe_above_for_every_column_group() {
+    // One block of 6 x 4 samples, worked through by hand from T.814 7.4.
+    #[rustfmt::skip]
+    let block = [
+        1,  1, -13, 0, -1,  0,
+        0,  0,   3, 0,  1, -1,
+        1,  1,  -1, 1,  0,  9,
+        0,  1,  -1, 0,  1,  3,
+    ];
+    let (refinement, _) = refinement_round_trip(&block, 6, 4, 2);
+    assert_eq!(refinement, [0x3D, 0x61, 0x95]);
+
+    for (width, height) in [(4_u32, 64_u32), (8, 4), (8, 8), (33, 19), (64, 64)] {
+        let coefficients: Vec<i32> = (0..width * height)
+            .map(|idx| {
+                let mix = idx.wrapping_mul(0x9E37_79B1) >> 16;
+                let magnitude = match mix & 7 {
+                    0..=2 => 0,
+                    3..=6 => 1,
+                    _ => i32::try_from((mix >> 3) & 15).expect("four bits"),
+                };
+                if (mix >> 8) & 1 == 0 {
+                    magnitude
+                } else {
+                    -magnitude
+                }
+            })
+            .collect();
+        for passes in [2, 3] {
+            let (_, decoded) = refinement_round_trip(&coefficients, width, height, passes);
+            for (index, (&source, &sample)) in coefficients.iter().zip(&decoded).enumerate() {
+                // Isolated ones are not coded; everything else keeps its sign.
+                let kept = if sample == 0.0 {
+                    source.abs() <= 1
+                } else {
+                    source != 0 && (sample < 0.0) == (source < 0)
+                };
+                assert!(
+                    kept,
+                    "{width}x{height}, {passes} passes: sample {index} is {source}, decoded {sample}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn test_convert_to_aligned_sign_magnitude() {
     let (aligned, _) = convert_nonzero_to_aligned_sign_magnitude_and_max(&[0, 1, -2, 3], 2)

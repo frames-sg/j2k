@@ -1194,6 +1194,47 @@ fn metal_htj2k_candidate_sets_preserve_exact_refinement_boundaries() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn metal_htj2k_refinement_matches_scalar_across_column_groups() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+
+    for (width, height) in [(4_u32, 64_u32), (8, 4), (8, 8), (33, 19), (64, 64)] {
+        let coefficients: Vec<i32> = (0..width * height)
+            .map(|idx| {
+                let mix = idx.wrapping_mul(0x9E37_79B1) >> 16;
+                let magnitude = match mix & 7 {
+                    0..=2 => 0,
+                    3..=6 => 1,
+                    _ => i32::try_from((mix >> 3) & 15).expect("four bits"),
+                };
+                if (mix >> 8) & 1 == 0 {
+                    magnitude
+                } else {
+                    -magnitude
+                }
+            })
+            .collect();
+        let gpu = MetalEncodeStageAccelerator::for_ht_code_block_encode()
+            .encode_ht_code_block_sets(&[j2k::J2kHtCodeBlockSetEncodeJob {
+                coefficients: &coefficients,
+                width,
+                height,
+                total_bitplanes: 5,
+                cleanup_bitplane: 1,
+                target_coding_passes: 3,
+            }])
+            .expect("Metal refinement dispatch")
+            .expect("Metal refinement output");
+        let cpu =
+            j2k_native::encode_ht_code_block_scalar_with_passes(&coefficients, width, height, 5, 3)
+                .expect("scalar refinement encode");
+        assert_eq!(gpu[0].data, cpu.data, "{width}x{height}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn metal_tier2_packetization_kernel_matches_scalar_oracle() {
     if !should_run_metal_runtime() {
         return;

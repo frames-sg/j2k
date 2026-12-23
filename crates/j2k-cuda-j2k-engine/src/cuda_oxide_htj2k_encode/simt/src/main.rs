@@ -596,8 +596,8 @@ fn write_sigprop_segment(
             }
 
             let combined_sig = new_sig | cs;
+            // Only this group: the next one still needs its entry from the stripe above.
             prev_row_sig[idx as usize] = (combined_sig & 0xffff) as u16;
-            prev_row_sig[(idx + 1) as usize] = ((combined_sig >> 16) & 0xffff) as u16;
             let t = combined_sig;
             let mut next_prev = combined_sig;
             next_prev |= (t & 0x7777) << 1;
