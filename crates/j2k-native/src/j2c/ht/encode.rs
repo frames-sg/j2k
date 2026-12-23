@@ -554,6 +554,18 @@ impl Encoder {
         Ok(first + fixed + backward + cleanup + refinement)
     }
 
+    /// Allocates all that blocks up to this size and number of passes can need.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::needed_bytes`], and [`Error::OutOfMemory`].
+    pub(crate) fn prepare(&mut self, width: usize, height: usize, passes: u8) -> Result<(), Error> {
+        let (first, lengths) = Self::lengths(width, height, passes)?;
+        self.extend(first, &lengths)?;
+        extend(&mut self.cleanup, lengths.cleanup, 0)?;
+        extend(&mut self.refinement, lengths.refinement, 0)
+    }
+
     /// The most that each part of the memory can have for blocks up to a size: `first`, and the
     /// parts that depend on the number of quads.
     fn lengths(width: usize, height: usize, passes: u8) -> Result<(usize, Lengths), Error> {

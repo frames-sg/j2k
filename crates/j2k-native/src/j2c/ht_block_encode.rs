@@ -48,6 +48,10 @@ pub(crate) struct HtEncodeWorkspace {
 }
 
 impl HtEncodeWorkspace {
+    /// Width, height and passes that take the most memory. It goes by the number of samples, which
+    /// 64 by 64 has the most of.
+    const LARGEST: (usize, usize, u8) = (64, 64, 3);
+
     /// Allocates nothing. The blocks do, as much as they need.
     pub(crate) const fn new() -> Self {
         Self {
@@ -55,11 +59,18 @@ impl HtEncodeWorkspace {
         }
     }
 
+    /// Allocates what any code-block can need, so that none of them does.
+    pub(crate) fn try_with_all_memory() -> EncodeResult<Self> {
+        let mut workspace = Self::new();
+        let (width, height, passes) = Self::LARGEST;
+        workspace.encoder.prepare(width, height, passes)?;
+        Ok(workspace)
+    }
+
     /// The most memory that one workspace takes for any code-blocks.
     pub(crate) fn allocation_bytes() -> EncodeResult<usize> {
-        // It goes by the number of samples, which 64 by 64 has the most of.
-        const MOST_PASSES: u8 = 3;
-        Ok(ht::Encoder::needed_bytes(64, 64, MOST_PASSES)?)
+        let (width, height, passes) = Self::LARGEST;
+        Ok(ht::Encoder::needed_bytes(width, height, passes)?)
     }
 
     fn encode(

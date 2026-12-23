@@ -24,7 +24,7 @@ impl HtCodeBlockEncodeWorkspace {
     /// allocated within the codec's host-memory constraints.
     pub fn try_new() -> EncodeResult<Self> {
         Ok(Self {
-            inner: j2c::ht_block_encode::HtEncodeWorkspace::new(),
+            inner: j2c::ht_block_encode::HtEncodeWorkspace::try_with_all_memory()?,
         })
     }
 }
