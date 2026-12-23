@@ -737,6 +737,16 @@ impl SampleShift {
         )
     }
 
+    /// What the step adds to a sample that is already an integer, which
+    /// rounding leaves as it is.
+    #[cfg(feature = "parallel")]
+    pub(crate) fn integer_addend(self) -> f32 {
+        match self {
+            Self::Copy => 0.0,
+            Self::Add(addend) | Self::RoundThenAdd(addend) => addend,
+        }
+    }
+
     /// Transform `samples` in place, as [`Self::copy`] would.
     #[inline]
     pub(crate) fn apply(self, samples: &mut [f32]) {

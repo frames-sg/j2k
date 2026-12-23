@@ -829,6 +829,9 @@ pub(crate) struct DecodeDebugCounters {
     /// Tile-components whose whole-window IDWT lifted in `i32` lanes.
     #[cfg(test)]
     pub(crate) lane_idwt_components: usize,
+    /// Planes that took their IDWT output's buffer instead of a copy of it.
+    #[cfg(test)]
+    pub(crate) swapped_planes: usize,
     /// Levels of streamed reconstructions that lifted in `i32` lanes.
     #[cfg(test)]
     pub(crate) lane_line_levels: usize,

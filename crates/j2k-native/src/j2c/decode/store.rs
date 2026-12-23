@@ -501,6 +501,10 @@ pub(super) fn store<'a>(
                 .container
                 .swap_samples(&mut idwt_output.coefficients)
             {
+                #[cfg(test)]
+                {
+                    tile_ctx.debug_counters.swapped_planes += 1;
+                }
                 tile_ctx.stored_plane_samples = tile_ctx
                     .stored_plane_samples
                     .saturating_add(channel_data.container.truncated().len());
