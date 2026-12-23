@@ -72,53 +72,33 @@ fn linearized_97_with_buffers(
     DwtOneDimensional { low, high }
 }
 
-fn forward_lift_97(data: &mut [f64]) {
-    let sample_count = data.len();
-    if sample_count < 2 {
+/// T.800 F.4.8.2, in place: low values at even places, high values at odd ones.
+fn forward_lift_97(line: &mut [f64]) {
+    if line.len() < 2 {
         return;
     }
-    let last_even = if sample_count.is_multiple_of(2) {
-        sample_count - 2
-    } else {
-        sample_count - 1
-    };
-
-    lift_odd(data, last_even, ALPHA);
-    lift_even(data, BETA);
-    lift_odd(data, last_even, GAMMA);
-    lift_even(data, DELTA);
-    for sample_idx in (0..sample_count).step_by(2) {
-        data[sample_idx] *= INV_KAPPA;
+    for (first, factor) in [(1, ALPHA), (0, BETA), (1, GAMMA), (0, DELTA)] {
+        lifting_step(line, first, factor);
     }
-    for sample_idx in (1..sample_count).step_by(2) {
-        data[sample_idx] *= KAPPA;
+    for (i, value) in line.iter_mut().enumerate() {
+        *value *= if i.is_multiple_of(2) {
+            INV_KAPPA
+        } else {
+            KAPPA
+        };
     }
 }
 
-fn lift_odd(data: &mut [f64], last_even: usize, coefficient: f64) {
-    for sample_idx in (1..data.len()).step_by(2) {
-        let left = data[sample_idx - 1];
-        let right = if sample_idx + 1 < data.len() {
-            data[sample_idx + 1]
+/// Adds `factor` times the sum of both neighbors to every second value, from `first` on.
+/// At an end of the line, symmetric extension makes both neighbors the same one.
+fn lifting_step(line: &mut [f64], first: usize, factor: f64) {
+    for i in (first..line.len()).step_by(2) {
+        let left = if i > 0 { line[i - 1] } else { line[i + 1] };
+        let right = if i + 1 < line.len() {
+            line[i + 1]
         } else {
-            data[last_even]
+            line[i - 1]
         };
-        data[sample_idx] += coefficient * (left + right);
-    }
-}
-
-fn lift_even(data: &mut [f64], coefficient: f64) {
-    for sample_idx in (0..data.len()).step_by(2) {
-        let left = if sample_idx > 0 {
-            data[sample_idx - 1]
-        } else {
-            data[1]
-        };
-        let right = if sample_idx + 1 < data.len() {
-            data[sample_idx + 1]
-        } else {
-            left
-        };
-        data[sample_idx] += coefficient * (left + right);
+        line[i] += factor * (left + right);
     }
 }

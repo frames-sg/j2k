@@ -3,6 +3,7 @@
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use j2k::{J2kEncodeStageAccelerator, J2kForwardDwt53Job, J2kForwardRctJob, J2kQuantizeSubbandJob};
 use j2k_cuda::CudaEncodeStageAccelerator;
+use j2k_test_support::forward_dwt::forward_53_2d;
 
 const BENCH_DIMS: &[u32] = &[512, 1024, 2048];
 
@@ -44,7 +45,7 @@ fn bench_encode_stages(c: &mut Criterion) {
     for &dim in BENCH_DIMS {
         let samples = generate_gray_plane(dim, dim);
         dwt.bench_with_input(BenchmarkId::new("cpu", dim), &samples, |b, samples| {
-            b.iter(|| cpu_forward_dwt53(samples, dim, dim, 1));
+            b.iter(|| forward_53_2d(samples, dim as usize, dim as usize, 1, true));
         });
 
         if cuda_available {
@@ -175,84 +176,12 @@ fn cpu_forward_rct(plane0: &mut [f32], plane1: &mut [f32], plane2: &mut [f32]) {
     }
 }
 
-fn cpu_forward_dwt53(samples: &[f32], width: u32, height: u32, num_levels: u8) -> Vec<f32> {
-    let full_width = width as usize;
-    let mut buffer = samples.to_vec();
-    let mut current_width = width as usize;
-    let mut current_height = height as usize;
-
-    for _ in 0..num_levels {
-        if current_width < 2 && current_height < 2 {
-            break;
-        }
-        if current_width >= 2 {
-            let mut row = vec![0.0; current_width];
-            for y in 0..current_height {
-                let start = y * full_width;
-                row.copy_from_slice(&buffer[start..start + current_width]);
-                forward_lift_53(&mut row);
-                let low_width = current_width.div_ceil(2);
-                for i in 0..low_width {
-                    buffer[start + i] = row[i * 2];
-                }
-                for i in 0..(current_width / 2) {
-                    buffer[start + low_width + i] = row[i * 2 + 1];
-                }
-            }
-        }
-        if current_height >= 2 {
-            let mut col = vec![0.0; current_height];
-            for x in 0..current_width {
-                for y in 0..current_height {
-                    col[y] = buffer[y * full_width + x];
-                }
-                forward_lift_53(&mut col);
-                let low_height = current_height.div_ceil(2);
-                for i in 0..low_height {
-                    buffer[i * full_width + x] = col[i * 2];
-                }
-                for i in 0..(current_height / 2) {
-                    buffer[(low_height + i) * full_width + x] = col[i * 2 + 1];
-                }
-            }
-        }
-        current_width = current_width.div_ceil(2);
-        current_height = current_height.div_ceil(2);
-    }
-
-    buffer
-}
-
 #[expect(
     clippy::cast_possible_truncation,
     reason = "benchmark oracle intentionally rounds reversible coefficients to i32"
 )]
 fn cpu_quantize_reversible(samples: &[f32]) -> Vec<i32> {
     samples.iter().map(|sample| sample.round() as i32).collect()
-}
-
-fn forward_lift_53(data: &mut [f32]) {
-    let n = data.len();
-    if n < 2 {
-        return;
-    }
-
-    let last_even = if n.is_multiple_of(2) { n - 2 } else { n - 1 };
-    for i in (1..n).step_by(2) {
-        let left = data[i - 1];
-        let right = if i + 1 < n {
-            data[i + 1]
-        } else {
-            data[last_even]
-        };
-        data[i] -= f32::midpoint(left, right).floor();
-    }
-
-    for i in (0..n).step_by(2) {
-        let left = if i > 0 { data[i - 1] } else { data[1] };
-        let right = if i + 1 < n { data[i + 1] } else { left };
-        data[i] += ((left + right) * 0.25 + 0.5).floor();
-    }
 }
 
 criterion_group!(benches, bench_encode_stages);

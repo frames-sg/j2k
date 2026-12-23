@@ -2,8 +2,16 @@
 
 use alloc::vec::Vec;
 
-use super::validate_htj2k_codestream;
+use super::{check_own_output, OutputShape};
 use crate::{EncodeError, EncodeOptions, DEFAULT_MAX_CODEC_BYTES};
+
+const GRAY_8X8: OutputShape = OutputShape {
+    width: 8,
+    height: 8,
+    components: 1,
+    bit_depth: 8,
+    signed: false,
+};
 
 fn small_ht_codestream() -> (Vec<u8>, Vec<u8>, EncodeOptions) {
     let pixels = (0..64)
@@ -23,28 +31,20 @@ fn small_ht_codestream() -> (Vec<u8>, Vec<u8>, EncodeOptions) {
 #[test]
 fn ht_self_validation_counts_the_retained_codestream_during_decode() {
     let (pixels, codestream, options) = small_ht_codestream();
-    validate_htj2k_codestream(
+    check_own_output(
         &codestream,
         codestream.capacity(),
         &pixels,
-        8,
-        8,
-        1,
-        8,
-        false,
+        &GRAY_8X8,
         options.reversible,
     )
     .expect("ordinary retained-output self-validation");
 
-    let error = validate_htj2k_codestream(
+    let error = check_own_output(
         &codestream,
         DEFAULT_MAX_CODEC_BYTES,
         &pixels,
-        8,
-        8,
-        1,
-        8,
-        false,
+        &GRAY_8X8,
         options.reversible,
     )
     .expect_err("retained output at the cap must reject parse/decode metadata");

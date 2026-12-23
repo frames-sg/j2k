@@ -16,6 +16,7 @@ mod cuda;
 mod dicom_matrix;
 mod dwt53;
 mod fixtures;
+pub mod forward_dwt;
 mod gpu_gate;
 #[cfg(feature = "j2k-native-fixtures")]
 pub mod ht_parity;

@@ -13,8 +13,8 @@
 	.param .u64 .ptr .align 1 j2k_dequantize_htj2k_codeblocks_param_1
 )
 {
-	.reg .pred 	%p<11>;
-	.reg .b32 	%r<47>;
+	.reg .pred 	%p<10>;
+	.reg .b32 	%r<50>;
 	.reg .b64 	%rd<12>;
 
 // %bb.0:                               // %entry
@@ -28,8 +28,8 @@
 	ld.global.b32 	%r1, [%rd2+4];
 	ld.global.b32 	%r18, [%rd2+8];
 	mul.lo.s32 	%r4, %r18, %r1;
-	mov.u32 	%r45, %tid.x;
-	setp.ge.u32 	%p1, %r45, %r4;
+	mov.u32 	%r48, %tid.x;
+	setp.ge.u32 	%p1, %r48, %r4;
 	@%p1 bra 	$L__BB0_6;
 // %bb.1:                               // %bb3.i.lr.ph
 	ld.global.b32 	%r2, [%rd2+44];
@@ -67,19 +67,19 @@ $L__BB0_4:                              // %bb11.i
 	selp.f32 	%r34, %r31, %r33, %p3;
 	neg.f32 	%r35, %r34;
 	setp.lt.s32 	%p5, %r15, 0;
-	selp.f32 	%r46, %r35, %r34, %p5;
+	selp.f32 	%r49, %r35, %r34, %p5;
 $L__BB0_5:                              // %j2k_cuda_oxide_j2k_dequantize__coefficient_to_float_bits.exit
                                         //   in Loop: Header=BB0_2 Depth=1
-	mul.f32 	%r44, %r3, %r46;
-	st.global.b32 	[%rd4], %r44;
-	add.s32 	%r45, %r45, %r5;
-	setp.lt.u32 	%p10, %r45, %r4;
-	@%p10 bra 	$L__BB0_2;
+	mul.f32 	%r47, %r3, %r49;
+	st.global.b32 	[%rd4], %r47;
+	add.s32 	%r48, %r48, %r5;
+	setp.lt.u32 	%p9, %r48, %r4;
+	@%p9 bra 	$L__BB0_2;
 	bra.uni 	$L__BB0_6;
 $L__BB0_2:                              // %bb3.i
                                         // =>This Inner Loop Header: Depth=1
-	div.u32 	%r27, %r45, %r1;
-	add.s32 	%r28, %r45, %r2;
+	div.u32 	%r27, %r48, %r1;
+	add.s32 	%r28, %r48, %r2;
 	mad.lo.s32 	%r29, %r6, %r27, %r28;
 	mul.wide.u32 	%rd9, %r29, 4;
 	add.s64 	%rd4, %rd1, %rd9;
@@ -89,19 +89,21 @@ $L__BB0_2:                              // %bb3.i
 // %bb.3:                               // %bb1.i
                                         //   in Loop: Header=BB0_2 Depth=1
 	shr.u32 	%r36, %r16, %r12;
-	setp.gt.s32 	%p7, %r15, -1;
-	setp.eq.b32 	%p8, %r36, 0;
-	cvt.u64.u32 	%rd10, %r36;
-	cvt.u32.u64 	%r37, %rd3;
-	shr.u64 	%rd11, %rd10, %r37;
-	setp.eq.b64 	%p9, %rd11, 0;
-	selp.b32 	%r38, 0, %r14, %p9;
-	selp.b32 	%r39, 0, %r38, %p6;
-	shr.u32 	%r40, %r36, %r39;
-	neg.s32 	%r41, %r40;
-	selp.b32 	%r42, %r40, %r41, %p8;
-	selp.b32 	%r43, %r40, %r42, %p7;
-	cvt.rn.f32.s32 	%r46, %r43;
+	shr.s32 	%r37, %r15, 31;
+	xor.b32 	%r38, %r36, %r37;
+	sub.s32 	%r39, %r38, %r37;
+	abs.s32 	%r40, %r39;
+	cvt.u64.u32 	%rd10, %r40;
+	cvt.u32.u64 	%r41, %rd3;
+	shr.u64 	%rd11, %rd10, %r41;
+	setp.eq.b64 	%p7, %rd11, 0;
+	selp.b32 	%r42, 0, %r14, %p7;
+	selp.b32 	%r43, 0, %r42, %p6;
+	shr.u32 	%r44, %r40, %r43;
+	neg.s32 	%r45, %r44;
+	setp.lt.s32 	%p8, %r39, 0;
+	selp.b32 	%r46, %r45, %r44, %p8;
+	cvt.rn.f32.s32 	%r49, %r46;
 	bra.uni 	$L__BB0_5;
 $L__BB0_6:                              // %j2k_cuda_oxide_j2k_dequantize__dequantize_codeblock.exit
 	ret;
@@ -112,8 +114,8 @@ $L__BB0_6:                              // %j2k_cuda_oxide_j2k_dequantize__dequa
 	.param .u64 .ptr .align 1 j2k_dequantize_htj2k_cleanup_jobs_multi_param_0
 )                                       // @j2k_dequantize_htj2k_cleanup_jobs_multi
 {
-	.reg .pred 	%p<11>;
-	.reg .b32 	%r<47>;
+	.reg .pred 	%p<10>;
+	.reg .b32 	%r<50>;
 	.reg .b64 	%rd<11>;
 
 // %bb.0:                               // %entry
@@ -125,8 +127,8 @@ $L__BB0_6:                              // %j2k_cuda_oxide_j2k_dequantize__dequa
 	ld.global.b32 	%r1, [%rd1+12];
 	ld.global.b32 	%r18, [%rd1+16];
 	mul.lo.s32 	%r4, %r18, %r1;
-	mov.u32 	%r45, %tid.x;
-	setp.ge.u32 	%p1, %r45, %r4;
+	mov.u32 	%r48, %tid.x;
+	setp.ge.u32 	%p1, %r48, %r4;
 	@%p1 bra 	$L__BB1_6;
 // %bb.1:                               // %bb3.i.lr.ph
 	ld.global.b64 	%rd2, [%rd1];
@@ -164,19 +166,19 @@ $L__BB1_4:                              // %bb11.i
 	selp.f32 	%r34, %r31, %r33, %p3;
 	neg.f32 	%r35, %r34;
 	setp.lt.s32 	%p5, %r15, 0;
-	selp.f32 	%r46, %r35, %r34, %p5;
+	selp.f32 	%r49, %r35, %r34, %p5;
 $L__BB1_5:                              // %j2k_cuda_oxide_j2k_dequantize__coefficient_to_float_bits.exit
                                         //   in Loop: Header=BB1_2 Depth=1
-	mul.f32 	%r44, %r3, %r46;
-	st.b32 	[%rd4], %r44;
-	add.s32 	%r45, %r45, %r5;
-	setp.lt.u32 	%p10, %r45, %r4;
-	@%p10 bra 	$L__BB1_2;
+	mul.f32 	%r47, %r3, %r49;
+	st.b32 	[%rd4], %r47;
+	add.s32 	%r48, %r48, %r5;
+	setp.lt.u32 	%p9, %r48, %r4;
+	@%p9 bra 	$L__BB1_2;
 	bra.uni 	$L__BB1_6;
 $L__BB1_2:                              // %bb3.i
                                         // =>This Inner Loop Header: Depth=1
-	div.u32 	%r27, %r45, %r1;
-	add.s32 	%r28, %r45, %r2;
+	div.u32 	%r27, %r48, %r1;
+	add.s32 	%r28, %r48, %r2;
 	mad.lo.s32 	%r29, %r6, %r27, %r28;
 	mul.wide.u32 	%rd8, %r29, 4;
 	add.s64 	%rd4, %rd2, %rd8;
@@ -186,19 +188,21 @@ $L__BB1_2:                              // %bb3.i
 // %bb.3:                               // %bb1.i
                                         //   in Loop: Header=BB1_2 Depth=1
 	shr.u32 	%r36, %r16, %r12;
-	setp.gt.s32 	%p7, %r15, -1;
-	setp.eq.b32 	%p8, %r36, 0;
-	cvt.u64.u32 	%rd9, %r36;
-	cvt.u32.u64 	%r37, %rd3;
-	shr.u64 	%rd10, %rd9, %r37;
-	setp.eq.b64 	%p9, %rd10, 0;
-	selp.b32 	%r38, 0, %r14, %p9;
-	selp.b32 	%r39, 0, %r38, %p6;
-	shr.u32 	%r40, %r36, %r39;
-	neg.s32 	%r41, %r40;
-	selp.b32 	%r42, %r40, %r41, %p8;
-	selp.b32 	%r43, %r40, %r42, %p7;
-	cvt.rn.f32.s32 	%r46, %r43;
+	shr.s32 	%r37, %r15, 31;
+	xor.b32 	%r38, %r36, %r37;
+	sub.s32 	%r39, %r38, %r37;
+	abs.s32 	%r40, %r39;
+	cvt.u64.u32 	%rd9, %r40;
+	cvt.u32.u64 	%r41, %rd3;
+	shr.u64 	%rd10, %rd9, %r41;
+	setp.eq.b64 	%p7, %rd10, 0;
+	selp.b32 	%r42, 0, %r14, %p7;
+	selp.b32 	%r43, 0, %r42, %p6;
+	shr.u32 	%r44, %r40, %r43;
+	neg.s32 	%r45, %r44;
+	setp.lt.s32 	%p8, %r39, 0;
+	selp.b32 	%r46, %r45, %r44, %p8;
+	cvt.rn.f32.s32 	%r49, %r46;
 	bra.uni 	$L__BB1_5;
 $L__BB1_6:                              // %j2k_cuda_oxide_j2k_dequantize__dequantize_codeblock.exit
 	ret;
@@ -209,8 +213,8 @@ $L__BB1_6:                              // %j2k_cuda_oxide_j2k_dequantize__dequa
 	.param .u64 .ptr .align 1 j2k_dequantize_htj2k_codeblocks_multi_param_0
 )                                       // @j2k_dequantize_htj2k_codeblocks_multi
 {
-	.reg .pred 	%p<11>;
-	.reg .b32 	%r<47>;
+	.reg .pred 	%p<10>;
+	.reg .b32 	%r<50>;
 	.reg .b64 	%rd<11>;
 
 // %bb.0:                               // %entry
@@ -221,8 +225,8 @@ $L__BB1_6:                              // %j2k_cuda_oxide_j2k_dequantize__dequa
 	add.s64 	%rd1, %rd6, %rd7;
 	ld.global.v2.b32 	{%r1, %r18}, [%rd1+8];
 	mul.lo.s32 	%r4, %r18, %r1;
-	mov.u32 	%r45, %tid.x;
-	setp.ge.u32 	%p1, %r45, %r4;
+	mov.u32 	%r48, %tid.x;
+	setp.ge.u32 	%p1, %r48, %r4;
 	@%p1 bra 	$L__BB2_6;
 // %bb.1:                               // %bb3.i.lr.ph
 	ld.global.b64 	%rd2, [%rd1];
@@ -261,19 +265,19 @@ $L__BB2_4:                              // %bb11.i
 	selp.f32 	%r34, %r31, %r33, %p3;
 	neg.f32 	%r35, %r34;
 	setp.lt.s32 	%p5, %r15, 0;
-	selp.f32 	%r46, %r35, %r34, %p5;
+	selp.f32 	%r49, %r35, %r34, %p5;
 $L__BB2_5:                              // %j2k_cuda_oxide_j2k_dequantize__coefficient_to_float_bits.exit
                                         //   in Loop: Header=BB2_2 Depth=1
-	mul.f32 	%r44, %r3, %r46;
-	st.b32 	[%rd4], %r44;
-	add.s32 	%r45, %r45, %r5;
-	setp.lt.u32 	%p10, %r45, %r4;
-	@%p10 bra 	$L__BB2_2;
+	mul.f32 	%r47, %r3, %r49;
+	st.b32 	[%rd4], %r47;
+	add.s32 	%r48, %r48, %r5;
+	setp.lt.u32 	%p9, %r48, %r4;
+	@%p9 bra 	$L__BB2_2;
 	bra.uni 	$L__BB2_6;
 $L__BB2_2:                              // %bb3.i
                                         // =>This Inner Loop Header: Depth=1
-	div.u32 	%r27, %r45, %r1;
-	add.s32 	%r28, %r45, %r2;
+	div.u32 	%r27, %r48, %r1;
+	add.s32 	%r28, %r48, %r2;
 	mad.lo.s32 	%r29, %r6, %r27, %r28;
 	mul.wide.u32 	%rd8, %r29, 4;
 	add.s64 	%rd4, %rd2, %rd8;
@@ -283,19 +287,21 @@ $L__BB2_2:                              // %bb3.i
 // %bb.3:                               // %bb1.i
                                         //   in Loop: Header=BB2_2 Depth=1
 	shr.u32 	%r36, %r16, %r12;
-	setp.gt.s32 	%p7, %r15, -1;
-	setp.eq.b32 	%p8, %r36, 0;
-	cvt.u64.u32 	%rd9, %r36;
-	cvt.u32.u64 	%r37, %rd3;
-	shr.u64 	%rd10, %rd9, %r37;
-	setp.eq.b64 	%p9, %rd10, 0;
-	selp.b32 	%r38, 0, %r14, %p9;
-	selp.b32 	%r39, 0, %r38, %p6;
-	shr.u32 	%r40, %r36, %r39;
-	neg.s32 	%r41, %r40;
-	selp.b32 	%r42, %r40, %r41, %p8;
-	selp.b32 	%r43, %r40, %r42, %p7;
-	cvt.rn.f32.s32 	%r46, %r43;
+	shr.s32 	%r37, %r15, 31;
+	xor.b32 	%r38, %r36, %r37;
+	sub.s32 	%r39, %r38, %r37;
+	abs.s32 	%r40, %r39;
+	cvt.u64.u32 	%rd9, %r40;
+	cvt.u32.u64 	%r41, %rd3;
+	shr.u64 	%rd10, %rd9, %r41;
+	setp.eq.b64 	%p7, %rd10, 0;
+	selp.b32 	%r42, 0, %r14, %p7;
+	selp.b32 	%r43, 0, %r42, %p6;
+	shr.u32 	%r44, %r40, %r43;
+	neg.s32 	%r45, %r44;
+	setp.lt.s32 	%p8, %r39, 0;
+	selp.b32 	%r46, %r45, %r44, %p8;
+	cvt.rn.f32.s32 	%r49, %r46;
 	bra.uni 	$L__BB2_5;
 $L__BB2_6:                              // %j2k_cuda_oxide_j2k_dequantize__dequantize_codeblock.exit
 	ret;
@@ -313,16 +319,16 @@ $L__BB2_6:                              // %j2k_cuda_oxide_j2k_dequantize__dequa
 	.param .b32 j2k_cuda_oxide_j2k_dequantize__dequantize_codeblock_param_7
 )                                       // @j2k_cuda_oxide_j2k_dequantize__dequantize_codeblock
 {
-	.reg .pred 	%p<11>;
-	.reg .b32 	%r<46>;
+	.reg .pred 	%p<10>;
+	.reg .b32 	%r<49>;
 	.reg .b64 	%rd<7>;
 
 // %bb.0:                               // %entry
 	ld.param.b32 	%r14, [j2k_cuda_oxide_j2k_dequantize__dequantize_codeblock_param_1];
 	ld.param.b32 	%r20, [j2k_cuda_oxide_j2k_dequantize__dequantize_codeblock_param_2];
 	mul.lo.s32 	%r1, %r20, %r14;
-	mov.u32 	%r44, %tid.x;
-	setp.ge.u32 	%p1, %r44, %r1;
+	mov.u32 	%r47, %tid.x;
+	setp.ge.u32 	%p1, %r47, %r1;
 	@%p1 bra 	$L__BB3_6;
 // %bb.1:                               // %bb3.lr.ph
 	ld.param.b32 	%r19, [j2k_cuda_oxide_j2k_dequantize__dequantize_codeblock_param_7];
@@ -361,19 +367,19 @@ $L__BB3_4:                              // %bb11.i
 	selp.f32 	%r33, %r30, %r32, %p3;
 	neg.f32 	%r34, %r33;
 	setp.lt.s32 	%p5, %r12, 0;
-	selp.f32 	%r45, %r34, %r33, %p5;
+	selp.f32 	%r48, %r34, %r33, %p5;
 $L__BB3_5:                              // %j2k_cuda_oxide_j2k_dequantize__coefficient_to_float_bits.exit
                                         //   in Loop: Header=BB3_2 Depth=1
-	mul.f32 	%r43, %r19, %r45;
-	st.b32 	[%rd2], %r43;
-	add.s32 	%r44, %r44, %r2;
-	setp.lt.u32 	%p10, %r44, %r1;
-	@%p10 bra 	$L__BB3_2;
+	mul.f32 	%r46, %r19, %r48;
+	st.b32 	[%rd2], %r46;
+	add.s32 	%r47, %r47, %r2;
+	setp.lt.u32 	%p9, %r47, %r1;
+	@%p9 bra 	$L__BB3_2;
 	bra.uni 	$L__BB3_6;
 $L__BB3_2:                              // %bb3
                                         // =>This Inner Loop Header: Depth=1
-	div.u32 	%r26, %r44, %r14;
-	add.s32 	%r27, %r44, %r16;
+	div.u32 	%r26, %r47, %r14;
+	add.s32 	%r27, %r47, %r16;
 	mad.lo.s32 	%r28, %r3, %r26, %r27;
 	mul.wide.u32 	%rd4, %r28, 4;
 	add.s64 	%rd2, %rd3, %rd4;
@@ -383,19 +389,21 @@ $L__BB3_2:                              // %bb3
 // %bb.3:                               // %bb1.i
                                         //   in Loop: Header=BB3_2 Depth=1
 	shr.u32 	%r35, %r13, %r9;
-	setp.gt.s32 	%p7, %r12, -1;
-	setp.eq.b32 	%p8, %r35, 0;
-	cvt.u64.u32 	%rd5, %r35;
-	cvt.u32.u64 	%r36, %rd1;
-	shr.u64 	%rd6, %rd5, %r36;
-	setp.eq.b64 	%p9, %rd6, 0;
-	selp.b32 	%r37, 0, %r11, %p9;
-	selp.b32 	%r38, 0, %r37, %p6;
-	shr.u32 	%r39, %r35, %r38;
-	neg.s32 	%r40, %r39;
-	selp.b32 	%r41, %r39, %r40, %p8;
-	selp.b32 	%r42, %r39, %r41, %p7;
-	cvt.rn.f32.s32 	%r45, %r42;
+	shr.s32 	%r36, %r12, 31;
+	xor.b32 	%r37, %r35, %r36;
+	sub.s32 	%r38, %r37, %r36;
+	abs.s32 	%r39, %r38;
+	cvt.u64.u32 	%rd5, %r39;
+	cvt.u32.u64 	%r40, %rd1;
+	shr.u64 	%rd6, %rd5, %r40;
+	setp.eq.b64 	%p7, %rd6, 0;
+	selp.b32 	%r41, 0, %r11, %p7;
+	selp.b32 	%r42, 0, %r41, %p6;
+	shr.u32 	%r43, %r39, %r42;
+	neg.s32 	%r44, %r43;
+	setp.lt.s32 	%p8, %r38, 0;
+	selp.b32 	%r45, %r44, %r43, %p8;
+	cvt.rn.f32.s32 	%r48, %r45;
 	bra.uni 	$L__BB3_5;
 $L__BB3_6:                              // %bb6
 	ret;
@@ -409,8 +417,8 @@ $L__BB3_6:                              // %bb6
 	.param .b32 j2k_cuda_oxide_j2k_dequantize__coefficient_to_float_bits_param_3
 )                                       // @j2k_cuda_oxide_j2k_dequantize__coefficient_to_float_bits
 {
-	.reg .pred 	%p<9>;
-	.reg .b32 	%r<34>;
+	.reg .pred 	%p<8>;
+	.reg .b32 	%r<37>;
 	.reg .b64 	%rd<3>;
 
 // %bb.0:                               // %entry
@@ -427,22 +435,24 @@ $L__BB3_6:                              // %bb6
 	not.b32 	%r20, %r3;
 	and.b32 	%r21, %r20, 31;
 	shr.u32 	%r22, %r19, %r21;
-	setp.gt.s32 	%p5, %r2, -1;
-	setp.eq.b32 	%p6, %r22, 0;
-	add.s32 	%r23, %r1, -64;
-	setp.lt.u32 	%p7, %r23, -63;
-	cvt.u64.u32 	%rd1, %r22;
-	and.b32 	%r24, %r5, 63;
-	shr.u64 	%rd2, %rd1, %r24;
-	setp.eq.b64 	%p8, %rd2, 0;
-	and.b32 	%r25, %r5, 31;
-	selp.b32 	%r26, 0, %r25, %p8;
-	selp.b32 	%r27, 0, %r26, %p7;
-	shr.u32 	%r28, %r22, %r27;
-	neg.s32 	%r29, %r28;
-	selp.b32 	%r30, %r28, %r29, %p6;
-	selp.b32 	%r31, %r28, %r30, %p5;
-	cvt.rn.f32.s32 	%r33, %r31;
+	shr.s32 	%r23, %r2, 31;
+	xor.b32 	%r24, %r22, %r23;
+	sub.s32 	%r25, %r24, %r23;
+	abs.s32 	%r26, %r25;
+	add.s32 	%r27, %r1, -64;
+	setp.lt.u32 	%p5, %r27, -63;
+	cvt.u64.u32 	%rd1, %r26;
+	and.b32 	%r28, %r5, 63;
+	shr.u64 	%rd2, %rd1, %r28;
+	setp.eq.b64 	%p6, %rd2, 0;
+	and.b32 	%r29, %r5, 31;
+	selp.b32 	%r30, 0, %r29, %p6;
+	selp.b32 	%r31, 0, %r30, %p5;
+	shr.u32 	%r32, %r26, %r31;
+	neg.s32 	%r33, %r32;
+	setp.lt.s32 	%p7, %r25, 0;
+	selp.b32 	%r34, %r33, %r32, %p7;
+	cvt.rn.f32.s32 	%r36, %r34;
 	bra.uni 	$L__BB4_3;
 $L__BB4_2:                              // %bb11
 	shl.b32 	%r7, %r3, 23;
@@ -460,10 +470,10 @@ $L__BB4_2:                              // %bb11
 	selp.f32 	%r17, %r11, %r16, %p2;
 	neg.f32 	%r18, %r17;
 	setp.lt.s32 	%p4, %r2, 0;
-	selp.f32 	%r33, %r18, %r17, %p4;
+	selp.f32 	%r36, %r18, %r17, %p4;
 $L__BB4_3:                              // %bb19
-	mul.f32 	%r32, %r4, %r33;
-	st.param.b32 	[func_retval0], %r32;
+	mul.f32 	%r35, %r4, %r36;
+	st.param.b32 	[func_retval0], %r35;
 	ret;
                                         // -- End function
 }

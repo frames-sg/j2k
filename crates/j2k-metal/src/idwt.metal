@@ -52,17 +52,19 @@ inline uint high_index(uint coord, uint origin) {
     return (coord >> 1u) - (origin >> 1u);
 }
 
-inline uint periodic_symmetric_extension_left_u32(uint idx, uint offset) {
+inline uint left_neighbor(uint idx, uint offset) {
     return idx >= offset ? idx - offset : offset - idx;
 }
 
-inline uint periodic_symmetric_extension_right_u32(uint idx, uint offset, uint length) {
-    const uint new_idx = idx + offset;
-    if (new_idx >= length) {
-        const uint overshoot = new_idx - length;
-        return length - 2u - overshoot;
-    }
-    return new_idx;
+// Index of the sample `offset` to the right of `index` on a line of `length` samples, with
+// whole-sample symmetric extension at the end (T.800 F.3.7). Needs index < length,
+// offset < length and length >= 2.
+//
+// Counted from the last sample, going past it by some steps is the same as stopping that
+// many steps before it. No sum in here can be greater than `length`.
+inline uint right_neighbor(uint index, uint offset, uint length) {
+    const uint last = length - 1u;
+    return last - absdiff(last - index, offset);
 }
 
 inline float reversible53_predict(float s, float left, float right) {
@@ -317,8 +319,8 @@ inline void j2k_reconstruct_horizontal_53(device float *row_ptr, uint width, uin
     const uint first_odd_x = 1u - first_even_x;
 
     if (first_even_x == 0u) {
-        const uint left = periodic_symmetric_extension_left_u32(0u, 1u);
-        const uint right = periodic_symmetric_extension_right_u32(0u, 1u, width);
+        const uint left = left_neighbor(0u, 1u);
+        const uint right = right_neighbor(0u, 1u, width);
         row_ptr[0] = reversible53_predict(row_ptr[0], row_ptr[left], row_ptr[right]);
     }
 
@@ -329,14 +331,14 @@ inline void j2k_reconstruct_horizontal_53(device float *row_ptr, uint width, uin
 
     if (((width - 1u) & 1u) == first_even_x) {
         const uint x = width - 1u;
-        const uint left = periodic_symmetric_extension_left_u32(x, 1u);
-        const uint right = periodic_symmetric_extension_right_u32(x, 1u, width);
+        const uint left = left_neighbor(x, 1u);
+        const uint right = right_neighbor(x, 1u, width);
         row_ptr[x] = reversible53_predict(row_ptr[x], row_ptr[left], row_ptr[right]);
     }
 
     if (first_odd_x == 0u) {
-        const uint left = periodic_symmetric_extension_left_u32(0u, 1u);
-        const uint right = periodic_symmetric_extension_right_u32(0u, 1u, width);
+        const uint left = left_neighbor(0u, 1u);
+        const uint right = right_neighbor(0u, 1u, width);
         row_ptr[0] = reversible53_update(row_ptr[0], row_ptr[left], row_ptr[right]);
     }
 
@@ -347,8 +349,8 @@ inline void j2k_reconstruct_horizontal_53(device float *row_ptr, uint width, uin
 
     if (((width - 1u) & 1u) == first_odd_x) {
         const uint x = width - 1u;
-        const uint left = periodic_symmetric_extension_left_u32(x, 1u);
-        const uint right = periodic_symmetric_extension_right_u32(x, 1u, width);
+        const uint left = left_neighbor(x, 1u);
+        const uint right = right_neighbor(x, 1u, width);
         row_ptr[x] = reversible53_update(row_ptr[x], row_ptr[left], row_ptr[right]);
     }
 }
@@ -402,8 +404,8 @@ kernel void j2k_idwt_reversible53_vertical_pass(
     const uint first_odd_y = 1u - first_even_y;
 
     for (uint row = first_even_y; row < params.height; row += 2u) {
-        const uint row_above = periodic_symmetric_extension_left_u32(row, 1u);
-        const uint row_below = periodic_symmetric_extension_right_u32(row, 1u, params.height);
+        const uint row_above = left_neighbor(row, 1u);
+        const uint row_below = right_neighbor(row, 1u, params.height);
         const uint idx = row * params.width + gid;
         out[idx] = reversible53_predict(
             out[idx],
@@ -413,8 +415,8 @@ kernel void j2k_idwt_reversible53_vertical_pass(
     }
 
     for (uint row = first_odd_y; row < params.height; row += 2u) {
-        const uint row_above = periodic_symmetric_extension_left_u32(row, 1u);
-        const uint row_below = periodic_symmetric_extension_right_u32(row, 1u, params.height);
+        const uint row_above = left_neighbor(row, 1u);
+        const uint row_below = right_neighbor(row, 1u, params.height);
         const uint idx = row * params.width + gid;
         out[idx] = reversible53_update(
             out[idx],
@@ -447,8 +449,8 @@ kernel void j2k_idwt_reversible53_vertical_pass_batched(
     const uint first_odd_y = 1u - first_even_y;
 
     for (uint row = first_even_y; row < params.height; row += 2u) {
-        const uint row_above = periodic_symmetric_extension_left_u32(row, 1u);
-        const uint row_below = periodic_symmetric_extension_right_u32(row, 1u, params.height);
+        const uint row_above = left_neighbor(row, 1u);
+        const uint row_below = right_neighbor(row, 1u, params.height);
         const uint idx = row * params.width + gid.x;
         plane[idx] = reversible53_predict(
             plane[idx],
@@ -458,8 +460,8 @@ kernel void j2k_idwt_reversible53_vertical_pass_batched(
     }
 
     for (uint row = first_odd_y; row < params.height; row += 2u) {
-        const uint row_above = periodic_symmetric_extension_left_u32(row, 1u);
-        const uint row_below = periodic_symmetric_extension_right_u32(row, 1u, params.height);
+        const uint row_above = left_neighbor(row, 1u);
+        const uint row_below = right_neighbor(row, 1u, params.height);
         const uint idx = row * params.width + gid.x;
         plane[idx] = reversible53_update(
             plane[idx],
@@ -525,11 +527,11 @@ struct J2kIdwt97LiftSteps {
 };
 
 inline uint idwt97_left(uint x) {
-    return periodic_symmetric_extension_left_u32(x, 1u);
+    return left_neighbor(x, 1u);
 }
 
 inline uint idwt97_right(uint x, uint length) {
-    return periodic_symmetric_extension_right_u32(x, 1u, length);
+    return right_neighbor(x, 1u, length);
 }
 
 inline uint idwt97_first_of_parity(uint lo, uint parity) {
@@ -651,8 +653,8 @@ inline void idwt53_interleave_horizontal_fused_core(
             const uint i = x - load_start;
             row[i] = reversible53_predict(
                 row[i],
-                row[periodic_symmetric_extension_left_u32(x, 1u) - load_start],
-                row[periodic_symmetric_extension_right_u32(x, 1u, width) - load_start]
+                row[left_neighbor(x, 1u) - load_start],
+                row[right_neighbor(x, 1u, width) - load_start]
             );
         }
     }
@@ -665,8 +667,8 @@ inline void idwt53_interleave_horizontal_fused_core(
             const uint i = x - load_start;
             row[i] = reversible53_update(
                 row[i],
-                row[periodic_symmetric_extension_left_u32(x, 1u) - load_start],
-                row[periodic_symmetric_extension_right_u32(x, 1u, width) - load_start]
+                row[left_neighbor(x, 1u) - load_start],
+                row[right_neighbor(x, 1u, width) - load_start]
             );
         }
     }
@@ -918,9 +920,9 @@ inline J2kIdwtTile idwt53_fused_2d_tile(
         for (uint y = first + 2u * local.y; y < hi; y += 2u * J2K_IDWT53_2D_ROWS) {
             threadgroup float *row = tile + (y - ly0) * J2K_IDWT53_2D_STRIDE;
             threadgroup float *above = tile +
-                (periodic_symmetric_extension_left_u32(y, 1u) - ly0) * J2K_IDWT53_2D_STRIDE;
+                (left_neighbor(y, 1u) - ly0) * J2K_IDWT53_2D_STRIDE;
             threadgroup float *below = tile +
-                (periodic_symmetric_extension_right_u32(y, 1u, height) - ly0) * J2K_IDWT53_2D_STRIDE;
+                (right_neighbor(y, 1u, height) - ly0) * J2K_IDWT53_2D_STRIDE;
             for (uint x = tx0 + local.x; x < tx1; x += J2K_IDWT53_2D_LANES) {
                 const uint c = x - lx0;
                 row[c] = reversible53_predict(row[c], above[c], below[c]);
@@ -934,9 +936,9 @@ inline J2kIdwtTile idwt53_fused_2d_tile(
         for (uint y = first + 2u * local.y; y < ty1; y += 2u * J2K_IDWT53_2D_ROWS) {
             threadgroup float *row = tile + (y - ly0) * J2K_IDWT53_2D_STRIDE;
             threadgroup float *above = tile +
-                (periodic_symmetric_extension_left_u32(y, 1u) - ly0) * J2K_IDWT53_2D_STRIDE;
+                (left_neighbor(y, 1u) - ly0) * J2K_IDWT53_2D_STRIDE;
             threadgroup float *below = tile +
-                (periodic_symmetric_extension_right_u32(y, 1u, height) - ly0) * J2K_IDWT53_2D_STRIDE;
+                (right_neighbor(y, 1u, height) - ly0) * J2K_IDWT53_2D_STRIDE;
             for (uint x = tx0 + local.x; x < tx1; x += J2K_IDWT53_2D_LANES) {
                 const uint c = x - lx0;
                 row[c] = reversible53_update(row[c], above[c], below[c]);
@@ -1071,9 +1073,9 @@ inline void idwt53_vertical_fused_core(
             const uint first = lo + ((lo & 1u) != first_even_y ? 1u : 0u);
             for (uint y = first + 2u * local.y; y < hi; y += 2u * J2K_IDWT53_COL_ROW_THREADS) {
                 const uint i = (y - load_start) * J2K_IDWT53_COLS_PER_GROUP + local.x;
-                const uint left = (periodic_symmetric_extension_left_u32(y, 1u) - load_start) *
+                const uint left = (left_neighbor(y, 1u) - load_start) *
                     J2K_IDWT53_COLS_PER_GROUP + local.x;
-                const uint right = (periodic_symmetric_extension_right_u32(y, 1u, height) - load_start) *
+                const uint right = (right_neighbor(y, 1u, height) - load_start) *
                     J2K_IDWT53_COLS_PER_GROUP + local.x;
                 columns[i] = reversible53_predict(
                     columns[i],
@@ -1089,9 +1091,9 @@ inline void idwt53_vertical_fused_core(
             const uint first = tile_start + ((tile_start & 1u) != first_odd_y ? 1u : 0u);
             for (uint y = first + 2u * local.y; y < tile_end; y += 2u * J2K_IDWT53_COL_ROW_THREADS) {
                 const uint i = (y - load_start) * J2K_IDWT53_COLS_PER_GROUP + local.x;
-                const uint left = (periodic_symmetric_extension_left_u32(y, 1u) - load_start) *
+                const uint left = (left_neighbor(y, 1u) - load_start) *
                     J2K_IDWT53_COLS_PER_GROUP + local.x;
-                const uint right = (periodic_symmetric_extension_right_u32(y, 1u, height) - load_start) *
+                const uint right = (right_neighbor(y, 1u, height) - load_start) *
                     J2K_IDWT53_COLS_PER_GROUP + local.x;
                 columns[i] = reversible53_update(
                     columns[i],

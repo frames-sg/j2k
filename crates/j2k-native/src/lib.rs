@@ -1,9 +1,8 @@
 /*!
 Internal pure-Rust JPEG 2000 codec engine for `j2k`.
 
-It began as an import of `dicom-toolkit-jpeg2000` 0.5.0, a fork of
-`hayro-jpeg2000`. The code has since been written anew from the ITU-T
-standards; `NOTICES.md` in the repository says more about its origin.
+It is written from the ITU-T standards; `NOTICES.md` in the repository lists
+them and the sources of tables and test data.
 
 The crate can decode raw JPEG 2000 codestreams (`.j2c`) and still-image JP2/JPH
 wrappers. It implements the JPEG 2000 core coding system (ISO/IEC 15444-1) and

@@ -99,12 +99,24 @@ fn classic_encode_total_coding_passes(total_bitplanes: u8) -> usize {
     }
 }
 
-fn classic_bypass_segment_index(pass_idx: usize) -> usize {
-    if pass_idx < 10 {
-        0
-    } else {
-        1 + 2 * ((pass_idx - 10) / 3) + usize::from(((pass_idx - 10) % 3) == 2)
-    }
+/// The last pass before the first raw one: the fourth cleanup pass, which ends the segment
+/// that all passes up to it share (T.800 D.6, Table D.9).
+const FOURTH_CLEANUP: usize = 9;
+
+/// Number of the codeword segment that coding pass `pass` of a block belongs to, with
+/// selective arithmetic coding bypass and without termination on each pass.
+///
+/// After the fourth cleanup pass, every pass starts a segment but the magnitude refinement:
+/// it goes on in the raw segment of the significance propagation before it.
+const fn bypass_segment(pass: usize) -> usize {
+    let later = pass.saturating_sub(FOURTH_CLEANUP);
+    let refinements = (later + 1) / 3;
+    later - refinements
+}
+
+/// Number of codeword segments of a block with `passes` coding passes, at least 1.
+const fn bypass_segment_count(passes: usize) -> usize {
+    bypass_segment(passes.saturating_sub(1)) + 1
 }
 
 pub(super) fn classic_encode_segment_capacity(style_flags: u32, total_bitplanes: u8) -> usize {
@@ -115,7 +127,7 @@ pub(super) fn classic_encode_segment_capacity(style_flags: u32, total_bitplanes:
     if (style_flags & J2K_CLASSIC_STYLE_TERMINATION_ON_EACH_PASS) != 0 {
         total_passes
     } else if (style_flags & J2K_CLASSIC_STYLE_SELECTIVE_ARITHMETIC_CODING_BYPASS) != 0 {
-        classic_bypass_segment_index(total_passes - 1) + 1
+        bypass_segment_count(total_passes)
     } else {
         1
     }
@@ -167,33 +179,26 @@ pub(super) fn ht_encode_output_capacity(width: u32, height: u32) -> Result<usize
         })
 }
 
-pub(super) fn packet_tree_node_count(width: u32, height: u32) -> Result<usize, Error> {
+/// Number of nodes of a tag tree (T.800 B.10.2) over `width` x `height` leaves. 0 without
+/// leaves, `None` if the number does not fit.
+fn tag_tree_node_count(width: u32, height: u32) -> Option<usize> {
     if width == 0 || height == 0 {
-        return Ok(0);
+        return Some(0);
     }
-    let mut total = 0usize;
-    let mut w = width;
-    let mut h = height;
-    loop {
-        total = total
-            .checked_add(
-                usize::try_from(w)
-                    .ok()
-                    .and_then(|wu| usize::try_from(h).ok().and_then(|hu| wu.checked_mul(hu)))
-                    .ok_or_else(|| Error::MetalKernel {
-                        message: "Tier-2 Metal packet tag-tree size overflow".to_string(),
-                    })?,
-            )
-            .ok_or_else(|| Error::MetalKernel {
-                message: "Tier-2 Metal packet tag-tree node count overflow".to_string(),
-            })?;
-        if w <= 1 && h <= 1 {
-            break;
-        }
-        w = w.div_ceil(2);
-        h = h.div_ceil(2);
+    let (mut width, mut height) = (usize::try_from(width).ok()?, usize::try_from(height).ok()?);
+    let mut nodes = width.checked_mul(height)?;
+    while width > 1 || height > 1 {
+        width = width.div_ceil(2);
+        height = height.div_ceil(2);
+        nodes = nodes.checked_add(width.checked_mul(height)?)?;
     }
-    Ok(total)
+    Some(nodes)
+}
+
+pub(super) fn packet_tree_node_count(width: u32, height: u32) -> Result<usize, Error> {
+    tag_tree_node_count(width, height).ok_or_else(|| Error::MetalKernel {
+        message: "Tier-2 Metal packet tag-tree node count overflow".to_string(),
+    })
 }
 
 pub(super) fn lossless_codestream_payload_offset(

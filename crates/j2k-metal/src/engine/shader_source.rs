@@ -47,8 +47,6 @@ pub(super) fn encode_shader_source() -> String {
         include_str!("../encode_bitstream_shared.metal"),
         include_str!("../encode_bitstream_classic_core.metal"),
         include_str!("../encode_bitstream_classic_kernels.metal"),
-        include_str!("../encode_bitstream_ht_refinement.metal"),
-        j2k_codec_math::generated::HTJ2K_CONSTANTS_METAL,
         include_str!("../encode_bitstream_ht.metal"),
         include_str!("../encode_bitstream_packetize.metal"),
         j2k_codec_math::generated::DWT97_CONSTANTS_METAL,

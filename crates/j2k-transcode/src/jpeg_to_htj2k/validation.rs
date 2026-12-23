@@ -188,13 +188,13 @@ pub(super) fn decomposition_levels_for_components(
     Ok(decomposition_levels)
 }
 
+/// How often the shorter side can be halved until it is 1. 0 if a side is 0.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the logarithm is less than 32"
+)]
 pub(super) fn available_decomposition_levels(width: u32, height: u32) -> u8 {
-    let min_dim = width.min(height);
-    if min_dim <= 1 {
-        0
-    } else {
-        u8::try_from(min_dim.ilog2()).unwrap_or(u8::MAX)
-    }
+    width.min(height).checked_ilog2().unwrap_or(0) as u8
 }
 
 pub(super) fn component_sampling_for_jpeg(

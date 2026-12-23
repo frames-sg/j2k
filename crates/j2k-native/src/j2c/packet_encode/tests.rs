@@ -8,33 +8,18 @@ use crate::measures::{BlockCoder, HtSegmentLengths};
 use crate::reader::BitCursor;
 use crate::{EncodeError, J2kPacketizationProgressionOrder};
 
-fn decode_num_ht_coding_passes_for_test(data: &[u8]) -> Option<u8> {
-    let mut reader = BitCursor::new(data);
-    decode_num_ht_coding_passes_from_reader_for_test(&mut reader)
-}
-
-fn decode_num_ht_coding_passes_from_reader_for_test(reader: &mut BitCursor<'_>) -> Option<u8> {
-    let mut num_passes = 1u32;
-
-    if reader.take_header_bits(1)? == 1 {
-        num_passes = 2;
-
-        if reader.take_header_bits(1)? == 1 {
-            let extension = reader.take_header_bits(2)?;
-            num_passes = 3 + extension;
-
-            if extension == 3 {
-                let extension = reader.take_header_bits(5)?;
-                num_passes = 6 + extension;
-
-                if extension == 31 {
-                    num_passes = 37 + reader.take_header_bits(7)?;
-                }
-            }
+/// Reads the number of coding passes of a block from a packet header (T.800 Table B.4).
+/// `None` if the header ends before that, or if the number does not fit.
+fn read_pass_count(reader: &mut BitCursor<'_>) -> Option<u8> {
+    // Each row of the table is a field of some bits, added to the number that the row starts
+    // with. If all of them are 1, the next row counts instead.
+    for (first, bits) in [(1, 1), (2, 1), (3, 2), (6, 5)] {
+        let field = reader.take_header_bits(bits)?;
+        if field != (1 << bits) - 1 {
+            return u8::try_from(first + field).ok();
         }
     }
-
-    u8::try_from(num_passes).ok()
+    u8::try_from(37 + reader.take_header_bits(7)?).ok()
 }
 
 fn decode_num_coding_passes_for_test(data: &[u8]) -> Option<u8> {
@@ -511,7 +496,7 @@ fn test_encode_num_ht_passes_round_trip() {
         encode_num_ht_coding_passes(num_passes, &mut w).expect("valid HT pass count");
         let data = w.finish();
         assert_eq!(
-            decode_num_ht_coding_passes_for_test(&data),
+            read_pass_count(&mut BitCursor::new(&data)),
             Some(num_passes)
         );
     }
@@ -591,8 +576,7 @@ fn ht_packet_header_round_trips_refinement_pass_count_and_length() {
         Some(2)
     );
 
-    let passes = decode_num_ht_coding_passes_from_reader_for_test(&mut reader)
-        .expect("HT coding pass count");
+    let passes = read_pass_count(&mut reader).expect("HT coding pass count");
     assert_eq!(passes, 3);
 
     let mut l_block = 3u32;

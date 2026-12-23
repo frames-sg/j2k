@@ -75,15 +75,14 @@ fn load_job<T: Copy>(ptr: *const T, index: u32) -> T {
     simt_load(ptr, index as usize)
 }
 
+/// The value of a decoded word: sign in bit 31, magnitude below it with the first of `planes`
+/// (1 to 31) bit-planes in bit 30. Bits below the last bit-plane are dropped.
 #[inline(always)]
-fn coefficient_to_i32(value: u32, k_max: u32) -> i32 {
-    let shift = 31 - k_max;
-    let magnitude = ((value & 0x7fff_ffff) >> shift) as i32;
-    if (value & 0x8000_0000) != 0 {
-        -magnitude
-    } else {
-        magnitude
-    }
+fn signed_sample(word: u32, planes: u32) -> i32 {
+    let magnitude = ((word & 0x7fff_ffff) >> (31 - planes)).cast_signed();
+    // All ones for a negative sample: then this is the two's complement of the magnitude.
+    let sign = word.cast_signed() >> 31;
+    (magnitude ^ sign) - sign
 }
 
 #[inline(always)]
@@ -91,7 +90,7 @@ fn coefficient_to_float_bits(value: u32, k_max: u32, scale: f32, reconstruction:
     let roi_shift = reconstruction & HT_ROI_SHIFT_MASK;
     let irreversible_midpoint = reconstruction & HT_IRREVERSIBLE_MIDPOINT_FLAG != 0;
     if !irreversible_midpoint {
-        let coefficient = coefficient_to_i32(value, k_max);
+        let coefficient = signed_sample(value, k_max);
         let magnitude = if coefficient < 0 {
             (-coefficient) as u32
         } else {

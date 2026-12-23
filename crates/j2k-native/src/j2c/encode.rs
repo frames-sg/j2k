@@ -103,7 +103,7 @@ mod resident_contract;
 #[doc(hidden)]
 pub use self::resident_contract::ResidentHtj2kEncodeError;
 mod exact;
-use self::exact::{validate_htj2k_codestream, validate_reversible_i64_encode_options};
+use self::exact::{check_own_output, validate_reversible_i64_encode_options, OutputShape};
 mod magnitude;
 mod multitile;
 mod tile_grid;
@@ -632,15 +632,18 @@ fn finish_encoded_codestream(
     if block_coding_mode == BlockCoder::HighThroughput
         && options.validate_high_throughput_codestream
     {
-        validate_htj2k_codestream(
+        let shape = OutputShape {
+            width: dimensions.0,
+            height: dimensions.1,
+            components: num_components,
+            bit_depth,
+            signed,
+        };
+        check_own_output(
             &codestream,
             codestream.capacity(),
             pixels,
-            dimensions.0,
-            dimensions.1,
-            num_components,
-            bit_depth,
-            signed,
+            &shape,
             options.reversible,
         )?;
     }
