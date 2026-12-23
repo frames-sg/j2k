@@ -120,6 +120,9 @@ fn gpu_workflows_allow_only_owner_manual_runs_on_any_branch() {
                 "metal-quick" => {
                     "inputs.mode == 'quick' && (inputs.target == 'metal' || inputs.target == 'all')"
                 }
+                "mac-checks" => {
+                    "inputs.mode == 'quick' && (inputs.target == 'mac' || inputs.target == 'all')"
+                }
                 "cuda-full" | "metal-full" => "inputs.mode == 'full' && inputs.target == 'all'",
                 "cuda" => "inputs.lane == 'cuda'",
                 "metal" => "inputs.lane == 'metal'",
@@ -135,7 +138,7 @@ fn gpu_workflows_allow_only_owner_manual_runs_on_any_branch() {
             );
         }
     }
-    assert_eq!(gpu_jobs, 6, "all GPU jobs retain the trusted owner guard");
+    assert_eq!(gpu_jobs, 7, "all GPU jobs retain the trusted owner guard");
 }
 
 #[cfg(unix)]
