@@ -2,9 +2,10 @@
 
 use super::{build_single_tile_plan, validate_encode_request, ValidatedEncodeRoute};
 use crate::j2c::encode::{
-    BlockCodingMode, EncodeOptions, EncodeRoiRegion, NativeEncodePipelineError,
-    NativeEncodePipelineResult, NativeEncodeRetainedInput, NativeEncodeSession,
+    EncodeOptions, EncodeRoiRegion, NativeEncodePipelineError, NativeEncodePipelineResult,
+    NativeEncodeRetainedInput, NativeEncodeSession,
 };
+use crate::measures::BlockCoder;
 
 fn build_roi_plan(
     session: &NativeEncodeSession<'_>,
@@ -22,7 +23,7 @@ fn build_roi_plan(
         1,
         8,
         &options,
-        BlockCodingMode::HighThroughput,
+        BlockCoder::HighThroughput,
         &[],
         session,
     )?;
@@ -39,7 +40,7 @@ fn build_roi_plan(
         8,
         false,
         &options,
-        BlockCodingMode::HighThroughput,
+        BlockCoder::HighThroughput,
         &[EncodeRoiRegion {
             component: 0,
             x: 1,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
+use crate::measures::BlockCoder;
 use crate::{CpuOnlyJ2kEncodeStageAccelerator, EncodeError};
 
 fn exact_vec<T>(capacity: usize) -> Vec<T> {
@@ -26,15 +27,15 @@ fn classic_fixture() -> Vec<PreparedEncodeSubband> {
         code_blocks: blocks,
         preencoded_ht_code_blocks: None,
         preencoded_ht_maximum_cleanup_magnitude: None,
-        num_cbs_x: 1,
-        num_cbs_y: 1,
+        blocks_across: 1,
+        blocks_down: 1,
         code_block_width: 4,
         code_block_height: 4,
         width: 4,
         height: 4,
-        sub_band_type: super::super::SubBandType::LowLow,
+        sub_band_kind: super::super::SubBandKind::LL,
         total_bitplanes: 5,
-        block_coding_mode: BlockCodingMode::Classic,
+        block_coding_mode: BlockCoder::Part1,
         ht_target_coding_passes: 1,
     });
     subbands
@@ -55,15 +56,15 @@ fn ht_refinement_fixture() -> Vec<PreparedEncodeSubband> {
         code_blocks: blocks,
         preencoded_ht_code_blocks: None,
         preencoded_ht_maximum_cleanup_magnitude: None,
-        num_cbs_x: 1,
-        num_cbs_y: 1,
+        blocks_across: 1,
+        blocks_down: 1,
         code_block_width: 4,
         code_block_height: 4,
         width: 4,
         height: 4,
-        sub_band_type: super::super::SubBandType::LowLow,
+        sub_band_kind: super::super::SubBandKind::LL,
         total_bitplanes: 5,
-        block_coding_mode: BlockCodingMode::HighThroughput,
+        block_coding_mode: BlockCoder::HighThroughput,
         ht_target_coding_passes: 3,
     });
     subbands
@@ -84,15 +85,15 @@ fn ht_zero_bitplane_fixture() -> Vec<PreparedEncodeSubband> {
         code_blocks: blocks,
         preencoded_ht_code_blocks: None,
         preencoded_ht_maximum_cleanup_magnitude: None,
-        num_cbs_x: 1,
-        num_cbs_y: 1,
+        blocks_across: 1,
+        blocks_down: 1,
         code_block_width: 4,
         code_block_height: 4,
         width: 4,
         height: 4,
-        sub_band_type: super::super::SubBandType::HighHigh,
+        sub_band_kind: super::super::SubBandKind::HH,
         total_bitplanes: 0,
-        block_coding_mode: BlockCodingMode::HighThroughput,
+        block_coding_mode: BlockCoder::HighThroughput,
         ht_target_coding_passes: 1,
     });
     subbands
@@ -199,9 +200,9 @@ fn ht_refinement_frontier_accepts_exact_peak_and_rejects_cap_minus_one() {
     )
     .expect("exact HT Tier-1 frontier is accepted");
     let block = &exact[0].code_blocks[0];
-    assert_eq!(block.num_coding_passes, 3);
-    assert!(block.ht_cleanup_length > 0);
-    assert!(block.ht_refinement_length > 0);
+    assert_eq!(block.pass_count, 3);
+    assert!(block.ht_lengths.cleanup > 0);
+    assert!(block.ht_lengths.refinement > 0);
 
     let cap = peak - 1;
     let under_session = NativeEncodeSession::try_with_cap(NativeEncodeRetainedInput::none(), cap)
@@ -270,7 +271,7 @@ fn mixed_ht_subbands_preserve_payloads_and_enforce_the_retained_peak() {
     let peak = measured.peak_phase_bytes;
     for (precinct, bytes) in measured.precincts.iter().zip(&expected) {
         assert_eq!(precinct.code_blocks.len(), 1);
-        assert_eq!(&precinct.code_blocks[0].data, bytes);
+        assert_eq!(&precinct.code_blocks[0].bytes, bytes);
     }
     for cap in [peak, peak - 1] {
         let session = NativeEncodeSession::try_with_cap(NativeEncodeRetainedInput::none(), cap)

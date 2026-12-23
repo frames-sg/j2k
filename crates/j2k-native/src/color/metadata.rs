@@ -4,14 +4,15 @@
 
 use alloc::vec::Vec;
 
-use super::icc::{resolve_icc_color_space, try_clone_color_profile};
+use super::convert::{self, Definitions, Enumerated, Space, Specification};
+use super::icc::try_clone_color_profile;
 use super::ColorSpace;
-use crate::error::bail;
+use crate::headers::boxes::IccProfile;
 use crate::image::DecodeOwnerBudget;
-use crate::j2c::{ComponentData, Header};
-use crate::jp2::cdef::{ChannelAssociation, ChannelDefinitionBox, ChannelType};
-use crate::jp2::colr::EnumeratedColorspace;
-use crate::jp2::{self, ImageBoxes};
+use crate::j2c::{DecodedComponentPlane, MainHeader};
+use crate::jp2::cdef::{Association, ChannelDefinitionTable, ChannelKind};
+use crate::jp2::colr::{self, EnumeratedColour};
+use crate::jp2::Jp2BoxContents;
 use crate::{
     try_reserve_decode_elements, try_resize_decode_elements, DecodeSettings, FormatError, Result,
     ValidationError, DEFAULT_MAX_DECODE_BYTES,
@@ -35,154 +36,125 @@ pub(crate) struct ResolvedColor {
 /// components. `declared_color` is whether `boxes` carry the file's own
 /// color specification rather than one synthesized for a raw codestream.
 pub(crate) fn resolve_alpha_and_color_space(
-    boxes: &ImageBoxes,
-    header: &Header<'_>,
+    boxes: &Jp2BoxContents,
+    main_header: &MainHeader<'_>,
     settings: &DecodeSettings,
     retained_baseline_bytes: usize,
     declared_color: bool,
 ) -> Result<ResolvedColor> {
-    let mut num_components = header.component_infos.len();
-    if settings.resolve_palette_indices {
-        if let Some(palette_box) = &boxes.palette {
-            num_components = palette_box.columns.len();
-        }
-    }
-
-    let mut has_alpha = boxes.channel_definition.as_ref().is_some_and(|cdef| {
-        cdef.channel_definitions.iter().any(|definition| {
-            matches!(
-                definition.channel_type,
-                ChannelType::Opacity | ChannelType::PremultipliedOpacity
-            )
-        })
+    let specification = boxes
+        .primary_color_specification()
+        .map(|specification| &specification.colour_space);
+    let palette = boxes.palette.as_ref().map(|palette| convert::Palette {
+        columns: count(palette.column_depths.len()),
+        resolve: settings.resolve_palette_indices,
     });
-
-    let mut color_space = if !settings.resolve_palette_indices && boxes.palette.is_some() {
-        has_alpha = false;
-        ColorSpace::Gray
+    let retained_bytes = if palette.is_some_and(|palette| !palette.resolve) {
+        0
     } else {
-        let retained_container_bytes =
-            crate::image::retained_container_metadata_bytes(header, boxes)?
-                .checked_add(retained_baseline_bytes)
-                .ok_or(ValidationError::ImageTooLarge)?;
-        if retained_container_bytes > DEFAULT_MAX_DECODE_BYTES {
-            return Err(ValidationError::ImageTooLarge.into());
-        }
-        get_color_space(boxes, num_components, retained_container_bytes)?
+        crate::image::retained_container_metadata_bytes(main_header, boxes)?
+            .checked_add(retained_baseline_bytes)
+            .filter(|&bytes| bytes <= DEFAULT_MAX_DECODE_BYTES)
+            .ok_or(ValidationError::ImageTooLarge)?
     };
+    let decision = convert::decide(&convert::Header {
+        components: count(main_header.components.len()),
+        palette,
+        specification: summary_of_specification(specification),
+        declared: declared_color,
+        definitions: summary_of_definitions(boxes.channel_definitions.as_ref()),
+        lenient: !settings.strict,
+    })
+    .map_err(|_| FormatError::Unsupported)?;
 
-    let actual_num_components = header.component_infos.len();
-    let mut used_lenient_metadata_recovery = false;
-    let mut ignored_components = 0;
-    let declared_channels = usize::from(color_space.num_channels()) + usize::from(has_alpha);
-    if boxes.palette.is_none() && actual_num_components != declared_channels {
-        if !settings.strict
-            && actual_num_components == usize::from(color_space.num_channels()) + 1
-            && !has_alpha
-        {
-            has_alpha = true;
-            used_lenient_metadata_recovery = true;
-        } else if declared_color
-            && boxes.channel_definition.is_none()
-            && declares_color_space(boxes)
-            && actual_num_components > declared_channels
-        {
-            // Without a channel definition, the components after those of
-            // the declared color space are unspecified (ISO/IEC 15444-1
-            // I.5.3.6), not a reason to reinterpret the color space.
-            ignored_components = actual_num_components - declared_channels;
-        } else if actual_num_components == 1 || (actual_num_components == 2 && has_alpha) {
-            color_space = ColorSpace::Gray;
-        } else if actual_num_components == 3 {
-            color_space = ColorSpace::RGB;
-        } else if actual_num_components == 4 {
-            color_space = if has_alpha {
-                ColorSpace::RGB
-            } else {
-                ColorSpace::CMYK
+    let copy = |profile| try_clone_color_profile(profile, retained_bytes);
+    let color_space = match decision.space {
+        Space::Gray => ColorSpace::Gray,
+        Space::Rgb => ColorSpace::RGB,
+        Space::Cmyk => ColorSpace::CMYK,
+        Space::Romm => ColorSpace::Icc {
+            profile: copy(include_bytes!("../../assets/ProPhoto-v2-micro.icc"))?,
+            num_channels: decision.space.channels(),
+        },
+        Space::Lab => ColorSpace::Icc {
+            profile: copy(include_bytes!("../../assets/LAB.icc"))?,
+            num_channels: decision.space.channels(),
+        },
+        Space::Icc { channels } => {
+            let Some(colr::ColourSpace::Icc(profile)) = specification else {
+                return Err(FormatError::Unsupported.into());
             };
-        } else {
-            color_space = ColorSpace::Unknown {
-                num_channels: u16::try_from(actual_num_components)
-                    .map_err(|_| ValidationError::TooManyChannels)?,
-            };
+            ColorSpace::Icc {
+                profile: copy(profile)?,
+                num_channels: channels.into(),
+            }
         }
-    }
-
+        Space::Unknown { channels } => ColorSpace::Unknown {
+            num_channels: channels,
+        },
+    };
     Ok(ResolvedColor {
         color_space,
-        has_alpha,
-        used_lenient_metadata_recovery,
-        ignored_components,
+        has_alpha: decision.alpha,
+        used_lenient_metadata_recovery: decision.recovered,
+        ignored_components: usize::try_from(decision.ignored)
+            .map_err(|_| ValidationError::TooManyChannels)?,
     })
 }
 
-/// Whether the primary color specification names a color space, as an
-/// enumerated value or an ICC profile, rather than leaving it unknown.
-fn declares_color_space(boxes: &ImageBoxes) -> bool {
-    matches!(
-        boxes
-            .primary_color_specification()
-            .map(|specification| &specification.color_space),
-        Some(jp2::colr::ColorSpace::Enumerated(_) | jp2::colr::ColorSpace::Icc(_))
-    )
+/// A number of channels. More than `u32::MAX` can't be told apart.
+fn count(channels: usize) -> u32 {
+    u32::try_from(channels).unwrap_or(u32::MAX)
 }
 
-fn get_color_space(
-    boxes: &ImageBoxes,
-    num_components: usize,
-    retained_container_bytes: usize,
-) -> Result<ColorSpace> {
-    match boxes
-        .primary_color_specification()
-        .map_or(&jp2::colr::ColorSpace::Unknown, |specification| {
-            &specification.color_space
-        }) {
-        jp2::colr::ColorSpace::Enumerated(enumerated) => match enumerated {
-            EnumeratedColorspace::Cmyk => Ok(ColorSpace::CMYK),
-            EnumeratedColorspace::Srgb
-            | EnumeratedColorspace::EsRgb
-            | EnumeratedColorspace::Sycc => Ok(ColorSpace::RGB),
-            EnumeratedColorspace::RommRgb => Ok(ColorSpace::Icc {
-                profile: try_clone_color_profile(
-                    include_bytes!("../../assets/ProPhoto-v2-micro.icc"),
-                    retained_container_bytes,
-                )?,
-                num_channels: 3,
-            }),
-            EnumeratedColorspace::Greyscale => Ok(ColorSpace::Gray),
-            EnumeratedColorspace::CieLab(_) => Ok(ColorSpace::Icc {
-                profile: try_clone_color_profile(
-                    include_bytes!("../../assets/LAB.icc"),
-                    retained_container_bytes,
-                )?,
-                num_channels: 3,
-            }),
-            EnumeratedColorspace::Unsupported => Err(FormatError::Unsupported.into()),
+fn summary_of_specification(specification: Option<&colr::ColourSpace>) -> Specification {
+    match specification {
+        None | Some(colr::ColourSpace::Unknown) => Specification::Unknown,
+        Some(colr::ColourSpace::Icc(profile)) => Specification::Icc {
+            channels: IccProfile(profile).component_count(),
         },
-        jp2::colr::ColorSpace::Icc(profile) => {
-            Ok(resolve_icc_color_space(profile, retained_container_bytes)?
-                .unwrap_or(ColorSpace::RGB))
-        }
-        jp2::colr::ColorSpace::Unknown => Ok(match num_components {
-            1 => ColorSpace::Gray,
-            3 => ColorSpace::RGB,
-            4 => ColorSpace::CMYK,
-            _ => ColorSpace::Unknown {
-                num_channels: u16::try_from(num_components).unwrap_or(u16::MAX),
-            },
+        Some(colr::ColourSpace::Enumerated(colour)) => Specification::Enumerated(match colour {
+            EnumeratedColour::Greyscale => Enumerated::Greyscale,
+            EnumeratedColour::Srgb => Enumerated::Srgb,
+            EnumeratedColour::ESrgb => Enumerated::Esrgb,
+            EnumeratedColour::Sycc => Enumerated::Sycc,
+            EnumeratedColour::Cmyk => Enumerated::Cmyk,
+            EnumeratedColour::CieLab(_) => Enumerated::Cielab,
+            EnumeratedColour::RommRgb => Enumerated::RommRgb,
+            EnumeratedColour::Unsupported(_) => Enumerated::Unsupported,
         }),
     }
 }
 
+fn summary_of_definitions(definitions: Option<&ChannelDefinitionTable>) -> Definitions {
+    let Some(definitions) = definitions else {
+        return Definitions::Absent;
+    };
+    let is_opacity = |kind| {
+        matches!(
+            kind,
+            ChannelKind::Opacity | ChannelKind::PremultipliedOpacity
+        )
+    };
+    if definitions
+        .definitions
+        .iter()
+        .any(|definition| is_opacity(definition.kind))
+    {
+        Definitions::WithOpacity
+    } else {
+        Definitions::WithoutOpacity
+    }
+}
+
 pub(crate) fn validate_and_reorder_channels(
-    cdef: &ChannelDefinitionBox,
-    components: &mut Vec<ComponentData>,
+    cdef: &ChannelDefinitionTable,
+    components: &mut Vec<DecodedComponentPlane>,
     retained_image_bytes: usize,
 ) -> Result<()> {
     let component_count = components.len();
-    if cdef.channel_definitions.len() != component_count {
-        bail!(ValidationError::InvalidChannelDefinition);
+    if cdef.definitions.len() != component_count {
+        return Err(ValidationError::InvalidChannelDefinition.into());
     }
 
     let word_count = component_count.div_ceil(BITS_PER_ASSOCIATION_WORD);
@@ -192,31 +164,29 @@ pub(crate) fn validate_and_reorder_channels(
     let mut seen = Vec::new();
     try_resize_decode_elements(&mut seen, word_count, 0_u64)?;
     validation_budget.include_capacity_overage::<u64>(word_count, seen.capacity())?;
-    for definition in &cdef.channel_definitions {
-        let index = usize::from(definition.channel_index);
+    for definition in &cdef.definitions {
+        let index = usize::from(definition.channel);
         if index >= component_count {
-            bail!(ValidationError::InvalidChannelDefinition);
+            return Err(ValidationError::InvalidChannelDefinition.into());
         }
         let word = index / BITS_PER_ASSOCIATION_WORD;
         let mask = 1_u64 << (index % BITS_PER_ASSOCIATION_WORD);
         if seen[word] & mask != 0 {
-            bail!(ValidationError::InvalidChannelDefinition);
+            return Err(ValidationError::InvalidChannelDefinition.into());
         }
         seen[word] |= mask;
     }
     seen.fill(0);
-    for definition in &cdef.channel_definitions {
-        if let ChannelAssociation::Colour(association) = definition.association {
-            let Some(index) = association.checked_sub(1).map(usize::from) else {
-                bail!(ValidationError::InvalidChannelDefinition);
-            };
+    for definition in &cdef.definitions {
+        if let Association::Colour(association) = definition.association {
+            let index = usize::from(association.get() - 1);
             if index >= component_count {
-                bail!(ValidationError::InvalidChannelDefinition);
+                return Err(ValidationError::InvalidChannelDefinition.into());
             }
             let word = index / BITS_PER_ASSOCIATION_WORD;
             let mask = 1_u64 << (index % BITS_PER_ASSOCIATION_WORD);
             if seen[word] & mask != 0 {
-                bail!(ValidationError::InvalidChannelDefinition);
+                return Err(ValidationError::InvalidChannelDefinition.into());
             }
             seen[word] |= mask;
         }
@@ -236,14 +206,14 @@ pub(crate) fn validate_and_reorder_channels(
         .include_capacity_overage::<usize>(component_count, destination_by_source.capacity())?;
     source_order.extend(0..component_count);
     source_order.sort_unstable_by_key(|&entry_idx| {
-        let definition = &cdef.channel_definitions[entry_idx];
+        let definition = &cdef.definitions[entry_idx];
         (
             channel_association_sort_key(definition.association),
-            definition.channel_index,
+            definition.channel,
         )
     });
     for entry_idx in &mut source_order {
-        *entry_idx = usize::from(cdef.channel_definitions[*entry_idx].channel_index);
+        *entry_idx = usize::from(cdef.definitions[*entry_idx].channel);
     }
     for (destination, &source) in source_order.iter().enumerate() {
         destination_by_source[source] = destination;
@@ -267,29 +237,37 @@ pub(crate) fn validate_and_reorder_channels(
 /// normalized opacity and clamped to its own range; with `sycc`, chroma is
 /// associated about its mid-range zero. At zero opacity the straight colour
 /// is zero, which for sYCC chroma is the mid-range value.
-pub(crate) fn unassociate_alpha(components: &mut [ComponentData], sycc: bool) -> Result<()> {
+pub(crate) fn unassociate_alpha(
+    components: &mut [DecodedComponentPlane],
+    sycc: bool,
+) -> Result<()> {
     let Some((alpha, colour)) = components.split_last_mut() else {
-        bail!(ValidationError::InvalidChannelDefinition);
+        return Err(ValidationError::InvalidChannelDefinition.into());
     };
-    if alpha.signed
-        || colour
-            .iter()
-            .any(|component| component.signed || component.container.len() != alpha.container.len())
+    if alpha.sample_format.signed
+        || colour.iter().any(|component| {
+            component.sample_format.signed || component.samples_f32.len() != alpha.samples_f32.len()
+        })
     {
-        bail!(crate::DecodingError::UnsupportedFeature(
-            "premultiplied alpha unassociation requires unsigned samples on one sampling grid"
-        ));
+        return Err(crate::DecodingError::UnsupportedFeature(
+            "premultiplied alpha unassociation requires unsigned samples on one sampling grid",
+        )
+        .into());
     }
-    let alpha_max = component_max(alpha.bit_depth);
+    let alpha_max = component_max(alpha.sample_format.bits);
     for (index, component) in colour.iter_mut().enumerate() {
-        let max = component_max(component.bit_depth);
+        let max = component_max(component.sample_format.bits);
         // The same chroma offset the sYCC conversion subtracts.
         let zero = if sycc && index > 0 {
-            component_max(component.bit_depth.saturating_sub(1)) + 1.0
+            component_max(component.sample_format.bits.saturating_sub(1)) + 1.0
         } else {
             0.0
         };
-        for (sample, &opacity) in component.container.iter_mut().zip(alpha.container.iter()) {
+        for (sample, &opacity) in component
+            .samples_f32
+            .iter_mut()
+            .zip(alpha.samples_f32.iter())
+        {
             // Scale before dividing by the raw opacity, so that exact
             // half-way quotients stay exact in f32 and round as expected.
             *sample = if opacity > 0.0 {
@@ -299,7 +277,7 @@ pub(crate) fn unassociate_alpha(components: &mut [ComponentData], sycc: bool) ->
             };
         }
         // Exact integer shadows hold the associated values; drop them.
-        component.integer_container = None;
+        component.samples_i64 = None;
     }
     Ok(())
 }
@@ -312,38 +290,43 @@ fn component_max(bit_depth: u8) -> f32 {
     ((1_u64 << u32::from(bit_depth.min(63))) - 1) as f32
 }
 
-const fn channel_association_sort_key(association: ChannelAssociation) -> u16 {
+const fn channel_association_sort_key(association: Association) -> u16 {
     match association {
-        ChannelAssociation::Colour(index) => index,
-        ChannelAssociation::WholeImage | ChannelAssociation::Unspecified => u16::MAX,
+        Association::Colour(index) => index.get(),
+        Association::WholeImage | Association::Unspecified => u16::MAX,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::measures::SampleFormat;
     use alloc::{vec, vec::Vec};
     use core::mem::size_of;
 
     use super::validate_and_reorder_channels;
     use crate::image::DecodeOwnerBudget;
-    use crate::j2c::ComponentData;
-    use crate::jp2::cdef::{
-        ChannelAssociation, ChannelDefinition, ChannelDefinitionBox, ChannelType,
-    };
-    use crate::math::{SimdBuffer, SIMD_WIDTH};
+    use crate::j2c::DecodedComponentPlane;
+    use crate::jp2::cdef::{Association, ChannelDefinition, ChannelDefinitionTable, ChannelKind};
+    use crate::math::{PaddedSamples, SIMD_WIDTH};
 
-    fn component(value: f32) -> ComponentData {
-        ComponentData {
-            container: SimdBuffer::<SIMD_WIDTH>::new(vec![value]),
-            integer_container: None,
-            bit_depth: 8,
-            signed: false,
+    fn component(value: f32) -> DecodedComponentPlane {
+        DecodedComponentPlane {
+            samples_f32: PaddedSamples::<SIMD_WIDTH>::new(vec![value]),
+            samples_i64: None,
+            sample_format: SampleFormat {
+                bits: 8,
+                signed: false,
+            },
         }
+    }
+
+    fn colour(number: u16) -> Association {
+        Association::Colour(number.try_into().expect("colours count from 1"))
     }
 
     #[test]
     fn unassociation_divides_by_opacity_and_keeps_sycc_chroma_about_its_midpoint() {
-        let first = |component: &ComponentData| component.container.truncated()[0];
+        let first = |component: &DecodedComponentPlane| component.samples_f32.without_padding()[0];
         // Opacity 128 of 255; scaling before dividing keeps half-way values
         // exact, and over-range colour clamps to the component's range.
         let mut rgba = vec![
@@ -357,7 +340,7 @@ mod tests {
             rgba[..3].iter().map(first).collect::<Vec<_>>(),
             [127.5, 63.75, 255.0]
         );
-        assert!(rgba[0].integer_container.is_none());
+        assert!(rgba[0].samples_i64.is_none());
         let mut ycc = vec![
             component(1.0),
             component(128.0),
@@ -382,7 +365,7 @@ mod tests {
             [0.0, 128.0, 128.0]
         );
         let mut signed = vec![component(1.0), component(2.0)];
-        signed[0].signed = true;
+        signed[0].sample_format.signed = true;
         assert!(super::unassociate_alpha(&mut signed, false).is_err());
     }
 
@@ -390,67 +373,76 @@ mod tests {
     fn channel_reorder_moves_component_owners_without_cloning_payloads() {
         let mut components = vec![component(10.0), component(20.0), component(30.0)];
         let pointers = [
-            components[0].container.truncated().as_ptr(),
-            components[1].container.truncated().as_ptr(),
-            components[2].container.truncated().as_ptr(),
+            components[0].samples_f32.without_padding().as_ptr(),
+            components[1].samples_f32.without_padding().as_ptr(),
+            components[2].samples_f32.without_padding().as_ptr(),
         ];
-        let cdef = ChannelDefinitionBox {
-            channel_definitions: vec![
+        let cdef = ChannelDefinitionTable {
+            definitions: vec![
                 ChannelDefinition {
-                    channel_index: 0,
-                    channel_type: ChannelType::Colour,
-                    association: ChannelAssociation::Colour(2),
+                    channel: 0,
+                    kind: ChannelKind::Colour,
+                    association: colour(2),
                 },
                 ChannelDefinition {
-                    channel_index: 1,
-                    channel_type: ChannelType::Colour,
-                    association: ChannelAssociation::Colour(3),
+                    channel: 1,
+                    kind: ChannelKind::Colour,
+                    association: colour(3),
                 },
                 ChannelDefinition {
-                    channel_index: 2,
-                    channel_type: ChannelType::Colour,
-                    association: ChannelAssociation::Colour(1),
+                    channel: 2,
+                    kind: ChannelKind::Colour,
+                    association: colour(1),
                 },
             ],
         };
 
         validate_and_reorder_channels(&cdef, &mut components, 0).expect("valid channel mapping");
         assert_eq!(
-            components[0].container.truncated()[0].to_bits(),
+            components[0].samples_f32.without_padding()[0].to_bits(),
             30.0_f32.to_bits()
         );
         assert_eq!(
-            components[1].container.truncated()[0].to_bits(),
+            components[1].samples_f32.without_padding()[0].to_bits(),
             10.0_f32.to_bits()
         );
         assert_eq!(
-            components[2].container.truncated()[0].to_bits(),
+            components[2].samples_f32.without_padding()[0].to_bits(),
             20.0_f32.to_bits()
         );
-        assert_eq!(components[0].container.truncated().as_ptr(), pointers[2]);
-        assert_eq!(components[1].container.truncated().as_ptr(), pointers[0]);
-        assert_eq!(components[2].container.truncated().as_ptr(), pointers[1]);
+        assert_eq!(
+            components[0].samples_f32.without_padding().as_ptr(),
+            pointers[2]
+        );
+        assert_eq!(
+            components[1].samples_f32.without_padding().as_ptr(),
+            pointers[0]
+        );
+        assert_eq!(
+            components[2].samples_f32.without_padding().as_ptr(),
+            pointers[1]
+        );
     }
 
     #[test]
     fn channel_reorder_uses_channel_indices_when_cdef_entries_are_reversed() {
         let mut components = vec![component(10.0), component(20.0), component(30.0)];
-        let cdef = ChannelDefinitionBox {
-            channel_definitions: vec![
+        let cdef = ChannelDefinitionTable {
+            definitions: vec![
                 ChannelDefinition {
-                    channel_index: 2,
-                    channel_type: ChannelType::Colour,
-                    association: ChannelAssociation::Colour(1),
+                    channel: 2,
+                    kind: ChannelKind::Colour,
+                    association: colour(1),
                 },
                 ChannelDefinition {
-                    channel_index: 1,
-                    channel_type: ChannelType::Colour,
-                    association: ChannelAssociation::Colour(2),
+                    channel: 1,
+                    kind: ChannelKind::Colour,
+                    association: colour(2),
                 },
                 ChannelDefinition {
-                    channel_index: 0,
-                    channel_type: ChannelType::Colour,
-                    association: ChannelAssociation::Colour(3),
+                    channel: 0,
+                    kind: ChannelKind::Colour,
+                    association: colour(3),
                 },
             ],
         };
@@ -458,7 +450,7 @@ mod tests {
         validate_and_reorder_channels(&cdef, &mut components, 0).expect("valid channel mapping");
         let values = components
             .iter()
-            .map(|component| component.container.truncated()[0])
+            .map(|component| component.samples_f32.without_padding()[0])
             .collect::<Vec<_>>();
         assert_eq!(values, [30.0, 20.0, 10.0]);
     }
@@ -468,14 +460,19 @@ mod tests {
         let mut integer = Vec::new();
         integer.try_reserve_exact(5).expect("test integer capacity");
         integer.push(1_i64);
-        let components = vec![ComponentData {
-            container: SimdBuffer::<SIMD_WIDTH>::new(vec![1.0]),
-            integer_container: Some(integer),
-            bit_depth: 16,
-            signed: false,
+        let components = vec![DecodedComponentPlane {
+            samples_f32: PaddedSamples::<SIMD_WIDTH>::new(vec![1.0]),
+            samples_i64: Some(integer),
+            sample_format: SampleFormat {
+                bits: 16,
+                signed: false,
+            },
         }];
         let budget = DecodeOwnerBudget::for_components(0, &components, components.capacity())
             .expect("small budget");
-        assert!(budget.bytes() > size_of::<ComponentData>() + size_of::<f32>() + size_of::<i64>());
+        assert!(
+            budget.bytes()
+                > size_of::<DecodedComponentPlane>() + size_of::<f32>() + size_of::<i64>()
+        );
     }
 }

@@ -19,26 +19,24 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use super::super::build::Decomposition;
-use super::super::codestream::WaveletTransform;
-use super::super::decode::DecompositionStorage;
-use super::super::rect::IntRect;
-use super::filter_common::{
-    periodic_symmetric_extension_left, periodic_symmetric_extension_right, reversible_53_predict,
-    reversible_53_update,
-};
-use super::horizontal::filter_row_at;
+use super::super::build::DecompositionLevelRecord;
+use super::super::codestream::Transformation;
+use super::super::decode::TileRecords;
+use super::super::transform::{self, Area, Parity};
 use super::integer;
-use super::interleave::interleave_row;
-use super::model::{IDWTInput, IDWTTempOutput};
+use super::levels::{
+    filter_row_at, fits, mirrored_neighbors, reversible_53_predict, reversible_53_update,
+};
+use super::model::{ReconstructedLevel, SubBandSamples};
 use super::try_grow_level_buffer;
 use super::vertical::irreversible_row_scale;
 #[cfg(feature = "parallel")]
-use crate::error::{bail, DecodingError};
+use crate::error::DecodingError;
 use crate::math::{
     self, dispatch, f32x8, simd_lift_mirror, simd_lift_predict, simd_lift_update, Level, Simd,
     SIMD_WIDTH,
 };
+use crate::tiles::Rect;
 use crate::{checked_decode_usize_product2, Result, ValidationError};
 use j2k_codec_math::dwt;
 
@@ -123,9 +121,9 @@ pub(crate) fn planned_band_scratch_elements(width: usize, height: usize) -> Resu
 /// grows its scratch to. `None` when the levels do not pair. Planned for
 /// parallel execution, as [`planned_band_scratch_elements`] is.
 pub(crate) fn planned_pair_band_scratch_elements(
-    inner: IntRect,
-    outer: IntRect,
-    transform: WaveletTransform,
+    inner: Rect,
+    outer: Rect,
+    transform: Transformation,
 ) -> Result<Option<usize>> {
     #[cfg(feature = "parallel")]
     {
@@ -259,7 +257,7 @@ struct Level2d<'a> {
     height: usize,
     x0: usize,
     y0: usize,
-    transform: WaveletTransform,
+    transform: Transformation,
     high_pass: f32,
     arithmetic: Arithmetic,
 }
@@ -267,54 +265,48 @@ struct Level2d<'a> {
 impl<'a> Level2d<'a> {
     /// The level `rect` of packed LL, HL, LH, and HH bands (row-major, each
     /// as wide as its rectangle in [`packed_band_rects`]).
-    #[expect(
-        clippy::similar_names,
-        reason = "paired LL, HL, LH, and HH band names follow JPEG 2000 specification notation"
-    )]
     fn new(
-        rect: IntRect,
+        rect: Rect,
         [ll, hl, lh, hh]: [&'a [f32]; 4],
-        transform: WaveletTransform,
+        transform: Transformation,
         high_pass: f32,
     ) -> Self {
-        // See Figure F.8 and `interleave_samples`.
-        let (u0, u1, v0, v1) = (rect.x0, rect.x1, rect.y0, rect.y1);
-        let num_u_low = (u1.div_ceil(2) - u0.div_ceil(2)) as usize;
-        let num_u_high = (u1 / 2 - u0 / 2) as usize;
-        let num_v_low = (v1.div_ceil(2) - v0.div_ceil(2)) as usize;
-        let num_v_high = (v1 / 2 - v0 / 2) as usize;
-        let (first_width, second_width) = if u0 % 2 == 0 {
-            (num_u_low, num_u_high)
-        } else {
-            (num_u_high, num_u_low)
+        let area = Area {
+            u0: rect.x.start(),
+            u1: rect.x.end(),
+            v0: rect.y.start(),
+            v1: rect.y.end(),
         };
-        let (first_even, second_even) = if u0 % 2 == 0 { (ll, hl) } else { (hl, ll) };
-        let (first_odd, second_odd) = if u0 % 2 == 0 { (lh, hh) } else { (hh, lh) };
+        let (low_width, low_rows) = area.ll_size();
+        let (high_width, high_rows) = area.hh_size();
+        let low_first = rect.x.start().is_multiple_of(2);
+        // Rows made of a low-pass and a high-pass band row, every second one
+        // of the level from `start_row` on.
+        let rows_from = |low: &'a [f32], high: &'a [f32], start_row, rows| {
+            let ((first, first_width), (second, second_width)) = if low_first {
+                ((low, low_width), (high, high_width))
+            } else {
+                ((high, high_width), (low, low_width))
+            };
+            RowSource {
+                first,
+                second,
+                first_width,
+                second_width,
+                first_skip: 0,
+                second_skip: 0,
+                start_row,
+                rows,
+            }
+        };
+        let top_is_high = usize::from(!rect.y.start().is_multiple_of(2));
         Self {
-            even: RowSource {
-                first: first_even,
-                second: second_even,
-                first_width,
-                second_width,
-                first_skip: 0,
-                second_skip: 0,
-                start_row: usize::from(v0 % 2 != 0),
-                rows: num_v_low,
-            },
-            odd: RowSource {
-                first: first_odd,
-                second: second_odd,
-                first_width,
-                second_width,
-                first_skip: 0,
-                second_skip: 0,
-                start_row: usize::from(v0 % 2 == 0),
-                rows: num_v_high,
-            },
+            even: rows_from(ll, hl, top_is_high, low_rows),
+            odd: rows_from(lh, hh, 1 - top_is_high, high_rows),
             width: rect.width() as usize,
             height: rect.height() as usize,
-            x0: u0 as usize,
-            y0: v0 as usize,
+            x0: rect.x.start() as usize,
+            y0: rect.y.start() as usize,
             transform,
             high_pass,
             arithmetic: Arithmetic::Float,
@@ -373,7 +365,7 @@ impl<'a> Level2d<'a> {
 /// and whether its 5/3 rows hold `i32` bits (see [`super::integer`]).
 #[derive(Clone, Copy)]
 pub(super) struct Lifting {
-    pub(super) transform: WaveletTransform,
+    pub(super) transform: Transformation,
     pub(super) y0: usize,
     pub(super) height: usize,
     pub(super) integer: bool,
@@ -397,7 +389,7 @@ pub(super) enum Arithmetic {
 pub(super) struct RowGeometry {
     pub(super) width: usize,
     pub(super) x0: usize,
-    pub(super) transform: WaveletTransform,
+    pub(super) transform: Transformation,
     pub(super) high_pass: f32,
     pub(super) arithmetic: Arithmetic,
 }
@@ -407,28 +399,28 @@ pub(super) struct RowGeometry {
     reason = "banded 2D IDWT keeps transform geometry, buffers, and fused final shift explicit"
 )]
 pub(super) fn filter_2d_banded(
-    input: IDWTInput<'_>,
-    decomposition: &Decomposition,
+    input: SubBandSamples<'_>,
+    decomposition: &DecompositionLevelRecord,
     target: &mut Vec<f32>,
     band_scratch: &mut Vec<f32>,
-    transform: WaveletTransform,
-    storage: &DecompositionStorage<'_>,
+    transform: Transformation,
+    records: &TileRecords<'_>,
     parallel: bool,
     final_shift: crate::j2c::mct::SampleShift,
-) -> Result<IDWTTempOutput> {
+) -> Result<ReconstructedLevel> {
     let band = |index: usize| {
-        &storage.coefficients[storage.sub_bands[decomposition.sub_bands[index]]
+        &records.coefficients_f32[records.sub_bands[decomposition.sub_bands[index]]
             .coefficients
             .clone()]
     };
     let required_len = checked_decode_usize_product2(
-        decomposition.rect.width() as usize,
-        decomposition.rect.height() as usize,
+        decomposition.combined_area.width() as usize,
+        decomposition.combined_area.height() as usize,
     )?;
     try_grow_level_buffer(target, required_len)?;
     filter_2d_banded_from_bands_with_shift(
-        decomposition.rect,
-        [input.coefficients, band(0), band(1), band(2)],
+        decomposition.combined_area,
+        [input.samples, band(0), band(1), band(2)],
         target,
         band_scratch,
         transform,
@@ -436,18 +428,18 @@ pub(super) fn filter_2d_banded(
         parallel,
         final_shift,
     )?;
-    Ok(IDWTTempOutput {
-        rect: decomposition.rect,
+    Ok(ReconstructedLevel {
+        area: decomposition.combined_area,
     })
 }
 
 /// Rectangles of the packed LL, HL, LH, and HH sub-bands of a level (Figure
 /// F.8), in the order [`filter_2d_banded_from_bands`] takes them.
-pub(super) fn packed_band_rects(rect: IntRect) -> [IntRect; 4] {
-    let (u0, u1, v0, v1) = (rect.x0, rect.x1, rect.y0, rect.y1);
+pub(super) fn packed_band_rects(rect: Rect) -> [Rect; 4] {
+    let (u0, u1, v0, v1) = (rect.x.start(), rect.x.end(), rect.y.start(), rect.y.end());
     let low = |a: u32, b: u32| (a.div_ceil(2), b.div_ceil(2));
     let high = |a: u32, b: u32| (a / 2, b / 2);
-    let band = |(x0, x1): (u32, u32), (y0, y1): (u32, u32)| IntRect::from_ltrb(x0, y0, x1, y1);
+    let band = |(x0, x1): (u32, u32), (y0, y1): (u32, u32)| Rect::spanning(x0..x1, y0..y1);
     [
         band(low(u0, u1), low(v0, v1)),
         band(high(u0, u1), low(v0, v1)),
@@ -459,11 +451,11 @@ pub(super) fn packed_band_rects(rect: IntRect) -> [IntRect; 4] {
 /// Reconstruct the level `rect` from its packed LL, HL, LH, and HH bands
 /// (row-major, each as wide as its rectangle in [`packed_band_rects`]).
 pub(super) fn filter_2d_banded_from_bands(
-    rect: IntRect,
+    rect: Rect,
     bands: [&[f32]; 4],
     target: &mut [f32],
     band_scratch: &mut Vec<f32>,
-    transform: WaveletTransform,
+    transform: Transformation,
     high_pass: f32,
     parallel: bool,
 ) -> Result<()> {
@@ -484,11 +476,11 @@ pub(super) fn filter_2d_banded_from_bands(
     reason = "level geometry, bands, scratch, and optional fused output shift stay explicit"
 )]
 fn filter_2d_banded_from_bands_with_shift(
-    rect: IntRect,
+    rect: Rect,
     bands: [&[f32]; 4],
     target: &mut [f32],
     band_scratch: &mut Vec<f32>,
-    transform: WaveletTransform,
+    transform: Transformation,
     high_pass: f32,
     parallel: bool,
     final_shift: crate::j2c::mct::SampleShift,
@@ -501,7 +493,7 @@ fn filter_2d_banded_from_bands_with_shift(
 /// lanes (see [`super::integer`]), its LL band holding bits when `ll_bits`
 /// and decoded coefficients otherwise. The level is written as bits.
 pub(super) fn filter_2d_banded_lanes(
-    rect: IntRect,
+    rect: Rect,
     bands: [&[f32]; 4],
     target: &mut [f32],
     band_scratch: &mut Vec<f32>,
@@ -511,7 +503,7 @@ pub(super) fn filter_2d_banded_lanes(
     let level = Level2d::new(
         rect,
         bands,
-        WaveletTransform::Reversible53,
+        Transformation::Reversible53,
         super::OPENJPEG_NORMALIZED_HIGH_PASS_F32,
     )
     .integer(ll_bits);
@@ -640,8 +632,8 @@ fn run_strips<S: Simd>(
 /// Whether [`filter_2d_banded_pair`] can reconstruct `outer`, whose LL band
 /// `inner` reconstructs, together with `inner` on the pool.
 #[cfg(feature = "parallel")]
-pub(super) fn pair_runs_on_pool(inner: IntRect, outer: IntRect, parallel: bool) -> bool {
-    let size = |rect: IntRect| (rect.width() as usize, rect.height() as usize);
+pub(super) fn pair_runs_on_pool(inner: Rect, outer: Rect, parallel: bool) -> bool {
+    let size = |rect: Rect| (rect.width() as usize, rect.height() as usize);
     let ((inner_width, inner_height), (width, height)) = (size(inner), size(outer));
     size(packed_band_rects(outer)[0]) == (inner_width, inner_height)
         && use_banded(inner_width, inner_height)
@@ -658,40 +650,42 @@ pub(super) fn pair_runs_on_pool(inner: IntRect, outer: IntRect, parallel: bool) 
 /// level, so the output is bit-identical to two level passes.
 #[cfg(feature = "parallel")]
 pub(super) fn filter_2d_banded_pair(
-    input: IDWTInput<'_>,
-    [inner, outer]: [&Decomposition; 2],
+    input: SubBandSamples<'_>,
+    [inner, outer]: [&DecompositionLevelRecord; 2],
     target: &mut [f32],
     band_scratch: &mut Vec<f32>,
-    transform: WaveletTransform,
-    storage: &DecompositionStorage<'_>,
+    transform: Transformation,
+    records: &TileRecords<'_>,
     final_shift: crate::j2c::mct::SampleShift,
-) -> Result<IDWTTempOutput> {
+) -> Result<ReconstructedLevel> {
     let levels = [inner, outer].map(|level| {
         (
-            level.rect,
+            level.combined_area,
             level
                 .sub_bands
-                .map(|idx| &storage.coefficients[storage.sub_bands[idx].coefficients.clone()]),
+                .map(|idx| &records.coefficients_f32[records.sub_bands[idx].coefficients.clone()]),
         )
     });
     filter_2d_banded_pair_from_bands(
-        input.coefficients,
+        input.samples,
         levels,
         target,
         band_scratch,
         transform,
         final_shift,
     )?;
-    Ok(IDWTTempOutput { rect: outer.rect })
+    Ok(ReconstructedLevel {
+        area: outer.combined_area,
+    })
 }
 
 #[cfg(feature = "parallel")]
 pub(super) fn filter_2d_banded_pair_from_bands(
     ll: &[f32],
-    [inner, outer]: [(IntRect, [&[f32]; 3]); 2],
+    [inner, outer]: [(Rect, [&[f32]; 3]); 2],
     target: &mut [f32],
     band_scratch: &mut Vec<f32>,
-    transform: WaveletTransform,
+    transform: Transformation,
     final_shift: crate::j2c::mct::SampleShift,
 ) -> Result<()> {
     let levels = [(inner, ll), (outer, &[][..])].map(|((rect, [hl, lh, hh]), low)| {
@@ -712,25 +706,25 @@ pub(super) fn filter_2d_banded_pair_from_bands(
 /// is still in cache, so the store can take the buffer without a pass over it.
 #[cfg(feature = "parallel")]
 pub(super) fn filter_2d_banded_pair_lanes(
-    input: IDWTInput<'_>,
-    [inner, outer]: [&Decomposition; 2],
+    input: SubBandSamples<'_>,
+    [inner, outer]: [&DecompositionLevelRecord; 2],
     target: &mut [f32],
     band_scratch: &mut Vec<f32>,
     ll_bits: bool,
-    storage: &DecompositionStorage<'_>,
+    records: &TileRecords<'_>,
     final_shift: crate::j2c::mct::SampleShift,
-) -> Result<IDWTTempOutput> {
-    let band = |decomposition: &Decomposition, index: usize| {
-        &storage.coefficients[storage.sub_bands[decomposition.sub_bands[index]]
+) -> Result<ReconstructedLevel> {
+    let band = |decomposition: &DecompositionLevelRecord, index: usize| {
+        &records.coefficients_f32[records.sub_bands[decomposition.sub_bands[index]]
             .coefficients
             .clone()]
     };
-    let transform = WaveletTransform::Reversible53;
+    let transform = Transformation::Reversible53;
     let high_pass = super::OPENJPEG_NORMALIZED_HIGH_PASS_F32;
     let inner_level = Level2d::new(
-        inner.rect,
+        inner.combined_area,
         [
-            input.coefficients,
+            input.samples,
             band(inner, 0),
             band(inner, 1),
             band(inner, 2),
@@ -740,7 +734,7 @@ pub(super) fn filter_2d_banded_pair_lanes(
     )
     .integer(ll_bits);
     let outer_level = Level2d::new(
-        outer.rect,
+        outer.combined_area,
         [&[], band(outer, 0), band(outer, 1), band(outer, 2)],
         transform,
         high_pass,
@@ -752,7 +746,9 @@ pub(super) fn filter_2d_banded_pair_lanes(
         band_scratch,
         final_shift,
     )?;
-    Ok(IDWTTempOutput { rect: outer.rect })
+    Ok(ReconstructedLevel {
+        area: outer.combined_area,
+    })
 }
 
 /// [`filter_2d_banded_pair`] of `outer`, whose LL band `inner` reconstructs.
@@ -787,7 +783,7 @@ fn stream_levels_pair<const INTEGER: bool>(
         .get_mut(..required_len)
         .ok_or(DecodingError::OutputBufferTooSmall)?;
     let Some(layout) = parallel_strip_layout(width, height, true)? else {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     };
     let steps = lifting_steps(outer_level.transform);
     let scratch = PairScratch::new(inner_level.width, width, layout, steps)?;
@@ -921,7 +917,7 @@ fn vertical_steps(level: Lifting) -> ([(usize, VerticalStep); MAX_HALO_ROWS], us
     let low = level.y0 % 2;
     let high = 1 - low;
     match level.transform {
-        WaveletTransform::Reversible53 => (
+        Transformation::Reversible53 => (
             [
                 (low, VerticalStep::Reversible53Low),
                 (high, VerticalStep::Reversible53High),
@@ -930,7 +926,7 @@ fn vertical_steps(level: Lifting) -> ([(usize, VerticalStep); MAX_HALO_ROWS], us
             ],
             HALO_ROWS_53,
         ),
-        WaveletTransform::Irreversible97 => (
+        Transformation::Irreversible97 => (
             [
                 (low, VerticalStep::Irreversible97(dwt::IDWT97_NEG_DELTA_F32)),
                 (
@@ -951,10 +947,10 @@ fn vertical_steps(level: Lifting) -> ([(usize, VerticalStep); MAX_HALO_ROWS], us
 /// How many vertical lifting steps [`vertical_steps`] gives a level of
 /// `transform`.
 #[cfg(feature = "parallel")]
-const fn lifting_steps(transform: WaveletTransform) -> usize {
+const fn lifting_steps(transform: Transformation) -> usize {
     match transform {
-        WaveletTransform::Reversible53 => HALO_ROWS_53,
-        WaveletTransform::Irreversible97 => HALO_ROWS_97,
+        Transformation::Reversible53 => HALO_ROWS_53,
+        Transformation::Irreversible97 => HALO_ROWS_97,
     }
 }
 
@@ -992,7 +988,7 @@ fn synthesize_level_columns<S: Simd, const INTEGER: bool>(
     low: &mut [f32],
     high: &mut [f32],
 ) {
-    let row_scale = if level.transform == WaveletTransform::Reversible53 {
+    let row_scale = if level.transform == Transformation::Reversible53 {
         1.0
     } else {
         let y0_parity = u32::from(!level.y0.is_multiple_of(2));
@@ -1411,15 +1407,15 @@ fn lift_arrivals<S: Simd, const INTEGER: bool>(
         };
         let first = wavefront - count - 1;
         let lifted = match (level.transform, wavefronts) {
-            (WaveletTransform::Reversible53, _) if INTEGER && level.integer => {
+            (Transformation::Reversible53, _) if INTEGER && level.integer => {
                 lift_integer_wavefronts(simd, rows, first, wavefronts)
             }
-            (WaveletTransform::Reversible53, 1) => lift_wavefronts::<S, 2, 4>(simd, rows, first),
-            (WaveletTransform::Reversible53, _) => {
+            (Transformation::Reversible53, 1) => lift_wavefronts::<S, 2, 4>(simd, rows, first),
+            (Transformation::Reversible53, _) => {
                 lift_wavefronts::<S, 2, { 2 * SWEEP_WAVEFRONTS + 2 }>(simd, rows, first)
             }
-            (WaveletTransform::Irreversible97, 1) => lift_wavefronts::<S, 4, 6>(simd, rows, first),
-            (WaveletTransform::Irreversible97, _) => {
+            (Transformation::Irreversible97, 1) => lift_wavefronts::<S, 4, 6>(simd, rows, first),
+            (Transformation::Irreversible97, _) => {
                 lift_wavefronts::<S, 4, { 2 * SWEEP_WAVEFRONTS + 4 }>(simd, rows, first)
             }
         };
@@ -1458,8 +1454,7 @@ fn lift_arrival<S: Simd, const INTEGER: bool>(
         if !live.contains(&row) || row % 2 != parity {
             continue;
         }
-        let above = periodic_symmetric_extension_left(row, 1);
-        let below = periodic_symmetric_extension_right(row, 1, height);
+        let (above, below) = mirrored_neighbors(row, height);
         if above < live.start || below >= live.end {
             continue;
         }
@@ -1764,14 +1759,10 @@ fn three_rows<T>(
     (current_row, neighbor(above), neighbor(below))
 }
 
-/// Apply one vertical lifting step to `current` from its neighbors. Each
-/// step goes to [`lift_rows`] as an `#[inline(always)]` closure: a function
-/// item's `Fn` shim is not inlined, so it would run outside the dispatched
-/// target features, calling out for every vector operation.
+/// Apply one vertical lifting step to `current` from its neighbors.
 #[expect(
     clippy::inline_always,
-    clippy::redundant_closure,
-    reason = "the lifting step is specialized with its scalar and SIMD operations; the closures carry #[inline(always)], which function items cannot"
+    reason = "the lifting step is specialized inside each SIMD dispatch target"
 )]
 #[inline(always)]
 fn apply_vertical_step<S: Simd, const INTEGER: bool>(
@@ -1789,44 +1780,36 @@ fn apply_vertical_step<S: Simd, const INTEGER: bool>(
         VerticalStep::Reversible53High if INTEGER => {
             lift_integer_rows(simd, true, current, above, below);
         }
-        VerticalStep::Reversible53Low => {
-            lift_rows(
-                simd,
-                current,
-                above,
-                below,
-                #[inline(always)]
-                |s1, s2, s3| lift_53_low_simd(s1, s2, s3),
-                #[inline(always)]
-                |s1, s2, s3| reversible_53_predict(s1, s2, s3),
-            );
-        }
-        VerticalStep::Reversible53High => {
-            lift_rows(
-                simd,
-                current,
-                above,
-                below,
-                #[inline(always)]
-                |s1, s2, s3| lift_53_high_simd(s1, s2, s3),
-                #[inline(always)]
-                |s1, s2, s3| reversible_53_update(s1, s2, s3),
-            );
-        }
-        VerticalStep::Irreversible97(coefficient) => {
-            let coefficient_simd = f32x8::splat(simd, coefficient);
-            lift_rows(
-                simd,
-                current,
-                above,
-                below,
-                #[inline(always)]
-                |s1, s2, s3| lift_97_simd(s1, s2, s3, coefficient_simd),
-                #[inline(always)]
-                |s1, s2, s3| lift_97(s1, s2, s3, coefficient),
-            );
-        }
+        _ => lift_edge_row(simd, step, current, above, below),
     }
+}
+
+/// One vertical step in `f32` lanes, out of line (see [`at_level`]). Only the
+/// rows near the edges of a level or strip need it, and each kernel that
+/// streams rows would have its own copy.
+#[inline(never)]
+fn lift_edge_row<S: Simd>(
+    simd: S,
+    step: VerticalStep,
+    current: &mut [f32],
+    above: &[f32],
+    below: &[f32],
+) {
+    fits(at_level(
+        simd,
+        #[inline(always)]
+        || match step {
+            VerticalStep::Reversible53Low => {
+                transform::inverse_low_row_53(simd, current, above, below)
+            }
+            VerticalStep::Reversible53High => {
+                transform::inverse_high_row_53(simd, current, above, below)
+            }
+            VerticalStep::Irreversible97(coefficient) => {
+                transform::lift_row_97(simd, current, above, below, coefficient)
+            }
+        },
+    ));
 }
 
 /// Equation (F-5) on one sample from its two neighbors: the SIMD form.
@@ -1872,51 +1855,6 @@ fn lift_97_simd<S: Simd>(
 #[inline(always)]
 fn lift_97(s1: f32, s2: f32, s3: f32, coefficient: f32) -> f32 {
     math::mul_add(s2 + s3, coefficient, s1)
-}
-
-/// Multiply every sample of `samples` by `scale`.
-#[expect(
-    clippy::inline_always,
-    reason = "specialized with the streaming kernels"
-)]
-#[inline(always)]
-pub(in crate::j2c) fn scale_samples<S: Simd>(simd: S, samples: &mut [f32], scale: f32) {
-    let scale_simd = f32x8::splat(simd, scale);
-    let simd_len = samples.len() / SIMD_WIDTH * SIMD_WIDTH;
-    for index in (0..simd_len).step_by(SIMD_WIDTH) {
-        let values = f32x8::from_slice(simd, &samples[index..][..SIMD_WIDTH]);
-        (values * scale_simd).store(&mut samples[index..][..SIMD_WIDTH]);
-    }
-    for value in &mut samples[simd_len..] {
-        *value *= scale;
-    }
-}
-
-/// `current[i] = f(current[i], above[i], below[i])` for every sample.
-#[expect(
-    clippy::inline_always,
-    reason = "the lifting step is specialized with its scalar and SIMD operations"
-)]
-#[inline(always)]
-pub(in crate::j2c) fn lift_rows<S: Simd>(
-    simd: S,
-    current: &mut [f32],
-    above: &[f32],
-    below: &[f32],
-    f_simd: impl Fn(f32x8<S>, f32x8<S>, f32x8<S>) -> f32x8<S>,
-    f_scalar: impl Fn(f32, f32, f32) -> f32,
-) {
-    let width = current.len();
-    let simd_width = width / SIMD_WIDTH * SIMD_WIDTH;
-    for column in (0..simd_width).step_by(SIMD_WIDTH) {
-        let s1 = f32x8::from_slice(simd, &current[column..][..SIMD_WIDTH]);
-        let s2 = f32x8::from_slice(simd, &above[column..][..SIMD_WIDTH]);
-        let s3 = f32x8::from_slice(simd, &below[column..][..SIMD_WIDTH]);
-        f_simd(s1, s2, s3).store(&mut current[column..][..SIMD_WIDTH]);
-    }
-    for column in simd_width..width {
-        current[column] = f_scalar(current[column], above[column], below[column]);
-    }
 }
 
 /// Rows narrower than this use the scalar interleaved `1D_SR`.
@@ -2000,11 +1938,7 @@ fn synthesize_row<S: Simd, const INTEGER: bool>(
         return;
     }
     if width < MIN_SIMD_ROW_WIDTH {
-        interleave_row(simd, first, second, row);
-        filter_row_at(simd, row, width, level.x0, level.transform, level.high_pass);
-        if level.transform == WaveletTransform::Irreversible97 {
-            scale_samples(simd, row, row_scale);
-        }
+        synthesize_short_row(simd, level, (first, second), row, row_scale);
         return;
     }
     // Column `x0` is low-pass when it is even; the first band row holds the
@@ -2025,7 +1959,7 @@ fn synthesize_row<S: Simd, const INTEGER: bool>(
     };
 
     match level.transform {
-        WaveletTransform::Reversible53 => {
+        Transformation::Reversible53 => {
             // As for 9-7I below, with `lift_row_53_window`.
             let window = if low_first {
                 window_pairs_97(high_source.len())
@@ -2047,7 +1981,7 @@ fn synthesize_row<S: Simd, const INTEGER: bool>(
                 lift_row_53_window(simd, low_source, high_source, row, 0);
             }
         }
-        WaveletTransform::Irreversible97 => {
+        Transformation::Irreversible97 => {
             // An even-origin row lifts its first `window` pairs in one pass
             // (`lift_row_97_window`); the steps below cover the rest, from
             // `WINDOW_HALO_PAIRS` pairs earlier, so their wrong left edge
@@ -2083,6 +2017,40 @@ fn synthesize_row<S: Simd, const INTEGER: bool>(
             }
         }
     }
+}
+
+/// [`synthesize_row`] in `f32` lanes for rows below [`MIN_SIMD_ROW_WIDTH`],
+/// out of line (see [`at_level`]).
+#[inline(never)]
+fn synthesize_short_row<S: Simd>(
+    simd: S,
+    level: RowGeometry,
+    (first, second): (&[f32], &[f32]),
+    row: &mut [f32],
+    row_scale: f32,
+) {
+    let first_column = if level.x0.is_multiple_of(2) {
+        Parity::Even
+    } else {
+        Parity::Odd
+    };
+    at_level(
+        simd,
+        #[inline(always)]
+        || {
+            fits(transform::interleave(
+                simd,
+                Parity::Even,
+                first,
+                second,
+                row,
+            ));
+            filter_row_at(simd, row, first_column, level.transform, level.high_pass);
+            if level.transform == Transformation::Irreversible97 {
+                transform::scale_row(simd, row, row_scale);
+            }
+        },
+    );
 }
 
 /// The multi-pass 5-3R synthesis of a row's pairs from `start` on into
@@ -2312,7 +2280,7 @@ fn synthesize_row_columns<S: Simd>(
 ) {
     let first_block = columns.start / (2 * SIMD_WIDTH);
     let window = window_pairs_97(high_source.len());
-    let reversible = level.transform == WaveletTransform::Reversible53;
+    let reversible = level.transform == Transformation::Reversible53;
     if columns.end < level.width {
         lift_row_window(
             simd,
@@ -2376,7 +2344,7 @@ fn lift_row_window<S: Simd>(
     first_block: usize,
     row_scale: f32,
 ) {
-    if level.transform == WaveletTransform::Reversible53 {
+    if level.transform == Transformation::Reversible53 {
         lift_row_53_window(simd, low_source, high_source, out, first_block);
     } else {
         lift_row_97_window(
@@ -2568,8 +2536,8 @@ fn lift_row<S: Simd>(
     target: &mut [f32],
     source: &mut [f32],
     (first_offset, second_offset): (usize, usize),
-    f_simd: impl Fn(f32x8<S>, f32x8<S>, f32x8<S>) -> f32x8<S>,
-    f_scalar: impl Fn(f32, f32, f32) -> f32,
+    of_lanes: impl Fn(f32x8<S>, f32x8<S>, f32x8<S>) -> f32x8<S>,
+    of_one: impl Fn(f32, f32, f32) -> f32,
 ) {
     // Refresh the source ghosts from its current edge samples.
     let source_len = source.len() - 2;
@@ -2584,11 +2552,39 @@ fn lift_row<S: Simd>(
         let s = f32x8::from_slice(simd, &target[index..][..SIMD_WIDTH]);
         let x = f32x8::from_slice(simd, &first[index..][..SIMD_WIDTH]);
         let y = f32x8::from_slice(simd, &second[index..][..SIMD_WIDTH]);
-        f_simd(s, x, y).store(&mut target[index..][..SIMD_WIDTH]);
+        of_lanes(s, x, y).store(&mut target[index..][..SIMD_WIDTH]);
     }
     for index in simd_len..len {
-        target[index] = f_scalar(target[index], first[index], second[index]);
+        target[index] = of_one(target[index], first[index], second[index]);
     }
+}
+
+/// Two bands taken in turn into `row`, scaled by `scale`, out of line (see
+/// [`at_level`]).
+#[inline(never)]
+fn interleave_scaled<S: Simd>(
+    simd: S,
+    first: &[f32],
+    second: &[f32],
+    row: &mut [f32],
+    scale: Option<f32>,
+) {
+    at_level(
+        simd,
+        #[inline(always)]
+        || {
+            fits(transform::interleave(
+                simd,
+                Parity::Even,
+                first,
+                second,
+                row,
+            ));
+            if let Some(scale) = scale {
+                transform::scale_row(simd, row, scale);
+            }
+        },
+    );
 }
 
 /// Apply the final high-pass lifting step and interleave its result with the
@@ -2615,8 +2611,8 @@ fn lift_high_to_row<S: Simd, const SCALE: bool>(
     low_first: bool,
     row: &mut [f32],
     scale: f32,
-    f_simd: impl Fn(f32x8<S>, f32x8<S>, f32x8<S>) -> f32x8<S>,
-    f_scalar: impl Fn(f32, f32, f32) -> f32,
+    of_lanes: impl Fn(f32x8<S>, f32x8<S>, f32x8<S>) -> f32x8<S>,
+    of_one: impl Fn(f32, f32, f32) -> f32,
 ) {
     let low_len = low.len() - 2;
     let high_len = high.len() - 2;
@@ -2629,13 +2625,11 @@ fn lift_high_to_row<S: Simd, const SCALE: bool>(
             high,
             low,
             (first_offset, second_offset),
-            f_simd,
-            f_scalar,
+            of_lanes,
+            of_one,
         );
-        interleave_row(simd, &high[1..=high_len], &low[1..=low_len], row);
-        if SCALE {
-            scale_samples(simd, row, scale);
-        }
+        let scale = SCALE.then_some(scale);
+        interleave_scaled(simd, &high[1..=high_len], &low[1..=low_len], row, scale);
         return;
     }
 
@@ -2653,7 +2647,7 @@ fn lift_high_to_row<S: Simd, const SCALE: bool>(
         let s = f32x8::from_slice(simd, &high[index..][..SIMD_WIDTH]);
         let a = f32x8::from_slice(simd, &first[index..][..SIMD_WIDTH]);
         let b = f32x8::from_slice(simd, &second[index..][..SIMD_WIDTH]);
-        let updated_high = f_simd(s, a, b);
+        let updated_high = of_lanes(s, a, b);
         let paired_low = if low_first { a } else { b };
         let (first_values, second_values) = if low_first {
             (paired_low, updated_high)
@@ -2671,7 +2665,7 @@ fn lift_high_to_row<S: Simd, const SCALE: bool>(
     }
 
     for index in simd_pairs..high_len {
-        let updated_high = f_scalar(high[index], first[index], second[index]);
+        let updated_high = of_one(high[index], first[index], second[index]);
         let updated_high = if SCALE {
             updated_high * scale
         } else {
@@ -2756,14 +2750,11 @@ mod tests {
     #[test]
     fn wavefront_batches_match_one_arrival_at_a_time() {
         let mut seed = 7_u64;
-        for transform in [
-            WaveletTransform::Reversible53,
-            WaveletTransform::Irreversible97,
-        ] {
-            let integral = transform == WaveletTransform::Reversible53;
+        for transform in [Transformation::Reversible53, Transformation::Irreversible97] {
+            let integral = transform == Transformation::Reversible53;
             for y0 in [0_u32, 1, 6] {
                 for (width, height) in [(1, 9), (7, 12), (8, 13), (9, 40), (17, 31), (33, 70)] {
-                    let rect = IntRect::from_xywh(3, y0, width, height);
+                    let rect = Rect::with_size(3, y0, width, height);
                     let level = Level2d::new(rect, [&[]; 4], transform, 1.25);
                     let (steps, count) = vertical_steps(level.lifting());
                     let height = height as usize;
@@ -2834,15 +2825,12 @@ mod tests {
             .build()
             .expect("pool");
         let mut seed = 11_u64;
-        for transform in [
-            WaveletTransform::Reversible53,
-            WaveletTransform::Irreversible97,
-        ] {
-            let integral = transform == WaveletTransform::Reversible53;
+        for transform in [Transformation::Reversible53, Transformation::Irreversible97] {
+            let integral = transform == Transformation::Reversible53;
             for (x0, y0, width, height) in [(0, 0, 256, 300), (3, 5, 301, 263), (2, 1, 290, 517)] {
-                let outer_rect = IntRect::from_xywh(x0, y0, width, height);
+                let outer_rect = Rect::with_size(x0, y0, width, height);
                 let inner_rect = packed_band_rects(outer_rect)[0];
-                let mut bands = |rect: IntRect| {
+                let mut bands = |rect: Rect| {
                     packed_band_rects(rect).map(|band| {
                         seed += 1;
                         samples((band.width() * band.height()) as usize, seed, integral)
@@ -2850,7 +2838,7 @@ mod tests {
                 };
                 let [ll, hl, lh, hh] = bands(inner_rect);
                 let [_, outer_hl, outer_lh, outer_hh] = bands(outer_rect);
-                let size = |rect: IntRect| (rect.width() * rect.height()) as usize;
+                let size = |rect: Rect| (rect.width() * rect.height()) as usize;
                 let mut scratch = Vec::new();
                 let mut inner = alloc::vec![0.0; size(inner_rect)];
                 filter_2d_banded_from_bands(
@@ -2924,10 +2912,7 @@ mod tests {
                 .num_threads(threads)
                 .build()
                 .expect("pool");
-            for transform in [
-                WaveletTransform::Reversible53,
-                WaveletTransform::Irreversible97,
-            ] {
+            for transform in [Transformation::Reversible53, Transformation::Irreversible97] {
                 for (x0, y0, width, height) in [
                     (0, 0, 256, 300),
                     (3, 5, 301, 263),
@@ -2935,9 +2920,9 @@ mod tests {
                     (0, 0, 640, 1300),
                     (1, 0, 1031, 777),
                 ] {
-                    let outer_rect = IntRect::from_xywh(x0, y0, width, height);
+                    let outer_rect = Rect::with_size(x0, y0, width, height);
                     let inner_rect = packed_band_rects(outer_rect)[0];
-                    let zeros = |rect: IntRect| {
+                    let zeros = |rect: Rect| {
                         packed_band_rects(rect)
                             .map(|band| alloc::vec![0.0; (band.width() * band.height()) as usize])
                     };
@@ -2998,18 +2983,15 @@ mod tests {
             .expect("pool");
         let high_pass = super::super::OPENJPEG_NORMALIZED_HIGH_PASS_F32;
         let mut seed = 31_u64;
-        for transform in [
-            WaveletTransform::Reversible53,
-            WaveletTransform::Irreversible97,
-        ] {
-            let integral = transform == WaveletTransform::Reversible53;
+        for transform in [Transformation::Reversible53, Transformation::Irreversible97] {
+            let integral = transform == Transformation::Reversible53;
             for (x0, y0) in [(0, 0), (5, 3), (7, 1), (4, 9)] {
                 // The last two are large enough for several parallel strips.
                 for (width, height) in [(97, 71), (64, 65), (131, 520), (520, 136)] {
-                    let rect = IntRect::from_xywh(x0, y0, width, height);
+                    let rect = Rect::with_size(x0, y0, width, height);
                     let label = format!("{transform:?} {rect:?}");
                     let packed = packed_band_rects(rect);
-                    let mut band = |rect: IntRect| {
+                    let mut band = |rect: Rect| {
                         seed += 1;
                         samples((rect.width() * rect.height()) as usize, seed, integral)
                     };

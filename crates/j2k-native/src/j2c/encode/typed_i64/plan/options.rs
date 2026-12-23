@@ -11,7 +11,7 @@ use crate::j2c::encode::{EncodeOptions, NativeEncodePipelineResult, NativeEncode
 pub(in crate::j2c::encode::typed_i64) fn try_high_bit_options(
     options: &EncodeOptions,
     component_sampling: &[(u8, u8)],
-    num_levels: u8,
+    level_count: u8,
     retained_base_bytes: usize,
     session: &NativeEncodeSession<'_>,
 ) -> NativeEncodePipelineResult<EncodeOptions> {
@@ -22,7 +22,7 @@ pub(in crate::j2c::encode::typed_i64) fn try_high_bit_options(
     )?;
     let mut high_bit_options =
         try_clone_options_with_component_sampling(options, Some(component_sampling))?;
-    high_bit_options.num_decomposition_levels = num_levels;
+    high_bit_options.num_decomposition_levels = level_count;
     high_bit_options.reversible = true;
     high_bit_options.use_mct = false;
     session.checked_phase(

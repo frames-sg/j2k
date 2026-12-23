@@ -55,26 +55,20 @@ struct ScratchCapacitySnapshot {
 fn scratch_capacity_snapshot(context: &DecoderContext<'_>) -> ScratchCapacitySnapshot {
     let tile = &context.tile_decode_context;
     ScratchCapacitySnapshot {
-        classic_coefficients: (
-            tile.bit_plane_decode_context.coefficient_ptr_for_test(),
-            tile.bit_plane_decode_context
-                .coefficient_capacity_for_test(),
-        ),
-        classic_payload: tile
-            .bit_plane_decode_buffers
-            .combined_layers_owner_for_test(),
+        classic_coefficients: tile.classic_block.coefficients_owner_for_test(),
+        classic_payload: tile.classic_segments.bytes_owner_for_test(),
         ht_coefficients: tile.ht_block_decode_context.coefficient_owner_for_test(),
         idwt_output: (
-            tile.idwt_output.coefficients.as_ptr(),
-            tile.idwt_output.coefficients.capacity(),
+            tile.reconstructed.samples_f32.as_ptr(),
+            tile.reconstructed.samples_f32.capacity(),
         ),
         idwt_scratch: (
-            tile.idwt_scratch_buffer.as_ptr(),
-            tile.idwt_scratch_buffer.capacity(),
+            tile.wavelet_scratch.as_ptr(),
+            tile.wavelet_scratch.capacity(),
         ),
         idwt_output_i64: (
-            tile.idwt_output.coefficients_i64.as_ptr(),
-            tile.idwt_output.coefficients_i64.capacity(),
+            tile.reconstructed.samples_i64.as_ptr(),
+            tile.reconstructed.samples_i64.capacity(),
         ),
         idwt_scratch_i64: (
             tile.idwt_scratch_buffer_i64.as_ptr(),
@@ -351,7 +345,7 @@ fn coefficients_zeroed_beside_packet_parsing_keep_the_bytes_and_accounting() {
             );
             (
                 context.tile_decode_context.debug_counters,
-                context.storage.coefficients.capacity(),
+                context.storage.coefficients_f32.capacity(),
             )
         };
         let (zeroed, zeroed_capacity) = decode_on(4);
@@ -465,7 +459,7 @@ fn small_auto_native_decodes_pack_serially_with_the_same_bytes() {
             .decode_native_components_with_context(&mut small)
             .expect("small decode");
         assert!(!small.tile_decode_context.debug_counters.native_pack_on_pool);
-        assert_eq!(actual.planes[0].data, expected.planes[0].data);
+        assert_eq!(actual.planes[0].bytes, expected.planes[0].bytes);
         // A larger image still packs on the pool.
         let large = parallel_gray_fixture(1024, 1024, true, false);
         let large = Image::new(&large, &DecodeSettings::default()).expect("large image");
@@ -676,13 +670,13 @@ fn classic_tile_route_matches_serial_decode() {
         .num_threads(2)
         .build()
         .expect("test pool");
-    let gradient = |components: u8, num_layers: u8| {
+    let gradient = |components: u8, layer_count: u8| {
         let pixels = super::gradient_pixels(257, 263, components);
         let options = EncodeOptions {
             reversible: true,
             guard_bits: 1,
             num_decomposition_levels: 3,
-            num_layers,
+            num_layers: layer_count,
             ..EncodeOptions::default()
         };
         encode(&pixels, 257, 263, components.into(), 8, false, &options)
@@ -1162,8 +1156,8 @@ fn decode_twice_with_poisoned_planes(
         .decode_with_context(&mut context)
         .expect("first decode")
         .data;
-    for component in &mut context.tile_decode_context.channel_data {
-        component.container.fill(77.0);
+    for component in &mut context.tile_decode_context.component_planes {
+        component.samples_f32.fill(77.0);
     }
     crate::math::reset_retained_zeroed_samples();
     let second = image
@@ -1479,15 +1473,15 @@ fn failed_tile_route_clears_coefficients_before_serial_retry() {
                         .decode_with_context(&mut serial)
                         .expect("serial oracle");
                     let mut context = DecoderContext::default();
-                    context.tile_decode_context.tile_route_post_decode = Some(|storage| {
-                        assert!(storage.coefficients.iter().any(|value| *value != 0.0));
-                        assert!(storage
+                    context.tile_decode_context.tile_route_post_decode = Some(|records| {
+                        assert!(records.coefficients_f32.iter().any(|value| *value != 0.0));
+                        assert!(records
                             .code_blocks
                             .iter()
-                            .any(|block| block.coding.is_none()));
+                            .any(|block| block.block_coder.is_none()));
                         // Simulate a partially written failed block, including
                         // samples the serial retry skips because it has no passes.
-                        storage.coefficients.fill(123.0);
+                        records.coefficients_f32.fill(123.0);
                         Err(crate::DecodingError::CodeBlockDecodeFailure.into())
                     });
                     let actual = image

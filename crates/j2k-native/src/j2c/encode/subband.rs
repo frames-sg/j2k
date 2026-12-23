@@ -8,12 +8,13 @@ use super::tier1_allocation::{
 #[cfg(test)]
 use super::NativeEncodeRetainedInput;
 use super::{
-    ht_block_encode, quantize, BlockCodingMode, ComponentRoiEncodeRegion,
+    ht_block_encode, quantize, ComponentRoiEncodeRegion, ComputedStepSize,
     J2kEncodeStageAccelerator, J2kHtSubbandEncodeJob, J2kQuantizeSubbandJob,
     NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession,
-    PreparedEncodeCodeBlock, PreparedEncodeSubband, QuantStepSize, SubBandType, Vec,
+    PreparedEncodeCodeBlock, PreparedEncodeSubband, SubBandKind, Vec,
 };
 use crate::j2c::fdwt::PackedSubbandView;
+use crate::measures::BlockCoder;
 
 /// The most magnitude bitplanes a code block's coefficients can carry in
 /// 32-bit storage.
@@ -178,14 +179,14 @@ pub(super) fn prepare_subband(
     coefficients: &[f32],
     width: u32,
     height: u32,
-    step_size: &QuantStepSize,
+    step_size: &ComputedStepSize,
     bit_depth: u8,
     guard_bits: u8,
     reversible: bool,
-    block_coding_mode: BlockCodingMode,
+    block_coding_mode: BlockCoder,
     cb_width: u32,
     cb_height: u32,
-    sub_band_type: SubBandType,
+    sub_band_kind: SubBandKind,
     roi_shift: u8,
     roi_regions: &[ComponentRoiEncodeRegion],
     roi_scale: u32,
@@ -205,7 +206,7 @@ pub(super) fn prepare_subband(
         block_coding_mode,
         cb_width,
         cb_height,
-        sub_band_type,
+        sub_band_kind,
         roi_shift,
         roi_regions,
         roi_scale,
@@ -233,14 +234,14 @@ pub(super) struct F32SubbandEncodeRequest<'a, 'input> {
     pub(super) coefficients: SubbandSamples<'a>,
     pub(super) width: u32,
     pub(super) height: u32,
-    pub(super) step_size: &'a QuantStepSize,
+    pub(super) step_size: &'a ComputedStepSize,
     pub(super) bit_depth: u8,
     pub(super) guard_bits: u8,
     pub(super) reversible: bool,
-    pub(super) block_coding_mode: BlockCodingMode,
+    pub(super) block_coding_mode: BlockCoder,
     pub(super) cb_width: u32,
     pub(super) cb_height: u32,
-    pub(super) sub_band_type: SubBandType,
+    pub(super) sub_band_kind: SubBandKind,
     pub(super) roi_shift: u8,
     pub(super) roi_regions: &'a [ComponentRoiEncodeRegion],
     pub(super) roi_scale: u32,
@@ -271,7 +272,7 @@ pub(super) fn prepare_subband_for_session(
             let quantizer =
                 quantize::Quantizer::new(*request.step_size, plan.range_bits, request.reversible);
             if request.single_layer
-                && request.block_coding_mode == BlockCodingMode::HighThroughput
+                && request.block_coding_mode == BlockCoder::HighThroughput
                 && request.ht_target_coding_passes == 1
             {
                 if let Some(prepared) = try_prepare_encoded_ht_blocks(
@@ -396,8 +397,8 @@ fn shift_and_prepare_code_blocks<T: QuantizedCoefficient>(
 struct F32SubbandPlan {
     range_bits: u8,
     total_bitplanes: u8,
-    num_cbs_x: u32,
-    num_cbs_y: u32,
+    blocks_across: u32,
+    blocks_down: u32,
 }
 
 impl F32SubbandPlan {
@@ -419,14 +420,14 @@ impl F32SubbandPlan {
                 )
             })?;
         Ok(Self {
-            range_bits: subband_range_bits(request.bit_depth, request.sub_band_type),
+            range_bits: subband_range_bits(request.bit_depth, request.sub_band_kind),
             total_bitplanes,
-            num_cbs_x: super::tile_grid::block_count(
+            blocks_across: super::tile_grid::block_count(
                 request.origin.0,
                 request.width,
                 request.cb_width,
             )?,
-            num_cbs_y: super::tile_grid::block_count(
+            blocks_down: super::tile_grid::block_count(
                 request.origin.1,
                 request.height,
                 request.cb_height,
@@ -441,13 +442,13 @@ fn empty_prepared_subband(request: &F32SubbandEncodeRequest<'_, '_>) -> Prepared
         code_blocks: Vec::new(),
         preencoded_ht_code_blocks: None,
         preencoded_ht_maximum_cleanup_magnitude: None,
-        num_cbs_x: 0,
-        num_cbs_y: 0,
+        blocks_across: 0,
+        blocks_down: 0,
         code_block_width: request.cb_width,
         code_block_height: request.cb_height,
         width: request.width,
         height: request.height,
-        sub_band_type: request.sub_band_type,
+        sub_band_kind: request.sub_band_kind,
         total_bitplanes: 0,
         block_coding_mode: request.block_coding_mode,
         ht_target_coding_passes: request.ht_target_coding_passes,
@@ -461,7 +462,7 @@ fn try_prepare_fused_ht_subband(
     tracker: &mut Tier1PhaseTracker<'_, '_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
 ) -> NativeEncodePipelineResult<Option<PreparedEncodeSubband>> {
-    if request.block_coding_mode != BlockCodingMode::HighThroughput
+    if request.block_coding_mode != BlockCoder::HighThroughput
         // Let the quantization stage materialize and validate canonical empty
         // blocks instead of sending unsupported zero-bitplane entropy work to
         // a fused device backend.
@@ -496,8 +497,8 @@ fn try_prepare_fused_ht_subband(
         return Ok(None);
     };
     let maximum_cleanup_magnitude = accelerator.ht_subband_maximum_cleanup_magnitude();
-    let expected_code_blocks = (plan.num_cbs_x as usize)
-        .checked_mul(plan.num_cbs_y as usize)
+    let expected_code_blocks = (plan.blocks_across as usize)
+        .checked_mul(plan.blocks_down as usize)
         .ok_or_else(|| NativeEncodePipelineError::arithmetic_overflow("code-block count"))?;
     if encoded.len() != expected_code_blocks {
         return Err(crate::EncodeError::Accelerator {
@@ -609,8 +610,8 @@ fn try_prepare_encoded_ht_blocks(
     parallel: bool,
 ) -> NativeEncodePipelineResult<Option<PreparedEncodeSubband>> {
     let count = plan
-        .num_cbs_x
-        .checked_mul(plan.num_cbs_y)
+        .blocks_across
+        .checked_mul(plan.blocks_down)
         .and_then(|count| usize::try_from(count).ok())
         .ok_or_else(|| {
             NativeEncodePipelineError::arithmetic_overflow("prepared code-block count")
@@ -633,7 +634,7 @@ fn try_prepare_encoded_ht_blocks(
         "preencoded HT block buffer",
     )?;
     let scratch_bytes = workers
-        .checked_mul(block_bytes + ht_block_encode::HtEncodeWorkspace::ALLOCATION_BYTES)
+        .checked_mul(block_bytes + ht_block_encode::HtEncodeWorkspace::allocation_bytes()?)
         .ok_or_else(|| NativeEncodePipelineError::arithmetic_overflow("preencoded HT scratch"))?;
     // As the Tier-1 driver does, charge every block's bounded output with the
     // workers' scratch and the result owners before a worker starts. A band
@@ -772,13 +773,13 @@ fn preencoded_block_span(
         request.origin.0,
         request.width,
         request.cb_width,
-        index % plan.num_cbs_x,
+        index % plan.blocks_across,
     )?;
     let (y0, height) = super::tile_grid::block_span(
         request.origin.1,
         request.height,
         request.cb_height,
-        index / plan.num_cbs_x,
+        index / plan.blocks_across,
     )?;
     Ok((x0, y0, width, height))
 }
@@ -806,7 +807,7 @@ fn encode_preencoded_ht_block(
         })?;
     let workspace = match workspace {
         Some(workspace) => workspace,
-        None => workspace.insert(ht_block_encode::HtEncodeWorkspace::try_new()?),
+        None => workspace.insert(ht_block_encode::HtEncodeWorkspace::new()),
     };
     let encoded = ht_block_encode::try_encode_code_block_with_passes_in_workspace(
         buffer,
@@ -818,11 +819,11 @@ fn encode_preencoded_ht_block(
         workspace,
     )?;
     let block = crate::EncodedHtJ2kCodeBlock {
-        data: encoded.data,
-        cleanup_length: encoded.ht_cleanup_length,
-        refinement_length: encoded.ht_refinement_length,
-        num_coding_passes: encoded.num_coding_passes,
-        num_zero_bitplanes: encoded.num_zero_bitplanes,
+        data: encoded.bytes,
+        cleanup_length: encoded.ht_lengths.cleanup,
+        refinement_length: encoded.ht_lengths.refinement,
+        num_coding_passes: encoded.pass_count,
+        num_zero_bitplanes: encoded.zero_bit_planes,
     };
     Ok((block, u64::from(maximum)))
 }
@@ -838,14 +839,15 @@ fn prepare_code_blocks<T: QuantizedCoefficient>(
     parallel: bool,
     fill: impl Fn(u32, u32, u32, u32, &mut Vec<T>) -> NativeEncodePipelineResult<()> + Sync,
 ) -> NativeEncodePipelineResult<PreparedEncodeSubband> {
-    let code_block_count = usize::try_from(plan.num_cbs_x.checked_mul(plan.num_cbs_y).ok_or(
-        crate::EncodeError::ArithmeticOverflow {
+    let code_block_count =
+        usize::try_from(plan.blocks_across.checked_mul(plan.blocks_down).ok_or(
+            crate::EncodeError::ArithmeticOverflow {
+                what: "prepared code-block count",
+            },
+        )?)
+        .map_err(|_| crate::EncodeError::ArithmeticOverflow {
             what: "prepared code-block count",
-        },
-    )?)
-    .map_err(|_| crate::EncodeError::ArithmeticOverflow {
-        what: "prepared code-block count",
-    })?;
+        })?;
     let (mut code_blocks, code_block_owner_bytes) = tracker.try_vec::<PreparedEncodeCodeBlock>(
         code_block_count,
         [source_bytes],
@@ -874,9 +876,9 @@ fn prepare_code_blocks<T: QuantizedCoefficient>(
             what: "prepared code-block count",
         })?;
         let (x0, cbw) =
-            super::tile_grid::block_span(origin.0, width, cb_width, index % plan.num_cbs_x)?;
+            super::tile_grid::block_span(origin.0, width, cb_width, index % plan.blocks_across)?;
         let (y0, cbh) =
-            super::tile_grid::block_span(origin.1, height, cb_height, index / plan.num_cbs_x)?;
+            super::tile_grid::block_span(origin.1, height, cb_height, index / plan.blocks_across)?;
         let count = (cbw as usize).checked_mul(cbh as usize).ok_or(
             crate::EncodeError::ArithmeticOverflow {
                 what: "prepared code-block coefficient count",
@@ -935,13 +937,13 @@ fn prepared_subband(
         code_blocks,
         preencoded_ht_code_blocks,
         preencoded_ht_maximum_cleanup_magnitude,
-        num_cbs_x: plan.num_cbs_x,
-        num_cbs_y: plan.num_cbs_y,
+        blocks_across: plan.blocks_across,
+        blocks_down: plan.blocks_down,
         code_block_width: request.cb_width,
         code_block_height: request.cb_height,
         width: request.width,
         height: request.height,
-        sub_band_type: request.sub_band_type,
+        sub_band_kind: request.sub_band_kind,
         total_bitplanes: plan.total_bitplanes,
         block_coding_mode: request.block_coding_mode,
         ht_target_coding_passes: request.ht_target_coding_passes,
@@ -956,7 +958,7 @@ pub(super) struct I64SubbandEncodeSettings<'a> {
     pub(super) roi_shift: u8,
     pub(super) roi_regions: &'a [ComponentRoiEncodeRegion],
     pub(super) roi_scale: u32,
-    pub(super) block_coding_mode: BlockCodingMode,
+    pub(super) block_coding_mode: BlockCoder,
     pub(super) ht_target_coding_passes: u8,
 }
 
@@ -968,9 +970,9 @@ fn code_block_shapes_for_session(
     encoded_bytes: usize,
     tracker: &mut Tier1PhaseTracker<'_, '_>,
 ) -> NativeEncodePipelineResult<Vec<PreparedEncodeCodeBlock>> {
-    let num_cbs_x = width.div_ceil(cb_width);
-    let num_cbs_y = height.div_ceil(cb_height);
-    let count = usize::try_from(num_cbs_x.checked_mul(num_cbs_y).ok_or(
+    let blocks_across = width.div_ceil(cb_width);
+    let blocks_down = height.div_ceil(cb_height);
+    let count = usize::try_from(blocks_across.checked_mul(blocks_down).ok_or(
         crate::EncodeError::ArithmeticOverflow {
             what: "fused HT code-block shape count",
         },
@@ -983,16 +985,13 @@ fn code_block_shapes_for_session(
         [encoded_bytes],
         "fused HT code-block shape owners",
     )?;
-    for cby in 0..num_cbs_y {
-        for cbx in 0..num_cbs_x {
-            let x0 = cbx * cb_width;
-            let y0 = cby * cb_height;
-            let x1 = (x0 + cb_width).min(width);
-            let y1 = (y0 + cb_height).min(height);
+    // The blocks at the right and at the bottom get what is left.
+    for y in 0..blocks_down {
+        for x in 0..blocks_across {
             code_blocks.push(PreparedEncodeCodeBlock {
                 coefficients: super::PreparedCodeBlockCoefficients::Empty,
-                width: x1 - x0,
-                height: y1 - y0,
+                width: cb_width.min(width - x * cb_width),
+                height: cb_height.min(height - y * cb_height),
             });
         }
     }
@@ -1046,14 +1045,9 @@ fn copy_code_block_coefficients_into<T: Copy>(
     Ok(())
 }
 
-fn subband_range_bits(bit_depth: u8, sub_band_type: SubBandType) -> u8 {
-    let log_gain = match sub_band_type {
-        SubBandType::LowLow => 0,
-        SubBandType::LowHigh | SubBandType::HighLow => 1,
-        SubBandType::HighHigh => 2,
-    };
-
-    bit_depth.saturating_add(log_gain)
+/// `R_b` of T.800 Formula (E-4).
+fn subband_range_bits(bit_depth: u8, sub_band_kind: SubBandKind) -> u8 {
+    bit_depth.saturating_add(sub_band_kind.gain_bits())
 }
 
 #[cfg(test)]

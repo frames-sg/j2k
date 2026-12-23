@@ -12,34 +12,35 @@ use super::{
     packetization_requires_scalar, packetize_resolution_packets_with_options_for_session, quantize,
     split_component_resolution_packets_by_precinct_for_session,
     validate_irreversible_quantization_profile, validate_precinct_exponents_for_options,
-    write_single_tile_packetized_codestream_for_session, BlockCodingMode, EncodeOptions,
-    EncodeParams, J2kEncodeStageAccelerator, J2kPacketizationPacketDescriptor,
+    write_single_tile_packetized_codestream_for_session, CodestreamHeaderValues, ComputedStepSize,
+    EncodeOptions, J2kEncodeStageAccelerator, J2kPacketizationPacketDescriptor,
     NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession,
-    PreparedResolutionPacket, QuantStepSize,
+    PreparedResolutionPacket,
 };
 use crate::j2c::encode::allocation::{checked_add_bytes, checked_element_bytes};
 use crate::j2c::encode::magnitude::required_ht_magnitude_bound;
 use crate::j2c::encode::tier1_allocation::prepared_packets_ownership;
 use crate::j2c::encode::validate_common_encode_options;
+use crate::measures::{BlockCoder, Dimensions, SampleFormat, SizeExponents};
 use crate::EncodeResult;
 
 pub(in crate::j2c::encode) struct Prepared97Metadata {
-    pub(in crate::j2c::encode) params: EncodeParams,
+    pub(in crate::j2c::encode) params: CodestreamHeaderValues,
     pub(in crate::j2c::encode) quant_params: Vec<(u16, u16)>,
-    pub(in crate::j2c::encode) step_sizes: Vec<QuantStepSize>,
+    pub(in crate::j2c::encode) step_sizes: Vec<ComputedStepSize>,
     pub(in crate::j2c::encode) tile_part_packet_limit: Option<u16>,
 }
 
 pub(in crate::j2c::encode) struct Prepared97PacketPlan {
-    pub(in crate::j2c::encode) params: EncodeParams,
-    pub(in crate::j2c::encode) quant_params: Vec<(u16, u16)>,
+    pub(in crate::j2c::encode) params: CodestreamHeaderValues,
+    pub(in crate::j2c::encode) step_sizes: Vec<(u16, u16)>,
     pub(in crate::j2c::encode) packet_descriptors: Vec<J2kPacketizationPacketDescriptor>,
     pub(in crate::j2c::encode) prepared_packets: Vec<PreparedResolutionPacket>,
     pub(in crate::j2c::encode) tile_part_packet_limit: Option<u16>,
 }
 
 struct QuantizationOwners {
-    step_sizes: Vec<QuantStepSize>,
+    step_sizes: Vec<ComputedStepSize>,
     marker_pairs: Vec<(u16, u16)>,
 }
 
@@ -52,7 +53,7 @@ impl Prepared97PacketPlan {
         let bytes = encode_params_retained_bytes(&self.params)?;
         let bytes = add_capacity::<(u16, u16)>(
             bytes,
-            self.quant_params.capacity(),
+            self.step_sizes.capacity(),
             "precomputed 9/7 quantization parameters",
         )?;
         add_capacity::<J2kPacketizationPacketDescriptor>(
@@ -114,12 +115,12 @@ pub(in crate::j2c::encode) fn try_metadata(
     bit_depth: u8,
     signed: bool,
     sampling: impl ExactSizeIterator<Item = (u8, u8)> + Clone,
-    num_levels: u8,
+    level_count: u8,
     options: &EncodeOptions,
     tracker: &mut ConstructionTracker<'_, '_>,
 ) -> NativeEncodePipelineResult<Prepared97Metadata> {
     validate_legacy_packet_options(options, sampling.clone())?;
-    validate_precinct_exponents_for_options(options, num_levels)
+    validate_precinct_exponents_for_options(options, level_count)
         .map_err(NativeEncodePipelineError::invalid_input)?;
     let sampling_count = sampling.len();
     let num_components = u16::try_from(sampling_count).map_err(|_| {
@@ -129,7 +130,7 @@ pub(in crate::j2c::encode) fn try_metadata(
     let QuantizationOwners {
         step_sizes,
         marker_pairs: quant_params,
-    } = try_quantization_owners(bit_depth, num_levels, guard_bits, options, tracker)?;
+    } = try_quantization_owners(bit_depth, level_count, guard_bits, options, tracker)?;
     let mut component_sampling =
         tracker.try_vec::<(u8, u8)>(sampling_count, "precomputed 9/7 component sampling")?;
     component_sampling.extend(sampling);
@@ -142,36 +143,32 @@ pub(in crate::j2c::encode) fn try_metadata(
     )?;
 
     Ok(Prepared97Metadata {
-        params: EncodeParams {
-            width,
-            height,
-            tile_width: width,
-            tile_height: height,
-            num_components,
-            bit_depth,
-            signed,
-            component_sample_info: Vec::new(),
-            component_quantization_step_sizes: Vec::new(),
-            num_decomposition_levels: num_levels,
+        params: CodestreamHeaderValues {
+            image_size: Dimensions { width, height },
+            tile_size: Dimensions { width, height },
+            component_count: num_components,
+            sample_format: SampleFormat {
+                bits: bit_depth,
+                signed,
+            },
+            component_formats: Vec::new(),
+            step_sizes: Vec::new(),
+            decomposition_levels: level_count,
             reversible: false,
-            code_block_width_exp: options.code_block_width_exp,
-            code_block_height_exp: options.code_block_height_exp,
-            num_layers: 1,
-            use_mct: false,
+            block_exponent_offsets: SizeExponents {
+                width: options.code_block_width_exp,
+                height: options.code_block_height_exp,
+            },
+            layer_count: 1,
+            multiple_component_transformation: false,
             guard_bits,
-            block_coding_mode: BlockCodingMode::HighThroughput,
-            required_ht_magnitude_bound: None,
+            block_coder: BlockCoder::HighThroughput,
+            ht_magnitude_bound: None,
             progression_order: options.progression_order,
-            write_tlm: options.write_tlm,
-            write_plt: options.write_plt,
-            write_plm: options.write_plm,
-            write_ppm: options.write_ppm,
-            write_ppt: options.write_ppt,
-            write_sop: options.write_sop,
-            write_eph: options.write_eph,
-            terminate_coding_passes: false,
-            component_sampling,
-            roi_component_shifts,
+            markers: options.optional_markers(),
+            terminate_every_pass: false,
+            sample_separations: component_sampling,
+            roi_shifts: roi_component_shifts,
             precinct_exponents,
         },
         quant_params,
@@ -182,23 +179,23 @@ pub(in crate::j2c::encode) fn try_metadata(
 
 fn try_quantization_owners(
     bit_depth: u8,
-    num_levels: u8,
+    level_count: u8,
     guard_bits: u8,
     options: &EncodeOptions,
     tracker: &mut ConstructionTracker<'_, '_>,
 ) -> NativeEncodePipelineResult<QuantizationOwners> {
-    let step_count = usize::from(num_levels)
+    let step_count = usize::from(level_count)
         .checked_mul(3)
         .and_then(|count| count.checked_add(1))
         .ok_or_else(|| {
             NativeEncodePipelineError::arithmetic_overflow("precomputed 9/7 step-size count")
         })?;
     let mut step_sizes =
-        tracker.try_vec::<QuantStepSize>(step_count, "precomputed 9/7 step sizes")?;
+        tracker.try_vec::<ComputedStepSize>(step_count, "precomputed 9/7 step sizes")?;
     quantize::append_step_sizes_with_irreversible_profile(
         &mut step_sizes,
         bit_depth,
-        num_levels,
+        level_count,
         false,
         guard_bits,
         options.irreversible_quantization_scale,
@@ -235,9 +232,13 @@ pub(in crate::j2c::encode) fn finish_plan(
     )?;
     let component_packets = split_component_resolution_packets_by_precinct_for_session(
         component_packets,
-        super::super::tile_grid::tile_bounds(params.width, params.height, (0, 0))?,
-        &params.component_sampling,
-        params.num_decomposition_levels,
+        super::super::tile_grid::tile_bounds(
+            params.image_size.width,
+            params.image_size.height,
+            (0, 0),
+        )?,
+        &params.sample_separations,
+        params.decomposition_levels,
         &params.precinct_exponents,
         session,
         phase_base,
@@ -248,9 +249,9 @@ pub(in crate::j2c::encode) fn finish_plan(
         session,
         phase_base,
     )?;
-    params.required_ht_magnitude_bound = required_ht_magnitude_bound(
+    params.ht_magnitude_bound = required_ht_magnitude_bound(
         prepared_packets.iter(),
-        params.num_decomposition_levels,
+        params.decomposition_levels,
         params.reversible,
         false,
     )?;
@@ -262,7 +263,7 @@ pub(in crate::j2c::encode) fn finish_plan(
     )?;
     Ok(Prepared97PacketPlan {
         params,
-        quant_params,
+        step_sizes: quant_params,
         packet_descriptors,
         prepared_packets,
         tile_part_packet_limit,
@@ -276,7 +277,7 @@ pub(in crate::j2c::encode) fn encode_plan(
 ) -> NativeEncodePipelineResult<Vec<u8>> {
     let Prepared97PacketPlan {
         params,
-        quant_params,
+        step_sizes: quant_params,
         mut packet_descriptors,
         prepared_packets,
         tile_part_packet_limit,
@@ -310,11 +311,15 @@ pub(in crate::j2c::encode) fn encode_plan(
             &mut packet_descriptors,
             descriptor_capacity,
             &params,
-            super::super::tile_grid::tile_bounds(params.width, params.height, (0, 0))?,
-            packet_encode::PacketMarkerOptions {
-                write_sop: params.write_sop,
-                write_eph: params.write_eph,
-                separate_packet_headers: params.write_ppm || params.write_ppt,
+            super::super::tile_grid::tile_bounds(
+                params.image_size.width,
+                params.image_size.height,
+                (0, 0),
+            )?,
+            packet_encode::PacketFraming {
+                sop: params.markers.sop,
+                eph: params.markers.eph,
+                headers_apart: params.markers.ppm || params.markers.ppt,
             },
             true,
             packetization_requires_scalar(&params, tile_part_packet_limit),
@@ -335,14 +340,14 @@ pub(in crate::j2c::encode) fn encode_plan(
 }
 
 pub(in crate::j2c::encode) fn plan_metadata_bytes(
-    params: &EncodeParams,
-    quant_params: &Vec<(u16, u16)>,
+    header_values: &CodestreamHeaderValues,
+    step_sizes: &Vec<(u16, u16)>,
     descriptor_capacity: usize,
 ) -> EncodeResult<usize> {
-    let bytes = encode_params_retained_bytes(params)?;
+    let bytes = encode_params_retained_bytes(header_values)?;
     let bytes = add_capacity::<(u16, u16)>(
         bytes,
-        quant_params.capacity(),
+        step_sizes.capacity(),
         "precomputed 9/7 quantization parameters",
     )?;
     add_capacity::<J2kPacketizationPacketDescriptor>(

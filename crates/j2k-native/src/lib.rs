@@ -1,13 +1,9 @@
 /*!
 Internal pure-Rust JPEG 2000 codec engine for `j2k`.
 
-This module tree was imported from the `dicom-toolkit-jpeg2000` 0.5.0 crate and
-adapted in-repo so `j2k` no longer depends on an external production decoder crate.
-
-`dicom-toolkit-jpeg2000` is the JPEG 2000 engine used by `dicom-toolkit-rs`.
-It is a maintained fork of the original `hayro-jpeg2000` project with
-DICOM-focused extensions, including native-bit-depth decode for 8/12/16-bit
-images and pure-Rust JPEG 2000 encoding.
+It began as an import of `dicom-toolkit-jpeg2000` 0.5.0, a fork of
+`hayro-jpeg2000`. The code has since been written anew from the ITU-T
+standards; `NOTICES.md` in the repository says more about its origin.
 
 The crate can decode raw JPEG 2000 codestreams (`.j2c`) and still-image JP2/JPH
 wrappers. It implements the JPEG 2000 core coding system (ISO/IEC 15444-1) and
@@ -64,7 +60,6 @@ extern crate alloc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::error::bail;
 #[cfg(test)]
 use crate::jp2::colr::CieLab;
 
@@ -139,6 +134,8 @@ mod backend;
 mod color;
 mod control;
 mod error;
+mod headers;
+mod tiles;
 #[doc(hidden)]
 pub use control::DecodeOperationControl;
 mod ht_adapter;
@@ -151,15 +148,14 @@ mod direct_roi;
 #[doc(hidden)]
 pub mod encode_rules;
 pub(crate) mod math;
+mod measures;
 #[doc(hidden)]
 pub mod packet_math;
 pub(crate) mod profile;
 mod roi;
 pub(crate) mod writer;
 #[cfg(test)]
-use crate::math::{dispatch, Level};
-#[cfg(test)]
-use color::cielab_to_rgb;
+use color::cielab_to_icc;
 #[doc(hidden)]
 pub use color::pack_rgb8;
 pub(crate) use color::{
@@ -313,12 +309,11 @@ mod j2c;
 mod jp2;
 pub(crate) mod reader;
 #[doc(hidden)]
-pub use j2c::ht_encode_tables::HtUvlcTableEntry;
+pub use j2c::ht_tables::HtUvlcTableEntry;
 
 const MAX_CLASSIC_DECODE_BITPLANES: u8 = j2c::MAX_BITPLANE_COUNT;
 const MAX_DEINTERLEAVE_REFERENCE_BIT_DEPTH: u8 = j2k_types::MAX_JPEG2000_PART1_SAMPLE_BIT_DEPTH;
 pub(crate) use j2k_types::MAX_JPEG2000_PART1_COMPONENTS as MAX_J2K_SPEC_COMPONENTS;
-pub(crate) const MAX_J2K_TILE_COUNT: u64 = u16::MAX as u64 + 1;
 #[doc(hidden)]
 pub use j2k_types::{DEFAULT_MAX_CODEC_BYTES, DEFAULT_MAX_DECODE_BYTES};
 
@@ -354,7 +349,7 @@ pub(crate) fn include_decode_elements<T>(bytes: &mut usize, count: usize) -> Res
 #[inline]
 fn checked_decode_byte_cap(len: usize) -> Result<usize> {
     if len > DEFAULT_MAX_DECODE_BYTES {
-        bail!(ValidationError::ImageTooLarge);
+        return Err(ValidationError::ImageTooLarge.into());
     }
     Ok(len)
 }
@@ -457,7 +452,7 @@ pub(crate) fn checked_decode_sample_count(width: u32, height: u32) -> Result<usi
 #[inline]
 fn native_bytes_per_sample(bit_depth: u8) -> Result<usize> {
     if bit_depth == 0 || bit_depth > 63 {
-        bail!(ValidationError::ImageTooLarge);
+        return Err(ValidationError::ImageTooLarge.into());
     }
     Ok(usize::from(bit_depth).div_ceil(8).max(1))
 }
@@ -499,10 +494,10 @@ pub use scalar::{
     J2kCodeBlockDecodeWorkspace,
 };
 
-/// JP2 signature box: 00 00 00 0C 6A 50 20 20
-pub(crate) const JP2_MAGIC: &[u8] = b"\x00\x00\x00\x0C\x6A\x50\x20\x20";
-/// Codestream signature: FF 4F FF 51 (SOC + SIZ markers)
-pub(crate) const CODESTREAM_MAGIC: &[u8] = b"\xFF\x4F\xFF\x51";
+/// How a JP2 or JPH file starts: length and type of the signature box.
+pub(crate) const JP2_FILE_START: &[u8] = b"\x00\x00\x00\x0C\x6A\x50\x20\x20";
+/// How a codestream starts: SOC, then SIZ.
+pub(crate) const CODESTREAM_START: &[u8] = b"\xFF\x4F\xFF\x51";
 
 mod image;
 #[doc(hidden)]

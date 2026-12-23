@@ -4,11 +4,12 @@ use super::{
     add_roi_shift_to_bitplanes, apply_roi_maxshift_inverse_i64, code_block_required_by_index,
     collect_pending_ht_blocks, count_ht_code_blocks, cover_band_block, ht_block_decode,
     ht_code_block_has_decodable_passes, should_decode_ht_sub_band_in_parallel, stored_placement,
-    tier1_code_blocks, ComponentInfo, CpuDecodeParallelism, DecodeAllocationBudget, DecodingError,
-    DecompositionStorage, Header, HtCodeBlockBatchJob, HtCodeBlockDecodeJob, HtCodeBlockDecoder,
-    HtSubBandDecodeJob, Result, SubBand, TileDecodeContext, Vec,
+    tier1_code_blocks, ComponentParameters, CpuDecodeParallelism, DecodeAllocationBudget,
+    DecodingError, HtCodeBlockBatchJob, HtCodeBlockDecodeJob, HtCodeBlockDecoder,
+    HtSubBandDecodeJob, MainHeader, Result, SubBandRecord, TileRecords, TileWorkspace, Vec,
 };
-use crate::j2c::build::CodeBlockCoding;
+use crate::j2c::decode::state::code_blocks_of;
+use crate::measures::BlockCoder;
 
 #[cfg(feature = "parallel")]
 use super::{
@@ -21,76 +22,68 @@ use super::{
     reason = "this codec boundary keeps geometry, state buffers, and validated options explicit without allocation or indirection"
 )]
 pub(super) fn decode_sub_band_ht_blocks_i64(
-    sub_band_idx: usize,
-    sub_band: &SubBand,
-    component_info: &ComponentInfo,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'_>,
-    header: &Header<'_>,
+    sub_band_index: usize,
+    sub_band: &SubBandRecord,
+    component: &ComponentParameters,
+    workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'_>,
+    main_header: &MainHeader<'_>,
     num_bitplanes: u8,
     profile_enabled: bool,
 ) -> Result<()> {
-    let coded_bitplanes = add_roi_shift_to_bitplanes(num_bitplanes, component_info.roi_shift, 31)?;
-    let stripe_causal = component_info
-        .coding_style
-        .parameters
-        .code_block_style
-        .vertically_causal_context;
+    let coded_bitplanes = add_roi_shift_to_bitplanes(num_bitplanes, component.roi_shift, 31)?;
+    let band = ht_block_decode::HtBandParameters {
+        coded_bitplanes,
+        stripe_causal: component
+            .coding
+            .parameters
+            .code_block_style
+            .vertically_causal(),
+        strict: main_header.damage_is_error,
+    };
 
-    for precinct in sub_band
-        .precincts
-        .clone()
-        .map(|idx| &storage.precincts[idx])
-    {
-        for code_block in precinct
-            .code_blocks
-            .clone()
-            .map(|idx| &storage.code_blocks[idx])
-        {
-            if code_block.coding != Some(CodeBlockCoding::HighThroughput) {
-                continue;
-            }
-            if !code_block_required_by_index(storage, sub_band_idx, code_block) {
-                tile_ctx.debug_counters.skipped_code_blocks += 1;
-                continue;
-            }
-
-            if !ht_code_block_has_decodable_passes(code_block, coded_bitplanes, header.strict)? {
-                continue;
-            }
-
-            tile_ctx.operation_control.check()?;
-            tile_ctx.debug_counters.decoded_code_blocks += 1;
-            ht_block_decode::decode_with_stats(
-                code_block,
-                coded_bitplanes,
-                stripe_causal,
-                &mut tile_ctx.ht_block_decode_context,
-                storage,
-                header.strict,
-                Some(&mut tile_ctx.debug_counters.ht_phase_stats),
-                profile_enabled,
-            )?;
-
-            let base_store = &mut storage.coefficients_i64[sub_band.coefficients.clone()];
-            stored_placement(code_block, sub_band).store_rows(
-                tile_ctx.ht_block_decode_context.coefficient_rows(),
-                base_store,
-                sub_band.storage_rect.width() as usize,
-                |coefficients, out_row| {
-                    for (output, coefficient) in
-                        out_row.iter_mut().zip(coefficients.iter().copied())
-                    {
-                        let coefficient = i64::from(ht_block_decode::coefficient_to_i32(
-                            coefficient,
-                            coded_bitplanes,
-                        ));
-                        *output =
-                            apply_roi_maxshift_inverse_i64(coefficient, component_info.roi_shift);
-                    }
-                },
-            )?;
+    for code_block in code_blocks_of(&records.precincts, &records.code_blocks, sub_band) {
+        if code_block.block_coder != Some(BlockCoder::HighThroughput) {
+            continue;
         }
+        if !code_block_required_by_index(records, sub_band_index, code_block) {
+            workspace.debug_counters.skipped_code_blocks += 1;
+            continue;
+        }
+
+        if !ht_code_block_has_decodable_passes(
+            code_block,
+            coded_bitplanes,
+            main_header.damage_is_error,
+        )? {
+            continue;
+        }
+
+        workspace.operation_control.check()?;
+        workspace.debug_counters.decoded_code_blocks += 1;
+        workspace
+            .ht_block_decode_context
+            .load(code_block, band, records)?;
+        workspace.ht_block_decode_context.decode(
+            &mut workspace.debug_counters.ht_phase_stats,
+            profile_enabled,
+        )?;
+
+        let base_store = &mut records.coefficients_i64[sub_band.coefficients.clone()];
+        stored_placement(code_block, sub_band).store_rows(
+            workspace.ht_block_decode_context.coefficient_rows(),
+            base_store,
+            sub_band.stored_area.width() as usize,
+            |coefficients, out_row| {
+                for (output, coefficient) in out_row.iter_mut().zip(coefficients.iter().copied()) {
+                    let coefficient = i64::from(ht_block_decode::coefficient_to_i32(
+                        coefficient,
+                        coded_bitplanes,
+                    ));
+                    *output = apply_roi_maxshift_inverse_i64(coefficient, component.roi_shift);
+                }
+            },
+        )?;
     }
 
     Ok(())
@@ -105,12 +98,12 @@ pub(super) fn decode_sub_band_ht_blocks_i64(
     reason = "the ordered JPEG 2000 state machine stays cohesive to preserve marker, packet, pass, and sample order"
 )]
 pub(super) fn decode_sub_band_ht_blocks(
-    sub_band_idx: usize,
-    sub_band: &SubBand,
-    component_info: &ComponentInfo,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'_>,
-    header: &Header<'_>,
+    sub_band_index: usize,
+    sub_band: &SubBandRecord,
+    component: &ComponentParameters,
+    workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'_>,
+    main_header: &MainHeader<'_>,
     ht_decoder: &mut Option<&mut dyn HtCodeBlockDecoder>,
     cpu_decode_parallelism: CpuDecodeParallelism,
     num_bitplanes: u8,
@@ -118,22 +111,22 @@ pub(super) fn decode_sub_band_ht_blocks(
     irreversible_midpoint: bool,
     profile_enabled: bool,
 ) -> Result<()> {
-    let coded_bitplanes = add_roi_shift_to_bitplanes(num_bitplanes, component_info.roi_shift, 31)?;
-    let stripe_causal = component_info
-        .coding_style
+    let coded_bitplanes = add_roi_shift_to_bitplanes(num_bitplanes, component.roi_shift, 31)?;
+    let stripe_causal = component
+        .coding
         .parameters
         .code_block_style
-        .vertically_causal_context;
+        .vertically_causal();
 
     if let Some(ht_decoder) = ht_decoder.as_deref_mut() {
-        let mut budget = DecodeAllocationBudget::for_storage(storage)?;
+        let mut budget = DecodeAllocationBudget::for_storage(records)?;
         let pending_blocks = collect_pending_ht_blocks(
-            sub_band_idx,
+            sub_band_index,
             sub_band,
-            storage,
-            header,
+            records,
+            main_header,
             num_bitplanes,
-            component_info.roi_shift,
+            component.roi_shift,
             &mut budget,
         )?;
 
@@ -148,43 +141,43 @@ pub(super) fn decode_sub_band_ht_blocks(
                 output_x,
                 output_y,
                 code_block: HtCodeBlockDecodeJob {
-                    data: &pending.combined.data,
-                    cleanup_length: pending.combined.cleanup_length,
-                    refinement_length: pending.combined.refinement_length,
+                    data: &pending.combined.bytes,
+                    cleanup_length: pending.combined.lengths.cleanup,
+                    refinement_length: pending.combined.lengths.refinement,
                     width: pending.width,
                     height: pending.height,
-                    output_stride: sub_band.storage_rect.width() as usize,
-                    missing_bit_planes: pending.missing_bit_planes,
+                    output_stride: sub_band.stored_area.width() as usize,
+                    missing_bit_planes: pending.zero_bit_planes,
                     number_of_coding_passes: pending.number_of_coding_passes,
                     num_bitplanes,
-                    roi_shift: component_info.roi_shift,
+                    roi_shift: component.roi_shift,
                     stripe_causal,
-                    strict: header.strict,
+                    strict: main_header.damage_is_error,
                     dequantization_step,
                 },
             });
         }
 
-        let base_store = &mut storage.coefficients[sub_band.coefficients.clone()];
+        let base_store = &mut records.coefficients_f32[sub_band.coefficients.clone()];
         if ht_decoder.decode_sub_band_with_midpoint(
             HtSubBandDecodeJob {
-                width: sub_band.storage_rect.width(),
-                height: sub_band.storage_rect.height(),
+                width: sub_band.stored_area.width(),
+                height: sub_band.stored_area.height(),
                 jobs: &batch_jobs,
             },
             base_store,
             irreversible_midpoint,
         )? {
-            tile_ctx.debug_counters.decoded_code_blocks += batch_jobs.len();
+            workspace.debug_counters.decoded_code_blocks += batch_jobs.len();
             return Ok(());
         }
 
-        let output_stride = sub_band.storage_rect.width() as usize;
+        let output_stride = sub_band.stored_area.width() as usize;
         for job in batch_jobs {
-            tile_ctx.operation_control.check()?;
-            tile_ctx.debug_counters.decoded_code_blocks += 1;
+            workspace.operation_control.check()?;
+            workspace.debug_counters.decoded_code_blocks += 1;
             let base_idx =
-                (job.output_y * sub_band.storage_rect.width()) as usize + job.output_x as usize;
+                (job.output_y * sub_band.stored_area.width()) as usize + job.output_x as usize;
             let output_len = if job.code_block.height == 0 {
                 0
             } else {
@@ -206,7 +199,7 @@ pub(super) fn decode_sub_band_ht_blocks(
     // Only unprofiled Auto can choose parallel decoding; serial decodes need no count.
     let code_block_count =
         if !profile_enabled && cpu_decode_parallelism == CpuDecodeParallelism::Auto {
-            count_ht_code_blocks(sub_band_idx, sub_band, storage)?
+            count_ht_code_blocks(sub_band_index, sub_band, records)?
         } else {
             0
         };
@@ -215,15 +208,15 @@ pub(super) fn decode_sub_band_ht_blocks(
     {
         #[cfg(feature = "parallel")]
         {
-            let mut budget = DecodeAllocationBudget::for_storage(storage)?;
+            let mut budget = DecodeAllocationBudget::for_storage(records)?;
             let mut collection_budget = budget;
             let pending_result = collect_pending_ht_blocks(
-                sub_band_idx,
+                sub_band_index,
                 sub_band,
-                storage,
-                header,
+                records,
+                main_header,
                 num_bitplanes,
-                component_info.roi_shift,
+                component.roi_shift,
                 &mut collection_budget,
             );
             let pending_blocks = match pending_result {
@@ -232,24 +225,24 @@ pub(super) fn decode_sub_band_ht_blocks(
                     pending_blocks
                 }
                 Err(error)
-                    if tile_ctx.parallel_coefficients.capacity() != 0
+                    if workspace.parallel_coefficients.capacity() != 0
                         && super::super::reuse::is_capacity_error(&error) =>
                 {
                     release_coefficient_slab(
-                        &mut tile_ctx.parallel_coefficients,
-                        &mut storage.structural_workspace_bytes,
+                        &mut workspace.parallel_coefficients,
+                        &mut records.structural_workspace_bytes,
                         #[cfg(test)]
-                        &mut tile_ctx.debug_counters.parallel_coefficients,
+                        &mut workspace.debug_counters.parallel_coefficients,
                         &mut budget,
                     )?;
                     let mut retry_budget = budget;
                     let pending_blocks = collect_pending_ht_blocks(
-                        sub_band_idx,
+                        sub_band_index,
                         sub_band,
-                        storage,
-                        header,
+                        records,
+                        main_header,
                         num_bitplanes,
-                        component_info.roi_shift,
+                        component.roi_shift,
                         &mut retry_budget,
                     )?;
                     budget = retry_budget;
@@ -261,75 +254,73 @@ pub(super) fn decode_sub_band_ht_blocks(
                 &pending_blocks,
                 sub_band,
                 HtParallelParameters {
-                    strict: header.strict,
+                    strict: main_header.damage_is_error,
                     num_bitplanes,
-                    roi_shift: component_info.roi_shift,
+                    roi_shift: component.roi_shift,
                     stripe_causal,
                     dequantization_step,
                     irreversible_midpoint,
                 },
-                &mut tile_ctx.ht_task_workspaces,
-                &mut tile_ctx.parallel_coefficients,
-                &mut storage.structural_workspace_bytes,
+                &mut workspace.ht_task_workspaces,
+                &mut workspace.parallel_coefficients,
+                &mut records.structural_workspace_bytes,
                 #[cfg(test)]
-                &mut tile_ctx.debug_counters.ht_parallel_tasks,
+                &mut workspace.debug_counters.ht_parallel_tasks,
                 #[cfg(test)]
-                &mut tile_ctx.debug_counters.ht_task_workspace_growths,
+                &mut workspace.debug_counters.ht_task_workspace_growths,
                 #[cfg(test)]
-                &mut tile_ctx.debug_counters.parallel_coefficients,
+                &mut workspace.debug_counters.parallel_coefficients,
                 &mut budget,
             )?;
-            tile_ctx.debug_counters.decoded_code_blocks += decoded_blocks.len();
+            workspace.debug_counters.decoded_code_blocks += decoded_blocks.len();
             copy_decoded_ht_blocks_to_sub_band(
                 &decoded_blocks,
                 sub_band,
-                storage,
+                records,
                 #[cfg(test)]
-                &mut tile_ctx.debug_counters.parallel_coefficients,
+                &mut workspace.debug_counters.parallel_coefficients,
             )?;
             return Ok(());
         }
     }
 
-    for precinct in sub_band
-        .precincts
-        .clone()
-        .map(|idx| &storage.precincts[idx])
-    {
+    let band = ht_block_decode::HtBandParameters {
+        coded_bitplanes,
+        stripe_causal,
+        strict: main_header.damage_is_error,
+    };
+    for precinct in &records.precincts[sub_band.precincts.clone()] {
         for code_block in tier1_code_blocks(
-            &storage.code_blocks[precinct.code_blocks.clone()],
-            storage.tier1_band,
+            &records.code_blocks[precinct.code_blocks.clone()],
+            records.tier1_band,
         ) {
-            if code_block.coding != Some(CodeBlockCoding::HighThroughput) {
+            if code_block.block_coder != Some(BlockCoder::HighThroughput) {
                 continue;
             }
-            if !code_block_required_by_index(storage, sub_band_idx, code_block) {
-                tile_ctx.debug_counters.skipped_code_blocks += 1;
+            if !code_block_required_by_index(records, sub_band_index, code_block) {
+                workspace.debug_counters.skipped_code_blocks += 1;
                 continue;
             }
-            tile_ctx.operation_control.check()?;
-            tile_ctx.debug_counters.decoded_code_blocks += 1;
+            workspace.operation_control.check()?;
+            workspace.debug_counters.decoded_code_blocks += 1;
 
-            #[cfg(feature = "simd")]
-            if let Some(prepared) = ht_block_decode::prepare_direct_cleanup(
-                code_block,
-                coded_bitplanes,
-                component_info.roi_shift,
-                &mut tile_ctx.ht_block_decode_context,
-                storage,
-                header.strict,
-                profile_enabled,
-            )? {
+            workspace
+                .ht_block_decode_context
+                .load(code_block, band, records)?;
+
+            // An ROI shift is undone on whole numbers, and timed passes run
+            // apart; every other block decodes straight to samples.
+            if component.roi_shift == 0 && !profile_enabled {
                 let placement = stored_placement(code_block, sub_band);
                 cover_band_block(
-                    &mut storage.coefficients,
-                    &mut storage.tier1_band_columns,
+                    &mut records.coefficients_f32,
+                    &mut records.tier1_band_columns,
                     sub_band,
                     placement,
                 )?;
-                let whole = placement.is_whole(code_block.rect.width(), code_block.rect.height());
-                let stored_stride = sub_band.storage_rect.width();
-                let base_store = &mut storage.coefficients[sub_band.coefficients.clone()];
+                let whole = placement.is_whole(code_block.area.width(), code_block.area.height());
+                let stored_stride = sub_band.stored_area.width();
+                let base_store = &mut records.coefficients_f32[sub_band.coefficients.clone()];
                 // The decoder writes every row and column of the block, so a
                 // block the sub-band stores only part of goes through scratch.
                 let (output, output_stride) = if whole {
@@ -338,82 +329,58 @@ pub(super) fn decode_sub_band_ht_blocks(
                         stored_stride,
                     )
                 } else {
-                    let mut budget = DecodeAllocationBudget::for_storage(storage)?;
+                    let mut budget = DecodeAllocationBudget::for_storage(records)?;
                     (
                         super::placement::zeroed_block_scratch(
-                            &mut tile_ctx.ht_clipped_block_scratch,
-                            code_block.rect.width(),
-                            code_block.rect.height(),
+                            &mut workspace.ht_clipped_block_scratch,
+                            code_block.area.width(),
+                            code_block.area.height(),
                             &mut budget,
                         )?,
-                        code_block.rect.width(),
+                        code_block.area.width(),
                     )
                 };
-                if irreversible_midpoint {
-                    ht_block_decode::decode_prepared_cleanup_to_f32::<true>(
-                        prepared,
-                        code_block,
-                        coded_bitplanes,
-                        header.strict,
-                        output,
-                        output_stride,
-                        dequantization_step,
-                        &mut tile_ctx.ht_block_decode_context,
-                        &mut tile_ctx.debug_counters.ht_phase_stats,
-                    )?;
-                } else {
-                    ht_block_decode::decode_prepared_cleanup_to_f32::<false>(
-                        prepared,
-                        code_block,
-                        coded_bitplanes,
-                        header.strict,
-                        output,
-                        output_stride,
-                        dequantization_step,
-                        &mut tile_ctx.ht_block_decode_context,
-                        &mut tile_ctx.debug_counters.ht_phase_stats,
-                    )?;
-                }
+                workspace.ht_block_decode_context.decode_to_f32(
+                    dequantization_step,
+                    irreversible_midpoint,
+                    output,
+                    output_stride as usize,
+                    &mut workspace.debug_counters.ht_phase_stats,
+                )?;
                 if !whole {
                     placement.copy_from_block(
-                        &tile_ctx.ht_clipped_block_scratch,
-                        code_block.rect.width(),
-                        &mut storage.coefficients[sub_band.coefficients.clone()],
+                        &workspace.ht_clipped_block_scratch,
+                        code_block.area.width(),
+                        &mut records.coefficients_f32[sub_band.coefficients.clone()],
                         stored_stride as usize,
                     )?;
                 }
                 continue;
             }
 
-            ht_block_decode::decode_with_stats(
-                code_block,
-                coded_bitplanes,
-                stripe_causal,
-                &mut tile_ctx.ht_block_decode_context,
-                storage,
-                header.strict,
-                Some(&mut tile_ctx.debug_counters.ht_phase_stats),
+            workspace.ht_block_decode_context.decode(
+                &mut workspace.debug_counters.ht_phase_stats,
                 profile_enabled,
             )?;
 
             let placement = stored_placement(code_block, sub_band);
             cover_band_block(
-                &mut storage.coefficients,
-                &mut storage.tier1_band_columns,
+                &mut records.coefficients_f32,
+                &mut records.tier1_band_columns,
                 sub_band,
                 placement,
             )?;
-            let base_store = &mut storage.coefficients[sub_band.coefficients.clone()];
+            let base_store = &mut records.coefficients_f32[sub_band.coefficients.clone()];
             placement.store_rows(
-                tile_ctx.ht_block_decode_context.coefficient_rows(),
+                workspace.ht_block_decode_context.coefficient_rows(),
                 base_store,
-                sub_band.storage_rect.width() as usize,
+                sub_band.stored_area.width() as usize,
                 |coefficients, out_row| {
                     ht_block_decode::store_coefficient_row(
                         coefficients,
                         out_row,
                         coded_bitplanes,
-                        component_info.roi_shift,
+                        component.roi_shift,
                         irreversible_midpoint,
                         dequantization_step,
                     );

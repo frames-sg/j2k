@@ -6,8 +6,9 @@ use crate::color::{
     native_component_plane_dimensions, DecodedNativeComponents, NativeComponentPlane,
 };
 use crate::error::{DecodingError, Result, ValidationError};
-use crate::j2c::ComponentData;
+use crate::j2c::DecodedComponentPlane;
 use crate::math::{dispatch, Level, Simd};
+use crate::measures::SampleFormat;
 use crate::{checked_decode_byte_len2, native_bytes_per_sample, try_reserve_decode_elements};
 
 use super::Image;
@@ -76,7 +77,7 @@ mod interleave;
 mod rgb;
 mod rows;
 pub(super) use allocation::{try_clone_color_space, NativeOutputBudget};
-pub(crate) use rgb::{direct_rgb_pack_scratch_elements, pack_direct_rgb_native, NativeRgbFormat};
+pub(crate) use rgb::{direct_rgb_pack_scratch_elements, pack_direct_rgb_native, IntegerRgbFormat};
 
 pub(super) struct FusedNativeLastLevel<'a> {
     pub(super) level: crate::j2c::idwt::LastLevel,
@@ -98,7 +99,7 @@ enum GrayNativeLevel<'a> {
 impl Image<'_> {
     pub(super) fn pack_native_component_planes(
         &self,
-        components: &mut [ComponentData],
+        components: &mut [DecodedComponentPlane],
         component_owner_capacity: usize,
         dimensions: (u32, u32),
         retained_baseline_bytes: usize,
@@ -116,19 +117,19 @@ impl Image<'_> {
         budget.include_elements::<NativeComponentPlane>(components.len())?;
         for (component_idx, component) in components.iter().enumerate() {
             let sampling = self.component_plane_sampling_at(component_idx);
-            let bytes_per_sample = native_bytes_per_sample(component.bit_depth)?;
+            let bytes_per_sample = native_bytes_per_sample(component.sample_format.bits)?;
             let sample_count = component
-                .integer_container
+                .samples_i64
                 .as_ref()
-                .map_or(component.container.truncated().len(), Vec::len);
+                .map_or(component.samples_f32.without_padding().len(), Vec::len);
             let capacity = checked_decode_byte_len2(sample_count, bytes_per_sample)?;
             native_component_plane_dimensions(dimensions, sampling, sample_count)?;
             budget.include_elements::<u8>(capacity)?;
         }
-        budget.include_color_space_clone(&self.color_space)?;
+        budget.include_color_space_clone(&self.colour_space)?;
 
-        let color_space = try_clone_color_space(&self.color_space)?;
-        budget.include_color_space_clone_overage(&self.color_space, &color_space)?;
+        let color_space = try_clone_color_space(&self.colour_space)?;
+        budget.include_color_space_clone_overage(&self.colour_space, &color_space)?;
         let mut planes = Vec::new();
         try_reserve_decode_elements(&mut planes, components.len())?;
         budget.include_capacity_overage::<NativeComponentPlane>(
@@ -137,11 +138,11 @@ impl Image<'_> {
         )?;
         for (component_idx, component) in components.iter().enumerate() {
             let sampling = self.component_plane_sampling_at(component_idx);
-            let bytes_per_sample = native_bytes_per_sample(component.bit_depth)?;
+            let bytes_per_sample = native_bytes_per_sample(component.sample_format.bits)?;
             let sample_count = component
-                .integer_container
+                .samples_i64
                 .as_ref()
-                .map_or(component.container.truncated().len(), Vec::len);
+                .map_or(component.samples_f32.without_padding().len(), Vec::len);
             let plane_dimensions =
                 native_component_plane_dimensions(dimensions, sampling, sample_count)?;
             let capacity = checked_decode_byte_len2(sample_count, bytes_per_sample)?;
@@ -164,10 +165,10 @@ impl Image<'_> {
                 return Err(DecodingError::CodeBlockDecodeFailure.into());
             }
             planes.push(NativeComponentPlane {
-                data,
+                bytes: data,
                 dimensions: plane_dimensions,
-                bit_depth: component.bit_depth,
-                signed: component.signed,
+                bit_depth: component.sample_format.bits,
+                signed: component.sample_format.signed,
                 sampling,
                 bytes_per_sample: u8::try_from(bytes_per_sample)
                     .map_err(|_| ValidationError::ImageTooLarge)?,
@@ -184,25 +185,27 @@ impl Image<'_> {
             let [ro, go, bo] = planes.as_mut_slice() else {
                 return Err(DecodingError::IncompletePlaneStore.into());
             };
-            let format = NativeRgbFormat {
-                bit_depth: ro.bit_depth,
-                signed: ro.signed,
-                planar: true,
-                mct,
+            let format = IntegerRgbFormat {
+                sample_format: SampleFormat {
+                    bits: ro.bit_depth,
+                    signed: ro.signed,
+                },
+                separate_planes: true,
+                multiple_component_transformation: mct,
             };
             rgb::pack_native_rgb_components(
                 final_level.level,
-                [&mut r.container, &mut g.container, &mut b.container],
+                [&mut r.samples_f32, &mut g.samples_f32, &mut b.samples_f32],
                 final_level.ll,
                 format,
-                [&mut ro.data, &mut go.data, &mut bo.data],
+                [&mut ro.bytes, &mut go.bytes, &mut bo.bytes],
                 parallel,
             )?;
         }
         let packed = DecodedNativeComponents {
-            dimensions,
-            color_space,
-            has_alpha: self.has_alpha,
+            image_size: dimensions,
+            colour_space: color_space,
+            alpha_present: self.last_channel_alpha,
             planes,
         };
         NativeOutputBudget::validate_component_pack(&packed)?;
@@ -210,7 +213,7 @@ impl Image<'_> {
     }
 
     fn pack_native_component_bytes(
-        component: &ComponentData,
+        component: &DecodedComponentPlane,
         sample_count: usize,
         capacity: usize,
         parallel: bool,
@@ -224,7 +227,7 @@ impl Image<'_> {
             pack_gray_native(
                 GrayNativeLevel::Packed {
                     level: fused.level,
-                    plane: component.container.truncated(),
+                    plane: component.samples_f32.without_padding(),
                     ll: fused.ll,
                 },
                 match fused.transform {
@@ -235,16 +238,16 @@ impl Image<'_> {
                 },
                 fused.scratch,
                 &mut data,
-                component.bit_depth,
-                component.signed,
+                component.sample_format.bits,
+                component.sample_format.signed,
                 parallel,
             )?;
             return Ok(data);
         }
         #[cfg(feature = "parallel")]
         let zeroed_parallel = crate::j2c::idwt::native_pack_uses_pool(sample_count, parallel)
-            && component.integer_container.is_none()
-            && (1..=16).contains(&component.bit_depth)
+            && component.samples_i64.is_none()
+            && (1..=16).contains(&component.sample_format.bits)
             && crate::fresh_decode_buffers_come_zeroed();
         #[cfg(not(feature = "parallel"))]
         let zeroed_parallel = false;
@@ -260,14 +263,14 @@ impl Image<'_> {
                 &mut data,
                 component,
                 0..sample_count,
-                component.bit_depth,
+                component.sample_format.bits,
             );
         } else {
             Self::extend_component_native_sample_bytes(
                 &mut data,
                 component,
                 0..sample_count,
-                component.bit_depth,
+                component.sample_format.bits,
                 parallel,
             );
         }
@@ -293,7 +296,12 @@ impl Image<'_> {
             retained_capacity,
         )?;
         let baseline = super::allocation::combine_retained_bytes(control.baseline(retained)?, 0)?;
-        crate::j2c::validate_region_bitmap_layout(self.codestream, &self.header, baseline, control)
+        crate::j2c::validate_region_bitmap_layout(
+            self.tile_part_bytes,
+            &self.main_header,
+            baseline,
+            control,
+        )
     }
 
     /// Write the samples in `range` of one component into a pre-sized native
@@ -305,14 +313,14 @@ impl Image<'_> {
     )]
     fn write_component_native_sample_bytes_parallel(
         out: &mut [u8],
-        component: &ComponentData,
+        component: &DecodedComponentPlane,
         range: core::ops::Range<usize>,
         bit_depth: u8,
     ) {
-        let samples = &component.container.truncated()[range];
+        let samples = &component.samples_f32.without_padding()[range];
         with_native_converter!(
             bit_depth,
-            component.signed,
+            component.sample_format.signed,
             write_converted_parallel(out, samples),
             _ => {},
         );
@@ -328,25 +336,30 @@ impl Image<'_> {
     )]
     pub(crate) fn extend_component_native_sample_bytes(
         out: &mut Vec<u8>,
-        component: &ComponentData,
+        component: &DecodedComponentPlane,
         range: core::ops::Range<usize>,
         bit_depth: u8,
         parallel: bool,
     ) {
-        if let Some(samples) = component.integer_container.as_ref() {
+        if let Some(samples) = component.samples_i64.as_ref() {
             for &sample in &samples[range] {
-                Self::push_native_i64_sample_bytes(out, sample, bit_depth, component.signed);
+                Self::push_native_i64_sample_bytes(
+                    out,
+                    sample,
+                    bit_depth,
+                    component.sample_format.signed,
+                );
             }
             return;
         }
-        let samples = &component.container.truncated()[range];
+        let samples = &component.samples_f32.without_padding()[range];
         with_native_converter!(
             bit_depth,
-            component.signed,
+            component.sample_format.signed,
             extend_converted(out, samples, parallel),
             _ => {
                 for &sample in samples {
-                    Self::push_native_sample_bytes(out, sample, bit_depth, component.signed);
+                    Self::push_native_sample_bytes(out, sample, bit_depth, component.sample_format.signed);
                 }
             },
         );
@@ -354,18 +367,23 @@ impl Image<'_> {
 
     pub(crate) fn push_component_native_sample_bytes(
         out: &mut Vec<u8>,
-        component: &ComponentData,
+        component: &DecodedComponentPlane,
         index: usize,
         bit_depth: u8,
     ) {
-        if let Some(samples) = component.integer_container.as_ref() {
-            Self::push_native_i64_sample_bytes(out, samples[index], bit_depth, component.signed);
+        if let Some(samples) = component.samples_i64.as_ref() {
+            Self::push_native_i64_sample_bytes(
+                out,
+                samples[index],
+                bit_depth,
+                component.sample_format.signed,
+            );
         } else {
             Self::push_native_sample_bytes(
                 out,
-                component.container.truncated()[index],
+                component.samples_f32.without_padding()[index],
                 bit_depth,
-                component.signed,
+                component.sample_format.signed,
             );
         }
     }
@@ -951,12 +969,15 @@ mod tests {
                             let second = image
                                 .decode_native_components_with_context(&mut context)
                                 .expect("native decode with a reused context");
-                            assert_eq!(second.planes[0].data, first.planes[0].data, "{label}");
+                            assert_eq!(second.planes[0].bytes, first.planes[0].bytes, "{label}");
                             let idwt_samples = context
                                 .tile_decode_context
                                 .debug_counters
                                 .idwt_output_samples;
-                            (second.planes.into_iter().next().unwrap().data, idwt_samples)
+                            (
+                                second.planes.into_iter().next().unwrap().bytes,
+                                idwt_samples,
+                            )
                         };
                         let (staged, staged_idwt_samples) = decode(true);
                         let (fused, fused_idwt_samples) = decode(false);

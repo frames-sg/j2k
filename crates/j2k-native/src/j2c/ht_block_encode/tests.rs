@@ -2,20 +2,14 @@
 
 use alloc::{vec, vec::Vec};
 
+use super::{
+    collect_encode_distribution, ht_worker_allocation, select_tile_code_block_candidates,
+    try_encode_code_block, try_encode_code_block_candidate_sets_with_workspace,
+    try_encode_code_block_set_with_workspace, try_encode_code_block_with_passes,
+    try_encode_code_block_with_passes_in_workspace, HtCandidateRange, HtEncodeWorkspace, HtSet,
+};
 use crate::j2c::coefficient_view::CoefficientBlockView;
-
-use super::cleanup::{
-    convert_nonzero_to_aligned_sign_magnitude_and_max, encode_cleanup_segment,
-    encode_cleanup_segment_from_coefficients,
-};
-use super::distribution::collect_encode_distribution;
-use super::facade::{
-    encode_code_block, encode_code_block_view, encode_code_block_with_passes,
-    select_tile_code_block_candidates, try_encode_code_block_candidate_sets_with_workspace,
-    try_encode_code_block_set_with_workspace, try_encode_code_block_with_passes_in_workspace,
-    HtCandidateRange,
-};
-use super::workspace::HtEncodeWorkspace;
+use crate::measures::{Dimensions, HtSegmentLengths};
 
 #[test]
 fn reusable_workspace_is_byte_exact_across_shrinking_and_growing_blocks() {
@@ -29,14 +23,14 @@ fn reusable_workspace_is_byte_exact_across_shrinking_and_growing_blocks() {
         })
         .collect::<Vec<_>>();
     let small = [0, 3, -2, 1];
-    let mut workspace = HtEncodeWorkspace::try_new().expect("HT workspace allocation");
+    let mut workspace = HtEncodeWorkspace::new();
 
     for (coefficients, width, height) in [
         (large.as_slice(), 64, 64),
         (small.as_slice(), 2, 2),
         (large.as_slice(), 64, 64),
     ] {
-        let expected = encode_code_block_with_passes(coefficients, width, height, 10, 1)
+        let expected = try_encode_code_block_with_passes(coefficients, width, height, 10, 1)
             .expect("fresh-workspace encode");
         let actual = try_encode_code_block_with_passes_in_workspace(
             coefficients,
@@ -48,11 +42,11 @@ fn reusable_workspace_is_byte_exact_across_shrinking_and_growing_blocks() {
             &mut workspace,
         )
         .expect("reused-workspace encode");
-        assert_eq!(actual.data, expected.data);
-        assert_eq!(actual.num_coding_passes, expected.num_coding_passes);
-        assert_eq!(actual.num_zero_bitplanes, expected.num_zero_bitplanes);
-        assert_eq!(actual.ht_cleanup_length, expected.ht_cleanup_length);
-        assert_eq!(actual.ht_refinement_length, expected.ht_refinement_length);
+        assert_eq!(actual.bytes, expected.bytes);
+        assert_eq!(actual.pass_count, expected.pass_count);
+        assert_eq!(actual.zero_bit_planes, expected.zero_bit_planes);
+        assert_eq!(actual.ht_lengths.cleanup, expected.ht_lengths.cleanup);
+        assert_eq!(actual.ht_lengths.refinement, expected.ht_lengths.refinement);
     }
 }
 
@@ -81,7 +75,7 @@ fn ht_strided_block_is_byte_exact_for_cleanup_and_refinement_passes() {
         .expect("valid strided HT block");
 
     for coding_passes in [1, 3] {
-        let expected = encode_code_block_with_passes(
+        let expected = try_encode_code_block_with_passes(
             &contiguous,
             u32::try_from(WIDTH).expect("test width fits u32"),
             u32::try_from(HEIGHT).expect("test height fits u32"),
@@ -89,13 +83,16 @@ fn ht_strided_block_is_byte_exact_for_cleanup_and_refinement_passes() {
             coding_passes,
         )
         .expect("contiguous HT encode");
-        let actual = encode_code_block_view(view, 10, coding_passes).expect("strided HT encode");
+        let mut workspace = HtEncodeWorkspace::new();
+        let actual = HtSet::finest(10, coding_passes)
+            .encode(view, None, false, &mut workspace)
+            .expect("strided HT encode");
 
-        assert_eq!(actual.data, expected.data);
-        assert_eq!(actual.num_coding_passes, expected.num_coding_passes);
-        assert_eq!(actual.num_zero_bitplanes, expected.num_zero_bitplanes);
-        assert_eq!(actual.ht_cleanup_length, expected.ht_cleanup_length);
-        assert_eq!(actual.ht_refinement_length, expected.ht_refinement_length);
+        assert_eq!(actual.bytes, expected.bytes);
+        assert_eq!(actual.pass_count, expected.pass_count);
+        assert_eq!(actual.zero_bit_planes, expected.zero_bit_planes);
+        assert_eq!(actual.ht_lengths.cleanup, expected.ht_lengths.cleanup);
+        assert_eq!(actual.ht_lengths.refinement, expected.ht_lengths.refinement);
     }
 }
 
@@ -108,19 +105,19 @@ fn refinement_round_trip(
     passes: u8,
 ) -> (Vec<u8>, Vec<f32>) {
     const BITPLANES: u8 = 5;
-    let encoded = encode_code_block_with_passes(coefficients, width, height, BITPLANES, passes)
+    let encoded = try_encode_code_block_with_passes(coefficients, width, height, BITPLANES, passes)
         .expect("HT refinement encode");
     let mut decoded = vec![0.0; coefficients.len()];
     crate::decode_ht_code_block_scalar(
         crate::HtCodeBlockDecodeJob {
-            data: &encoded.data,
-            cleanup_length: encoded.ht_cleanup_length,
-            refinement_length: encoded.ht_refinement_length,
+            data: &encoded.bytes,
+            cleanup_length: encoded.ht_lengths.cleanup,
+            refinement_length: encoded.ht_lengths.refinement,
             width,
             height,
             output_stride: width as usize,
-            missing_bit_planes: encoded.num_zero_bitplanes,
-            number_of_coding_passes: encoded.num_coding_passes,
+            missing_bit_planes: encoded.zero_bit_planes,
+            number_of_coding_passes: encoded.pass_count,
             num_bitplanes: BITPLANES,
             roi_shift: 0,
             stripe_causal: false,
@@ -130,7 +127,7 @@ fn refinement_round_trip(
         &mut decoded,
     )
     .expect("HT refinement decode");
-    let refinement = encoded.data[encoded.ht_cleanup_length as usize..].to_vec();
+    let refinement = encoded.bytes[encoded.ht_lengths.cleanup as usize..].to_vec();
     (refinement, decoded)
 }
 
@@ -182,24 +179,6 @@ fn sigprop_reads_the_stripe_above_for_every_column_group() {
 }
 
 #[test]
-fn test_convert_to_aligned_sign_magnitude() {
-    let (aligned, _) = convert_nonzero_to_aligned_sign_magnitude_and_max(&[0, 1, -2, 3], 2)
-        .expect("non-zero block");
-    assert_eq!(aligned, vec![0, 0x2000_0000, 0xC000_0000, 0x6000_0000]);
-}
-
-#[test]
-fn aligned_sign_magnitude_conversion_reports_max_and_skips_all_zero_blocks() {
-    assert!(convert_nonzero_to_aligned_sign_magnitude_and_max(&[0, 0, 0], 5).is_none());
-
-    let (aligned, max_magnitude) =
-        convert_nonzero_to_aligned_sign_magnitude_and_max(&[0, 1, -2, 3], 2)
-            .expect("non-zero block");
-    assert_eq!(max_magnitude, 3);
-    assert_eq!(aligned, vec![0, 0x2000_0000, 0xC000_0000, 0x6000_0000]);
-}
-
-#[test]
 fn all_zero_distribution_input_remains_a_zero_distribution() {
     for bitplanes in [0, 1] {
         let distribution = collect_encode_distribution(&[0], 1, 1, bitplanes)
@@ -217,43 +196,12 @@ fn maximum_axis_code_blocks_encode_without_marker_row_overflow() {
         coefficients[0] = 3;
         let last = coefficients.len() - 1;
         coefficients[last] = -2;
-        let encoded = encode_code_block_with_passes(&coefficients, width, height, 2, 3)
+        let encoded = try_encode_code_block_with_passes(&coefficients, width, height, 2, 3)
             .expect("maximum-axis HT block encodes");
-        assert_eq!(encoded.num_coding_passes, 3);
-        assert!(encoded.ht_cleanup_length > 0);
-        assert!(encoded.data.len() <= encoded.data.capacity());
+        assert_eq!(encoded.pass_count, 3);
+        assert!(encoded.ht_lengths.cleanup > 0);
+        assert!(encoded.bytes.len() <= encoded.bytes.capacity());
     }
-}
-
-#[test]
-fn cleanup_segment_from_i32_coefficients_matches_preconverted_path() {
-    let coefficients: Vec<i32> = (0..64)
-        .map(|index| match index % 5 {
-            0 => 0,
-            1 => index * 3,
-            2 => -(index * 2),
-            3 => 7 - index,
-            _ => index / 2,
-        })
-        .collect();
-    let total_bitplanes = 10;
-    let missing_msbs = total_bitplanes - 1;
-    let (aligned, _) =
-        convert_nonzero_to_aligned_sign_magnitude_and_max(&coefficients, total_bitplanes)
-            .expect("non-zero block");
-
-    let expected =
-        encode_cleanup_segment(&aligned, missing_msbs, 8, 8).expect("preconverted encode");
-    let actual = encode_cleanup_segment_from_coefficients(
-        &coefficients,
-        missing_msbs,
-        8,
-        8,
-        total_bitplanes,
-    )
-    .expect("i32 encode");
-
-    assert_eq!(actual, expected);
 }
 
 #[test]
@@ -354,16 +302,16 @@ fn ht_cleanup_encode_distribution_report() {
 
 #[test]
 fn test_encode_cleanup_only_nonzero_block() {
-    let encoded = encode_code_block(&[1], 1, 1, 5).expect("encode HT block");
-    assert_eq!(encoded.num_coding_passes, 1);
-    assert_eq!(encoded.num_zero_bitplanes, 4);
-    assert!(encoded.data.len() >= 2);
+    let encoded = try_encode_code_block(&[1], 1, 1, 5).expect("encode HT block");
+    assert_eq!(encoded.pass_count, 1);
+    assert_eq!(encoded.zero_bit_planes, 4);
+    assert!(encoded.bytes.len() >= 2);
 }
 
 #[test]
 fn explicit_cleanup_bitplane_selects_the_requested_ht_set() {
     let coefficients = [0, 7, -6, 3];
-    let mut workspace = HtEncodeWorkspace::try_new().expect("HT workspace allocation");
+    let mut workspace = HtEncodeWorkspace::new();
 
     let coarse =
         try_encode_code_block_set_with_workspace(&coefficients, 2, 2, 8, 2, 3, &mut workspace)
@@ -372,26 +320,26 @@ fn explicit_cleanup_bitplane_selects_the_requested_ht_set() {
         try_encode_code_block_set_with_workspace(&coefficients, 2, 2, 8, 1, 3, &mut workspace)
             .expect("encode p=1 HT set");
 
-    assert_eq!(coarse.num_zero_bitplanes, 5);
-    assert_eq!(fine.num_zero_bitplanes, 6);
-    assert_eq!(coarse.num_coding_passes, 3);
-    assert_eq!(fine.num_coding_passes, 3);
+    assert_eq!(coarse.zero_bit_planes, 5);
+    assert_eq!(fine.zero_bit_planes, 6);
+    assert_eq!(coarse.pass_count, 3);
+    assert_eq!(fine.pass_count, 3);
     assert_eq!(
-        coarse.ht_sigprop_length + coarse.ht_magref_length,
-        coarse.ht_refinement_length
+        coarse.sig_prop_length + coarse.mag_ref_length,
+        coarse.ht_lengths.refinement
     );
     assert_eq!(
-        fine.ht_sigprop_length + fine.ht_magref_length,
-        fine.ht_refinement_length
+        fine.sig_prop_length + fine.mag_ref_length,
+        fine.ht_lengths.refinement
     );
-    assert!(coarse.ht_distortion_deltas.iter().all(|delta| *delta > 0.0));
-    assert!(fine.ht_distortion_deltas.iter().all(|delta| *delta > 0.0));
-    assert_ne!(coarse.data, fine.data);
+    assert!(coarse.error_reductions.iter().all(|delta| *delta > 0.0));
+    assert!(fine.error_reductions.iter().all(|delta| *delta > 0.0));
+    assert_ne!(coarse.bytes, fine.bytes);
 }
 
 #[test]
 fn explicit_cleanup_bitplane_rejects_impossible_refinement() {
-    let mut workspace = HtEncodeWorkspace::try_new().expect("HT workspace allocation");
+    let mut workspace = HtEncodeWorkspace::new();
     for bitplanes in [0, 1] {
         let error =
             try_encode_code_block_set_with_workspace(&[0], 1, 1, bitplanes, 0, 2, &mut workspace)
@@ -402,16 +350,16 @@ fn explicit_cleanup_bitplane_rejects_impossible_refinement() {
 
 #[test]
 fn zero_bitplane_candidates_are_empty_and_reject_nonzero_coefficients() {
-    let mut workspace = HtEncodeWorkspace::try_new().expect("HT workspace allocation");
+    let mut workspace = HtEncodeWorkspace::new();
     let candidates =
         try_encode_code_block_candidate_sets_with_workspace(&[0; 4], 2, 2, 0, &mut workspace)
             .expect("an all-zero subband needs no coded bitplanes");
     assert_eq!(candidates.len(), 1);
-    assert_eq!(candidates[0].data, [] as [u8; 0]);
-    assert_eq!(candidates[0].num_coding_passes, 0);
-    assert_eq!(candidates[0].num_zero_bitplanes, 0);
-    assert_eq!(candidates[0].ht_cleanup_length, 0);
-    assert_eq!(candidates[0].ht_refinement_length, 0);
+    assert_eq!(candidates[0].bytes, [] as [u8; 0]);
+    assert_eq!(candidates[0].pass_count, 0);
+    assert_eq!(candidates[0].zero_bit_planes, 0);
+    assert_eq!(candidates[0].ht_lengths.cleanup, 0);
+    assert_eq!(candidates[0].ht_lengths.refinement, 0);
     assert_eq!(
         try_encode_code_block_candidate_sets_with_workspace(&[0, 1, 0, 0], 2, 2, 0, &mut workspace)
             .unwrap_err(),
@@ -424,18 +372,16 @@ fn zero_bitplane_candidates_are_empty_and_reject_nonzero_coefficients() {
 #[test]
 fn bounded_candidate_generation_produces_two_consecutive_ht_sets() {
     let coefficients = [0, 7, -6, 3];
-    let mut workspace = HtEncodeWorkspace::try_new().expect("HT workspace allocation");
+    let mut workspace = HtEncodeWorkspace::new();
 
     let candidates =
         try_encode_code_block_candidate_sets_with_workspace(&coefficients, 2, 2, 8, &mut workspace)
             .expect("encode bounded HT candidates");
 
     assert_eq!(candidates.len(), 2);
-    assert_eq!(candidates[0].num_zero_bitplanes, 5);
-    assert_eq!(candidates[1].num_zero_bitplanes, 6);
-    assert!(candidates
-        .iter()
-        .all(|candidate| candidate.num_coding_passes == 3));
+    assert_eq!(candidates[0].zero_bit_planes, 5);
+    assert_eq!(candidates[1].zero_bit_planes, 6);
+    assert!(candidates.iter().all(|candidate| candidate.pass_count == 3));
 }
 
 #[test]
@@ -453,9 +399,9 @@ fn tile_candidate_selection_spends_the_shared_budget_on_the_best_block() {
         .expect("tile candidate selection");
 
     assert_eq!(selected[0].candidate_index, 0);
-    assert_eq!(selected[0].num_coding_passes, 1);
+    assert_eq!(selected[0].pass_count, 1);
     assert_eq!(selected[1].candidate_index, 1);
-    assert_eq!(selected[1].num_coding_passes, 2);
+    assert_eq!(selected[1].pass_count, 2);
 }
 
 #[test]
@@ -470,7 +416,7 @@ fn tile_candidate_hull_can_switch_to_a_better_alternate_set() {
         .expect("tile candidate selection");
 
     assert_eq!(selected[0].candidate_index, 1);
-    assert_eq!(selected[0].num_coding_passes, 1);
+    assert_eq!(selected[0].pass_count, 1);
 }
 
 #[test]
@@ -485,25 +431,165 @@ fn tile_candidate_selection_keeps_the_cheapest_cleanup_when_under_budget() {
         .expect("tile candidate selection");
 
     assert_eq!(selected[0].candidate_index, 0);
-    assert_eq!(selected[0].num_coding_passes, 1);
+    assert_eq!(selected[0].pass_count, 1);
 }
 
 fn synthetic_candidate(
     cleanup_length: u32,
     refinement_length: u32,
     distortion: [f64; 3],
-) -> crate::j2c::bitplane_encode::EncodedCodeBlock {
+) -> crate::j2c::bitplane_encode::EncodedBlock {
     let sigprop_length = refinement_length.min(1);
     let magref_length = refinement_length - sigprop_length;
-    let num_coding_passes = 1 + u8::from(sigprop_length != 0) + u8::from(magref_length != 0);
-    crate::j2c::bitplane_encode::EncodedCodeBlock {
-        data: vec![0; (cleanup_length + refinement_length) as usize],
-        num_coding_passes,
-        num_zero_bitplanes: 0,
-        ht_cleanup_length: cleanup_length,
-        ht_refinement_length: refinement_length,
-        ht_sigprop_length: sigprop_length,
-        ht_magref_length: magref_length,
-        ht_distortion_deltas: distortion,
+    let pass_count = 1 + u8::from(sigprop_length != 0) + u8::from(magref_length != 0);
+    crate::j2c::bitplane_encode::EncodedBlock {
+        bytes: vec![0; (cleanup_length + refinement_length) as usize],
+        pass_count,
+        zero_bit_planes: 0,
+        ht_lengths: HtSegmentLengths {
+            cleanup: cleanup_length,
+            refinement: refinement_length,
+        },
+        sig_prop_length: sigprop_length,
+        mag_ref_length: magref_length,
+        error_reductions: distortion,
+    }
+}
+
+/// Noise with as many bits as there are bit-planes, the longest that a block
+/// can get, stays within what the encoder accounts for.
+#[test]
+fn coded_blocks_stay_within_their_allocation() {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for (width, height) in [
+        (1, 1),
+        (3, 1),
+        (1, 5),
+        (7, 9),
+        (64, 64),
+        (1024, 4),
+        (4, 1024),
+    ] {
+        for total_bitplanes in [1_u8, 2, 8, 24, 31] {
+            for style in 0..3 {
+                let samples: Vec<i32> = (0..width * height)
+                    .map(|_| {
+                        let word = next();
+                        let mask = (1_u64 << total_bitplanes) - 1;
+                        let magnitude = match style {
+                            0 => word & mask,
+                            1 => mask,
+                            _ => (word & mask) | 1 << (total_bitplanes - 1),
+                        };
+                        let magnitude = i32::try_from(magnitude).expect("31 bits fit");
+                        if word >> 63 == 0 {
+                            magnitude
+                        } else {
+                            -magnitude
+                        }
+                    })
+                    .collect();
+                for passes in 1..=if total_bitplanes > 1 { 3 } else { 1 } {
+                    let encoded = try_encode_code_block_with_passes(
+                        &samples,
+                        width,
+                        height,
+                        total_bitplanes,
+                        passes,
+                    )
+                    .expect("encode noise");
+                    let allocation = ht_worker_allocation(width as usize, height as usize, passes)
+                        .expect("allocation");
+                    assert!(
+                        encoded.bytes.len() <= allocation.output_bytes,
+                        "{width}x{height}, {total_bitplanes} bit-planes, {passes} passes: {}",
+                        encoded.bytes.len()
+                    );
+                }
+            }
+        }
+    }
+    assert!(ht_worker_allocation(1, 1, 0).is_err());
+    assert!(ht_worker_allocation(1, 1, 4).is_err());
+}
+
+/// Even samples leave nothing for the refinement passes to say. The block
+/// still has as many passes as were asked for.
+#[test]
+fn refinement_without_content_is_short() {
+    let samples: Vec<i32> = (0..256).map(|index| (index * 37 % 101 - 50) * 2).collect();
+    for total_bitplanes in [8, 31] {
+        let coded = |passes| {
+            try_encode_code_block_with_passes(&samples, 16, 16, total_bitplanes, passes)
+                .expect("encode")
+        };
+        let sigprop = coded(2);
+        let (cleanup, refinement) = sigprop.bytes.split_at(sigprop.ht_lengths.cleanup as usize);
+        assert_eq!(sigprop.pass_count, 2);
+        assert_eq!(sigprop.zero_bit_planes, total_bitplanes - 2);
+        assert_eq!(refinement, [0]);
+        assert_eq!(
+            (sigprop.ht_lengths.refinement, sigprop.sig_prop_length),
+            (1, 1)
+        );
+
+        let magref = coded(3);
+        assert_eq!(magref.pass_count, 3);
+        assert_eq!(magref.bytes[..cleanup.len()], *cleanup);
+    }
+}
+
+/// Encoder and decoder have to agree on which samples the refinement passes
+/// code. With three passes down to bit-plane 0, every sample decodes to its own
+/// value, but for a lone 1 or -1 that no pass codes. That one becomes 0.
+#[test]
+fn refinement_passes_code_the_samples_that_the_decoder_expects() {
+    // Few samples above 1, so that it matters which of the others have a
+    // significant neighbour.
+    let sample = |seed: u32, every: u32, index: u32| {
+        let hash = (index + 4099 * seed).wrapping_mul(0x9E37_79B1);
+        let hash = (hash ^ hash >> 15).wrapping_mul(0x85EB_CA77) >> 16;
+        let limit = if index.is_multiple_of(every) { 100 } else { 2 };
+        (hash % (2 * limit - 1)).cast_signed() - (limit - 1).cast_signed()
+    };
+    for (width, height) in [(6_u32, 4_u32), (8, 8), (9, 13), (16, 5), (33, 31), (64, 64)] {
+        for (seed, every) in (0..40).flat_map(|seed| [(seed, 7), (seed, 9), (seed, 31)]) {
+            let samples: Vec<i32> = (0..width * height)
+                .map(|index| sample(seed, every, index))
+                .collect();
+            let encoded =
+                try_encode_code_block_with_passes(&samples, width, height, 8, 3).expect("encode");
+            let mut words = vec![0; samples.len()];
+            let block = crate::j2c::ht_block_decode::HtBlockToDecode {
+                segments: crate::j2c::ht_block_decode::HtCodeBlockSegments::from_combined_payload(
+                    &encoded.bytes,
+                    encoded.ht_lengths.cleanup,
+                    encoded.ht_lengths.refinement,
+                )
+                .expect("both segments"),
+                size: Dimensions { width, height },
+                zero_bit_planes: encoded.zero_bit_planes,
+                magnitude_bit_planes: 8,
+                pass_count: encoded.pass_count,
+                vertically_causal: false,
+                damage_is_error: true,
+            };
+            crate::j2c::ht_block_decode::HtBlockDecoder::new()
+                .decode(&block, &mut words, width as usize)
+                .expect("decode");
+            for (index, (&sample, &word)) in samples.iter().zip(&words).enumerate() {
+                let decoded = crate::j2c::ht_block_decode::coefficient_to_i32(word, 8);
+                assert!(
+                    decoded == sample || decoded == 0 && sample.abs() == 1,
+                    "{width}x{height}, sample {index}: {sample} became {decoded}"
+                );
+            }
+        }
     }
 }

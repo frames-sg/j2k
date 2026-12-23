@@ -5,7 +5,7 @@
 
 use alloc::vec::Vec;
 
-use crate::j2c::ComponentData;
+use crate::j2c::DecodedComponentPlane;
 use crate::math::{dispatch, Level, Simd};
 
 use super::Image;
@@ -28,7 +28,7 @@ impl Image<'_> {
     )]
     pub(crate) fn extend_interleaved_native_sample_bytes(
         out: &mut Vec<u8>,
-        components: &[ComponentData],
+        components: &[DecodedComponentPlane],
         pixel_count: usize,
         bit_depth: u8,
         parallel: bool,
@@ -47,7 +47,7 @@ impl Image<'_> {
         let planes = &planes[..components.len()];
         with_native_converter!(
             bit_depth,
-            components[0].signed,
+            components[0].sample_format.signed,
             interleave_converted(out, planes, parallel),
             _ => push_each(out),
         );
@@ -56,17 +56,19 @@ impl Image<'_> {
 
 /// The first `pixel_count` samples of each component, when there are two
 /// to four `f32` components of one signedness.
-fn float_planes(components: &[ComponentData], pixel_count: usize) -> Option<[&[f32]; 4]> {
+fn float_planes(components: &[DecodedComponentPlane], pixel_count: usize) -> Option<[&[f32]; 4]> {
     let first = components.first()?;
     if !(2..=4).contains(&components.len()) {
         return None;
     }
     let mut planes: [&[f32]; 4] = [&[]; 4];
     for (plane, component) in planes.iter_mut().zip(components) {
-        if component.integer_container.is_some() || component.signed != first.signed {
+        if component.samples_i64.is_some()
+            || component.sample_format.signed != first.sample_format.signed
+        {
             return None;
         }
-        *plane = component.container.truncated().get(..pixel_count)?;
+        *plane = component.samples_f32.without_padding().get(..pixel_count)?;
     }
     Some(planes)
 }
@@ -135,11 +137,12 @@ pub(super) fn interleave_block<S: Simd, const N: usize>(
 
 #[cfg(test)]
 mod tests {
+    use crate::measures::SampleFormat;
     use alloc::vec::Vec;
 
     use crate::image::Image;
-    use crate::j2c::ComponentData;
-    use crate::math::{SimdBuffer, SIMD_WIDTH};
+    use crate::j2c::DecodedComponentPlane;
+    use crate::math::{PaddedSamples, SIMD_WIDTH};
 
     /// Samples around the bounds and rounding ties of 1 to 16 bits.
     #[expect(clippy::cast_precision_loss, reason = "test values fit f32 exactly")]
@@ -162,15 +165,17 @@ mod tests {
             for bit_depth in [1, 4, 8, 9, 12, 16, 17] {
                 for signed in [false, true] {
                     for parallel in [false, true] {
-                        let planes: Vec<ComponentData> = (0..components)
+                        let planes: Vec<DecodedComponentPlane> = (0..components)
                             .map(|component| {
                                 let mut samples = base.clone();
                                 samples.rotate_left(component * 7);
-                                ComponentData {
-                                    container: SimdBuffer::<SIMD_WIDTH>::new(samples),
-                                    integer_container: None,
-                                    bit_depth,
-                                    signed,
+                                DecodedComponentPlane {
+                                    samples_f32: PaddedSamples::<SIMD_WIDTH>::new(samples),
+                                    samples_i64: None,
+                                    sample_format: SampleFormat {
+                                        bits: bit_depth,
+                                        signed,
+                                    },
                                 }
                             })
                             .collect();

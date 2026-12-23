@@ -1,25 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! ICC profile validation, ownership, and color-space resolution.
+//! Copies of ICC profiles for the caller, within the decode's memory limit.
 
 use alloc::vec::Vec;
 
-use super::ColorSpace;
-use crate::jp2::icc::ICCMetadata;
 use crate::{try_reserve_decode_elements, Result, ValidationError, DEFAULT_MAX_DECODE_BYTES};
-
-pub(super) fn resolve_icc_color_space(
-    profile: &[u8],
-    retained_container_bytes: usize,
-) -> Result<Option<ColorSpace>> {
-    let Some(metadata) = ICCMetadata::from_data(profile) else {
-        return Ok(None);
-    };
-    Ok(Some(ColorSpace::Icc {
-        profile: try_clone_color_profile(profile, retained_container_bytes)?,
-        num_channels: u16::from(metadata.color_space.num_components()),
-    }))
-}
 
 pub(super) fn try_clone_color_profile(profile: &[u8], retained_bytes: usize) -> Result<Vec<u8>> {
     checked_color_profile_peak(retained_bytes, profile.len(), DEFAULT_MAX_DECODE_BYTES)?;

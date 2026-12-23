@@ -15,9 +15,9 @@ use super::super::{
 };
 
 pub(in crate::j2c::encode) fn finalize_multitile_codestream(
-    params: &codestream_write::EncodeParams,
+    params: &codestream_write::CodestreamHeaderValues,
     tile_bodies: &Vec<EncodedTilePart>,
-    quant_params: &[(u16, u16)],
+    step_sizes: &[(u16, u16)],
     planning_bytes: usize,
     session: &NativeEncodeSession<'_>,
 ) -> NativeEncodePipelineResult<Vec<u8>> {
@@ -28,7 +28,7 @@ pub(in crate::j2c::encode) fn finalize_multitile_codestream(
     let accounted = codestream_write::write_codestream_tiles_accounted_with_peak_check(
         params,
         &tile_parts,
-        quant_params,
+        step_sizes,
         |writer_peak_bytes| {
             session
                 .checked_phase(
@@ -51,7 +51,7 @@ pub(in crate::j2c::encode) fn finalize_multitile_codestream(
 }
 
 fn finalization_base_bytes(
-    params: &codestream_write::EncodeParams,
+    params: &codestream_write::CodestreamHeaderValues,
     tile_bodies: &Vec<EncodedTilePart>,
     planning_bytes: usize,
 ) -> NativeEncodePipelineResult<usize> {
@@ -71,12 +71,12 @@ fn finalization_base_bytes(
 }
 
 fn validate_multitile_packet_headers(
-    params: &codestream_write::EncodeParams,
+    params: &codestream_write::CodestreamHeaderValues,
     tile_bodies: &[EncodedTilePart],
     base_bytes: usize,
     session: &NativeEncodeSession<'_>,
 ) -> NativeEncodePipelineResult<()> {
-    if !params.write_ppm && !params.write_ppt {
+    if !params.markers.ppm && !params.markers.ppt {
         return Ok(());
     }
     let requested_bytes =
@@ -106,7 +106,7 @@ fn validate_multitile_packet_headers(
         checked_add_bytes(base_bytes, actual_bytes, "multi-tile packet-header views")?,
         "multi-tile packet-header views",
     )?;
-    validate_packet_header_marker_payloads(params.write_ppm, params.write_ppt, &header_views)?;
+    validate_packet_header_marker_payloads(params.markers.ppm, params.markers.ppt, &header_views)?;
     Ok(())
 }
 

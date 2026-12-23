@@ -9,8 +9,8 @@ use super::{
     NativeEncodePipelineResult, NativeEncodeSession, PreparedCodeBlockCoefficients,
     PreparedEncodeCodeBlock, PreparedEncodeSubband, PreparedResolutionPacket,
 };
-use crate::j2c::bitplane_encode::EncodedCodeBlockWithSegments;
-use crate::j2c::packet_encode::{CodeBlockPacketData, ResolutionPacket, SubbandPrecinct};
+use crate::j2c::bitplane_encode::EncodedPart1Block;
+use crate::j2c::packet_encode::{PacketCodeBlock, PacketContents, PacketSubBand};
 use crate::{EncodeResult, EncodedHtJ2kCodeBlock, EncodedJ2kCodeBlock};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -137,21 +137,21 @@ fn add_subbands(
 }
 
 pub(super) fn resolution_packet_ownership(
-    packets: &[ResolutionPacket],
+    packets: &[PacketContents],
     capacity: usize,
 ) -> EncodeResult<usize> {
     let mut bytes =
-        checked_element_bytes::<ResolutionPacket>(capacity, "encoded resolution packet owners")?;
+        checked_element_bytes::<PacketContents>(capacity, "encoded resolution packet owners")?;
     for packet in packets {
         bytes = checked_add_bytes(
             bytes,
-            checked_element_bytes::<SubbandPrecinct>(
-                packet.subbands.capacity(),
+            checked_element_bytes::<PacketSubBand>(
+                packet.sub_bands.capacity(),
                 "encoded subband owners",
             )?,
             "encoded subband owners",
         )?;
-        for subband in &packet.subbands {
+        for subband in &packet.sub_bands {
             add_subband_precinct_ownership(&mut bytes, subband)?;
         }
     }
@@ -159,34 +159,31 @@ pub(super) fn resolution_packet_ownership(
 }
 
 pub(super) fn subband_precincts_ownership(
-    subbands: &[SubbandPrecinct],
+    subbands: &[PacketSubBand],
     capacity: usize,
 ) -> EncodeResult<usize> {
-    let mut bytes = checked_element_bytes::<SubbandPrecinct>(capacity, "encoded subband owners")?;
+    let mut bytes = checked_element_bytes::<PacketSubBand>(capacity, "encoded subband owners")?;
     for subband in subbands {
         add_subband_precinct_ownership(&mut bytes, subband)?;
     }
     Ok(bytes)
 }
 
-fn add_subband_precinct_ownership(
-    bytes: &mut usize,
-    subband: &SubbandPrecinct,
-) -> EncodeResult<()> {
+fn add_subband_precinct_ownership(bytes: &mut usize, subband: &PacketSubBand) -> EncodeResult<()> {
     *bytes = checked_add_bytes(
         *bytes,
-        checked_element_bytes::<CodeBlockPacketData>(
+        checked_element_bytes::<PacketCodeBlock>(
             subband.code_blocks.capacity(),
             "encoded packet code-block owners",
         )?,
         "encoded packet code-block owners",
     )?;
     for block in &subband.code_blocks {
-        *bytes = checked_add_bytes(*bytes, block.data.capacity(), "Tier-1 packet payload")?;
+        *bytes = checked_add_bytes(*bytes, block.bytes.capacity(), "Tier-1 packet payload")?;
         *bytes = checked_add_bytes(
             *bytes,
             checked_element_bytes::<u32>(
-                block.classic_segment_lengths.capacity(),
+                block.segment_lengths.capacity(),
                 "classic segment-length metadata",
             )?,
             "classic segment-length metadata",
@@ -195,13 +192,11 @@ fn add_subband_precinct_ownership(
     Ok(())
 }
 
-pub(super) fn segmented_block_ownership(
-    block: &EncodedCodeBlockWithSegments,
-) -> EncodeResult<usize> {
+pub(super) fn segmented_block_ownership(block: &EncodedPart1Block) -> EncodeResult<usize> {
     checked_sum(
         [
-            block.data.capacity(),
-            checked_element_bytes::<crate::j2c::bitplane_encode::EncodedCodeBlockSegment>(
+            block.bytes.capacity(),
+            checked_element_bytes::<crate::j2c::bitplane_encode::EncodedPart1Segment>(
                 block.segments.capacity(),
                 "classic Tier-1 segment metadata",
             )?,

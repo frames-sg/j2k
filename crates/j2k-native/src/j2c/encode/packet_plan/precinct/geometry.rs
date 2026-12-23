@@ -3,11 +3,12 @@
 //! Checked JPEG 2000 resolution/subband precinct geometry.
 
 use super::super::super::{
-    BlockCodingMode, NativeEncodePipelineError, NativeEncodePipelineResult, PreparedEncodeSubband,
-    PreparedResolutionPacket, SubBandType,
+    NativeEncodePipelineError, NativeEncodePipelineResult, PreparedEncodeSubband,
+    PreparedResolutionPacket, SubBandKind,
 };
 
 mod block_mapping;
+use crate::measures::BlockCoder;
 pub(super) use block_mapping::{precinct_index_for_block, precinct_subband_geometry};
 
 #[derive(Clone, Copy)]
@@ -50,9 +51,9 @@ pub(super) struct PreparedSubbandShape {
     pub(super) code_block_vertical_span: u32,
     horizontal_span: u32,
     vertical_span: u32,
-    pub(super) sub_band_type: SubBandType,
+    pub(super) sub_band_kind: SubBandKind,
     pub(super) total_bitplanes: u8,
-    pub(super) block_coding_mode: BlockCodingMode,
+    pub(super) block_coding_mode: BlockCoder,
     pub(super) ht_target_coding_passes: u8,
 }
 
@@ -60,13 +61,13 @@ impl From<&PreparedEncodeSubband> for PreparedSubbandShape {
     fn from(subband: &PreparedEncodeSubband) -> Self {
         Self {
             origin: subband.origin,
-            block_columns: subband.num_cbs_x,
-            block_rows: subband.num_cbs_y,
+            block_columns: subband.blocks_across,
+            block_rows: subband.blocks_down,
             code_block_horizontal_span: subband.code_block_width,
             code_block_vertical_span: subband.code_block_height,
             horizontal_span: subband.width,
             vertical_span: subband.height,
-            sub_band_type: subband.sub_band_type,
+            sub_band_kind: subband.sub_band_kind,
             total_bitplanes: subband.total_bitplanes,
             block_coding_mode: subband.block_coding_mode,
             ht_target_coding_passes: subband.ht_target_coding_passes,
@@ -114,7 +115,7 @@ pub(super) fn component_bounds(
 pub(super) fn component_split_packet_count(
     packets: &[PreparedResolutionPacket],
     bounds: j2k_types::J2kRect,
-    num_decomposition_levels: u8,
+    decomposition_levels: u8,
     precinct_exponents: &[(u8, u8)],
 ) -> NativeEncodePipelineResult<usize> {
     packets.iter().try_fold(0usize, |count, packet| {
@@ -122,7 +123,7 @@ pub(super) fn component_split_packet_count(
             precinct_exponents_for_resolution(precinct_exponents, packet.resolution)?;
         let grid = resolution_precinct_grid(
             bounds,
-            num_decomposition_levels,
+            decomposition_levels,
             packet.resolution,
             horizontal_exponent,
             vertical_exponent,
@@ -199,12 +200,12 @@ pub(super) fn precinct_exponents_for_resolution(
 /// Partition absolute resolution bounds on the zero-anchored grid (T.800 B-14/B-16).
 pub(super) fn resolution_precinct_grid(
     bounds: j2k_types::J2kRect,
-    num_decomposition_levels: u8,
+    decomposition_levels: u8,
     resolution: u32,
     horizontal_exponent: u8,
     vertical_exponent: u8,
 ) -> NativeEncodePipelineResult<ResolutionPrecinctGrid> {
-    let shift = u32::from(num_decomposition_levels)
+    let shift = u32::from(decomposition_levels)
         .checked_sub(resolution)
         .ok_or_else(|| {
             NativeEncodePipelineError::internal_invariant("resolution exceeds decomposition count")

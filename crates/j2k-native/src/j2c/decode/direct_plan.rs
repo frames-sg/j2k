@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    add_roi_shift_to_bitplanes, bail, build, classic_decode_job_parameters,
-    code_block_required_by_index, count_classic_code_blocks, count_ht_code_blocks, ht_block_decode,
-    ht_code_block_has_decodable_passes, segment, sub_band_decode_parameters, tile, BitReader,
-    ColorError, ComponentInfo, ComponentTile, DecodeAllocationBudget, DecoderContext,
-    DecodingError, DecompositionStorage, DirectPlanUnsupportedReason, Header,
-    HtOwnedCodeBlockBatchJob, HtOwnedSubBandPlan, J2kDirectBandId, J2kDirectColorPlan,
-    J2kDirectGrayscalePlan, J2kDirectGrayscaleStep, J2kDirectIdwtStep, J2kDirectStoreStep,
-    J2kOwnedCodeBlockBatchJob, J2kOwnedSubBandPlan, J2kRect, J2kWaveletTransform, ResolutionTile,
-    Result, SubBand, SubBandDecodeParameters, Tile, ValidationError, Vec,
+    add_roi_shift_to_bitplanes, build, classic_decode_job_parameters, code_block_required_by_index,
+    count_classic_code_blocks, count_ht_code_blocks, ht_block_decode,
+    ht_code_block_has_decodable_passes, segment, sub_band_decode_parameters, tile, BitCursor,
+    ColorError, ComponentParameters, DecodeAllocationBudget, DecoderContext, DecodingError,
+    DirectPlanUnsupportedReason, HtOwnedCodeBlockBatchJob, HtOwnedSubBandPlan, J2kDirectBandId,
+    J2kDirectColorPlan, J2kDirectGrayscalePlan, J2kDirectGrayscaleStep, J2kDirectIdwtStep,
+    J2kDirectStoreStep, J2kOwnedCodeBlockBatchJob, J2kOwnedSubBandPlan, J2kRect,
+    J2kWaveletTransform, MainHeader, ResolutionLevelView, Result, SubBandDecodeParameters,
+    SubBandRecord, TileComponentView, TileRecords, TileToDecode, ValidationError, Vec,
 };
-use crate::j2c::rect::IntRect;
 use crate::j2c::reversible_range;
 use crate::j2c::roi::tile_intersects_output_region;
+use crate::measures::{Dimensions, Position};
+use crate::tiles::Rect;
 use crate::{
     HtCodeBlockPayloadRanges, J2kClassicCodeBlockPayload, J2kCodestreamRange, J2kDirectRgbaPlan,
     J2kReferencedClassicPlan, J2kReferencedHtj2kPlan, J2kReferencedPayloadRecordSpan,
@@ -31,7 +32,7 @@ pub(super) use self::classic::{
 mod color;
 pub(crate) use self::color::{build_component_grid_color_plan, build_direct_color_plan};
 mod referenced;
-pub(crate) use referenced::{ReferencedLayout, ReferencedPlanInput};
+pub(crate) use referenced::{BlocksInFileRequest, ReferencedLayout};
 mod storage;
 use self::storage::build_component_plan_from_storage;
 use self::storage::sub_band::{strip_classic_payload_owners, validate_ht_payload_records};
@@ -60,7 +61,7 @@ impl ClassicPayloadCollector<'_> {
 
     fn push_range(&mut self, range: J2kCodestreamRange) -> Result<()> {
         if self.ranges.len() == self.ranges.capacity() {
-            bail!(DecodingError::HostAllocationFailed);
+            return Err(DecodingError::HostAllocationFailed.into());
         }
         self.ranges.push(range);
         Ok(())
@@ -68,7 +69,7 @@ impl ClassicPayloadCollector<'_> {
 
     fn push_payload(&mut self, payload: J2kClassicCodeBlockPayload) -> Result<()> {
         if self.payloads.len() == self.payloads.capacity() {
-            bail!(DecodingError::HostAllocationFailed);
+            return Err(DecodingError::HostAllocationFailed.into());
         }
         self.payloads.push(payload);
         Ok(())
@@ -79,21 +80,21 @@ impl ClassicPayloadCollector<'_> {
 /// in `f32`. Every plan builder calls it on the tiles it parses, before its
 /// own checks, so that a stream no plan may take is refused as such whatever
 /// its tile and component layout, rather than for that layout.
-fn require_f32_exact_transforms(tiles: &[Tile<'_>]) -> Result<()> {
+fn require_f32_exact_transforms(tiles: &[TileToDecode<'_>]) -> Result<()> {
     if !reversible_range::tiles_transforms_proven_f32_exact(tiles) {
-        bail!(DecodingError::UnsupportedFeature(
-            reversible_range::PLAN_TRANSFORMS_NOT_EXACT
-        ));
+        return Err(
+            DecodingError::UnsupportedFeature(reversible_range::PLAN_TRANSFORMS_NOT_EXACT).into(),
+        );
     }
     Ok(())
 }
 
 fn build_and_parse_direct_tile_metadata<'a>(
-    tile: &Tile<'a>,
-    header: &Header<'_>,
+    tile: &TileToDecode<'a>,
+    main_header: &MainHeader<'_>,
     structural_workspace_bytes: usize,
-    storage: &mut DecompositionStorage<'a>,
-    decode_region: Option<super::OutputRegion>,
+    records: &mut TileRecords<'a>,
+    decode_region: Option<super::WantedOutput>,
 ) -> Result<()> {
     // Every plan's tiles pass here. Plans run the reversible transforms in
     // `f32` with no check of the decoded coefficients, so they take only
@@ -101,29 +102,32 @@ fn build_and_parse_direct_tile_metadata<'a>(
     // the others with its data check or with integers. The builders check
     // every tile they parse first (`require_f32_exact_transforms`).
     if !reversible_range::tile_transforms_proven_f32_exact(tile) {
-        bail!(DecodingError::UnsupportedFeature(
-            reversible_range::PLAN_TRANSFORMS_NOT_EXACT
-        ));
+        return Err(
+            DecodingError::UnsupportedFeature(reversible_range::PLAN_TRANSFORMS_NOT_EXACT).into(),
+        );
     }
     let selection = match decode_region {
         Some(output_region) => build::select_region_precincts(
             tile,
-            header,
-            storage,
+            main_header,
+            records,
             output_region,
             structural_workspace_bytes,
         )?,
         // A plan reads the packets the decodes read.
-        None => {
-            build::select_whole_image_precincts(tile, header, storage, structural_workspace_bytes)?
-        }
+        None => build::select_whole_image_precincts(
+            tile,
+            main_header,
+            records,
+            structural_workspace_bytes,
+        )?,
     };
     let selection_bytes = selection
         .as_ref()
         .map_or(0, build::PrecinctSelection::owned_bytes);
     build::build(
         tile,
-        storage,
+        records,
         structural_workspace_bytes
             .checked_add(selection_bytes)
             .ok_or(ValidationError::ImageTooLarge)?,
@@ -131,13 +135,13 @@ fn build_and_parse_direct_tile_metadata<'a>(
         build::BuildWorkspace::MetadataOnly,
         decode_region.and(selection.as_ref()),
     )?;
-    if decode_region.is_some() && storage.roi_plan.is_none() {
-        build::release_unused_roi_workspace(storage, tile.component_infos.len())?;
+    if decode_region.is_some() && records.region_plan.is_none() {
+        build::release_unused_roi_workspace(records, tile.components.len())?;
     }
 
-    segment::parse_selected(tile, header, storage, selection.as_ref())?;
+    segment::parse_selected(tile, main_header, records, selection.as_ref())?;
     drop(selection);
-    storage.structural_workspace_bytes = storage
+    records.structural_workspace_bytes = records
         .structural_workspace_bytes
         .checked_sub(selection_bytes)
         .ok_or(ValidationError::ImageTooLarge)?;
@@ -146,7 +150,7 @@ fn build_and_parse_direct_tile_metadata<'a>(
 
 pub(crate) fn build_direct_grayscale_plan<'a>(
     data: &'a [u8],
-    header: &Header<'a>,
+    main_header: &MainHeader<'a>,
     retained_image_bytes: usize,
     ctx: &mut DecoderContext<'a>,
 ) -> Result<J2kDirectGrayscalePlan> {
@@ -154,7 +158,7 @@ pub(crate) fn build_direct_grayscale_plan<'a>(
     let result = build_direct_grayscale_plan_inner(
         data,
         data,
-        header,
+        main_header,
         retained_image_bytes,
         ctx,
         None,
@@ -167,29 +171,30 @@ pub(crate) fn build_direct_grayscale_plan<'a>(
 fn build_direct_grayscale_plan_inner<'a>(
     data: &'a [u8],
     payload_range_owner: &'a [u8],
-    header: &Header<'a>,
+    main_header: &MainHeader<'a>,
     retained_image_bytes: usize,
     ctx: &mut DecoderContext<'a>,
     ht_payloads: Option<&mut Vec<HtCodeBlockPayloadRanges>>,
     classic_payloads: Option<&mut ClassicPayloadCollector<'_>>,
 ) -> Result<J2kDirectGrayscalePlan> {
-    let mut reader = BitReader::with_cancellation(data, ctx.operation_control().cancellation());
-    let tiles = tile::for_plan(&mut reader, header, retained_image_bytes)?;
+    let mut reader = BitCursor::with_stop_flag(data, ctx.operation_control().cancellation());
+    let tiles = tile::for_plan(&mut reader, main_header, retained_image_bytes)?;
     require_f32_exact_transforms(&tiles)?;
 
     if tiles.len() != 1 {
-        bail!(DecodingError::DirectPlanUnsupported(
-            DirectPlanUnsupportedReason::GrayscaleSingleTileCodestream
-        ));
+        return Err(DecodingError::DirectPlanUnsupported(
+            DirectPlanUnsupportedReason::GrayscaleSingleTileCodestream,
+        )
+        .into());
     }
 
     let mut next_band_id = 0;
-    let output_region = ctx.tile_decode_context.output_region;
+    let output_region = ctx.tile_decode_context.wanted_output;
     let plan = build_direct_grayscale_tile_plan(
         data,
         payload_range_owner,
         &tiles[0],
-        header,
+        main_header,
         tiles.structural_workspace_bytes(),
         ctx,
         &mut next_band_id,
@@ -198,7 +203,7 @@ fn build_direct_grayscale_plan_inner<'a>(
         ht_payloads,
         classic_payloads,
     )?;
-    reject_grayscale_mct(&tiles, header)?;
+    reject_grayscale_mct(&tiles, main_header)?;
     Ok(plan)
 }
 
@@ -209,27 +214,28 @@ fn build_direct_grayscale_plan_inner<'a>(
 fn build_direct_grayscale_tile_plan<'a>(
     data: &'a [u8],
     payload_range_owner: &'a [u8],
-    tile: &Tile<'a>,
-    header: &Header<'a>,
+    tile: &TileToDecode<'a>,
+    main_header: &MainHeader<'a>,
     structural_workspace_bytes: usize,
     ctx: &mut DecoderContext<'a>,
     next_band_id: &mut J2kDirectBandId,
-    decode_region: Option<super::OutputRegion>,
-    store_region: Option<super::OutputRegion>,
+    decode_region: Option<super::WantedOutput>,
+    store_region: Option<super::WantedOutput>,
     ht_payloads: Option<&mut Vec<HtCodeBlockPayloadRanges>>,
     mut classic_payloads: Option<&mut ClassicPayloadCollector<'_>>,
 ) -> Result<J2kDirectGrayscalePlan> {
-    if tile.component_infos.len() != 1 {
-        bail!(DecodingError::DirectPlanUnsupported(
-            DirectPlanUnsupportedReason::GrayscaleSingleComponentCodestream
-        ));
+    if tile.components.len() != 1 {
+        return Err(DecodingError::DirectPlanUnsupported(
+            DirectPlanUnsupportedReason::GrayscaleSingleComponentCodestream,
+        )
+        .into());
     }
-    ctx.tile_decode_context.channel_data.clear();
+    ctx.tile_decode_context.component_planes.clear();
     ctx.storage.reset_for_next_tile();
 
     build_and_parse_direct_tile_metadata(
         tile,
-        header,
+        main_header,
         structural_workspace_bytes,
         &mut ctx.storage,
         decode_region,
@@ -239,12 +245,12 @@ fn build_direct_grayscale_tile_plan<'a>(
         ctx.direct_plan_code_blocks = ctx.storage.code_blocks.len();
     }
 
-    let component_info = &tile.component_infos[0];
+    let component = &tile.components[0];
     let mut budget = DecodeAllocationBudget::for_storage(&ctx.storage)?;
     if let Some(collector) = classic_payloads.as_deref_mut() {
         collector.prepare(
             ctx.storage.code_blocks.len(),
-            ctx.storage.segments.len(),
+            ctx.storage.segment_shares.len(),
             &mut budget,
         )?;
     }
@@ -254,10 +260,10 @@ fn build_direct_grayscale_tile_plan<'a>(
             codestream: data,
         },
         tile,
-        header,
+        main_header,
         &ctx.storage,
         0,
-        component_info.unsigned_level_shift(),
+        component.level_shift_f32(),
         &mut budget,
         next_band_id,
         store_region,
@@ -267,90 +273,104 @@ fn build_direct_grayscale_tile_plan<'a>(
     )
 }
 
-fn referenced_output_region(header: &Header<'_>, ctx: &DecoderContext<'_>) -> super::OutputRegion {
+fn referenced_output_region(
+    main_header: &MainHeader<'_>,
+    ctx: &DecoderContext<'_>,
+) -> super::WantedOutput {
     ctx.tile_decode_context
-        .output_region
-        .unwrap_or(super::OutputRegion {
-            x: 0,
-            y: 0,
-            width: header.size_data.image_width(),
-            height: header.size_data.image_height(),
+        .wanted_output
+        .unwrap_or(super::WantedOutput {
+            upper_left: Position { x: 0, y: 0 },
+            size: Dimensions {
+                width: main_header.grid.output_size().width,
+                height: main_header.grid.output_size().height,
+            },
         })
 }
 
-fn output_region_rect(output_region: super::OutputRegion) -> J2kRect {
+fn output_region_rect(output_region: super::WantedOutput) -> J2kRect {
     J2kRect {
-        x0: output_region.x,
-        y0: output_region.y,
-        x1: output_region.x.saturating_add(output_region.width),
-        y1: output_region.y.saturating_add(output_region.height),
+        x0: output_region.upper_left.x,
+        y0: output_region.upper_left.y,
+        x1: output_region
+            .upper_left
+            .x
+            .saturating_add(output_region.size.width),
+        y1: output_region
+            .upper_left
+            .y
+            .saturating_add(output_region.size.height),
     }
 }
 
-fn validate_grayscale_tile(tile: &Tile<'_>) -> Result<()> {
-    if tile.component_infos.len() != 1 {
-        bail!(DecodingError::DirectPlanUnsupported(
-            DirectPlanUnsupportedReason::GrayscaleSingleComponentCodestream
-        ));
+fn validate_grayscale_tile(tile: &TileToDecode<'_>) -> Result<()> {
+    if tile.components.len() != 1 {
+        return Err(DecodingError::DirectPlanUnsupported(
+            DirectPlanUnsupportedReason::GrayscaleSingleComponentCodestream,
+        )
+        .into());
     }
-    validate_unit_sampled_component(&tile.component_infos[0])
+    validate_unit_sampled_component(&tile.components[0])
 }
 
 /// A multiple component transform needs three components: a decode of a
 /// one-component image one of whose tiles asks for one fails, as
 /// `mct::apply_inverse` does, after every tile's packets are parsed, and so
 /// does its plan, once every tile it covers is planned.
-fn reject_grayscale_mct(tiles: &[Tile<'_>], header: &Header<'_>) -> Result<()> {
-    if header.strict && tiles.iter().any(|tile| tile.mct) {
-        bail!(ColorError::Mct);
+fn reject_grayscale_mct(tiles: &[TileToDecode<'_>], main_header: &MainHeader<'_>) -> Result<()> {
+    if main_header.damage_is_error
+        && tiles
+            .iter()
+            .any(|tile| tile.multiple_component_transformation)
+    {
+        return Err(ColorError::Mct.into());
     }
     Ok(())
 }
 
 fn validate_color_tile<const COMPONENT_COUNT: usize>(
-    tile: &Tile<'_>,
+    tile: &TileToDecode<'_>,
     component_count_error: DirectPlanUnsupportedReason,
 ) -> Result<()> {
-    if tile.component_infos.len() != COMPONENT_COUNT {
-        bail!(DecodingError::DirectPlanUnsupported(component_count_error));
+    if tile.components.len() != COMPONENT_COUNT {
+        return Err(DecodingError::DirectPlanUnsupported(component_count_error).into());
     }
-    for component_info in &tile.component_infos {
-        validate_unit_sampled_component(component_info)?;
+    for component in &tile.components {
+        validate_unit_sampled_component(component)?;
     }
-    let transform = tile.component_infos[0].wavelet_transform();
-    if tile.mct
-        && (transform != tile.component_infos[1].wavelet_transform()
-            || transform != tile.component_infos[2].wavelet_transform())
+    let transform = tile.components[0].transformation();
+    if tile.multiple_component_transformation
+        && (transform != tile.components[1].transformation()
+            || transform != tile.components[2].transformation())
     {
-        bail!(ColorError::Mct);
+        return Err(ColorError::Mct.into());
     }
     Ok(())
 }
 
-fn validate_unit_sampled_component(component_info: &ComponentInfo) -> Result<()> {
-    if component_info.size_info.horizontal_resolution != 1
-        || component_info.size_info.vertical_resolution != 1
-    {
-        bail!(DecodingError::DirectPlanUnsupported(
-            DirectPlanUnsupportedReason::ComponentUnitSampled
-        ));
+fn validate_unit_sampled_component(component: &ComponentParameters) -> Result<()> {
+    if component.siz.separation_x.get() != 1 || component.siz.separation_y.get() != 1 {
+        return Err(DecodingError::DirectPlanUnsupported(
+            DirectPlanUnsupportedReason::ComponentUnitSampled,
+        )
+        .into());
     }
     Ok(())
 }
 
 fn tile_intersects_output(
-    tile: &Tile<'_>,
-    header: &Header<'_>,
-    output_region: super::OutputRegion,
+    tile: &TileToDecode<'_>,
+    main_header: &MainHeader<'_>,
+    output_region: super::WantedOutput,
 ) -> Result<bool> {
-    let component_info = tile
-        .component_infos
+    let component = tile
+        .components
         .first()
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-    validate_unit_sampled_component(component_info)?;
+    validate_unit_sampled_component(component)?;
     Ok(tile_intersects_output_region(
-        tile.rect,
-        &header.size_data,
+        tile.area,
+        &main_header.grid,
         output_region,
     ))
 }
@@ -412,7 +432,7 @@ fn append_classic_payload_records(
             .checked_add(tile_ranges.len())
             .ok_or(ValidationError::ImageTooLarge)?;
         if end_range > combined_range_len {
-            bail!(DecodingError::CodeBlockDecodeFailure);
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
     }
     append_decode_elements(payloads, tile_payloads)?;
@@ -434,7 +454,7 @@ fn grayscale_plan_rects(
     });
     let store = stores.next().ok_or(DecodingError::CodeBlockDecodeFailure)?;
     if stores.next().is_some() {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     if store.copy_width == 0 || store.copy_height == 0 {
         return Ok(None);
@@ -461,12 +481,12 @@ fn color_plan_rects<const COMPONENT_COUNT: usize>(
     output_rect: J2kRect,
 ) -> Result<Option<(J2kRect, J2kRect)>> {
     if component_plans.len() != COMPONENT_COUNT {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     let expected = grayscale_plan_rects(&component_plans[0], output_rect)?;
     for component in &component_plans[1..] {
         if grayscale_plan_rects(component, output_rect)? != expected {
-            bail!(DecodingError::CodeBlockDecodeFailure);
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
     }
     Ok(expected)
@@ -488,7 +508,7 @@ fn validate_referenced_payload_records(
             .ok_or(ValidationError::ImageTooLarge)?;
     }
     if record_count != payloads.len() {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     Ok(())
 }
@@ -504,7 +524,7 @@ fn validate_and_strip_classic_payload_owners(
             .ok_or(ValidationError::ImageTooLarge)?;
     }
     if job_count != payload_count {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     Ok(())
 }

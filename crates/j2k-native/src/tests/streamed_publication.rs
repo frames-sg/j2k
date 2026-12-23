@@ -239,23 +239,23 @@ fn stream_region<'a>(
             )
             .map(drop);
         sink.collect(true);
-        let tile_ctx = &context.tile_decode_context;
+        let workspace = &context.tile_decode_context;
         // A decode past its budget may fail before it plans its rows.
         assert!(
-            tile_ctx.stream_rows || result.is_err(),
+            workspace.stream_rows || result.is_err(),
             "{route:?}: the decode streams"
         );
         #[cfg(feature = "parallel")]
         let (readers, fallbacks) = (
-            tile_ctx.debug_counters.pool_band_readers,
-            tile_ctx.debug_counters.pool_band_fallbacks,
+            workspace.debug_counters.pool_band_readers,
+            workspace.debug_counters.pool_band_fallbacks,
         );
         #[cfg(not(feature = "parallel"))]
         let (readers, fallbacks) = (0, 0);
         Outcome {
             result,
             sink,
-            streamed_samples: tile_ctx.streamed_samples,
+            streamed_samples: workspace.streamed_samples,
             readers,
             fallbacks,
         }
@@ -396,22 +396,47 @@ fn a_band_stranded_after_published_rows_ends_the_decode() {
     }
 }
 
-/// The largest baseline at which a fresh decode of `region` along `route`
-/// fits its budget.
+/// The largest baseline from which the request fits, and from which it still
+/// fits with more room. The room a decode needs is not quite monotonic: with a
+/// little more of it the list of codeword segments doubles, or the optional row
+/// index is built, and the decode then misses the limit by less than that. Such
+/// gaps are stepped over, and have to be small.
 fn fitting_baseline(
     image: &Image<'_>,
     route: Route,
     region: (u32, u32, u32, u32),
     destination: bool,
 ) -> usize {
-    let (mut fits, mut fails) = (0, crate::DEFAULT_MAX_DECODE_BYTES);
-    while fails - fits > 1 {
-        let candidate = fits + (fails - fits) / 2;
-        let outcome = stream_region(image, route, region, destination, candidate, |_| {});
-        match outcome.result {
-            Ok(()) => fits = candidate,
-            Err(_) => fails = candidate,
+    const LARGEST_GAP: usize = 8 << 10;
+    let fits_from = |baseline: usize| {
+        stream_region(image, route, region, destination, baseline, |_| {})
+            .result
+            .is_ok()
+    };
+    let largest_below = |mut fails: usize| {
+        let mut fits = 0;
+        while fails - fits > 1 {
+            let candidate = fits + (fails - fits) / 2;
+            if fits_from(candidate) {
+                fits = candidate;
+            } else {
+                fails = candidate;
+            }
         }
+        fits
+    };
+    let largest = largest_below(crate::DEFAULT_MAX_DECODE_BYTES);
+    let mut fits = largest;
+    while let Some(fails) = [1, 1 << 10, 1 << 16]
+        .into_iter()
+        .map(|under| fits - under)
+        .find(|&baseline| !fits_from(baseline))
+    {
+        fits = largest_below(fails);
+        assert!(
+            largest - fits <= LARGEST_GAP,
+            "more room fails: {largest} but not {fits}"
+        );
     }
     fits
 }

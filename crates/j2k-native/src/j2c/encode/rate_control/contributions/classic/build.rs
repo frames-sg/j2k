@@ -5,9 +5,9 @@
 use super::super::super::super::allocation::checked_add_bytes;
 use super::super::super::super::tier1_allocation::Tier1PhaseTracker;
 use super::super::super::super::{
-    bitplane_encode, BlockCodingMode, CodeBlockPacketData, NativeEncodePipelineError,
-    NativeEncodePipelineResult,
+    bitplane_encode, NativeEncodePipelineError, NativeEncodePipelineResult, PacketCodeBlock,
 };
+use crate::measures::{BlockCoder, HtSegmentLengths};
 
 #[derive(Clone, Copy)]
 pub(super) struct ClassicContributionOwners {
@@ -40,13 +40,13 @@ struct ClassicContributionPlan {
 }
 
 pub(super) fn build_classic_layer_contribution(
-    encoded: &bitplane_encode::EncodedCodeBlockWithSegments,
+    encoded: &bitplane_encode::EncodedPart1Block,
     segment_layers: &[usize],
     layer_idx: usize,
     owners: ClassicContributionOwners,
     contribution_nested_bytes: usize,
     tracker: &mut Tier1PhaseTracker<'_, '_>,
-) -> NativeEncodePipelineResult<(CodeBlockPacketData, usize)> {
+) -> NativeEncodePipelineResult<(PacketCodeBlock, usize)> {
     let plan = classic_contribution_plan(encoded, segment_layers, layer_idx)?;
     let live = [
         owners.retained_live,
@@ -66,12 +66,12 @@ pub(super) fn build_classic_layer_contribution(
         if segment_layers[segment_idx] != layer_idx {
             continue;
         }
-        let start = usize::try_from(segment.data_offset).map_err(|_| {
+        let start = usize::try_from(segment.byte_offset).map_err(|_| {
             NativeEncodePipelineError::arithmetic_overflow(
                 "classic code-block segment offset overflow",
             )
         })?;
-        let len = usize::try_from(segment.data_length).map_err(|_| {
+        let len = usize::try_from(segment.byte_count).map_err(|_| {
             NativeEncodePipelineError::arithmetic_overflow(
                 "classic code-block segment length overflow",
             )
@@ -81,35 +81,37 @@ pub(super) fn build_classic_layer_contribution(
                 "classic code-block segment range overflow",
             )
         })?;
-        data.extend_from_slice(encoded.data.get(start..end).ok_or_else(|| {
+        data.extend_from_slice(encoded.bytes.get(start..end).ok_or_else(|| {
             NativeEncodePipelineError::internal_invariant(
                 "classic code-block segment range invalid",
             )
         })?);
-        segment_lengths.push(segment.data_length);
+        segment_lengths.push(segment.byte_count);
     }
     let nested_bytes = checked_add_bytes(data_bytes, segment_bytes, "classic contribution owners")?;
     Ok((
-        CodeBlockPacketData {
-            data,
-            ht_cleanup_length: 0,
-            ht_refinement_length: 0,
-            ht_sigprop_length: 0,
-            ht_magref_length: 0,
-            ht_distortion_deltas: [0.0; 3],
-            num_coding_passes: plan.coding_passes,
-            classic_segment_lengths: segment_lengths,
-            num_zero_bitplanes: encoded.num_zero_bitplanes,
-            previously_included: false,
-            l_block: 3,
-            block_coding_mode: BlockCodingMode::Classic,
+        PacketCodeBlock {
+            bytes: data,
+            ht_lengths: HtSegmentLengths {
+                cleanup: 0,
+                refinement: 0,
+            },
+            sig_prop_length: 0,
+            mag_ref_length: 0,
+            error_reductions: [0.0; 3],
+            pass_count: plan.coding_passes,
+            segment_lengths,
+            zero_bit_planes: encoded.zero_bit_planes,
+            included_before: false,
+            lblock: 3,
+            block_coder: BlockCoder::Part1,
         },
         nested_bytes,
     ))
 }
 
 fn classic_contribution_plan(
-    encoded: &bitplane_encode::EncodedCodeBlockWithSegments,
+    encoded: &bitplane_encode::EncodedPart1Block,
     segment_layers: &[usize],
     layer_idx: usize,
 ) -> NativeEncodePipelineResult<ClassicContributionPlan> {
@@ -120,7 +122,7 @@ fn classic_contribution_plan(
         if segment_layers[segment_idx] != layer_idx {
             continue;
         }
-        let segment_len = usize::try_from(segment.data_length).map_err(|_| {
+        let segment_len = usize::try_from(segment.byte_count).map_err(|_| {
             NativeEncodePipelineError::arithmetic_overflow(
                 "classic code-block segment length overflow",
             )
@@ -132,8 +134,8 @@ fn classic_contribution_plan(
             NativeEncodePipelineError::arithmetic_overflow("classic layer segment count")
         })?;
         let segment_passes = segment
-            .end_coding_pass
-            .checked_sub(segment.start_coding_pass)
+            .end_pass
+            .checked_sub(segment.first_pass)
             .ok_or_else(|| {
                 NativeEncodePipelineError::internal_invariant(
                     "classic code-block coding-pass range invalid",

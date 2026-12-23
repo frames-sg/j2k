@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use super::super::codestream_write::EncodeParams;
+use super::super::codestream_write::{self, CodestreamHeaderValues};
 use super::super::packet_encode;
 use super::allocation::{checked_add_bytes, checked_element_bytes};
 use super::{NativeEncodePipelineError, NativeEncodePipelineResult};
@@ -52,28 +52,32 @@ pub(super) fn encoded_tile_parts_retained_bytes(
 pub(super) fn packet_headers_retained_bytes(headers: &Vec<Vec<u8>>) -> crate::EncodeResult<usize> {
     let mut bytes =
         checked_element_bytes::<Vec<u8>>(headers.capacity(), "retained packet-header owners")?;
-    for header in headers {
-        bytes = checked_add_bytes(bytes, header.capacity(), "retained packet-header payloads")?;
+    for main_header in headers {
+        bytes = checked_add_bytes(
+            bytes,
+            main_header.capacity(),
+            "retained packet-header payloads",
+        )?;
     }
     Ok(bytes)
 }
 
 fn validate_packet_header_marker_payload(
-    params: &EncodeParams,
-    packetized_tile: &packet_encode::PacketizedTileData,
+    header_values: &CodestreamHeaderValues,
+    packetized_tile: &packet_encode::WrittenTilePackets,
 ) -> NativeEncodePipelineResult<()> {
-    if !params.write_ppm && !params.write_ppt {
+    if !header_values.markers.ppm && !header_values.markers.ppt {
         return Ok(());
     }
-    if params.write_ppm && params.write_ppt {
+    if header_values.markers.ppm && header_values.markers.ppt {
         return Err(NativeEncodePipelineError::invalid_input(
             "PPM and PPT packet header markers are mutually exclusive",
         ));
     }
     validate_packet_header_marker_payloads(
-        params.write_ppm,
-        params.write_ppt,
-        &[&packetized_tile.packet_headers],
+        header_values.markers.ppm,
+        header_values.markers.ppt,
+        &[&packetized_tile.separate_headers],
     )?;
     Ok(())
 }
@@ -154,18 +158,7 @@ pub(super) fn validate_packet_header_marker_payloads(
     }
     if write_ppt {
         for headers in tile_packet_headers {
-            let payload_len = headers.iter().try_fold(0usize, |acc, header| {
-                acc.checked_add(header.len())
-                    .ok_or(NativeEncodePipelineError::arithmetic_overflow(
-                        "PPT marker payload length",
-                    ))
-            })?;
-            let marker_count = payload_len.div_ceil(PACKET_HEADER_MARKER_PAYLOAD_LIMIT);
-            if marker_count > MAX_PACKET_HEADER_MARKERS {
-                return Err(NativeEncodePipelineError::unsupported(
-                    "PPT packet headers require more than 256 marker segments",
-                ));
-            }
+            codestream_write::ppt_marker_bytes(headers)?;
         }
     }
     Ok(())

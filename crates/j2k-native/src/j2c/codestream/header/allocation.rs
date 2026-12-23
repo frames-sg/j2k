@@ -7,11 +7,11 @@ use core::mem::size_of;
 
 use super::super::auxiliary::{count_plm_packet_lengths, visit_plm_packet_lengths, PlmSegment};
 use super::super::{
-    CodingStyleComponent, CodingStyleDefault, ComponentInfo, ComponentSizeInfo, ProgressionChange,
-    QuantizationInfo, StepSize,
+    CodingDefaults, ComponentCoding, ComponentParameters, ComponentQuantization, ProgressionChange,
+    SizComponent, StepSize,
 };
 use crate::error::{DecodeError, Result, ValidationError};
-use crate::reader::BitReader;
+use crate::reader::BitCursor;
 use crate::{try_reserve_decode_elements, DEFAULT_MAX_DECODE_BYTES};
 
 const HEADER_ALLOCATION_WHAT: &str = "native codestream header metadata";
@@ -46,7 +46,7 @@ pub(super) struct HeaderMarkerBudget {
 impl Default for HeaderMarkerBudget {
     fn default() -> Self {
         Self {
-            owned_bytes: size_of::<super::super::Header<'static>>(),
+            owned_bytes: size_of::<super::super::MainHeader<'static>>(),
         }
     }
 }
@@ -54,7 +54,7 @@ impl Default for HeaderMarkerBudget {
 impl HeaderMarkerBudget {
     pub(super) fn with_retained_baseline(retained_baseline_bytes: usize) -> Result<Self> {
         let owned_bytes = retained_baseline_bytes
-            .checked_add(size_of::<super::super::Header<'static>>())
+            .checked_add(size_of::<super::super::MainHeader<'static>>())
             .ok_or_else(allocation_overflow)?;
         if owned_bytes > DEFAULT_MAX_DECODE_BYTES {
             return Err(allocation_too_large(owned_bytes));
@@ -176,19 +176,19 @@ fn checked_element_bytes<T>(count: usize) -> Result<usize> {
 }
 
 pub(super) fn account_component_metadata_peak(
-    component_sizes: &[ComponentSizeInfo],
-    coding_overrides: &[Option<CodingStyleComponent>],
-    quantization_overrides: &[Option<QuantizationInfo>],
-    coding_default: &CodingStyleDefault,
-    quantization_default: &QuantizationInfo,
+    siz_components: &[SizComponent],
+    coding_overrides: &[Option<ComponentCoding>],
+    quantization_overrides: &[Option<ComponentQuantization>],
+    coding_default: &CodingDefaults,
+    quantization_default: &ComponentQuantization,
     budget: &mut HeaderMarkerBudget,
 ) -> Result<()> {
-    let component_count = component_sizes.len();
-    budget.account_elements::<ComponentInfo>(component_count)?;
+    let component_count = siz_components.len();
+    budget.account_elements::<ComponentParameters>(component_count)?;
     for idx in 0..component_count {
         let coding = coding_overrides[idx]
             .as_ref()
-            .unwrap_or(&coding_default.component_parameters);
+            .unwrap_or(&coding_default.component_coding);
         let quantization = quantization_overrides[idx]
             .as_ref()
             .unwrap_or(quantization_default);
@@ -220,7 +220,7 @@ pub(super) fn try_extend_progression_changes(
 /// [`count_plm_packet_lengths`]).
 pub(super) fn try_collect_plm_packet_lengths(
     mut segments: Vec<PlmSegment<'_>>,
-    tile_parts: &BitReader<'_>,
+    tile_parts: &BitCursor<'_>,
     budget: &mut HeaderMarkerBudget,
 ) -> Result<Vec<u32>> {
     let segment_capacity = segments.capacity();

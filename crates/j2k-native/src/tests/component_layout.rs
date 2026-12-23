@@ -268,8 +268,8 @@ fn decode_exact_planes(image: &Image<'_>, hook: bool) -> (Vec<Vec<i64>>, usize) 
     let mut ht_decoder: Option<&mut dyn HtCodeBlockDecoder> =
         if hook { Some(&mut hook_decoder) } else { None };
     j2c::decode(
-        image.codestream,
-        &image.header,
+        image.tile_part_bytes,
+        &image.main_header,
         0,
         &mut context,
         &mut ht_decoder,
@@ -279,11 +279,11 @@ fn decode_exact_planes(image: &Image<'_>, hook: bool) -> (Vec<Vec<i64>>, usize) 
     .expect("decode high-bit layout fixture");
     let planes = context
         .tile_decode_context
-        .channel_data
+        .component_planes
         .iter()
         .map(|component| {
             component
-                .integer_container
+                .samples_i64
                 .clone()
                 .expect("29-bit decode keeps exact integer samples")
         })

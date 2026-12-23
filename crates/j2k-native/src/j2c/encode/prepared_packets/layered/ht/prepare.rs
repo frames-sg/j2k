@@ -7,20 +7,21 @@ use super::super::super::super::tier1_allocation::{
     prepared_subbands_ownership, subband_precincts_ownership, Tier1PhaseTracker,
 };
 use super::super::super::super::{
-    encode_prepared_subbands_for_session, ht_block_encode, BlockCodingMode, CodeBlockPacketData,
-    J2kEncodeStageAccelerator, LayeredPreparedSubband, NativeEncodePipelineError,
-    NativeEncodePipelineResult, PreparedCodeBlockCoefficients, PreparedEncodeSubband, Vec,
+    encode_prepared_subbands_for_session, ht_block_encode, J2kEncodeStageAccelerator,
+    LayeredPreparedSubband, NativeEncodePipelineError, NativeEncodePipelineResult, PacketCodeBlock,
+    PreparedCodeBlockCoefficients, PreparedEncodeSubband, Vec,
 };
 use super::super::ownership::{checked_sum, layered_block_build_owner_bytes};
 use super::super::state::LayeredRateControlState;
 use super::LayeredHtContext;
 
 mod tile;
+use crate::measures::{BlockCoder, HtSegmentLengths};
 use tile::eligible_subband;
 pub(in crate::j2c::encode::prepared_packets::layered) use tile::try_select_tile_ht_candidates;
 
 pub(super) struct LayeredHtOutput {
-    pub(super) blocks: Vec<CodeBlockPacketData>,
+    pub(super) blocks: Vec<PacketCodeBlock>,
     pub(super) structural_bytes: usize,
     pub(super) remaining_payload_bytes: usize,
     pub(super) other_source_bytes: usize,
@@ -94,7 +95,7 @@ pub(super) fn try_encode_layered_ht_output(
     let output_bytes = subband_precincts_ownership(&precincts, precincts.capacity())?;
     let payload_bytes = precincts.iter().try_fold(0usize, |total, precinct| {
         precinct.code_blocks.iter().try_fold(total, |total, block| {
-            checked_add_bytes(total, block.data.capacity(), "layered HT output payload")
+            checked_add_bytes(total, block.bytes.capacity(), "layered HT output payload")
         })
     })?;
     let structural_bytes =
@@ -123,7 +124,7 @@ fn try_encode_bounded_ht_output(
     tracker: &mut Tier1PhaseTracker<'_, '_>,
 ) -> NativeEncodePipelineResult<LayeredHtOutput> {
     let block_count = subband.code_blocks.len();
-    let (mut blocks, structural_bytes) = tracker.try_vec::<CodeBlockPacketData>(
+    let (mut blocks, structural_bytes) = tracker.try_vec::<PacketCodeBlock>(
         block_count,
         [layered_live, subband_bytes],
         "bounded HT candidate output owners",
@@ -131,7 +132,7 @@ fn try_encode_bounded_ht_output(
     let mut remaining_payload_bytes = 0usize;
     for _block in subband.code_blocks {
         let selected = rate_control.take_selected_ht_candidate()?;
-        let payload_bytes = selected.data.capacity();
+        let payload_bytes = selected.bytes.capacity();
         let packet_block = packet_block_from_ht_candidate(selected);
         remaining_payload_bytes = checked_add_bytes(
             remaining_payload_bytes,
@@ -217,21 +218,23 @@ pub(super) fn try_accelerated_candidate_outputs(
 }
 
 fn packet_block_from_ht_candidate(
-    selected: super::super::super::super::bitplane_encode::EncodedCodeBlock,
-) -> CodeBlockPacketData {
-    CodeBlockPacketData {
-        data: selected.data,
-        ht_cleanup_length: selected.ht_cleanup_length,
-        ht_refinement_length: selected.ht_refinement_length,
-        ht_sigprop_length: selected.ht_sigprop_length,
-        ht_magref_length: selected.ht_magref_length,
-        ht_distortion_deltas: selected.ht_distortion_deltas,
-        num_coding_passes: selected.num_coding_passes,
-        classic_segment_lengths: Vec::new(),
-        num_zero_bitplanes: selected.num_zero_bitplanes,
-        previously_included: false,
-        l_block: 3,
-        block_coding_mode: BlockCodingMode::HighThroughput,
+    selected: super::super::super::super::bitplane_encode::EncodedBlock,
+) -> PacketCodeBlock {
+    PacketCodeBlock {
+        bytes: selected.bytes,
+        ht_lengths: HtSegmentLengths {
+            cleanup: selected.ht_lengths.cleanup,
+            refinement: selected.ht_lengths.refinement,
+        },
+        sig_prop_length: selected.sig_prop_length,
+        mag_ref_length: selected.mag_ref_length,
+        error_reductions: selected.error_reductions,
+        pass_count: selected.pass_count,
+        segment_lengths: Vec::new(),
+        zero_bit_planes: selected.zero_bit_planes,
+        included_before: false,
+        lblock: 3,
+        block_coder: BlockCoder::HighThroughput,
     }
 }
 
@@ -242,15 +245,14 @@ pub(super) fn accelerated_candidates_for_block(
     height: u32,
     total_bitplanes: u8,
     cleanup_bitplanes: &[u8],
-) -> NativeEncodePipelineResult<Vec<super::super::super::super::bitplane_encode::EncodedCodeBlock>>
-{
+) -> NativeEncodePipelineResult<Vec<super::super::super::super::bitplane_encode::EncodedBlock>> {
     let mut candidates = Vec::new();
     candidates
         .try_reserve_exact(cleanup_bitplanes.len())
         .map_err(|_| crate::EncodeError::HostAllocationFailed {
             what: "accelerated HT candidate owners",
             bytes: cleanup_bitplanes.len().saturating_mul(core::mem::size_of::<
-                super::super::super::super::bitplane_encode::EncodedCodeBlock,
+                super::super::super::super::bitplane_encode::EncodedBlock,
             >()),
         })?;
     for &cleanup_bitplane in cleanup_bitplanes {
@@ -276,7 +278,7 @@ fn validated_accelerated_candidate(
     height: u32,
     total_bitplanes: u8,
     cleanup_bitplane: u8,
-) -> NativeEncodePipelineResult<super::super::super::super::bitplane_encode::EncodedCodeBlock> {
+) -> NativeEncodePipelineResult<super::super::super::super::bitplane_encode::EncodedBlock> {
     let expected_passes = if cleanup_bitplane == 0 { 1 } else { 3 };
     let refinement_length = output
         .sigprop_length
@@ -319,18 +321,18 @@ fn validated_accelerated_candidate(
             expected_passes,
         )?
     };
-    Ok(
-        super::super::super::super::bitplane_encode::EncodedCodeBlock {
-            data: output.data,
-            num_coding_passes: output.num_coding_passes,
-            num_zero_bitplanes: output.num_zero_bitplanes,
-            ht_cleanup_length: output.cleanup_length,
-            ht_refinement_length: refinement_length,
-            ht_sigprop_length: output.sigprop_length,
-            ht_magref_length: output.magref_length,
-            ht_distortion_deltas: distortion,
+    Ok(super::super::super::super::bitplane_encode::EncodedBlock {
+        bytes: output.data,
+        pass_count: output.num_coding_passes,
+        zero_bit_planes: output.num_zero_bitplanes,
+        ht_lengths: HtSegmentLengths {
+            cleanup: output.cleanup_length,
+            refinement: refinement_length,
         },
-    )
+        sig_prop_length: output.sigprop_length,
+        mag_ref_length: output.magref_length,
+        error_reductions: distortion,
+    })
 }
 
 fn candidate_accelerator_error(detail: &'static str) -> NativeEncodePipelineError {
@@ -364,8 +366,8 @@ mod tests {
         )
         .expect("zero-bitplane candidate");
 
-        assert_eq!(candidate.data, [] as [u8; 0]);
-        assert_eq!(candidate.num_coding_passes, 0);
-        assert_eq!(candidate.num_zero_bitplanes, 0);
+        assert_eq!(candidate.bytes, [] as [u8; 0]);
+        assert_eq!(candidate.pass_count, 0);
+        assert_eq!(candidate.zero_bit_planes, 0);
     }
 }

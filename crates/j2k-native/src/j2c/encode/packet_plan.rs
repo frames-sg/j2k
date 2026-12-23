@@ -4,11 +4,11 @@ use super::tier1_allocation::{
     prepared_packet_tree_ownership, prepared_packets_ownership, Tier1PhaseTracker,
 };
 use super::{
-    packet_encode, BlockCodingMode, EncodeOptions, EncodeParams, EncodeProgressionOrder,
+    packet_encode, CodestreamHeaderValues, EncodeOptions, EncodeProgressionOrder,
     J2kEncodeStageAccelerator, J2kPacketizationBlockCodingMode, J2kPacketizationEncodeJob,
     J2kPacketizationPacketDescriptor, NativeEncodePhase, NativeEncodePipelineError,
-    NativeEncodePipelineResult, NativeEncodeSession, PreparedCompactResolutionPacket,
-    PreparedResolutionPacket, ResolutionPacket, Vec,
+    NativeEncodePipelineResult, NativeEncodeSession, PacketContents,
+    PreparedCompactResolutionPacket, PreparedResolutionPacket, Vec,
 };
 
 mod accelerator_metadata;
@@ -16,15 +16,16 @@ use accelerator_metadata::try_public_packetization_resolutions;
 mod precinct;
 pub(super) use precinct::split_component_resolution_packets_by_precinct_for_session;
 mod progression;
+use crate::measures::BlockCoder;
 use progression::sort_packet_descriptors_for_tile;
 
 pub(super) fn count_code_blocks(
-    resolution_packets: &[ResolutionPacket],
+    resolution_packets: &[PacketContents],
 ) -> Result<u32, &'static str> {
     checked_code_block_count(
         resolution_packets
             .iter()
-            .flat_map(|resolution| resolution.subbands.iter())
+            .flat_map(|resolution| resolution.sub_bands.iter())
             .map(|subband| subband.code_blocks.len()),
     )
 }
@@ -129,18 +130,18 @@ pub(super) fn ordered_prepared_resolution_packets_for_session(
     reason = "this codec boundary keeps geometry, state buffers, and validated options explicit without allocation or indirection"
 )]
 pub(super) fn packetize_resolution_packets_with_options_for_session(
-    resolution_packets: &[ResolutionPacket],
+    resolution_packets: &[PacketContents],
     resolution_packet_capacity: usize,
     packet_descriptors: &mut [J2kPacketizationPacketDescriptor],
     packet_descriptor_capacity: usize,
-    params: &EncodeParams,
+    header_values: &CodestreamHeaderValues,
     tile_bounds: j2k_types::J2kRect,
-    marker_options: packet_encode::PacketMarkerOptions,
+    marker_options: packet_encode::PacketFraming,
     allow_packetization_accelerator: bool,
     force_scalar_packetization: bool,
     session: &NativeEncodeSession<'_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
-) -> NativeEncodePipelineResult<packet_encode::PacketizedTileData> {
+) -> NativeEncodePipelineResult<packet_encode::WrittenTilePackets> {
     if resolution_packet_capacity < resolution_packets.len() {
         return Err(crate::EncodeError::InternalInvariant {
             what: "resolution packet capacity is smaller than its length",
@@ -155,7 +156,7 @@ pub(super) fn packetize_resolution_packets_with_options_for_session(
     }
     // Contribution storage order is independent of codestream order. Sort
     // once, with the actual tile geometry, before either packetizer sees it.
-    sort_packet_descriptors_for_tile(packet_descriptors, params, tile_bounds)?;
+    sort_packet_descriptors_for_tile(packet_descriptors, header_values, tile_bounds)?;
     let owned_packet_bytes = packet_encode::owned_packet_retained_bytes_for_public_descriptors(
         resolution_packets,
         resolution_packet_capacity,
@@ -183,11 +184,11 @@ pub(super) fn packetize_resolution_packets_with_options_for_session(
                     "packetization resolution count exceeds u32",
                 )
             })?,
-            num_layers: params.num_layers,
-            num_components: params.num_components,
+            num_layers: header_values.layer_count,
+            num_components: header_values.component_count,
             code_block_count: count_code_blocks(resolution_packets)
                 .map_err(NativeEncodePipelineError::arithmetic_overflow)?,
-            progression_order: params.progression_order.packetization_order(),
+            progression_order: header_values.progression_order.packetization_order(),
             packet_descriptors,
             resolutions: &packetization_resolutions,
         };
@@ -217,7 +218,7 @@ fn try_packetization_accelerator(
     job: J2kPacketizationEncodeJob<'_>,
     phase: &NativeEncodePhase<'_, '_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
-) -> NativeEncodePipelineResult<Option<packet_encode::PacketizedTileData>> {
+) -> NativeEncodePipelineResult<Option<packet_encode::WrittenTilePackets>> {
     let Some(data) = accelerator.encode_packetization(job).map_err(|source| {
         crate::EncodeError::Accelerator {
             operation: "packetization",
@@ -227,11 +228,11 @@ fn try_packetization_accelerator(
     else {
         return Ok(None);
     };
-    let packetized = packet_encode::PacketizedTileData {
-        data,
+    let packetized = packet_encode::WrittenTilePackets {
+        bytes: data,
         packet_lengths: Vec::new(),
-        packet_headers: Vec::new(),
-        required_ht_magnitude_bound: None,
+        separate_headers: Vec::new(),
+        ht_magnitude_bound: None,
     };
     phase.reconcile_accelerator_output_bytes(
         packet_encode::packetized_tile_retained_bytes(&packetized)?,
@@ -241,24 +242,24 @@ fn try_packetization_accelerator(
 }
 
 pub(super) fn packetization_requires_scalar(
-    params: &EncodeParams,
+    header_values: &CodestreamHeaderValues,
     tile_part_packet_limit: Option<u16>,
 ) -> bool {
-    params.write_plt
-        || params.write_plm
-        || params.write_ppm
-        || params.write_ppt
-        || params.write_sop
-        || params.write_eph
+    header_values.markers.plt
+        || header_values.markers.plm
+        || header_values.markers.ppm
+        || header_values.markers.ppt
+        || header_values.markers.sop
+        || header_values.markers.eph
         || tile_part_packet_limit.is_some()
 }
 
 pub(super) fn public_packetization_block_coding_mode(
-    block_coding_mode: BlockCodingMode,
+    block_coding_mode: BlockCoder,
 ) -> J2kPacketizationBlockCodingMode {
     match block_coding_mode {
-        BlockCodingMode::Classic => J2kPacketizationBlockCodingMode::Classic,
-        BlockCodingMode::HighThroughput => J2kPacketizationBlockCodingMode::HighThroughput,
+        BlockCoder::Part1 => J2kPacketizationBlockCodingMode::Classic,
+        BlockCoder::HighThroughput => J2kPacketizationBlockCodingMode::HighThroughput,
     }
 }
 

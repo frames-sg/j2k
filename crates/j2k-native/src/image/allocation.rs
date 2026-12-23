@@ -7,8 +7,8 @@ use core::mem::size_of;
 use crate::color::ColorSpace;
 use crate::error::{DecodeError, Result};
 use crate::j2c::codestream::allocation::retained_header_bytes;
-use crate::j2c::{ComponentData, Header};
-use crate::jp2::ImageBoxes;
+use crate::j2c::{DecodedComponentPlane, MainHeader};
+use crate::jp2::Jp2BoxContents;
 use crate::DEFAULT_MAX_DECODE_BYTES;
 
 /// Shared checked accounting for simultaneously live decode-side owners.
@@ -38,7 +38,7 @@ impl DecodeOwnerBudget {
 
     pub(crate) fn for_components(
         retained_bytes: usize,
-        components: &[ComponentData],
+        components: &[DecodedComponentPlane],
         component_owner_capacity: usize,
     ) -> Result<Self> {
         let mut budget = Self::from_retained_bytes(retained_bytes)?;
@@ -48,13 +48,13 @@ impl DecodeOwnerBudget {
 
     pub(crate) fn include_components(
         &mut self,
-        components: &[ComponentData],
+        components: &[DecodedComponentPlane],
         component_owner_capacity: usize,
     ) -> Result<()> {
-        self.include_elements::<ComponentData>(component_owner_capacity)?;
+        self.include_elements::<DecodedComponentPlane>(component_owner_capacity)?;
         for component in components {
-            self.include_elements::<f32>(component.container.capacity())?;
-            if let Some(integers) = &component.integer_container {
+            self.include_elements::<f32>(component.samples_f32.capacity())?;
+            if let Some(integers) = &component.samples_i64 {
                 self.include_elements::<i64>(integers.capacity())?;
             }
         }
@@ -109,10 +109,10 @@ pub(super) fn retained_metadata_bytes(
 }
 
 pub(crate) fn retained_container_metadata_bytes(
-    header: &Header<'_>,
-    boxes: &ImageBoxes,
+    main_header: &MainHeader<'_>,
+    boxes: &Jp2BoxContents,
 ) -> Result<usize> {
-    let mut bytes = retained_header_bytes(header)?;
+    let mut bytes = retained_header_bytes(main_header)?;
     include_retained_bytes(&mut bytes, boxes.allocated_bytes()?)?;
     Ok(bytes)
 }
@@ -134,8 +134,9 @@ pub(super) fn combine_retained_bytes(left: usize, right: usize) -> Result<usize>
 mod tests {
     use super::{combine_retained_bytes, include_retained_bytes, DecodeOwnerBudget};
     use crate::error::DecodeError;
-    use crate::j2c::ComponentData;
-    use crate::math::{SimdBuffer, SIMD_WIDTH};
+    use crate::j2c::DecodedComponentPlane;
+    use crate::math::{PaddedSamples, SIMD_WIDTH};
+    use crate::measures::SampleFormat;
     use crate::DEFAULT_MAX_DECODE_BYTES;
     use alloc::{vec, vec::Vec};
     use core::mem::size_of;
@@ -221,16 +222,18 @@ mod tests {
             .try_reserve_exact(3)
             .expect("integer-shadow test capacity");
         integers.push(7_i64);
-        let components = vec![ComponentData {
-            container: SimdBuffer::<SIMD_WIDTH>::new(vec![1.0]),
-            integer_container: Some(integers),
-            bit_depth: 25,
-            signed: false,
+        let components = vec![DecodedComponentPlane {
+            samples_f32: PaddedSamples::<SIMD_WIDTH>::new(vec![1.0]),
+            samples_i64: Some(integers),
+            sample_format: SampleFormat {
+                bits: 25,
+                signed: false,
+            },
         }];
-        let owner_bytes = components.capacity() * size_of::<ComponentData>()
-            + components[0].container.capacity() * size_of::<f32>()
+        let owner_bytes = components.capacity() * size_of::<DecodedComponentPlane>()
+            + components[0].samples_f32.capacity() * size_of::<f32>()
             + components[0]
-                .integer_container
+                .samples_i64
                 .as_ref()
                 .expect("integer shadow")
                 .capacity()

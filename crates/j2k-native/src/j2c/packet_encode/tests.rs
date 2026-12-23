@@ -3,31 +3,32 @@
 use alloc::{vec, vec::Vec};
 
 use super::*;
-use crate::j2c::tag_tree::{TagNode, TagTree};
-use crate::reader::BitReader;
+use crate::j2c::tag_tree::{TagTree, TagTreeNode};
+use crate::measures::{BlockCoder, HtSegmentLengths};
+use crate::reader::BitCursor;
 use crate::{EncodeError, J2kPacketizationProgressionOrder};
 
 fn decode_num_ht_coding_passes_for_test(data: &[u8]) -> Option<u8> {
-    let mut reader = BitReader::new(data);
+    let mut reader = BitCursor::new(data);
     decode_num_ht_coding_passes_from_reader_for_test(&mut reader)
 }
 
-fn decode_num_ht_coding_passes_from_reader_for_test(reader: &mut BitReader<'_>) -> Option<u8> {
+fn decode_num_ht_coding_passes_from_reader_for_test(reader: &mut BitCursor<'_>) -> Option<u8> {
     let mut num_passes = 1u32;
 
-    if reader.read_bits_with_stuffing(1)? == 1 {
+    if reader.take_header_bits(1)? == 1 {
         num_passes = 2;
 
-        if reader.read_bits_with_stuffing(1)? == 1 {
-            let extension = reader.read_bits_with_stuffing(2)?;
+        if reader.take_header_bits(1)? == 1 {
+            let extension = reader.take_header_bits(2)?;
             num_passes = 3 + extension;
 
             if extension == 3 {
-                let extension = reader.read_bits_with_stuffing(5)?;
+                let extension = reader.take_header_bits(5)?;
                 num_passes = 6 + extension;
 
                 if extension == 31 {
-                    num_passes = 37 + reader.read_bits_with_stuffing(7)?;
+                    num_passes = 37 + reader.take_header_bits(7)?;
                 }
             }
         }
@@ -37,31 +38,31 @@ fn decode_num_ht_coding_passes_from_reader_for_test(reader: &mut BitReader<'_>) 
 }
 
 fn decode_num_coding_passes_for_test(data: &[u8]) -> Option<u8> {
-    let mut reader = BitReader::new(data);
+    let mut reader = BitCursor::new(data);
     decode_num_coding_passes_from_reader_for_test(&mut reader)
 }
 
-fn decode_num_coding_passes_from_reader_for_test(reader: &mut BitReader<'_>) -> Option<u8> {
-    let passes = if reader.peak_bits_with_stuffing(9) == Some(0x1ff) {
-        reader.read_bits_with_stuffing(9)?;
-        reader.read_bits_with_stuffing(7)? + 37
-    } else if reader.peak_bits_with_stuffing(4) == Some(0x0f) {
-        reader.read_bits_with_stuffing(4)?;
-        reader.read_bits_with_stuffing(5)? + 6
-    } else if reader.peak_bits_with_stuffing(4) == Some(0b1110) {
-        reader.read_bits_with_stuffing(4)?;
+fn decode_num_coding_passes_from_reader_for_test(reader: &mut BitCursor<'_>) -> Option<u8> {
+    let passes = if reader.peek_header_bits(9) == Some(0x1ff) {
+        reader.take_header_bits(9)?;
+        reader.take_header_bits(7)? + 37
+    } else if reader.peek_header_bits(4) == Some(0x0f) {
+        reader.take_header_bits(4)?;
+        reader.take_header_bits(5)? + 6
+    } else if reader.peek_header_bits(4) == Some(0b1110) {
+        reader.take_header_bits(4)?;
         5
-    } else if reader.peak_bits_with_stuffing(4) == Some(0b1101) {
-        reader.read_bits_with_stuffing(4)?;
+    } else if reader.peek_header_bits(4) == Some(0b1101) {
+        reader.take_header_bits(4)?;
         4
-    } else if reader.peak_bits_with_stuffing(4) == Some(0b1100) {
-        reader.read_bits_with_stuffing(4)?;
+    } else if reader.peek_header_bits(4) == Some(0b1100) {
+        reader.take_header_bits(4)?;
         3
-    } else if reader.peak_bits_with_stuffing(2) == Some(0b10) {
-        reader.read_bits_with_stuffing(2)?;
+    } else if reader.peek_header_bits(2) == Some(0b10) {
+        reader.take_header_bits(2)?;
         2
-    } else if reader.peak_bits_with_stuffing(1) == Some(0) {
-        reader.read_bits_with_stuffing(1)?;
+    } else if reader.peek_header_bits(1) == Some(0) {
+        reader.take_header_bits(1)?;
         1
     } else {
         return None;
@@ -71,24 +72,26 @@ fn decode_num_coding_passes_from_reader_for_test(reader: &mut BitReader<'_>) -> 
 
 #[test]
 fn test_empty_packet() {
-    let mut resolution = ResolutionPacket {
-        subbands: vec![SubbandPrecinct {
-            code_blocks: vec![CodeBlockPacketData {
-                data: Vec::new(),
-                ht_cleanup_length: 0,
-                ht_refinement_length: 0,
-                ht_sigprop_length: 0,
-                ht_magref_length: 0,
-                ht_distortion_deltas: [0.0; 3],
-                num_coding_passes: 0,
-                classic_segment_lengths: Vec::new(),
-                num_zero_bitplanes: 31,
-                previously_included: false,
-                l_block: 3,
-                block_coding_mode: BlockCodingMode::Classic,
+    let mut resolution = PacketContents {
+        sub_bands: vec![PacketSubBand {
+            code_blocks: vec![PacketCodeBlock {
+                bytes: Vec::new(),
+                ht_lengths: HtSegmentLengths {
+                    cleanup: 0,
+                    refinement: 0,
+                },
+                sig_prop_length: 0,
+                mag_ref_length: 0,
+                error_reductions: [0.0; 3],
+                pass_count: 0,
+                segment_lengths: Vec::new(),
+                zero_bit_planes: 31,
+                included_before: false,
+                lblock: 3,
+                block_coder: BlockCoder::Part1,
             }],
-            num_cbs_x: 1,
-            num_cbs_y: 1,
+            blocks_across: 1,
+            blocks_down: 1,
         }],
     };
 
@@ -98,24 +101,26 @@ fn test_empty_packet() {
 
 #[test]
 fn malformed_packet_layout_returns_an_error() {
-    let mut resolution = ResolutionPacket {
-        subbands: vec![SubbandPrecinct {
-            code_blocks: vec![CodeBlockPacketData {
-                data: Vec::new(),
-                ht_cleanup_length: 0,
-                ht_refinement_length: 0,
-                ht_sigprop_length: 0,
-                ht_magref_length: 0,
-                ht_distortion_deltas: [0.0; 3],
-                num_coding_passes: 0,
-                classic_segment_lengths: Vec::new(),
-                num_zero_bitplanes: 0,
-                previously_included: false,
-                l_block: 3,
-                block_coding_mode: BlockCodingMode::Classic,
+    let mut resolution = PacketContents {
+        sub_bands: vec![PacketSubBand {
+            code_blocks: vec![PacketCodeBlock {
+                bytes: Vec::new(),
+                ht_lengths: HtSegmentLengths {
+                    cleanup: 0,
+                    refinement: 0,
+                },
+                sig_prop_length: 0,
+                mag_ref_length: 0,
+                error_reductions: [0.0; 3],
+                pass_count: 0,
+                segment_lengths: Vec::new(),
+                zero_bit_planes: 0,
+                included_before: false,
+                lblock: 3,
+                block_coder: BlockCoder::Part1,
             }],
-            num_cbs_x: 0,
-            num_cbs_y: 1,
+            blocks_across: 0,
+            blocks_down: 1,
         }],
     };
 
@@ -129,7 +134,7 @@ fn malformed_packet_layout_returns_an_error() {
 
 #[test]
 fn packet_length_bit_count_overflow_returns_an_error() {
-    let mut writer = BitWriter::new();
+    let mut writer = StuffedBitWriter::new();
     let mut l_block = u32::from(u8::MAX) + 1;
     let num_bits = l_block;
     assert_eq!(
@@ -142,24 +147,26 @@ fn packet_length_bit_count_overflow_returns_an_error() {
 
 #[test]
 fn test_non_empty_packet() {
-    let mut resolution = ResolutionPacket {
-        subbands: vec![SubbandPrecinct {
-            code_blocks: vec![CodeBlockPacketData {
-                data: vec![0x12, 0x34, 0x56],
-                ht_cleanup_length: 0,
-                ht_refinement_length: 0,
-                ht_sigprop_length: 0,
-                ht_magref_length: 0,
-                ht_distortion_deltas: [0.0; 3],
-                num_coding_passes: 1,
-                classic_segment_lengths: Vec::new(),
-                num_zero_bitplanes: 20,
-                previously_included: false,
-                l_block: 3,
-                block_coding_mode: BlockCodingMode::Classic,
+    let mut resolution = PacketContents {
+        sub_bands: vec![PacketSubBand {
+            code_blocks: vec![PacketCodeBlock {
+                bytes: vec![0x12, 0x34, 0x56],
+                ht_lengths: HtSegmentLengths {
+                    cleanup: 0,
+                    refinement: 0,
+                },
+                sig_prop_length: 0,
+                mag_ref_length: 0,
+                error_reductions: [0.0; 3],
+                pass_count: 1,
+                segment_lengths: Vec::new(),
+                zero_bit_planes: 20,
+                included_before: false,
+                lblock: 3,
+                block_coder: BlockCoder::Part1,
             }],
-            num_cbs_x: 1,
-            num_cbs_y: 1,
+            blocks_across: 1,
+            blocks_down: 1,
         }],
     };
 
@@ -181,41 +188,43 @@ fn packet_header_round_trips_varied_8x8_codeblock_lengths() {
         2877, 2826, 2828, 2098, 1899, 1953, 2061, 2135, 2886, 2869, 2909, 2168, 1921, 1966, 2048,
         2159, 2792, 2853, 2815,
     ];
-    let mut resolution = ResolutionPacket {
-        subbands: vec![SubbandPrecinct {
+    let mut resolution = PacketContents {
+        sub_bands: vec![PacketSubBand {
             code_blocks: zero_bitplanes
                 .iter()
                 .copied()
                 .zip(lengths.iter().copied())
-                .map(|(num_zero_bitplanes, len)| CodeBlockPacketData {
-                    data: vec![0; len],
-                    ht_cleanup_length: 0,
-                    ht_refinement_length: 0,
-                    ht_sigprop_length: 0,
-                    ht_magref_length: 0,
-                    ht_distortion_deltas: [0.0; 3],
-                    num_coding_passes: 1 + 3 * (8 - num_zero_bitplanes) - 2,
-                    classic_segment_lengths: Vec::new(),
-                    num_zero_bitplanes,
-                    previously_included: false,
-                    l_block: 3,
-                    block_coding_mode: BlockCodingMode::Classic,
+                .map(|(zero_bit_planes, len)| PacketCodeBlock {
+                    bytes: vec![0; len],
+                    ht_lengths: HtSegmentLengths {
+                        cleanup: 0,
+                        refinement: 0,
+                    },
+                    sig_prop_length: 0,
+                    mag_ref_length: 0,
+                    error_reductions: [0.0; 3],
+                    pass_count: 1 + 3 * (8 - zero_bit_planes) - 2,
+                    segment_lengths: Vec::new(),
+                    zero_bit_planes,
+                    included_before: false,
+                    lblock: 3,
+                    block_coder: BlockCoder::Part1,
                 })
                 .collect(),
-            num_cbs_x: 8,
-            num_cbs_y: 8,
+            blocks_across: 8,
+            blocks_down: 8,
         }],
     };
 
     let packet = form_packet(&mut resolution).expect("valid test packet");
     let body_len: usize = lengths.iter().sum();
     let header_len = packet.len() - body_len;
-    let mut reader = BitReader::new(&packet[..header_len]);
-    assert_eq!(reader.read_bits_with_stuffing(1), Some(1));
+    let mut reader = BitCursor::new(&packet[..header_len]);
+    assert_eq!(reader.take_header_bits(1), Some(1));
 
-    let mut inclusion_nodes = Vec::<TagNode>::new();
+    let mut inclusion_nodes = Vec::<TagTreeNode>::new();
     let mut inclusion_tree = TagTree::new(8, 8, &mut inclusion_nodes);
-    let mut zbp_nodes = Vec::<TagNode>::new();
+    let mut zbp_nodes = Vec::<TagTreeNode>::new();
     let mut zbp_tree = TagTree::new(8, 8, &mut zbp_nodes);
 
     for (idx, (&expected_zbp, &expected_len)) in
@@ -238,14 +247,12 @@ fn packet_header_round_trips_varied_8x8_codeblock_lengths() {
         let passes = decode_num_coding_passes_from_reader_for_test(&mut reader)
             .expect("number of coding passes");
         let mut l_block = 3u32;
-        while reader.read_bits_with_stuffing(1).expect("lblock increment") == 1 {
+        while reader.take_header_bits(1).expect("lblock increment") == 1 {
             l_block += 1;
         }
         let length_bits = l_block + u32::from(passes).ilog2();
         let actual_len = reader
-            .read_bits_with_stuffing(
-                u8::try_from(length_bits).expect("packet length bit count fits u8"),
-            )
+            .take_header_bits(u8::try_from(length_bits).expect("packet length bit count fits u8"))
             .expect("code-block length");
         assert_eq!(
             actual_len,
@@ -258,24 +265,26 @@ fn packet_header_round_trips_varied_8x8_codeblock_lengths() {
 #[test]
 fn packet_header_trailing_ff_stuffs_zero_before_body() {
     for len in 1..4096 {
-        let mut resolution = ResolutionPacket {
-            subbands: vec![SubbandPrecinct {
-                code_blocks: vec![CodeBlockPacketData {
-                    data: vec![0x80; len],
-                    ht_cleanup_length: 0,
-                    ht_refinement_length: 0,
-                    ht_sigprop_length: 0,
-                    ht_magref_length: 0,
-                    ht_distortion_deltas: [0.0; 3],
-                    num_coding_passes: 1,
-                    classic_segment_lengths: Vec::new(),
-                    num_zero_bitplanes: 0,
-                    previously_included: false,
-                    l_block: 3,
-                    block_coding_mode: BlockCodingMode::Classic,
+        let mut resolution = PacketContents {
+            sub_bands: vec![PacketSubBand {
+                code_blocks: vec![PacketCodeBlock {
+                    bytes: vec![0x80; len],
+                    ht_lengths: HtSegmentLengths {
+                        cleanup: 0,
+                        refinement: 0,
+                    },
+                    sig_prop_length: 0,
+                    mag_ref_length: 0,
+                    error_reductions: [0.0; 3],
+                    pass_count: 1,
+                    segment_lengths: Vec::new(),
+                    zero_bit_planes: 0,
+                    included_before: false,
+                    lblock: 3,
+                    block_coder: BlockCoder::Part1,
                 }],
-                num_cbs_x: 1,
-                num_cbs_y: 1,
+                blocks_across: 1,
+                blocks_down: 1,
             }],
         };
 
@@ -290,10 +299,10 @@ fn packet_header_trailing_ff_stuffs_zero_before_body() {
             continue;
         }
 
-        let mut reader = BitReader::new(&packet);
-        assert_eq!(reader.read_bits_with_stuffing(1), Some(1));
+        let mut reader = BitCursor::new(&packet);
+        assert_eq!(reader.take_header_bits(1), Some(1));
 
-        let mut inclusion_nodes = Vec::<TagNode>::new();
+        let mut inclusion_nodes = Vec::<TagTreeNode>::new();
         let mut inclusion_tree = TagTree::new(1, 1, &mut inclusion_nodes);
         let included = inclusion_tree
             .read(0, 0, &mut reader, 1, &mut inclusion_nodes)
@@ -301,7 +310,7 @@ fn packet_header_trailing_ff_stuffs_zero_before_body() {
             == 0;
         assert!(included);
 
-        let mut zbp_nodes = Vec::<TagNode>::new();
+        let mut zbp_nodes = Vec::<TagTreeNode>::new();
         let mut zbp_tree = TagTree::new(1, 1, &mut zbp_nodes);
         assert_eq!(
             zbp_tree
@@ -315,23 +324,21 @@ fn packet_header_trailing_ff_stuffs_zero_before_body() {
         assert_eq!(passes, 1);
 
         let mut l_block = 3u32;
-        while reader.read_bits_with_stuffing(1).expect("lblock increment") == 1 {
+        while reader.take_header_bits(1).expect("lblock increment") == 1 {
             l_block += 1;
         }
         let actual_len = reader
-            .read_bits_with_stuffing(
-                u8::try_from(l_block).expect("packet length bit count fits u8"),
-            )
+            .take_header_bits(u8::try_from(l_block).expect("packet length bit count fits u8"))
             .expect("code-block length");
         assert_eq!(
             actual_len,
             u32::try_from(len).expect("test payload length fits u32")
         );
 
-        reader.align();
+        reader.leave_partial_byte();
         let expected_body = vec![0x80; len];
-        assert_eq!(reader.offset(), header_len);
-        assert_eq!(reader.read_bytes(len), Some(expected_body.as_slice()));
+        assert_eq!(reader.byte_position(), header_len);
+        assert_eq!(reader.take_bytes(len), Some(expected_body.as_slice()));
         return;
     }
 
@@ -341,34 +348,35 @@ fn packet_header_trailing_ff_stuffs_zero_before_body() {
 #[test]
 fn classic_pass_terminated_lengths_share_one_lblock_increment() {
     let lengths = [1u32, 9, 17];
-    let mut code_block = CodeBlockPacketData {
-        data: vec![
+    let mut code_block = PacketCodeBlock {
+        bytes: vec![
             0;
             usize::try_from(lengths.iter().sum::<u32>())
                 .expect("test payload length fits usize")
         ],
-        ht_cleanup_length: 0,
-        ht_refinement_length: 0,
-        ht_sigprop_length: 0,
-        ht_magref_length: 0,
-        ht_distortion_deltas: [0.0; 3],
-        num_coding_passes: u8::try_from(lengths.len()).expect("pass count fits u8"),
-        classic_segment_lengths: lengths.to_vec(),
-        num_zero_bitplanes: 0,
-        previously_included: false,
-        l_block: 3,
-        block_coding_mode: BlockCodingMode::Classic,
+        ht_lengths: HtSegmentLengths {
+            cleanup: 0,
+            refinement: 0,
+        },
+        sig_prop_length: 0,
+        mag_ref_length: 0,
+        error_reductions: [0.0; 3],
+        pass_count: u8::try_from(lengths.len()).expect("pass count fits u8"),
+        segment_lengths: lengths.to_vec(),
+        zero_bit_planes: 0,
+        included_before: false,
+        lblock: 3,
+        block_coder: BlockCoder::Part1,
     };
-    let mut writer = BitWriter::new();
-    let data_len = u32::try_from(code_block.data.len()).expect("test payload length fits u32");
+    let mut writer = StuffedBitWriter::new();
+    let data_len = u32::try_from(code_block.bytes.len()).expect("test payload length fits u32");
 
-    encode_num_coding_passes(code_block.num_coding_passes, &mut writer)
-        .expect("valid classic pass count");
+    encode_num_coding_passes(code_block.pass_count, &mut writer).expect("valid classic pass count");
     encode_classic_segment_lengths(&mut code_block, data_len, &mut writer)
         .expect("classic segment lengths encode");
 
     let bytes = writer.finish();
-    let mut reader = BitReader::new(&bytes);
+    let mut reader = BitCursor::new(&bytes);
     let passes = decode_num_coding_passes_from_reader_for_test(&mut reader)
         .expect("number of coding passes");
     assert_eq!(
@@ -377,7 +385,7 @@ fn classic_pass_terminated_lengths_share_one_lblock_increment() {
     );
 
     let mut l_block = 3u32;
-    while reader.read_bits_with_stuffing(1).expect("lblock increment") == 1 {
+    while reader.take_header_bits(1).expect("lblock increment") == 1 {
         l_block += 1;
     }
 
@@ -385,9 +393,7 @@ fn classic_pass_terminated_lengths_share_one_lblock_increment() {
         .iter()
         .map(|_| {
             reader
-                .read_bits_with_stuffing(
-                    u8::try_from(l_block).expect("packet length bit count fits u8"),
-                )
+                .take_header_bits(u8::try_from(l_block).expect("packet length bit count fits u8"))
                 .expect("terminated pass segment length")
         })
         .collect();
@@ -396,73 +402,79 @@ fn classic_pass_terminated_lengths_share_one_lblock_increment() {
 
 #[test]
 fn test_multi_subband_packet() {
-    let mut resolution = ResolutionPacket {
-        subbands: vec![
-            SubbandPrecinct {
-                code_blocks: vec![CodeBlockPacketData {
-                    data: vec![0x10, 0x20],
-                    ht_cleanup_length: 0,
-                    ht_refinement_length: 0,
-                    ht_sigprop_length: 0,
-                    ht_magref_length: 0,
-                    ht_distortion_deltas: [0.0; 3],
-                    num_coding_passes: 1,
-                    classic_segment_lengths: Vec::new(),
-                    num_zero_bitplanes: 20,
-                    previously_included: false,
-                    l_block: 3,
-                    block_coding_mode: BlockCodingMode::Classic,
+    let mut resolution = PacketContents {
+        sub_bands: vec![
+            PacketSubBand {
+                code_blocks: vec![PacketCodeBlock {
+                    bytes: vec![0x10, 0x20],
+                    ht_lengths: HtSegmentLengths {
+                        cleanup: 0,
+                        refinement: 0,
+                    },
+                    sig_prop_length: 0,
+                    mag_ref_length: 0,
+                    error_reductions: [0.0; 3],
+                    pass_count: 1,
+                    segment_lengths: Vec::new(),
+                    zero_bit_planes: 20,
+                    included_before: false,
+                    lblock: 3,
+                    block_coder: BlockCoder::Part1,
                 }],
-                num_cbs_x: 1,
-                num_cbs_y: 1,
+                blocks_across: 1,
+                blocks_down: 1,
             },
-            SubbandPrecinct {
-                code_blocks: vec![CodeBlockPacketData {
-                    data: vec![0x30, 0x40],
-                    ht_cleanup_length: 0,
-                    ht_refinement_length: 0,
-                    ht_sigprop_length: 0,
-                    ht_magref_length: 0,
-                    ht_distortion_deltas: [0.0; 3],
-                    num_coding_passes: 1,
-                    classic_segment_lengths: Vec::new(),
-                    num_zero_bitplanes: 22,
-                    previously_included: false,
-                    l_block: 3,
-                    block_coding_mode: BlockCodingMode::Classic,
+            PacketSubBand {
+                code_blocks: vec![PacketCodeBlock {
+                    bytes: vec![0x30, 0x40],
+                    ht_lengths: HtSegmentLengths {
+                        cleanup: 0,
+                        refinement: 0,
+                    },
+                    sig_prop_length: 0,
+                    mag_ref_length: 0,
+                    error_reductions: [0.0; 3],
+                    pass_count: 1,
+                    segment_lengths: Vec::new(),
+                    zero_bit_planes: 22,
+                    included_before: false,
+                    lblock: 3,
+                    block_coder: BlockCoder::Part1,
                 }],
-                num_cbs_x: 1,
-                num_cbs_y: 1,
+                blocks_across: 1,
+                blocks_down: 1,
             },
-            SubbandPrecinct {
-                code_blocks: vec![CodeBlockPacketData {
-                    data: vec![0x50],
-                    ht_cleanup_length: 0,
-                    ht_refinement_length: 0,
-                    ht_sigprop_length: 0,
-                    ht_magref_length: 0,
-                    ht_distortion_deltas: [0.0; 3],
-                    num_coding_passes: 1,
-                    classic_segment_lengths: Vec::new(),
-                    num_zero_bitplanes: 24,
-                    previously_included: false,
-                    l_block: 3,
-                    block_coding_mode: BlockCodingMode::Classic,
+            PacketSubBand {
+                code_blocks: vec![PacketCodeBlock {
+                    bytes: vec![0x50],
+                    ht_lengths: HtSegmentLengths {
+                        cleanup: 0,
+                        refinement: 0,
+                    },
+                    sig_prop_length: 0,
+                    mag_ref_length: 0,
+                    error_reductions: [0.0; 3],
+                    pass_count: 1,
+                    segment_lengths: Vec::new(),
+                    zero_bit_planes: 24,
+                    included_before: false,
+                    lblock: 3,
+                    block_coder: BlockCoder::Part1,
                 }],
-                num_cbs_x: 1,
-                num_cbs_y: 1,
+                blocks_across: 1,
+                blocks_down: 1,
             },
         ],
     };
 
     let packet = form_packet(&mut resolution).expect("valid test packet");
-    // Should contain all 5 bytes of code-block data
+    // A header and the five bytes.
     assert!(packet.len() >= 5);
 }
 
 #[test]
 fn test_encode_num_passes() {
-    let mut w = BitWriter::new();
+    let mut w = StuffedBitWriter::new();
     encode_num_coding_passes(1, &mut w).expect("valid classic pass count");
     let d = w.finish();
     assert_eq!(d.len(), 1);
@@ -471,7 +483,7 @@ fn test_encode_num_passes() {
 #[test]
 fn test_encode_num_passes_round_trip() {
     for num_passes in [1u8, 2, 3, 4, 5, 6, 19, 36, 37, 38, 100, 164] {
-        let mut w = BitWriter::new();
+        let mut w = StuffedBitWriter::new();
         encode_num_coding_passes(num_passes, &mut w).expect("valid classic pass count");
         let data = w.finish();
         assert_eq!(decode_num_coding_passes_for_test(&data), Some(num_passes));
@@ -485,7 +497,7 @@ fn classic_pass_count_boundary_headers_are_bit_exact() {
         (37u8, vec![0xff, 0x40, 0x00]),
         (164u8, vec![0xff, 0x7f, 0x80]),
     ] {
-        let mut writer = BitWriter::new();
+        let mut writer = StuffedBitWriter::new();
         encode_num_coding_passes(num_passes, &mut writer)
             .expect("valid classic pass-count boundary");
         assert_eq!(writer.finish(), expected, "pass count {num_passes}");
@@ -495,7 +507,7 @@ fn classic_pass_count_boundary_headers_are_bit_exact() {
 #[test]
 fn test_encode_num_ht_passes_round_trip() {
     for num_passes in [1u8, 2, 3, 4, 5, 6, 19, 37, 38, 100, 164] {
-        let mut w = BitWriter::new();
+        let mut w = StuffedBitWriter::new();
         encode_num_ht_coding_passes(num_passes, &mut w).expect("valid HT pass count");
         let data = w.finish();
         assert_eq!(
@@ -507,24 +519,26 @@ fn test_encode_num_ht_passes_round_trip() {
 
 #[test]
 fn test_non_empty_ht_packet() {
-    let mut resolution = ResolutionPacket {
-        subbands: vec![SubbandPrecinct {
-            code_blocks: vec![CodeBlockPacketData {
-                data: vec![0x12, 0x34, 0x56],
-                ht_cleanup_length: 3,
-                ht_refinement_length: 0,
-                ht_sigprop_length: 0,
-                ht_magref_length: 0,
-                ht_distortion_deltas: [0.0; 3],
-                num_coding_passes: 1,
-                classic_segment_lengths: Vec::new(),
-                num_zero_bitplanes: 20,
-                previously_included: false,
-                l_block: 3,
-                block_coding_mode: BlockCodingMode::HighThroughput,
+    let mut resolution = PacketContents {
+        sub_bands: vec![PacketSubBand {
+            code_blocks: vec![PacketCodeBlock {
+                bytes: vec![0x12, 0x34, 0x56],
+                ht_lengths: HtSegmentLengths {
+                    cleanup: 3,
+                    refinement: 0,
+                },
+                sig_prop_length: 0,
+                mag_ref_length: 0,
+                error_reductions: [0.0; 3],
+                pass_count: 1,
+                segment_lengths: Vec::new(),
+                zero_bit_planes: 20,
+                included_before: false,
+                lblock: 3,
+                block_coder: BlockCoder::HighThroughput,
             }],
-            num_cbs_x: 1,
-            num_cbs_y: 1,
+            blocks_across: 1,
+            blocks_down: 1,
         }],
     };
 
@@ -535,40 +549,42 @@ fn test_non_empty_ht_packet() {
 #[test]
 fn ht_packet_header_round_trips_refinement_pass_count_and_length() {
     let payload = vec![0x12, 0x34, 0x56, 0x78, 0x9a];
-    let mut resolution = ResolutionPacket {
-        subbands: vec![SubbandPrecinct {
-            code_blocks: vec![CodeBlockPacketData {
-                data: payload.clone(),
-                ht_cleanup_length: 3,
-                ht_refinement_length: 2,
-                ht_sigprop_length: 1,
-                ht_magref_length: 1,
-                ht_distortion_deltas: [0.0; 3],
-                num_coding_passes: 3,
-                classic_segment_lengths: Vec::new(),
-                num_zero_bitplanes: 2,
-                previously_included: false,
-                l_block: 3,
-                block_coding_mode: BlockCodingMode::HighThroughput,
+    let mut resolution = PacketContents {
+        sub_bands: vec![PacketSubBand {
+            code_blocks: vec![PacketCodeBlock {
+                bytes: payload.clone(),
+                ht_lengths: HtSegmentLengths {
+                    cleanup: 3,
+                    refinement: 2,
+                },
+                sig_prop_length: 1,
+                mag_ref_length: 1,
+                error_reductions: [0.0; 3],
+                pass_count: 3,
+                segment_lengths: Vec::new(),
+                zero_bit_planes: 2,
+                included_before: false,
+                lblock: 3,
+                block_coder: BlockCoder::HighThroughput,
             }],
-            num_cbs_x: 1,
-            num_cbs_y: 1,
+            blocks_across: 1,
+            blocks_down: 1,
         }],
     };
 
     let packet = form_packet(&mut resolution).expect("valid test packet");
     let header_len = packet.len() - payload.len();
-    let mut reader = BitReader::new(&packet[..header_len]);
-    assert_eq!(reader.read_bits_with_stuffing(1), Some(1));
+    let mut reader = BitCursor::new(&packet[..header_len]);
+    assert_eq!(reader.take_header_bits(1), Some(1));
 
-    let mut inclusion_nodes = Vec::<TagNode>::new();
+    let mut inclusion_nodes = Vec::<TagTreeNode>::new();
     let mut inclusion_tree = TagTree::new(1, 1, &mut inclusion_nodes);
     assert_eq!(
         inclusion_tree.read(0, 0, &mut reader, 1, &mut inclusion_nodes),
         Some(0)
     );
 
-    let mut zbp_nodes = Vec::<TagNode>::new();
+    let mut zbp_nodes = Vec::<TagTreeNode>::new();
     let mut zbp_tree = TagTree::new(1, 1, &mut zbp_nodes);
     assert_eq!(
         zbp_tree.read(0, 0, &mut reader, u32::MAX, &mut zbp_nodes),
@@ -581,19 +597,18 @@ fn ht_packet_header_round_trips_refinement_pass_count_and_length() {
 
     let mut l_block = 3u32;
     let mut length_bits = bits_for_ht_cleanup_length(l_block, passes);
-    while reader.read_bits_with_stuffing(1).expect("lblock increment") == 1 {
+    while reader.take_header_bits(1).expect("lblock increment") == 1 {
         l_block += 1;
         length_bits += 1;
     }
     assert_eq!(
-        reader.read_bits_with_stuffing(
-            u8::try_from(length_bits).expect("cleanup length bit count fits u8")
-        ),
+        reader
+            .take_header_bits(u8::try_from(length_bits).expect("cleanup length bit count fits u8")),
         Some(3)
     );
     let refinement_bits = l_block + 1;
     assert_eq!(
-        reader.read_bits_with_stuffing(
+        reader.take_header_bits(
             u8::try_from(refinement_bits).expect("refinement length bit count fits u8")
         ),
         Some(2)
@@ -603,19 +618,21 @@ fn ht_packet_header_round_trips_refinement_pass_count_and_length() {
 
 #[test]
 fn ht_packet_segment_lengths_reject_overflowing_refinement_sum() {
-    let code_block = CodeBlockPacketData {
-        data: vec![0x12],
-        ht_cleanup_length: u32::MAX,
-        ht_refinement_length: 1,
-        ht_sigprop_length: 1,
-        ht_magref_length: 0,
-        ht_distortion_deltas: [0.0; 3],
-        num_coding_passes: 3,
-        classic_segment_lengths: Vec::new(),
-        num_zero_bitplanes: 2,
-        previously_included: false,
-        l_block: 3,
-        block_coding_mode: BlockCodingMode::HighThroughput,
+    let code_block = PacketCodeBlock {
+        bytes: vec![0x12],
+        ht_lengths: HtSegmentLengths {
+            cleanup: u32::MAX,
+            refinement: 1,
+        },
+        sig_prop_length: 1,
+        mag_ref_length: 0,
+        error_reductions: [0.0; 3],
+        pass_count: 3,
+        segment_lengths: Vec::new(),
+        zero_bit_planes: 2,
+        included_before: false,
+        lblock: 3,
+        block_coder: BlockCoder::HighThroughput,
     };
 
     let err = ht_segment_lengths(&code_block).expect_err("overflowing HT lengths rejected");
@@ -628,25 +645,27 @@ fn ht_packet_segment_lengths_reject_overflowing_refinement_sum() {
     );
 }
 
-fn single_block_packet(data: Vec<u8>, previously_included: bool) -> ResolutionPacket {
-    ResolutionPacket {
-        subbands: vec![SubbandPrecinct {
-            code_blocks: vec![CodeBlockPacketData {
-                data,
-                ht_cleanup_length: 0,
-                ht_refinement_length: 0,
-                ht_sigprop_length: 0,
-                ht_magref_length: 0,
-                ht_distortion_deltas: [0.0; 3],
-                num_coding_passes: 1,
-                classic_segment_lengths: Vec::new(),
-                num_zero_bitplanes: 0,
-                previously_included,
-                l_block: 3,
-                block_coding_mode: BlockCodingMode::Classic,
+fn single_block_packet(bytes: Vec<u8>, included_before: bool) -> PacketContents {
+    PacketContents {
+        sub_bands: vec![PacketSubBand {
+            code_blocks: vec![PacketCodeBlock {
+                bytes,
+                ht_lengths: HtSegmentLengths {
+                    cleanup: 0,
+                    refinement: 0,
+                },
+                sig_prop_length: 0,
+                mag_ref_length: 0,
+                error_reductions: [0.0; 3],
+                pass_count: 1,
+                segment_lengths: Vec::new(),
+                zero_bit_planes: 0,
+                included_before,
+                lblock: 3,
+                block_coder: BlockCoder::Part1,
             }],
-            num_cbs_x: 1,
-            num_cbs_y: 1,
+            blocks_across: 1,
+            blocks_down: 1,
         }],
     }
 }
@@ -666,16 +685,16 @@ fn explicit_packet_descriptors_control_packet_order() {
     let actual = form_tile_bitstream_with_descriptors(
         &mut [first, second],
         &[
-            PacketDescriptor {
-                packet_index: 1,
+            PacketIdentity {
+                output_index: 1,
                 state_index: 1,
                 layer: 0,
                 resolution: 0,
                 component: 0,
                 precinct: 0,
             },
-            PacketDescriptor {
-                packet_index: 0,
+            PacketIdentity {
+                output_index: 0,
                 state_index: 0,
                 layer: 0,
                 resolution: 1,
@@ -696,9 +715,9 @@ fn explicit_packet_descriptors_reuse_packet_state_across_layers() {
 
     let mut expected_first = single_block_packet(vec![0x11], false);
     let first_bytes = form_packet(&mut expected_first).expect("valid first test packet");
-    let l_block_after_first = expected_first.subbands[0].code_blocks[0].l_block;
+    let l_block_after_first = expected_first.sub_bands[0].code_blocks[0].lblock;
     let mut expected_second = single_block_packet(vec![0x22], true);
-    expected_second.subbands[0].code_blocks[0].l_block = l_block_after_first;
+    expected_second.sub_bands[0].code_blocks[0].lblock = l_block_after_first;
     let expected = [
         first_bytes,
         form_packet(&mut expected_second).expect("valid second test packet"),
@@ -708,16 +727,16 @@ fn explicit_packet_descriptors_reuse_packet_state_across_layers() {
     let actual = form_tile_bitstream_with_descriptors(
         &mut [first, second],
         &[
-            PacketDescriptor {
-                packet_index: 0,
+            PacketIdentity {
+                output_index: 0,
                 state_index: 0,
                 layer: 0,
                 resolution: 0,
                 component: 0,
                 precinct: 0,
             },
-            PacketDescriptor {
-                packet_index: 1,
+            PacketIdentity {
+                output_index: 1,
                 state_index: 0,
                 layer: 1,
                 resolution: 0,
@@ -734,8 +753,8 @@ fn explicit_packet_descriptors_reuse_packet_state_across_layers() {
 #[test]
 fn explicit_packet_descriptors_reject_sparse_max_state_before_allocation() {
     let mut packets = [single_block_packet(vec![0x11], false)];
-    let descriptors = [PacketDescriptor {
-        packet_index: 0,
+    let descriptors = [PacketIdentity {
+        output_index: 0,
         state_index: u32::MAX,
         layer: 0,
         resolution: 0,
@@ -807,30 +826,32 @@ fn implicit_progression_rejects_multidimensional_packetization() {
 /// each. Block bodies vary in length around `block_len`, and every seventh
 /// block has no coding passes.
 #[cfg(feature = "parallel")]
-fn grid_packets(count: u32, side: u32, block_len: usize) -> Vec<ResolutionPacket> {
-    let block = |index: u32| CodeBlockPacketData {
-        data: vec![u8::try_from(index % 251).expect("byte"); block_len + (index % 13) as usize],
-        ht_cleanup_length: 0,
-        ht_refinement_length: 0,
-        ht_sigprop_length: 0,
-        ht_magref_length: 0,
-        ht_distortion_deltas: [0.0; 3],
-        num_coding_passes: u8::from(!index.is_multiple_of(7)),
-        classic_segment_lengths: Vec::new(),
-        num_zero_bitplanes: u8::try_from(index % 5).expect("bit planes"),
-        previously_included: false,
-        l_block: 3,
-        block_coding_mode: BlockCodingMode::Classic,
+fn grid_packets(count: u32, side: u32, block_len: usize) -> Vec<PacketContents> {
+    let block = |index: u32| PacketCodeBlock {
+        bytes: vec![u8::try_from(index % 251).expect("byte"); block_len + (index % 13) as usize],
+        ht_lengths: HtSegmentLengths {
+            cleanup: 0,
+            refinement: 0,
+        },
+        sig_prop_length: 0,
+        mag_ref_length: 0,
+        error_reductions: [0.0; 3],
+        pass_count: u8::from(!index.is_multiple_of(7)),
+        segment_lengths: Vec::new(),
+        zero_bit_planes: u8::try_from(index % 5).expect("bit planes"),
+        included_before: false,
+        lblock: 3,
+        block_coder: BlockCoder::Part1,
     };
     (0..count)
-        .map(|packet| ResolutionPacket {
-            subbands: (0..3)
-                .map(|subband| SubbandPrecinct {
+        .map(|packet| PacketContents {
+            sub_bands: (0..3)
+                .map(|subband| PacketSubBand {
                     code_blocks: (0..side * side)
                         .map(|index| block(index + 3 * packet + subband))
                         .collect(),
-                    num_cbs_x: side,
-                    num_cbs_y: side,
+                    blocks_across: side,
+                    blocks_down: side,
                 })
                 .collect(),
         })
@@ -840,28 +861,28 @@ fn grid_packets(count: u32, side: u32, block_len: usize) -> Vec<ResolutionPacket
 #[cfg(feature = "parallel")]
 #[test]
 fn pool_packetization_matches_one_thread() {
-    let separate = PacketMarkerOptions {
-        separate_packet_headers: true,
-        ..PacketMarkerOptions::default()
+    let separate = PacketFraming {
+        headers_apart: true,
+        ..PacketFraming::default()
     };
-    let sop_eph = PacketMarkerOptions {
-        write_sop: true,
-        write_eph: true,
-        separate_packet_headers: false,
+    let sop_eph = PacketFraming {
+        sop: true,
+        eph: true,
+        headers_apart: false,
     };
     // Too few blocks for the pool; states and headers on the pool; and bodies
     // of about 6 MB copied on the pool too.
     let cases = [(2, 4, 9), (4, 20, 9), (4, 20, 1500)]
         .into_iter()
         .flat_map(|case| {
-            [PacketMarkerOptions::default(), sop_eph, separate].map(|markers| (case, markers))
+            [PacketFraming::default(), sop_eph, separate].map(|markers| (case, markers))
         });
     for ((count, side, block_len), markers) in cases {
         let mut packets = grid_packets(count, side, block_len);
         let descriptors = (0..count)
             .rev()
-            .map(|index| PacketDescriptor {
-                packet_index: index,
+            .map(|index| PacketIdentity {
+                output_index: index,
                 state_index: index,
                 layer: 0,
                 resolution: count - index,
@@ -885,8 +906,11 @@ fn pool_packetization_matches_one_thread() {
         };
         let (serial, pooled) = (form(1), form(4));
         let context = format!("{count} packets of 3 x {side}x{side} blocks, {markers:?}");
-        assert_eq!(pooled.data, serial.data, "{context}");
+        assert_eq!(pooled.bytes, serial.bytes, "{context}");
         assert_eq!(pooled.packet_lengths, serial.packet_lengths, "{context}");
-        assert_eq!(pooled.packet_headers, serial.packet_headers, "{context}");
+        assert_eq!(
+            pooled.separate_headers, serial.separate_headers,
+            "{context}"
+        );
     }
 }

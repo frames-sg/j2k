@@ -6,9 +6,9 @@ use alloc::vec::Vec;
 
 use crate::j2c::encode::allocation::{checked_add_bytes, EncodeVecTracker};
 use crate::j2c::encode::{
-    quantize, EncodeComponentSampleInfo, EncodeOptions, NativeEncodePipelineResult,
-    NativeEncodeSession, QuantStepSize,
+    quantize, ComputedStepSize, EncodeOptions, NativeEncodePipelineResult, NativeEncodeSession,
 };
+use crate::measures::SampleFormat;
 
 mod roi;
 mod sampling;
@@ -82,13 +82,13 @@ impl<'session, 'input> PlanConstruction<'session, 'input> {
     pub(super) fn try_step_sizes(
         &mut self,
         bit_depth: u8,
-        num_levels: u8,
+        level_count: u8,
         reversible: bool,
         guard_bits: u8,
         options: &EncodeOptions,
         component: usize,
-    ) -> NativeEncodePipelineResult<Vec<QuantStepSize>> {
-        let count = usize::from(num_levels)
+    ) -> NativeEncodePipelineResult<Vec<ComputedStepSize>> {
+        let count = usize::from(level_count)
             .checked_mul(3)
             .and_then(|count| count.checked_add(1))
             .ok_or(crate::EncodeError::ArithmeticOverflow {
@@ -105,13 +105,17 @@ impl<'session, 'input> PlanConstruction<'session, 'input> {
         }
         if let Some(qfactor) = self.session.openhtj2k_qfactor() {
             quantize::append_openhtj2k_qfactor_step_sizes(
-                &mut steps, bit_depth, num_levels, qfactor, component,
+                &mut steps,
+                bit_depth,
+                level_count,
+                qfactor,
+                component,
             )?;
         } else {
             quantize::append_step_sizes_with_irreversible_profile(
                 &mut steps,
                 bit_depth,
-                num_levels,
+                level_count,
                 reversible,
                 guard_bits,
                 options.irreversible_quantization_scale,
@@ -132,27 +136,27 @@ impl<'session, 'input> PlanConstruction<'session, 'input> {
 
     pub(super) fn try_component_step_sizes(
         &mut self,
-        component_info: &[EncodeComponentSampleInfo],
+        component_parameters: &[SampleFormat],
         bit_depth: u8,
-        num_levels: u8,
+        level_count: u8,
         reversible: bool,
         guard_bits: u8,
         options: &EncodeOptions,
-    ) -> NativeEncodePipelineResult<Vec<Vec<QuantStepSize>>> {
-        let count = if component_info.is_empty() {
+    ) -> NativeEncodePipelineResult<Vec<Vec<ComputedStepSize>>> {
+        let count = if component_parameters.is_empty() {
             options.custom_component_step_count()
         } else {
-            component_info.len()
+            component_parameters.len()
         };
         let mut components =
-            self.try_vec::<Vec<QuantStepSize>>(count, "single-tile component step owners")?;
+            self.try_vec::<Vec<ComputedStepSize>>(count, "single-tile component step owners")?;
         for component in 0..count {
             components.push(
                 self.try_step_sizes(
-                    component_info
+                    component_parameters
                         .get(component)
-                        .map_or(bit_depth, |info| info.bit_depth),
-                    num_levels,
+                        .map_or(bit_depth, |info| info.bits),
+                    level_count,
                     reversible,
                     guard_bits,
                     options,
@@ -165,7 +169,7 @@ impl<'session, 'input> PlanConstruction<'session, 'input> {
 
     pub(super) fn try_quantization(
         &mut self,
-        steps: &[QuantStepSize],
+        steps: &[ComputedStepSize],
         what: &'static str,
     ) -> NativeEncodePipelineResult<Vec<(u16, u16)>> {
         self.try_map_slice(steps, what, |step| (step.exponent, step.mantissa))
@@ -173,7 +177,7 @@ impl<'session, 'input> PlanConstruction<'session, 'input> {
 
     pub(super) fn try_component_quantization(
         &mut self,
-        component_steps: &[Vec<QuantStepSize>],
+        component_steps: &[Vec<ComputedStepSize>],
     ) -> NativeEncodePipelineResult<Vec<Vec<(u16, u16)>>> {
         let mut components = self.try_vec::<Vec<(u16, u16)>>(
             component_steps.len(),

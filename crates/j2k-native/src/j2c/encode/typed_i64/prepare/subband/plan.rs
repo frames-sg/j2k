@@ -16,8 +16,8 @@ pub(super) struct PackedSubbandPlan {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) total_bitplanes: u8,
-    pub(super) num_cbs_x: u32,
-    pub(super) num_cbs_y: u32,
+    pub(super) blocks_across: u32,
+    pub(super) blocks_down: u32,
     pub(super) block_count: usize,
 }
 
@@ -43,21 +43,21 @@ impl PackedSubbandPlan {
             })?;
         let width = request.view.width();
         let height = request.view.height();
-        let num_cbs_x = crate::j2c::encode::tile_grid::block_count(
+        let blocks_across = crate::j2c::encode::tile_grid::block_count(
             request.origin.0,
             width,
             request.settings.cb_width,
         )?;
-        let num_cbs_y = crate::j2c::encode::tile_grid::block_count(
+        let blocks_down = crate::j2c::encode::tile_grid::block_count(
             request.origin.1,
             height,
             request.settings.cb_height,
         )?;
-        let block_count = usize::try_from(num_cbs_x)
+        let block_count = usize::try_from(blocks_across)
             .map_err(|_| {
                 NativeEncodePipelineError::arithmetic_overflow("code-block count exceeds usize")
             })?
-            .checked_mul(usize::try_from(num_cbs_y).map_err(|_| {
+            .checked_mul(usize::try_from(blocks_down).map_err(|_| {
                 NativeEncodePipelineError::arithmetic_overflow("code-block count exceeds usize")
             })?)
             .ok_or_else(|| NativeEncodePipelineError::arithmetic_overflow("code-block count"))?;
@@ -66,8 +66,8 @@ impl PackedSubbandPlan {
             width,
             height,
             total_bitplanes,
-            num_cbs_x,
-            num_cbs_y,
+            blocks_across,
+            blocks_down,
             block_count,
         })
     }
@@ -81,13 +81,13 @@ pub(super) fn empty_prepared_subband(
         code_blocks: Vec::new(),
         preencoded_ht_code_blocks: None,
         preencoded_ht_maximum_cleanup_magnitude: None,
-        num_cbs_x: 0,
-        num_cbs_y: 0,
+        blocks_across: 0,
+        blocks_down: 0,
         code_block_width: request.settings.cb_width,
         code_block_height: request.settings.cb_height,
         width: request.view.width(),
         height: request.view.height(),
-        sub_band_type: request.sub_band_type,
+        sub_band_kind: request.sub_band_kind,
         total_bitplanes: 0,
         block_coding_mode: request.settings.block_coding_mode,
         ht_target_coding_passes: request.settings.ht_target_coding_passes,
@@ -104,13 +104,13 @@ pub(super) fn prepared_subband(
         code_blocks,
         preencoded_ht_code_blocks: None,
         preencoded_ht_maximum_cleanup_magnitude: None,
-        num_cbs_x: plan.num_cbs_x,
-        num_cbs_y: plan.num_cbs_y,
+        blocks_across: plan.blocks_across,
+        blocks_down: plan.blocks_down,
         code_block_width: request.settings.cb_width,
         code_block_height: request.settings.cb_height,
         width: plan.width,
         height: plan.height,
-        sub_band_type: request.sub_band_type,
+        sub_band_kind: request.sub_band_kind,
         total_bitplanes: plan.total_bitplanes,
         block_coding_mode: request.settings.block_coding_mode,
         ht_target_coding_passes: request.settings.ht_target_coding_passes,

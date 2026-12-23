@@ -4,32 +4,32 @@
 
 use super::DecompositionAllocationPlan;
 use crate::error::{DecodingError, Result, ValidationError};
-use crate::j2c::decode::DecompositionStorage;
+use crate::j2c::decode::TileRecords;
 use crate::{try_reserve_decode_elements, DEFAULT_MAX_DECODE_BYTES};
 use alloc::vec::Vec;
 use core::mem::size_of;
 
 pub(super) fn discard_stale_capacity(
-    storage: &mut DecompositionStorage<'_>,
+    records: &mut TileRecords<'_>,
     plan: &DecompositionAllocationPlan,
 ) {
     // Segment demand cannot be known until packet headers are parsed. Starting
     // empty prevents a prior segment-heavy tile from reducing the set of
     // otherwise valid current tiles.
-    storage.segments = Vec::new();
-    release_capacity_above(&mut storage.tile_decompositions, plan.tile_decompositions);
-    release_capacity_above(&mut storage.decompositions, plan.decompositions);
-    release_capacity_above(&mut storage.sub_bands, plan.sub_bands);
-    release_capacity_above(&mut storage.precincts, plan.precincts);
-    release_capacity_above(&mut storage.code_blocks, plan.code_blocks);
-    release_capacity_above(&mut storage.layers, plan.layers);
-    release_capacity_above(&mut storage.tag_tree_nodes, plan.tag_tree_nodes);
+    records.segment_shares = Vec::new();
+    release_capacity_above(&mut records.tile_components, plan.tile_decompositions);
+    release_capacity_above(&mut records.decomposition_levels, plan.decompositions);
+    release_capacity_above(&mut records.sub_bands, plan.sub_bands);
+    release_capacity_above(&mut records.precincts, plan.precincts);
+    release_capacity_above(&mut records.code_blocks, plan.code_blocks);
+    release_capacity_above(&mut records.layers, plan.layers);
+    release_capacity_above(&mut records.tag_tree_nodes, plan.tag_tree_nodes);
     release_capacity_above(
-        &mut storage.coefficients,
+        &mut records.coefficients_f32,
         plan.coefficient_storage_capacity(),
     );
-    let integer_target = usize::from(storage.exact_integer_decode) * plan.coefficient_storage_len();
-    release_capacity_above(&mut storage.coefficients_i64, integer_target);
+    let integer_target = usize::from(records.decodes_integers) * plan.coefficient_storage_len();
+    release_capacity_above(&mut records.coefficients_i64, integer_target);
 }
 
 fn release_capacity_above<T>(values: &mut Vec<T>, target_capacity: usize) {
@@ -45,11 +45,11 @@ pub(super) struct ReallocationBudget {
 
 impl ReallocationBudget {
     pub(super) fn for_storage(
-        storage: &DecompositionStorage<'_>,
+        records: &TileRecords<'_>,
         retained_baseline_bytes: usize,
     ) -> Result<Self> {
         let live_bytes = retained_baseline_bytes
-            .checked_add(storage.retained_capacity_bytes()?)
+            .checked_add(records.retained_capacity_bytes()?)
             .ok_or(ValidationError::ImageTooLarge)?;
         if live_bytes > DEFAULT_MAX_DECODE_BYTES {
             return Err(ValidationError::ImageTooLarge.into());
@@ -174,35 +174,35 @@ impl ReallocationBudget {
 
 pub(super) fn reserve_decomposition_storage(
     plan: &DecompositionAllocationPlan,
-    storage: &mut DecompositionStorage<'_>,
+    records: &mut TileRecords<'_>,
     retained_baseline_bytes: usize,
 ) -> Result<()> {
-    let mut budget = ReallocationBudget::for_storage(storage, retained_baseline_bytes)?;
-    budget.reserve(&mut storage.tile_decompositions, plan.tile_decompositions)?;
-    budget.reserve(&mut storage.decompositions, plan.decompositions)?;
-    budget.reserve(&mut storage.sub_bands, plan.sub_bands)?;
-    budget.reserve(&mut storage.precincts, plan.precincts)?;
-    budget.reserve(&mut storage.code_blocks, plan.code_blocks)?;
-    budget.reserve(&mut storage.layers, plan.layers)?;
-    budget.reserve(&mut storage.tag_tree_nodes, plan.tag_tree_nodes)?;
+    let mut budget = ReallocationBudget::for_storage(records, retained_baseline_bytes)?;
+    budget.reserve(&mut records.tile_components, plan.tile_decompositions)?;
+    budget.reserve(&mut records.decomposition_levels, plan.decompositions)?;
+    budget.reserve(&mut records.sub_bands, plan.sub_bands)?;
+    budget.reserve(&mut records.precincts, plan.precincts)?;
+    budget.reserve(&mut records.code_blocks, plan.code_blocks)?;
+    budget.reserve(&mut records.layers, plan.layers)?;
+    budget.reserve(&mut records.tag_tree_nodes, plan.tag_tree_nodes)?;
     let coefficients = plan.coefficient_storage_len();
     let coefficient_capacity = plan.coefficient_storage_capacity();
     // Packet parsing never reads the coefficients, so a decode that may zero
-    // them beside it (see `DecompositionStorage::defer_coefficient_zeroing`)
+    // them beside it (see `TileRecords::defer_coefficient_zeroing`)
     // only reserves them, unless a new allocation would come zeroed anyway.
-    if storage.defer_coefficient_zeroing
-        && (storage.coefficients.capacity() >= coefficient_capacity
+    if records.defer_coefficient_zeroing
+        && (records.coefficients_f32.capacity() >= coefficient_capacity
             || !crate::fresh_decode_buffers_come_zeroed())
     {
-        budget.reserve(&mut storage.coefficients, coefficient_capacity)?;
-        storage.unzeroed_coefficients = coefficients;
+        budget.reserve(&mut records.coefficients_f32, coefficient_capacity)?;
+        records.unzeroed_coefficients = coefficients;
     } else {
-        budget.reserve_zeroed(&mut storage.coefficients, coefficient_capacity)?;
-        storage.coefficients.truncate(coefficients);
+        budget.reserve_zeroed(&mut records.coefficients_f32, coefficient_capacity)?;
+        records.coefficients_f32.truncate(coefficients);
     }
-    if storage.exact_integer_decode {
+    if records.decodes_integers {
         budget.reserve(
-            &mut storage.coefficients_i64,
+            &mut records.coefficients_i64,
             plan.coefficient_storage_len(),
         )?;
     }

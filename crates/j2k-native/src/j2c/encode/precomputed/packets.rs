@@ -5,18 +5,18 @@
 use super::super::PreparedCodeBlockCoefficients;
 use super::allocation::ConstructionTracker;
 use super::{
-    internal_sub_band_type, BlockCodingMode, NativeEncodePipelineError, NativeEncodePipelineResult,
+    internal_sub_band_type, NativeEncodePipelineError, NativeEncodePipelineResult,
     PreencodedHtj2k97CodeBlock, PreencodedHtj2k97Component, PreencodedHtj2k97Image,
     PreencodedHtj2k97Subband, PreparedEncodeCodeBlock, PreparedEncodeSubband,
     PreparedResolutionPacket, PrequantizedHtj2k97Component, PrequantizedHtj2k97Subband, Range, Vec,
 };
 
 pub(in crate::j2c::encode) fn try_prepared_packets_from_prequantized_component(
-    component_idx: usize,
+    component_index: usize,
     component: &PrequantizedHtj2k97Component,
     tracker: &mut ConstructionTracker<'_, '_>,
 ) -> NativeEncodePipelineResult<Vec<PreparedResolutionPacket>> {
-    let component_idx = u16::try_from(component_idx).map_err(|_| {
+    let component_index = u16::try_from(component_index).map_err(|_| {
         NativeEncodePipelineError::arithmetic_overflow("component index exceeds u16")
     })?;
     let mut packets = tracker.try_vec::<PreparedResolutionPacket>(
@@ -32,7 +32,7 @@ pub(in crate::j2c::encode) fn try_prepared_packets_from_prequantized_component(
             subbands.push(try_prepared_subband_from_prequantized(subband, tracker)?);
         }
         packets.push(PreparedResolutionPacket {
-            component: component_idx,
+            component: component_index,
             resolution: u32::try_from(resolution_idx).map_err(|_| {
                 NativeEncodePipelineError::arithmetic_overflow("resolution index exceeds u32")
             })?,
@@ -72,11 +72,11 @@ fn try_prepared_subband_from_prequantized(
 }
 
 pub(in crate::j2c::encode) fn try_prepared_packets_from_preencoded_component(
-    component_idx: usize,
+    component_index: usize,
     component: &PreencodedHtj2k97Component,
     tracker: &mut ConstructionTracker<'_, '_>,
 ) -> NativeEncodePipelineResult<Vec<PreparedResolutionPacket>> {
-    let component_idx = u16::try_from(component_idx).map_err(|_| {
+    let component_index = u16::try_from(component_index).map_err(|_| {
         NativeEncodePipelineError::arithmetic_overflow("component index exceeds u16")
     })?;
     let mut packets = tracker.try_vec::<PreparedResolutionPacket>(
@@ -92,7 +92,7 @@ pub(in crate::j2c::encode) fn try_prepared_packets_from_preencoded_component(
             subbands.push(try_prepared_subband_from_preencoded(subband, tracker)?);
         }
         packets.push(PreparedResolutionPacket {
-            component: component_idx,
+            component: component_index,
             resolution: u32::try_from(resolution_idx).map_err(|_| {
                 NativeEncodePipelineError::arithmetic_overflow("resolution index exceeds u32")
             })?,
@@ -140,7 +140,7 @@ pub(in crate::j2c::encode) fn try_preencoded_owned_skeleton(
         "owned preencoded 9/7 prepared component owners",
     )?;
     for (component_idx, component) in image.components.iter().enumerate() {
-        let component_idx = u16::try_from(component_idx).map_err(|_| {
+        let component_index = u16::try_from(component_idx).map_err(|_| {
             NativeEncodePipelineError::arithmetic_overflow("component index exceeds u16")
         })?;
         let mut packets = tracker.try_vec::<PreparedResolutionPacket>(
@@ -171,7 +171,7 @@ pub(in crate::j2c::encode) fn try_preencoded_owned_skeleton(
                 )?);
             }
             packets.push(PreparedResolutionPacket {
-                component: component_idx,
+                component: component_index,
                 resolution: u32::try_from(resolution_idx).map_err(|_| {
                     NativeEncodePipelineError::arithmetic_overflow("resolution index exceeds u32")
                 })?,
@@ -253,10 +253,10 @@ fn prepared_subband_from_shapes(
 }
 
 fn prepared_subband_metadata(
-    num_cbs_x: u32,
-    num_cbs_y: u32,
+    blocks_across: u32,
+    blocks_down: u32,
     total_bitplanes: u8,
-    sub_band_type: crate::J2kSubBandType,
+    sub_band_kind: crate::J2kSubBandType,
     code_blocks: Vec<PreparedEncodeCodeBlock>,
     encoded: Option<Vec<crate::EncodedHtJ2kCodeBlock>>,
 ) -> NativeEncodePipelineResult<PreparedEncodeSubband> {
@@ -270,11 +270,12 @@ fn prepared_subband_metadata(
         .map(|block| block.height)
         .max()
         .unwrap_or(0);
-    let width = precomputed_subband_width(num_cbs_x, code_blocks.iter().map(|block| block.width))
-        .map_err(NativeEncodePipelineError::arithmetic_overflow)?;
+    let width =
+        precomputed_subband_width(blocks_across, code_blocks.iter().map(|block| block.width))
+            .map_err(NativeEncodePipelineError::arithmetic_overflow)?;
     let height = precomputed_subband_height(
-        num_cbs_x,
-        num_cbs_y,
+        blocks_across,
+        blocks_down,
         code_blocks.iter().map(|block| block.height),
     )
     .map_err(NativeEncodePipelineError::arithmetic_overflow)?;
@@ -287,11 +288,11 @@ fn prepared_subband_metadata(
         code_blocks,
         preencoded_ht_code_blocks: encoded,
         preencoded_ht_maximum_cleanup_magnitude: None,
-        num_cbs_x,
-        num_cbs_y,
-        sub_band_type: internal_sub_band_type(sub_band_type),
+        blocks_across,
+        blocks_down,
+        sub_band_kind: internal_sub_band_type(sub_band_kind),
         total_bitplanes,
-        block_coding_mode: BlockCodingMode::HighThroughput,
+        block_coding_mode: BlockCoder::HighThroughput,
         ht_target_coding_passes: 1,
     })
 }
@@ -344,3 +345,4 @@ pub(in crate::j2c::encode) fn compact_payload_slice<'a>(
 mod test_support;
 #[cfg(test)]
 pub(in crate::j2c::encode) use self::test_support::prepared_subband_from_preencoded_owned_for_test;
+use crate::measures::BlockCoder;

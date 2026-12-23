@@ -8,76 +8,46 @@ use core::ops::Range;
 
 #[cfg(feature = "parallel")]
 use super::workspace;
-use super::{DecodeDebugCounters, OutputRegion};
+use super::{DecodeDebugCounters, WantedOutput};
 use crate::error::{DecodeError, Result, ValidationError};
-use crate::j2c::bitplane::{BitPlaneDecodeBuffers, BitPlaneDecodeContext};
-use crate::j2c::build::{self, CodeBlock, Decomposition, Layer, Precinct, Segment, SubBand};
+use crate::j2c::bitplane::{ClassicBlockWorkspace, JoinedSegments};
+use crate::j2c::build::{
+    self, CodeBlockRecord, DecompositionLevelRecord, LayerRecord, PrecinctRecord,
+    SegmentShareRecord, SubBandRecord,
+};
 use crate::j2c::ht_block_decode::HtBlockDecodeContext;
-use crate::j2c::idwt::{self, IDWTOutput};
+use crate::j2c::idwt::{self, ReconstructedComponent};
 use crate::j2c::mct;
 use crate::j2c::roi::RoiPlan;
-use crate::j2c::tag_tree::TagNode;
-use crate::j2c::ComponentData;
+use crate::j2c::tag_tree::TagTreeNode;
+use crate::j2c::DecodedComponentPlane;
 #[cfg(feature = "parallel")]
 use crate::J2kCodeBlockDecodeWorkspace;
 
-/// All decompositions for a single tile.
+/// The sub-bands of one tile-component.
 #[derive(Clone)]
-pub(crate) struct TileDecompositions {
-    pub(crate) first_ll_sub_band: usize,
-    pub(crate) decompositions: Range<usize>,
+pub(crate) struct TileComponentRecord {
+    /// In [`TileRecords::sub_bands`].
+    pub(crate) ll_sub_band: usize,
+    /// In [`TileRecords::decomposition_levels`], the lowest resolution first.
+    pub(crate) decomposition_levels: Range<usize>,
 }
 
-impl TileDecompositions {
-    pub(crate) fn sub_band_iter(
+impl TileComponentRecord {
+    /// The indices of the sub-bands that `resolution` adds: LL for the lowest
+    /// one, and HL, LH and HH for each other.
+    pub(crate) fn sub_bands_added(
         &self,
         resolution: u8,
-        decompositions: &[Decomposition],
-    ) -> SubBandIter {
-        let indices = if resolution == 0 {
-            [
-                self.first_ll_sub_band,
-                self.first_ll_sub_band,
-                self.first_ll_sub_band,
-            ]
-        } else {
-            decompositions[self.decompositions.clone()][resolution as usize - 1].sub_bands
+        decompositions: &[DecompositionLevelRecord],
+    ) -> impl Iterator<Item = usize> + Clone + use<> {
+        let bands = match usize::from(resolution).checked_sub(1) {
+            None => [Some(self.ll_sub_band), None, None],
+            Some(level) => decompositions[self.decomposition_levels.clone()][level]
+                .sub_bands
+                .map(Some),
         };
-
-        SubBandIter {
-            next_idx: 0,
-            indices,
-            resolution,
-        }
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct SubBandIter {
-    resolution: u8,
-    next_idx: usize,
-    indices: [usize; 3],
-}
-
-impl Iterator for SubBandIter {
-    type Item = usize;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let value = if self.resolution == 0 {
-            if self.next_idx > 0 {
-                None
-            } else {
-                Some(self.indices[0])
-            }
-        } else if self.next_idx >= self.indices.len() {
-            None
-        } else {
-            Some(self.indices[self.next_idx])
-        };
-
-        self.next_idx += 1;
-
-        value
+        bands.into_iter().flatten()
     }
 }
 
@@ -90,19 +60,21 @@ impl Iterator for SubBandIter {
     clippy::struct_excessive_bools,
     reason = "the integer, data-checked integer workspace, stale-plane, deferred-zeroing, in-channel last level, row-streamed IDWT and banded Tier-1 switches are independent"
 )]
-pub(crate) struct DecompositionStorage<'a> {
-    pub(crate) segments: Vec<Segment<'a>>,
-    pub(crate) layers: Vec<Layer>,
-    pub(crate) code_blocks: Vec<CodeBlock>,
-    pub(crate) precincts: Vec<Precinct>,
-    pub(crate) tag_tree_nodes: Vec<TagNode>,
-    pub(crate) coefficients: Vec<f32>,
+pub(crate) struct TileRecords<'a> {
+    pub(crate) segment_shares: Vec<SegmentShareRecord<'a>>,
+    pub(crate) layers: Vec<LayerRecord>,
+    pub(crate) code_blocks: Vec<CodeBlockRecord>,
+    pub(crate) precincts: Vec<PrecinctRecord>,
+    pub(crate) tag_tree_nodes: Vec<TagTreeNode>,
+    pub(crate) coefficients_f32: Vec<f32>,
     pub(crate) coefficients_i64: Vec<i64>,
-    pub(crate) sub_bands: Vec<SubBand>,
-    pub(crate) decompositions: Vec<Decomposition>,
-    pub(crate) tile_decompositions: Vec<TileDecompositions>,
-    pub(crate) roi_plan: Option<RoiPlan>,
-    pub(crate) exact_integer_decode: bool,
+    pub(crate) sub_bands: Vec<SubBandRecord>,
+    pub(crate) decomposition_levels: Vec<DecompositionLevelRecord>,
+    pub(crate) tile_components: Vec<TileComponentRecord>,
+    /// Set if only a region of the image is decoded.
+    pub(crate) region_plan: Option<RoiPlan>,
+    /// Whether the tile uses `coefficients_i64`.
+    pub(crate) decodes_integers: bool,
     /// Whether a data-dependent exact decode has widened this tile's planned
     /// IDWT workspace charge from `f32` to `i64`.
     pub(crate) data_checked_integer_idwt_charged: bool,
@@ -117,7 +89,7 @@ pub(crate) struct DecompositionStorage<'a> {
     pub(crate) defer_coefficient_zeroing: bool,
     pub(crate) unzeroed_coefficients: usize,
     /// Whether the region IDWT writes each component's last level into the
-    /// padding of its `channel_data` plane, for `store` to compact in place.
+    /// padding of its `component_planes` plane, for `store` to compact in place.
     pub(crate) last_idwt_level_in_channels: bool,
     /// Whether the region IDWT streams this tile's levels a row at a time.
     pub(crate) line_region_idwt: bool,
@@ -159,7 +131,7 @@ pub(crate) struct DecompositionStorage<'a> {
     pub(crate) roi_idwt_charge_elements: usize,
     /// While a band is decoded, the first row of its code-blocks: Tier-1
     /// decodes only the code-blocks that start there, into the rows the
-    /// sub-band's `storage_rect` then names.
+    /// sub-band's `stored_area` then names.
     pub(crate) tier1_band: Option<u32>,
     /// While a band is decoded without zeroing it first, the band's columns,
     /// from its first, that Tier-1 has written or zeroed: the band still
@@ -180,20 +152,32 @@ pub(crate) struct DecompositionStorage<'a> {
     pub(crate) parse_scratch: Option<build::ParseScratch>,
 }
 
-impl DecompositionStorage<'_> {
+/// The code-blocks of `sub_band`, one precinct after the other. It takes the
+/// two lists by themselves, so that the coefficients can change meanwhile.
+pub(crate) fn code_blocks_of<'s>(
+    precincts: &'s [PrecinctRecord],
+    code_blocks: &'s [CodeBlockRecord],
+    sub_band: &SubBandRecord,
+) -> impl Iterator<Item = &'s CodeBlockRecord> {
+    precincts[sub_band.precincts.clone()]
+        .iter()
+        .flat_map(|precinct| &code_blocks[precinct.code_blocks.clone()])
+}
+
+impl TileRecords<'_> {
     pub(crate) fn reset_for_next_tile(&mut self) {
-        self.segments.clear();
+        self.segment_shares.clear();
         self.layers.clear();
         self.code_blocks.clear();
         self.precincts.clear();
         self.tag_tree_nodes.clear();
-        self.coefficients.clear();
+        self.coefficients_f32.clear();
         self.coefficients_i64.clear();
         self.sub_bands.clear();
-        self.decompositions.clear();
-        self.tile_decompositions.clear();
-        self.roi_plan = None;
-        self.exact_integer_decode = false;
+        self.decomposition_levels.clear();
+        self.tile_components.clear();
+        self.region_plan = None;
+        self.decodes_integers = false;
         self.data_checked_integer_idwt_charged = false;
         self.coefficient_layout = build::CoefficientLayout::Tile;
         self.stale_coefficients = false;
@@ -226,8 +210,8 @@ impl DecompositionStorage<'_> {
     /// `owners` for the next image. Segments, which borrow the input, and the
     /// per-image ROI plan and parse scratch are dropped.
     pub(crate) fn release_into(&mut self, owners: &mut DecompositionOwners) {
-        let storage = core::mem::take(self);
-        owners.keep_larger(storage);
+        let records = core::mem::take(self);
+        owners.keep_larger(records);
     }
 
     /// Take over `owners`' cleared buffers wherever they hold more capacity
@@ -240,30 +224,33 @@ impl DecompositionStorage<'_> {
         adopt_larger(&mut self.code_blocks, owned.code_blocks);
         adopt_larger(&mut self.precincts, owned.precincts);
         adopt_larger(&mut self.tag_tree_nodes, owned.tag_tree_nodes);
-        adopt_larger(&mut self.coefficients, owned.coefficients);
+        adopt_larger(&mut self.coefficients_f32, owned.coefficients);
         adopt_larger(&mut self.coefficients_i64, owned.coefficients_i64);
         adopt_larger(&mut self.sub_bands, owned.sub_bands);
-        adopt_larger(&mut self.decompositions, owned.decompositions);
-        adopt_larger(&mut self.tile_decompositions, owned.tile_decompositions);
+        adopt_larger(&mut self.decomposition_levels, owned.decompositions);
+        adopt_larger(&mut self.tile_components, owned.tile_decompositions);
     }
 
     pub(crate) fn retained_capacity_bytes(&self) -> Result<usize> {
         let mut bytes = 0_usize;
-        include_capacity::<Segment<'_>>(&mut bytes, self.segments.capacity())?;
-        include_capacity::<Layer>(&mut bytes, self.layers.capacity())?;
-        include_capacity::<CodeBlock>(&mut bytes, self.code_blocks.capacity())?;
-        include_capacity::<Precinct>(&mut bytes, self.precincts.capacity())?;
-        include_capacity::<TagNode>(&mut bytes, self.tag_tree_nodes.capacity())?;
-        include_capacity::<f32>(&mut bytes, self.coefficients.capacity())?;
+        include_capacity::<SegmentShareRecord<'_>>(&mut bytes, self.segment_shares.capacity())?;
+        include_capacity::<LayerRecord>(&mut bytes, self.layers.capacity())?;
+        include_capacity::<CodeBlockRecord>(&mut bytes, self.code_blocks.capacity())?;
+        include_capacity::<PrecinctRecord>(&mut bytes, self.precincts.capacity())?;
+        include_capacity::<TagTreeNode>(&mut bytes, self.tag_tree_nodes.capacity())?;
+        include_capacity::<f32>(&mut bytes, self.coefficients_f32.capacity())?;
         include_capacity::<i64>(&mut bytes, self.coefficients_i64.capacity())?;
-        include_capacity::<SubBand>(&mut bytes, self.sub_bands.capacity())?;
-        include_capacity::<Decomposition>(&mut bytes, self.decompositions.capacity())?;
-        include_capacity::<TileDecompositions>(&mut bytes, self.tile_decompositions.capacity())?;
+        include_capacity::<SubBandRecord>(&mut bytes, self.sub_bands.capacity())?;
+        include_capacity::<DecompositionLevelRecord>(
+            &mut bytes,
+            self.decomposition_levels.capacity(),
+        )?;
+        include_capacity::<TileComponentRecord>(&mut bytes, self.tile_components.capacity())?;
         Ok(bytes)
     }
 }
 
-/// The lifetime-free buffers of [`DecompositionStorage`], kept between
+/// The lifetime-free buffers of [`TileRecords`], kept between
 /// images by a reusable decoder workspace so that a batch of similar images
 /// does not allocate, zero-fill and page-fault its coefficient storage and
 /// code-block records again for every image.
@@ -273,30 +260,30 @@ impl DecompositionStorage<'_> {
 /// decode that streams rows releases it like the other retained scratch.
 #[derive(Default)]
 pub(crate) struct DecompositionOwners {
-    layers: Vec<Layer>,
-    code_blocks: Vec<CodeBlock>,
-    precincts: Vec<Precinct>,
-    tag_tree_nodes: Vec<TagNode>,
+    layers: Vec<LayerRecord>,
+    code_blocks: Vec<CodeBlockRecord>,
+    precincts: Vec<PrecinctRecord>,
+    tag_tree_nodes: Vec<TagTreeNode>,
     coefficients: Vec<f32>,
     coefficients_i64: Vec<i64>,
-    sub_bands: Vec<SubBand>,
-    decompositions: Vec<Decomposition>,
-    tile_decompositions: Vec<TileDecompositions>,
+    sub_bands: Vec<SubBandRecord>,
+    decompositions: Vec<DecompositionLevelRecord>,
+    tile_decompositions: Vec<TileComponentRecord>,
 }
 
 impl DecompositionOwners {
     /// Keep `storage`'s buffers, cleared, where they hold more capacity than
     /// the ones already kept.
-    fn keep_larger(&mut self, storage: DecompositionStorage<'_>) {
+    fn keep_larger(&mut self, storage: TileRecords<'_>) {
         adopt_larger(&mut self.layers, storage.layers);
         adopt_larger(&mut self.code_blocks, storage.code_blocks);
         adopt_larger(&mut self.precincts, storage.precincts);
         adopt_larger(&mut self.tag_tree_nodes, storage.tag_tree_nodes);
-        adopt_larger(&mut self.coefficients, storage.coefficients);
+        adopt_larger(&mut self.coefficients, storage.coefficients_f32);
         adopt_larger(&mut self.coefficients_i64, storage.coefficients_i64);
         adopt_larger(&mut self.sub_bands, storage.sub_bands);
-        adopt_larger(&mut self.decompositions, storage.decompositions);
-        adopt_larger(&mut self.tile_decompositions, storage.tile_decompositions);
+        adopt_larger(&mut self.decompositions, storage.decomposition_levels);
+        adopt_larger(&mut self.tile_decompositions, storage.tile_components);
     }
 
     /// The kept sub-band coefficient buffer's address and capacity.
@@ -314,15 +301,15 @@ impl DecompositionOwners {
     /// The bytes of capacity kept, checked against the decode cap.
     pub(crate) fn capacity_bytes(&self) -> Result<usize> {
         let mut bytes = 0_usize;
-        include_capacity::<Layer>(&mut bytes, self.layers.capacity())?;
-        include_capacity::<CodeBlock>(&mut bytes, self.code_blocks.capacity())?;
-        include_capacity::<Precinct>(&mut bytes, self.precincts.capacity())?;
-        include_capacity::<TagNode>(&mut bytes, self.tag_tree_nodes.capacity())?;
+        include_capacity::<LayerRecord>(&mut bytes, self.layers.capacity())?;
+        include_capacity::<CodeBlockRecord>(&mut bytes, self.code_blocks.capacity())?;
+        include_capacity::<PrecinctRecord>(&mut bytes, self.precincts.capacity())?;
+        include_capacity::<TagTreeNode>(&mut bytes, self.tag_tree_nodes.capacity())?;
         include_capacity::<f32>(&mut bytes, self.coefficients.capacity())?;
         include_capacity::<i64>(&mut bytes, self.coefficients_i64.capacity())?;
-        include_capacity::<SubBand>(&mut bytes, self.sub_bands.capacity())?;
-        include_capacity::<Decomposition>(&mut bytes, self.decompositions.capacity())?;
-        include_capacity::<TileDecompositions>(&mut bytes, self.tile_decompositions.capacity())?;
+        include_capacity::<SubBandRecord>(&mut bytes, self.sub_bands.capacity())?;
+        include_capacity::<DecompositionLevelRecord>(&mut bytes, self.decompositions.capacity())?;
+        include_capacity::<TileComponentRecord>(&mut bytes, self.tile_decompositions.capacity())?;
         Ok(bytes)
     }
 }
@@ -352,33 +339,31 @@ fn include_capacity<T>(bytes: &mut usize, capacity: usize) -> Result<()> {
     Ok(())
 }
 
-/// A reusable context used during the decoding of a single tile.
-///
-/// Some of the fields are temporary in nature and reset after moving on to the
-/// next tile, some contain global state.
+/// What decoding a tile needs besides the tile itself. Buffers and settings
+/// stay for the next tile, the rest is set again for each one.
 #[derive(Default)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "the rounding, deferred-MCT and row-streamed IDWT switches are independent, and test builds add switches that pin the per-sub-band HT, whole-code-block storage, separate last-level IDWT and staged RGB8 pack paths"
 )]
-pub(crate) struct TileDecodeContext {
+pub(crate) struct TileWorkspace {
     /// Current operation policy; it is cleared before retaining a workspace.
     pub(crate) operation_control: crate::DecodeOperationControl,
-    /// A reusable buffer for the IDWT output.
-    pub(crate) idwt_output: IDWTOutput,
+    /// The samples of the component that was transformed last.
+    pub(crate) reconstructed: ReconstructedComponent,
     /// A scratch buffer used during IDWT.
-    pub(crate) idwt_scratch_buffer: Vec<f32>,
+    pub(crate) wavelet_scratch: Vec<f32>,
     /// Per-worker band buffers for the row-banded IDWT.
     pub(crate) idwt_band_scratch: Vec<f32>,
     /// A scratch buffer used during exact reversible integer IDWT.
     pub(crate) idwt_scratch_buffer_i64: Vec<i64>,
     /// The rings of rows the row-streamed region IDWT keeps for each level.
     pub(crate) idwt_line_rings: Vec<f32>,
-    /// A reusable context for decoding code blocks.
-    pub(crate) bit_plane_decode_context: BitPlaneDecodeContext,
+    /// Buffers of the Part 1 block decoder.
+    pub(crate) classic_block: ClassicBlockWorkspace,
     /// Reusable buffers for decoding bitplanes.
-    pub(crate) bit_plane_decode_buffers: BitPlaneDecodeBuffers,
-    /// A reusable context for decoding HTJ2K code blocks.
+    pub(crate) classic_segments: JoinedSegments,
+    /// Buffers of the HTJ2K block decoder.
     pub(crate) ht_block_decode_context: HtBlockDecodeContext,
     /// Scratch an HTJ2K code-block that the sub-band stores only part of
     /// decodes into before its stored part is copied out, sized with the
@@ -398,7 +383,7 @@ pub(crate) struct TileDecodeContext {
     pub(crate) force_per_sub_band: bool,
     /// One-shot fault injection after a tile route has written coefficients.
     #[cfg(all(test, feature = "parallel"))]
-    pub(crate) tile_route_post_decode: Option<fn(&mut DecompositionStorage<'_>) -> Result<()>>,
+    pub(crate) tile_route_post_decode: Option<fn(&mut TileRecords<'_>) -> Result<()>>,
     /// Test-only switch that stores whole code-blocks in region decode, as a
     /// hooked decode does, so clipped storage can be compared against it.
     #[cfg(test)]
@@ -441,7 +426,7 @@ pub(crate) struct TileDecodeContext {
     #[cfg(test)]
     pub(crate) poison_tier1_bands: bool,
     /// Test-only switch that keeps the region IDWT's last level in its own
-    /// window, as a hooked decode does, so writing it into `channel_data`
+    /// window, as a hooked decode does, so writing it into `component_planes`
     /// can be compared against it.
     #[cfg(test)]
     pub(crate) separate_last_idwt_level: bool,
@@ -466,10 +451,10 @@ pub(crate) struct TileDecodeContext {
     /// serial bands (see `choose_region_idwt`).
     #[cfg(test)]
     pub(crate) planes_budget: Option<usize>,
-    /// The raw, decoded samples for each channel.
-    pub(crate) channel_data: Vec<ComponentData>,
+    /// The planes of all components.
+    pub(crate) component_planes: Vec<DecodedComponentPlane>,
     /// Optional output window for region-local decode storage.
-    pub(crate) output_region: Option<OutputRegion>,
+    pub(crate) wanted_output: Option<WantedOutput>,
     /// Whether irreversible samples are being decoded for an integer output.
     pub(crate) round_irreversible_output: bool,
     /// Whether the inverse MCT is left to the caller's RGB8 pack, set
@@ -509,7 +494,7 @@ pub(crate) struct TileDecodeContext {
     /// IDWT level into them.
     pub(crate) last_idwt_level_padding: Option<(u32, u32)>,
     /// Whether the current call may use the row-streamed region IDWT. Set
-    /// around a decode by the outputs that allow it, like `output_region`.
+    /// around a decode by the outputs that allow it, like `wanted_output`.
     pub(crate) line_region_idwt_permitted: bool,
     /// Whether this decode streams the region IDWT a row at a time.
     pub(crate) line_region_idwt: bool,
@@ -528,10 +513,10 @@ pub(crate) struct TileDecodeContext {
     pub(crate) decomposition_owners: DecompositionOwners,
 }
 
-impl TileDecodeContext {
+impl TileWorkspace {
     pub(super) fn release_all_allocations(&mut self) {
         let operation_control = core::mem::take(&mut self.operation_control);
-        let output_region = self.output_region;
+        let output_region = self.wanted_output;
         let round_irreversible_output = self.round_irreversible_output;
         let defer_mct = self.defer_mct;
         let defer_native_last_level = self.defer_native_last_level;
@@ -560,7 +545,7 @@ impl TileDecodeContext {
         let planes_budget = self.planes_budget;
         *self = Self::default();
         self.operation_control = operation_control;
-        self.output_region = output_region;
+        self.wanted_output = output_region;
         self.round_irreversible_output = round_irreversible_output;
         self.defer_mct = defer_mct;
         self.defer_native_last_level = defer_native_last_level;
@@ -591,8 +576,8 @@ impl TileDecodeContext {
 
     pub(super) fn release_tier1_allocations(&mut self) {
         self.decomposition_owners = DecompositionOwners::default();
-        self.bit_plane_decode_context = BitPlaneDecodeContext::default();
-        self.bit_plane_decode_buffers = BitPlaneDecodeBuffers::default();
+        self.classic_block = ClassicBlockWorkspace::default();
+        self.classic_segments = JoinedSegments::default();
         self.ht_block_decode_context = HtBlockDecodeContext::default();
         self.ht_clipped_block_scratch = Vec::new();
         #[cfg(feature = "parallel")]
@@ -604,8 +589,8 @@ impl TileDecodeContext {
     }
 
     pub(crate) fn serial_tier1_capacity_bytes(&self) -> Result<usize> {
-        let classic_bytes = self.bit_plane_decode_context.allocated_bytes()?;
-        let buffer_bytes = self.bit_plane_decode_buffers.allocated_bytes()?;
+        let classic_bytes = self.classic_block.allocated_bytes()?;
+        let buffer_bytes = self.classic_segments.allocated_bytes()?;
         let ht_bytes = self.ht_block_decode_context.allocated_bytes()?;
         let clipped_bytes = self
             .ht_clipped_block_scratch
@@ -653,9 +638,9 @@ impl TileDecodeContext {
 
     pub(crate) fn idwt_capacity_bytes(&self) -> Result<usize> {
         let mut bytes = 0_usize;
-        include_capacity::<f32>(&mut bytes, self.idwt_output.coefficients.capacity())?;
-        include_capacity::<i64>(&mut bytes, self.idwt_output.coefficients_i64.capacity())?;
-        include_capacity::<f32>(&mut bytes, self.idwt_scratch_buffer.capacity())?;
+        include_capacity::<f32>(&mut bytes, self.reconstructed.samples_f32.capacity())?;
+        include_capacity::<i64>(&mut bytes, self.reconstructed.samples_i64.capacity())?;
+        include_capacity::<f32>(&mut bytes, self.wavelet_scratch.capacity())?;
         include_capacity::<f32>(&mut bytes, self.idwt_band_scratch.capacity())?;
         include_capacity::<i64>(&mut bytes, self.idwt_scratch_buffer_i64.capacity())?;
         include_capacity::<f32>(&mut bytes, self.idwt_line_rings.capacity())?;
@@ -684,8 +669,8 @@ impl TileDecodeContext {
     }
 
     fn release_idwt_allocations(&mut self) {
-        self.idwt_output = IDWTOutput::default();
-        self.idwt_scratch_buffer = Vec::new();
+        self.reconstructed = ReconstructedComponent::default();
+        self.wavelet_scratch = Vec::new();
         self.idwt_band_scratch = Vec::new();
         self.idwt_scratch_buffer_i64 = Vec::new();
         self.idwt_line_rings = Vec::new();

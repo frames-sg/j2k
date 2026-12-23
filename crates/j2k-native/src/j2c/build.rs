@@ -1,13 +1,15 @@
-//! Building and setting up decompositions, sub-bands, precincts and code-blocks.
+//! The parts of a tile: its levels, sub-bands, precincts and code-blocks.
 
-use super::decode::{DecompositionStorage, TileDecompositions};
-use super::rect::IntRect;
+use super::decode::{TileComponentRecord, TileRecords};
 use super::roi::RoiPlan;
-use super::tag_tree::{TagNode, TagTree};
-use super::tile::{ResolutionTile, Tile};
+use super::tag_tree::{TagTree, TagTreeNode};
+use super::tile::{ResolutionLevelView, TileToDecode};
 use crate::error::{DecodingError, Result, ValidationError};
+use crate::measures::BlockCoder;
+use crate::tiles::CodeBlockGrid;
+use crate::tiles::Rect;
 use crate::{try_resize_decode_elements, try_zero_fill_decode_elements};
-use core::{iter, ops::Range};
+use core::ops::Range;
 
 mod allocation;
 mod selection;
@@ -16,247 +18,205 @@ pub(crate) use allocation::{
     convert_coefficients_to_integers, lay_out_whole_region_coefficients,
     release_unused_roi_workspace, BuildWorkspace, CoefficientLayout,
 };
+pub(in crate::j2c) use allocation::{global_code_block_count, IdwtWorkspaceTracker, RecordCounts};
 use allocation::{
-    code_block_grid, prepare_decomposition_storage, push_preallocated, tag_tree_node_count,
+    prepare_decomposition_storage, push_preallocated, tag_tree_node_count,
     DecompositionAllocationPlan,
 };
-pub(in crate::j2c) use allocation::{global_code_block_count, IdwtWorkspaceTracker, RecordCounts};
 pub(crate) use selection::{
     select_region_precincts, select_whole_image_precincts, PrecinctSelection, PrecinctUse,
 };
 
-/// Build and allocate all necessary structures to process the code-blocks
-/// for a specific tile. Also parses the segments for each code-block.
+/// Fill the empty `storage` with the sub-bands, precincts and code-blocks of
+/// `tile`, with room for what its packets say about them.
 pub(crate) fn build(
-    tile: &Tile<'_>,
-    storage: &mut DecompositionStorage<'_>,
+    tile: &TileToDecode<'_>,
+    records: &mut TileRecords<'_>,
     retained_baseline_bytes: usize,
     include_roi_workspace: bool,
     workspace: BuildWorkspace,
     selection: Option<&PrecinctSelection>,
 ) -> Result<()> {
-    build_decompositions(
-        tile,
-        storage,
-        retained_baseline_bytes,
-        include_roi_workspace,
-        workspace,
-        selection,
-    )
-}
-
-fn build_decompositions(
-    tile: &Tile<'_>,
-    storage: &mut DecompositionStorage<'_>,
-    retained_baseline_bytes: usize,
-    include_roi_workspace: bool,
-    workspace: BuildWorkspace,
-    selection: Option<&PrecinctSelection>,
-) -> Result<()> {
-    if !build_storage_is_empty(storage) {
+    if !build_storage_is_empty(records) {
         return Err(DecodingError::InvalidPrecinct.into());
     }
 
     let plan = prepare_decomposition_storage(
         tile,
-        storage,
+        records,
         retained_baseline_bytes,
         include_roi_workspace,
         workspace,
         selection,
     )?;
-    resize_planned_coefficients(storage, &plan)?;
+    resize_planned_coefficients(records, &plan)?;
     // Building reads the ROI plan while it fills the rest of storage, so it
     // is held aside until the components are built.
-    let roi_plan = storage.roi_plan.take();
+    let roi_plan = records.region_plan.take();
     let built = build_components(
         tile,
-        storage,
+        records,
         &plan,
         workspace,
         selection,
         selection.and(roi_plan.as_ref()),
     );
-    storage.roi_plan = roi_plan;
+    records.region_plan = roi_plan;
     let coefficient_extent = built?;
-    build_scratch_precincts(storage, &plan)?;
+    build_scratch_precincts(records, &plan)?;
 
-    validate_built_storage(&plan, storage, coefficient_extent)?;
-    storage.structural_workspace_bytes = plan.total_bytes;
+    validate_built_storage(&plan, records, coefficient_extent)?;
+    records.structural_workspace_bytes = plan.total_bytes;
     Ok(())
 }
 
 /// Build each component's sub-bands, precincts and code-blocks in decode
 /// order, and return the end of the furthest coefficient range. With
-/// `roi_plan`, only the code-blocks it requires get layer records.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one pass builds each component's sub-band, precinct, and coefficient ranges in decode order"
-)]
+/// `region_plan`, only the code-blocks it requires get layer records.
 fn build_components(
-    tile: &Tile<'_>,
-    storage: &mut DecompositionStorage<'_>,
+    tile: &TileToDecode<'_>,
+    records: &mut TileRecords<'_>,
     plan: &DecompositionAllocationPlan,
     workspace: BuildWorkspace,
     selection: Option<&PrecinctSelection>,
     roi_plan: Option<&RoiPlan>,
 ) -> Result<usize> {
-    let coefficient_layout = workspace.coefficient_layout();
-    storage.coefficient_layout = coefficient_layout;
-    let mut coefficient_counter = 0usize;
-    // The end of the furthest coefficient range, which the plan sized storage to.
-    let mut coefficient_extent = 0usize;
-    // Index of the current (component, resolution) in build order, for the
-    // precinct selection.
-    let mut resolution_run = 0usize;
-    let parsed_in_scratch = selection.is_some_and(PrecinctSelection::parsed_in_scratch);
-
-    for (component_idx, component_tile) in tile.component_tiles().enumerate() {
-        if coefficient_layout == CoefficientLayout::Component {
-            coefficient_counter = 0;
+    records.coefficient_layout = workspace.coefficient_layout();
+    let mut builder = SubBandBuilder {
+        tile,
+        selection,
+        roi_plan,
+        resolution_run: 0,
+        next_coefficient: 0,
+        coefficient_extent: 0,
+        most_coefficients: plan.coefficients,
+    };
+    for component_tile in tile.component_tiles() {
+        let component_tile = component_tile?;
+        if records.coefficient_layout == CoefficientLayout::Component {
+            builder.next_coefficient = 0;
         }
-        let d_start = storage.decompositions.len();
-        let mut resolution_tiles = component_tile.resolution_tiles();
         // A decode that skips resolution levels stores no coefficients for
         // the sub-bands of the levels it skips, which nothing reads.
-        let active_decompositions = workspace.active_decomposition_count(usize::from(
-            component_tile
-                .component_info
-                .coding_style
-                .parameters
-                .num_decomposition_levels,
-        ));
+        let parameters = &component_tile.parameters.coding.parameters;
+        let stored_levels =
+            workspace.active_decomposition_count(parameters.decomposition_levels.into());
 
-        let mut build_sub_band = |sub_band_type: SubBandType,
-                                  resolution_tile: &ResolutionTile<'_>,
-                                  run: usize,
-                                  stored: bool,
-                                  storage: &mut DecompositionStorage<'_>|
-         -> Result<usize> {
-            let sub_band_rect = resolution_tile.sub_band_rect(sub_band_type);
-
-            ltrace!(
-                "r {} making sub-band {} for component {}",
-                resolution_tile.resolution,
-                sub_band_type as u8,
-                component_idx
-            );
-            ltrace!(
-                "Sub-band rect: [{},{} {}x{}], ll rect [{},{} {}x{}]",
-                sub_band_rect.x0,
-                sub_band_rect.y0,
-                sub_band_rect.width(),
-                sub_band_rect.height(),
-                resolution_tile.rect.x0,
-                resolution_tile.rect.y0,
-                resolution_tile.rect.width(),
-                resolution_tile.rect.height(),
-            );
-
-            let keep = selected_precincts(selection, run)?;
-            let precincts = build_precincts(
-                resolution_tile,
-                sub_band_rect,
-                tile,
-                keep,
-                parsed_in_scratch,
-                roi_plan,
-                storage,
-            )?;
-
-            let storage_rect = if stored {
-                sub_band_rect
-            } else {
-                IntRect::from_xywh(sub_band_rect.x0, sub_band_rect.y0, 0, 0)
+        let first_decomposition = records.decomposition_levels.len();
+        let mut resolutions = component_tile.resolution_tiles();
+        let lowest = resolutions.next().ok_or(DecodingError::InvalidPrecinct)?;
+        let [first_ll_sub_band] = builder.resolution(records, &lowest, [SubBandKind::LL], true)?;
+        for (level, resolution) in resolutions.enumerate() {
+            let bands = [SubBandKind::HL, SubBandKind::LH, SubBandKind::HH];
+            let stored = stored_levels.is_none_or(|levels| level < levels);
+            let decomposition = DecompositionLevelRecord {
+                sub_bands: builder.resolution(records, &resolution, bands, stored)?,
+                combined_area: resolution.area,
             };
-            let added_coefficients = (storage_rect.width() as usize)
-                .checked_mul(storage_rect.height() as usize)
-                .ok_or(ValidationError::ImageTooLarge)?;
-            let coefficient_end = coefficient_counter
-                .checked_add(added_coefficients)
-                .ok_or(ValidationError::ImageTooLarge)?;
-            if coefficient_end > plan.coefficients {
-                return Err(DecodingError::InvalidPrecinct.into());
-            }
-            let coefficients = coefficient_counter..coefficient_end;
-            coefficient_counter = coefficient_end;
-            coefficient_extent = coefficient_extent.max(coefficient_end);
-
-            let idx = storage.sub_bands.len();
-            push_preallocated(
-                &mut storage.sub_bands,
-                SubBand {
-                    sub_band_type,
-                    rect: sub_band_rect,
-                    precincts: precincts.clone(),
-                    coefficients,
-                    storage_rect,
-                },
-            )?;
-
-            Ok(idx)
-        };
-
-        // Resolution 0 always is the LL sub-band.
-        let ll_resolution_tile = resolution_tiles
-            .next()
-            .ok_or(DecodingError::InvalidPrecinct)?;
-        let first_ll_sub_band = build_sub_band(
-            SubBandType::LowLow,
-            &ll_resolution_tile,
-            resolution_run,
-            true,
-            storage,
-        )?;
-        resolution_run += 1;
-
-        for (level, resolution_tile) in resolution_tiles.enumerate() {
-            let run = resolution_run;
-            let stored = active_decompositions.is_none_or(|active| level < active);
-            let decomposition = Decomposition {
-                sub_bands: [
-                    build_sub_band(SubBandType::HighLow, &resolution_tile, run, stored, storage)?,
-                    build_sub_band(SubBandType::LowHigh, &resolution_tile, run, stored, storage)?,
-                    build_sub_band(
-                        SubBandType::HighHigh,
-                        &resolution_tile,
-                        run,
-                        stored,
-                        storage,
-                    )?,
-                ],
-                rect: resolution_tile.rect,
-            };
-            resolution_run += 1;
-            push_preallocated(&mut storage.decompositions, decomposition)?;
+            push_preallocated(&mut records.decomposition_levels, decomposition)?;
         }
-
-        let d_end = storage.decompositions.len();
-
+        let decompositions = first_decomposition..records.decomposition_levels.len();
         push_preallocated(
-            &mut storage.tile_decompositions,
-            TileDecompositions {
-                decompositions: d_start..d_end,
-                first_ll_sub_band,
+            &mut records.tile_components,
+            TileComponentRecord {
+                ll_sub_band: first_ll_sub_band,
+                decomposition_levels: decompositions,
             },
         )?;
     }
+    Ok(builder.coefficient_extent)
+}
 
-    Ok(coefficient_extent)
+/// Where [`build_components`] is.
+struct SubBandBuilder<'a> {
+    tile: &'a TileToDecode<'a>,
+    selection: Option<&'a PrecinctSelection>,
+    roi_plan: Option<&'a RoiPlan>,
+    /// How many resolutions, of all components, have been built. The precinct
+    /// selection goes by this number.
+    resolution_run: usize,
+    /// Where the coefficients of the next sub-band start.
+    next_coefficient: usize,
+    /// The end of the furthest coefficient range.
+    coefficient_extent: usize,
+    /// The coefficients that the storage was sized for.
+    most_coefficients: usize,
+}
+
+impl SubBandBuilder<'_> {
+    /// Build the sub-bands `bands` of a resolution, and return their indices.
+    /// Unless `stored`, they get no coefficients.
+    fn resolution<const N: usize>(
+        &mut self,
+        records: &mut TileRecords<'_>,
+        resolution: &ResolutionLevelView,
+        bands: [SubBandKind; N],
+        stored: bool,
+    ) -> Result<[usize; N]> {
+        let keep = selected_precincts(self.selection, self.resolution_run)?;
+        self.resolution_run += 1;
+        let mut indices = [0; N];
+        for (index, band) in indices.iter_mut().zip(bands) {
+            let rect = resolution.sub_band_area(band);
+            let precincts = build_precincts(
+                resolution,
+                rect,
+                self.tile,
+                keep,
+                self.selection
+                    .is_some_and(PrecinctSelection::parsed_in_scratch),
+                self.roi_plan,
+                records,
+            )?;
+            let stored_area = if stored {
+                rect
+            } else {
+                Rect::with_size(rect.x.start(), rect.y.start(), 0, 0)
+            };
+            *index = records.sub_bands.len();
+            let sub_band = SubBandRecord {
+                kind: band,
+                area: rect,
+                precincts,
+                coefficients: self.coefficients(stored_area)?,
+                stored_area,
+            };
+            push_preallocated(&mut records.sub_bands, sub_band)?;
+        }
+        Ok(indices)
+    }
+
+    /// The next coefficients, one for each sample of `rect`.
+    fn coefficients(&mut self, rect: Rect) -> Result<Range<usize>> {
+        let start = self.next_coefficient;
+        let end = (rect.width() as usize)
+            .checked_mul(rect.height() as usize)
+            .and_then(|samples| start.checked_add(samples))
+            .ok_or(ValidationError::ImageTooLarge)?;
+        if end > self.most_coefficients {
+            return Err(DecodingError::InvalidPrecinct.into());
+        }
+        self.next_coefficient = end;
+        self.coefficient_extent = self.coefficient_extent.max(end);
+        Ok(start..end)
+    }
 }
 
 fn resize_planned_coefficients(
-    storage: &mut DecompositionStorage<'_>,
+    records: &mut TileRecords<'_>,
     plan: &DecompositionAllocationPlan,
 ) -> Result<()> {
     // Coefficients the reservation left unzeroed are zeroed while the
-    // packets are parsed (see `DecompositionStorage::unzeroed_coefficients`).
-    if storage.unzeroed_coefficients == 0 {
-        try_zero_fill_decode_elements(&mut storage.coefficients, plan.coefficient_storage_len())?;
+    // packets are parsed (see `TileRecords::unzeroed_coefficients`).
+    if records.unzeroed_coefficients == 0 {
+        try_zero_fill_decode_elements(
+            &mut records.coefficients_f32,
+            plan.coefficient_storage_len(),
+        )?;
     }
-    if storage.exact_integer_decode {
+    if records.decodes_integers {
         try_resize_decode_elements(
-            &mut storage.coefficients_i64,
+            &mut records.coefficients_i64,
             plan.coefficient_storage_len(),
             0,
         )?;
@@ -279,36 +239,36 @@ fn selected_precincts(
         .transpose()
 }
 
-fn build_storage_is_empty(storage: &DecompositionStorage<'_>) -> bool {
-    storage.segments.is_empty()
-        && storage.layers.is_empty()
-        && storage.code_blocks.is_empty()
-        && storage.precincts.is_empty()
-        && storage.tag_tree_nodes.is_empty()
-        && storage.coefficients.is_empty()
-        && storage.coefficients_i64.is_empty()
-        && storage.sub_bands.is_empty()
-        && storage.decompositions.is_empty()
-        && storage.tile_decompositions.is_empty()
+fn build_storage_is_empty(records: &TileRecords<'_>) -> bool {
+    records.segment_shares.is_empty()
+        && records.layers.is_empty()
+        && records.code_blocks.is_empty()
+        && records.precincts.is_empty()
+        && records.tag_tree_nodes.is_empty()
+        && records.coefficients_f32.is_empty()
+        && records.coefficients_i64.is_empty()
+        && records.sub_bands.is_empty()
+        && records.decomposition_levels.is_empty()
+        && records.tile_components.is_empty()
 }
 
 fn validate_built_storage(
     plan: &DecompositionAllocationPlan,
-    storage: &DecompositionStorage<'_>,
+    records: &TileRecords<'_>,
     coefficient_count: usize,
 ) -> Result<()> {
     let stored_coefficients = plan.coefficient_storage_len();
     let coefficient_lengths_match = coefficient_count == plan.coefficients
-        && stored_coefficients == storage.coefficients.len() + storage.unzeroed_coefficients
-        && storage.coefficients_i64.len()
-            == usize::from(storage.exact_integer_decode) * stored_coefficients;
-    let structural_lengths_match = storage.tile_decompositions.len() == plan.tile_decompositions
-        && storage.decompositions.len() == plan.decompositions
-        && storage.sub_bands.len() == plan.sub_bands
-        && storage.precincts.len() == plan.precincts
-        && storage.code_blocks.len() == plan.code_blocks
-        && storage.layers.len() == plan.layers
-        && storage.tag_tree_nodes.len() == plan.tag_tree_nodes;
+        && stored_coefficients == records.coefficients_f32.len() + records.unzeroed_coefficients
+        && records.coefficients_i64.len()
+            == usize::from(records.decodes_integers) * stored_coefficients;
+    let structural_lengths_match = records.tile_components.len() == plan.tile_decompositions
+        && records.decomposition_levels.len() == plan.decompositions
+        && records.sub_bands.len() == plan.sub_bands
+        && records.precincts.len() == plan.precincts
+        && records.code_blocks.len() == plan.code_blocks
+        && records.layers.len() == plan.layers
+        && records.tag_tree_nodes.len() == plan.tag_tree_nodes;
     if !coefficient_lengths_match || !structural_lengths_match {
         return Err(DecodingError::InvalidPrecinct.into());
     }
@@ -316,24 +276,21 @@ fn validate_built_storage(
 }
 
 fn build_precincts(
-    resolution_tile: &ResolutionTile<'_>,
-    sub_band_rect: IntRect,
-    tile: &Tile<'_>,
+    resolution_tile: &ResolutionLevelView,
+    sub_band_rect: Rect,
+    tile: &TileToDecode<'_>,
     keep: Option<&[PrecinctUse]>,
     parsed_in_scratch: bool,
     roi_plan: Option<&RoiPlan>,
-    storage: &mut DecompositionStorage<'_>,
+    records: &mut TileRecords<'_>,
 ) -> Result<Range<usize>> {
-    let start = storage.precincts.len();
+    let start = records.precincts.len();
     // The sub-band is pushed after its precincts, at this index.
-    let sub_band_idx = storage.sub_bands.len();
+    let sub_band_index = records.sub_bands.len();
     let required =
-        |rect: IntRect| roi_plan.is_none_or(|plan| plan.code_block_required(sub_band_idx, rect));
+        |rect: Rect| roi_plan.is_none_or(|plan| plan.code_block_required(sub_band_index, rect));
 
-    let precincts = resolution_tile
-        .precinct_grid()
-        .ok_or(DecodingError::InvalidPrecinct)?;
-    let precinct_count = usize::try_from(resolution_tile.num_precincts())
+    let precinct_count = usize::try_from(resolution_tile.precinct_count())
         .map_err(|_| ValidationError::ImageTooLarge)?;
     for precinct_idx in 0..precinct_count {
         tile.check_cancelled()?;
@@ -343,265 +300,193 @@ fn build_precincts(
             // no record. The parser finds the others through the selection.
             continue;
         }
-        let precinct_rect = precincts
-            .rect_at(precinct_idx)
-            .ok_or(DecodingError::InvalidPrecinct)?;
-        let grid = code_block_grid(resolution_tile, sub_band_rect, precinct_rect)?;
+        let grid = resolution_tile.code_blocks(sub_band_rect, precinct_idx)?;
         if precinct_use == Some(PrecinctUse::Parsed) && parsed_in_scratch {
             // Its packets are parsed in a scratch precinct, which only needs
             // its code-block grid.
-            let start = storage.code_blocks.len();
+            let start = records.code_blocks.len();
             push_preallocated(
-                &mut storage.precincts,
-                Precinct {
+                &mut records.precincts,
+                PrecinctRecord {
                     code_blocks: start..start,
-                    code_inclusion_tree: TagTree::unplaced(grid.columns, grid.rows),
-                    zero_bitplane_tree: TagTree::unplaced(grid.columns, grid.rows),
+                    first_layer_tree: TagTree::unplaced(grid.columns(), grid.rows()),
+                    zero_planes_tree: TagTree::unplaced(grid.columns(), grid.rows()),
                 },
             )?;
             continue;
         }
 
-        ltrace!(
-            "Precinct rect: [{},{} {}x{}], num_code_blocks_wide: {}, num_code_blocks_high: {}",
-            precinct_rect.x0,
-            precinct_rect.y0,
-            precinct_rect.width(),
-            precinct_rect.height(),
-            grid.columns,
-            grid.rows
-        );
+        let blocks = build_code_blocks(&grid, tile, &required, records)?;
 
-        let blocks = build_code_blocks(
-            grid.area,
-            sub_band_rect,
-            resolution_tile,
-            grid.columns,
-            grid.rows,
-            tile,
-            &required,
-            storage,
-        )?;
-
-        let tree_node_count = tag_tree_node_count(grid.columns, grid.rows)?;
+        let tree_node_count = tag_tree_node_count(grid.columns(), grid.rows())?;
         let tree_nodes_end = tree_node_count
             .checked_mul(2)
-            .and_then(|count| storage.tag_tree_nodes.len().checked_add(count))
+            .and_then(|count| records.tag_tree_nodes.len().checked_add(count))
             .ok_or(ValidationError::ImageTooLarge)?;
-        if tree_nodes_end > storage.tag_tree_nodes.capacity() {
+        if tree_nodes_end > records.tag_tree_nodes.capacity() {
             return Err(DecodingError::HostAllocationFailed.into());
         }
         let code_inclusion_tree =
-            TagTree::new(grid.columns, grid.rows, &mut storage.tag_tree_nodes);
-        let zero_bitplane_tree = TagTree::new(grid.columns, grid.rows, &mut storage.tag_tree_nodes);
-        if storage.tag_tree_nodes.len() != tree_nodes_end {
+            TagTree::new(grid.columns(), grid.rows(), &mut records.tag_tree_nodes);
+        let zero_bitplane_tree =
+            TagTree::new(grid.columns(), grid.rows(), &mut records.tag_tree_nodes);
+        if records.tag_tree_nodes.len() != tree_nodes_end {
             return Err(DecodingError::InvalidPrecinct.into());
         }
 
         push_preallocated(
-            &mut storage.precincts,
-            Precinct {
+            &mut records.precincts,
+            PrecinctRecord {
                 code_blocks: blocks,
-                code_inclusion_tree,
-                zero_bitplane_tree,
+                first_layer_tree: code_inclusion_tree,
+                zero_planes_tree: zero_bitplane_tree,
             },
         )?;
     }
 
-    let end = storage.precincts.len();
+    let end = records.precincts.len();
 
     Ok(start..end)
 }
 
-/// Build a precinct's code-blocks. Only those `required` keeps get layer
-/// records: packet parsing reads the others' contributions only to skip them.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the code-block grid, its tile, and the region filter stay explicit beside the storage they fill"
-)]
+/// Build the code-blocks of a precinct in one sub-band. Only those that
+/// `required` keeps get layer records: packet parsing reads the contributions
+/// to the others only to skip them.
 fn build_code_blocks(
-    code_block_area: IntRect,
-    sub_band_rect: IntRect,
-    tile_instance: &ResolutionTile<'_>,
-    code_blocks_x: u32,
-    code_blocks_y: u32,
-    tile: &Tile<'_>,
-    required: &dyn Fn(IntRect) -> bool,
-    storage: &mut DecompositionStorage<'_>,
+    grid: &CodeBlockGrid,
+    tile: &TileToDecode<'_>,
+    required: &dyn Fn(Rect) -> bool,
+    records: &mut TileRecords<'_>,
 ) -> Result<Range<usize>> {
-    let mut y = code_block_area.y0;
-
-    let code_block_width = tile_instance.code_block_width();
-    let code_block_height = tile_instance.code_block_height();
-
-    let start = storage.code_blocks.len();
-
-    for y_idx in 0..code_blocks_y {
+    let start = records.code_blocks.len();
+    for row in 0..grid.rows() {
         tile.check_cancelled()?;
-        let mut x = code_block_area.x0;
-
-        for x_idx in 0..code_blocks_x {
-            // "Code-blocks in the partition may extend beyond the boundaries of
-            // the sub-band coefficients. When this happens, only the
-            // coefficients lying within the sub-band are coded using the method
-            // described in Annex D."
-            let area = IntRect::from_ltrb(
-                x,
-                y,
-                x.saturating_add(code_block_width),
-                y.saturating_add(code_block_height),
-            )
-            .intersect(sub_band_rect);
-
-            ltrace!(
-                "Codeblock rect: [{},{} {}x{}]",
-                area.x0,
-                area.y0,
-                area.width(),
-                area.height(),
-            );
-
-            let start = storage.layers.len();
-            let layer_count = if required(area) {
-                usize::from(tile.num_layers)
+        for column in 0..grid.columns() {
+            let rect = grid
+                .code_block(column, row)
+                .ok_or(DecodingError::InvalidPrecinct)?;
+            let layer_count = if required(rect) {
+                usize::from(tile.layer_count)
             } else {
                 0
             };
-            let end = start
+            let first_layer = records.layers.len();
+            let layers_end = first_layer
                 .checked_add(layer_count)
                 .ok_or(ValidationError::ImageTooLarge)?;
-            if end > storage.layers.capacity() {
+            if layers_end > records.layers.capacity() {
                 return Err(DecodingError::HostAllocationFailed.into());
             }
             // Each layer is updated once its packet's segments are read.
-            storage
-                .layers
-                .extend(iter::repeat_n(Layer::UNREAD, layer_count));
-            if storage.layers.len() != end {
-                return Err(DecodingError::InvalidPrecinct.into());
-            }
-
+            records.layers.resize(layers_end, LayerRecord::UNREAD);
             push_preallocated(
-                &mut storage.code_blocks,
-                CodeBlock::new(area, x_idx, y_idx, start..end),
+                &mut records.code_blocks,
+                CodeBlockRecord::new(rect, column, row, first_layer..layers_end),
             )?;
-
-            if x_idx + 1 < code_blocks_x {
-                x = x
-                    .checked_add(code_block_width)
-                    .ok_or(ValidationError::ImageTooLarge)?;
-            }
-        }
-
-        if y_idx + 1 < code_blocks_y {
-            y = y
-                .checked_add(code_block_height)
-                .ok_or(ValidationError::ImageTooLarge)?;
         }
     }
-
-    let end = storage.code_blocks.len();
-
-    Ok(start..end)
+    Ok(start..records.code_blocks.len())
 }
 
-pub(crate) struct Decomposition {
-    /// In the order low-high, high-low and high-high.
+/// One decomposition level of a tile-component.
+pub(crate) struct DecompositionLevelRecord {
+    /// HL, LH and HH.
     pub(crate) sub_bands: [usize; 3],
-    /// The rectangle of the decomposition.
-    pub(crate) rect: IntRect,
+    /// What these three and the LL of this level give together.
+    pub(crate) combined_area: Rect,
 }
 
+/// A sub-band.
 #[derive(Clone)]
-#[expect(
-    clippy::struct_field_names,
-    reason = "sub_band_type matches JPEG 2000 specification terminology throughout the codec"
-)]
-pub(crate) struct SubBand {
-    pub(crate) sub_band_type: SubBandType,
-    pub(crate) rect: IntRect,
+pub(crate) struct SubBandRecord {
+    pub(crate) kind: SubBandKind,
+    pub(crate) area: Rect,
+    /// In [`TileRecords::precincts`].
     pub(crate) precincts: Range<usize>,
-    /// Row-major coefficients covering `storage_rect`.
+    /// Row-major coefficients of `stored_area`, in the tile's coefficients.
     pub(crate) coefficients: Range<usize>,
-    /// The part of `rect` held in `coefficients`. It is the whole sub-band,
+    /// The part of `area` held in `coefficients`. It is the whole sub-band,
     /// except in region decode, where it covers only the code-blocks the
     /// region needs.
-    pub(crate) storage_rect: IntRect,
+    pub(crate) stored_area: Rect,
 }
 
+/// The four kinds of sub-band. The first letter is the horizontal filter: HL is
+/// horizontally high-pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SubBandType {
-    LowLow = 0,
-    HighLow = 1,
-    LowHigh = 2,
-    HighHigh = 3,
+pub(crate) enum SubBandKind {
+    LL = 0,
+    HL = 1,
+    LH = 2,
+    HH = 3,
 }
 
+impl SubBandKind {
+    /// How many more bits than the image its samples can have: `log2` of the
+    /// gain in T.800 Table E.1.
+    pub(crate) const fn gain_bits(self) -> u8 {
+        // One for each direction in which it is high-pass.
+        matches!(self, Self::HL | Self::HH) as u8 + matches!(self, Self::LH | Self::HH) as u8
+    }
+}
+
+/// A precinct of a sub-band.
 #[derive(Clone)]
-pub(crate) struct Precinct {
+pub(crate) struct PrecinctRecord {
+    /// In [`TileRecords::code_blocks`].
     pub(crate) code_blocks: Range<usize>,
-    pub(crate) code_inclusion_tree: TagTree,
-    pub(crate) zero_bitplane_tree: TagTree,
+    /// In which layer each code-block is first included (B.10.4).
+    pub(crate) first_layer_tree: TagTree,
+    /// Zero bit-planes of each code-block (B.10.5).
+    pub(crate) zero_planes_tree: TagTree,
 }
 
-pub(crate) struct PrecinctData {
-    /// The x coordinate mapped back to the reference grid.
-    pub(crate) r_x: u32,
-    /// The y coordinate mapped back to the reference grid.
-    pub(crate) r_y: u32,
-    /// The actual rectangle of the precinct (in the sub-band coordinate
-    /// system). Decodes ask `PrecinctGrid::rect_at` for the rectangles they
-    /// need; tests check the two agree.
-    #[cfg(test)]
-    pub(crate) rect: IntRect,
-    /// The index of the precinct in the sub-band.
-    pub(crate) idx: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CodeBlockCoding {
-    Classic,
-    HighThroughput,
-}
-
+/// A code-block, and what packet headers have said about it up to now.
 #[derive(Clone)]
-pub(crate) struct CodeBlock {
-    pub(crate) rect: IntRect,
-    pub(crate) x_idx: u32,
-    pub(crate) y_idx: u32,
+pub(crate) struct CodeBlockRecord {
+    pub(crate) area: Rect,
+    /// Column in the precinct, counted in code-blocks.
+    pub(crate) column: u32,
+    /// Row in the precinct, counted in code-blocks.
+    pub(crate) row: u32,
+    /// In [`TileRecords::layers`].
     pub(crate) layers: Range<usize>,
-    pub(crate) has_been_included: bool,
-    pub(crate) missing_bit_planes: u8,
-    pub(crate) number_of_coding_passes: u8,
-    /// Total packet-header passes, including HT placeholder passes and skipped HT sets.
-    pub(crate) ht_total_coding_passes: u8,
-    /// Global pass index of the first non-empty HT cleanup contribution.
-    pub(crate) ht_first_cleanup_pass: Option<u8>,
-    /// Zero-based HT set currently selected for decoding.
-    pub(crate) ht_selected_set: Option<u8>,
-    /// Entropy coder selected from packet syntax; absent until a codeword is identified.
-    pub(crate) coding: Option<CodeBlockCoding>,
-    pub(crate) l_block: u32,
-    pub(crate) non_empty_layer_count: u8,
+    /// Whether a packet has included it yet.
+    pub(crate) included: bool,
+    pub(crate) zero_bit_planes: u8,
+    pub(crate) passes_to_decode: u8,
+    /// Passes that packet headers announced, for HT with those of skipped sets
+    /// and with placeholders.
+    pub(crate) passes_announced: u8,
+    /// HT: the first pass whose cleanup segment is not empty.
+    pub(crate) first_filled_cleanup: Option<u8>,
+    /// HT: number of the set that is decoded, from 0.
+    pub(crate) decoded_set: Option<u8>,
+    /// `None` until a packet header settles it.
+    pub(crate) block_coder: Option<BlockCoder>,
+    /// The state variable of B.10.7.1.
+    pub(crate) lblock: u32,
+    /// How many layers gave it data.
+    pub(crate) contributing_layers: u8,
 }
 
-impl CodeBlock {
+impl CodeBlockRecord {
     /// A code-block before any packet has included it.
-    fn new(rect: IntRect, x_idx: u32, y_idx: u32, layers: Range<usize>) -> Self {
+    fn new(area: Rect, column: u32, row: u32, layers: Range<usize>) -> Self {
         Self {
-            x_idx,
-            y_idx,
-            rect,
-            has_been_included: false,
-            missing_bit_planes: 0,
-            l_block: 3,
-            number_of_coding_passes: 0,
-            ht_total_coding_passes: 0,
-            ht_first_cleanup_pass: None,
-            ht_selected_set: None,
-            coding: None,
+            column,
+            row,
+            area,
+            included: false,
+            zero_bit_planes: 0,
+            lblock: 3,
+            passes_to_decode: 0,
+            passes_announced: 0,
+            first_filled_cleanup: None,
+            decoded_set: None,
+            block_coder: None,
             layers,
-            non_empty_layer_count: 0,
+            contributing_layers: 0,
         }
     }
 }
@@ -642,9 +527,9 @@ impl ParseScratch {
         slot: usize,
         precinct: usize,
         layer: u8,
-        precincts: &mut [Precinct],
-        code_blocks: &mut [CodeBlock],
-        tag_tree_nodes: &mut [TagNode],
+        precincts: &mut [PrecinctRecord],
+        code_blocks: &mut [CodeBlockRecord],
+        tag_tree_nodes: &mut [TagTreeNode],
     ) -> Option<()> {
         let borrower = self.borrowers.get_mut(slot)?;
         if *borrower == Some(precinct) {
@@ -658,10 +543,10 @@ impl ParseScratch {
         }
 
         let target = precincts.get_mut(precinct)?;
-        let columns = target.code_inclusion_tree.width();
-        let count = (columns as usize).checked_mul(target.code_inclusion_tree.height() as usize)?;
-        let inclusion_nodes = target.code_inclusion_tree.node_count();
-        let zero_bitplane_nodes = target.zero_bitplane_tree.node_count();
+        let columns = target.first_layer_tree.width();
+        let count = (columns as usize).checked_mul(target.first_layer_tree.height() as usize)?;
+        let inclusion_nodes = target.first_layer_tree.node_count();
+        let zero_bitplane_nodes = target.zero_planes_tree.node_count();
         if count > self.code_blocks[slot]
             || inclusion_nodes.checked_add(zero_bitplane_nodes)? > self.nodes[slot]
         {
@@ -670,21 +555,21 @@ impl ParseScratch {
         let start = self.code_block_start[slot];
         let blocks = code_blocks.get_mut(start..start.checked_add(count)?)?;
         // A rectangle that meets no window: no scratch code-block is read.
-        let unread = IntRect::from_ltrb(0, 0, 0, 0);
+        let unread = Rect::default();
         // Row-major over the grid: code-block `index` sits at
         // (`index % columns`, `index / columns`).
         if columns != 0 {
             for (row, y_idx) in blocks.chunks_exact_mut(columns as usize).zip(0u32..) {
                 for (block, x_idx) in row.iter_mut().zip(0u32..) {
-                    *block = CodeBlock::new(unread, x_idx, y_idx, 0..0);
+                    *block = CodeBlockRecord::new(unread, x_idx, y_idx, 0..0);
                 }
             }
         }
         let root = self.node_start[slot];
         target
-            .code_inclusion_tree
+            .first_layer_tree
             .place(root, inclusion_nodes, tag_tree_nodes)?;
-        target.zero_bitplane_tree.place(
+        target.zero_planes_tree.place(
             root.checked_add(inclusion_nodes)?,
             zero_bitplane_nodes,
             tag_tree_nodes,
@@ -695,7 +580,7 @@ impl ParseScratch {
     }
 
     /// Have every borrowing precinct give its scratch back.
-    pub(crate) fn give_all_back(&mut self, precincts: &mut [Precinct]) {
+    pub(crate) fn give_all_back(&mut self, precincts: &mut [PrecinctRecord]) {
         for (slot, borrower) in self.borrowers.iter_mut().enumerate() {
             if let Some(precinct) = borrower.take().and_then(|index| precincts.get_mut(index)) {
                 give_back(precinct, self.code_block_start[slot]);
@@ -710,27 +595,27 @@ impl ParseScratch {
 }
 
 /// Leave `precinct` with no code-blocks and unplaced tag trees, as built.
-fn give_back(precinct: &mut Precinct, code_block_start: usize) {
+fn give_back(precinct: &mut PrecinctRecord, code_block_start: usize) {
     precinct.code_blocks = code_block_start..code_block_start;
-    precinct.code_inclusion_tree.unplace();
-    precinct.zero_bitplane_tree.unplace();
+    precinct.first_layer_tree.unplace();
+    precinct.zero_planes_tree.unplace();
 }
 
 /// Append the scratch precincts the plan sized, when precincts are parsed in
 /// scratch.
 fn build_scratch_precincts(
-    storage: &mut DecompositionStorage<'_>,
+    records: &mut TileRecords<'_>,
     plan: &DecompositionAllocationPlan,
 ) -> Result<()> {
-    storage.parse_scratch = None;
+    records.parse_scratch = None;
     if plan.scratch_tree_nodes == [0; SCRATCH_PRECINCTS] {
         return Ok(());
     }
     let mut code_block_start = [0; SCRATCH_PRECINCTS];
     let mut node_start = [0; SCRATCH_PRECINCTS];
     let mut nodes = [0; SCRATCH_PRECINCTS];
-    let mut code_block_end = storage.code_blocks.len();
-    let mut node_end = storage.tag_tree_nodes.len();
+    let mut code_block_end = records.code_blocks.len();
+    let mut node_end = records.tag_tree_nodes.len();
     for slot in 0..SCRATCH_PRECINCTS {
         code_block_start[slot] = code_block_end;
         node_start[slot] = node_end;
@@ -744,15 +629,17 @@ fn build_scratch_precincts(
             .checked_add(nodes[slot])
             .ok_or(ValidationError::ImageTooLarge)?;
     }
-    if code_block_end > storage.code_blocks.capacity()
-        || node_end > storage.tag_tree_nodes.capacity()
+    if code_block_end > records.code_blocks.capacity()
+        || node_end > records.tag_tree_nodes.capacity()
     {
         return Err(DecodingError::HostAllocationFailed.into());
     }
-    let unread = CodeBlock::new(IntRect::from_ltrb(0, 0, 0, 0), 0, 0, 0..0);
-    storage.code_blocks.resize(code_block_end, unread);
-    storage.tag_tree_nodes.resize(node_end, TagNode::default());
-    storage.parse_scratch = Some(ParseScratch {
+    let unread = CodeBlockRecord::new(Rect::default(), 0, 0, 0..0);
+    records.code_blocks.resize(code_block_end, unread);
+    records
+        .tag_tree_nodes
+        .resize(node_end, TagTreeNode::default());
+    records.parse_scratch = Some(ParseScratch {
         code_block_start,
         code_blocks: plan.scratch_code_blocks,
         node_start,
@@ -762,25 +649,26 @@ fn build_scratch_precincts(
     Ok(())
 }
 
-pub(crate) struct Segment<'a> {
-    pub(crate) idx: u8,
-    pub(crate) coding_pases: u8,
-    pub(crate) data_length: u32,
-    pub(crate) data: &'a [u8],
+/// What one packet adds to one codeword segment of a code-block.
+pub(crate) struct SegmentShareRecord<'a> {
+    /// Number of the segment in the code-block.
+    pub(crate) segment_index: u8,
+    pub(crate) pass_count: u8,
+    /// Length from the packet header, known before the bytes are read.
+    pub(crate) byte_count: u32,
+    pub(crate) bytes: &'a [u8],
 }
 
-/// The segments one layer of a code-block contributed: a range of the
-/// tile's segment records, once the layer's packet has been read. A tile
-/// holds one per layer of every code-block, so it is kept to 8 bytes.
+/// What one layer adds to one code-block.
 #[derive(Clone, Copy)]
-pub(crate) struct Layer {
+pub(crate) struct LayerRecord {
     start: u32,
-    /// The range's length, or [`Layer::UNREAD_LEN`] before the packet is
+    /// The range's length, or [`LayerRecord::UNREAD_LEN`] before the packet is
     /// read.
     len: u32,
 }
 
-impl Layer {
+impl LayerRecord {
     const UNREAD_LEN: u32 = u32::MAX;
 
     /// A layer whose packet has not been read.
@@ -801,7 +689,7 @@ impl Layer {
     }
 
     /// The segments the layer contributed, once its packet has been read.
-    pub(crate) fn segments(self) -> Option<Range<usize>> {
+    pub(crate) fn segment_shares(self) -> Option<Range<usize>> {
         (self.len != Self::UNREAD_LEN).then(|| {
             let start = self.start as usize;
             start..start + self.len as usize

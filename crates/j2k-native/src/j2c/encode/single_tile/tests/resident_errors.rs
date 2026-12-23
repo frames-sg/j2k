@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::super::super::{
-    BlockCodingMode, EncodeOptions, J2kEncodeStageAccelerator, J2kResidentEncodeInput,
+    EncodeOptions, J2kEncodeStageAccelerator, J2kResidentEncodeInput,
     J2kResidentHtj2kTileEncodeJob, ResidentHtj2kEncodeError,
 };
 use super::super::resident::encode_resident_impl;
+use crate::measures::BlockCoder;
 
 #[derive(Default)]
 struct NeverCalledAccelerator {
@@ -35,7 +36,7 @@ fn resident_invalid_options_do_not_masquerade_as_resource_failures() {
     let error = encode_resident_impl(
         input,
         &options,
-        BlockCodingMode::HighThroughput,
+        BlockCoder::HighThroughput,
         &mut accelerator,
     )
     .expect_err("zero layers must be rejected as caller input");

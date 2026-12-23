@@ -2,7 +2,7 @@
 
 //! Capacity accounting at packetization accelerator ownership boundaries.
 
-use super::PacketizedTileData;
+use super::WrittenTilePackets;
 use crate::j2c::encode::allocation::{checked_add_bytes, checked_add_capacity as add_capacity};
 use crate::{EncodeResult, J2kPacketizationResolution, J2kPacketizationSubband};
 
@@ -33,8 +33,8 @@ pub(crate) fn packet_metadata_retained_bytes(
     Ok(bytes)
 }
 
-pub(crate) fn packetized_tile_retained_bytes(tile: &PacketizedTileData) -> EncodeResult<usize> {
-    let mut bytes = tile.data.capacity();
+pub(crate) fn packetized_tile_retained_bytes(tile: &WrittenTilePackets) -> EncodeResult<usize> {
+    let mut bytes = tile.bytes.capacity();
     bytes = add_capacity::<u32>(
         bytes,
         tile.packet_lengths.capacity(),
@@ -42,11 +42,15 @@ pub(crate) fn packetized_tile_retained_bytes(tile: &PacketizedTileData) -> Encod
     )?;
     bytes = add_capacity::<alloc::vec::Vec<u8>>(
         bytes,
-        tile.packet_headers.capacity(),
+        tile.separate_headers.capacity(),
         "packet header output vectors",
     )?;
-    for header in &tile.packet_headers {
-        bytes = checked_add_bytes(bytes, header.capacity(), "packet header output payloads")?;
+    for main_header in &tile.separate_headers {
+        bytes = checked_add_bytes(
+            bytes,
+            main_header.capacity(),
+            "packet header output payloads",
+        )?;
     }
     Ok(bytes)
 }

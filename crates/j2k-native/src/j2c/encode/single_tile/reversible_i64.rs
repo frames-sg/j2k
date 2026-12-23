@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::super::{
-    encode_component_resolution_packets, forward_rct_i64, packet_encode, EncodeOptions,
+    encode_component_resolution_packets, forward_mct, packet_encode, EncodeOptions,
     J2kDeinterleaveToF32Job, J2kEncodeStageAccelerator, NativeEncodePipelineError,
     NativeEncodePipelineResult, NativeEncodeSession, TilePacketRequest,
     MAX_CLASSIC_REVERSIBLE_MARKER_BITPLANES,
@@ -30,7 +30,7 @@ pub(super) struct ReversibleI64SingleTileRequest<'a, 'input, A: J2kEncodeStageAc
 
 pub(super) fn encode_reversible_i64_single_tile_packets<A: J2kEncodeStageAccelerator>(
     request: ReversibleI64SingleTileRequest<'_, '_, A>,
-) -> NativeEncodePipelineResult<(packet_encode::PacketizedTileData, SingleTilePlan)> {
+) -> NativeEncodePipelineResult<(packet_encode::WrittenTilePackets, SingleTilePlan)> {
     let ReversibleI64SingleTileRequest {
         pixels,
         width,
@@ -79,7 +79,7 @@ pub(super) fn encode_reversible_i64_single_tile_packets<A: J2kEncodeStageAcceler
         session,
     })?;
     if plan.use_mct {
-        forward_rct_i64(&mut components);
+        forward_mct::forward_rct(&mut components);
     }
     let component_resolution_packets =
         prepare_i64_component_packet_tree(&mut components, &plan, retained_plan_bytes, session)?;
@@ -100,6 +100,6 @@ pub(super) fn encode_reversible_i64_single_tile_packets<A: J2kEncodeStageAcceler
         },
     )?
     .packetized_tile;
-    plan.params.required_ht_magnitude_bound = packetized_tile.required_ht_magnitude_bound;
+    plan.params.ht_magnitude_bound = packetized_tile.ht_magnitude_bound;
     Ok((packetized_tile, plan))
 }

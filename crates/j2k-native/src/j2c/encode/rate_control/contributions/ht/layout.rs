@@ -19,7 +19,7 @@ pub(super) struct HtContributionLayout {
 }
 
 pub(super) fn ht_contribution_layout(
-    encoded: &bitplane_encode::EncodedCodeBlock,
+    encoded: &bitplane_encode::EncodedBlock,
     num_layers: u8,
     segment_layers: &[usize],
 ) -> NativeEncodePipelineResult<HtContributionLayout> {
@@ -43,16 +43,16 @@ pub(super) fn ht_contribution_layout(
         ));
     }
 
-    let cleanup_len = usize::try_from(encoded.ht_cleanup_length).map_err(|_| {
+    let cleanup_len = usize::try_from(encoded.ht_lengths.cleanup).map_err(|_| {
         NativeEncodePipelineError::arithmetic_overflow("HTJ2K cleanup segment length overflow")
     })?;
-    let refinement_len = usize::try_from(encoded.ht_refinement_length).map_err(|_| {
+    let refinement_len = usize::try_from(encoded.ht_lengths.refinement).map_err(|_| {
         NativeEncodePipelineError::arithmetic_overflow("HTJ2K refinement segment length overflow")
     })?;
-    let sigprop_len = usize::try_from(encoded.ht_sigprop_length).map_err(|_| {
+    let sigprop_len = usize::try_from(encoded.sig_prop_length).map_err(|_| {
         NativeEncodePipelineError::arithmetic_overflow("HTJ2K SigProp pass length overflow")
     })?;
-    let magref_len = usize::try_from(encoded.ht_magref_length).map_err(|_| {
+    let magref_len = usize::try_from(encoded.mag_ref_length).map_err(|_| {
         NativeEncodePipelineError::arithmetic_overflow("HTJ2K MagRef pass length overflow")
     })?;
     if sigprop_len.checked_add(magref_len) != Some(refinement_len) {
@@ -61,23 +61,29 @@ pub(super) fn ht_contribution_layout(
         ));
     }
     let split_refinement = ht_segment_count(encoded) == 3;
+    // Otherwise both passes go together, even if only MagRef has bytes.
+    let (sigprop_len, magref_len) = if split_refinement {
+        (sigprop_len, magref_len)
+    } else {
+        (refinement_len, 0)
+    };
     let sigprop_end = cleanup_len.checked_add(sigprop_len).ok_or_else(|| {
         NativeEncodePipelineError::arithmetic_overflow("HTJ2K SigProp pass range overflow")
     })?;
     let refinement_end = cleanup_len.checked_add(refinement_len).ok_or_else(|| {
         NativeEncodePipelineError::arithmetic_overflow("HTJ2K refinement segment range overflow")
     })?;
-    if encoded.num_coding_passes > 0 && cleanup_len == 0 {
+    if encoded.pass_count > 0 && cleanup_len == 0 {
         return Err(NativeEncodePipelineError::internal_invariant(
             "HTJ2K cleanup segment is missing",
         ));
     }
-    if encoded.num_coding_passes > 1 && refinement_len == 0 {
+    if encoded.pass_count > 1 && refinement_len == 0 {
         return Err(NativeEncodePipelineError::internal_invariant(
             "HTJ2K refinement segment is missing",
         ));
     }
-    if refinement_end > encoded.data.len() {
+    if refinement_end > encoded.bytes.len() {
         return Err(NativeEncodePipelineError::internal_invariant(
             "HTJ2K segment range invalid",
         ));

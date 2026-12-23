@@ -3,7 +3,7 @@
 //! Validated and phase-accounted standard single-tile encode plans.
 
 use crate::j2c::encode::{
-    CodeBlockGeometry, ComponentRoiEncodePlan, EncodeParams, QuantStepSize, Vec,
+    CodeBlockGeometry, CodestreamHeaderValues, ComponentRoiEncodePlan, ComputedStepSize, Vec,
 };
 
 mod build;
@@ -36,9 +36,9 @@ pub(super) struct SingleTilePlan {
     pub(super) use_mct: bool,
     pub(super) num_levels: u8,
     pub(super) guard_bits: u8,
-    pub(super) step_sizes: Vec<QuantStepSize>,
+    pub(super) step_sizes: Vec<ComputedStepSize>,
     pub(super) quant_params: Vec<(u16, u16)>,
-    pub(super) component_step_sizes: Vec<Vec<QuantStepSize>>,
+    pub(super) component_step_sizes: Vec<Vec<ComputedStepSize>>,
     /// Whether a reversible subband's exponent may be raised when its
     /// coefficients need more bitplanes than the nominal count. A tile of a
     /// multi-tile image is coded against the main header's exponents, which
@@ -49,20 +49,20 @@ pub(super) struct SingleTilePlan {
     pub(super) cb_width: u32,
     pub(super) cb_height: u32,
     pub(super) ht_target_coding_passes: u8,
-    pub(super) params: EncodeParams,
+    pub(super) params: CodestreamHeaderValues,
 }
 
 /// Marker-only state retained after transform, Tier-1, and packetization.
 pub(super) struct CodestreamFinalPlan {
-    pub(super) params: EncodeParams,
-    pub(super) quant_params: Vec<(u16, u16)>,
+    pub(super) params: CodestreamHeaderValues,
+    pub(super) step_sizes: Vec<(u16, u16)>,
 }
 
 impl SingleTilePlan {
     pub(super) fn component_origin(&self, component: usize) -> (u32, u32) {
         let (x_sampling, y_sampling) = self
             .params
-            .component_sampling
+            .sample_separations
             .get(component)
             .copied()
             .unwrap_or((1, 1));
@@ -80,7 +80,7 @@ impl SingleTilePlan {
         } = self;
         CodestreamFinalPlan {
             params,
-            quant_params,
+            step_sizes: quant_params,
         }
     }
 }

@@ -3,16 +3,16 @@
 //! Order packet contributions by their position on the reference grid.
 
 use super::{
-    EncodeParams, EncodeProgressionOrder, J2kPacketizationPacketDescriptor,
+    CodestreamHeaderValues, EncodeProgressionOrder, J2kPacketizationPacketDescriptor,
     NativeEncodePipelineError, NativeEncodePipelineResult,
 };
 
 pub(super) fn sort_packet_descriptors_for_tile(
     descriptors: &mut [J2kPacketizationPacketDescriptor],
-    params: &EncodeParams,
+    header_values: &CodestreamHeaderValues,
     tile_bounds: j2k_types::J2kRect,
 ) -> NativeEncodePipelineResult<()> {
-    match params.progression_order {
+    match header_values.progression_order {
         EncodeProgressionOrder::Lrcp => descriptors.sort_unstable_by_key(|packet| {
             (
                 packet.layer,
@@ -30,7 +30,7 @@ pub(super) fn sort_packet_descriptors_for_tile(
             )
         }),
         order => {
-            let geometry = PacketGeometry::try_new(params, tile_bounds)?;
+            let geometry = PacketGeometry::try_new(header_values, tile_bounds)?;
             // Validate before sorting, so the key calculation is infallible and
             // needs no separately allocated array of positions or packet owners.
             for packet in descriptors.iter() {
@@ -56,29 +56,30 @@ pub(super) fn sort_packet_descriptors_for_tile(
 }
 
 struct PacketGeometry<'a> {
-    params: &'a EncodeParams,
+    params: &'a CodestreamHeaderValues,
     tile_bounds: j2k_types::J2kRect,
 }
 
 impl<'a> PacketGeometry<'a> {
     fn try_new(
-        params: &'a EncodeParams,
+        header_values: &'a CodestreamHeaderValues,
         tile_bounds: j2k_types::J2kRect,
     ) -> NativeEncodePipelineResult<Self> {
         if tile_bounds.x0 >= tile_bounds.x1
             || tile_bounds.y0 >= tile_bounds.y1
-            || params.num_decomposition_levels > 32
-            || (!params.precinct_exponents.is_empty()
-                && params.precinct_exponents.len()
-                    != usize::from(params.num_decomposition_levels) + 1)
-            || params
+            || header_values.decomposition_levels > 32
+            || (!header_values.precinct_exponents.is_empty()
+                && header_values.precinct_exponents.len()
+                    != usize::from(header_values.decomposition_levels) + 1)
+            || header_values
                 .precinct_exponents
                 .iter()
                 .any(|&(x, y)| x > 15 || y > 15)
-            || (!params.component_sampling.is_empty()
-                && params.component_sampling.len() != usize::from(params.num_components))
-            || params
-                .component_sampling
+            || (!header_values.sample_separations.is_empty()
+                && header_values.sample_separations.len()
+                    != usize::from(header_values.component_count))
+            || header_values
+                .sample_separations
                 .iter()
                 .any(|&(x, y)| x == 0 || y == 0)
         {
@@ -87,7 +88,7 @@ impl<'a> PacketGeometry<'a> {
             ));
         }
         Ok(Self {
-            params,
+            params: header_values,
             tile_bounds,
         })
     }
@@ -96,9 +97,9 @@ impl<'a> PacketGeometry<'a> {
         &self,
         packet: &J2kPacketizationPacketDescriptor,
     ) -> NativeEncodePipelineResult<()> {
-        if packet.component >= self.params.num_components
-            || packet.resolution > u32::from(self.params.num_decomposition_levels)
-            || packet.layer >= self.params.num_layers
+        if packet.component >= self.params.component_count
+            || packet.resolution > u32::from(self.params.decomposition_levels)
+            || packet.layer >= self.params.layer_count
         {
             return Err(NativeEncodePipelineError::internal_invariant(
                 "packet descriptor exceeds progression bounds",
@@ -122,12 +123,12 @@ impl<'a> PacketGeometry<'a> {
             .unwrap_or((15, 15));
         let (sampling_x, sampling_y) = self
             .params
-            .component_sampling
+            .sample_separations
             .get(usize::from(packet.component))
             .copied()
             .unwrap_or((1, 1));
         let (sampling_x, sampling_y) = (u64::from(sampling_x), u64::from(sampling_y));
-        let scale = 1_u64 << (u32::from(self.params.num_decomposition_levels) - packet.resolution);
+        let scale = 1_u64 << (u32::from(self.params.decomposition_levels) - packet.resolution);
         let (span_x, span_y) = (1_u64 << precinct_x, 1_u64 << precinct_y);
         // T.800 B-12/B-14: round each endpoint in component and then
         // resolution coordinates before finding the zero-anchored precincts.

@@ -77,7 +77,7 @@ pub(super) fn layered_subband_ownership(
                 encoded,
                 segment_layers,
             } => checked_add_bytes(
-                encoded.data.capacity(),
+                encoded.bytes.capacity(),
                 checked_element_bytes::<usize>(
                     segment_layers.capacity(),
                     "HT segment-layer metadata",

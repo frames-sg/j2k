@@ -7,12 +7,12 @@ use alloc::vec::Vec;
 
 use crate::error::{DecodingError, ValidationError};
 use crate::j2c::decode::{
-    record_workspace, reversible_exact, store, DecompositionStorage, Header, Result, Tile,
-    TileDecodeContext,
+    record_workspace, reversible_exact, store, MainHeader, Result, TileRecords, TileToDecode,
+    TileWorkspace,
 };
 use crate::j2c::idwt::{LinePlan, LineReconstruction, SubBandRows};
 use crate::j2c::mct::DeferredMct;
-use crate::j2c::rect::IntRect;
+use crate::tiles::Rect;
 use crate::{
     try_zero_fill_decode_elements, ComponentPlane, ComponentRowSink, IntegerComponentRows,
 };
@@ -28,27 +28,27 @@ mod exact;
 /// Pull each component's active levels before constructing its line plan,
 /// preserving the serial caller's band-push and error order.
 pub(in crate::j2c::decode) fn plan_tile_lines(
-    tile: &Tile<'_>,
-    header: &Header<'_>,
-    tile_ctx: &TileDecodeContext,
-    storage: &DecompositionStorage<'_>,
+    tile: &TileToDecode<'_>,
+    main_header: &MainHeader<'_>,
+    workspace: &TileWorkspace,
+    records: &TileRecords<'_>,
     active_levels: impl ExactSizeIterator<Item = Result<usize>>,
 ) -> Result<Vec<LinePlan>> {
     let mut line_plans = Vec::new();
     line_plans
         .try_reserve_exact(active_levels.len())
         .map_err(|_| DecodingError::HostAllocationFailed)?;
-    for (component_idx, (component_info, levels)) in
-        tile.component_infos.iter().zip(active_levels).enumerate()
+    for (component_index, (component_info, levels)) in
+        tile.components.iter().zip(active_levels).enumerate()
     {
-        let check = reversible_exact::line_check(tile, component_idx);
+        let check = reversible_exact::line_check(tile, component_index);
         if let Some(plan) = LinePlan::new(
-            storage,
-            tile_ctx,
-            component_idx,
+            records,
+            workspace,
+            component_index,
             levels?,
-            header,
-            (component_info.wavelet_transform(), &check),
+            main_header,
+            (component_info.transformation(), &check),
         )? {
             line_plans.push(plan);
         }
@@ -56,7 +56,7 @@ pub(in crate::j2c::decode) fn plan_tile_lines(
     if line_plans.is_empty() {
         return Ok(line_plans);
     }
-    if line_plans.len() != tile.component_infos.len()
+    if line_plans.len() != tile.components.len()
         || line_plans
             .iter()
             .any(|plan| plan.copy != line_plans[0].copy || plan.region != line_plans[0].region)
@@ -87,8 +87,8 @@ pub(in crate::j2c::decode) fn line_reconstructions<'a>(
 /// Take the context's ring buffer, grown to hold every plan's rings and
 /// `scratch_len` more samples, and return it with each plan's ring length.
 pub(in crate::j2c::decode) fn take_line_buffer(
-    tile_ctx: &mut TileDecodeContext,
-    storage: &DecompositionStorage<'_>,
+    workspace: &mut TileWorkspace,
+    records: &TileRecords<'_>,
     line_plans: &[LinePlan],
     scratch_len: usize,
 ) -> Result<(Vec<f32>, Vec<usize>)> {
@@ -104,20 +104,20 @@ pub(in crate::j2c::decode) fn take_line_buffer(
         .try_fold(scratch_len, |total, len| total.checked_add(*len))
         .ok_or(ValidationError::ImageTooLarge)?;
     debug_assert!(
-        total <= storage.roi_idwt_charge_elements,
+        total <= records.roi_idwt_charge_elements,
         "the ROI plan charged {} IDWT samples for {total}",
-        storage.roi_idwt_charge_elements
+        records.roi_idwt_charge_elements
     );
-    let mut buffer = core::mem::take(&mut tile_ctx.idwt_line_rings);
+    let mut buffer = core::mem::take(&mut workspace.idwt_line_rings);
     let resized = if buffer.len() < total {
         try_zero_fill_decode_elements(&mut buffer, total)
     } else {
         Ok(())
     };
-    tile_ctx.idwt_line_rings = buffer;
+    workspace.idwt_line_rings = buffer;
     resized?;
-    record_workspace(tile_ctx, storage, 0)?;
-    let mut buffer = core::mem::take(&mut tile_ctx.idwt_line_rings);
+    record_workspace(workspace, records, 0)?;
+    let mut buffer = core::mem::take(&mut workspace.idwt_line_rings);
     buffer.truncate(total);
     Ok((buffer, ring_lens))
 }
@@ -196,22 +196,22 @@ impl RowTarget<'_, '_> {
 /// bytes of exactly its columns, which no other tile's lines hold.
 pub(in crate::j2c::decode) struct TileLines<'l> {
     /// The rows and columns the tile reconstructs, relative to the region.
-    pub(in crate::j2c::decode) rect: IntRect,
+    pub(in crate::j2c::decode) rect: Rect,
     /// A line of `3 * rect.width()` bytes for each of `rect`'s rows.
     pub(in crate::j2c::decode) lines: Vec<&'l mut [u8]>,
 }
 
 /// Where a tile's reconstructed rows go: transformed, then to the target.
 pub(in crate::j2c::decode) struct RowOutput<'o, 't, 'l> {
-    tile: &'o Tile<'t>,
+    tile: &'o TileToDecode<'t>,
     target: RowTarget<'o, 'l>,
     round_irreversible_output: bool,
     control: crate::DecodeOperationControl,
     /// Each component's bit depth and signedness.
     depths: [(u8, bool); 4],
     /// The rows, in the coordinates of `region`, that the tile reconstructs.
-    copy: IntRect,
-    region: IntRect,
+    copy: Rect,
+    region: Rect,
     /// The inverse MCT of three 8-bit components, which finishes their rows
     /// for an RGB8 destination (see [`DeferredMct::pack_rgb8_row`]).
     mct: Option<DeferredMct>,
@@ -230,32 +230,31 @@ impl<'o, 't, 'l> RowOutput<'o, 't, 'l> {
     /// The output of `tile`'s rows `copy`, in the coordinates of `region`,
     /// to `target`.
     pub(in crate::j2c::decode) fn new(
-        tile: &'o Tile<'t>,
+        tile: &'o TileToDecode<'t>,
         target: RowTarget<'o, 'l>,
-        tile_ctx: &TileDecodeContext,
-        copy: IntRect,
-        region: IntRect,
+        workspace: &TileWorkspace,
+        copy: Rect,
+        region: Rect,
     ) -> Self {
         let depths: [(u8, bool); 4] = core::array::from_fn(|index| {
-            tile_ctx
-                .channel_data
+            workspace
+                .component_planes
                 .get(index)
                 .map_or((0, false), |component| {
-                    (component.bit_depth, component.signed)
+                    (component.sample_format.bits, component.sample_format.signed)
                 })
         });
-        let rgb8 =
-            tile.component_infos.len() == 3 && depths[..3].iter().all(|(depth, _)| *depth == 8);
+        let rgb8 = tile.components.len() == 3 && depths[..3].iter().all(|(depth, _)| *depth == 8);
         Self {
             tile,
             target,
-            round_irreversible_output: tile_ctx.round_irreversible_output,
-            control: tile_ctx.operation_control.clone(),
+            round_irreversible_output: workspace.round_irreversible_output,
+            control: workspace.operation_control.clone(),
             depths,
             copy,
             region,
-            mct: (rgb8 && tile.mct).then(|| {
-                DeferredMct::for_rows(&tile.component_infos, tile_ctx.round_irreversible_output)
+            mct: (rgb8 && tile.multiple_component_transformation).then(|| {
+                DeferredMct::for_rows(&tile.components, workspace.round_irreversible_output)
             }),
             checked_rct: reversible_exact::line_check(tile, 0).colour,
             #[cfg(test)]
@@ -271,7 +270,7 @@ impl<'o, 't, 'l> RowOutput<'o, 't, 'l> {
     fn rgb8_rows(&mut self, y: u32, rows: usize) -> Result<Option<Rgb8Rows<'_, 'l>>> {
         let (copy, region) = (self.copy, self.region);
         let rgb8 = self.depths.len() >= 3
-            && self.tile.component_infos.len() == 3
+            && self.tile.components.len() == 3
             && self.depths[..3].iter().all(|(depth, _)| *depth == 8);
         match &mut self.target {
             RowTarget::Sink(sink) => {
@@ -282,28 +281,26 @@ impl<'o, 't, 'l> RowOutput<'o, 't, 'l> {
                     return Ok(None);
                 };
                 let stride = region.width() as usize * 3;
-                let start = (y - region.y0) as usize * stride;
+                let start = (y - region.y.start()) as usize * stride;
                 let out = out
                     .get_mut(start..start + rows * stride)
                     .ok_or(DecodingError::CodeBlockDecodeFailure)?;
                 Ok(Some(Rgb8Rows {
                     lines: Rgb8Lines::Strided { out, stride },
-                    x: (copy.x0 - region.x0) as usize * 3,
+                    x: (copy.x.start() - region.x.start()) as usize * 3,
                 }))
             }
             RowTarget::Lines(tile) => {
-                let own = IntRect::from_ltrb(
-                    copy.x0 - region.x0,
-                    copy.y0 - region.y0,
-                    copy.x1 - region.x0,
-                    copy.y1 - region.y0,
+                let own = Rect::spanning(
+                    copy.x.start() - region.x.start()..copy.x.end() - region.x.start(),
+                    copy.y.start() - region.y.start()..copy.y.end() - region.y.start(),
                 );
                 // A mismatch fails the tile, and the region decodes again on
                 // the serial loop.
                 if !rgb8 || tile.rect != own {
                     return Err(DecodingError::CodeBlockDecodeFailure.into());
                 }
-                let first = (y - copy.y0) as usize;
+                let first = (y - copy.y.start()) as usize;
                 let lines = tile
                     .lines
                     .get_mut(first..first + rows)
@@ -343,12 +340,12 @@ impl<'o, 't, 'l> RowOutput<'o, 't, 'l> {
         if let Some(addends) = self.integer_addends(lines) {
             return self.write_integers(lines, rows, addends);
         }
-        if !tile.mct {
-            for (line, info) in lines.iter_mut().zip(&tile.component_infos) {
-                line.set_level_shift(info.unsigned_level_shift());
+        if !tile.multiple_component_transformation {
+            for (line, info) in lines.iter_mut().zip(&tile.components) {
+                line.set_level_shift(info.level_shift_f32());
             }
         }
-        for y in copy.y0..copy.y1 {
+        for y in copy.y.start()..copy.y.end() {
             self.control.check()?;
             // Every component's row final before any takes the arrival that
             // frees it, so the bands decode in the order rows handed over
@@ -441,8 +438,8 @@ impl<'o, 't, 'l> RowOutput<'o, 't, 'l> {
                     sampling: (1, 1),
                 });
             self.target.write_rows(
-                copy.x0 - self.region.x0,
-                y - self.region.y0,
+                copy.x.start() - self.region.x.start(),
+                y - self.region.y.start(),
                 &component_rows[..components],
             )?;
             self.streamed = self.streamed.saturating_add(width * components);
@@ -460,9 +457,9 @@ impl RowOutput<'_, '_, '_> {
     /// and no RGB8 pack, and every component's last level lifts in `i32`
     /// lanes, with a level shift `i32` holds.
     fn integer_addends(&self, lines: &[LineReconstruction<'_>]) -> Option<[i32; 4]> {
-        let rgb8 = self.tile.component_infos.len() == 3
+        let rgb8 = self.tile.components.len() == 3
             && self.depths[..3].iter().all(|(depth, _)| *depth == 8);
-        if self.tile.mct
+        if self.tile.multiple_component_transformation
             || rgb8
             || lines.len() > 4
             || !self.target.takes_integer_rows()
@@ -471,8 +468,8 @@ impl RowOutput<'_, '_, '_> {
             return None;
         }
         let mut addends = [0; 4];
-        for (addend, info) in addends.iter_mut().zip(&self.tile.component_infos) {
-            *addend = i32::try_from(info.unsigned_level_shift_i64()).ok()?;
+        for (addend, info) in addends.iter_mut().zip(&self.tile.components) {
+            *addend = i32::try_from(info.level_shift_i64()).ok()?;
         }
         Some(addends)
     }
@@ -492,7 +489,7 @@ impl RowOutput<'_, '_, '_> {
                 return Err(DecodingError::CodeBlockDecodeFailure.into());
             }
         }
-        for y in copy.y0..copy.y1 {
+        for y in copy.y.start()..copy.y.end() {
             self.control.check()?;
             // As in `write`: every component's row final first.
             for line in lines.iter_mut() {
@@ -517,8 +514,8 @@ impl RowOutput<'_, '_, '_> {
                     addend: addends[index],
                 });
             self.target.write_integer_rows(
-                copy.x0 - self.region.x0,
-                y - self.region.y0,
+                copy.x.start() - self.region.x.start(),
+                y - self.region.y.start(),
                 &planes[..components],
             )?;
             self.streamed = self.streamed.saturating_add(width * components);

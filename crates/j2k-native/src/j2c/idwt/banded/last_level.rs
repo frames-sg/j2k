@@ -13,15 +13,15 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use super::super::super::codestream::WaveletTransform;
-use super::super::super::rect::IntRect;
+use super::super::super::codestream::Transformation;
 use super::{
     column_strips, horizontal_scratch_elements, lift_arrivals, packed_band_rects,
     parallel_strip_layout, split_horizontal_scratch, strip_range, synthesize_level_columns,
     use_banded, vertical_steps, Level2d, RingRows, RING_ROWS, STRIP_COLUMNS, WAVEFRONT_ARRIVALS,
 };
-use crate::error::{bail, DecodingError};
+use crate::error::DecodingError;
 use crate::math::{dispatch, Level, Simd};
+use crate::tiles::Rect;
 use crate::{
     try_resize_decode_elements, J2kDirectIdwtStep, J2kRect, J2kSingleDecompositionIdwtJob,
     J2kWaveletTransform, Result, ValidationError,
@@ -34,10 +34,10 @@ mod narrow;
 /// plane's consumed coarse-coefficient prefix.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LastLevel {
-    rect: IntRect,
+    rect: Rect,
     /// Where the HL, LH, and HH bands start in each plane.
     offsets: [usize; 3],
-    transform: WaveletTransform,
+    transform: Transformation,
 }
 
 impl LastLevel {
@@ -45,9 +45,9 @@ impl LastLevel {
     /// coefficient ranges. `None` unless each band is packed, the LL band fits
     /// in front of them, and the banded path would reconstruct the level.
     pub(crate) fn new(
-        rect: IntRect,
-        bands: [(IntRect, Range<usize>); 3],
-        transform: WaveletTransform,
+        rect: Rect,
+        bands: [(Rect, Range<usize>); 3],
+        transform: Transformation,
     ) -> Option<Self> {
         if !use_banded(rect.width() as usize, rect.height() as usize) {
             return None;
@@ -72,7 +72,7 @@ impl LastLevel {
 
     /// The LL band reconstructed into the previous plane's dead prefix,
     /// except for the first component, which keeps the IDWT output.
-    pub(crate) fn ll_rect(&self) -> IntRect {
+    pub(crate) fn ll_rect(&self) -> Rect {
         packed_band_rects(self.rect)[0]
     }
 
@@ -110,7 +110,7 @@ const PARALLEL_BATCH_ROWS: usize = 8;
 /// apart in memory share cache sets.
 const RING_ROW_PAD: usize = 16;
 
-fn band_len(rect: IntRect) -> Option<usize> {
+fn band_len(rect: Rect) -> Option<usize> {
     (rect.width() as usize).checked_mul(rect.height() as usize)
 }
 
@@ -179,12 +179,12 @@ pub(crate) fn pack_last_level(
     let lls = [first_ll, planes[0], planes[1]];
     let levels = [0, 1, 2].map(|component| level.level(planes[component], lls[component]));
     let [Some(r), Some(g), Some(b)] = levels else {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     };
     let levels = [r, g, b];
     let pixels = crate::checked_decode_usize_product2(r.width, r.height)?;
     if output.len() != crate::checked_decode_usize_product2(pixels, 3)? {
-        bail!(DecodingError::OutputBufferTooSmall);
+        return Err(DecodingError::OutputBufferTooSmall.into());
     }
     // On x86-64 the `f32` path measured faster (AMD Zen 3).
     if let Some(shifts) = rct_shifts.filter(|_| cfg!(target_arch = "aarch64")) {
@@ -240,7 +240,7 @@ pub(crate) fn retained_rgb_pack_scratch(
     steps: &[J2kDirectIdwtStep; 3],
     parallel: bool,
 ) -> Result<usize> {
-    let rect = IntRect::try_from(steps[0].rect)?;
+    let rect = Rect::try_from(steps[0].rect)?;
     let bands = packed_band_rects(rect).map(J2kRect::from);
     if !use_banded(rect.width() as usize, rect.height() as usize)
         || steps.iter().any(|step| {
@@ -249,7 +249,7 @@ pub(crate) fn retained_rgb_pack_scratch(
                 || [step.ll, step.hl, step.lh, step.hh] != bands
         })
     {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     rgb_pack_scratch(rect.width() as usize, rect.height() as usize, parallel)
 }
@@ -277,10 +277,10 @@ impl<'a> RgbOutputLevel<'a> {
         parallel: bool,
     ) -> Result<Self> {
         let [Some(r), Some(g), Some(b)] = *levels else {
-            bail!(DecodingError::CodeBlockDecodeFailure);
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         };
         if scratch.len() < rgb_pack_scratch(r.width, r.height, parallel)? {
-            bail!(DecodingError::HostAllocationFailed);
+            return Err(DecodingError::HostAllocationFailed.into());
         }
         Ok(Self {
             levels: [r, g, b],
@@ -295,7 +295,7 @@ impl<'a> RgbOutputLevel<'a> {
         parallel: bool,
     ) -> Result<Self> {
         if jobs.iter().any(|job| job.rect != jobs[0].rect) {
-            bail!(DecodingError::CodeBlockDecodeFailure);
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
         Self::new(&jobs.map(direct_gray_level), scratch, parallel)
     }
@@ -354,7 +354,7 @@ fn pack_rgb_levels<P: Send, I: Iterator<Item = P> + Send>(
             layout.concurrent_strips, per_worker, scratch, &emit,
         ));
         if !complete {
-            bail!(DecodingError::HostAllocationFailed);
+            return Err(DecodingError::HostAllocationFailed.into());
         }
     }
     #[cfg(not(feature = "parallel"))]
@@ -597,7 +597,7 @@ pub(crate) fn pack_last_level_gray<E: GrayRowEmitter>(
     emitter: &E,
 ) -> Result<()> {
     let Some(level) = level.level(plane, ll) else {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     };
     pack_gray_level(
         level,
@@ -637,13 +637,13 @@ pub(crate) fn direct_gray_pack_scratch_elements(
     parallel: bool,
 ) -> Result<usize> {
     if step.transform != J2kWaveletTransform::Reversible53 {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
-    let rect = IntRect::try_from(step.rect)?;
+    let rect = Rect::try_from(step.rect)?;
     if !use_banded(rect.width() as usize, rect.height() as usize)
         || [step.ll, step.hl, step.lh, step.hh] != packed_band_rects(rect).map(J2kRect::from)
     {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     let width = rect.width() as usize;
     let height = rect.height() as usize;
@@ -668,7 +668,7 @@ pub(crate) fn pack_single_decomposition_gray<E: GrayRowEmitter>(
     emitter: &E,
 ) -> Result<()> {
     let Some(level) = direct_gray_level(job) else {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     };
     pack_gray_level(
         level,
@@ -685,7 +685,7 @@ fn direct_gray_level(job: J2kSingleDecompositionIdwtJob<'_>) -> Option<Level2d<'
     if job.transform != J2kWaveletTransform::Reversible53 {
         return None;
     }
-    let rect = IntRect::try_from(job.rect).ok()?;
+    let rect = Rect::try_from(job.rect).ok()?;
     if !use_banded(rect.width() as usize, rect.height() as usize) {
         return None;
     }
@@ -699,7 +699,7 @@ fn direct_gray_level(job: J2kSingleDecompositionIdwtJob<'_>) -> Option<Level2d<'
     Some(Level2d::new(
         rect,
         bands.map(|band| band.coefficients),
-        WaveletTransform::Reversible53,
+        Transformation::Reversible53,
         super::super::OPENJPEG_NORMALIZED_HIGH_PASS_F32,
     ))
 }
@@ -718,7 +718,7 @@ fn pack_gray_level<E: GrayRowEmitter>(
         .checked_mul(width)
         .ok_or(ValidationError::ImageTooLarge)?;
     if output.len() != row_bytes * height {
-        bail!(DecodingError::OutputBufferTooSmall);
+        return Err(DecodingError::OutputBufferTooSmall.into());
     }
     let Some(layout) = gray_pack_strip_layout(width, height, parallel)? else {
         // A single-component ring of 8 arrivals + halo is ~220 KiB at 4K wide
@@ -733,7 +733,7 @@ fn pack_gray_level<E: GrayRowEmitter>(
             try_resize_decode_elements(&mut owned, required, 0.0)?;
             &mut owned
         } else {
-            bail!(DecodingError::HostAllocationFailed);
+            return Err(DecodingError::HostAllocationFailed.into());
         };
         dispatch!(Level::new(), simd => stream_rows_gray(
             simd, level, 0, batch, false, bytes_per_sample, output, worker_scratch, emitter,
@@ -750,7 +750,7 @@ fn pack_gray_level<E: GrayRowEmitter>(
             allow_owned_scratch, emitter,
         ));
         if !complete {
-            bail!(DecodingError::HostAllocationFailed);
+            return Err(DecodingError::HostAllocationFailed.into());
         }
     }
     #[cfg(not(feature = "parallel"))]

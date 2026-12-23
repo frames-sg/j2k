@@ -3,10 +3,11 @@
 //! Where a decoded code-block's samples land in its sub-band's storage.
 
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use crate::error::{DecodingError, Result, ValidationError};
 use crate::j2c::decode::DecodeAllocationBudget;
-use crate::j2c::rect::IntRect;
+use crate::tiles::Rect;
 
 /// The part of a code-block that its sub-band stores.
 ///
@@ -27,19 +28,19 @@ pub(crate) struct BlockPlacement {
 
 impl BlockPlacement {
     /// Place `code_block` in a sub-band that stores `stored`.
-    pub(crate) fn new(code_block: IntRect, stored: IntRect) -> Self {
-        let x0 = code_block.x0.max(stored.x0);
-        let y0 = code_block.y0.max(stored.y0);
-        let x1 = code_block.x1.min(stored.x1);
-        let y1 = code_block.y1.min(stored.y1);
+    pub(crate) fn new(code_block: Rect, stored: Rect) -> Self {
+        let x0 = code_block.x.start().max(stored.x.start());
+        let y0 = code_block.y.start().max(stored.y.start());
+        let x1 = code_block.x.end().min(stored.x.end());
+        let y1 = code_block.y.end().min(stored.y.end());
         if x0 >= x1 || y0 >= y1 {
             return Self::whole(0, 0, 0, 0);
         }
         Self {
-            source_x: x0 - code_block.x0,
-            source_y: y0 - code_block.y0,
-            target_x: x0 - stored.x0,
-            target_y: y0 - stored.y0,
+            source_x: x0 - code_block.x.start(),
+            source_y: y0 - code_block.y.start(),
+            target_x: x0 - stored.x.start(),
+            target_y: y0 - stored.y.start(),
             width: x1 - x0,
             height: y1 - y0,
         }
@@ -116,33 +117,47 @@ impl BlockPlacement {
         stride: usize,
         mut write_row: impl FnMut(&[S], &mut [T]),
     ) -> Result<()> {
-        let width = self.width as usize;
-        let mut start = self.target_index(stride)?;
-        for row in rows.skip(self.source_y as usize).take(self.height as usize) {
-            let source = row
-                .get(self.source_x as usize..)
-                .and_then(|row| row.get(..width))
-                .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-            let target = store
-                .get_mut(start..)
-                .and_then(|row| row.get_mut(..width))
-                .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-            write_row(source, target);
-            start = start
-                .checked_add(stride)
-                .ok_or(ValidationError::ImageTooLarge)?;
+        let kept = self.kept_rows();
+        for (index, row) in rows.enumerate().skip(kept.start).take(kept.len()) {
+            self.store_row((index, row), store, stride, &mut write_row)?;
         }
         Ok(())
     }
 
+    /// The rows of the code-block that are stored.
+    pub(crate) fn kept_rows(self) -> Range<usize> {
+        let first = self.source_y as usize;
+        first..first + self.height as usize
+    }
+
+    /// Copy row `index` of the code-block, one of [`Self::kept_rows`], to its
+    /// place in `store`.
+    pub(crate) fn store_row<S, T>(
+        self,
+        (index, row): (usize, &[S]),
+        store: &mut [T],
+        stride: usize,
+        write_row: impl FnOnce(&[S], &mut [T]),
+    ) -> Result<()> {
+        let width = self.width as usize;
+        let start = index
+            .checked_sub(self.source_y as usize)
+            .and_then(|row| row.checked_mul(stride))
+            .and_then(|offset| offset.checked_add(self.target_index(stride).ok()?))
+            .ok_or(ValidationError::ImageTooLarge)?;
+        let source = row
+            .get(self.source_x as usize..)
+            .and_then(|row| row.get(..width))
+            .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+        let target = store
+            .get_mut(start..)
+            .and_then(|row| row.get_mut(..width))
+            .ok_or(DecodingError::CodeBlockDecodeFailure)?;
+        write_row(source, target);
+        Ok(())
+    }
+
     /// Copy the kept samples of a row-major `block_width`-wide code-block.
-    #[cfg_attr(
-        not(any(test, feature = "simd", feature = "parallel")),
-        expect(
-            dead_code,
-            reason = "only the SIMD and parallel writers decode whole blocks first"
-        )
-    )]
     pub(crate) fn copy_from_block<T: Copy>(
         self,
         block: &[T],
@@ -168,7 +183,7 @@ pub(crate) fn zero_columns(
     store: &mut [f32],
     stride: usize,
     rows: usize,
-    columns: core::ops::Range<usize>,
+    columns: Range<usize>,
 ) -> Result<()> {
     if columns.is_empty() || columns.end > stride {
         return if columns.is_empty() {
@@ -192,10 +207,6 @@ pub(crate) fn zero_columns(
 /// Zeroed room for a whole `width` x `height` code-block, for writers that
 /// decode straight into strided storage and so cannot drop samples a clipped
 /// [`BlockPlacement`] leaves out. Grows `scratch` under `budget` when short.
-#[cfg_attr(
-    not(feature = "simd"),
-    expect(dead_code, reason = "only the SIMD HT writer decodes in place")
-)]
 pub(crate) fn zeroed_block_scratch<'s>(
     scratch: &'s mut Vec<f32>,
     width: u32,
@@ -215,24 +226,19 @@ pub(crate) fn zeroed_block_scratch<'s>(
 
 #[cfg(test)]
 mod tests {
-    use super::{BlockPlacement, IntRect};
+    use super::{BlockPlacement, Rect};
 
     #[test]
     fn a_contained_code_block_is_placed_whole() {
-        let placement = BlockPlacement::new(
-            IntRect::from_ltrb(8, 4, 12, 8),
-            IntRect::from_ltrb(4, 2, 16, 10),
-        );
+        let placement =
+            BlockPlacement::new(Rect::spanning(8..12, 4..8), Rect::spanning(4..16, 2..10));
         assert_eq!(placement, BlockPlacement::whole(4, 2, 4, 4));
         assert!(placement.is_whole(4, 4));
     }
 
     #[test]
     fn an_edge_code_block_keeps_only_its_stored_samples() {
-        let placement = BlockPlacement::new(
-            IntRect::from_ltrb(0, 0, 4, 4),
-            IntRect::from_ltrb(1, 2, 3, 9),
-        );
+        let placement = BlockPlacement::new(Rect::spanning(0..4, 0..4), Rect::spanning(1..3, 2..9));
         assert_eq!(
             placement,
             BlockPlacement {
@@ -258,19 +264,13 @@ mod tests {
 
     #[test]
     fn a_disjoint_code_block_keeps_nothing() {
-        let placement = BlockPlacement::new(
-            IntRect::from_ltrb(0, 0, 4, 4),
-            IntRect::from_ltrb(4, 0, 8, 4),
-        );
+        let placement = BlockPlacement::new(Rect::spanning(0..4, 0..4), Rect::spanning(4..8, 0..4));
         assert_eq!((placement.width, placement.height), (0, 0));
     }
 
     #[test]
     fn validation_rejects_samples_outside_the_block_or_store() {
-        let placement = BlockPlacement::new(
-            IntRect::from_ltrb(0, 0, 4, 4),
-            IntRect::from_ltrb(2, 2, 6, 6),
-        );
+        let placement = BlockPlacement::new(Rect::spanning(0..4, 0..4), Rect::spanning(2..6, 2..6));
         assert!(placement.validate(4, 4, 4, 4).is_ok());
         assert!(placement.validate(3, 4, 4, 4).is_err());
         assert!(placement.validate(4, 4, 1, 4).is_err());

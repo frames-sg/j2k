@@ -14,11 +14,13 @@ use super::super::super::{
 };
 use super::super::geometry::sampled_tile_component_axis;
 use super::TypedI64MultiTileRequest;
+use crate::measures::Dimensions;
 
-pub(super) struct TilePlaneData {
-    data: Vec<u8>,
-    width: u32,
-    height: u32,
+/// Samples of one tile-component as the caller gives them.
+pub(super) struct TileComponentBytes {
+    bytes: Vec<u8>,
+    /// In samples.
+    size: Dimensions,
 }
 
 pub(super) struct TilePlaneViews<'a> {
@@ -37,8 +39,8 @@ pub(super) fn try_extract_tile_planes(
     actual_width: u32,
     actual_height: u32,
     retained_base_bytes: usize,
-) -> NativeEncodePipelineResult<Vec<TilePlaneData>> {
-    let requested_outer = checked_element_bytes::<TilePlaneData>(
+) -> NativeEncodePipelineResult<Vec<TileComponentBytes>> {
+    let requested_outer = checked_element_bytes::<TileComponentBytes>(
         request.planes.len(),
         "typed i64 tile plane owners",
     )?;
@@ -86,10 +88,9 @@ pub(super) fn try_extract_tile_planes(
             )?,
             request.session,
         )?;
-        tile_planes.push(TilePlaneData {
-            data,
-            width,
-            height,
+        tile_planes.push(TileComponentBytes {
+            bytes: data,
+            size: Dimensions { width, height },
         });
     }
     request.session.checked_phase(
@@ -105,7 +106,7 @@ pub(super) fn try_extract_tile_planes(
 
 pub(super) fn try_tile_plane_views<'a>(
     source_planes: &[EncodeTypedComponentPlane<'_>],
-    tile_data: &'a [TilePlaneData],
+    tile_data: &'a [TileComponentBytes],
     retained_base_bytes: usize,
     session: &NativeEncodeSession<'_>,
 ) -> NativeEncodePipelineResult<TilePlaneViews<'a>> {
@@ -146,13 +147,13 @@ pub(super) fn try_tile_plane_views<'a>(
         })?;
     for (source, tile) in source_planes.iter().zip(tile_data) {
         planes.push(EncodeTypedComponentPlane {
-            data: &tile.data,
+            data: &tile.bytes,
             x_rsiz: source.x_rsiz,
             y_rsiz: source.y_rsiz,
             bit_depth: source.bit_depth,
             signed: source.signed,
         });
-        dimensions.push((tile.width, tile.height));
+        dimensions.push((tile.size.width, tile.size.height));
     }
     session.checked_phase(
         checked_add_bytes(
@@ -179,12 +180,14 @@ pub(super) fn try_tile_plane_views<'a>(
 }
 
 pub(super) fn tile_plane_data_retained_bytes(
-    planes: &Vec<TilePlaneData>,
+    planes: &Vec<TileComponentBytes>,
 ) -> NativeEncodePipelineResult<usize> {
-    let mut bytes =
-        checked_element_bytes::<TilePlaneData>(planes.capacity(), "typed i64 tile plane owners")?;
+    let mut bytes = checked_element_bytes::<TileComponentBytes>(
+        planes.capacity(),
+        "typed i64 tile plane owners",
+    )?;
     for plane in planes {
-        bytes = checked_add_bytes(bytes, plane.data.capacity(), "typed i64 tile plane data")?;
+        bytes = checked_add_bytes(bytes, plane.bytes.capacity(), "typed i64 tile plane data")?;
     }
     Ok(bytes)
 }

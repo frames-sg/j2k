@@ -10,13 +10,13 @@ use super::super::super::super::{
 pub(super) fn segment_layer_mut<'a>(
     packets: &'a mut [LayeredPreparedPacket],
     location: &SegmentLocation,
-    mode: super::BlockCodingMode,
+    mode: super::BlockCoder,
 ) -> NativeEncodePipelineResult<&'a mut usize> {
-    use super::BlockCodingMode::{Classic, HighThroughput};
+    use super::BlockCoder::{HighThroughput, Part1};
     macro_rules! mismatch {
         ($index:literal) => {
             NativeEncodePipelineError::internal_invariant(match mode {
-                Classic => concat!("classic PCRD ", $index, " index mismatch"),
+                Part1 => concat!("classic PCRD ", $index, " index mismatch"),
                 HighThroughput => concat!("HTJ2K ", $index, " index mismatch"),
             })
         };
@@ -31,11 +31,11 @@ pub(super) fn segment_layer_mut<'a>(
         .get_mut(location.block_idx)
         .ok_or_else(|| mismatch!("block"))?;
     let layers = match (mode, block) {
-        (Classic, LayeredPreparedBlock::Classic { segment_layers, .. })
+        (Part1, LayeredPreparedBlock::Classic { segment_layers, .. })
         | (HighThroughput, LayeredPreparedBlock::HighThroughput { segment_layers, .. }) => {
             segment_layers
         }
-        (Classic, _) => {
+        (Part1, _) => {
             return Err(NativeEncodePipelineError::internal_invariant(
                 "classic PCRD assignment referenced HT block",
             ))

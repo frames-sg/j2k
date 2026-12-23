@@ -1,5 +1,5 @@
 use super::{
-    bail, code_block, idwt, try_resize_decode_elements, DecodingError, DirectComponentBandScratch,
+    code_block, idwt, try_resize_decode_elements, DecodingError, DirectComponentBandScratch,
     DirectComponentPlane, DirectCpuBand, DirectWorkspaceBudget, HtCodeBlockDecodeWorkspace,
     HtOwnedSubBandPlan, J2kCodeBlockDecodeWorkspace, J2kDirectBandId, J2kDirectGrayscalePlan,
     J2kDirectGrayscaleStep, J2kDirectIdwtStep, J2kDirectStoreStep, J2kIdwtBand,
@@ -119,7 +119,7 @@ pub(super) fn execute_component_steps(
         }
     }
     if output.is_some() && !stored {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     Ok(())
 }
@@ -417,7 +417,7 @@ pub(super) const fn rounds_at_store(mct: bool, component_index: usize) -> bool {
 /// fractional samples: those of the 9/7 filter, and those of 5/3 bands whose
 /// scalar quantization step isn't one. Integer output rounds them before the
 /// level shift, as the image decoder does
-/// (`ComponentInfo::has_fractional_samples`).
+/// (`ComponentParameters::has_fractional_samples`).
 pub(super) fn plans_have_fractional_samples(
     transform: crate::J2kWaveletTransform,
     plans: &[J2kDirectGrayscalePlan],
@@ -461,7 +461,7 @@ pub(super) fn store_component(
         || plane.height != store.output_height
         || plane.samples.len() != checked_area(store.output_width, store.output_height)?
     {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
 
     validate_store_bounds(store, input, plane)?;
@@ -515,7 +515,7 @@ fn validate_store_bounds(
             .checked_add(store.copy_height)
             .is_none_or(|y| y > output.height)
     {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     Ok(())
 }
@@ -567,7 +567,7 @@ pub(super) fn checked_sub_band_job_output_range(
             .checked_add(bounds.height)
             .is_none_or(|y| y > bounds.plan_height)
     {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     Ok(base_idx..end_idx)
 }

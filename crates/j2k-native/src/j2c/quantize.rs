@@ -1,8 +1,7 @@
-//! Forward quantization for JPEG 2000 encoding.
+//! Quantization in the encoder.
 //!
-//! - Lossless (reversible 5-3): No quantization, just sign/magnitude conversion
-//! - Lossy (irreversible 9-7): Scalar deadzone quantization with step sizes
-//!   derived from the DWT subband gain norms.
+//! Coefficients of the 5/3 wavelet stay whole numbers. Those of the 9/7 wavelet
+//! are divided by a step that depends on the sub-band, and rounded towards 0.
 
 use alloc::vec::Vec;
 
@@ -15,9 +14,9 @@ use crate::{
 /// Largest exponent the 5-bit irreversible QCD/QCC step field stores.
 const MAX_STEP_EXPONENT: u16 = 31;
 
-/// Quantization parameters for a single subband.
+/// A quantization step as the encoder computes it, before it is packed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct QuantStepSize {
+pub(crate) struct ComputedStepSize {
     pub(crate) exponent: u16,
     pub(crate) mantissa: u16,
 }
@@ -47,7 +46,7 @@ fn subband_scale_for_step_index(
     }
 }
 
-impl QuantStepSize {
+impl ComputedStepSize {
     /// Compute the JPEG 2000 irreversible step size:
     /// `Δ = 2^(R_b - exponent) × (1 + mantissa / 2048)`.
     #[expect(
@@ -131,7 +130,7 @@ fn irreversible_step_delta(
     norm_weight: f32,
     weight: f32,
 ) -> f32 {
-    let base_step = QuantStepSize {
+    let base_step = ComputedStepSize {
         exponent: u16::from(bit_depth) + u16::from(guard_bits),
         mantissa: 0,
     };
@@ -191,7 +190,7 @@ pub fn irreversible_quantization_step_for_subband(
         J2kSubBandType::LowHigh => 2,
         J2kSubBandType::HighHigh => 3,
     };
-    let step_size = QuantStepSize::from_delta(
+    let step_size = ComputedStepSize::from_delta(
         bit_depth,
         irreversible_step_delta(
             bit_depth,
@@ -209,17 +208,17 @@ pub fn irreversible_quantization_step_for_subband(
     }
 }
 
-/// Compute default quantization step sizes for the irreversible 9-7 transform.
+/// The steps of all sub-bands if the caller has not chosen any.
 ///
-/// The step sizes are derived from the DWT 9-7 subband gain norms (Table E.1 in T.800).
-/// For lossless mode, step sizes are not used (exponents store bit depth info only).
+/// With the 9/7 wavelet a sub-band whose errors count more in the image has a
+/// smaller step. With the 5/3 wavelet there are only exponents.
 #[cfg(test)]
-pub(crate) fn compute_step_sizes(
+pub(crate) fn step_sizes_of_levels(
     bit_depth: u8,
     num_decompositions: u8,
     reversible: bool,
     guard_bits: u8,
-) -> Vec<QuantStepSize> {
+) -> Vec<ComputedStepSize> {
     compute_step_sizes_with_irreversible_scale(
         bit_depth,
         num_decompositions,
@@ -240,7 +239,7 @@ pub(crate) fn compute_step_sizes_with_irreversible_scale(
     reversible: bool,
     guard_bits: u8,
     irreversible_quantization_scale: f32,
-) -> Vec<QuantStepSize> {
+) -> Vec<ComputedStepSize> {
     compute_step_sizes_with_irreversible_profile(
         bit_depth,
         num_decompositions,
@@ -261,7 +260,7 @@ pub(crate) fn compute_step_sizes_with_irreversible_profile(
     guard_bits: u8,
     irreversible_quantization_scale: f32,
     irreversible_quantization_subband_scales: IrreversibleQuantizationSubbandScales,
-) -> Vec<QuantStepSize> {
+) -> Vec<ComputedStepSize> {
     let mut step_sizes = Vec::new();
     append_step_sizes_with_irreversible_profile(
         &mut step_sizes,
@@ -276,7 +275,7 @@ pub(crate) fn compute_step_sizes_with_irreversible_profile(
 }
 
 pub(crate) fn append_step_sizes_with_irreversible_profile(
-    step_sizes: &mut Vec<QuantStepSize>,
+    step_sizes: &mut Vec<ComputedStepSize>,
     bit_depth: u8,
     num_decompositions: u8,
     reversible: bool,
@@ -285,30 +284,25 @@ pub(crate) fn append_step_sizes_with_irreversible_profile(
     irreversible_quantization_subband_scales: IrreversibleQuantizationSubbandScales,
 ) {
     if reversible {
-        // For reversible 5-3, QCD stores the subband exponent only.
-        // The decoder reconstructs the number of bitplanes as:
-        //   Mb = guard_bits + exponent - 1
-        // For lossless coding we therefore need exponents that reproduce the
-        // reversible subband dynamic range:
-        //   LL => bit_depth + 0
-        //   HL/LH => bit_depth + 1
-        //   HH => bit_depth + 2
-        // This gain depends on subband orientation, not decomposition level.
-        step_sizes.push(QuantStepSize {
+        // QCD has only an exponent here. The decoder adds the guard bits and
+        // subtracts 1 to get the number of bit-planes (Equation E-2). A sub-band
+        // needs one bit more than the samples for each direction with a high-pass
+        // filter, at every level.
+        step_sizes.push(ComputedStepSize {
             exponent: u16::from(bit_depth),
             mantissa: 0,
         });
 
         for _ in 0..num_decompositions {
-            step_sizes.push(QuantStepSize {
+            step_sizes.push(ComputedStepSize {
                 exponent: u16::from(bit_depth) + 1,
                 mantissa: 0,
             });
-            step_sizes.push(QuantStepSize {
+            step_sizes.push(ComputedStepSize {
                 exponent: u16::from(bit_depth) + 1,
                 mantissa: 0,
             });
-            step_sizes.push(QuantStepSize {
+            step_sizes.push(ComputedStepSize {
                 exponent: u16::from(bit_depth) + 2,
                 mantissa: 0,
             });
@@ -320,7 +314,7 @@ pub(crate) fn append_step_sizes_with_irreversible_profile(
         let step_count = 1usize + usize::from(num_decompositions) * 3;
 
         for index in 0..step_count {
-            step_sizes.push(QuantStepSize::from_delta(
+            step_sizes.push(ComputedStepSize::from_delta(
                 bit_depth,
                 irreversible_step_delta(
                     bit_depth,
@@ -359,7 +353,7 @@ pub(crate) fn profile_is_unity(profile: &[Vec<f32>]) -> bool {
 /// clamp some steps and not others, is rejected rather than silently changing
 /// the profile's ratios.
 pub(crate) fn apply_component_profile(
-    steps: &mut [QuantStepSize],
+    steps: &mut [ComputedStepSize],
     bit_depth: u8,
     guard_bits: u8,
     irreversible_quantization_scale: f32,
@@ -392,10 +386,11 @@ pub(crate) fn apply_component_profile(
             qcd_synthesis_norm_weight(index, levels),
             weight,
         );
-        *step =
-            QuantStepSize::try_from_delta(bit_depth, delta).ok_or(EncodeError::InvalidInput {
+        *step = ComputedStepSize::try_from_delta(bit_depth, delta).ok_or(
+            EncodeError::InvalidInput {
                 what: "quantization profile step is outside the representable QCD/QCC range",
-            })?;
+            },
+        )?;
     }
     Ok(())
 }
@@ -432,7 +427,7 @@ pub(crate) fn quantization_scale_bounds(
                 qcd_synthesis_norm_weight(index, levels),
                 weight,
             );
-            QuantStepSize::try_from_delta(bit_depth, delta)
+            ComputedStepSize::try_from_delta(bit_depth, delta)
                 .is_some_and(|step| step.exponent <= maximum_exponent)
                 || if lower {
                     delta >= finest
@@ -611,7 +606,7 @@ const OPENHTJ2K_COLOR_GAINS: [f64; 3] = [1.7321, 1.8051, 1.5734];
 /// Append the expounded 9/7 QCD or QCC tuples used by `OpenHTJ2K`'s Qfactor
 /// profile for grayscale or 4:4:4 YCbCr content.
 pub(crate) fn append_openhtj2k_qfactor_step_sizes(
-    step_sizes: &mut Vec<QuantStepSize>,
+    step_sizes: &mut Vec<ComputedStepSize>,
     bit_depth: u8,
     num_decompositions: u8,
     qfactor: u8,
@@ -685,7 +680,7 @@ pub(crate) fn append_openhtj2k_qfactor_step_sizes(
     clippy::cast_possible_truncation,
     reason = "the OpenHTJ2K Qfactor conversion clamps exponent and mantissa to their marker widths"
 )]
-fn openhtj2k_step_from_normalized_delta(mut delta: f64) -> QuantStepSize {
+fn openhtj2k_step_from_normalized_delta(mut delta: f64) -> ComputedStepSize {
     let mut exponent = 0_i32;
     // The marker exponent saturates at 31, so any additional normalization
     // iterations cannot affect the encoded result.
@@ -708,25 +703,23 @@ fn openhtj2k_step_from_normalized_delta(mut delta: f64) -> QuantStepSize {
         exponent = 0;
         mantissa = 2047;
     }
-    QuantStepSize {
+    ComputedStepSize {
         exponent: u16::try_from(exponent).expect("Qfactor exponent was clamped to 0..=31"),
         mantissa: u16::try_from(mantissa).expect("Qfactor mantissa was clamped to 0..=2047"),
     }
 }
 
-/// Quantize wavelet coefficients for a single subband.
+/// Quantize the coefficients of a sub-band.
 ///
-/// For lossless: converts f32 to i32 (round to nearest integer).
-/// For lossy: applies scalar deadzone quantization.
-///
-/// Returns (magnitude, sign) pairs packed as i32 values.
+/// If `reversible`, they are whole numbers and only become `i32`. Otherwise their magnitudes are divided by the step and rounded down
+/// (Equation E-1).
 #[expect(
     clippy::trivially_copy_pass_by_ref,
     reason = "the stable codec boundary borrows shared Copy metadata used across nested calls"
 )]
 pub(crate) fn quantize_subband(
     coefficients: &[f32],
-    step_size: &QuantStepSize,
+    step_size: &ComputedStepSize,
     range_bits: u8,
     reversible: bool,
 ) -> Vec<i32> {
@@ -742,7 +735,7 @@ pub(crate) fn quantize_subband(
 )]
 pub(crate) fn try_quantize_subband(
     coefficients: &[f32],
-    step_size: &QuantStepSize,
+    step_size: &ComputedStepSize,
     range_bits: u8,
     reversible: bool,
     parallel: bool,
@@ -778,7 +771,7 @@ pub(crate) enum Quantizer {
 }
 
 impl Quantizer {
-    pub(crate) fn new(step_size: QuantStepSize, range_bits: u8, reversible: bool) -> Self {
+    pub(crate) fn new(step_size: ComputedStepSize, range_bits: u8, reversible: bool) -> Self {
         if reversible {
             return Self::Round;
         }
@@ -990,7 +983,7 @@ mod tests {
                 f32::from(u16::try_from(index * 7919 % 65_536).expect("u16")) / 7.0 - 4681.0
             })
             .collect::<Vec<_>>();
-        let step = QuantStepSize {
+        let step = ComputedStepSize {
             exponent: 9,
             mantissa: 1000,
         };
@@ -1037,14 +1030,14 @@ mod tests {
     fn openhtj2k_normalized_step_conversion_saturates_at_marker_exponent() {
         assert_eq!(
             openhtj2k_step_from_normalized_delta(0.75),
-            QuantStepSize {
+            ComputedStepSize {
                 exponent: 1,
                 mantissa: 1024,
             }
         );
         assert_eq!(
             openhtj2k_step_from_normalized_delta(f64::MIN_POSITIVE),
-            QuantStepSize {
+            ComputedStepSize {
                 exponent: 31,
                 mantissa: 0,
             }
@@ -1052,37 +1045,35 @@ mod tests {
     }
 
     #[test]
-    fn test_lossless_quantize() {
-        let coeffs = vec![10.0, -5.0, 3.7, -8.2, 0.0];
-        let step = QuantStepSize {
+    fn reversible_coefficients_become_the_nearest_whole_numbers() {
+        let step = ComputedStepSize {
             exponent: 12,
             mantissa: 0,
         };
-        let result = quantize_subband(&coeffs, &step, 1, true);
-        assert_eq!(result, vec![10, -5, 4, -8, 0]);
+        let coefficients = [0.0, 10.0, -5.0, 3.7, -8.2, 3.2, -8.9];
+        let quantized = quantize_subband(&coefficients, &step, 1, true);
+        assert_eq!(quantized, [0, 10, -5, 4, -8, 3, -9]);
     }
 
     #[test]
-    fn test_lossy_quantize() {
-        let coeffs = vec![10.0, -5.0, 0.3, -0.1];
-        let step = QuantStepSize {
-            exponent: 8,
-            mantissa: 0,
-        };
-        let delta = step.delta(8);
-        assert!((delta - 1.0).abs() < 0.01);
-
-        let result = quantize_subband(&coeffs, &step, 8, false);
-        assert_eq!(result[0], 10);
-        assert_eq!(result[1], -5);
-        assert_eq!(result[2], 0); // Below deadzone
-        assert_eq!(result[3], 0); // Below deadzone
+    fn irreversible_magnitudes_are_divided_and_rounded_down() {
+        // A step of 1, and one of 2.5 (Equation E-3).
+        for (exponent, mantissa, delta, expected) in [
+            (8, 0, 1.0, [10, -5, 0, 0, -7]),
+            (7, 512, 2.5, [4, -2, 0, 0, -3]),
+        ] {
+            let step = ComputedStepSize { exponent, mantissa };
+            assert!((step.delta(8) - delta).abs() < 1e-6);
+            let coefficients = [10.0, -5.0, 0.9, -0.1, -7.9];
+            let quantized = quantize_subband(&coefficients, &step, 8, false);
+            assert_eq!(quantized, expected, "{step:?}");
+        }
     }
 
     #[test]
     fn irreversible_quantization_uses_direct_division_at_integer_boundary() {
         let coefficient = f32::from_bits(0x41fa_c8ff);
-        let step = QuantStepSize {
+        let step = ComputedStepSize {
             exponent: 8,
             mantissa: 23,
         };
@@ -1093,20 +1084,20 @@ mod tests {
     }
 
     #[test]
-    fn test_compute_step_sizes_reversible() {
-        let steps = compute_step_sizes(8, 3, true, 1);
-        // 1 LL + 3 levels × 3 subbands = 10
-        assert_eq!(steps.len(), 10);
-        // All mantissas should be 0 for reversible
-        assert!(steps.iter().all(|s| s.mantissa == 0));
-        let exponents: Vec<u16> = steps.iter().map(|s| s.exponent).collect();
-        assert_eq!(exponents, vec![8, 9, 9, 10, 9, 9, 10, 9, 9, 10]);
-    }
+    fn default_steps_have_one_entry_for_each_sub_band() {
+        let steps = step_sizes_of_levels(8, 3, true, 1);
+        // Three for each level, and LL.
+        let exponents: Vec<_> = steps.iter().map(|step| step.exponent).collect();
+        assert_eq!(exponents, [8, 9, 9, 10, 9, 9, 10, 9, 9, 10]);
+        // The 5/3 wavelet only has exponents.
+        assert!(steps.iter().all(|step| step.mantissa == 0));
 
-    #[test]
-    fn test_compute_step_sizes_irreversible() {
-        let steps = compute_step_sizes(8, 3, false, 1);
-        assert_eq!(steps.len(), 10);
+        for levels in 0..=5 {
+            for reversible in [false, true] {
+                let steps = step_sizes_of_levels(8, levels, reversible, 1);
+                assert_eq!(steps.len(), 3 * usize::from(levels) + 1);
+            }
+        }
     }
 
     /// One-level 9/7 synthesis norms relative to LL, the smallest: HL/LH, HH.
@@ -1114,7 +1105,7 @@ mod tests {
 
     /// Decoder deltas of a one-level LL, HL, LH, HH step set at `base`, the LL
     /// delta, checked to the 11-bit mantissa's relative precision.
-    fn assert_one_level_deltas(steps: &[QuantStepSize], base: f32) {
+    fn assert_one_level_deltas(steps: &[ComputedStepSize], base: f32) {
         let [high_low, high_high] = ONE_LEVEL_DETAIL_WEIGHTS;
         let expected = [
             base,
@@ -1133,7 +1124,7 @@ mod tests {
 
     #[test]
     fn irreversible_steps_match_decoder_qcd_contract() {
-        let steps = compute_step_sizes(8, 1, false, 2);
+        let steps = step_sizes_of_levels(8, 1, false, 2);
         // LL has the smallest one-level norm and keeps the unweighted step.
         assert_eq!((steps[0].exponent, steps[0].mantissa), (10, 0));
         assert_one_level_deltas(&steps, 0.25);
@@ -1182,7 +1173,7 @@ mod tests {
     #[test]
     fn saturated_irreversible_coefficients_fit_declared_bitplanes() {
         let guard_bits = 2;
-        let steps = compute_step_sizes(8, 1, false, guard_bits);
+        let steps = step_sizes_of_levels(8, 1, false, guard_bits);
         let range_bits = [8u8, 9, 9, 10];
 
         for (&range_bits, step) in range_bits.iter().zip(&steps) {
@@ -1202,19 +1193,19 @@ mod tests {
 
     #[test]
     fn step_conversion_rounds_into_range_or_rejects_at_both_limits() {
-        let finest = QuantStepSize {
+        let finest = ComputedStepSize {
             exponent: 31,
             mantissa: 0,
         };
-        let coarsest = QuantStepSize {
+        let coarsest = ComputedStepSize {
             exponent: 0,
             mantissa: 2047,
         };
         // 2^(8 - 31) is the finest step; just below it the mantissa carries in.
         for delta in [pow2i(-23), pow2i(-24) * (2.0 - 1.0 / 8192.0)] {
-            assert_eq!(QuantStepSize::try_from_delta(8, delta), Some(finest));
+            assert_eq!(ComputedStepSize::try_from_delta(8, delta), Some(finest));
         }
-        assert_eq!(QuantStepSize::try_from_delta(8, 511.875), Some(coarsest));
+        assert_eq!(ComputedStepSize::try_from_delta(8, 511.875), Some(coarsest));
         for delta in [
             pow2i(-24) * 1.5,
             511.968_75,
@@ -1227,7 +1218,7 @@ mod tests {
             f32::INFINITY,
             0.0,
         ] {
-            assert_eq!(QuantStepSize::try_from_delta(8, delta), None, "{delta}");
+            assert_eq!(ComputedStepSize::try_from_delta(8, delta), None, "{delta}");
         }
         // Without a profile, out-of-range steps saturate instead of panicking.
         for (delta, expected) in [
@@ -1237,7 +1228,7 @@ mod tests {
             (1e30, coarsest),
             (f32::INFINITY, coarsest),
         ] {
-            assert_eq!(QuantStepSize::from_delta(8, delta), expected, "{delta}");
+            assert_eq!(ComputedStepSize::from_delta(8, delta), expected, "{delta}");
         }
     }
 
@@ -1254,11 +1245,11 @@ mod tests {
 
     #[test]
     fn high_bit_depth_steps_never_decrease_and_reconstruct_past_2_pow_31() {
-        let finest = QuantStepSize {
+        let finest = ComputedStepSize {
             exponent: 31,
             mantissa: 0,
         };
-        let coarsest = QuantStepSize {
+        let coarsest = ComputedStepSize {
             exponent: 0,
             mantissa: 2047,
         };
@@ -1281,7 +1272,7 @@ mod tests {
             assert_eq!(at(pow2i(60)), coarsest, "bit depth {bit_depth}");
         }
         // A 38-bit step of 2^33 is stored exactly rather than saturated.
-        let step = QuantStepSize::try_from_delta(38, pow2i(33)).unwrap();
+        let step = ComputedStepSize::try_from_delta(38, pow2i(33)).unwrap();
         assert_eq!((step.exponent, step.mantissa), (5, 0));
         assert_eq!(step.delta(38), pow2i(33));
         assert_eq!(coarsest.delta(40), pow2i(40) * (1.0 + 2047.0 / 2048.0));
@@ -1435,7 +1426,7 @@ mod tests {
     fn default_irreversible_steps_follow_97_synthesis_norms() {
         // OpenJPEG 2.5, Grok and OpenJPH signal HL steps about 2x larger per
         // finer level and about 17x larger at level 1 than at level 5.
-        let steps = compute_step_sizes(8, 5, false, 2);
+        let steps = step_sizes_of_levels(8, 5, false, 2);
         let high_low = |level: usize| steps[1 + 3 * (5 - level)].delta(9);
         let ladder = high_low(1) / high_low(5);
         assert!((16.5..17.5).contains(&ladder), "{ladder}");
@@ -1448,12 +1439,12 @@ mod tests {
     #[test]
     fn default_irreversible_steps_keep_the_smallest_norm_band_and_refine_the_rest() {
         // Without norm weighting every band here signals exponent 10, mantissa 0.
-        let unweighted = QuantStepSize {
+        let unweighted = ComputedStepSize {
             exponent: 10,
             mantissa: 0,
         };
         for levels in 1..=6_u8 {
-            let steps = compute_step_sizes(8, levels, false, 2);
+            let steps = step_sizes_of_levels(8, levels, false, 2);
             // One level: LL has the smallest norm; otherwise the finest HL/LH.
             let kept = if levels == 1 {
                 vec![0]

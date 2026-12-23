@@ -3,15 +3,17 @@
 use alloc::{string::String, vec::Vec};
 
 use super::super::bitplane_encode;
-use super::facade::decode_code_block_segments_validated_with_observer;
-use super::observer::J2kDecodeObserver;
+use super::super::block::{PassKind, PassObserver};
+use super::coefficient::SignMagnitude;
+use super::tests::{as_i32, decode_code_block_segments_validated};
 use super::{
-    decode_code_block_segments_validated, decode_code_block_segments_validated_profiled,
-    BitPlaneDecodeContext, Coefficient, J2kBlockDecodeStats,
+    decode_job_observed, decode_job_profiled, ClassicBlockWorkspace, J2kBlockDecodeStats,
+    Part1BlockToDecode,
 };
 use crate::error::{DecodeError, DecodingError};
-use crate::j2c::build::SubBandType;
+use crate::j2c::build::SubBandKind;
 use crate::j2c::codestream::CodeBlockStyle;
+use crate::measures::Dimensions;
 use crate::J2kCodeBlockSegment;
 
 fn generated_coefficients(width: u32, height: u32, seed: u32) -> Vec<i32> {
@@ -65,24 +67,18 @@ fn coefficient_hash(coefficients: &[i32]) -> u64 {
     hash_bytes([bytes.as_slice()])
 }
 
+/// Writes down which passes were decoded.
 #[derive(Default)]
-struct PassObserver(String);
+struct PassOrder(String);
 
-impl J2kDecodeObserver for PassObserver {
-    fn add_sigprop_us(&mut self, _: Option<crate::profile::ProfileInstant>) {
-        self.0.push('S');
-    }
-
-    fn add_magref_us(&mut self, _: Option<crate::profile::ProfileInstant>) {
-        self.0.push('M');
-    }
-
-    fn add_cleanup_us(&mut self, _: Option<crate::profile::ProfileInstant>) {
-        self.0.push('C');
-    }
-
-    fn add_bypass_us(&mut self, _: Option<crate::profile::ProfileInstant>) {
-        self.0.push('B');
+impl PassObserver for PassOrder {
+    fn end(&mut self, kind: PassKind, raw: bool) {
+        self.0.push(match kind {
+            _ if raw => 'B',
+            PassKind::Significance => 'S',
+            PassKind::Refinement => 'M',
+            PassKind::Cleanup => 'C',
+        });
     }
 }
 
@@ -121,7 +117,7 @@ fn classic_style_pass_and_segment_goldens_are_bit_exact() {
                 pass_order: "CSMCSMCSMCSMCSMCSMCSMC",
             },
             CodeBlockStyle::default(),
-            SubBandType::LowLow,
+            SubBandKind::LL,
             0x5100u32,
         ),
         (
@@ -136,11 +132,8 @@ fn classic_style_pass_and_segment_goldens_are_bit_exact() {
                 coefficient_hash: 0xC779_1B2B_276C_7033,
                 pass_order: "CSMCSMCSMCBBCBBCBBCBBC",
             },
-            CodeBlockStyle {
-                selective_arithmetic_coding_bypass: true,
-                ..CodeBlockStyle::default()
-            },
-            SubBandType::LowHigh,
+            CodeBlockStyle::BYPASS,
+            SubBandKind::LH,
             0x5200,
         ),
         (
@@ -155,12 +148,8 @@ fn classic_style_pass_and_segment_goldens_are_bit_exact() {
                 coefficient_hash: 0xB4FE_5BFF_E52E_6151,
                 pass_order: "CSMCSMCSMCSMCSMCSMCSMCSMC",
             },
-            CodeBlockStyle {
-                termination_on_each_pass: true,
-                reset_context_probabilities: true,
-                ..CodeBlockStyle::default()
-            },
-            SubBandType::HighLow,
+            CodeBlockStyle::TERMINATE_EACH_PASS | CodeBlockStyle::RESET,
+            SubBandKind::HL,
             0x5300,
         ),
         (
@@ -175,11 +164,8 @@ fn classic_style_pass_and_segment_goldens_are_bit_exact() {
                 coefficient_hash: 0x762A_A534_6BCD_308A,
                 pass_order: "CSMCSMCSMCSMCSMCSMCSMC",
             },
-            CodeBlockStyle {
-                segmentation_symbols: true,
-                ..CodeBlockStyle::default()
-            },
-            SubBandType::HighHigh,
+            CodeBlockStyle::SEGMENTATION_SYMBOLS,
+            SubBandKind::HH,
             0x5400,
         ),
         (
@@ -194,11 +180,8 @@ fn classic_style_pass_and_segment_goldens_are_bit_exact() {
                 coefficient_hash: 0xB515_9929_9126_C857,
                 pass_order: "CSMCSMCSMCSMCSMCSMCSMC",
             },
-            CodeBlockStyle {
-                vertically_causal_context: true,
-                ..CodeBlockStyle::default()
-            },
-            SubBandType::LowLow,
+            CodeBlockStyle::VERTICALLY_CAUSAL,
+            SubBandKind::LL,
             0x5500,
         ),
     ];
@@ -217,50 +200,52 @@ fn classic_style_pass_and_segment_goldens_are_bit_exact() {
             .segments
             .iter()
             .map(|segment| J2kCodeBlockSegment {
-                data_offset: segment.data_offset,
-                data_length: segment.data_length,
-                start_coding_pass: segment.start_coding_pass,
-                end_coding_pass: segment.end_coding_pass,
-                use_arithmetic: segment.use_arithmetic,
+                data_offset: segment.byte_offset,
+                data_length: segment.byte_count,
+                start_coding_pass: segment.first_pass,
+                end_coding_pass: segment.end_pass,
+                use_arithmetic: segment.arithmetic_coded,
             })
             .collect::<Vec<_>>();
-        let mut ctx = BitPlaneDecodeContext::default();
-        let mut observer = PassObserver::default();
+        let mut ctx = ClassicBlockWorkspace::default();
+        let mut observer = PassOrder::default();
 
-        decode_code_block_segments_validated_with_observer(
-            &encoded.data,
+        decode_job_observed(
+            &encoded.bytes,
             &segments,
-            width,
-            height,
-            encoded.num_zero_bitplanes,
-            encoded.num_coding_passes,
-            total_bitplanes,
-            subband,
-            &style,
-            true,
+            &Part1BlockToDecode {
+                size: Dimensions { width, height },
+                zero_bit_planes: encoded.zero_bit_planes,
+                pass_count: encoded.pass_count,
+                magnitude_bit_planes: total_bitplanes,
+                sub_band_kind: subband,
+                style,
+                damage_is_error: true,
+            },
             &mut ctx,
             &mut observer,
         )
         .expect("decode style golden");
 
         let decoded = ctx
-            .coefficient_rows()
-            .flat_map(|row| row.iter().map(Coefficient::get))
+            .coefficients_for_test()
+            .iter()
+            .map(as_i32)
             .collect::<Vec<_>>();
         assert_eq!(decoded, coefficients, "{} coefficients", expected.name);
         assert_eq!(
-            encoded.data.len(),
+            encoded.bytes.len(),
             expected.data_len,
             "{} len",
             expected.name
         );
         assert_eq!(
-            encoded.num_zero_bitplanes, expected.missing_bitplanes,
+            encoded.zero_bit_planes, expected.missing_bitplanes,
             "{} missing bitplanes",
             expected.name
         );
         assert_eq!(
-            encoded.num_coding_passes, expected.coding_passes,
+            encoded.pass_count, expected.coding_passes,
             "{} coding passes",
             expected.name
         );
@@ -271,7 +256,7 @@ fn classic_style_pass_and_segment_goldens_are_bit_exact() {
             expected.name
         );
         assert_eq!(
-            hash_bytes([encoded.data.as_slice()]),
+            hash_bytes([encoded.bytes.as_slice()]),
             expected.data_hash,
             "{} data hash",
             expected.name
@@ -307,7 +292,7 @@ fn disabled_profile_counters_and_output_match_unprofiled_decode() {
         &coefficients,
         width,
         height,
-        SubBandType::LowLow,
+        SubBandKind::LL,
         total_bitplanes,
         style,
     );
@@ -315,27 +300,28 @@ fn disabled_profile_counters_and_output_match_unprofiled_decode() {
         .segments
         .iter()
         .map(|segment| J2kCodeBlockSegment {
-            data_offset: segment.data_offset,
-            data_length: segment.data_length,
-            start_coding_pass: segment.start_coding_pass,
-            end_coding_pass: segment.end_coding_pass,
-            use_arithmetic: segment.use_arithmetic,
+            data_offset: segment.byte_offset,
+            data_length: segment.byte_count,
+            start_coding_pass: segment.first_pass,
+            end_coding_pass: segment.end_pass,
+            use_arithmetic: segment.arithmetic_coded,
         })
         .collect::<Vec<_>>();
-    let mut ctx = BitPlaneDecodeContext::default();
+    let mut ctx = ClassicBlockWorkspace::default();
     let mut stats = J2kBlockDecodeStats::default();
 
-    decode_code_block_segments_validated_profiled(
-        &encoded.data,
+    decode_job_profiled(
+        &encoded.bytes,
         &segments,
-        width,
-        height,
-        encoded.num_zero_bitplanes,
-        encoded.num_coding_passes,
-        total_bitplanes,
-        SubBandType::LowLow,
-        &style,
-        true,
+        &Part1BlockToDecode {
+            size: Dimensions { width, height },
+            zero_bit_planes: encoded.zero_bit_planes,
+            pass_count: encoded.pass_count,
+            magnitude_bit_planes: total_bitplanes,
+            sub_band_kind: SubBandKind::LL,
+            style,
+            damage_is_error: true,
+        },
         &mut ctx,
         &mut stats,
         false,
@@ -343,8 +329,9 @@ fn disabled_profile_counters_and_output_match_unprofiled_decode() {
     .expect("profile-disabled decode");
 
     let decoded = ctx
-        .coefficient_rows()
-        .flat_map(|row| row.iter().map(Coefficient::get))
+        .coefficients_for_test()
+        .iter()
+        .map(as_i32)
         .collect::<Vec<_>>();
     assert_eq!(decoded, coefficients);
     assert_eq!(stats, J2kBlockDecodeStats::default());
@@ -353,7 +340,7 @@ fn disabled_profile_counters_and_output_match_unprofiled_decode() {
 #[test]
 fn strict_metadata_and_segment_failures_keep_exact_error_classes() {
     let style = CodeBlockStyle::default();
-    let mut ctx = BitPlaneDecodeContext::default();
+    let mut ctx = ClassicBlockWorkspace::default();
 
     let error = decode_code_block_segments_validated(
         &[],
@@ -363,7 +350,7 @@ fn strict_metadata_and_segment_failures_keep_exact_error_classes() {
         2,
         1,
         1,
-        SubBandType::LowLow,
+        SubBandKind::LL,
         &style,
         true,
         &mut ctx,
@@ -382,7 +369,7 @@ fn strict_metadata_and_segment_failures_keep_exact_error_classes() {
         0,
         2,
         1,
-        SubBandType::LowLow,
+        SubBandKind::LL,
         &style,
         true,
         &mut ctx,
@@ -408,7 +395,7 @@ fn strict_metadata_and_segment_failures_keep_exact_error_classes() {
         0,
         1,
         1,
-        SubBandType::LowLow,
+        SubBandKind::LL,
         &style,
         true,
         &mut ctx,
@@ -419,7 +406,7 @@ fn strict_metadata_and_segment_failures_keep_exact_error_classes() {
         DecodeError::Decoding(DecodingError::CodeBlockDecodeFailure)
     );
     assert!(ctx
-        .coefficient_rows()
-        .flatten()
+        .coefficients_for_test()
+        .iter()
         .all(|coefficient| coefficient.get_i64() == 0));
 }

@@ -3,15 +3,16 @@
 //! Direct single-tile encoding from borrowed precomputed coefficient trees.
 
 use super::super::{
-    block_coding_mode, profile, EncodeComponentSampleInfo, EncodeOptions,
-    J2kEncodeStageAccelerator, NativeEncodePipelineError, NativeEncodePipelineResult,
-    NativeEncodeSession, PrecomputedHtj2k53Image, PrecomputedHtj2k97Image, Vec,
+    block_coder_for, profile, EncodeOptions, J2kEncodeStageAccelerator, NativeEncodePipelineError,
+    NativeEncodePipelineResult, NativeEncodeSession, PrecomputedHtj2k53Image,
+    PrecomputedHtj2k97Image, Vec,
 };
 use super::finalize::finalize_precomputed_codestream;
 use super::plan::{
     build_single_tile_plan, validate_non_pixel_single_tile_request, NonPixelSingleTileRequest,
 };
 use super::tile_encode::encode_tile_packets;
+use crate::measures::SampleFormat;
 
 trait PrecomputedSingleTileImage {
     type Component;
@@ -53,7 +54,7 @@ impl_precomputed_single_tile_image!(
 fn encode_precomputed_single_tile<I>(
     image: &I,
     options: &EncodeOptions,
-    component_sample_info: &[EncodeComponentSampleInfo],
+    component_sample_info: &[SampleFormat],
     session: &NativeEncodeSession<'_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
 ) -> NativeEncodePipelineResult<Vec<u8>>
@@ -66,7 +67,7 @@ where
     let num_components = u16::try_from(components.len()).map_err(|_| {
         NativeEncodePipelineError::unsupported("component count exceeds the JPEG 2000 Part 1 limit")
     })?;
-    let coding_mode = block_coding_mode(options);
+    let coding_mode = block_coder_for(options);
     let validated = validate_non_pixel_single_tile_request(&NonPixelSingleTileRequest {
         width,
         height,
@@ -108,7 +109,7 @@ where
         session,
         accelerator,
     )?;
-    plan.params.required_ht_magnitude_bound = encoded.packetized_tile.required_ht_magnitude_bound;
+    plan.params.ht_magnitude_bound = encoded.packetized_tile.ht_magnitude_bound;
     let final_plan = plan.into_codestream_final_plan();
     finalize_precomputed_codestream(
         options,
@@ -123,7 +124,7 @@ where
 pub(in crate::j2c::encode) fn encode_precomputed_53_single_tile(
     image: &PrecomputedHtj2k53Image,
     options: &EncodeOptions,
-    component_sample_info: &[EncodeComponentSampleInfo],
+    component_sample_info: &[SampleFormat],
     session: &NativeEncodeSession<'_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
 ) -> NativeEncodePipelineResult<Vec<u8>> {

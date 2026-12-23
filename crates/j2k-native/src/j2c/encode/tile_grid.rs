@@ -6,12 +6,12 @@
 //! use local coordinates only when their wavelet, block, and precinct
 //! partitions are equivalent to the absolute partitions (T.800 B.5-B.7).
 
-use super::{NativeEncodePipelineError, NativeEncodePipelineResult, SubBandType};
+use super::{NativeEncodePipelineError, NativeEncodePipelineResult, SubBandKind};
 
 pub(super) fn subband_origin(
     origin: (u32, u32),
     depth: u8,
-    band: SubBandType,
+    band: SubBandKind,
 ) -> NativeEncodePipelineResult<(u32, u32)> {
     j2k_types::encode_geometry::encode_subband_origin(
         origin,

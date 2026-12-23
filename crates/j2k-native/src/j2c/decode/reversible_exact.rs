@@ -23,34 +23,34 @@
 use alloc::vec::Vec;
 use core::{mem::size_of, ops::Range};
 
-use super::super::build::{self, SubBandType};
-use super::super::codestream::{ComponentInfo, Header, WaveletTransform};
+use super::super::build::{self, SubBandKind};
+use super::super::codestream::{ComponentParameters, MainHeader, Transformation};
 use super::super::idwt::{self, largest_magnitude};
-use super::super::rect::IntRect;
 use super::super::reversible_range::{
     self, header_band_bounds, rct_fits, sample_bound, tile_applies_rct, F32_EXACT_INTEGER_LIMIT,
 };
-use super::super::tile::Tile;
+use super::super::tile::TileToDecode;
 use super::store::{mct_tile_rect, plane_rect_and_stride};
-use super::{DecodeAllocationBudget, DecompositionStorage, TileDecodeContext};
+use super::{DecodeAllocationBudget, TileRecords, TileWorkspace};
 use crate::error::{DecodingError, Result, ValidationError};
+use crate::tiles::Rect;
 use crate::{try_reserve_decode_elements, HtCodeBlockDecoder};
 
 /// Reserve one new exact-sample sidecar against every owner already live for
 /// `storage`, then keep its actual capacity in the structural baseline for
 /// the rest of the tile.
 fn reserve_wide_samples(
-    storage: &mut DecompositionStorage<'_>,
+    records: &mut TileRecords<'_>,
     wide: &mut Vec<i64>,
     count: usize,
 ) -> Result<()> {
-    let mut budget = DecodeAllocationBudget::for_storage(storage)?;
+    let mut budget = DecodeAllocationBudget::for_storage(records)?;
     budget.reserve_new(wide, count)?;
     let bytes = wide
         .capacity()
         .checked_mul(size_of::<i64>())
         .ok_or(ValidationError::ImageTooLarge)?;
-    storage.structural_workspace_bytes = storage
+    records.structural_workspace_bytes = records
         .structural_workspace_bytes
         .checked_add(bytes)
         .ok_or(ValidationError::ImageTooLarge)?;
@@ -111,17 +111,17 @@ pub(crate) struct LineCheck {
     pub(crate) lanes: bool,
 }
 
-/// How component `component_idx` of `tile` checks its streamed IDWT: a
+/// How component `component_index` of `tile` checks its streamed IDWT: a
 /// reversible component of a tile that needs the data check, from the first
 /// level its header doesn't prove exact, unless it lifts in `i32` lanes.
-pub(crate) fn line_check(tile: &Tile<'_>, component_idx: usize) -> LineCheck {
-    let info = tile.component_infos.get(component_idx);
+pub(crate) fn line_check(tile: &TileToDecode<'_>, component_index: usize) -> LineCheck {
+    let info = tile.components.get(component_index);
     let checked = info
         .filter(|info| reversible_range::is_reversible(info) && tile_needs_data_check(tile))
         .map(reversible_range::header_levels);
     LineCheck {
         checked,
-        colour: checked.is_some() && component_idx < 3 && tile_applies_rct(tile),
+        colour: checked.is_some() && component_index < 3 && tile_applies_rct(tile),
         lanes: info.is_some_and(|info| integer_lanes(tile, info)),
     }
 }
@@ -132,7 +132,7 @@ pub(crate) fn line_check(tile: &Tile<'_>, component_idx: usize) -> LineCheck {
 /// `f32`, so its tiles would turn every row into values before it; on an
 /// Apple M5 Max that made 8-bit RGB images decode up to 5% slower with a
 /// worker per core, and they keep the `f32` transforms.
-pub(crate) fn integer_lanes(tile: &Tile<'_>, info: &ComponentInfo) -> bool {
+pub(crate) fn integer_lanes(tile: &TileToDecode<'_>, info: &ComponentParameters) -> bool {
     lanes_enabled() && !tile_applies_rct(tile) && reversible_range::header_fits_i32(info)
 }
 
@@ -278,7 +278,7 @@ pub(crate) struct StreamedSamples {
     component: usize,
     colour: bool,
     /// The rows and columns the reconstruction writes, on the plane's grid.
-    rect: IntRect,
+    rect: Rect,
     largest: u64,
     /// Whether `largest` is the reconstruction's bound rather than the
     /// samples' own largest magnitude.
@@ -300,7 +300,7 @@ impl StreamedSamples {
     pub(crate) fn new(
         component: usize,
         colour: bool,
-        rect: IntRect,
+        rect: Rect,
         budget: DecodeAllocationBudget,
     ) -> Self {
         Self {
@@ -325,7 +325,7 @@ impl StreamedSamples {
         &mut self,
         bound: Option<u64>,
         (plane, plane_width): (&[f32], usize),
-        region: IntRect,
+        region: Rect,
     ) -> Result<()> {
         if self.float_rows == 0 {
             return Ok(());
@@ -336,9 +336,9 @@ impl StreamedSamples {
             return Ok(());
         }
         let width = self.rect.width() as usize;
-        for y in (self.rect.y0..).take(self.float_rows) {
-            let start =
-                (y - region.y0) as usize * plane_width + (self.rect.x0 - region.x0) as usize;
+        for y in (self.rect.y.start()..).take(self.float_rows) {
+            let start = (y - region.y.start()) as usize * plane_width
+                + (self.rect.x.start() - region.x.start()) as usize;
             let row = plane
                 .get(start..start + width)
                 .ok_or(DecodingError::CodeBlockDecodeFailure)?;
@@ -353,13 +353,13 @@ impl StreamedSamples {
         &mut self,
         row: &idwt::StreamedRow<'_>,
         (plane, plane_width): (&[f32], usize),
-        region: IntRect,
+        region: Rect,
         rows: &mut dyn idwt::SubBandRows,
     ) -> Result<()> {
         let width = self.rect.width() as usize;
         let expected_y = u32::try_from(self.rows)
             .ok()
-            .and_then(|rows| self.rect.y0.checked_add(rows));
+            .and_then(|rows| self.rect.y.start().checked_add(rows));
         if row.samples.len() != width || Some(row.y) != expected_y {
             return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
@@ -402,7 +402,7 @@ impl StreamedSamples {
     fn start_wide(
         &mut self,
         (plane, plane_width): (&[f32], usize),
-        region: IntRect,
+        region: Rect,
         rows: &mut dyn idwt::SubBandRows,
     ) -> Result<()> {
         let width = self.rect.width() as usize;
@@ -411,9 +411,9 @@ impl StreamedSamples {
             .ok_or(ValidationError::ImageTooLarge)?;
         self.wide_charged =
             rows.reserve_wide_samples(&mut self.wide, count.max(1), &mut self.budget)?;
-        for y in (self.rect.y0..).take(self.rows) {
-            let start =
-                (y - region.y0) as usize * plane_width + (self.rect.x0 - region.x0) as usize;
+        for y in (self.rect.y.start()..).take(self.rows) {
+            let start = (y - region.y.start()) as usize * plane_width
+                + (self.rect.x.start() - region.x.start()) as usize;
             let earlier = plane
                 .get(start..start + width)
                 .ok_or(DecodingError::CodeBlockDecodeFailure)?;
@@ -429,7 +429,7 @@ impl StreamedSamples {
 
     /// Put a sidecar not already charged by its row reader in the structural
     /// baseline before it moves into the tile's deferred colour transform.
-    fn charge_wide(&mut self, storage: &mut DecompositionStorage<'_>) -> Result<()> {
+    fn charge_wide(&mut self, records: &mut TileRecords<'_>) -> Result<()> {
         if self.wide_charged || self.wide.capacity() == 0 {
             return Ok(());
         }
@@ -438,9 +438,9 @@ impl StreamedSamples {
             .capacity()
             .checked_mul(size_of::<i64>())
             .ok_or(ValidationError::ImageTooLarge)?;
-        let mut budget = DecodeAllocationBudget::for_storage(storage)?;
+        let mut budget = DecodeAllocationBudget::for_storage(records)?;
         budget.include_bytes(bytes)?;
-        storage.structural_workspace_bytes = storage
+        records.structural_workspace_bytes = records
             .structural_workspace_bytes
             .checked_add(bytes)
             .ok_or(ValidationError::ImageTooLarge)?;
@@ -452,7 +452,7 @@ impl StreamedSamples {
 /// Whether `tile` takes the `f32` reversible transforms though its header
 /// doesn't prove them exact, so that its decoded coefficients are checked
 /// before each component's transform.
-pub(crate) fn tile_needs_data_check(tile: &Tile<'_>) -> bool {
+pub(crate) fn tile_needs_data_check(tile: &TileToDecode<'_>) -> bool {
     reversible_range::tile_reversible_route(tile) == reversible_range::ReversibleRoute::DataChecked
 }
 
@@ -500,21 +500,21 @@ impl TileSampleBounds {
     pub(super) fn record_streamed(
         &mut self,
         samples: StreamedSamples,
-        tile: &Tile<'_>,
-        header: &Header<'_>,
-        tile_ctx: &TileDecodeContext,
-        storage: &mut DecompositionStorage<'_>,
+        tile: &TileToDecode<'_>,
+        main_header: &MainHeader<'_>,
+        workspace: &TileWorkspace,
+        records: &mut TileRecords<'_>,
     ) -> Result<()> {
         let mut samples = samples;
-        samples.charge_wide(storage)?;
+        samples.charge_wide(records)?;
         let Some(bound) = self.bounds.get_mut(samples.component) else {
             return Ok(());
         };
         *bound = Some(samples.largest);
         self.estimated[samples.component] = samples.estimated;
         if samples.wide.capacity() > 0 {
-            let (plane_rect, _) = plane_rect_and_stride(header, tile_ctx);
-            if mct_tile_rect(tile, header, plane_rect)? != samples.rect
+            let (plane_rect, _) = plane_rect_and_stride(main_header, workspace);
+            if mct_tile_rect(tile, main_header, plane_rect)? != samples.rect
                 || samples.wide.len() != samples.rect.width() as usize * samples.rows
                 || samples.rows != samples.rect.height() as usize
             {
@@ -529,42 +529,42 @@ impl TileSampleBounds {
     /// sample bounds don't show the `f32` transform exact.
     pub(super) fn finish(
         mut self,
-        tile: &Tile<'_>,
-        header: &Header<'_>,
-        tile_ctx: &mut TileDecodeContext,
-        storage: &mut DecompositionStorage<'_>,
+        tile: &TileToDecode<'_>,
+        main_header: &MainHeader<'_>,
+        workspace: &mut TileWorkspace,
+        records: &mut TileRecords<'_>,
     ) -> Result<()> {
         if !tile_applies_rct(tile) {
             return Ok(());
         }
         let kept_wide = keep_wide_samples() && self.wide.iter().any(|wide| !wide.is_empty());
         if !kept_wide && !bounds_fit_rct(&self.bounds) && self.estimated.contains(&true) {
-            self.tighten(tile, header, tile_ctx)?;
+            self.tighten(tile, main_header, workspace)?;
         }
         let fits = bounds_fit_rct(&self.bounds) && !kept_wide;
         if !fits {
             #[cfg(test)]
             {
-                tile_ctx.debug_counters.integer_rct_tiles += 1;
+                workspace.debug_counters.integer_rct_tiles += 1;
             }
-            let old_capacity = tile_ctx.exact_rct_tiles.capacity();
-            let mut budget = DecodeAllocationBudget::for_storage(storage)?;
-            budget.reserve_additional(&mut tile_ctx.exact_rct_tiles, 1)?;
-            let added = tile_ctx
+            let old_capacity = workspace.exact_rct_tiles.capacity();
+            let mut budget = DecodeAllocationBudget::for_storage(records)?;
+            budget.reserve_additional(&mut workspace.exact_rct_tiles, 1)?;
+            let added = workspace
                 .exact_rct_tiles
                 .capacity()
                 .checked_sub(old_capacity)
                 .and_then(|count| count.checked_mul(size_of::<ExactRctTile>()))
                 .ok_or(ValidationError::ImageTooLarge)?;
-            storage.structural_workspace_bytes = storage
+            records.structural_workspace_bytes = records
                 .structural_workspace_bytes
                 .checked_add(added)
                 .ok_or(ValidationError::ImageTooLarge)?;
-            tile_ctx.exact_rct_tiles.push(ExactRctTile {
-                tile: tile.idx,
+            workspace.exact_rct_tiles.push(ExactRctTile {
+                tile: tile.index,
                 wide: self.wide,
             });
-            super::record_workspace(tile_ctx, storage, 0)?;
+            super::record_workspace(workspace, records, 0)?;
         }
         Ok(())
     }
@@ -574,26 +574,26 @@ impl TileSampleBounds {
     /// rectangle, which they hold exactly.
     fn tighten(
         &mut self,
-        tile: &Tile<'_>,
-        header: &Header<'_>,
-        tile_ctx: &TileDecodeContext,
+        tile: &TileToDecode<'_>,
+        main_header: &MainHeader<'_>,
+        workspace: &TileWorkspace,
     ) -> Result<()> {
-        let (plane_rect, stride) = plane_rect_and_stride(header, tile_ctx);
-        let rect = mct_tile_rect(tile, header, plane_rect)?;
+        let (plane_rect, stride) = plane_rect_and_stride(main_header, workspace);
+        let rect = mct_tile_rect(tile, main_header, plane_rect)?;
         let width = rect.width() as usize;
         for (component, bound) in self.bounds.iter_mut().enumerate() {
             if !self.estimated[component] {
                 continue;
             }
-            let plane = &tile_ctx
-                .channel_data
+            let plane = &workspace
+                .component_planes
                 .get(component)
                 .ok_or(DecodingError::CodeBlockDecodeFailure)?
-                .container;
+                .samples_f32;
             let mut largest = 0;
-            for y in rect.y0..rect.y1 {
-                let start =
-                    (y - plane_rect.y0) as usize * stride + (rect.x0 - plane_rect.x0) as usize;
+            for y in rect.y.start()..rect.y.end() {
+                let start = (y - plane_rect.y.start()) as usize * stride
+                    + (rect.x.start() - plane_rect.x.start()) as usize;
                 let row = plane
                     .get(start..start + width)
                     .ok_or(DecodingError::CodeBlockDecodeFailure)?;
@@ -606,7 +606,7 @@ impl TileSampleBounds {
     }
 }
 
-/// The IDWT of component `component_idx` of a tile that needs the data
+/// The IDWT of component `component_index` of a tile that needs the data
 /// check: in `f32` when the bound from its decoded coefficients shows that
 /// exact, else in integers. Records the component's sample bound.
 #[expect(
@@ -614,32 +614,32 @@ impl TileSampleBounds {
     reason = "the checked IDWT takes idwt::apply's inputs and the tile's bounds"
 )]
 pub(super) fn apply_idwt(
-    tile: &Tile<'_>,
-    component_idx: usize,
-    header: &Header<'_>,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'_>,
+    tile: &TileToDecode<'_>,
+    component_index: usize,
+    main_header: &MainHeader<'_>,
+    workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'_>,
     ht_decoder: &mut Option<&mut dyn HtCodeBlockDecoder>,
     parallel: bool,
     bounds: &mut TileSampleBounds,
 ) -> Result<()> {
-    let info = &tile.component_infos[component_idx];
-    let transform = info.wavelet_transform();
-    let colour_transform_follows = tile_applies_rct(tile) && component_idx < 3;
+    let info = &tile.components[component_index];
+    let transform = info.transformation();
+    let colour_transform_follows = tile_applies_rct(tile) && component_index < 3;
     // A colour transform after the IDWT needs a tighter bound: the bands are
     // scanned until the samples' bound shows its sums exact too, if they do.
     let fits = |bound: u64| !colour_transform_follows || rct_fits([bound; 3]);
     let data_bound = if reversible_range::is_reversible(info) {
-        data_sample_bound(storage, component_idx, info, header, fits)?
+        data_sample_bound(records, component_index, info, main_header, fits)?
     } else {
         Some(0)
     };
     let bound = if let Some(bound) = data_bound {
         idwt::apply(
-            storage,
-            tile_ctx,
-            component_idx,
-            header,
+            records,
+            workspace,
+            component_index,
+            main_header,
             transform,
             ht_decoder,
             parallel,
@@ -652,48 +652,48 @@ pub(super) fn apply_idwt(
         if fits(bound) {
             bound
         } else {
-            largest_output_sample(tile_ctx).unwrap_or(bound)
+            largest_output_sample(workspace).unwrap_or(bound)
         }
     } else {
         let (largest, wide) = exact_idwt(
             tile,
-            storage,
-            tile_ctx,
-            component_idx,
-            header,
+            records,
+            workspace,
+            component_index,
+            main_header,
             colour_transform_follows,
         )?;
-        if let Some(slot) = bounds.wide.get_mut(component_idx) {
+        if let Some(slot) = bounds.wide.get_mut(component_index) {
             *slot = wide;
         }
         largest
     };
-    if let Some(slot) = bounds.bounds.get_mut(component_idx) {
+    if let Some(slot) = bounds.bounds.get_mut(component_index) {
         *slot = Some(bound);
     }
     Ok(())
 }
 
-/// The bound on component `component_idx`'s reconstructed samples from its
+/// The bound on component `component_index`'s reconstructed samples from its
 /// decoded coefficients, or `None` when it doesn't show the `f32` IDWT
 /// exact. Bands are scanned from the coarsest level up until the bound is
 /// `tight_enough`, and the header bounds stand in for the levels not scanned
 /// yet: the coarse levels alone often prove the transform, and they hold
 /// few coefficients.
 fn data_sample_bound(
-    storage: &DecompositionStorage<'_>,
-    component_idx: usize,
-    info: &ComponentInfo,
-    header: &Header<'_>,
+    records: &TileRecords<'_>,
+    component_index: usize,
+    info: &ComponentParameters,
+    main_header: &MainHeader<'_>,
     tight_enough: impl Fn(u64) -> bool,
 ) -> Result<Option<u64>> {
-    let composition = &storage.tile_decompositions[component_idx];
-    let decompositions = &storage.decompositions[composition.decompositions.clone()];
+    let composition = &records.tile_components[component_index];
+    let decompositions = &records.decomposition_levels[composition.decomposition_levels.clone()];
     let levels = decompositions
         .len()
-        .saturating_sub(usize::from(header.skipped_resolution_levels));
+        .saturating_sub(usize::from(main_header.omitted_resolutions));
     let levels_u8 = u8::try_from(levels).map_err(|_| DecodingError::CodeBlockDecodeFailure)?;
-    let low = band_max(storage, composition.first_ll_sub_band)?;
+    let low = band_max(records, composition.ll_sub_band)?;
     let mut scanned = Vec::new();
     try_reserve_decode_elements(&mut scanned, levels)?;
     loop {
@@ -708,13 +708,13 @@ fn data_sample_bound(
         }
         let mut bands = [0_u64; 3];
         for &index in &decompositions[scanned.len()].sub_bands {
-            let slot = match storage.sub_bands[index].sub_band_type {
-                SubBandType::HighLow => 0,
-                SubBandType::LowHigh => 1,
-                SubBandType::HighHigh => 2,
-                SubBandType::LowLow => continue,
+            let slot = match records.sub_bands[index].kind {
+                SubBandKind::HL => 0,
+                SubBandKind::LH => 1,
+                SubBandKind::HH => 2,
+                SubBandKind::LL => continue,
             };
-            bands[slot] = band_max(storage, index)?;
+            bands[slot] = band_max(records, index)?;
         }
         scanned.push(bands);
     }
@@ -722,11 +722,11 @@ fn data_sample_bound(
 
 /// The largest coefficient magnitude of sub-band `index`. The coefficients
 /// are integers of at most 24 bits (see
-/// `ComponentInfo::requires_exact_integer_decode`).
-fn band_max(storage: &DecompositionStorage<'_>, index: usize) -> Result<u64> {
-    let range = storage.sub_bands[index].coefficients.clone();
-    storage
-        .coefficients
+/// `ComponentParameters::needs_integer_decoding`).
+fn band_max(records: &TileRecords<'_>, index: usize) -> Result<u64> {
+    let range = records.sub_bands[index].coefficients.clone();
+    records
+        .coefficients_f32
         .get(range)
         .map(largest_magnitude)
         .ok_or_else(|| DecodingError::CodeBlockDecodeFailure.into())
@@ -735,91 +735,91 @@ fn band_max(storage: &DecompositionStorage<'_>, index: usize) -> Result<u64> {
 /// The largest magnitude of the `f32` IDWT output's samples, which are
 /// integers of at most 2^24 (see [`data_sample_bound`]), or `None` when a
 /// region decode left the last level in the component's plane.
-fn largest_output_sample(tile_ctx: &TileDecodeContext) -> Option<u64> {
-    let output = &tile_ctx.idwt_output;
+fn largest_output_sample(workspace: &TileWorkspace) -> Option<u64> {
+    let output = &workspace.reconstructed;
     (output.placement == idwt::IdwtPlacement::Coefficients)
-        .then(|| largest_magnitude(&output.coefficients))
+        .then(|| largest_magnitude(&output.samples_f32))
 }
 
-/// The IDWT of component `component_idx` in integers. Returns the largest
+/// The IDWT of component `component_index` in integers. Returns the largest
 /// sample magnitude, and when a colour transform follows and `f32` can't
 /// hold every sample, the samples over the tile's MCT rectangle. The `f32`
 /// output the store reads holds every sample rounded once.
 fn exact_idwt(
-    tile: &Tile<'_>,
-    storage: &mut DecompositionStorage<'_>,
-    tile_ctx: &mut TileDecodeContext,
-    component_idx: usize,
-    header: &Header<'_>,
+    tile: &TileToDecode<'_>,
+    records: &mut TileRecords<'_>,
+    workspace: &mut TileWorkspace,
+    component_index: usize,
+    main_header: &MainHeader<'_>,
     colour_transform_follows: bool,
 ) -> Result<(u64, Vec<i64>)> {
     #[cfg(test)]
     {
-        tile_ctx.debug_counters.integer_idwt_components += 1;
+        workspace.debug_counters.integer_idwt_components += 1;
     }
     // The coefficient layout may hold every component, or only this one;
     // all of them are integers below 2^24 and convert exactly.
-    build::charge_data_checked_integer_idwt(storage)?;
-    build::convert_coefficients_to_integers(storage)?;
-    storage.exact_integer_decode = true;
+    build::charge_data_checked_integer_idwt(records)?;
+    build::convert_coefficients_to_integers(records)?;
+    records.decodes_integers = true;
     let transformed = idwt::apply(
-        storage,
-        tile_ctx,
-        component_idx,
-        header,
-        WaveletTransform::Reversible53,
+        records,
+        workspace,
+        component_index,
+        main_header,
+        Transformation::Reversible53,
         &mut None,
         false,
         false,
         crate::j2c::mct::SampleShift::Copy,
     );
-    storage.exact_integer_decode = false;
+    records.decodes_integers = false;
     transformed?;
 
-    let output = &mut tile_ctx.idwt_output;
-    let samples = core::mem::take(&mut output.coefficients_i64);
+    let output = &mut workspace.reconstructed;
+    let samples = core::mem::take(&mut output.samples_i64);
     let largest = samples
         .iter()
         .map(|sample| sample.unsigned_abs())
         .max()
         .unwrap_or(0);
-    output.coefficients.clear();
-    try_reserve_decode_elements(&mut output.coefficients, samples.len())?;
+    output.samples_f32.clear();
+    try_reserve_decode_elements(&mut output.samples_f32, samples.len())?;
     #[expect(
         clippy::cast_precision_loss,
         reason = "samples past 2^24 round once; the wide samples keep them for the colour transform"
     )]
     output
-        .coefficients
+        .samples_f32
         .extend(samples.iter().map(|&sample| sample as f32));
     let wide =
         if colour_transform_follows && (largest > F32_EXACT_INTEGER_LIMIT || keep_wide_samples()) {
-            wide_samples(tile, header, tile_ctx, storage, &samples)?
+            wide_samples(tile, main_header, workspace, records, &samples)?
         } else {
             Vec::new()
         };
-    output_samples_returned(tile_ctx, samples);
+    output_samples_returned(workspace, samples);
     Ok((largest, wide))
 }
 
 /// Hand the integer IDWT output's buffer back for the next exact component.
-fn output_samples_returned(tile_ctx: &mut TileDecodeContext, mut samples: Vec<i64>) {
+fn output_samples_returned(workspace: &mut TileWorkspace, mut samples: Vec<i64>) {
     samples.clear();
-    tile_ctx.idwt_output.coefficients_i64 = samples;
+    workspace.reconstructed.samples_i64 = samples;
 }
 
 /// The samples of the IDWT output `samples`, which covers
-/// `tile_ctx.idwt_output.rect`, over the tile's MCT rectangle, row by row.
+/// `workspace.reconstructed.area`, over the tile's MCT rectangle, row by row.
 fn wide_samples(
-    tile: &Tile<'_>,
-    header: &Header<'_>,
-    tile_ctx: &TileDecodeContext,
-    storage: &mut DecompositionStorage<'_>,
+    tile: &TileToDecode<'_>,
+    main_header: &MainHeader<'_>,
+    workspace: &TileWorkspace,
+    records: &mut TileRecords<'_>,
     samples: &[i64],
 ) -> Result<Vec<i64>> {
-    let (plane_rect, _) = plane_rect_and_stride(header, tile_ctx);
-    let rect = mct_tile_rect(tile, header, plane_rect)?;
-    let source = tile_ctx.idwt_output.rect;
+    let (plane_rect, _) = plane_rect_and_stride(main_header, workspace);
+    let rect = mct_tile_rect(tile, main_header, plane_rect)?;
+    let source = workspace.reconstructed.area;
     if rect.intersect(source) != rect {
         return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
@@ -828,10 +828,11 @@ fn wide_samples(
         .checked_mul(rect.height() as usize)
         .ok_or(ValidationError::ImageTooLarge)?;
     let mut wide = Vec::new();
-    reserve_wide_samples(storage, &mut wide, count)?;
+    reserve_wide_samples(records, &mut wide, count)?;
     let source_width = source.width() as usize;
-    for y in rect.y0..rect.y1 {
-        let start = (y - source.y0) as usize * source_width + (rect.x0 - source.x0) as usize;
+    for y in rect.y.start()..rect.y.end() {
+        let start = (y - source.y.start()) as usize * source_width
+            + (rect.x.start() - source.x.start()) as usize;
         wide.extend_from_slice(
             samples
                 .get(start..start + width)
@@ -883,12 +884,12 @@ mod allocation_tests {
 
     #[test]
     fn exact_sample_sidecars_share_the_live_decode_budget() {
-        let mut storage = DecompositionStorage {
+        let mut records = TileRecords {
             structural_workspace_bytes: DEFAULT_MAX_DECODE_BYTES - 1,
-            ..DecompositionStorage::default()
+            ..TileRecords::default()
         };
         let mut wide = Vec::new();
-        let error = reserve_wide_samples(&mut storage, &mut wide, 1)
+        let error = reserve_wide_samples(&mut records, &mut wide, 1)
             .expect_err("one i64 cannot fit in the last byte");
         assert!(matches!(
             error,
@@ -896,10 +897,10 @@ mod allocation_tests {
         ));
         assert_eq!(wide.capacity(), 0);
 
-        storage.structural_workspace_bytes = 17;
-        reserve_wide_samples(&mut storage, &mut wide, 3).expect("small sidecar");
+        records.structural_workspace_bytes = 17;
+        reserve_wide_samples(&mut records, &mut wide, 3).expect("small sidecar");
         assert_eq!(
-            storage.structural_workspace_bytes,
+            records.structural_workspace_bytes,
             17 + wide.capacity() * size_of::<i64>()
         );
     }
@@ -910,16 +911,16 @@ mod allocation_tests {
             tile: 0,
             wide: [Vec::from([1, 2, 3]), Vec::new(), Vec::from([4])],
         }]);
-        let storage = DecompositionStorage::default();
-        let budget = DecodeAllocationBudget::for_storage(&storage).expect("empty live baseline");
-        let mut checked = StreamedSamples::new(0, true, IntRect::from_xywh(0, 0, 2, 1), budget);
+        let records = TileRecords::default();
+        let budget = DecodeAllocationBudget::for_storage(&records).expect("empty live baseline");
+        let mut checked = StreamedSamples::new(0, true, Rect::with_size(0, 0, 2, 1), budget);
         checked.wide = Vec::from([5, 6]);
         let expected = retained_capacity_bytes(&tiles, Some(&checked)).expect("capacity bytes");
 
-        let mut context = TileDecodeContext {
+        let mut context = TileWorkspace {
             exact_rct_tiles: tiles,
             checked_line_samples: Some(checked),
-            ..TileDecodeContext::default()
+            ..TileWorkspace::default()
         };
         assert_eq!(context.idwt_capacity_bytes().unwrap(), expected);
         context.release_tile_scratch_allocations();

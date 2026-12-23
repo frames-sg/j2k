@@ -4,17 +4,17 @@
 
 use alloc::vec::Vec;
 
-use super::build::{self, SubBandType};
-use super::codestream::{Header, QuantizationStyle, WaveletTransform as CodecTransform};
+use super::build::{self, SubBandKind};
+use super::codestream::{MainHeader, QuantizationStyle, Transformation as CodecTransform};
 use super::decode::{
     decode_selected_wavelet_bands, sub_band_decode_parameters, DecodeAllocationBudget,
-    DecoderContext, DecompositionStorage,
+    DecoderContext, TileRecords,
 };
-use super::rect::IntRect;
 use super::segment;
-use super::tile::{self, Tile};
+use super::tile::{self, TileToDecode};
 use crate::error::{DecodingError, Result, ValidationError};
-use crate::reader::BitReader;
+use crate::reader::BitCursor;
+use crate::tiles::Rect;
 
 use j2k_types::{
     WaveletBand, WaveletBandKind, WaveletComponent, WaveletImage, WaveletRect, WaveletSamples,
@@ -29,7 +29,7 @@ pub(crate) fn select_component(selection: &WaveletSelection, index: usize) -> bo
             .any(|&i| usize::from(i) == index)
 }
 
-pub(crate) fn select_band(selection: &WaveletSelection, resolution: u8, kind: SubBandType) -> bool {
+pub(crate) fn select_band(selection: &WaveletSelection, resolution: u8, kind: SubBandKind) -> bool {
     (selection.resolutions.is_empty() || selection.resolutions.contains(&resolution))
         && (selection.bands.is_empty() || selection.bands.contains(&band_kind(kind)))
 }
@@ -40,7 +40,7 @@ fn select_tile(selection: &WaveletSelection, index: u32) -> bool {
 
 pub(crate) fn extract<'a>(
     data: &'a [u8],
-    header: &Header<'a>,
+    main_header: &MainHeader<'a>,
     retained_image_bytes: usize,
     context: &mut DecoderContext<'a>,
     selection: &WaveletSelection,
@@ -48,24 +48,24 @@ pub(crate) fn extract<'a>(
     // Pixel scratch is not part of a coefficient-only decode's budget. Retire
     // it on entry and retire partial wavelet scratch on both success and error.
     context.release_reusable_allocations();
-    let result = extract_inner(data, header, retained_image_bytes, context, selection);
+    let result = extract_inner(data, main_header, retained_image_bytes, context, selection);
     context.release_reusable_allocations();
     result
 }
 
 fn extract_inner<'a>(
     data: &'a [u8],
-    header: &Header<'a>,
+    main_header: &MainHeader<'a>,
     retained_image_bytes: usize,
     context: &mut DecoderContext<'a>,
     selection: &WaveletSelection,
 ) -> Result<WaveletImage> {
-    if header.skipped_resolution_levels != 0 {
+    if main_header.omitted_resolutions != 0 {
         return unsupported("wavelet extraction requires full-resolution header settings; select resolutions explicitly");
     }
-    let tiles = tile::parse(&mut BitReader::new(data), header, retained_image_bytes)?;
+    let tiles = tile::parse(&mut BitCursor::new(data), main_header, retained_image_bytes)?;
     for &index in &selection.tiles {
-        if !tiles.iter().any(|tile| tile.idx == index) {
+        if !tiles.iter().any(|tile| tile.index == index) {
             return unsupported("wavelet tile index is out of range");
         }
     }
@@ -75,21 +75,19 @@ fn extract_inner<'a>(
         &mut output,
         tiles
             .iter()
-            .filter(|t| select_tile(selection, t.idx))
+            .filter(|t| select_tile(selection, t.index))
             .count(),
     )?;
     let mut matched = false;
-    for tile in tiles.iter().filter(|t| select_tile(selection, t.idx)) {
+    for tile in tiles.iter().filter(|t| select_tile(selection, t.index)) {
         validate_selection(tile, selection)?;
         context.storage.reset_for_next_tile();
-        context.tile_decode_context.channel_data.clear();
+        context.tile_decode_context.component_planes.clear();
         // Allocate the integer slab whenever a selected reversible component
         // needs it, including low-bit-depth sources. Never round through F32.
-        context.storage.exact_integer_decode =
-            tile.component_infos.iter().enumerate().any(|(i, c)| {
-                select_component(selection, i)
-                    && c.wavelet_transform() == CodecTransform::Reversible53
-            });
+        context.storage.decodes_integers = tile.components.iter().enumerate().any(|(i, c)| {
+            select_component(selection, i) && c.transformation() == CodecTransform::Reversible53
+        });
         let retained_baseline = budget
             .live_bytes()
             .checked_add(context.tile_decode_context.retained_scratch_bytes()?)
@@ -102,13 +100,13 @@ fn extract_inner<'a>(
             build::BuildWorkspace::CoefficientsOnly,
             None,
         )?;
-        segment::parse(tile, header, &mut context.storage)?;
+        segment::parse(tile, main_header, &mut context.storage)?;
         let parallelism = context.cpu_decode_parallelism();
         decode_selected_wavelet_bands(
             tile,
             &mut context.tile_decode_context,
             &mut context.storage,
-            header,
+            main_header,
             parallelism,
             selection,
         )?;
@@ -123,9 +121,9 @@ fn extract_inner<'a>(
                 .ok_or(ValidationError::ImageTooLarge)?,
         )?;
         output.push(WaveletTile {
-            index: tile.idx,
-            rect: rect(tile.rect),
-            uses_color_transform: tile.mct,
+            index: tile.index,
+            rect: rect(tile.area),
+            uses_color_transform: tile.multiple_component_transformation,
             components,
         });
     }
@@ -134,38 +132,38 @@ fn extract_inner<'a>(
     }
     Ok(WaveletImage {
         rect: WaveletRect {
-            x0: header.size_data.image_area_x_offset,
-            y0: header.size_data.image_area_y_offset,
-            x1: header.size_data.reference_grid_width,
-            y1: header.size_data.reference_grid_height,
+            x0: main_header.grid.image_offset.x,
+            y0: main_header.grid.image_offset.y,
+            x1: main_header.grid.reference_grid.width,
+            y1: main_header.grid.reference_grid.height,
         },
         tiles: output,
     })
 }
 
-fn validate_selection(tile: &Tile<'_>, selection: &WaveletSelection) -> Result<()> {
+fn validate_selection(tile: &TileToDecode<'_>, selection: &WaveletSelection) -> Result<()> {
     if selection
         .components
         .iter()
-        .any(|&index| usize::from(index) >= tile.component_infos.len())
+        .any(|&index| usize::from(index) >= tile.components.len())
     {
         return unsupported("wavelet component index is out of range");
     }
-    for (index, component) in tile.component_infos.iter().enumerate() {
+    for (index, component) in tile.components.iter().enumerate() {
         if !select_component(selection, index) {
             continue;
         }
         if selection
             .resolutions
             .iter()
-            .any(|&r| r >= component.num_resolution_levels())
+            .any(|&r| r >= component.resolution_levels())
         {
             return unsupported(
                 "wavelet resolution index is out of range for a selected component",
             );
         }
-        if component.wavelet_transform() == CodecTransform::Reversible53
-            && component.quantization_info.quantization_style != QuantizationStyle::NoQuantization
+        if component.transformation() == CodecTransform::Reversible53
+            && component.quantization.style != QuantizationStyle::None
         {
             return unsupported("exact reversible wavelet output requires no-quantization coding");
         }
@@ -174,60 +172,63 @@ fn validate_selection(tile: &Tile<'_>, selection: &WaveletSelection) -> Result<(
 }
 
 fn copy_components(
-    tile: &Tile<'_>,
-    storage: &DecompositionStorage<'_>,
+    tile: &TileToDecode<'_>,
+    records: &TileRecords<'_>,
     selection: &WaveletSelection,
     budget: &mut DecodeAllocationBudget,
 ) -> Result<Vec<WaveletComponent>> {
     let mut components = Vec::new();
     budget.reserve_new(
         &mut components,
-        tile.component_infos
+        tile.components
             .iter()
             .enumerate()
             .filter(|(i, _)| select_component(selection, *i))
             .count(),
     )?;
     for (index, component_tile) in tile.component_tiles().enumerate() {
+        let component_tile = component_tile?;
         if !select_component(selection, index) {
             continue;
         }
-        let info = &tile.component_infos[index];
-        let decomposition = &storage.tile_decompositions[index];
+        let info = &tile.components[index];
+        let decomposition = &records.tile_components[index];
         let mut bands = Vec::new();
-        let count = (0..info.num_resolution_levels())
+        let count = (0..info.resolution_levels())
             .flat_map(|r| {
                 decomposition
-                    .sub_band_iter(r, &storage.decompositions)
+                    .sub_bands_added(r, &records.decomposition_levels)
                     .map(move |i| (r, i))
             })
-            .filter(|&(r, i)| select_band(selection, r, storage.sub_bands[i].sub_band_type))
+            .filter(|&(r, i)| select_band(selection, r, records.sub_bands[i].kind))
             .count();
         budget.reserve_new(&mut bands, count)?;
-        for resolution in 0..info.num_resolution_levels() {
-            for band_index in decomposition.sub_band_iter(resolution, &storage.decompositions) {
-                let band = &storage.sub_bands[band_index];
-                if !select_band(selection, resolution, band.sub_band_type) {
+        for resolution in 0..info.resolution_levels() {
+            for band_index in
+                decomposition.sub_bands_added(resolution, &records.decomposition_levels)
+            {
+                let band = &records.sub_bands[band_index];
+                if !select_band(selection, resolution, band.kind) {
                     continue;
                 }
                 let step = sub_band_decode_parameters(band, resolution, info)?.dequantization_step;
-                let samples = if info.wavelet_transform() == CodecTransform::Reversible53 {
-                    let source = &storage.coefficients_i64[band.coefficients.clone()];
+                let samples = if info.transformation() == CodecTransform::Reversible53 {
+                    let source = &records.coefficients_i64[band.coefficients.clone()];
                     let mut values = Vec::new();
                     budget.reserve_new(&mut values, source.len())?;
                     values.extend_from_slice(source);
                     WaveletSamples::I64(values)
                 } else {
-                    let source = &storage.coefficients[band.coefficients.clone()];
+                    let source = &records.coefficients_f32[band.coefficients.clone()];
                     let mut values = Vec::new();
                     budget.reserve_new(&mut values, source.len())?;
                     values.extend_from_slice(source);
                     WaveletSamples::F32(values)
                 };
                 bands.push(WaveletBand {
-                    kind: band_kind(band.sub_band_type),
+                    kind: band_kind(band.kind),
                     resolution,
-                    rect: rect(band.rect),
+                    rect: rect(band.area),
                     quantization_step: step,
                     samples,
                 });
@@ -235,39 +236,36 @@ fn copy_components(
         }
         components.push(WaveletComponent {
             index: u16::try_from(index).map_err(|_| ValidationError::ImageTooLarge)?,
-            rect: rect(component_tile.rect),
-            precision: info.size_info.precision,
-            signed: info.size_info.signed,
-            sampling: (
-                info.size_info.horizontal_resolution,
-                info.size_info.vertical_resolution,
-            ),
-            transform: match info.wavelet_transform() {
+            rect: rect(component_tile.area),
+            precision: info.siz.depth.bits,
+            signed: info.siz.depth.signed,
+            sampling: (info.siz.separation_x.get(), info.siz.separation_y.get()),
+            transform: match info.transformation() {
                 CodecTransform::Reversible53 => WaveletTransform::Reversible53,
                 CodecTransform::Irreversible97 => WaveletTransform::Irreversible97,
             },
-            decomposition_levels: info.num_decomposition_levels(),
+            decomposition_levels: info.decomposition_levels(),
             bands,
         });
     }
     Ok(components)
 }
 
-fn rect(value: IntRect) -> WaveletRect {
+fn rect(value: Rect) -> WaveletRect {
     WaveletRect {
-        x0: value.x0,
-        y0: value.y0,
-        x1: value.x1,
-        y1: value.y1,
+        x0: value.x.start(),
+        y0: value.y.start(),
+        x1: value.x.end(),
+        y1: value.y.end(),
     }
 }
 
-fn band_kind(value: SubBandType) -> WaveletBandKind {
+fn band_kind(value: SubBandKind) -> WaveletBandKind {
     match value {
-        SubBandType::LowLow => WaveletBandKind::LowLow,
-        SubBandType::HighLow => WaveletBandKind::HighLow,
-        SubBandType::LowHigh => WaveletBandKind::LowHigh,
-        SubBandType::HighHigh => WaveletBandKind::HighHigh,
+        SubBandKind::LL => WaveletBandKind::LowLow,
+        SubBandKind::HL => WaveletBandKind::HighLow,
+        SubBandKind::LH => WaveletBandKind::LowHigh,
+        SubBandKind::HH => WaveletBandKind::HighHigh,
     }
 }
 
@@ -288,16 +286,16 @@ mod tests {
         let mut all = DecoderContext::default();
         let mut selected = DecoderContext::default();
         let full = extract_inner(
-            image.codestream,
-            &image.header,
+            image.tile_part_bytes,
+            &image.main_header,
             image.retained_metadata_bytes().unwrap(),
             &mut all,
             &WaveletSelection::default(),
         )
         .unwrap();
         let only_ll = extract_inner(
-            image.codestream,
-            &image.header,
+            image.tile_part_bytes,
+            &image.main_header,
             image.retained_metadata_bytes().unwrap(),
             &mut selected,
             &WaveletSelection {
@@ -345,8 +343,8 @@ mod tests {
         let decode = |selection: &WaveletSelection| {
             let mut context = DecoderContext::default();
             let output = extract_inner(
-                image.codestream,
-                &image.header,
+                image.tile_part_bytes,
+                &image.main_header,
                 image.retained_metadata_bytes().unwrap(),
                 &mut context,
                 selection,

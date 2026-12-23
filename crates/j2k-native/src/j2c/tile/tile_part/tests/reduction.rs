@@ -2,42 +2,36 @@
 
 use super::super::parse_tile_part;
 use super::{header, inherited_tile_state};
-use crate::reader::BitReader;
+use crate::reader::BitCursor;
 use crate::{DecodeError, DecodingError};
 
 #[test]
 fn tile_part_coc_cannot_shorten_the_requested_reduction_ladder() {
-    let mut header = header();
-    header.skipped_resolution_levels = 1;
-    header.size_data.x_resolution_shrink_factor = 2;
-    header.size_data.y_resolution_shrink_factor = 2;
-    for component in &mut header.component_infos {
-        component.coding_style.parameters.num_decomposition_levels = 1;
-        component.coding_style.parameters.num_resolution_levels = 2;
+    let mut main_header = header();
+    main_header.omitted_resolutions = 1;
+    main_header.grid.resolution_divisor.columns = 2;
+    main_header.grid.resolution_divisor.rows = 2;
+    for component in &mut main_header.components {
+        component.coding.parameters.decomposition_levels = 1;
         component
-            .coding_style
+            .coding
             .parameters
             .precinct_exponents
             .push((15, 15));
     }
-    header
-        .global_coding_style
-        .component_parameters
+    main_header
+        .coding_defaults
+        .component_coding
         .parameters
-        .num_decomposition_levels = 1;
-    header
-        .global_coding_style
-        .component_parameters
-        .parameters
-        .num_resolution_levels = 2;
-    header
-        .global_coding_style
-        .component_parameters
+        .decomposition_levels = 1;
+    main_header
+        .coding_defaults
+        .component_coding
         .parameters
         .precinct_exponents
         .push((15, 15));
 
-    let (mut tiles, mut budget, _) = inherited_tile_state(&header);
+    let (mut tiles, mut budget, _) = inherited_tile_state(&main_header);
     let mut bytes = vec![
         0xff, 0x90, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x19, 0x00, 0x01,
     ];
@@ -48,8 +42,8 @@ fn tile_part_coc_cannot_shorten_the_requested_reduction_ladder() {
     let mut ppm_packet_idx = 0;
 
     let error = parse_tile_part(
-        &mut BitReader::new(&bytes),
-        &header,
+        &mut BitCursor::new(&bytes),
+        &main_header,
         &mut tiles,
         &mut ppm_packet_idx,
         &mut budget,

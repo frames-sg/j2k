@@ -4,9 +4,10 @@
 
 use super::{max_roi_coded_bitplanes, validate_roi_shift_for_max};
 use crate::j2c::encode::{
-    BlockCodingMode, EncodeOptions, EncodeRoiRegion, NativeEncodePipelineError,
-    NativeEncodePipelineResult, MAX_J2K_SPEC_COMPONENTS,
+    EncodeOptions, EncodeRoiRegion, NativeEncodePipelineError, NativeEncodePipelineResult,
+    MAX_J2K_SPEC_COMPONENTS,
 };
+use crate::measures::BlockCoder;
 
 /// Validate whole-component ROI maxshifts against the component count and the
 /// block coder's coded-bitplane limit.
@@ -14,7 +15,7 @@ pub(in crate::j2c::encode) fn validate_roi_component_shifts(
     options: &EncodeOptions,
     num_components: u16,
     base_bitplanes: u8,
-    block_coding_mode: BlockCodingMode,
+    block_coding_mode: BlockCoder,
 ) -> NativeEncodePipelineResult<()> {
     if num_components > MAX_J2K_SPEC_COMPONENTS {
         return Err(NativeEncodePipelineError::unsupported(
@@ -42,7 +43,7 @@ pub(in crate::j2c::encode) fn validate_roi_encode_options_nonallocating(
     width: u32,
     height: u32,
     base_bitplanes: u8,
-    block_coding_mode: BlockCodingMode,
+    block_coding_mode: BlockCoder,
 ) -> NativeEncodePipelineResult<()> {
     validate_roi_component_shifts(options, num_components, base_bitplanes, block_coding_mode)?;
     let max_bitplanes = max_roi_coded_bitplanes(block_coding_mode);
@@ -50,10 +51,10 @@ pub(in crate::j2c::encode) fn validate_roi_encode_options_nonallocating(
     let mut region_shifts = [0_u8; MAX_J2K_SPEC_COMPONENTS as usize];
     for region in regions {
         validate_region_geometry(region, num_components, width, height)?;
-        let component_idx = usize::from(region.component);
+        let component_index = usize::from(region.component);
         if options
             .roi_component_shifts
-            .get(component_idx)
+            .get(component_index)
             .is_some_and(|&shift| shift != 0)
         {
             return Err(NativeEncodePipelineError::invalid_input(
@@ -66,15 +67,15 @@ pub(in crate::j2c::encode) fn validate_roi_encode_options_nonallocating(
             ));
         }
         validate_roi_shift_for_max(region.shift, base_bitplanes, max_bitplanes)?;
-        if region_shifts[component_idx] != 0 && region_shifts[component_idx] != region.shift {
+        if region_shifts[component_index] != 0 && region_shifts[component_index] != region.shift {
             return Err(NativeEncodePipelineError::invalid_input(
                 "ROI regions for one component must use one maxshift",
             ));
         }
-        region_shifts[component_idx] = region.shift;
+        region_shifts[component_index] = region.shift;
 
         let (horizontal_sampling, vertical_sampling) = match &options.component_sampling {
-            Some(sampling) => sampling.get(component_idx).copied().ok_or(
+            Some(sampling) => sampling.get(component_index).copied().ok_or(
                 NativeEncodePipelineError::invalid_input(
                     "component sampling count does not match component count",
                 ),

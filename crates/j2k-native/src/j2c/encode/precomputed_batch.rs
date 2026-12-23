@@ -11,11 +11,10 @@ use super::precomputed::{
 };
 use super::tier1_allocation::prepared_subbands_ownership;
 use super::{
-    prepare_subband_for_session, BlockCodingMode, CpuOnlyJ2kEncodeStageAccelerator, EncodeOptions,
+    prepare_subband_for_session, ComputedStepSize, CpuOnlyJ2kEncodeStageAccelerator, EncodeOptions,
     F32SubbandEncodeRequest, NativeEncodePipelineError, NativeEncodePipelineResult,
     NativeEncodeSession, PrecomputedHtj2k97Component, PrecomputedHtj2k97Image,
-    PreparedEncodeSubband, PreparedResolutionPacket, QuantStepSize, SubBandType, SubbandSamples,
-    Vec,
+    PreparedEncodeSubband, PreparedResolutionPacket, SubBandKind, SubbandSamples, Vec,
 };
 
 pub(super) fn prepare_precomputed_htj2k97_image_for_batch(
@@ -26,7 +25,7 @@ pub(super) fn prepare_precomputed_htj2k97_image_for_batch(
 ) -> NativeEncodePipelineResult<Prepared97PacketPlan> {
     validate_precomputed_request(image)?;
     validate_precomputed_dwt97_geometry(image).map_err(NativeEncodePipelineError::invalid_input)?;
-    let num_levels = precomputed_97_level_count(&image.components)
+    let level_count = precomputed_97_level_count(&image.components)
         .map_err(NativeEncodePipelineError::invalid_input)?;
     let mut tracker = ConstructionTracker::new(session, retained_base_bytes);
     let metadata = orchestrator::try_metadata(
@@ -38,7 +37,7 @@ pub(super) fn prepare_precomputed_htj2k97_image_for_batch(
             .components
             .iter()
             .map(|component| (component.x_rsiz, component.y_rsiz)),
-        num_levels,
+        level_count,
         options,
         &mut tracker,
     )?;
@@ -94,9 +93,9 @@ fn validate_precomputed_request(image: &PrecomputedHtj2k97Image) -> NativeEncode
     reason = "the coefficient preparation boundary keeps image, coding, and budget state explicit"
 )]
 fn try_prepared_component(
-    component_idx: usize,
+    component_index: usize,
     component: &PrecomputedHtj2k97Component,
-    step_sizes: &[QuantStepSize],
+    step_sizes: &[ComputedStepSize],
     bit_depth: u8,
     guard_bits: u8,
     code_block_width: u32,
@@ -105,7 +104,7 @@ fn try_prepared_component(
     tracker: &mut ConstructionTracker<'_, '_>,
     cpu: &mut CpuOnlyJ2kEncodeStageAccelerator,
 ) -> NativeEncodePipelineResult<Vec<PreparedResolutionPacket>> {
-    let component_idx = u16::try_from(component_idx).map_err(|_| {
+    let component_index = u16::try_from(component_index).map_err(|_| {
         NativeEncodePipelineError::arithmetic_overflow("component index exceeds u16")
     })?;
     let packet_count = component.dwt.levels.len().checked_add(1).ok_or(
@@ -130,13 +129,13 @@ fn try_prepared_component(
         guard_bits,
         code_block_width,
         code_block_height,
-        SubBandType::LowLow,
+        SubBandKind::LL,
         session,
         tracker,
         cpu,
     )?);
     packets.push(PreparedResolutionPacket {
-        component: component_idx,
+        component: component_index,
         resolution: 0,
         precinct: 0,
         subbands: ll_subbands,
@@ -151,27 +150,27 @@ fn try_prepared_component(
             })?;
         let mut subbands = tracker
             .try_vec::<PreparedEncodeSubband>(3, "batch precomputed 9/7 detail subband owners")?;
-        for (coefficients, width, height, step_index, sub_band_type) in [
+        for (coefficients, width, height, step_index, sub_band_kind) in [
             (
                 level.hl.as_slice(),
                 level.high_width,
                 level.low_height,
                 step_base,
-                SubBandType::HighLow,
+                SubBandKind::HL,
             ),
             (
                 level.lh.as_slice(),
                 level.low_width,
                 level.high_height,
                 step_base + 1,
-                SubBandType::LowHigh,
+                SubBandKind::LH,
             ),
             (
                 level.hh.as_slice(),
                 level.high_width,
                 level.high_height,
                 step_base + 2,
-                SubBandType::HighHigh,
+                SubBandKind::HH,
             ),
         ] {
             subbands.push(try_prepared_subband(
@@ -187,14 +186,14 @@ fn try_prepared_component(
                 guard_bits,
                 code_block_width,
                 code_block_height,
-                sub_band_type,
+                sub_band_kind,
                 session,
                 tracker,
                 cpu,
             )?);
         }
         packets.push(PreparedResolutionPacket {
-            component: component_idx,
+            component: component_index,
             resolution: u32::try_from(level_idx + 1).map_err(|_| {
                 NativeEncodePipelineError::arithmetic_overflow("resolution index exceeds u32")
             })?,
@@ -213,12 +212,12 @@ fn try_prepared_subband(
     coefficients: &[f32],
     width: u32,
     height: u32,
-    step_size: QuantStepSize,
+    step_size: ComputedStepSize,
     bit_depth: u8,
     guard_bits: u8,
     code_block_width: u32,
     code_block_height: u32,
-    sub_band_type: SubBandType,
+    sub_band_kind: SubBandKind,
     session: &NativeEncodeSession<'_>,
     tracker: &mut ConstructionTracker<'_, '_>,
     cpu: &mut CpuOnlyJ2kEncodeStageAccelerator,
@@ -233,10 +232,10 @@ fn try_prepared_subband(
         bit_depth,
         guard_bits,
         reversible: false,
-        block_coding_mode: BlockCodingMode::HighThroughput,
+        block_coding_mode: BlockCoder::HighThroughput,
         cb_width: code_block_width,
         cb_height: code_block_height,
-        sub_band_type,
+        sub_band_kind,
         roi_shift: 0,
         roi_regions: &[],
         roi_scale: 1,
@@ -257,3 +256,4 @@ mod test_support;
 pub(super) use self::test_support::{
     copy_code_block_coefficients, downcast_i64_coefficients_to_i32,
 };
+use crate::measures::BlockCoder;

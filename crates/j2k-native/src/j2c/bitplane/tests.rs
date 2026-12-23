@@ -3,28 +3,76 @@
 use alloc::{vec, vec::Vec};
 
 use super::super::bitplane_encode;
-use super::bypass::{BitDecoder, BypassDecoder};
-use super::context::{
-    context_label_magnitude_refinement_coding_from_state_lazy, context_label_sign_coding_index,
-    context_label_zero_coding_from_neighbors,
-};
-use super::facade::decode_code_block_segments_validated;
-use super::flags::{
-    set_significant, sign_coding_label, zero_coding_label, zero_coding_table, SIGMA_NEIGHBOURS,
-    SIGMA_THIS,
-};
-use super::observer::NoJ2kDecodeStats;
+use super::super::block::tests::support::reference;
+use super::super::block::{Orientation, Style};
+use super::coefficient::SignMagnitude;
 use super::reconstruction::{reconstruct_irreversible_midpoint, MidpointReconstructor};
-use super::scan::{cleanup_candidate_scan_mask, cleanup_run_length_candidate};
-use super::schedule::decode_code_block_segments_inner;
-use super::state::{
-    BitPlaneDecodeContext, Coefficient, NeighborSignificances, COEFFICIENTS_PADDING,
-    HAS_MAGNITUDE_REFINEMENT_MASK, HAS_ZERO_CODING_MASK, SIGNIFICANCE_MASK,
-};
-use crate::j2c::build::SubBandType;
+use super::{decode_job, ClassicBlockWorkspace, Coefficient, Part1BlockToDecode};
+use crate::error::Result;
+use crate::j2c::build::SubBandKind;
 use crate::j2c::codestream::CodeBlockStyle;
+use crate::measures::Dimensions;
 use crate::J2kCodeBlockSegment;
 use j2k_codec_math::classic::reversible_midpoint_bit;
+
+/// A coefficient with `sign` 1 for negative.
+fn coefficient(magnitude: u64, sign: u8) -> Coefficient {
+    magnitude | u64::from(sign) << 63
+}
+
+/// Builds coefficients bit by bit.
+trait Build {
+    fn push_bit_at(&mut self, bit: u32, position: u8);
+    fn set_sign(&mut self, sign: u8);
+}
+
+impl Build for Coefficient {
+    fn push_bit_at(&mut self, bit: u32, position: u8) {
+        *self |= Self::from(bit) << position;
+    }
+
+    fn set_sign(&mut self, sign: u8) {
+        *self |= Self::from(sign) << 63;
+    }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "maps over borrowed coefficients"
+)]
+pub(super) fn as_i32(coefficient: &Coefficient) -> i32 {
+    i32::try_from(coefficient.get_i64()).expect("coefficient fits i32")
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the header fields of a code-block, in codestream order"
+)]
+pub(super) fn decode_code_block_segments_validated(
+    data: &[u8],
+    segments: &[J2kCodeBlockSegment],
+    width: u32,
+    height: u32,
+    zero_bit_planes: u8,
+    coding_passes: u8,
+    total_bitplanes: u8,
+    sub_band_kind: SubBandKind,
+    style: &CodeBlockStyle,
+    strict: bool,
+    workspace: &mut ClassicBlockWorkspace,
+) -> Result<()> {
+    let main_header = Part1BlockToDecode {
+        size: Dimensions { width, height },
+        zero_bit_planes,
+        pass_count: coding_passes,
+        magnitude_bit_planes: total_bitplanes,
+        sub_band_kind,
+        style: *style,
+        damage_is_error: strict,
+    };
+    decode_job(data, segments, &main_header, workspace)
+}
 
 fn seed_130_cb_coefficients() -> Vec<i32> {
     let mut coefficients = Vec::with_capacity(64 * 64);
@@ -57,15 +105,11 @@ fn generated_coefficients(width: u32, height: u32, seed: u32) -> Vec<i32> {
 }
 
 #[test]
-fn classic_coefficient_state_preserves_38_bit_magnitude() {
-    let mut coefficient = Coefficient::default();
-    coefficient.push_bit_at(1, 37);
-    assert_eq!(coefficient.get_i64(), 1_i64 << 37);
-    assert_eq!(coefficient.get(), i32::MAX);
-
-    coefficient.set_sign(1);
-    assert_eq!(coefficient.get_i64(), -(1_i64 << 37));
-    assert_eq!(coefficient.get(), i32::MIN);
+fn coefficients_hold_sign_and_38_bit_magnitude() {
+    assert_eq!(coefficient(1 << 37, 0).get_i64(), 1_i64 << 37);
+    assert_eq!(coefficient(1 << 37, 1).get_i64(), -(1_i64 << 37));
+    assert_eq!(coefficient(0, 1).get_i64(), 0);
+    assert_eq!(coefficient((1 << 63) - 1, 1).get_i64(), -i64::MAX);
 }
 
 #[test]
@@ -189,8 +233,7 @@ fn row_dequantization_matches_per_coefficient_reconstruction_bit_for_bit() {
                         value.to_bits(),
                         (block.reconstruct(coefficient) * step).to_bits(),
                         "bitplanes {decoded_bitplanes} passes {number_of_coding_passes} \
-                         step {step} coefficient {:#x}",
-                        coefficient.to_bits()
+                         step {step} coefficient {coefficient:#x}"
                     );
                 }
             }
@@ -278,8 +321,7 @@ fn exact_reversible_rows_match_per_coefficient_reconstruction() {
                         value.to_bits(),
                         (block.reconstruct_reversible(coefficient) as f32 * step).to_bits(),
                         "bitplanes {decoded_bitplanes} passes {number_of_coding_passes} \
-                         step {step} coefficient {:#x}",
-                        coefficient.to_bits()
+                         step {step} coefficient {coefficient:#x}"
                     );
                 }
             }
@@ -379,32 +421,6 @@ fn per_block_reversible_reconstruction_matches_the_shared_reference() {
 }
 
 #[test]
-fn strict_bypass_decoder_extends_clean_segment_end_with_ones() {
-    let mut decoder = BypassDecoder::new(&[0b1010_0101], true);
-    let mut context = crate::j2c::arithmetic_decoder::ArithmeticDecoderContext::default();
-    let mut bits = 0u16;
-
-    for _ in 0..10 {
-        bits = (bits << 1)
-            | u16::try_from(decoder.read_bit(&mut context).expect("raw bit"))
-                .expect("one bit fits u16");
-    }
-
-    assert_eq!(bits, 0b10_1001_0111);
-}
-
-#[test]
-fn strict_bypass_decoder_rejects_missing_stuffed_bit() {
-    let mut decoder = BypassDecoder::new(&[0xff], true);
-    let mut context = crate::j2c::arithmetic_decoder::ArithmeticDecoderContext::default();
-
-    for _ in 0..7 {
-        assert_eq!(decoder.read_bit(&mut context), Some(1));
-    }
-    assert_eq!(decoder.read_bit(&mut context), None);
-}
-
-#[test]
 fn classic_tier1_round_trips_38_bit_coefficients() {
     let coefficients = vec![
         0,
@@ -425,11 +441,11 @@ fn classic_tier1_round_trips_38_bit_coefficients() {
         (1_i64 << 32) + 123,
     ];
     let style = CodeBlockStyle::default();
-    let encoded = bitplane_encode::encode_code_block_segments_with_style_i64(
+    let encoded = bitplane_encode::encode_code_block_segments_with_style(
         &coefficients,
         4,
         4,
-        SubBandType::LowLow,
+        SubBandKind::LL,
         38,
         style,
     );
@@ -437,24 +453,24 @@ fn classic_tier1_round_trips_38_bit_coefficients() {
         .segments
         .iter()
         .map(|segment| J2kCodeBlockSegment {
-            data_offset: segment.data_offset,
-            data_length: segment.data_length,
-            start_coding_pass: segment.start_coding_pass,
-            end_coding_pass: segment.end_coding_pass,
-            use_arithmetic: segment.use_arithmetic,
+            data_offset: segment.byte_offset,
+            data_length: segment.byte_count,
+            start_coding_pass: segment.first_pass,
+            end_coding_pass: segment.end_pass,
+            use_arithmetic: segment.arithmetic_coded,
         })
         .collect::<Vec<_>>();
-    let mut ctx = BitPlaneDecodeContext::default();
+    let mut ctx = ClassicBlockWorkspace::default();
 
     decode_code_block_segments_validated(
-        &encoded.data,
+        &encoded.bytes,
         &segments,
         4,
         4,
-        encoded.num_zero_bitplanes,
-        encoded.num_coding_passes,
+        encoded.zero_bit_planes,
+        encoded.pass_count,
         38,
-        SubBandType::LowLow,
+        SubBandKind::LL,
         &style,
         true,
         &mut ctx,
@@ -462,15 +478,16 @@ fn classic_tier1_round_trips_38_bit_coefficients() {
     .expect("decode 38-bit code block");
 
     let decoded = ctx
-        .coefficient_rows()
-        .flat_map(|row| row.iter().map(Coefficient::get_i64))
+        .coefficients_for_test()
+        .iter()
+        .map(SignMagnitude::get_i64)
         .collect::<Vec<_>>();
     assert_eq!(decoded, coefficients);
 }
 
 fn assert_code_block_round_trip(
     style: CodeBlockStyle,
-    sub_band_type: SubBandType,
+    sub_band_kind: SubBandKind,
     width: u32,
     height: u32,
     seed: u32,
@@ -481,7 +498,7 @@ fn assert_code_block_round_trip(
         &coefficients,
         width,
         height,
-        sub_band_type,
+        sub_band_kind,
         total_bitplanes,
         style,
     );
@@ -489,24 +506,24 @@ fn assert_code_block_round_trip(
         .segments
         .iter()
         .map(|segment| J2kCodeBlockSegment {
-            data_offset: segment.data_offset,
-            data_length: segment.data_length,
-            start_coding_pass: segment.start_coding_pass,
-            end_coding_pass: segment.end_coding_pass,
-            use_arithmetic: segment.use_arithmetic,
+            data_offset: segment.byte_offset,
+            data_length: segment.byte_count,
+            start_coding_pass: segment.first_pass,
+            end_coding_pass: segment.end_pass,
+            use_arithmetic: segment.arithmetic_coded,
         })
         .collect::<Vec<_>>();
-    let mut ctx = BitPlaneDecodeContext::default();
+    let mut ctx = ClassicBlockWorkspace::default();
 
     decode_code_block_segments_validated(
-        &encoded.data,
+        &encoded.bytes,
         &segments,
         width,
         height,
-        encoded.num_zero_bitplanes,
-        encoded.num_coding_passes,
+        encoded.zero_bit_planes,
+        encoded.pass_count,
         total_bitplanes,
-        sub_band_type,
+        sub_band_kind,
         &style,
         true,
         &mut ctx,
@@ -514,8 +531,9 @@ fn assert_code_block_round_trip(
     .expect("decode code block");
 
     let decoded = ctx
-        .coefficient_rows()
-        .flat_map(|row| row.iter().map(Coefficient::get))
+        .coefficients_for_test()
+        .iter()
+        .map(as_i32)
         .collect::<Vec<_>>();
     if let Some(index) = decoded
         .iter()
@@ -537,7 +555,7 @@ fn classic_bitplane_round_trips_seed_130_cb_block() {
         &coefficients,
         64,
         64,
-        SubBandType::LowLow,
+        SubBandKind::LL,
         8,
         style,
     );
@@ -545,24 +563,24 @@ fn classic_bitplane_round_trips_seed_130_cb_block() {
         .segments
         .iter()
         .map(|segment| J2kCodeBlockSegment {
-            data_offset: segment.data_offset,
-            data_length: segment.data_length,
-            start_coding_pass: segment.start_coding_pass,
-            end_coding_pass: segment.end_coding_pass,
-            use_arithmetic: segment.use_arithmetic,
+            data_offset: segment.byte_offset,
+            data_length: segment.byte_count,
+            start_coding_pass: segment.first_pass,
+            end_coding_pass: segment.end_pass,
+            use_arithmetic: segment.arithmetic_coded,
         })
         .collect::<Vec<_>>();
-    let mut ctx = BitPlaneDecodeContext::default();
+    let mut ctx = ClassicBlockWorkspace::default();
 
     decode_code_block_segments_validated(
-        &encoded.data,
+        &encoded.bytes,
         &segments,
         64,
         64,
-        encoded.num_zero_bitplanes,
-        encoded.num_coding_passes,
+        encoded.zero_bit_planes,
+        encoded.pass_count,
         8,
-        SubBandType::LowLow,
+        SubBandKind::LL,
         &style,
         true,
         &mut ctx,
@@ -570,8 +588,9 @@ fn classic_bitplane_round_trips_seed_130_cb_block() {
     .expect("decode code block");
 
     let decoded = ctx
-        .coefficient_rows()
-        .flat_map(|row| row.iter().map(Coefficient::get))
+        .coefficients_for_test()
+        .iter()
+        .map(as_i32)
         .collect::<Vec<_>>();
     let mismatch_count = decoded
         .iter()
@@ -587,141 +606,6 @@ fn classic_bitplane_round_trips_seed_130_cb_block() {
             "{mismatch_count} coefficient mismatch(es); first at {index}: expected {}, got {}",
             coefficients[index], decoded[index]
         );
-    }
-}
-
-#[test]
-fn vertically_causal_context_masks_only_the_next_stripe_neighbor() {
-    let mut ctx = BitPlaneDecodeContext {
-        width: 1,
-        height: 8,
-        padded_width: 3,
-        style: CodeBlockStyle {
-            vertically_causal_context: true,
-            ..CodeBlockStyle::default()
-        },
-        ..BitPlaneDecodeContext::default()
-    };
-    ctx.neighbor_significances.resize(
-        ctx.padded_width as usize * 10,
-        NeighborSignificances::default(),
-    );
-
-    let y = 3;
-    let idx = (y + COEFFICIENTS_PADDING as usize) * ctx.padded_width as usize
-        + COEFFICIENTS_PADDING as usize;
-    ctx.neighbor_significances[idx].set_top();
-    ctx.neighbor_significances[idx].set_bottom();
-
-    assert_eq!(ctx.neighborhood_significance_states_index(idx, y), 1 << 6);
-    ctx.style.vertically_causal_context = false;
-    assert_eq!(
-        ctx.neighborhood_significance_states_index(idx, y),
-        (1 << 6) | 1
-    );
-}
-
-#[test]
-fn packed_sign_context_matches_all_neighbor_combinations() {
-    // Center the target in a padded 3-column, 3-stripe block so its north
-    // and south neighbors can cross either stripe boundary.
-    for y in 4_u32..8 {
-        for mut pattern in 0_u32..81 {
-            let mut flags = [0_u32; 25];
-            let mut index = 0_usize;
-            for (x, row) in [(2, y - 1), (1, y), (3, y), (2, y + 1)] {
-                let state = pattern % 3;
-                pattern /= 3;
-                index = (index << 2) | state as usize;
-                if state != 0 {
-                    let i = (1 + row as usize / 4) * 5 + x;
-                    let mut own = flags[i];
-                    set_significant(&mut flags, &mut own, i, 5, 3 * (row % 4), state - 1);
-                    flags[i] = own;
-                }
-            }
-            assert_eq!(
-                sign_coding_label(flags[12], flags[11], flags[13], 3 * (y % 4)),
-                j2k_codec_math::classic::SIGN_CONTEXT_LOOKUP[index],
-                "row {y}, context index {index}"
-            );
-        }
-    }
-}
-
-#[test]
-fn packed_column_contexts_match_per_coefficient_contexts() {
-    // Random significance and sign patterns, including stripe edges, a short
-    // final stripe, and block borders, recorded through both bookkeeping
-    // schemes; every coefficient must then see identical contexts.
-    let mut seed = 0x2545_f491_u32;
-    let mut next = move || {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        seed
-    };
-    let _per_coefficient = PerCoefficient::force();
-    for (width, height) in [(1, 1), (3, 5), (7, 10), (9, 12), (16, 3)] {
-        for density in [3_u32, 8, 14] {
-            let mut ctx = BitPlaneDecodeContext::default();
-            let style = CodeBlockStyle::default();
-            ctx.reset_for_job(width, height, 0, 1, SubBandType::LowLow, &style, 8, true)
-                .expect("per-coefficient context");
-            let stride = ctx.padded_width as usize;
-            let mut flags = vec![0_u32; (height.div_ceil(4) as usize + 2) * stride];
-            let flag_index = |x: usize, y: usize| (y / 4 + 1) * stride + x + 1;
-            let coefficient_index = |x: usize, y: usize| (y + 1) * stride + x + 1;
-            for y in 0..height as usize {
-                for x in 0..width as usize {
-                    if next() % 16 >= density {
-                        continue;
-                    }
-                    let sign = next() & 1;
-                    let idx = coefficient_index(x, y);
-                    ctx.set_sign_index(idx, u8::from(sign != 0));
-                    ctx.set_significant_index(idx, y, stride);
-                    let index = flag_index(x, y);
-                    let mut own = flags[index];
-                    let row = u32::try_from(y % 4).expect("row below four");
-                    set_significant(&mut flags, &mut own, index, stride, 3 * row, sign);
-                    flags[index] = own;
-                }
-            }
-            for y in 0..height as usize {
-                for x in 0..width as usize {
-                    let (idx, index, row) = (
-                        coefficient_index(x, y),
-                        flag_index(x, y),
-                        u32::try_from(y % 4).expect("row below four"),
-                    );
-                    let word = flags[index];
-                    let neighbors = ctx.neighborhood_significance_states_index(idx, y);
-                    for sub_band_type in [
-                        SubBandType::LowLow,
-                        SubBandType::LowHigh,
-                        SubBandType::HighLow,
-                        SubBandType::HighHigh,
-                    ] {
-                        assert_eq!(
-                            zero_coding_label(zero_coding_table(sub_band_type), word, 3 * row),
-                            context_label_zero_coding_from_neighbors(neighbors, sub_band_type),
-                            "{width}x{height} ({x}, {y})"
-                        );
-                    }
-                    assert_eq!(
-                        sign_coding_label(word, flags[index - 1], flags[index + 1], 3 * row),
-                        context_label_sign_coding_index(idx, y, &ctx),
-                        "{width}x{height} ({x}, {y})"
-                    );
-                    assert_eq!((word >> (3 * row)) & SIGMA_NEIGHBOURS != 0, neighbors != 0);
-                    assert_eq!(
-                        (word >> (3 * row)) & SIGMA_THIS != 0,
-                        ctx.coefficient_states[idx].is_significant()
-                    );
-                }
-            }
-        }
     }
 }
 
@@ -747,11 +631,11 @@ fn random_subband_block(next: &mut impl FnMut() -> u32, len: u32) -> Vec<i32> {
         .collect()
 }
 
-/// Decode `passes` passes through the packed and the per-coefficient passes.
-fn decode_through_both_pass_families(
-    encoded: &bitplane_encode::EncodedCodeBlockWithSegments,
+/// Decode `passes` passes with the codec and with the plain reference.
+fn decode_with_codec_and_reference(
+    encoded: &bitplane_encode::EncodedPart1Block,
     (width, height): (u32, u32),
-    sub_band_type: SubBandType,
+    sub_band_kind: SubBandKind,
     passes: u8,
 ) -> (Vec<i64>, Vec<i64>) {
     let style = CodeBlockStyle::default();
@@ -759,63 +643,60 @@ fn decode_through_both_pass_families(
         .segments
         .iter()
         .map(|segment| J2kCodeBlockSegment {
-            data_offset: segment.data_offset,
-            data_length: segment.data_length,
-            start_coding_pass: segment.start_coding_pass,
-            end_coding_pass: segment.end_coding_pass.min(passes),
-            use_arithmetic: segment.use_arithmetic,
+            data_offset: segment.byte_offset,
+            data_length: segment.byte_count,
+            start_coding_pass: segment.first_pass,
+            end_coding_pass: segment.end_pass.min(passes),
+            use_arithmetic: segment.arithmetic_coded,
         })
         .collect::<Vec<_>>();
-    let mut packed = BitPlaneDecodeContext::default();
+    let mut workspace = ClassicBlockWorkspace::default();
     decode_code_block_segments_validated(
-        &encoded.data,
+        &encoded.bytes,
         &segments,
         width,
         height,
-        encoded.num_zero_bitplanes,
+        encoded.zero_bit_planes,
         passes,
         10,
-        sub_band_type,
+        sub_band_kind,
         &style,
         true,
-        &mut packed,
+        &mut workspace,
     )
-    .expect("packed decode");
-    assert!(packed.uses_packed_columns());
+    .expect("codec decode");
+    let decoded = workspace
+        .coefficients_for_test()
+        .iter()
+        .map(SignMagnitude::get_i64)
+        .collect();
 
-    let _per_coefficient = PerCoefficient::force();
-    let mut per_coefficient = BitPlaneDecodeContext::default();
-    per_coefficient
-        .reset_for_job(
-            width,
-            height,
-            encoded.num_zero_bitplanes,
-            passes,
-            sub_band_type,
-            &style,
-            10,
-            true,
-        )
-        .expect("per-coefficient context");
-    decode_code_block_segments_inner(
-        &encoded.data,
-        &segments,
-        passes,
-        &mut per_coefficient,
-        &mut NoJ2kDecodeStats,
-    )
-    .expect("per-coefficient decode");
-
-    let rows = |ctx: &BitPlaneDecodeContext| {
-        ctx.coefficient_rows()
-            .flat_map(|row| row.iter().map(Coefficient::get_i64))
-            .collect::<Vec<_>>()
+    let orientation = match sub_band_kind {
+        SubBandKind::LL => Orientation::LL,
+        SubBandKind::HL => Orientation::HL,
+        SubBandKind::LH => Orientation::LH,
+        SubBandKind::HH => Orientation::HH,
     };
-    (rows(&packed), rows(&per_coefficient))
+    let model = reference::decode(
+        width as usize,
+        height as usize,
+        orientation,
+        Style::default(),
+        u32::from(10 - encoded.zero_bit_planes),
+        u32::from(passes),
+        &[(&encoded.bytes, u32::from(encoded.pass_count))],
+    );
+    let expected = model
+        .magnitude
+        .iter()
+        .zip(model.negative())
+        .map(|(&magnitude, &negative)| coefficient(magnitude, u8::from(negative)).get_i64())
+        .collect();
+    (decoded, expected)
 }
 
 #[test]
-fn packed_and_per_coefficient_passes_decode_identically() {
+fn every_truncation_point_decodes_as_in_the_reference() {
     let mut seed = 0x9e37_79b9_u32;
     let mut next = move || {
         seed ^= seed << 13;
@@ -824,108 +705,37 @@ fn packed_and_per_coefficient_passes_decode_identically() {
         seed
     };
     for (width, height) in [(1_u32, 1_u32), (4, 4), (5, 7), (13, 9), (32, 17), (64, 64)] {
-        for sub_band_type in [
-            SubBandType::LowLow,
-            SubBandType::HighLow,
-            SubBandType::HighHigh,
-        ] {
+        for sub_band_kind in [SubBandKind::LL, SubBandKind::HL, SubBandKind::HH] {
             let coefficients = random_subband_block(&mut next, width * height);
             let encoded = bitplane_encode::encode_code_block_segments_with_style(
                 &coefficients,
                 width,
                 height,
-                sub_band_type,
+                sub_band_kind,
                 10,
                 CodeBlockStyle::default(),
             );
-            // Every truncation point, so each pass family's state after a
-            // partial bitplane is compared too.
-            for passes in 1..=encoded.num_coding_passes {
-                let (packed, per_coefficient) = decode_through_both_pass_families(
+            // Every truncation point, so the state after a partial bit-plane
+            // is compared too.
+            for passes in 1..=encoded.pass_count {
+                let (decoded, expected) = decode_with_codec_and_reference(
                     &encoded,
                     (width, height),
-                    sub_band_type,
+                    sub_band_kind,
                     passes,
                 );
                 assert_eq!(
-                    packed, per_coefficient,
+                    decoded, expected,
                     "{width}x{height} {passes}/{} passes",
-                    encoded.num_coding_passes
+                    encoded.pass_count
                 );
-                if passes == encoded.num_coding_passes {
+                if passes == encoded.pass_count {
                     let expected = coefficients.iter().map(|&value| i64::from(value));
-                    assert!(packed.iter().copied().eq(expected));
+                    assert!(decoded.iter().copied().eq(expected));
                 }
             }
         }
     }
-}
-
-#[test]
-fn refined_magnitude_context_does_not_require_neighbor_state() {
-    let state = SIGNIFICANCE_MASK | HAS_MAGNITUDE_REFINEMENT_MASK;
-
-    assert_eq!(
-        context_label_magnitude_refinement_coding_from_state_lazy(state, || {
-            panic!("refined magnitude context should not inspect neighbors")
-        }),
-        16
-    );
-}
-
-#[test]
-fn first_magnitude_context_uses_neighbor_presence() {
-    assert_eq!(
-        context_label_magnitude_refinement_coding_from_state_lazy(SIGNIFICANCE_MASK, || 0),
-        14
-    );
-    assert_eq!(
-        context_label_magnitude_refinement_coding_from_state_lazy(SIGNIFICANCE_MASK, || 1),
-        15
-    );
-}
-
-#[test]
-fn scan_unit_masks_track_significance_and_current_bitplane_zero_coding() {
-    let _per_coefficient = PerCoefficient::force();
-    let mut ctx = BitPlaneDecodeContext::default();
-    let style = CodeBlockStyle::default();
-    ctx.reset_for_job(5, 6, 0, 4, SubBandType::LowLow, &style, 8, true)
-        .expect("reset context");
-
-    let padded_width = ctx.padded_width as usize;
-    let y = 4usize;
-    let x = 3usize;
-    let idx =
-        (y + COEFFICIENTS_PADDING as usize) * padded_width + x + COEFFICIENTS_PADDING as usize;
-    let scan_unit = (y >> 2) * ctx.width as usize + x;
-    let bit = 1u8 << (y & 3);
-
-    ctx.set_significant_index(idx, y, padded_width);
-    ctx.set_zero_coding_index(idx, y, padded_width);
-
-    assert_eq!(ctx.significant_scan_masks[scan_unit], bit);
-    assert_eq!(ctx.zero_coding_scan_masks[scan_unit], bit);
-
-    ctx.reset_for_next_bitplane();
-
-    assert_eq!(ctx.significant_scan_masks[scan_unit], bit);
-    assert_eq!(ctx.zero_coding_scan_masks[scan_unit], 0);
-    assert_ne!(
-        ctx.coefficient_states[idx].0 & HAS_ZERO_CODING_MASK,
-        0,
-        "normal arithmetic mode uses the reset scan mask as its transient source of truth"
-    );
-
-    let bypass_style = CodeBlockStyle {
-        selective_arithmetic_coding_bypass: true,
-        ..CodeBlockStyle::default()
-    };
-    ctx.reset_for_job(5, 6, 0, 4, SubBandType::LowLow, &bypass_style, 8, true)
-        .expect("reset bypass context");
-    ctx.set_zero_coding_index(idx, y, padded_width);
-    ctx.reset_for_next_bitplane();
-    assert_eq!(ctx.coefficient_states[idx].0 & HAS_ZERO_CODING_MASK, 0);
 }
 
 #[test]
@@ -940,15 +750,12 @@ fn classic_selective_bypass_round_trips_padded_rgb8_cb_block() {
             coefficients[y * 8 + x] = i32::from(pixels[src + 2]) - i32::from(pixels[src + 1]);
         }
     }
-    let style = CodeBlockStyle {
-        selective_arithmetic_coding_bypass: true,
-        ..CodeBlockStyle::default()
-    };
+    let style = CodeBlockStyle::BYPASS;
     let encoded = bitplane_encode::encode_code_block_segments_with_style(
         &coefficients,
         8,
         8,
-        SubBandType::LowLow,
+        SubBandKind::LL,
         9,
         style,
     );
@@ -956,24 +763,24 @@ fn classic_selective_bypass_round_trips_padded_rgb8_cb_block() {
         .segments
         .iter()
         .map(|segment| J2kCodeBlockSegment {
-            data_offset: segment.data_offset,
-            data_length: segment.data_length,
-            start_coding_pass: segment.start_coding_pass,
-            end_coding_pass: segment.end_coding_pass,
-            use_arithmetic: segment.use_arithmetic,
+            data_offset: segment.byte_offset,
+            data_length: segment.byte_count,
+            start_coding_pass: segment.first_pass,
+            end_coding_pass: segment.end_pass,
+            use_arithmetic: segment.arithmetic_coded,
         })
         .collect::<Vec<_>>();
-    let mut ctx = BitPlaneDecodeContext::default();
+    let mut ctx = ClassicBlockWorkspace::default();
 
     decode_code_block_segments_validated(
-        &encoded.data,
+        &encoded.bytes,
         &segments,
         8,
         8,
-        encoded.num_zero_bitplanes,
-        encoded.num_coding_passes,
+        encoded.zero_bit_planes,
+        encoded.pass_count,
         9,
-        SubBandType::LowLow,
+        SubBandKind::LL,
         &style,
         true,
         &mut ctx,
@@ -981,88 +788,34 @@ fn classic_selective_bypass_round_trips_padded_rgb8_cb_block() {
     .expect("decode selective-bypass Cb code block");
 
     let decoded = ctx
-        .coefficient_rows()
-        .flat_map(|row| row.iter().map(Coefficient::get))
+        .coefficients_for_test()
+        .iter()
+        .map(as_i32)
         .collect::<Vec<_>>();
     assert_eq!(decoded, coefficients);
-}
-
-#[test]
-fn cleanup_candidate_mask_excludes_significant_and_zero_coded_coefficients() {
-    let _per_coefficient = PerCoefficient::force();
-    let mut ctx = BitPlaneDecodeContext::default();
-    let style = CodeBlockStyle::default();
-    ctx.reset_for_job(5, 6, 0, 4, SubBandType::LowLow, &style, 8, true)
-        .expect("reset context");
-
-    let padded_width = ctx.padded_width as usize;
-    let significant_idx =
-        (1 + COEFFICIENTS_PADDING as usize) * padded_width + COEFFICIENTS_PADDING as usize + 2;
-    let zero_coded_idx =
-        (3 + COEFFICIENTS_PADDING as usize) * padded_width + COEFFICIENTS_PADDING as usize + 2;
-    let scan_unit = 2;
-
-    ctx.set_significant_index(significant_idx, 1, padded_width);
-    ctx.set_zero_coding_index(zero_coded_idx, 3, padded_width);
-
-    assert_eq!(cleanup_candidate_scan_mask(&ctx, scan_unit, 4), 0b0101);
-    assert_eq!(cleanup_candidate_scan_mask(&ctx, scan_unit, 2), 0b0001);
-}
-
-#[test]
-fn cleanup_run_length_rejects_a_zero_coded_coefficient_without_significant_neighbors() {
-    let _per_coefficient = PerCoefficient::force();
-    let mut ctx = BitPlaneDecodeContext::default();
-    let style = CodeBlockStyle::default();
-    ctx.reset_for_job(1, 4, 0, 4, SubBandType::LowLow, &style, 8, true)
-        .expect("reset context");
-
-    let padded_width = ctx.padded_width as usize;
-    let top_idx = COEFFICIENTS_PADDING as usize * padded_width + COEFFICIENTS_PADDING as usize;
-    ctx.set_zero_coding_index(top_idx + padded_width, 1, padded_width);
-
-    assert!(!cleanup_run_length_candidate(
-        &ctx,
-        top_idx,
-        padded_width,
-        0
-    ));
 }
 
 #[test]
 fn classic_bitplane_round_trips_subband_and_style_matrix() {
     let styles = [
         CodeBlockStyle::default(),
-        CodeBlockStyle {
-            selective_arithmetic_coding_bypass: true,
-            ..CodeBlockStyle::default()
-        },
-        CodeBlockStyle {
-            termination_on_each_pass: true,
-            reset_context_probabilities: true,
-            ..CodeBlockStyle::default()
-        },
-        CodeBlockStyle {
-            segmentation_symbols: true,
-            ..CodeBlockStyle::default()
-        },
-        CodeBlockStyle {
-            vertically_causal_context: true,
-            ..CodeBlockStyle::default()
-        },
+        CodeBlockStyle::BYPASS,
+        CodeBlockStyle::TERMINATE_EACH_PASS | CodeBlockStyle::RESET,
+        CodeBlockStyle::SEGMENTATION_SYMBOLS,
+        CodeBlockStyle::VERTICALLY_CAUSAL,
     ];
     let subbands = [
-        SubBandType::LowLow,
-        SubBandType::LowHigh,
-        SubBandType::HighLow,
-        SubBandType::HighHigh,
+        SubBandKind::LL,
+        SubBandKind::LH,
+        SubBandKind::HL,
+        SubBandKind::HH,
     ];
 
     for (style_idx, style) in styles.into_iter().enumerate() {
-        for (subband_idx, sub_band_type) in subbands.into_iter().enumerate() {
+        for (subband_idx, sub_band_kind) in subbands.into_iter().enumerate() {
             assert_code_block_round_trip(
                 style,
-                sub_band_type,
+                sub_band_kind,
                 32,
                 19,
                 0x4a32_1000
@@ -1070,21 +823,5 @@ fn classic_bitplane_round_trips_subband_and_style_matrix() {
                     + u32::try_from(subband_idx).expect("subband index fits u32"),
             );
         }
-    }
-}
-
-/// Decodes on this thread use the per-coefficient passes while it lives.
-struct PerCoefficient;
-
-impl PerCoefficient {
-    fn force() -> Self {
-        super::state::FORCE_PER_COEFFICIENT.set(true);
-        Self
-    }
-}
-
-impl Drop for PerCoefficient {
-    fn drop(&mut self) {
-        super::state::FORCE_PER_COEFFICIENT.set(false);
     }
 }

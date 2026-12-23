@@ -5,11 +5,12 @@ use super::{
     classic_decode_job_parameters, collect_classic_code_block_data,
     decode_j2k_code_block_scalar_with_workspace,
     decode_j2k_code_block_scalar_with_workspace_midpoint, ht_block_decode,
-    ht_code_block_has_decodable_passes, sub_band_decode_parameters, CodeBlock, ComponentInfo,
-    CpuDecodeParallelism, DecodeAllocationBudget, DecodingError, DecompositionStorage, Header,
+    ht_code_block_has_decodable_passes, sub_band_decode_parameters, CodeBlockRecord,
+    ComponentParameters, CpuDecodeParallelism, DecodeAllocationBudget, DecodingError,
     HtCodeBlockBatchJob, HtCodeBlockDecodeJob, HtCodeBlockDecoder, HtSubBandDecodeJob,
     J2kCodeBlockBatchJob, J2kCodeBlockDecodeJob, J2kCodeBlockDecodeWorkspace, J2kSubBandDecodeJob,
-    Result, SubBand, SubBandDecodeParameters, Tile, TileDecodeContext, Vec, MAX_BITPLANE_COUNT,
+    MainHeader, Result, SubBandDecodeParameters, SubBandRecord, TileRecords, TileToDecode,
+    TileWorkspace, Vec, MAX_BITPLANE_COUNT,
 };
 
 use core::ops::Range;
@@ -43,7 +44,8 @@ use self::ht::{decode_sub_band_ht_blocks, decode_sub_band_ht_blocks_i64};
 use self::parallel::{copy_decoded_classic_blocks_to_sub_band, copy_decoded_ht_blocks_to_sub_band};
 #[cfg(all(test, feature = "parallel"))]
 pub(super) use self::parallel::{
-    copy_decoded_classic_blocks_to_sub_band, copy_decoded_ht_blocks_to_sub_band, DecodedBlock,
+    copy_decoded_classic_blocks_to_sub_band, copy_decoded_ht_blocks_to_sub_band,
+    DecodedBlockToPlace,
 };
 #[cfg(feature = "parallel")]
 use self::parallel::{
@@ -68,11 +70,11 @@ pub(in crate::j2c::decode) use self::tile_parallel::{
     reason = "this codec boundary keeps geometry, state buffers, and validated options explicit without allocation or indirection"
 )]
 pub(crate) fn decode_component_tile_bit_planes<'a>(
-    tile: &Tile<'a>,
+    tile: &TileToDecode<'a>,
     components: Range<usize>,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'a>,
-    header: &Header<'_>,
+    workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'a>,
+    main_header: &MainHeader<'_>,
     ht_decoder: &mut Option<&mut dyn HtCodeBlockDecoder>,
     cpu_decode_parallelism: CpuDecodeParallelism,
     profile_enabled: bool,
@@ -81,9 +83,9 @@ pub(crate) fn decode_component_tile_bit_planes<'a>(
     let cpu_decode_parallelism = match tile_parallel::plan_tile_route(
         tile,
         components.clone(),
-        tile_ctx,
-        storage,
-        header,
+        workspace,
+        records,
+        main_header,
         ht_decoder,
         cpu_decode_parallelism,
     ) {
@@ -95,37 +97,35 @@ pub(crate) fn decode_component_tile_bit_planes<'a>(
             // and workers can fail in any order. Retry serially to preserve
             // the serial error. Skipped blocks need zeros after partial writes.
             // Storage holds either this component or the whole active tile.
-            storage.coefficients.fill(0.0);
-            storage.coefficients_i64.fill(0);
-            storage.stale_coefficients = false;
+            records.coefficients_f32.fill(0.0);
+            records.coefficients_i64.fill(0);
+            records.stale_coefficients = false;
             CpuDecodeParallelism::Serial
         }
     };
-    if core::mem::take(&mut storage.stale_coefficients) {
-        storage.coefficients.fill(0.0);
-        storage.coefficients_i64.fill(0);
+    if core::mem::take(&mut records.stale_coefficients) {
+        records.coefficients_f32.fill(0.0);
+        records.coefficients_i64.fill(0);
     }
 
-    let component_infos = tile
-        .component_infos
+    let component_list = tile
+        .components
         .get(components.clone())
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-    for (tile_decompositions_idx, component_info) in components.zip(component_infos) {
-        // Only decode the resolution levels we actually care about.
-        for resolution in
-            0..component_info.num_resolution_levels() - header.skipped_resolution_levels
-        {
-            let tile_composition = &storage.tile_decompositions[tile_decompositions_idx];
-            let sub_band_iter = tile_composition.sub_band_iter(resolution, &storage.decompositions);
-
-            for sub_band_idx in sub_band_iter {
+    for (component, component_parameters) in components.zip(component_list) {
+        // The finest levels aren't needed for an image of reduced size.
+        let needed = component_parameters.resolution_levels() - main_header.omitted_resolutions;
+        for resolution in 0..needed {
+            let sub_bands = records.tile_components[component]
+                .sub_bands_added(resolution, &records.decomposition_levels);
+            for sub_band_index in sub_bands {
                 decode_sub_band_bitplanes(
-                    sub_band_idx,
+                    sub_band_index,
                     resolution,
-                    component_info,
-                    tile_ctx,
-                    storage,
-                    header,
+                    component_parameters,
+                    workspace,
+                    records,
+                    main_header,
                     ht_decoder,
                     cpu_decode_parallelism,
                     profile_enabled,
@@ -142,58 +142,58 @@ pub(crate) fn decode_component_tile_bit_planes<'a>(
     reason = "this codec boundary keeps geometry, state buffers, and validated options explicit without allocation or indirection"
 )]
 pub(super) fn decode_sub_band_bitplanes(
-    sub_band_idx: usize,
+    sub_band_index: usize,
     resolution: u8,
-    component_info: &ComponentInfo,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'_>,
-    header: &Header<'_>,
+    component: &ComponentParameters,
+    workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'_>,
+    main_header: &MainHeader<'_>,
     ht_decoder: &mut Option<&mut dyn HtCodeBlockDecoder>,
     cpu_decode_parallelism: CpuDecodeParallelism,
     profile_enabled: bool,
 ) -> Result<()> {
-    tile_ctx.operation_control.check()?;
-    let sub_band = storage.sub_bands[sub_band_idx].clone();
+    workspace.operation_control.check()?;
+    let sub_band = records.sub_bands[sub_band_index].clone();
     let SubBandDecodeParameters {
         dequantization_step,
         irreversible_midpoint,
         num_bitplanes,
-    } = sub_band_decode_parameters(&sub_band, resolution, component_info)?;
-    let style = component_info.coding_style.parameters.code_block_style;
+    } = sub_band_decode_parameters(&sub_band, resolution, component)?;
+    let style = component.coding.parameters.code_block_style;
 
-    if style.allows_mixed_block_coding() {
+    if style.mixed() {
         decode_sub_band_classic_blocks(
-            sub_band_idx,
+            sub_band_index,
             &sub_band,
-            component_info,
-            tile_ctx,
-            storage,
-            header,
+            component,
+            workspace,
+            records,
+            main_header,
             ht_decoder,
             cpu_decode_parallelism,
             num_bitplanes,
             dequantization_step,
             irreversible_midpoint,
         )?;
-        if storage.exact_integer_decode {
+        if records.decodes_integers {
             return decode_sub_band_ht_blocks_i64(
-                sub_band_idx,
+                sub_band_index,
                 &sub_band,
-                component_info,
-                tile_ctx,
-                storage,
-                header,
+                component,
+                workspace,
+                records,
+                main_header,
                 num_bitplanes,
                 profile_enabled,
             );
         }
         return decode_sub_band_ht_blocks(
-            sub_band_idx,
+            sub_band_index,
             &sub_band,
-            component_info,
-            tile_ctx,
-            storage,
-            header,
+            component,
+            workspace,
+            records,
+            main_header,
             ht_decoder,
             cpu_decode_parallelism,
             num_bitplanes,
@@ -203,27 +203,27 @@ pub(super) fn decode_sub_band_bitplanes(
         );
     }
 
-    if style.uses_high_throughput_block_coding() {
-        if storage.exact_integer_decode {
+    if style.high_throughput() {
+        if records.decodes_integers {
             decode_sub_band_ht_blocks_i64(
-                sub_band_idx,
+                sub_band_index,
                 &sub_band,
-                component_info,
-                tile_ctx,
-                storage,
-                header,
+                component,
+                workspace,
+                records,
+                main_header,
                 num_bitplanes,
                 profile_enabled,
             )?;
             return Ok(());
         }
         decode_sub_band_ht_blocks(
-            sub_band_idx,
+            sub_band_index,
             &sub_band,
-            component_info,
-            tile_ctx,
-            storage,
-            header,
+            component,
+            workspace,
+            records,
+            main_header,
             ht_decoder,
             cpu_decode_parallelism,
             num_bitplanes,
@@ -234,12 +234,12 @@ pub(super) fn decode_sub_band_bitplanes(
         return Ok(());
     }
     decode_sub_band_classic_blocks(
-        sub_band_idx,
+        sub_band_index,
         &sub_band,
-        component_info,
-        tile_ctx,
-        storage,
-        header,
+        component,
+        workspace,
+        records,
+        main_header,
         ht_decoder,
         cpu_decode_parallelism,
         num_bitplanes,
@@ -249,13 +249,16 @@ pub(super) fn decode_sub_band_bitplanes(
 }
 
 /// Where `code_block` lands in `sub_band`'s stored rectangle.
-pub(super) fn stored_placement(code_block: &CodeBlock, sub_band: &SubBand) -> BlockPlacement {
-    BlockPlacement::new(code_block.rect, sub_band.storage_rect)
+pub(super) fn stored_placement(
+    code_block: &CodeBlockRecord,
+    sub_band: &SubBandRecord,
+) -> BlockPlacement {
+    BlockPlacement::new(code_block.area, sub_band.stored_area)
 }
 
 /// Before the serial Tier-1 writes `placement` into `sub_band`'s band in a
 /// band decode that left the band unzeroed: zero the band's columns between
-/// the `written` ones (see [`DecompositionStorage::tier1_band_columns`],
+/// the `written` ones (see [`TileRecords::tier1_band_columns`],
 /// passed with its `coefficients`) and the block's first. A column a block
 /// writes was zeroed or written by no earlier block, so the block's samples
 /// are final, and once the band decode zeroes the columns after the last,
@@ -264,7 +267,7 @@ pub(super) fn stored_placement(code_block: &CodeBlock, sub_band: &SubBand) -> Bl
 pub(super) fn cover_band_block(
     coefficients: &mut [f32],
     written: &mut Option<u32>,
-    sub_band: &SubBand,
+    sub_band: &SubBandRecord,
     placement: BlockPlacement,
 ) -> Result<()> {
     let Some(columns) = *written else {
@@ -273,7 +276,7 @@ pub(super) fn cover_band_block(
     if placement.width == 0 || placement.height == 0 {
         return Ok(());
     }
-    let rows = sub_band.storage_rect.height();
+    let rows = sub_band.stored_area.height();
     if placement.target_y != 0 || placement.height != rows {
         return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
@@ -282,7 +285,7 @@ pub(super) fn cover_band_block(
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
     zero_columns(
         store,
-        sub_band.storage_rect.width() as usize,
+        sub_band.stored_area.width() as usize,
         rows as usize,
         columns as usize..placement.target_x.max(columns) as usize,
     )?;
@@ -297,26 +300,26 @@ pub(super) fn cover_band_block(
 /// Code-blocks are built in row order within each precinct. A banded Tier-1
 /// decode visits only the row it is decoding; whole-window paths visit all.
 pub(in crate::j2c::decode) fn tier1_code_blocks(
-    blocks: &[CodeBlock],
+    blocks: &[CodeBlockRecord],
     band_y0: Option<u32>,
-) -> &[CodeBlock] {
+) -> &[CodeBlockRecord] {
     let Some(band_y0) = band_y0 else {
         return blocks;
     };
-    let start = blocks.partition_point(|block| block.rect.y0 < band_y0);
-    let end = blocks.partition_point(|block| block.rect.y0 <= band_y0);
+    let start = blocks.partition_point(|block| block.area.y.start() < band_y0);
+    let end = blocks.partition_point(|block| block.area.y.start() <= band_y0);
     &blocks[start..end]
 }
 
 pub(super) fn code_block_required_by_index(
-    storage: &DecompositionStorage<'_>,
-    sub_band_idx: usize,
-    code_block: &CodeBlock,
+    records: &TileRecords<'_>,
+    sub_band_index: usize,
+    code_block: &CodeBlockRecord,
 ) -> bool {
-    storage
-        .roi_plan
+    records
+        .region_plan
         .as_ref()
-        .is_none_or(|plan| plan.code_block_required(sub_band_idx, code_block.rect))
+        .is_none_or(|plan| plan.code_block_required(sub_band_index, code_block.area))
 }
 
 pub(crate) fn should_decode_classic_sub_band_in_parallel(

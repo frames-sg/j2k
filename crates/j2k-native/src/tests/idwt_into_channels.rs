@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! A region decode that one tile covers writes the last IDWT level into the
-//! padding of each `channel_data` plane and compacts it there. That must
+//! padding of each `component_planes` plane and compacts it there. That must
 //! match keeping the level in its own window and copying it in `store`, bit
 //! for bit, for component planes and for packed integer output.
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    bail, checked_decode_byte_len3, internal_j2k_code_block_style, internal_j2k_sub_band_type, j2c,
+    checked_decode_byte_len3, internal_j2k_code_block_style, internal_j2k_sub_band_type, j2c,
     EncodedHtJ2kCodeBlock, EncodedJ2kCodeBlock, HtCleanupEncodeDistribution, J2kCodeBlockSegment,
     J2kCodeBlockStyle, J2kForwardDwt53Level, J2kForwardDwt53Output, J2kForwardDwt97Level,
     J2kForwardDwt97Output, J2kPacketizationEncodeJob, J2kSubBandType, J2kTier1TokenSegment, Result,
@@ -24,7 +24,7 @@ impl HtCodeBlockEncodeWorkspace {
     /// allocated within the codec's host-memory constraints.
     pub fn try_new() -> EncodeResult<Self> {
         Ok(Self {
-            inner: j2c::ht_block_encode::HtEncodeWorkspace::try_new()?,
+            inner: j2c::ht_block_encode::HtEncodeWorkspace::new(),
         })
     }
 }
@@ -35,17 +35,17 @@ pub fn encode_j2k_code_block_scalar_with_style(
     coefficients: &[i32],
     width: u32,
     height: u32,
-    sub_band_type: J2kSubBandType,
+    sub_band_kind: J2kSubBandType,
     total_bitplanes: u8,
     style: J2kCodeBlockStyle,
 ) -> EncodeResult<EncodedJ2kCodeBlock> {
-    let encoded = j2c::bitplane_encode::try_encode_code_block_segments_with_style(
+    let encoded = j2c::bitplane_encode::try_encode_code_block_segments(
         coefficients,
         width,
         height,
-        internal_j2k_sub_band_type(sub_band_type),
+        internal_j2k_sub_band_type(sub_band_kind),
         total_bitplanes,
-        &internal_j2k_code_block_style(style),
+        internal_j2k_code_block_style(style),
     )?;
     try_encoded_j2k_code_block_from_internal(encoded)
 }
@@ -60,19 +60,19 @@ pub fn pack_j2k_code_block_scalar_from_tier1_tokens(
     token_bytes: &[u8],
     token_segments: &[J2kTier1TokenSegment],
     number_of_coding_passes: u8,
-    missing_bit_planes: u8,
+    zero_bit_planes: u8,
 ) -> EncodeResult<EncodedJ2kCodeBlock> {
     let encoded = j2c::bitplane_encode::try_pack_classic_selective_bypass_tier1_tokens(
         token_bytes,
         token_segments,
         number_of_coding_passes,
-        missing_bit_planes,
+        zero_bit_planes,
     )?;
     try_encoded_j2k_code_block_from_internal(encoded)
 }
 
 fn try_encoded_j2k_code_block_from_internal(
-    encoded: j2c::bitplane_encode::EncodedCodeBlockWithSegments,
+    encoded: j2c::bitplane_encode::EncodedPart1Block,
 ) -> EncodeResult<EncodedJ2kCodeBlock> {
     let mut segments = j2c::encode::allocation::try_untracked_vec(
         encoded.segments.len(),
@@ -80,19 +80,19 @@ fn try_encoded_j2k_code_block_from_internal(
     )?;
     for segment in encoded.segments {
         segments.push(J2kCodeBlockSegment {
-            data_offset: segment.data_offset,
-            data_length: segment.data_length,
-            start_coding_pass: segment.start_coding_pass,
-            end_coding_pass: segment.end_coding_pass,
-            use_arithmetic: segment.use_arithmetic,
+            data_offset: segment.byte_offset,
+            data_length: segment.byte_count,
+            start_coding_pass: segment.first_pass,
+            end_coding_pass: segment.end_pass,
+            use_arithmetic: segment.arithmetic_coded,
         });
     }
 
     Ok(EncodedJ2kCodeBlock {
-        data: encoded.data,
+        data: encoded.bytes,
         segments,
-        number_of_coding_passes: encoded.num_coding_passes,
-        missing_bit_planes: encoded.num_zero_bitplanes,
+        number_of_coding_passes: encoded.pass_count,
+        missing_bit_planes: encoded.zero_bit_planes,
     })
 }
 
@@ -107,11 +107,11 @@ pub fn encode_ht_code_block_scalar(
     let encoded =
         j2c::ht_block_encode::try_encode_code_block(coefficients, width, height, total_bitplanes)?;
     Ok(EncodedHtJ2kCodeBlock {
-        data: encoded.data,
-        cleanup_length: encoded.ht_cleanup_length,
-        refinement_length: encoded.ht_refinement_length,
-        num_coding_passes: encoded.num_coding_passes,
-        num_zero_bitplanes: encoded.num_zero_bitplanes,
+        data: encoded.bytes,
+        cleanup_length: encoded.ht_lengths.cleanup,
+        refinement_length: encoded.ht_lengths.refinement,
+        num_coding_passes: encoded.pass_count,
+        num_zero_bitplanes: encoded.zero_bit_planes,
     })
 }
 
@@ -157,14 +157,14 @@ pub fn encode_ht_code_block_scalar_with_passes_and_workspace(
 }
 
 fn encoded_ht_code_block_from_internal(
-    encoded: j2c::bitplane_encode::EncodedCodeBlock,
+    encoded: j2c::bitplane_encode::EncodedBlock,
 ) -> EncodedHtJ2kCodeBlock {
     EncodedHtJ2kCodeBlock {
-        data: encoded.data,
-        cleanup_length: encoded.ht_cleanup_length,
-        refinement_length: encoded.ht_refinement_length,
-        num_coding_passes: encoded.num_coding_passes,
-        num_zero_bitplanes: encoded.num_zero_bitplanes,
+        data: encoded.bytes,
+        cleanup_length: encoded.ht_lengths.cleanup,
+        refinement_length: encoded.ht_lengths.refinement,
+        num_coding_passes: encoded.pass_count,
+        num_zero_bitplanes: encoded.zero_bit_planes,
     }
 }
 
@@ -194,9 +194,9 @@ pub fn forward_dwt53_reference(
     samples: &[f32],
     width: u32,
     height: u32,
-    num_levels: u8,
+    level_count: u8,
 ) -> EncodeResult<J2kForwardDwt53Output> {
-    let decomposition = j2c::fdwt::try_forward_dwt(samples, width, height, num_levels, true)?;
+    let decomposition = j2c::fdwt::try_forward_dwt(samples, width, height, level_count, true)?;
     try_public_dwt_output::<Dwt53OutputAdapter>(decomposition)
 }
 
@@ -215,9 +215,9 @@ pub fn forward_dwt97_reference(
     samples: &[f32],
     width: u32,
     height: u32,
-    num_levels: u8,
+    level_count: u8,
 ) -> EncodeResult<J2kForwardDwt97Output> {
-    let decomposition = j2c::fdwt::try_forward_dwt(samples, width, height, num_levels, false)?;
+    let decomposition = j2c::fdwt::try_forward_dwt(samples, width, height, level_count, false)?;
     try_public_dwt_output::<Dwt97OutputAdapter>(decomposition)
 }
 
@@ -225,7 +225,7 @@ trait PublicDwtOutputAdapter {
     type Level;
     type Output;
 
-    fn level(level: j2c::fdwt::DwtLevel) -> Self::Level;
+    fn level(level: j2c::fdwt::SeparateLevel) -> Self::Level;
     fn output(
         ll: Vec<f32>,
         ll_width: u32,
@@ -242,17 +242,17 @@ macro_rules! impl_public_dwt_adapter {
             type Level = $level;
             type Output = $output;
 
-            fn level(level: j2c::fdwt::DwtLevel) -> Self::Level {
+            fn level(level: j2c::fdwt::SeparateLevel) -> Self::Level {
                 $level {
                     hl: level.hl,
                     lh: level.lh,
                     hh: level.hh,
-                    width: level.low_width + level.high_width,
-                    height: level.low_height + level.high_height,
-                    low_width: level.low_width,
-                    low_height: level.low_height,
-                    high_width: level.high_width,
-                    high_height: level.high_height,
+                    width: level.low.width + level.high.width,
+                    height: level.low.height + level.high.height,
+                    low_width: level.low.width,
+                    low_height: level.low.height,
+                    high_width: level.high.width,
+                    high_height: level.high.height,
                 }
             }
 
@@ -285,7 +285,7 @@ impl_public_dwt_adapter!(
 );
 
 fn try_public_dwt_output<A: PublicDwtOutputAdapter>(
-    decomposition: j2c::fdwt::DwtDecomposition,
+    decomposition: j2c::fdwt::SeparateSubBands,
 ) -> EncodeResult<A::Output> {
     let level_count = decomposition.levels.len();
     let requested_bytes = level_count
@@ -303,8 +303,8 @@ fn try_public_dwt_output<A: PublicDwtOutputAdapter>(
     levels.extend(decomposition.levels.into_iter().map(A::level));
     Ok(A::output(
         decomposition.ll,
-        decomposition.ll_width,
-        decomposition.ll_height,
+        decomposition.ll_size.width,
+        decomposition.ll_size.height,
         levels,
     ))
 }
@@ -344,7 +344,7 @@ pub fn quantize_subband_reference(
     range_bits: u8,
     reversible: bool,
 ) -> Vec<i32> {
-    let step = j2c::quantize::QuantStepSize {
+    let step = j2c::quantize::ComputedStepSize {
         exponent: step_exponent,
         mantissa: step_mantissa,
     };
@@ -355,7 +355,7 @@ pub fn quantize_subband_reference(
 ///
 /// Quantizes `coefficients` using the reversible (lossless) integer path of
 /// the native CPU quantizer.  `step_exponent` and `step_mantissa` encode the
-/// JPEG 2000 `QuantStepSize` for the sub-band; `range_bits` is the nominal
+/// JPEG 2000 `ComputedStepSize` for the sub-band; `range_bits` is the nominal
 /// bit depth for the sub-band.  When `reversible` is `true` the step-size
 /// parameters are ignored and each coefficient is rounded to the nearest
 /// integer.
@@ -379,7 +379,7 @@ pub fn quantize_reversible_reference(
 
 fn checked_deinterleave_reference_bytes_per_sample(bit_depth: u8) -> Result<usize> {
     if bit_depth == 0 || bit_depth > MAX_DEINTERLEAVE_REFERENCE_BIT_DEPTH {
-        bail!(ValidationError::InvalidComponentMetadata);
+        return Err(ValidationError::InvalidComponentMetadata.into());
     }
     Ok(usize::from(bit_depth).div_ceil(8).max(1))
 }
@@ -402,13 +402,13 @@ pub fn try_deinterleave_reference(
     signed: bool,
 ) -> Result<Vec<Vec<f32>>> {
     if num_components == 0 {
-        bail!(ValidationError::InvalidComponentMetadata);
+        return Err(ValidationError::InvalidComponentMetadata.into());
     }
     let bytes_per_sample = checked_deinterleave_reference_bytes_per_sample(bit_depth)?;
     let expected_len =
         checked_decode_byte_len3(num_pixels, usize::from(num_components), bytes_per_sample)?;
     if pixels.len() != expected_len {
-        bail!(ValidationError::InvalidComponentMetadata);
+        return Err(ValidationError::InvalidComponentMetadata.into());
     }
     j2c::encode::try_deinterleave_to_f32(
         pixels,

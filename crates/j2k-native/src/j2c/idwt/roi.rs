@@ -3,23 +3,21 @@
 use alloc::vec::Vec;
 use core::mem::size_of;
 
-use super::super::build::{Decomposition, SubBand};
-use super::super::codestream::WaveletTransform;
+use super::super::build::{DecompositionLevelRecord, SubBandRecord};
+use super::super::codestream::Transformation;
 use super::super::decode::{
-    DecodeAllocationBudget, DecodeDebugCounters, DecompositionStorage, TileDecodeContext,
-    WorkspaceBytes,
+    DecodeAllocationBudget, DecodeDebugCounters, TileRecords, TileWorkspace, WorkspaceBytes,
 };
-use super::super::rect::IntRect;
-use super::horizontal::{filter_horizontal_codestream, filter_horizontal_i64};
+use super::levels::{filter_window, filter_window_i64};
 use super::lines::{ring_samples, LineReconstruction, StoredRows, SubBandRows};
 use super::model::{CoefficientSource, IdwtPlacement};
-use super::vertical::{filter_vertical_codestream, filter_vertical_i64};
 use super::window::WindowedLinePlan;
 use crate::error::{DecodingError, ValidationError};
 use crate::j2c::decode::{LineCheck, StreamedSamples};
 use crate::j2c::roi::output_region_rect;
-use crate::j2c::Header;
-use crate::math::{SimdBuffer, SIMD_WIDTH};
+use crate::j2c::MainHeader;
+use crate::math::{PaddedSamples, SIMD_WIDTH};
+use crate::tiles::Rect;
 use crate::{
     checked_decode_usize_product2, try_resize_decode_elements, try_zero_fill_decode_elements,
     Result,
@@ -73,7 +71,7 @@ pub(crate) fn streamed_batch_rows(width: usize, height: usize, one_batch: bool) 
 /// only buffer. Components run one after another, and [`apply_roi`] releases
 /// the previous component's output before it allocates, so the peak is the
 /// largest per-component peak rather than their sum. A last level written
-/// into a `channel_data` plane uses padding the plane already holds. The
+/// into a `component_planes` plane uses padding the plane already holds. The
 /// row-streamed IDWT instead holds every level's ring of rows at once, charged
 /// at the 9/7 ring depth whatever the component's transform. With no active
 /// level it holds nothing, since it copies the LL window straight into the
@@ -82,55 +80,57 @@ pub(crate) fn streamed_batch_rows(width: usize, height: usize, one_batch: bool) 
 /// batches of rows as wide as each final window from pool bands (see
 /// [`streamed_batch_rows`]), so the peak is their sum.
 pub(crate) fn roi_idwt_peak_elements(
-    storage: &DecompositionStorage<'_>,
+    records: &TileRecords<'_>,
     skipped_resolution_levels: u8,
 ) -> Result<usize> {
-    let Some(roi_plan) = storage.roi_plan.as_ref() else {
+    let Some(roi_plan) = records.region_plan.as_ref() else {
         return Ok(0);
     };
     let mut peak = 0usize;
     let mut lockstep = 0usize;
-    for (component_idx, tile_decompositions) in storage.tile_decompositions.iter().enumerate() {
+    for (component_idx, tile_decompositions) in records.tile_components.iter().enumerate() {
         let active_len = tile_decompositions
-            .decompositions
+            .decomposition_levels
             .len()
             .saturating_sub(usize::from(skipped_resolution_levels));
         if active_len == 0 {
-            if storage.line_region_idwt {
+            if records.line_region_idwt {
                 continue;
             }
             if let Some(window) = roi_plan
-                .sub_band_window(tile_decompositions.first_ll_sub_band)
+                .sub_band_window(tile_decompositions.ll_sub_band)
                 .or_else(|| roi_plan.final_window(component_idx))
             {
                 peak = peak.max(window_elements(window)?);
             }
             continue;
         }
-        if storage.line_region_idwt {
+        if records.line_region_idwt {
             let windows = tile_decompositions
-                .decompositions
+                .decomposition_levels
                 .clone()
                 .take(active_len)
                 .skip_while(|decomposition_idx| {
                     roi_plan.idwt_window(*decomposition_idx).is_none()
-                        && storage.decompositions[*decomposition_idx].rect.is_empty()
+                        && records.decomposition_levels[*decomposition_idx]
+                            .combined_area
+                            .is_empty()
                 })
                 .map_while(|decomposition_idx| roi_plan.idwt_window(decomposition_idx));
-            let rings = ring_samples(windows, WaveletTransform::Irreversible97)?;
-            if storage.lockstep_lines {
+            let rings = ring_samples(windows, Transformation::Irreversible97)?;
+            if records.lockstep_lines {
                 let batch_rows = roi_plan.final_window(component_idx).map_or(0, |window| {
                     let (width, height) = (window.width() as usize, window.height() as usize);
-                    if storage.parallel_bands && !storage.one_synthesis_reader {
+                    if records.parallel_bands && !records.one_synthesis_reader {
                         // Two batches, when each component reconstructs
                         // on its own reader, unless the band rings hold
                         // more bands instead; one reader holds none.
-                        let batches = if storage.deep_band_rings { 1 } else { 2 };
+                        let batches = if records.deep_band_rings { 1 } else { 2 };
                         width
                             .saturating_mul(streamed_batch_rows(
                                 width,
                                 height,
-                                storage.deep_band_rings,
+                                records.deep_band_rings,
                             ))
                             .saturating_mul(batches)
                     } else {
@@ -148,7 +148,7 @@ pub(crate) fn roi_idwt_peak_elements(
         }
         let mut previous = 0usize;
         for (level, decomposition_idx) in tile_decompositions
-            .decompositions
+            .decomposition_levels
             .clone()
             .take(active_len)
             .enumerate()
@@ -157,7 +157,7 @@ pub(crate) fn roi_idwt_peak_elements(
                 break;
             };
             let current = window_elements(window)?;
-            let in_channel = storage.last_idwt_level_in_channels && level + 1 == active_len;
+            let in_channel = records.last_idwt_level_in_channels && level + 1 == active_len;
             let live = if in_channel {
                 previous
             } else {
@@ -173,40 +173,40 @@ pub(crate) fn roi_idwt_peak_elements(
 }
 
 /// Whether every component of the tile can write its last IDWT level into
-/// the padding of its `channel_data` plane: the decode reserved that padding,
+/// the padding of its `component_planes` plane: the decode reserved that padding,
 /// each component has a level to apply and needs the whole output region,
 /// and each last level's window fits its plane's allocation.
 pub(crate) fn last_level_fits_channels(
-    storage: &DecompositionStorage<'_>,
-    tile_ctx: &TileDecodeContext,
-    header: &Header<'_>,
+    records: &TileRecords<'_>,
+    workspace: &TileWorkspace,
+    main_header: &MainHeader<'_>,
 ) -> Result<bool> {
     let (Some(roi_plan), Some(_), Some(output_region)) = (
-        storage.roi_plan.as_ref(),
-        tile_ctx.last_idwt_level_padding,
-        tile_ctx.output_region,
+        records.region_plan.as_ref(),
+        workspace.last_idwt_level_padding,
+        workspace.wanted_output,
     ) else {
         return Ok(false);
     };
-    if storage.exact_integer_decode || storage.tile_decompositions.is_empty() {
+    if records.decodes_integers || records.tile_components.is_empty() {
         return Ok(false);
     }
-    let region = output_region_rect(&header.size_data, output_region);
-    for (component_idx, tile_decompositions) in storage.tile_decompositions.iter().enumerate() {
+    let region = output_region_rect(&main_header.grid, output_region);
+    for (component_idx, tile_decompositions) in records.tile_components.iter().enumerate() {
         let active_len = tile_decompositions
-            .decompositions
+            .decomposition_levels
             .len()
-            .saturating_sub(usize::from(header.skipped_resolution_levels));
-        let last_window = active_len
-            .checked_sub(1)
-            .and_then(|last| roi_plan.idwt_window(tile_decompositions.decompositions.start + last));
+            .saturating_sub(usize::from(main_header.omitted_resolutions));
+        let last_window = active_len.checked_sub(1).and_then(|last| {
+            roi_plan.idwt_window(tile_decompositions.decomposition_levels.start + last)
+        });
         let (Some(last_window), Some(channel)) =
-            (last_window, tile_ctx.channel_data.get(component_idx))
+            (last_window, workspace.component_planes.get(component_idx))
         else {
             return Ok(false);
         };
         if roi_plan.final_window(component_idx) != Some(region)
-            || window_elements(last_window)? > channel.container.capacity()
+            || window_elements(last_window)? > channel.samples_f32.capacity()
         {
             return Ok(false);
         }
@@ -214,100 +214,103 @@ pub(crate) fn last_level_fits_channels(
     Ok(true)
 }
 
-fn window_elements(window: IntRect) -> Result<usize> {
+fn window_elements(window: Rect) -> Result<usize> {
     checked_decode_usize_product2(window.width() as usize, window.height() as usize)
 }
 
 pub(super) fn apply_roi(
-    storage: &DecompositionStorage<'_>,
-    tile_ctx: &mut TileDecodeContext,
-    component_idx: usize,
-    header: &Header<'_>,
-    transform: WaveletTransform,
+    records: &TileRecords<'_>,
+    tile_workspace: &mut TileWorkspace,
+    component_index: usize,
+    main_header: &MainHeader<'_>,
+    transform: Transformation,
 ) -> Result<()> {
-    let roi_plan = storage
-        .roi_plan
+    let roi_plan = records
+        .region_plan
         .as_ref()
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-    let tile_decompositions = &storage.tile_decompositions[component_idx];
-    let decompositions = &storage.decompositions[tile_decompositions.decompositions.clone()];
+    let tile_decompositions = &records.tile_components[component_index];
+    let decompositions =
+        &records.decomposition_levels[tile_decompositions.decomposition_levels.clone()];
     let active_len = decompositions
         .len()
-        .saturating_sub(usize::from(header.skipped_resolution_levels));
+        .saturating_sub(usize::from(main_header.omitted_resolutions));
     if active_len == 0 {
-        return apply_roi_without_levels(storage, tile_ctx, component_idx, header);
+        return apply_roi_without_levels(records, tile_workspace, component_index, main_header);
     }
 
     // The previous component's output is no longer used. Drop it before
     // sampling owners and allocating this component's level windows.
-    tile_ctx.idwt_output.rect = IntRect::from_xywh(0, 0, 0, 0);
-    if storage.exact_integer_decode {
-        tile_ctx.idwt_output.coefficients_i64 = Vec::new();
-        let workspace = WorkspaceBytes::sample(tile_ctx, storage)?;
+    tile_workspace.reconstructed.area = Rect::default();
+    if records.decodes_integers {
+        tile_workspace.reconstructed.samples_i64 = Vec::new();
+        let workspace = WorkspaceBytes::sample(tile_workspace, records)?;
         let (coefficients, rect, placement) = reconstruct_window_levels(
-            storage,
-            &storage.coefficients_i64,
-            (component_idx, active_len),
+            records,
+            &records.coefficients_i64,
+            (component_index, active_len),
             None,
             (
-                &tile_ctx.operation_control,
-                &mut tile_ctx.debug_counters,
+                &tile_workspace.operation_control,
+                &mut tile_workspace.debug_counters,
                 workspace,
             ),
-            |target, window| {
-                filter_horizontal_i64(target, window);
-                filter_vertical_i64(target, window);
-            },
+            filter_window_i64,
         )?;
-        tile_ctx.idwt_output.coefficients_i64 = coefficients;
-        tile_ctx.idwt_output.rect = rect;
-        tile_ctx.idwt_output.placement = placement;
+        tile_workspace.reconstructed.samples_i64 = coefficients;
+        tile_workspace.reconstructed.area = rect;
+        tile_workspace.reconstructed.placement = placement;
     } else {
-        tile_ctx.idwt_output.coefficients = Vec::new();
-        if storage.line_region_idwt {
+        tile_workspace.reconstructed.samples_f32 = Vec::new();
+        if records.line_region_idwt {
             return apply_roi_lines(
-                storage,
-                tile_ctx,
-                component_idx,
+                records,
+                tile_workspace,
+                component_index,
                 &decompositions[..active_len],
-                header,
+                main_header,
                 transform,
             );
         }
-        let workspace = WorkspaceBytes::sample(tile_ctx, storage)?;
-        let last_window = storage
+        let workspace = WorkspaceBytes::sample(tile_workspace, records)?;
+        let last_window = records
             .last_idwt_level_in_channels
             .then(|| {
-                roi_plan.idwt_window(tile_decompositions.decompositions.start + active_len - 1)
+                roi_plan
+                    .idwt_window(tile_decompositions.decomposition_levels.start + active_len - 1)
             })
             .flatten();
         let final_target = match last_window {
             Some(window) => Some(
-                tile_ctx.channel_data[component_idx]
-                    .container
+                tile_workspace.component_planes[component_index]
+                    .samples_f32
                     .padded_scratch(window_elements(window)?)
                     .ok_or(DecodingError::CodeBlockDecodeFailure)?,
             ),
             None => None,
         };
         let (coefficients, rect, placement) = reconstruct_window_levels(
-            storage,
-            &storage.coefficients,
-            (component_idx, active_len),
+            records,
+            &records.coefficients_f32,
+            (component_index, active_len),
             final_target,
             (
-                &tile_ctx.operation_control,
-                &mut tile_ctx.debug_counters,
+                &tile_workspace.operation_control,
+                &mut tile_workspace.debug_counters,
                 workspace,
             ),
             |target, window| {
-                filter_horizontal_codestream(target, window, transform);
-                filter_vertical_codestream(target, window, transform);
+                filter_window(
+                    target,
+                    window,
+                    transform,
+                    super::OPENJPEG_NORMALIZED_HIGH_PASS_F32,
+                );
             },
         )?;
-        tile_ctx.idwt_output.coefficients = coefficients;
-        tile_ctx.idwt_output.rect = rect;
-        tile_ctx.idwt_output.placement = placement;
+        tile_workspace.reconstructed.samples_f32 = coefficients;
+        tile_workspace.reconstructed.area = rect;
+        tile_workspace.reconstructed.placement = placement;
     }
     Ok(())
 }
@@ -315,7 +318,7 @@ pub(super) fn apply_roi(
 /// Reconstruct the same planned windows for either sample representation.
 /// Only the coefficient storage and existing lifting filters are specialized.
 fn reconstruct_window_levels<T: Copy + Default>(
-    storage: &DecompositionStorage<'_>,
+    records: &TileRecords<'_>,
     coefficients: &[T],
     (component_idx, active_len): (usize, usize),
     mut final_target: Option<&mut [T]>,
@@ -324,30 +327,27 @@ fn reconstruct_window_levels<T: Copy + Default>(
         &mut DecodeDebugCounters,
         WorkspaceBytes,
     ),
-    mut filter: impl FnMut(&mut [T], IntRect),
-) -> Result<(Vec<T>, IntRect, IdwtPlacement)> {
-    let roi_plan = storage
-        .roi_plan
+    mut filter: impl FnMut(&mut [T], Rect),
+) -> Result<(Vec<T>, Rect, IdwtPlacement)> {
+    let roi_plan = records
+        .region_plan
         .as_ref()
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-    let tile_decompositions = &storage.tile_decompositions[component_idx];
-    let ll_sub_band = &storage.sub_bands[tile_decompositions.first_ll_sub_band];
-    let decompositions = &storage.decompositions[tile_decompositions.decompositions.clone()];
+    let tile_decompositions = &records.tile_components[component_idx];
+    let ll_sub_band = &records.sub_bands[tile_decompositions.ll_sub_band];
+    let decompositions =
+        &records.decomposition_levels[tile_decompositions.decomposition_levels.clone()];
     let mut current_coefficients = Vec::new();
-    let mut current_rect = IntRect::from_xywh(0, 0, 0, 0);
+    let mut current_rect = Rect::default();
     let mut have_current = false;
     for (local_idx, decomposition) in decompositions.iter().take(active_len).enumerate() {
         control.check()?;
-        let decomposition_idx = tile_decompositions.decompositions.start + local_idx;
+        let decomposition_idx = tile_decompositions.decomposition_levels.start + local_idx;
         let Some(output_window) = roi_plan.idwt_window(decomposition_idx) else {
-            if !have_current && decomposition.rect.is_empty() {
+            if !have_current && decomposition.combined_area.is_empty() {
                 continue;
             }
-            return Ok((
-                Vec::new(),
-                IntRect::from_xywh(0, 0, 0, 0),
-                IdwtPlacement::Coefficients,
-            ));
+            return Ok((Vec::new(), Rect::default(), IdwtPlacement::Coefficients));
         };
         let ll_input = if have_current {
             CoefficientSource::new(&current_coefficients, current_rect, current_rect.width())
@@ -361,7 +361,7 @@ fn reconstruct_window_levels<T: Copy + Default>(
                     target,
                     output_window,
                     decomposition,
-                    (storage, coefficients),
+                    (records, coefficients),
                     &mut counters.idwt_output_samples,
                     &mut filter,
                 );
@@ -377,7 +377,7 @@ fn reconstruct_window_levels<T: Copy + Default>(
             (&mut next, current_coefficients.capacity()),
             output_window,
             decomposition,
-            (storage, coefficients),
+            (records, coefficients),
             &mut counters.idwt_output_samples,
             &mut filter,
         )?;
@@ -397,30 +397,30 @@ fn reconstruct_window_levels<T: Copy + Default>(
 }
 
 /// Stream the component's active levels a row at a time and write the last
-/// level's rows inside the tile and output region into its `channel_data`
+/// level's rows inside the tile and output region into its `component_planes`
 /// plane, leaving the level shift to `store`.
 fn apply_roi_lines(
-    storage: &DecompositionStorage<'_>,
-    tile_ctx: &mut TileDecodeContext,
-    component_idx: usize,
-    decompositions: &[Decomposition],
-    header: &Header<'_>,
-    transform: WaveletTransform,
+    records: &TileRecords<'_>,
+    workspace: &mut TileWorkspace,
+    component_index: usize,
+    decompositions: &[DecompositionLevelRecord],
+    main_header: &MainHeader<'_>,
+    transform: Transformation,
 ) -> Result<()> {
     let Some(mut lines) = ComponentLines::prepare(
-        storage,
-        tile_ctx,
-        component_idx,
+        records,
+        workspace,
+        component_index,
         decompositions.len(),
-        header,
+        main_header,
         transform,
         None,
     )?
     else {
         return Ok(());
     };
-    let result = lines.run(&mut StoredRows { storage });
-    lines.finish(tile_ctx, result)
+    let result = lines.run(&mut StoredRows { storage: records });
+    lines.finish(workspace, result)
 }
 
 /// A component's streamed IDWT, ready to run: its levels' windows and
@@ -429,11 +429,11 @@ fn apply_roi_lines(
 /// rows it reads may be decoded on demand.
 pub(crate) struct ComponentLines {
     control: crate::DecodeOperationControl,
-    component_idx: usize,
+    component_index: usize,
     plan: LinePlan,
     ring: Vec<f32>,
     ring_len: usize,
-    plane: SimdBuffer<SIMD_WIDTH>,
+    plane: PaddedSamples<SIMD_WIDTH>,
     output_samples: usize,
     /// With the data check (see `decode::reversible_exact`), what the
     /// written rows hold.
@@ -446,9 +446,9 @@ pub(crate) struct ComponentLines {
 pub(crate) struct LinePlan {
     reconstruction: WindowedLinePlan,
     /// The last level's rows the output receives.
-    pub(crate) copy: IntRect,
+    pub(crate) copy: Rect,
     /// The output region, in the same coordinates as `copy`.
-    pub(crate) region: IntRect,
+    pub(crate) region: Rect,
 }
 
 impl LinePlan {
@@ -460,18 +460,18 @@ impl LinePlan {
     /// window, so there is nothing to reconstruct, as in the whole-window
     /// path.
     pub(crate) fn new(
-        storage: &DecompositionStorage<'_>,
-        tile_ctx: &TileDecodeContext,
-        component_idx: usize,
+        records: &TileRecords<'_>,
+        workspace: &TileWorkspace,
+        component_index: usize,
         active_levels: usize,
-        header: &Header<'_>,
-        (transform, check): (WaveletTransform, &LineCheck),
+        main_header: &MainHeader<'_>,
+        (transform, check): (Transformation, &LineCheck),
     ) -> Result<Option<Self>> {
-        let roi_plan = storage
-            .roi_plan
+        let roi_plan = records
+            .region_plan
             .as_ref()
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-        let tile_decompositions = &storage.tile_decompositions[component_idx];
+        let tile_decompositions = &records.tile_components[component_index];
         let mut windows = Vec::new();
         windows
             .try_reserve_exact(active_levels)
@@ -484,14 +484,18 @@ impl LinePlan {
         // that of the first level after them.
         let mut first_level = 0;
         for decomposition_idx in tile_decompositions
-            .decompositions
+            .decomposition_levels
             .clone()
             .take(active_levels)
         {
             // Without a window the level has nothing to reconstruct, as in the
             // whole-window path.
             let Some(window) = roi_plan.idwt_window(decomposition_idx) else {
-                if windows.is_empty() && storage.decompositions[decomposition_idx].rect.is_empty() {
+                if windows.is_empty()
+                    && records.decomposition_levels[decomposition_idx]
+                        .combined_area
+                        .is_empty()
+                {
                     // A coarse level with no samples: the next level's LL input is empty.
                     first_level += 1;
                     continue;
@@ -499,17 +503,17 @@ impl LinePlan {
                 return Ok(None);
             };
             windows.push(window);
-            sub_bands.push(storage.decompositions[decomposition_idx].sub_bands);
+            sub_bands.push(records.decomposition_levels[decomposition_idx].sub_bands);
         }
         let (Some(last_window), Some(final_window), Some(output_region)) = (
             windows.last().copied(),
-            roi_plan.final_window(component_idx),
-            tile_ctx.output_region,
+            roi_plan.final_window(component_index),
+            workspace.wanted_output,
         ) else {
             return Ok(None);
         };
         let lanes = check.lanes
-            && transform == WaveletTransform::Reversible53
+            && transform == Transformation::Reversible53
             && windows
                 .iter()
                 .all(|window| super::integer::lifts_exactly(*window));
@@ -517,7 +521,7 @@ impl LinePlan {
         let reconstruction = WindowedLinePlan::new(
             windows,
             sub_bands,
-            tile_decompositions.first_ll_sub_band,
+            tile_decompositions.ll_sub_band,
             transform,
             last_window.intersect(final_window),
             (checked.map(|levels| (levels, first_level)), lanes),
@@ -525,7 +529,7 @@ impl LinePlan {
         Ok(Some(Self {
             reconstruction,
             copy: last_window.intersect(final_window),
-            region: output_region_rect(&header.size_data, output_region),
+            region: output_region_rect(&main_header.grid, output_region),
         }))
     }
 
@@ -553,21 +557,21 @@ impl ComponentLines {
     /// [`LinePlan::new`] plans them, with the plane that receives them,
     /// checked as `storage.line_check` says.
     pub(crate) fn prepare(
-        storage: &DecompositionStorage<'_>,
-        tile_ctx: &mut TileDecodeContext,
-        component_idx: usize,
+        records: &TileRecords<'_>,
+        workspace: &mut TileWorkspace,
+        component_index: usize,
         active_levels: usize,
-        header: &Header<'_>,
-        transform: WaveletTransform,
+        main_header: &MainHeader<'_>,
+        transform: Transformation,
         live_budget: Option<DecodeAllocationBudget>,
     ) -> Result<Option<Self>> {
-        let check = storage.line_check;
+        let check = records.line_check;
         let Some(plan) = LinePlan::new(
-            storage,
-            tile_ctx,
-            component_idx,
+            records,
+            workspace,
+            component_index,
             active_levels,
-            header,
+            main_header,
             (transform, &check),
         )?
         else {
@@ -576,10 +580,10 @@ impl ComponentLines {
         let samples = if plan.checked() {
             let budget = match live_budget {
                 Some(budget) => budget,
-                None => DecodeAllocationBudget::for_storage(storage)?,
+                None => DecodeAllocationBudget::for_storage(records)?,
             };
             Some(StreamedSamples::new(
-                component_idx,
+                component_index,
                 check.colour,
                 plan.copy,
                 budget,
@@ -587,21 +591,21 @@ impl ComponentLines {
         } else {
             None
         };
-        let mut ring = core::mem::take(&mut tile_ctx.idwt_line_rings);
+        let mut ring = core::mem::take(&mut workspace.idwt_line_rings);
         let ring_len = plan.ring_len()?;
         if ring.len() < ring_len {
             try_zero_fill_decode_elements(&mut ring, ring_len)?;
         }
-        tile_ctx.idwt_line_rings = ring;
-        record_workspace_now(tile_ctx, storage)?;
-        let ring = core::mem::take(&mut tile_ctx.idwt_line_rings);
+        workspace.idwt_line_rings = ring;
+        record_workspace_now(workspace, records)?;
+        let ring = core::mem::take(&mut workspace.idwt_line_rings);
         let plane = core::mem::replace(
-            &mut tile_ctx.channel_data[component_idx].container,
-            SimdBuffer::empty(),
+            &mut workspace.component_planes[component_index].samples_f32,
+            PaddedSamples::empty(),
         );
         Ok(Some(Self {
-            control: tile_ctx.operation_control.clone(),
-            component_idx,
+            control: workspace.operation_control.clone(),
+            component_index,
             plan,
             ring,
             ring_len,
@@ -625,8 +629,8 @@ impl ComponentLines {
         let result = (|| -> Result<()> {
             while let Some(row) = lines.next_row_final(rows)? {
                 self.control.check()?;
-                let start =
-                    (row.y - region.y0) as usize * plane_width + (copy.x0 - region.x0) as usize;
+                let start = (row.y - region.y.start()) as usize * plane_width
+                    + (copy.x.start() - region.x.start()) as usize;
                 if let Some(samples) = samples_check.as_mut() {
                     samples.take_row(&row, (&plane[..], plane_width), region, rows)?;
                 }
@@ -653,132 +657,136 @@ impl ComponentLines {
 
     /// Return the rings and plane to the context and, when `result` is a
     /// success, record that the plane holds the last level.
-    pub(crate) fn finish(self, tile_ctx: &mut TileDecodeContext, result: Result<()>) -> Result<()> {
-        tile_ctx.idwt_line_rings = self.ring;
-        tile_ctx.channel_data[self.component_idx].container = self.plane;
-        tile_ctx.debug_counters.idwt_output_samples = tile_ctx
+    pub(crate) fn finish(self, workspace: &mut TileWorkspace, result: Result<()>) -> Result<()> {
+        workspace.idwt_line_rings = self.ring;
+        workspace.component_planes[self.component_index].samples_f32 = self.plane;
+        workspace.debug_counters.idwt_output_samples = workspace
             .debug_counters
             .idwt_output_samples
             .saturating_add(self.output_samples);
         #[cfg(test)]
-        tile_ctx
+        workspace
             .debug_counters
             .add_integer_line_switches(self.integer_switches);
-        tile_ctx.checked_line_samples = self.samples;
+        workspace.checked_line_samples = self.samples;
         result?;
-        tile_ctx.idwt_output.rect = self.plan.reconstruction.output_window();
-        tile_ctx.idwt_output.placement = IdwtPlacement::ChannelPlane;
+        workspace.reconstructed.area = self.plan.reconstruction.output_window();
+        workspace.reconstructed.placement = IdwtPlacement::ChannelPlane;
         Ok(())
     }
 }
 
 /// With no level left to reconstruct, the output is the LL sub-band's window.
 fn apply_roi_without_levels(
-    storage: &DecompositionStorage<'_>,
-    tile_ctx: &mut TileDecodeContext,
-    component_idx: usize,
-    header: &Header<'_>,
+    records: &TileRecords<'_>,
+    workspace: &mut TileWorkspace,
+    component_index: usize,
+    main_header: &MainHeader<'_>,
 ) -> Result<()> {
-    let roi_plan = storage
-        .roi_plan
+    let roi_plan = records
+        .region_plan
         .as_ref()
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-    let first_ll_sub_band = storage.tile_decompositions[component_idx].first_ll_sub_band;
-    let output = &mut tile_ctx.idwt_output;
+    let first_ll_sub_band = records.tile_components[component_index].ll_sub_band;
+    let output = &mut workspace.reconstructed;
     let Some(window) = roi_plan
         .sub_band_window(first_ll_sub_band)
-        .or_else(|| roi_plan.final_window(component_idx))
+        .or_else(|| roi_plan.final_window(component_index))
     else {
-        if storage.exact_integer_decode {
-            output.coefficients_i64.clear();
+        if records.decodes_integers {
+            output.samples_i64.clear();
         } else {
-            output.coefficients.clear();
+            output.samples_f32.clear();
         }
-        output.rect = IntRect::from_xywh(0, 0, 0, 0);
+        output.area = Rect::default();
         return Ok(());
     };
-    if !storage.exact_integer_decode && storage.line_region_idwt {
-        return copy_ll_window_into_plane(storage, tile_ctx, component_idx, window, header);
+    if !records.decodes_integers && records.line_region_idwt {
+        return copy_ll_window_into_plane(records, workspace, component_index, window, main_header);
     }
-    let sub_band = &storage.sub_bands[first_ll_sub_band];
-    if storage.exact_integer_decode {
+    let sub_band = &records.sub_bands[first_ll_sub_band];
+    if records.decodes_integers {
         copy_sub_band_window_to_output(
             sub_band,
-            (storage, &storage.coefficients_i64),
+            (records, &records.coefficients_i64),
             window,
-            &mut output.coefficients_i64,
-            &tile_ctx.operation_control,
+            &mut output.samples_i64,
+            &workspace.operation_control,
         )?;
     } else {
         copy_sub_band_window_to_output(
             sub_band,
-            (storage, &storage.coefficients),
+            (records, &records.coefficients_f32),
             window,
-            &mut output.coefficients,
-            &tile_ctx.operation_control,
+            &mut output.samples_f32,
+            &workspace.operation_control,
         )?;
     }
-    output.rect = window;
+    output.area = window;
     Ok(())
 }
 
 /// With no level left to reconstruct, write the LL sub-band's overlap with
-/// the component's final window straight into its `channel_data` plane, as
+/// the component's final window straight into its `component_planes` plane, as
 /// the streamed IDWT writes its last level, instead of copying the window into
 /// the IDWT output for `store` to copy again.
 fn copy_ll_window_into_plane(
-    storage: &DecompositionStorage<'_>,
-    tile_ctx: &mut TileDecodeContext,
-    component_idx: usize,
-    window: IntRect,
-    header: &Header<'_>,
+    records: &TileRecords<'_>,
+    workspace: &mut TileWorkspace,
+    component_index: usize,
+    window: Rect,
+    main_header: &MainHeader<'_>,
 ) -> Result<()> {
-    let roi_plan = storage
-        .roi_plan
+    let roi_plan = records
+        .region_plan
         .as_ref()
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-    let (Some(final_window), Some(output_region)) =
-        (roi_plan.final_window(component_idx), tile_ctx.output_region)
-    else {
+    let (Some(final_window), Some(output_region)) = (
+        roi_plan.final_window(component_index),
+        workspace.wanted_output,
+    ) else {
         return Ok(());
     };
     let copy = window.intersect(final_window);
-    let region = output_region_rect(&header.size_data, output_region);
-    let ll_sub_band =
-        &storage.sub_bands[storage.tile_decompositions[component_idx].first_ll_sub_band];
-    let source = CoefficientSource::from_sub_band(ll_sub_band, &storage.coefficients);
-    let plane = &mut tile_ctx.channel_data[component_idx].container;
+    let region = output_region_rect(&main_header.grid, output_region);
+    let ll_sub_band = &records.sub_bands[records.tile_components[component_index].ll_sub_band];
+    let source = CoefficientSource::from_sub_band(ll_sub_band, &records.coefficients_f32);
+    let plane = &mut workspace.component_planes[component_index].samples_f32;
     let plane_width = region.width() as usize;
-    for y in copy.y0..copy.y1 {
-        tile_ctx.operation_control.check()?;
-        let start = (y - region.y0) as usize * plane_width + (copy.x0 - region.x0) as usize;
+    for y in copy.y.start()..copy.y.end() {
+        workspace.operation_control.check()?;
+        let start = (y - region.y.start()) as usize * plane_width
+            + (copy.x.start() - region.x.start()) as usize;
         let row = plane
             .get_mut(start..start + copy.width() as usize)
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-        for (sample, x) in row.iter_mut().zip(copy.x0..copy.x1) {
+        for (sample, x) in row.iter_mut().zip(copy.x.start()..copy.x.end()) {
             *sample = source.get(x, y);
         }
     }
-    let output = &mut tile_ctx.idwt_output;
-    output.coefficients = Vec::new();
-    output.rect = window;
+    let output = &mut workspace.reconstructed;
+    output.samples_f32 = Vec::new();
+    output.area = window;
     output.placement = IdwtPlacement::ChannelPlane;
     Ok(())
 }
 
 fn record_workspace_now(
-    tile_ctx: &mut TileDecodeContext,
-    storage: &DecompositionStorage<'_>,
+    tile_workspace: &mut TileWorkspace,
+    records: &TileRecords<'_>,
 ) -> Result<()> {
-    let workspace = WorkspaceBytes::sample(tile_ctx, storage)?;
-    tile_ctx.debug_counters.workspace_peak.record(workspace);
+    let workspace = WorkspaceBytes::sample(tile_workspace, records)?;
+    tile_workspace
+        .debug_counters
+        .workspace_peak
+        .record(workspace);
     Ok(())
 }
 
 fn copy_sub_band_window_to_output<T: Copy + Default>(
-    sub_band: &SubBand,
-    (storage, coefficients): (&DecompositionStorage<'_>, &[T]),
-    window: IntRect,
+    sub_band: &SubBandRecord,
+    (storage, coefficients): (&TileRecords<'_>, &[T]),
+    window: Rect,
     output: &mut Vec<T>,
     control: &crate::DecodeOperationControl,
 ) -> Result<()> {
@@ -797,10 +805,11 @@ fn copy_sub_band_window_to_output<T: Copy + Default>(
             .include_capacity_overage::<T>(storage.roi_idwt_charge_elements, output.capacity())?;
     }
     let source = CoefficientSource::from_sub_band(sub_band, coefficients);
-    for y in window.y0..window.y1 {
+    for y in window.y.start()..window.y.end() {
         control.check()?;
-        for x in window.x0..window.x1 {
-            let dst = (y - window.y0) as usize * window.width() as usize + (x - window.x0) as usize;
+        for x in window.x.start()..window.x.end() {
+            let dst = (y - window.y.start()) as usize * window.width() as usize
+                + (x - window.x.start()) as usize;
             output[dst] = source.get(x, y);
         }
     }
@@ -810,11 +819,11 @@ fn copy_sub_band_window_to_output<T: Copy + Default>(
 fn apply_level_roi<T: Copy + Default>(
     ll: CoefficientSource<'_, T>,
     (target, previous_capacity): (&mut Vec<T>, usize),
-    output_window: IntRect,
-    decomposition: &Decomposition,
-    sources: (&DecompositionStorage<'_>, &[T]),
+    output_window: Rect,
+    decomposition: &DecompositionLevelRecord,
+    sources: (&TileRecords<'_>, &[T]),
     idwt_output_samples: &mut usize,
-    filter: &mut impl FnMut(&mut [T], IntRect),
+    filter: &mut impl FnMut(&mut [T], Rect),
 ) -> Result<()> {
     target.clear();
     let required_len = checked_decode_usize_product2(
@@ -853,11 +862,11 @@ fn apply_level_roi<T: Copy + Default>(
 fn fill_level_roi<T: Copy + Default>(
     ll: CoefficientSource<'_, T>,
     target: &mut [T],
-    output_window: IntRect,
-    decomposition: &Decomposition,
-    (storage, coefficients): (&DecompositionStorage<'_>, &[T]),
+    output_window: Rect,
+    decomposition: &DecompositionLevelRecord,
+    (storage, coefficients): (&TileRecords<'_>, &[T]),
     idwt_output_samples: &mut usize,
-    filter: &mut impl FnMut(&mut [T], IntRect),
+    filter: &mut impl FnMut(&mut [T], Rect),
 ) {
     let hl = CoefficientSource::from_sub_band(
         &storage.sub_bands[decomposition.sub_bands[0]],
@@ -885,7 +894,7 @@ pub(super) fn interleave_samples_roi<T: Copy + Default>(
     lh: CoefficientSource<'_, T>,
     hh: CoefficientSource<'_, T>,
     output: &mut [T],
-    output_window: IntRect,
+    output_window: Rect,
 ) {
     // Interleaved output coordinate u reads band coordinate u / 2 on each
     // axis: even u selects the low band (ceil(u / 2) == u / 2) and odd u the
@@ -894,10 +903,10 @@ pub(super) fn interleave_samples_roi<T: Copy + Default>(
     // `get` — including windowed intermediate outputs whose rect origin lies
     // inside the band plane, which must not be mistaken for a band origin.
     let width = output_window.width() as usize;
-    for y in output_window.y0..output_window.y1 {
+    for y in output_window.y.start()..output_window.y.end() {
         let low_y = y % 2 == 0;
         let band_y = y / 2;
-        for x in output_window.x0..output_window.x1 {
+        for x in output_window.x.start()..output_window.x.end() {
             let low_x = x % 2 == 0;
             let band_x = x / 2;
             let source = match (low_x, low_y) {
@@ -906,7 +915,8 @@ pub(super) fn interleave_samples_roi<T: Copy + Default>(
                 (true, false) => lh,
                 (false, false) => hh,
             };
-            let dst = (y - output_window.y0) as usize * width + (x - output_window.x0) as usize;
+            let dst = (y - output_window.y.start()) as usize * width
+                + (x - output_window.x.start()) as usize;
             output[dst] = source.get(band_x, band_y);
         }
     }

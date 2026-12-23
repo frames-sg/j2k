@@ -3,30 +3,47 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::super::build::SubBandType;
+use super::super::block::tests::support::reference;
+use super::super::build::SubBandKind;
 use super::super::codestream::CodeBlockStyle;
 use super::super::coefficient_view::CoefficientBlockView;
 use super::distortion::segment_distortion_delta;
-use super::flag_passes::try_encode_column_passes;
-use super::passes::{
-    clear_coded_in_current_pass, mark_coded_in_current_pass, CODED_IN_CURRENT_PASS, NEGATIVE,
-    SIGNIFICANT,
-};
-use super::preparation::prepare_padded_coefficients;
 use super::{
-    classic_worker_allocation, coded_bitplanes, encode_code_block, encode_code_block_i64,
-    encode_code_block_segments_with_style, encode_code_block_segments_with_style_i64,
-    encode_code_block_view, pack_classic_selective_bypass_tier1_tokens, try_encode_code_block,
-    try_encode_neighbor_byte_passes, ClassicEncodeWorkspace, ClassicTier1TokenSegment, CodedBlock,
-    EncodedCodeBlock,
+    block_style, classic_worker_allocation, encode_code_block_segments_with_style,
+    pack_classic_selective_bypass_tier1_tokens, try_encode_code_block,
+    try_encode_code_block_segments, try_encode_code_block_view, ClassicEncodeWorkspace,
+    ClassicTier1TokenSegment, EncodedBlock,
 };
+use crate::j2c::block::Orientation;
+use crate::j2c::coefficient_view::SignedCoefficient;
 
-fn assert_encoded_blocks_equal(actual: &EncodedCodeBlock, expected: &EncodedCodeBlock) {
-    assert_eq!(actual.data, expected.data);
-    assert_eq!(actual.num_coding_passes, expected.num_coding_passes);
-    assert_eq!(actual.num_zero_bitplanes, expected.num_zero_bitplanes);
-    assert_eq!(actual.ht_cleanup_length, expected.ht_cleanup_length);
-    assert_eq!(actual.ht_refinement_length, expected.ht_refinement_length);
+fn encode_code_block<T: SignedCoefficient>(
+    coefficients: &[T],
+    width: u32,
+    height: u32,
+    sub_band_kind: SubBandKind,
+    total_bitplanes: u8,
+) -> EncodedBlock {
+    try_encode_code_block(coefficients, width, height, sub_band_kind, total_bitplanes)
+        .expect("test classic encode")
+}
+
+fn encode_code_block_view<T: SignedCoefficient>(
+    coefficients: CoefficientBlockView<'_, T>,
+    sub_band_kind: SubBandKind,
+    total_bitplanes: u8,
+) -> EncodedBlock {
+    let mut workspace = ClassicEncodeWorkspace::default();
+    try_encode_code_block_view(coefficients, sub_band_kind, total_bitplanes, &mut workspace)
+        .expect("test classic strided encode")
+}
+
+fn assert_encoded_blocks_equal(actual: &EncodedBlock, expected: &EncodedBlock) {
+    assert_eq!(actual.bytes, expected.bytes);
+    assert_eq!(actual.pass_count, expected.pass_count);
+    assert_eq!(actual.zero_bit_planes, expected.zero_bit_planes);
+    assert_eq!(actual.ht_lengths.cleanup, expected.ht_lengths.cleanup);
+    assert_eq!(actual.ht_lengths.refinement, expected.ht_lengths.refinement);
 }
 
 #[test]
@@ -56,10 +73,10 @@ fn classic_i32_strided_block_is_byte_exact_with_contiguous_adapter() {
         &contiguous,
         u32::try_from(WIDTH).expect("test width fits u32"),
         u32::try_from(HEIGHT).expect("test height fits u32"),
-        SubBandType::HighLow,
+        SubBandKind::HL,
         12,
     );
-    let actual = encode_code_block_view(view, SubBandType::HighLow, 12);
+    let actual = encode_code_block_view(view, SubBandKind::HL, 12);
     assert_encoded_blocks_equal(&actual, &expected);
 }
 
@@ -88,14 +105,14 @@ fn classic_i64_strided_block_is_byte_exact_at_high_precision() {
     let view = CoefficientBlockView::try_new(&padded, OFFSET, WIDTH, HEIGHT, STRIDE)
         .expect("valid strided exact classic block");
 
-    let expected = encode_code_block_i64(
+    let expected = encode_code_block(
         &contiguous,
         u32::try_from(WIDTH).expect("test width fits u32"),
         u32::try_from(HEIGHT).expect("test height fits u32"),
-        SubBandType::HighHigh,
+        SubBandKind::HH,
         40,
     );
-    let actual = encode_code_block_view(view, SubBandType::HighHigh, 40);
+    let actual = encode_code_block_view(view, SubBandKind::HH, 40);
     assert_encoded_blocks_equal(&actual, &expected);
 }
 
@@ -103,11 +120,10 @@ fn classic_i64_strided_block_is_byte_exact_at_high_precision() {
 fn test_encode_all_zeros() {
     for (width, height, total_bitplanes) in [(4, 4, 8), (64, 64, 16), (3, 5, 0)] {
         let coeffs = vec![0i32; width as usize * height as usize];
-        let result =
-            encode_code_block(&coeffs, width, height, SubBandType::LowLow, total_bitplanes);
-        assert_eq!(result.num_coding_passes, 0);
-        assert_eq!(result.data, [] as [u8; 0]);
-        assert_eq!(result.num_zero_bitplanes, total_bitplanes);
+        let result = encode_code_block(&coeffs, width, height, SubBandKind::LL, total_bitplanes);
+        assert_eq!(result.pass_count, 0);
+        assert_eq!(result.bytes, [] as [u8; 0]);
+        assert_eq!(result.zero_bit_planes, total_bitplanes);
     }
 }
 
@@ -115,26 +131,18 @@ fn test_encode_all_zeros() {
 fn test_encode_single_nonzero() {
     let mut coeffs = vec![0i32; 16];
     coeffs[0] = 128;
-    let result = encode_code_block(&coeffs, 4, 4, SubBandType::LowLow, 8);
-    assert!(result.num_coding_passes > 0);
-    assert_ne!(result.data, [] as [u8; 0]);
-    assert_eq!(result.num_zero_bitplanes, 0);
+    let result = encode_code_block(&coeffs, 4, 4, SubBandKind::LL, 8);
+    assert!(result.pass_count > 0);
+    assert_ne!(result.bytes, [] as [u8; 0]);
+    assert_eq!(result.zero_bit_planes, 0);
 }
 
 #[test]
 fn pack_classic_selective_bypass_tokens_matches_scalar_single_cleanup_block() {
-    let style = CodeBlockStyle {
-        selective_arithmetic_coding_bypass: true,
-        reset_context_probabilities: false,
-        termination_on_each_pass: false,
-        vertically_causal_context: false,
-        segmentation_symbols: false,
-        high_throughput_block_coding: false,
-        mixed_block_coding: false,
-    };
+    let style = CodeBlockStyle::BYPASS;
     let coefficients = [1i32];
     let scalar =
-        encode_code_block_segments_with_style(&coefficients, 1, 1, SubBandType::LowLow, 1, style);
+        encode_code_block_segments_with_style(&coefficients, 1, 1, SubBandKind::LL, 1, style);
     let token_bytes = pack_mq_test_tokens(&[(0, 1), (9, 0)]);
     let packed = pack_classic_selective_bypass_tier1_tokens(
         &token_bytes,
@@ -145,27 +153,24 @@ fn pack_classic_selective_bypass_tokens_matches_scalar_single_cleanup_block() {
             end_coding_pass: 1,
             use_arithmetic: true,
         }],
-        scalar.num_coding_passes,
-        scalar.num_zero_bitplanes,
+        scalar.pass_count,
+        scalar.zero_bit_planes,
     )
     .expect("tokens pack");
 
-    assert_eq!(packed.data, scalar.data);
-    assert_eq!(packed.num_coding_passes, scalar.num_coding_passes);
-    assert_eq!(packed.num_zero_bitplanes, scalar.num_zero_bitplanes);
+    assert_eq!(packed.bytes, scalar.bytes);
+    assert_eq!(packed.pass_count, scalar.pass_count);
+    assert_eq!(packed.zero_bit_planes, scalar.zero_bit_planes);
     assert_eq!(packed.segments.len(), scalar.segments.len());
     for (packed_segment, scalar_segment) in packed.segments.iter().zip(&scalar.segments) {
-        assert_eq!(packed_segment.data_offset, scalar_segment.data_offset);
-        assert_eq!(packed_segment.data_length, scalar_segment.data_length);
+        assert_eq!(packed_segment.byte_offset, scalar_segment.byte_offset);
+        assert_eq!(packed_segment.byte_count, scalar_segment.byte_count);
+        assert_eq!(packed_segment.first_pass, scalar_segment.first_pass);
+        assert_eq!(packed_segment.end_pass, scalar_segment.end_pass);
         assert_eq!(
-            packed_segment.start_coding_pass,
-            scalar_segment.start_coding_pass
+            packed_segment.arithmetic_coded,
+            scalar_segment.arithmetic_coded
         );
-        assert_eq!(
-            packed_segment.end_coding_pass,
-            scalar_segment.end_coding_pass
-        );
-        assert_eq!(packed_segment.use_arithmetic, scalar_segment.use_arithmetic);
     }
 }
 
@@ -244,46 +249,17 @@ fn test_encode_various_magnitudes() {
     let coeffs: Vec<i32> = (0..64)
         .map(|x| if x % 3 == 0 { x * 10 } else { -x })
         .collect();
-    let result = encode_code_block(&coeffs, 8, 8, SubBandType::HighHigh, 12);
-    assert!(result.num_coding_passes > 0);
-    assert_ne!(result.data, [] as [u8; 0]);
+    let result = encode_code_block(&coeffs, 8, 8, SubBandKind::HH, 12);
+    assert!(result.pass_count > 0);
+    assert_ne!(result.bytes, [] as [u8; 0]);
 }
 
 #[test]
 fn test_zero_bitplanes_count() {
-    // Max value is 7 (3 bits), so with Mb=8 we have 8 - 3 = 5 zero bitplanes.
+    // The largest magnitude, 7, takes three of the eight bit-planes.
     let coeffs = vec![7i32, -3, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    let result = encode_code_block(&coeffs, 4, 4, SubBandType::LowLow, 8);
-    assert_eq!(result.num_zero_bitplanes, 5);
-}
-
-#[test]
-fn padded_coefficient_preparation_stores_sign_in_state_flags() {
-    let coeffs = vec![7i64, -3, 0, -9];
-    let (magnitudes, states) = prepare_padded_coefficients(&coeffs, 2, 2, 4);
-
-    assert_eq!(magnitudes[5], 7);
-    assert_eq!(magnitudes[6], 3);
-    assert_eq!(magnitudes[9], 0);
-    assert_eq!(magnitudes[10], 9);
-    assert_eq!(states[5] & NEGATIVE, 0);
-    assert_ne!(states[6] & NEGATIVE, 0);
-    assert_eq!(states[9] & NEGATIVE, 0);
-    assert_ne!(states[10] & NEGATIVE, 0);
-}
-
-#[test]
-fn clear_coded_in_current_pass_keeps_every_other_state_flag() {
-    let mut states = vec![SIGNIFICANT, NEGATIVE, 0, SIGNIFICANT | NEGATIVE];
-    mark_coded_in_current_pass(0, &mut states);
-    mark_coded_in_current_pass(2, &mut states);
-
-    clear_coded_in_current_pass(&mut states);
-
-    assert_eq!(states, [SIGNIFICANT, NEGATIVE, 0, SIGNIFICANT | NEGATIVE]);
-    assert!(states
-        .iter()
-        .all(|state| state & CODED_IN_CURRENT_PASS == 0));
+    let result = encode_code_block(&coeffs, 4, 4, SubBandKind::LL, 8);
+    assert_eq!(result.zero_bit_planes, 5);
 }
 
 #[test]
@@ -311,20 +287,11 @@ fn str011a_classic_tier1_byte_baseline() {
         .collect::<Vec<_>>();
     let styles = [
         CodeBlockStyle::default(),
-        CodeBlockStyle {
-            termination_on_each_pass: true,
-            ..CodeBlockStyle::default()
-        },
-        CodeBlockStyle {
-            selective_arithmetic_coding_bypass: true,
-            ..CodeBlockStyle::default()
-        },
-        CodeBlockStyle {
-            reset_context_probabilities: true,
-            vertically_causal_context: true,
-            segmentation_symbols: true,
-            ..CodeBlockStyle::default()
-        },
+        CodeBlockStyle::TERMINATE_EACH_PASS,
+        CodeBlockStyle::BYPASS,
+        CodeBlockStyle::RESET
+            | CodeBlockStyle::VERTICALLY_CAUSAL
+            | CodeBlockStyle::SEGMENTATION_SYMBOLS,
     ];
     let expected = [
         (99, 0xfcce_40ac_5a7f_501d, 34, 0, 1, 0x64c9_46a4_01c3_99fb),
@@ -334,28 +301,22 @@ fn str011a_classic_tier1_byte_baseline() {
     ];
 
     for (index, style) in styles.iter().enumerate() {
-        let encoded = encode_code_block_segments_with_style_i64(
-            &coefficients,
-            8,
-            8,
-            SubBandType::HighHigh,
-            12,
-            *style,
-        );
+        let encoded =
+            encode_code_block_segments_with_style(&coefficients, 8, 8, SubBandKind::HH, 12, *style);
         let digest = encoded
-            .data
+            .bytes
             .iter()
             .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
                 hash.wrapping_mul(0x0100_0000_01b3) ^ u64::from(*byte)
             });
         let mut segment_bytes = Vec::new();
         for segment in &encoded.segments {
-            segment_bytes.extend_from_slice(&segment.data_offset.to_le_bytes());
-            segment_bytes.extend_from_slice(&segment.data_length.to_le_bytes());
-            segment_bytes.push(segment.start_coding_pass);
-            segment_bytes.push(segment.end_coding_pass);
-            segment_bytes.extend_from_slice(&segment.distortion_delta.to_bits().to_le_bytes());
-            segment_bytes.push(u8::from(segment.use_arithmetic));
+            segment_bytes.extend_from_slice(&segment.byte_offset.to_le_bytes());
+            segment_bytes.extend_from_slice(&segment.byte_count.to_le_bytes());
+            segment_bytes.push(segment.first_pass);
+            segment_bytes.push(segment.end_pass);
+            segment_bytes.extend_from_slice(&segment.error_reduction.to_bits().to_le_bytes());
+            segment_bytes.push(u8::from(segment.arithmetic_coded));
         }
         let segment_digest = segment_bytes
             .iter()
@@ -364,10 +325,10 @@ fn str011a_classic_tier1_byte_baseline() {
             });
         assert_eq!(
             (
-                encoded.data.len(),
+                encoded.bytes.len(),
                 digest,
-                encoded.num_coding_passes,
-                encoded.num_zero_bitplanes,
+                encoded.pass_count,
+                encoded.zero_bit_planes,
                 encoded.segments.len(),
                 segment_digest,
             ),
@@ -396,33 +357,20 @@ fn worst_case_blocks_stay_within_the_worker_payload_plan() {
     ];
     let styles = [
         CodeBlockStyle::default(),
-        CodeBlockStyle {
-            vertically_causal_context: true,
-            ..CodeBlockStyle::default()
-        },
-        CodeBlockStyle {
-            selective_arithmetic_coding_bypass: true,
-            ..CodeBlockStyle::default()
-        },
-        CodeBlockStyle {
-            termination_on_each_pass: true,
-            ..CodeBlockStyle::default()
-        },
-        CodeBlockStyle {
-            reset_context_probabilities: true,
-            segmentation_symbols: true,
-            ..CodeBlockStyle::default()
-        },
-        CodeBlockStyle {
-            selective_arithmetic_coding_bypass: true,
-            reset_context_probabilities: true,
-            termination_on_each_pass: true,
-            vertically_causal_context: true,
-            segmentation_symbols: true,
-            ..CodeBlockStyle::default()
-        },
+        CodeBlockStyle::VERTICALLY_CAUSAL,
+        CodeBlockStyle::BYPASS,
+        CodeBlockStyle::TERMINATE_EACH_PASS,
+        CodeBlockStyle::RESET | CodeBlockStyle::SEGMENTATION_SYMBOLS,
+        CodeBlockStyle::BYPASS
+            | CodeBlockStyle::RESET
+            | CodeBlockStyle::TERMINATE_EACH_PASS
+            | CodeBlockStyle::VERTICALLY_CAUSAL
+            | CodeBlockStyle::SEGMENTATION_SYMBOLS,
     ];
     let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    // One workspace for all, so it may hold what the largest plan allows.
+    let mut workspace = ClassicEncodeWorkspace::default();
+    let mut largest_scratch = 0;
     for &(width, height, bitplane_counts) in &shapes {
         for &total_bitplanes in bitplane_counts {
             let top = (1_u64 << (total_bitplanes - 1)) - 1 + (1_u64 << (total_bitplanes - 1));
@@ -453,20 +401,31 @@ fn worst_case_blocks_stay_within_the_worker_payload_plan() {
                     .collect();
                 let plan = classic_worker_allocation(width, height, total_bitplanes)
                     .expect("valid code-block plan");
+                let view = CoefficientBlockView::try_contiguous(&coefficients, width, height)
+                    .expect("contiguous test block");
+                try_encode_code_block_view(view, SubBandKind::HH, total_bitplanes, &mut workspace)
+                    .expect("encode");
+                largest_scratch = largest_scratch.max(plan.scratch_bytes);
+                assert!(
+                    workspace.encoder.allocated_bytes() <= largest_scratch,
+                    "{width}x{height}, {total_bitplanes} bitplanes: {} bytes over the {} planned",
+                    workspace.encoder.allocated_bytes(),
+                    largest_scratch
+                );
                 for (index, style) in styles.iter().enumerate() {
-                    let sub_band_type = [
-                        SubBandType::LowLow,
-                        SubBandType::HighLow,
-                        SubBandType::LowHigh,
-                        SubBandType::HighHigh,
+                    let sub_band_kind = [
+                        SubBandKind::LL,
+                        SubBandKind::HL,
+                        SubBandKind::LH,
+                        SubBandKind::HH,
                     ][(index + draw) % 4];
-                    let encoded = super::try_encode_code_block_segments_with_style_i64(
+                    let encoded = try_encode_code_block_segments(
                         &coefficients,
                         u32::try_from(width).expect("width fits u32"),
                         u32::try_from(height).expect("height fits u32"),
-                        sub_band_type,
+                        sub_band_kind,
                         total_bitplanes,
-                        style,
+                        *style,
                     )
                     .unwrap_or_else(|error| {
                         panic!(
@@ -474,10 +433,10 @@ fn worst_case_blocks_stay_within_the_worker_payload_plan() {
                         )
                     });
                     assert!(
-                        encoded.data.len() <= plan.payload_bytes,
+                        encoded.bytes.len() <= plan.payload_bytes,
                         "{width}x{height}, {total_bitplanes} bitplanes, draw {draw}, style {index}: \
                          {} bytes over the {} byte plan",
-                        encoded.data.len(),
+                        encoded.bytes.len(),
                         plan.payload_bytes
                     );
                 }
@@ -487,9 +446,13 @@ fn worst_case_blocks_stay_within_the_worker_payload_plan() {
 }
 
 #[test]
-fn column_word_passes_match_neighbor_byte_passes() {
+#[expect(
+    clippy::too_many_lines,
+    reason = "one matrix of shapes, styles and contents"
+)]
+fn every_style_encodes_as_in_the_reference() {
     // Rows: width, height and total bitplanes; partial stripes, single rows
-    // and columns, and 31 bitplanes, the most the column words hold.
+    // and columns, and 31 bitplanes.
     let shapes = [
         (1, 1, 8),
         (1, 4, 8),
@@ -510,25 +473,22 @@ fn column_word_passes_match_neighbor_byte_passes() {
     ];
     let styles = [
         CodeBlockStyle::default(),
-        CodeBlockStyle {
-            reset_context_probabilities: true,
-            ..CodeBlockStyle::default()
-        },
-        CodeBlockStyle {
-            segmentation_symbols: true,
-            ..CodeBlockStyle::default()
-        },
-        CodeBlockStyle {
-            reset_context_probabilities: true,
-            segmentation_symbols: true,
-            ..CodeBlockStyle::default()
-        },
+        CodeBlockStyle::RESET,
+        CodeBlockStyle::SEGMENTATION_SYMBOLS,
+        CodeBlockStyle::RESET | CodeBlockStyle::SEGMENTATION_SYMBOLS,
+        CodeBlockStyle::BYPASS,
+        CodeBlockStyle::TERMINATE_EACH_PASS | CodeBlockStyle::VERTICALLY_CAUSAL,
+        CodeBlockStyle::BYPASS
+            | CodeBlockStyle::RESET
+            | CodeBlockStyle::TERMINATE_EACH_PASS
+            | CodeBlockStyle::VERTICALLY_CAUSAL
+            | CodeBlockStyle::SEGMENTATION_SYMBOLS,
     ];
     let sub_bands = [
-        SubBandType::LowLow,
-        SubBandType::HighLow,
-        SubBandType::LowHigh,
-        SubBandType::HighHigh,
+        SubBandKind::LL,
+        SubBandKind::HL,
+        SubBandKind::LH,
+        SubBandKind::HH,
     ];
     // One workspace for every case, as a worker reuses it across blocks.
     let (mut state, mut workspace) = (0x9e37_79b9_7f4a_7c15_u64, ClassicEncodeWorkspace::default());
@@ -559,36 +519,69 @@ fn column_word_passes_match_neighbor_byte_passes() {
                 .collect();
             let view = CoefficientBlockView::try_contiguous(&coefficients, width, height)
                 .expect("contiguous test block");
-            let Some(num_bitplanes) = coded_bitplanes(view, total_bitplanes).expect("fits") else {
-                continue;
-            };
-            let allocation = classic_worker_allocation(width, height, total_bitplanes)
-                .expect("valid code-block plan");
+            let samples: Vec<_> = coefficients
+                .iter()
+                .map(|&value| (value < 0, u64::from(value.unsigned_abs())))
+                .collect();
+            let bitplanes = reference::bitplanes_of(&samples);
             for (band, &sub_band_type) in sub_bands.iter().enumerate() {
-                let style = &styles[(case + draw + band) % styles.len()];
-                let column = try_encode_column_passes(
-                    view,
+                let style = styles[(case + draw + band) % styles.len()];
+                let encoded = try_encode_code_block_segments(
+                    &coefficients,
+                    u32::try_from(width).expect("width"),
+                    u32::try_from(height).expect("height"),
                     sub_band_type,
-                    num_bitplanes,
+                    total_bitplanes,
                     style,
-                    allocation.payload_bytes,
-                    &mut workspace,
                 )
-                .expect("column-word passes");
-                let neighbor = try_encode_neighbor_byte_passes(
-                    view,
-                    sub_band_type,
-                    num_bitplanes,
-                    style,
-                    allocation,
-                )
-                .expect("neighbor-byte passes");
-                let summary = |block: CodedBlock| (block.data, block.num_coding_passes);
-                assert_eq!(
-                    summary(column),
-                    summary(neighbor),
+                .expect("encode");
+                let (segments, _) = reference::encode(
+                    width,
+                    height,
+                    [
+                        Orientation::LL,
+                        Orientation::HL,
+                        Orientation::LH,
+                        Orientation::HH,
+                    ][band],
+                    block_style(style),
+                    bitplanes,
+                    (3 * bitplanes).saturating_sub(2),
+                    &samples,
+                );
+                let context = alloc::format!(
                     "{width}x{height}, {total_bitplanes} bitplanes, draw {draw}, {sub_band_type:?}"
                 );
+                assert_eq!(
+                    u32::from(total_bitplanes - encoded.zero_bit_planes),
+                    bitplanes,
+                    "{context}"
+                );
+                assert_eq!(encoded.segments.len(), segments.len(), "{context}");
+                for (segment, (bytes, passes)) in encoded.segments.iter().zip(&segments) {
+                    let start = segment.byte_offset as usize;
+                    let data = &encoded.bytes[start..start + segment.byte_count as usize];
+                    assert_eq!(data, bytes, "{context}");
+                    let count = segment.end_pass - segment.first_pass;
+                    assert_eq!(u32::from(count), *passes, "{context}");
+                }
+                // The default style also has a path that returns no segments
+                // and reuses its workspace.
+                if style.one_codeword_segment()
+                    && !style.reset()
+                    && !style.segmentation_symbols()
+                    && !style.vertically_causal()
+                {
+                    let single = try_encode_code_block_view(
+                        view,
+                        sub_band_type,
+                        total_bitplanes,
+                        &mut workspace,
+                    )
+                    .expect("encode");
+                    assert_eq!(single.bytes, encoded.bytes, "{context}");
+                    assert_eq!(single.pass_count, encoded.pass_count);
+                }
             }
         }
     }
@@ -598,7 +591,7 @@ fn column_word_passes_match_neighbor_byte_passes() {
 fn classic_encode_rejects_magnitudes_above_the_bitplane_count() {
     for (coefficient, total_bitplanes) in [(2, 1), (i32::MIN, 31)] {
         assert_eq!(
-            try_encode_code_block(&[coefficient], 1, 1, SubBandType::LowLow, total_bitplanes)
+            try_encode_code_block(&[coefficient], 1, 1, SubBandKind::LL, total_bitplanes)
                 .unwrap_err(),
             crate::EncodeError::InvalidInput {
                 what: "classic code-block magnitude exceeds configured bitplane count",

@@ -5,7 +5,7 @@
 use super::super::super::tier1_allocation::Tier1PhaseTracker;
 use super::super::super::{
     J2kPacketizationPacketDescriptor, LayeredPreparedPacket, NativeEncodePipelineResult,
-    ResolutionPacket, Vec,
+    PacketContents, Vec,
 };
 use super::ownership::layered_packets_ownership;
 
@@ -17,7 +17,7 @@ pub(super) fn build_layer_packets(
     layered_packets: Vec<LayeredPreparedPacket>,
     num_layers: u8,
     tracker: &mut Tier1PhaseTracker<'_, '_>,
-) -> NativeEncodePipelineResult<(Vec<ResolutionPacket>, Vec<J2kPacketizationPacketDescriptor>)> {
+) -> NativeEncodePipelineResult<(Vec<PacketContents>, Vec<J2kPacketizationPacketDescriptor>)> {
     let layer_count = usize::from(num_layers);
     let output_count = layered_packets.len().checked_mul(layer_count).ok_or(
         crate::EncodeError::ArithmeticOverflow {
@@ -26,7 +26,7 @@ pub(super) fn build_layer_packets(
     )?;
     let layered_bytes = layered_packets_ownership(&layered_packets, layered_packets.capacity())?;
     let fixed = layered_bytes;
-    let (mut resolution_packets, resolution_owner_bytes) = tracker.try_vec::<ResolutionPacket>(
+    let (mut resolution_packets, resolution_owner_bytes) = tracker.try_vec::<PacketContents>(
         output_count,
         [fixed],
         "layered resolution packet owners",

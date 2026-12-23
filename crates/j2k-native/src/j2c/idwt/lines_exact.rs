@@ -21,12 +21,11 @@
 //! them stay below 2^31; the lifting sums run in `i64`.
 
 use super::super::reversible_range::{sample_bound, F32_EXACT_INTEGER_LIMIT};
-use super::filter_common::{
-    floor_div_i64, periodic_symmetric_extension_left, periodic_symmetric_extension_right,
-};
+use super::levels::mirrored_neighbors;
 use super::model::CoefficientSource;
 use crate::error::DecodingError;
-use crate::j2c::rect::IntRect;
+use crate::math::floor_div_i64;
+use crate::tiles::Rect;
 use crate::Result;
 
 /// The bound on the samples of a level whose rows have read at most
@@ -77,17 +76,18 @@ pub(super) fn source_row_magnitude(
     band_y: u32,
 ) -> u64 {
     let rect = source.rect;
-    if band_y < rect.y0 || band_y >= rect.y1 {
+    if band_y < rect.y.start() || band_y >= rect.y.end() {
         return 0;
     }
-    let x0 = band_x0.max(rect.x0);
+    let x0 = band_x0.max(rect.x.start());
     let x1 = u32::try_from(u64::from(band_x0) + len as u64)
         .unwrap_or(u32::MAX)
-        .min(rect.x1);
+        .min(rect.x.end());
     if x0 >= x1 {
         return 0;
     }
-    let start = (band_y - rect.y0) as usize * source.stride as usize + (x0 - rect.x0) as usize;
+    let start = (band_y - rect.y.start()) as usize * source.stride as usize
+        + (x0 - rect.x.start()) as usize;
     source
         .coefficients
         .get(start..start + (x1 - x0) as usize)
@@ -153,13 +153,13 @@ impl LowSource<'_> {
 /// integer IDWT computes it.
 pub(super) fn feed_row(
     target: &mut [f32],
-    window: IntRect,
+    window: Rect,
     y: u32,
     (low, high): (LowSource<'_>, CoefficientSource<'_>),
 ) -> Result<()> {
     let target = bytemuck::cast_slice_mut::<f32, i32>(target);
     let band_y = y / 2;
-    for (sample, x) in target.iter_mut().zip(window.x0..window.x1) {
+    for (sample, x) in target.iter_mut().zip(window.x.start()..window.x.end()) {
         #[expect(
             clippy::cast_possible_truncation,
             reason = "reversible coefficients are integers of at most 24 bits"
@@ -171,7 +171,7 @@ pub(super) fn feed_row(
         };
         *sample = narrow(value)?;
     }
-    filter_row(target, window.x0 as usize)?;
+    filter_row(target, window.x.start() as usize)?;
     if window.height() == 1 && !y.is_multiple_of(2) {
         for sample in target.iter_mut() {
             *sample = narrow(floor_div_i64(i64::from(*sample), 2))?;
@@ -205,8 +205,7 @@ fn filter_row(row: &mut [i32], x0: usize) -> Result<()> {
 fn lift_row_step(row: &mut [i32], first: usize, step: impl Fn(i64, i64, i64) -> i64) -> Result<()> {
     let width = row.len();
     for index in (first..width).step_by(2) {
-        let left = periodic_symmetric_extension_left(index, 1);
-        let right = periodic_symmetric_extension_right(index, 1, width);
+        let (left, right) = mirrored_neighbors(index, width);
         row[index] = narrow(step(
             i64::from(row[index]),
             i64::from(row[left]),
@@ -242,8 +241,8 @@ pub(super) fn lift_arrival(
         if row >= height || row % 2 != parity {
             continue;
         }
-        let above = periodic_symmetric_extension_left(row, 1) % slots;
-        let below = periodic_symmetric_extension_right(row, 1, height) % slots;
+        let (above, below) = mirrored_neighbors(row, height);
+        let (above, below) = (above % slots, below % slots);
         let current = row % slots;
         for column in 0..width {
             let (s, a, b) = (
@@ -273,7 +272,7 @@ fn narrow(value: i64) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::j2c::idwt::horizontal::filter_horizontal_i64;
+    use crate::j2c::idwt::levels::filter_window_i64;
 
     #[test]
     fn integer_rows_filter_like_the_whole_window_integer_idwt() {
@@ -283,7 +282,7 @@ mod tests {
                     .map(|index| i64::from(index * 7_919 % 1_013) - 500)
                     .collect();
                 let mut expected = samples.clone();
-                filter_horizontal_i64(&mut expected, IntRect::from_xywh(x0, 0, width, 1));
+                filter_window_i64(&mut expected, Rect::with_size(x0, 0, width, 1));
                 let mut row: Vec<i32> = samples
                     .iter()
                     .map(|&value| i32::try_from(value).expect("small"))

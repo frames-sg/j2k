@@ -11,7 +11,7 @@
 
 use super::super::multitile::encode_options_retained_bytes;
 use super::super::{
-    block_coding_mode, CpuOnlyJ2kEncodeStageAccelerator, EncodeOptions, EncodeRoiRegion,
+    block_coder_for, CpuOnlyJ2kEncodeStageAccelerator, EncodeOptions, EncodeRoiRegion,
     NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeRetainedInput,
     NativeEncodeSession, Vec,
 };
@@ -144,7 +144,7 @@ impl<'a> IrreversibleScaleEncoder<'a> {
         &self,
         session: &NativeEncodeSession<'_>,
     ) -> NativeEncodePipelineResult<Option<SingleTilePlan>> {
-        let mode = block_coding_mode(&self.options);
+        let mode = block_coder_for(&self.options);
         let ValidatedEncodeRoute::SingleTile(validated) = validate_encode_request(
             self.pixels.len(),
             self.width,
@@ -243,8 +243,7 @@ impl<'a> IrreversibleScaleEncoder<'a> {
             &session,
             &mut CpuOnlyJ2kEncodeStageAccelerator,
         )?;
-        plan.params.required_ht_magnitude_bound =
-            encoded.packetized_tile.required_ht_magnitude_bound;
+        plan.params.ht_magnitude_bound = encoded.packetized_tile.ht_magnitude_bound;
         finalize_staged_codestream(
             &self.options,
             &plan.into_codestream_final_plan(),

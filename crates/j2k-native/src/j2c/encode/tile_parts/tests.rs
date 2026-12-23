@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
-use crate::j2c::codestream_write::EncodeParams;
+use crate::j2c::codestream_write::CodestreamHeaderValues;
+use crate::measures::{Dimensions, SampleFormat};
 use crate::{EncodeError, NativeEncodeRetainedInput};
 
 fn vector_with_capacity<T>(capacity: usize) -> Vec<T> {
@@ -12,32 +13,39 @@ fn vector_with_capacity<T>(capacity: usize) -> Vec<T> {
     values
 }
 
-fn packetized_fixture() -> packet_encode::PacketizedTileData {
+fn packetized_fixture() -> packet_encode::WrittenTilePackets {
     let mut data = vector_with_capacity::<u8>(4);
     data.extend_from_slice(&[1, 2, 3, 4]);
     let mut packet_lengths = vector_with_capacity::<u32>(2);
     packet_lengths.extend_from_slice(&[2, 2]);
-    packet_encode::PacketizedTileData {
-        data,
+    packet_encode::WrittenTilePackets {
+        bytes: data,
         packet_lengths,
-        packet_headers: Vec::new(),
-        required_ht_magnitude_bound: None,
+        separate_headers: Vec::new(),
+        ht_magnitude_bound: None,
     }
 }
 
 #[test]
 fn borrowed_finalization_accepts_exact_peak_and_rejects_one_byte_over() {
-    let params = EncodeParams {
-        width: 2,
-        height: 2,
-        tile_width: 2,
-        tile_height: 2,
-        num_components: 1,
-        bit_depth: 8,
-        num_decomposition_levels: 0,
+    let header_values = CodestreamHeaderValues {
+        image_size: Dimensions {
+            width: 2,
+            height: 2,
+        },
+        tile_size: Dimensions {
+            width: 2,
+            height: 2,
+        },
+        component_count: 1,
+        sample_format: SampleFormat {
+            bits: 8,
+            signed: false,
+        },
+        decomposition_levels: 0,
         reversible: true,
-        num_layers: 1,
-        ..EncodeParams::default()
+        layer_count: 1,
+        ..CodestreamHeaderValues::default()
     };
     let packetized = packetized_fixture();
     let retained_phase_bytes = 7;
@@ -47,9 +55,9 @@ fn borrowed_finalization_accepts_exact_peak_and_rejects_one_byte_over() {
     )
     .expect("discovery session");
     let ranges = borrowed_tile_part_ranges(
-        packetized.data.len(),
+        packetized.bytes.len(),
         &packetized.packet_lengths,
-        packetized.packet_headers.len(),
+        packetized.separate_headers.len(),
         Some(1),
         retained_phase_bytes
             + packet_encode::packetized_tile_retained_bytes(&packetized).expect("packetized bytes"),
@@ -63,7 +71,7 @@ fn borrowed_finalization_accepts_exact_peak_and_rejects_one_byte_over() {
         .expect("small view test allocation");
     let view_bytes = views.capacity() * core::mem::size_of::<codestream_write::TilePartData<'_>>();
     let output = write_single_tile_packetized_codestream_for_session(
-        &params,
+        &header_values,
         &packetized,
         &[(8, 0)],
         Some(1),
@@ -80,7 +88,7 @@ fn borrowed_finalization_accepts_exact_peak_and_rejects_one_byte_over() {
     let exact = NativeEncodeSession::try_with_cap(NativeEncodeRetainedInput::none(), exact_cap)
         .expect("exact finalization session");
     write_single_tile_packetized_codestream_for_session(
-        &params,
+        &header_values,
         &packetized,
         &[(8, 0)],
         Some(1),
@@ -92,7 +100,7 @@ fn borrowed_finalization_accepts_exact_peak_and_rejects_one_byte_over() {
     let over = NativeEncodeSession::try_with_cap(NativeEncodeRetainedInput::none(), exact_cap - 1)
         .expect("retained baseline remains below cap");
     let error = write_single_tile_packetized_codestream_for_session(
-        &params,
+        &header_values,
         &packetized,
         &[(8, 0)],
         Some(1),
@@ -117,30 +125,38 @@ fn borrowed_finalization_accepts_exact_peak_and_rejects_one_byte_over() {
 
 #[test]
 fn scratch_free_finalization_is_byte_exact_and_enforces_writer_peak() {
-    let params = EncodeParams {
-        width: 2,
-        height: 2,
-        tile_width: 2,
-        tile_height: 2,
-        num_components: 1,
-        bit_depth: 8,
-        num_decomposition_levels: 0,
+    let header_values = CodestreamHeaderValues {
+        image_size: Dimensions {
+            width: 2,
+            height: 2,
+        },
+        tile_size: Dimensions {
+            width: 2,
+            height: 2,
+        },
+        component_count: 1,
+        sample_format: SampleFormat {
+            bits: 8,
+            signed: false,
+        },
+        decomposition_levels: 0,
         reversible: true,
-        num_layers: 1,
-        ..EncodeParams::default()
+        layer_count: 1,
+        ..CodestreamHeaderValues::default()
     };
     let packetized = packetized_fixture();
     let quantization = [(8, 0)];
     let retained_phase_bytes = 7;
-    let expected = codestream_write::write_codestream(&params, &packetized.data, &quantization)
-        .expect("reference writer");
+    let expected =
+        codestream_write::single_tile_codestream(&header_values, &packetized.bytes, &quantization)
+            .expect("reference writer");
     let discovery = NativeEncodeSession::try_with_cap(
         NativeEncodeRetainedInput::none(),
         crate::DEFAULT_MAX_CODEC_BYTES,
     )
     .expect("discovery session");
     let discovered = write_single_tile_packetized_codestream_for_session(
-        &params,
+        &header_values,
         &packetized,
         &quantization,
         None,
@@ -156,7 +172,7 @@ fn scratch_free_finalization_is_byte_exact_and_enforces_writer_peak() {
     let exact = NativeEncodeSession::try_with_cap(NativeEncodeRetainedInput::none(), exact_cap)
         .expect("exact writer session");
     let actual = write_single_tile_packetized_codestream_for_session(
-        &params,
+        &header_values,
         &packetized,
         &quantization,
         None,
@@ -169,7 +185,7 @@ fn scratch_free_finalization_is_byte_exact_and_enforces_writer_peak() {
     let over = NativeEncodeSession::try_with_cap(NativeEncodeRetainedInput::none(), exact_cap - 1)
         .expect("baseline below cap");
     let error = write_single_tile_packetized_codestream_for_session(
-        &params,
+        &header_values,
         &packetized,
         &quantization,
         None,
@@ -196,9 +212,9 @@ fn borrowed_tile_parts_cover_payload_without_copying_or_overlap() {
     )
     .expect("test session");
     let ranges = borrowed_tile_part_ranges(
-        packetized.data.len(),
+        packetized.bytes.len(),
         &packetized.packet_lengths,
-        packetized.packet_headers.len(),
+        packetized.separate_headers.len(),
         Some(1),
         packet_encode::packetized_tile_retained_bytes(&packetized).expect("packetized bytes"),
         &session,
@@ -209,11 +225,11 @@ fn borrowed_tile_parts_cover_payload_without_copying_or_overlap() {
     assert_eq!(ranges[0].data, 0..2);
     assert_eq!(ranges[1].data, 2..4);
     assert_eq!(
-        packetized.data[ranges[0].data.clone()].as_ptr(),
-        packetized.data.as_ptr()
+        packetized.bytes[ranges[0].data.clone()].as_ptr(),
+        packetized.bytes.as_ptr()
     );
     assert_eq!(
-        packetized.data[ranges[1].data.clone()].as_ptr(),
-        packetized.data[2..].as_ptr()
+        packetized.bytes[ranges[1].data.clone()].as_ptr(),
+        packetized.bytes[2..].as_ptr()
     );
 }

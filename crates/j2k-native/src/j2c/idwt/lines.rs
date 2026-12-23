@@ -26,16 +26,15 @@
 use alloc::vec::Vec;
 use core::mem::size_of;
 
-use super::super::codestream::WaveletTransform;
-use super::super::decode::{DecodeAllocationBudget, DecompositionStorage};
-use super::super::rect::IntRect;
+use super::super::codestream::Transformation;
+use super::super::decode::{DecodeAllocationBudget, TileRecords};
 use super::super::reversible_range::HeaderLevels;
 use super::banded::{
     horizontal_scratch_elements, lift_ring_arrivals, synthesize_band_row, Arithmetic, Lifting,
     RowGeometry, MIN_SIMD_ROW_WIDTH,
 };
-use super::horizontal::filter_row;
 use super::integer;
+use super::levels::filter_row;
 use super::lines_exact::{self, LowSource};
 use super::model::CoefficientSource;
 use super::roi::interleave_samples_roi;
@@ -43,20 +42,21 @@ use super::vertical::{
     irreversible_row_scale, scale_one_row, scale_one_row_53, vertical_step_count, vertical_steps,
 };
 use crate::error::{DecodingError, ValidationError};
+use crate::tiles::Rect;
 use crate::Result;
 
 /// Rows each level keeps: the rows an arrival's steps read, one per lifting
 /// step above the arrival, its own row and the row above the deepest step's
 /// (see `banded::lift_arrivals`).
-pub(crate) const fn ring_rows(transform: WaveletTransform) -> usize {
+pub(crate) const fn ring_rows(transform: Transformation) -> usize {
     vertical_step_count(transform) + 2
 }
 
 /// Samples the rings of one component's levels hold together, with the
 /// scratch their rows' horizontal synthesis shares.
 pub(crate) fn ring_samples(
-    windows: impl IntoIterator<Item = IntRect>,
-    transform: WaveletTransform,
+    windows: impl IntoIterator<Item = Rect>,
+    transform: Transformation,
 ) -> Result<usize> {
     let mut widest = 0;
     let rings = windows.into_iter().try_fold(0usize, |total, window| {
@@ -73,7 +73,7 @@ pub(crate) fn ring_samples(
 }
 
 /// Samples the ring of a level with this window holds.
-pub(crate) fn level_ring_samples(window: IntRect, transform: WaveletTransform) -> Result<usize> {
+pub(crate) fn level_ring_samples(window: Rect, transform: Transformation) -> Result<usize> {
     (window.width() as usize)
         .checked_mul(ring_rows(transform))
         .ok_or(ValidationError::ImageTooLarge.into())
@@ -87,7 +87,7 @@ pub(crate) fn synthesis_scratch_samples(widest: usize) -> Result<usize> {
 /// Samples a checked reconstruction of `windows` holds beside
 /// [`ring_samples`]: a row of the last level, which receives its integer
 /// rows rounded to `f32`.
-pub(crate) fn checked_row_samples(windows: &[IntRect]) -> usize {
+pub(crate) fn checked_row_samples(windows: &[Rect]) -> usize {
     windows.last().map_or(0, |window| window.width() as usize)
 }
 
@@ -108,7 +108,7 @@ pub(crate) trait SubBandRows {
     /// The samples of `sub_band` that hold its last prepared row: row-major
     /// samples, the rectangle they cover and their row stride. Rows outside
     /// the rectangle read as zero.
-    fn samples(&self, sub_band: usize) -> (&[f32], IntRect, u32);
+    fn samples(&self, sub_band: usize) -> (&[f32], Rect, u32);
 
     /// Reserve an exact-sample sidecar while this reader's storage is live.
     /// Readers whose storage cannot grow after reconstruction starts use the
@@ -127,7 +127,7 @@ pub(crate) trait SubBandRows {
 
 /// Reads rows straight from sub-bands whose stored rectangles are decoded.
 pub(crate) struct StoredRows<'s, 'a> {
-    pub(crate) storage: &'s DecompositionStorage<'a>,
+    pub(crate) storage: &'s TileRecords<'a>,
 }
 
 impl SubBandRows for StoredRows<'_, '_> {
@@ -135,12 +135,12 @@ impl SubBandRows for StoredRows<'_, '_> {
         Ok(())
     }
 
-    fn samples(&self, sub_band: usize) -> (&[f32], IntRect, u32) {
+    fn samples(&self, sub_band: usize) -> (&[f32], Rect, u32) {
         let sub_band = &self.storage.sub_bands[sub_band];
         (
-            &self.storage.coefficients[sub_band.coefficients.clone()],
-            sub_band.storage_rect,
-            sub_band.storage_rect.width(),
+            &self.storage.coefficients_f32[sub_band.coefficients.clone()],
+            sub_band.stored_area,
+            sub_band.stored_area.width(),
         )
     }
 }
@@ -152,8 +152,8 @@ fn source(rows: &dyn SubBandRows, sub_band: usize) -> CoefficientSource<'_> {
 
 /// One level of the streamed reconstruction.
 struct LevelRows<'r> {
-    window: IntRect,
-    /// The level's sub-bands, in the order of [`super::super::build::Decomposition`].
+    window: Rect,
+    /// The level's sub-bands, in the order of [`super::super::build::DecompositionLevelRecord`].
     sub_bands: [usize; 3],
     ring: &'r mut [f32],
     /// Rows interleaved, filtered horizontally and scaled.
@@ -205,7 +205,7 @@ impl LevelRows<'_> {
     /// Rows that are final. Row `r` takes its last step at arrival `r + k`,
     /// where `k` is that step: the last of the transform's steps for the rows
     /// that step updates, the one before it for the others.
-    fn done(&self, transform: WaveletTransform) -> usize {
+    fn done(&self, transform: Transformation) -> usize {
         let height = self.height();
         if height == 1 {
             return self.fed;
@@ -214,7 +214,7 @@ impl LevelRows<'_> {
             return 0;
         };
         let steps = vertical_step_count(transform);
-        let (_, last_step_even) = vertical_steps(transform, self.window.y0)[steps - 1];
+        let (_, last_step_even) = vertical_steps(transform, self.window.y.start())[steps - 1];
         let final_row = |row: usize| {
             let last_step = if row.is_multiple_of(2) == last_step_even {
                 steps
@@ -236,7 +236,7 @@ impl LevelRows<'_> {
     /// the last step of row `r + 1` (row `r - 1`'s comes earlier), so it is
     /// unread once the row below it is final, and the last row once every
     /// row is.
-    fn unread(&self, transform: WaveletTransform) -> usize {
+    fn unread(&self, transform: Transformation) -> usize {
         let done = self.done(transform);
         if done == self.height() {
             done
@@ -247,14 +247,19 @@ impl LevelRows<'_> {
 
     /// The vertical steps of this level's next arrival, which must not have
     /// to wait for a row: every row is fed, or the arrival's row is.
-    fn lift_next_arrival(&mut self, transform: WaveletTransform) -> Result<()> {
+    fn lift_next_arrival(&mut self, transform: Transformation) -> Result<()> {
         let (width, arrival) = (self.width(), self.arrived);
         if self.integer && !self.lanes {
-            lines_exact::lift_arrival(self.ring, width, (self.window.y0, self.height()), arrival)?;
+            lines_exact::lift_arrival(
+                self.ring,
+                width,
+                (self.window.y.start(), self.height()),
+                arrival,
+            )?;
         } else {
             let level = Lifting {
                 transform,
-                y0: self.window.y0 as usize,
+                y0: self.window.y.start() as usize,
                 height: self.height(),
                 integer: self.lanes,
             };
@@ -294,7 +299,7 @@ struct Exactness {
 struct Inputs<'r> {
     rows: &'r mut dyn SubBandRows,
     ll_sub_band: usize,
-    transform: WaveletTransform,
+    transform: Transformation,
     scratch: &'r mut [f32],
     exact: &'r mut Exactness,
 }
@@ -315,11 +320,11 @@ struct Inputs<'r> {
 pub(super) fn reconstruct_rows(
     rows: &mut dyn SubBandRows,
     sub_bands: &[[usize; 3]],
-    windows: &[IntRect],
+    windows: &[Rect],
     ll_sub_band: usize,
-    transform: WaveletTransform,
+    transform: Transformation,
     ring: &mut [f32],
-    copy: IntRect,
+    copy: Rect,
     write_row: &mut dyn FnMut(u32, &[f32]) -> Result<()>,
     output_samples: &mut usize,
 ) -> Result<()> {
@@ -384,7 +389,7 @@ pub(crate) struct LineReconstruction<'r> {
     /// rounded to `f32`; empty otherwise.
     out_row: &'r mut [f32],
     ll_sub_band: usize,
-    transform: WaveletTransform,
+    transform: Transformation,
     /// The rows of the last level still to return.
     rows: core::ops::Range<u32>,
     columns: core::ops::Range<usize>,
@@ -420,11 +425,11 @@ impl<'r> LineReconstruction<'r> {
     #[cfg(test)]
     pub(crate) fn new(
         sub_bands: &[[usize; 3]],
-        windows: &[IntRect],
+        windows: &[Rect],
         ll_sub_band: usize,
-        transform: WaveletTransform,
+        transform: Transformation,
         ring: &'r mut [f32],
-        copy: IntRect,
+        copy: Rect,
     ) -> Result<Self> {
         Self::build(
             sub_bands,
@@ -447,16 +452,16 @@ impl<'r> LineReconstruction<'r> {
     /// instead, unchecked.
     pub(crate) fn build(
         sub_bands: &[[usize; 3]],
-        windows: &[IntRect],
+        windows: &[Rect],
         ll_sub_band: usize,
-        transform: WaveletTransform,
+        transform: Transformation,
         ring: &'r mut [f32],
-        copy: IntRect,
+        copy: Rect,
         (checked, lanes): (Option<(&HeaderLevels, usize)>, bool),
     ) -> Result<Self> {
         if windows.is_empty()
             || windows.len() != sub_bands.len()
-            || ((checked.is_some() || lanes) && transform != WaveletTransform::Reversible53)
+            || ((checked.is_some() || lanes) && transform != Transformation::Reversible53)
             || (checked.is_some() && lanes)
         {
             return Err(DecodingError::CodeBlockDecodeFailure.into());
@@ -522,16 +527,17 @@ impl<'r> LineReconstruction<'r> {
         let window = levels[levels.len() - 1].window;
         let (rows, columns) = if copy.is_empty() {
             (0..0, 0..0)
-        } else if copy.x0 < window.x0
-            || copy.x1 > window.x1
-            || copy.y0 < window.y0
-            || copy.y1 > window.y1
+        } else if copy.x.start() < window.x.start()
+            || copy.x.end() > window.x.end()
+            || copy.y.start() < window.y.start()
+            || copy.y.end() > window.y.end()
         {
             return Err(DecodingError::CodeBlockDecodeFailure.into());
         } else {
             (
-                copy.y0..copy.y1,
-                (copy.x0 - window.x0) as usize..(copy.x1 - window.x0) as usize,
+                copy.y.start()..copy.y.end(),
+                (copy.x.start() - window.x.start()) as usize
+                    ..(copy.x.end() - window.x.start()) as usize,
             )
         };
         let exact = Exactness {
@@ -722,7 +728,7 @@ impl<'r> LineReconstruction<'r> {
     /// returning its row in the level's window.
     fn advance(&mut self, rows: &mut dyn SubBandRows, y: u32, ready: Ready) -> Result<usize> {
         let last = self.levels.len() - 1;
-        let row = (y - self.levels[last].window.y0) as usize;
+        let row = (y - self.levels[last].window.y.start()) as usize;
         let mut inputs = Inputs {
             rows,
             ll_sub_band: self.ll_sub_band,
@@ -813,7 +819,8 @@ fn feed_row(levels: &mut [LevelRows<'_>], level: usize, inputs: &mut Inputs<'_>)
     let (lower, upper) = levels.split_at_mut(level);
     let current = &mut upper[0];
     let local = current.fed;
-    let y = current.window.y0 + u32::try_from(local).map_err(|_| ValidationError::ImageTooLarge)?;
+    let y = current.window.y.start()
+        + u32::try_from(local).map_err(|_| ValidationError::ImageTooLarge)?;
     let band_y = y / 2;
     let sub_bands = current.sub_bands;
 
@@ -835,10 +842,16 @@ fn feed_row(levels: &mut [LevelRows<'_>], level: usize, inputs: &mut Inputs<'_>)
         None => LowSource::Float(source(inputs.rows, inputs.ll_sub_band)),
         Some(below) => {
             let below_window = lower[below].window;
-            if y.is_multiple_of(2) && band_y >= below_window.y0 && band_y < below_window.y1 {
-                let below_row = (band_y - below_window.y0) as usize;
+            if y.is_multiple_of(2)
+                && band_y >= below_window.y.start()
+                && band_y < below_window.y.end()
+            {
+                let below_row = (band_y - below_window.y.start()) as usize;
                 finish_row(lower, below, below_row, inputs)?;
-                let rect = IntRect::from_ltrb(below_window.x0, band_y, below_window.x1, band_y + 1);
+                let rect = Rect::spanning(
+                    below_window.x.start()..below_window.x.end(),
+                    band_y..band_y + 1,
+                );
                 let row = lower[below].row(below_row);
                 if lower[below].integer {
                     LowSource::Integer(CoefficientSource::new(
@@ -850,11 +863,7 @@ fn feed_row(levels: &mut [LevelRows<'_>], level: usize, inputs: &mut Inputs<'_>)
                     LowSource::Float(CoefficientSource::new(row, rect, below_window.width()))
                 }
             } else {
-                LowSource::Float(CoefficientSource::new(
-                    &[],
-                    IntRect::from_xywh(0, 0, 0, 0),
-                    0,
-                ))
+                LowSource::Float(CoefficientSource::new(&[], Rect::default(), 0))
             }
         }
     };
@@ -885,26 +894,26 @@ fn feed_row(levels: &mut [LevelRows<'_>], level: usize, inputs: &mut Inputs<'_>)
     let (LowSource::Float(ll), LowSource::Float(low)) = (ll, low) else {
         return Err(DecodingError::CodeBlockDecodeFailure.into());
     };
-    let low_len = (window.x1.div_ceil(2) - window.x0.div_ceil(2)) as usize;
+    let low_len = (window.x.end().div_ceil(2) - window.x.start().div_ceil(2)) as usize;
     // Rows of one sample keep their own scaling, and narrow rows and band
     // rows their rectangles don't hold whole take the windowed path below.
     let band_rows = (height > 1 && width >= MIN_SIMD_ROW_WIDTH)
         .then(|| {
             Some((
-                stored_row(low, window.x0.div_ceil(2), low_len, band_y)?,
-                stored_row(high, window.x0 / 2, width - low_len, band_y)?,
+                stored_row(low, window.x.start().div_ceil(2), low_len, band_y)?,
+                stored_row(high, window.x.start() / 2, width - low_len, band_y)?,
             ))
         })
         .flatten();
     if let Some((low_row, high_row)) = band_rows {
-        let (first, second) = if window.x0.is_multiple_of(2) {
+        let (first, second) = if window.x.start().is_multiple_of(2) {
             (low_row, high_row)
         } else {
             (high_row, low_row)
         };
-        let row_scale = if inputs.transform == WaveletTransform::Irreversible97 {
+        let row_scale = if inputs.transform == Transformation::Irreversible97 {
             irreversible_row_scale(
-                window.y0,
+                window.y.start(),
                 local.is_multiple_of(2),
                 super::OPENJPEG_NORMALIZED_HIGH_PASS_F32,
             )
@@ -914,7 +923,7 @@ fn feed_row(levels: &mut [LevelRows<'_>], level: usize, inputs: &mut Inputs<'_>)
         synthesize_band_row(
             RowGeometry {
                 width,
-                x0: window.x0 as usize,
+                x0: window.x.start() as usize,
                 transform: inputs.transform,
                 high_pass: super::OPENJPEG_NORMALIZED_HIGH_PASS_F32,
                 arithmetic: Arithmetic::Float,
@@ -934,28 +943,27 @@ fn feed_row(levels: &mut [LevelRows<'_>], level: usize, inputs: &mut Inputs<'_>)
         band(sub_bands[1]),
         band(sub_bands[2]),
         target,
-        IntRect::from_ltrb(window.x0, y, window.x1, y + 1),
+        Rect::spanning(window.x.start()..window.x.end(), y..y + 1),
     );
     filter_row(
-        target,
-        width,
-        window.x0 as usize,
+        &mut target[..width],
+        window.x.start(),
         inputs.transform,
         super::OPENJPEG_NORMALIZED_HIGH_PASS_F32,
     );
     if height == 1 {
         if !y.is_multiple_of(2) {
-            if inputs.transform == WaveletTransform::Reversible53 {
+            if inputs.transform == Transformation::Reversible53 {
                 scale_one_row_53(target);
             } else {
                 scale_one_row(target, 0.5);
             }
         }
-    } else if inputs.transform == WaveletTransform::Irreversible97 {
+    } else if inputs.transform == Transformation::Irreversible97 {
         scale_one_row(
             target,
             irreversible_row_scale(
-                window.y0,
+                window.y.start(),
                 local.is_multiple_of(2),
                 super::OPENJPEG_NORMALIZED_HIGH_PASS_F32,
             ),
@@ -991,23 +999,29 @@ fn feed_lanes_row(
         ),
     };
     let band_y = y / 2;
-    let low_len = (window.x1.div_ceil(2) - window.x0.div_ceil(2)) as usize;
+    let low_len = (window.x.end().div_ceil(2) - window.x.start().div_ceil(2)) as usize;
     let band_rows = (height > 1 && width >= MIN_SIMD_ROW_WIDTH)
         .then(|| {
             Some((
-                stored_row(low, window.x0.div_ceil(2), low_len, band_y)?,
-                stored_row(high, window.x0 / 2, width - low_len, band_y)?,
+                stored_row(low, window.x.start().div_ceil(2), low_len, band_y)?,
+                stored_row(high, window.x.start() / 2, width - low_len, band_y)?,
             ))
         })
         .flatten();
     let Some((low_row, high_row)) = band_rows else {
         // A level of one row is at an even row (`integer::lifts_exactly`),
         // which the transform leaves as it is.
-        integer::interleave_sources((low, low_bits), high, (window.x0, window.x1), y, target);
-        integer::filter_row(target, window.x0 as usize);
+        integer::interleave_sources(
+            (low, low_bits),
+            high,
+            (window.x.start(), window.x.end()),
+            y,
+            target,
+        );
+        integer::filter_row(target, window.x.start() as usize);
         return;
     };
-    let (first, second) = if window.x0.is_multiple_of(2) {
+    let (first, second) = if window.x.start().is_multiple_of(2) {
         (low_row, high_row)
     } else {
         (high_row, low_row)
@@ -1015,8 +1029,8 @@ fn feed_lanes_row(
     synthesize_band_row(
         RowGeometry {
             width,
-            x0: window.x0 as usize,
-            transform: WaveletTransform::Reversible53,
+            x0: window.x.start() as usize,
+            transform: Transformation::Reversible53,
             high_pass: super::OPENJPEG_NORMALIZED_HIGH_PASS_F32,
             arithmetic: Arithmetic::Integer { low_bits },
         },
@@ -1051,15 +1065,20 @@ fn check_row(
             LowSource::Float(_) if current.header_bands.is_some() && !y.is_multiple_of(2) => {}
             LowSource::Float(low) => {
                 let window = current.window;
-                let low_len = (window.x1.div_ceil(2) - window.x0.div_ceil(2)) as usize;
+                let low_len = (window.x.end().div_ceil(2) - window.x.start().div_ceil(2)) as usize;
                 let band_y = y / 2;
                 let maxima = [
-                    lines_exact::source_row_magnitude(low, window.x0.div_ceil(2), low_len, band_y),
+                    lines_exact::source_row_magnitude(
+                        low,
+                        window.x.start().div_ceil(2),
+                        low_len,
+                        band_y,
+                    ),
                     match current.header_bands {
                         Some([hl, ..]) => hl,
                         None => lines_exact::source_row_magnitude(
                             high,
-                            window.x0 / 2,
+                            window.x.start() / 2,
                             current.width() - low_len,
                             band_y,
                         ),
@@ -1111,32 +1130,31 @@ fn stored_row(
 ) -> Option<&[f32]> {
     let rect = source.rect;
     let band_x1 = u64::from(band_x0) + len as u64;
-    if band_y < rect.y0 || band_y >= rect.y1 || band_x1 <= u64::from(rect.x0) || band_x0 >= rect.x1
+    if band_y < rect.y.start()
+        || band_y >= rect.y.end()
+        || band_x1 <= u64::from(rect.x.start())
+        || band_x0 >= rect.x.end()
     {
         return ZERO_ROW.get(..len);
     }
-    if band_x0 < rect.x0 || band_x1 > u64::from(rect.x1) {
+    if band_x0 < rect.x.start() || band_x1 > u64::from(rect.x.end()) {
         return None;
     }
-    let start = (band_y - rect.y0) as usize * source.stride as usize + (band_x0 - rect.x0) as usize;
+    let start = (band_y - rect.y.start()) as usize * source.stride as usize
+        + (band_x0 - rect.x.start()) as usize;
     source.coefficients.get(start..start.checked_add(len)?)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::filter_common::periodic_symmetric_extension_left;
+    use super::super::levels::mirrored_neighbors;
     use super::*;
 
     /// The rows final once `fed` rows of a level have arrived when every
     /// step finishes, in order, each row whose inputs the previous step has
     /// finished: the earliest a row can be final, which the arrival schedule
     /// must match so that no row reaches the output later than that.
-    fn earliest_final_rows(
-        transform: WaveletTransform,
-        y0: u32,
-        height: usize,
-        fed: usize,
-    ) -> usize {
+    fn earliest_final_rows(transform: Transformation, y0: u32, height: usize, fed: usize) -> usize {
         if height == 1 {
             return fed;
         }
@@ -1148,12 +1166,7 @@ mod tests {
             while finished[index] < height {
                 let row = finished[index];
                 let ready = if row.is_multiple_of(2) == even_offsets {
-                    let above = periodic_symmetric_extension_left(row, 1);
-                    let below = if row + 1 < height {
-                        row + 1
-                    } else {
-                        height - 2
-                    };
+                    let (above, below) = mirrored_neighbors(row, height);
                     row.max(above).max(below) < available
                 } else {
                     row < available
@@ -1172,7 +1185,7 @@ mod tests {
     /// updates it, and of the last step that updates a row whose mirrored
     /// neighbours include it.
     fn last_update_and_read(
-        transform: WaveletTransform,
+        transform: Transformation,
         y0: u32,
         height: usize,
         row: usize,
@@ -1186,12 +1199,7 @@ mod tests {
                 if target.is_multiple_of(2) != even_offsets {
                     continue;
                 }
-                let above = periodic_symmetric_extension_left(target, 1);
-                let below = if target + 1 < height {
-                    target + 1
-                } else {
-                    height - 2
-                };
+                let (above, below) = mirrored_neighbors(target, height);
                 if target == row {
                     update = update.max(arrival(target));
                 }
@@ -1208,10 +1216,7 @@ mod tests {
     /// each counted from the first row while every row so far qualifies.
     #[test]
     fn final_and_unread_rows_follow_the_arrivals() {
-        for transform in [
-            WaveletTransform::Reversible53,
-            WaveletTransform::Irreversible97,
-        ] {
+        for transform in [Transformation::Reversible53, Transformation::Irreversible97] {
             let steps = vertical_step_count(transform);
             for y0 in [0, 1, 4, 9] {
                 for height in 2..=20 {
@@ -1220,12 +1225,7 @@ mod tests {
                         .collect();
                     let mut ring = [];
                     let mut level = LevelRows {
-                        window: IntRect::from_xywh(
-                            0,
-                            y0,
-                            1,
-                            u32::try_from(height).expect("height"),
-                        ),
+                        window: Rect::with_size(0, y0, 1, u32::try_from(height).expect("height")),
                         sub_bands: [0; 3],
                         ring: &mut ring,
                         fed: 0,
@@ -1269,21 +1269,13 @@ mod tests {
     /// the arrivals past the last one ran, its final rows are those.
     #[test]
     fn rows_are_final_after_the_rows_their_steps_need() {
-        for transform in [
-            WaveletTransform::Reversible53,
-            WaveletTransform::Irreversible97,
-        ] {
+        for transform in [Transformation::Reversible53, Transformation::Irreversible97] {
             let steps = vertical_step_count(transform);
             for y0 in [0, 1, 2, 7] {
                 for height in 1..=24 {
                     let mut ring = [];
                     let mut level = LevelRows {
-                        window: IntRect::from_xywh(
-                            0,
-                            y0,
-                            1,
-                            u32::try_from(height).expect("height"),
-                        ),
+                        window: Rect::with_size(0, y0, 1, u32::try_from(height).expect("height")),
                         sub_bands: [0; 3],
                         ring: &mut ring,
                         fed: 0,

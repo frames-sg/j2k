@@ -27,7 +27,7 @@ pub(super) fn finalize_accelerated_codestream(
     let accounted = codestream_write::write_codestream_accounted_with_peak_check(
         &plan.params,
         tile_data,
-        &plan.quant_params,
+        &plan.step_sizes,
         |writer_peak_bytes| {
             session
                 .checked_phase(
@@ -122,7 +122,7 @@ fn finalize_staged_codestream_with_timings(
     let codestream = write_single_tile_packetized_codestream_for_session(
         &plan.params,
         &encoded.packetized_tile,
-        &plan.quant_params,
+        &plan.step_sizes,
         options.tile_part_packet_limit,
         retained_phase_bytes,
         session,

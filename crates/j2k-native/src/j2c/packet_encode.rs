@@ -1,49 +1,56 @@
-//! Tier-2 packet formation for JPEG 2000 encoding.
+//! Forms the packets of a codestream (T.800 Annex B).
 //!
 //! The facade keeps packet data contracts separate from state planning,
 //! checked header coding, retained-input accounting, and final assembly.
 
 use alloc::vec::Vec;
 
-use super::codestream_write::BlockCodingMode;
-
 mod accelerator_ownership;
 
-/// A code-block's contribution to a packet.
+/// A code-block's share of one packet.
 #[derive(Debug)]
-pub(crate) struct CodeBlockPacketData {
-    pub(crate) data: Vec<u8>,
-    pub(crate) ht_cleanup_length: u32,
-    pub(crate) ht_refinement_length: u32,
-    pub(crate) ht_sigprop_length: u32,
-    pub(crate) ht_magref_length: u32,
-    pub(crate) ht_distortion_deltas: [f64; 3],
-    pub(crate) num_coding_passes: u8,
-    pub(crate) classic_segment_lengths: Vec<u32>,
-    pub(crate) num_zero_bitplanes: u8,
-    pub(crate) previously_included: bool,
-    pub(crate) l_block: u32,
-    pub(crate) block_coding_mode: BlockCodingMode,
+pub(crate) struct PacketCodeBlock {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) ht_lengths: HtSegmentLengths,
+    /// Bytes of the refinement segment that belong to the `SigProp` pass.
+    pub(crate) sig_prop_length: u32,
+    /// Bytes of the refinement segment that belong to the `MagRef` pass.
+    pub(crate) mag_ref_length: u32,
+    /// By how much cleanup, `SigProp` and `MagRef` each lower the squared error.
+    pub(crate) error_reductions: [f64; 3],
+    /// Passes in this packet only.
+    pub(crate) pass_count: u8,
+    /// Of the Part 1 codeword segments in this packet.
+    pub(crate) segment_lengths: Vec<u32>,
+    pub(crate) zero_bit_planes: u8,
+    /// Whether an earlier packet included the block.
+    pub(crate) included_before: bool,
+    /// Lblock as it is before this packet.
+    pub(crate) lblock: u32,
+    pub(crate) block_coder: BlockCoder,
 }
 
-/// Code-blocks in one subband precinct, in row-major order.
+/// The code-blocks of one sub-band in one precinct, for one packet.
 #[derive(Debug)]
-pub(crate) struct SubbandPrecinct {
-    pub(crate) code_blocks: Vec<CodeBlockPacketData>,
-    pub(crate) num_cbs_x: u32,
-    pub(crate) num_cbs_y: u32,
+pub(crate) struct PacketSubBand {
+    /// In raster order.
+    pub(crate) code_blocks: Vec<PacketCodeBlock>,
+    pub(crate) blocks_across: u32,
+    pub(crate) blocks_down: u32,
 }
 
-/// One resolution packet containing LL or HL/LH/HH subband precincts.
+/// All that goes into one packet.
 #[derive(Debug)]
-pub(crate) struct ResolutionPacket {
-    pub(crate) subbands: Vec<SubbandPrecinct>,
+pub(crate) struct PacketContents {
+    pub(crate) sub_bands: Vec<PacketSubBand>,
 }
 
-/// Explicit output/state descriptor for one packet contribution.
+/// Which packet it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PacketDescriptor {
-    pub(crate) packet_index: u32,
+pub(crate) struct PacketIdentity {
+    /// Its place in the output, counted in packets.
+    pub(crate) output_index: u32,
+    /// The precinct state (tag trees, Lblock) that it continues.
     pub(crate) state_index: u32,
     pub(crate) layer: u8,
     pub(crate) resolution: u32,
@@ -51,18 +58,24 @@ pub(crate) struct PacketDescriptor {
     pub(crate) precinct: u64,
 }
 
-pub(crate) struct PacketizedTileData {
-    pub(crate) data: Vec<u8>,
+/// The packets of a tile, written.
+pub(crate) struct WrittenTilePackets {
+    pub(crate) bytes: Vec<u8>,
+    /// One for each packet, for PLT and PLM.
     pub(crate) packet_lengths: Vec<u32>,
-    pub(crate) packet_headers: Vec<Vec<u8>>,
-    pub(crate) required_ht_magnitude_bound: Option<u8>,
+    /// One for each packet if headers are kept apart, for PPM and PPT.
+    pub(crate) separate_headers: Vec<Vec<u8>>,
+    /// The magnitude bound that CAP needs for this tile.
+    pub(crate) ht_magnitude_bound: Option<u8>,
 }
 
+/// What the packet writer puts around packet headers.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct PacketMarkerOptions {
-    pub(crate) write_sop: bool,
-    pub(crate) write_eph: bool,
-    pub(crate) separate_packet_headers: bool,
+pub(crate) struct PacketFraming {
+    pub(crate) sop: bool,
+    pub(crate) eph: bool,
+    /// Whether headers are kept apart from the bodies.
+    pub(crate) headers_apart: bool,
 }
 
 mod form;
@@ -86,10 +99,11 @@ use form::{
     form_tile_bitstream_with_descriptors,
 };
 
+use crate::measures::{BlockCoder, HtSegmentLengths};
 #[cfg(test)]
 use crate::packet_math::bits_for_ht_cleanup_length;
 #[cfg(test)]
-use crate::writer::BitWriter;
+use crate::writer::StuffedBitWriter;
 #[cfg(test)]
 use header::{
     encode_classic_segment_lengths, encode_length, encode_num_coding_passes,

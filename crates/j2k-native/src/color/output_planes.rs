@@ -5,12 +5,11 @@
 use alloc::vec::Vec;
 
 use super::ColorSpace;
-use crate::error::bail;
 use crate::{checked_decode_sample_count, DecodingError, Result};
 
 /// One owned decoded component plane at native bit depth.
 pub struct NativeComponentPlane {
-    pub(crate) data: Vec<u8>,
+    pub(crate) bytes: Vec<u8>,
     pub(crate) dimensions: (u32, u32),
     pub(crate) bit_depth: u8,
     pub(crate) signed: bool,
@@ -39,7 +38,7 @@ impl NativeComponentPlane {
     /// Packed little-endian sample bytes for this component in row-major order.
     #[must_use]
     pub fn data(&self) -> &[u8] {
-        &self.data
+        &self.bytes
     }
 
     crate::__j2k_component_plane_metadata_accessors!();
@@ -54,7 +53,7 @@ impl NativeComponentPlane {
     #[doc(hidden)]
     #[must_use]
     pub fn allocated_bytes(&self) -> usize {
-        self.data.capacity()
+        self.bytes.capacity()
     }
 
     /// Consume this plane into an allocation-free named handoff.
@@ -62,7 +61,7 @@ impl NativeComponentPlane {
     #[must_use]
     pub fn into_parts(self) -> NativeComponentPlaneParts {
         NativeComponentPlaneParts {
-            data: self.data,
+            data: self.bytes,
             dimensions: self.dimensions,
             bit_depth: self.bit_depth,
             signed: self.signed,
@@ -74,9 +73,9 @@ impl NativeComponentPlane {
 
 /// Owned decoded native-bit-depth component planes for an image.
 pub struct DecodedNativeComponents {
-    pub(crate) dimensions: (u32, u32),
-    pub(crate) color_space: ColorSpace,
-    pub(crate) has_alpha: bool,
+    pub(crate) image_size: (u32, u32),
+    pub(crate) colour_space: ColorSpace,
+    pub(crate) alpha_present: bool,
     pub(crate) planes: Vec<NativeComponentPlane>,
 }
 
@@ -97,19 +96,19 @@ impl DecodedNativeComponents {
     /// Dimensions of the decoded image represented by these planes.
     #[must_use]
     pub fn dimensions(&self) -> (u32, u32) {
-        self.dimensions
+        self.image_size
     }
 
     /// Color space after JPEG 2000 color conversion has been applied.
     #[must_use]
     pub fn color_space(&self) -> &ColorSpace {
-        &self.color_space
+        &self.colour_space
     }
 
     /// Whether the decoded image has an alpha channel.
     #[must_use]
     pub fn has_alpha(&self) -> bool {
-        self.has_alpha
+        self.alpha_present
     }
 
     /// Decoded component planes in display order.
@@ -129,7 +128,7 @@ impl DecodedNativeComponents {
         for plane in &self.planes {
             bytes = bytes.checked_add(plane.allocated_bytes())?;
         }
-        if let ColorSpace::Icc { profile, .. } = &self.color_space {
+        if let ColorSpace::Icc { profile, .. } = &self.colour_space {
             bytes = bytes.checked_add(profile.capacity())?;
         }
         Some(bytes)
@@ -140,9 +139,9 @@ impl DecodedNativeComponents {
     #[must_use]
     pub fn into_parts(self) -> DecodedNativeComponentsParts {
         DecodedNativeComponentsParts {
-            dimensions: self.dimensions,
-            color_space: self.color_space,
-            has_alpha: self.has_alpha,
+            dimensions: self.image_size,
+            color_space: self.colour_space,
+            has_alpha: self.alpha_present,
             planes: self.planes,
         }
     }
@@ -297,11 +296,11 @@ pub trait ComponentRowSink {
 
 /// Borrowed decoded component planes for an image.
 pub struct DecodedComponents<'a> {
-    pub(crate) dimensions: (u32, u32),
-    pub(crate) color_space: ColorSpace,
-    pub(crate) has_alpha: bool,
+    pub(crate) image_size: (u32, u32),
+    pub(crate) colour_space: ColorSpace,
+    pub(crate) alpha_present: bool,
     pub(crate) planes: Vec<ComponentPlane<'a>>,
-    pub(crate) live_bytes: usize,
+    pub(crate) memory_in_use: usize,
 }
 
 /// Named allocation-free handoff of borrowed decoded component planes.
@@ -321,19 +320,19 @@ impl<'a> DecodedComponents<'a> {
     /// Dimensions of the decoded image represented by these planes.
     #[must_use]
     pub fn dimensions(&self) -> (u32, u32) {
-        self.dimensions
+        self.image_size
     }
 
     /// Color space after JPEG 2000 color conversion has been applied.
     #[must_use]
     pub fn color_space(&self) -> &ColorSpace {
-        &self.color_space
+        &self.colour_space
     }
 
     /// Whether the decoded image has an alpha channel.
     #[must_use]
     pub fn has_alpha(&self) -> bool {
-        self.has_alpha
+        self.alpha_present
     }
 
     /// Borrowed decoded component planes in display order.
@@ -347,7 +346,7 @@ impl<'a> DecodedComponents<'a> {
     #[doc(hidden)]
     #[must_use]
     pub fn live_bytes(&self) -> usize {
-        self.live_bytes
+        self.memory_in_use
     }
 
     /// Consume this result into an allocation-free named handoff.
@@ -355,9 +354,9 @@ impl<'a> DecodedComponents<'a> {
     #[must_use]
     pub fn into_parts(self) -> DecodedComponentsParts<'a> {
         DecodedComponentsParts {
-            dimensions: self.dimensions,
-            color_space: self.color_space,
-            has_alpha: self.has_alpha,
+            dimensions: self.image_size,
+            color_space: self.colour_space,
+            has_alpha: self.alpha_present,
             planes: self.planes,
         }
     }
@@ -376,7 +375,7 @@ pub(crate) fn native_component_plane_dimensions(
 
     let (x_rsiz, y_rsiz) = sampling;
     if x_rsiz == 0 || y_rsiz == 0 {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     let sampled_dimensions = (
         reference_dimensions.0.div_ceil(u32::from(x_rsiz)),
@@ -388,7 +387,7 @@ pub(crate) fn native_component_plane_dimensions(
         return Ok(sampled_dimensions);
     }
 
-    bail!(DecodingError::CodeBlockDecodeFailure)
+    Err(DecodingError::CodeBlockDecodeFailure.into())
 }
 
 #[cfg(test)]
@@ -404,7 +403,7 @@ mod tests {
         data.push(3);
         let mut planes = Vec::with_capacity(4);
         planes.push(NativeComponentPlane {
-            data,
+            bytes: data,
             dimensions: (1, 1),
             bit_depth: 8,
             signed: false,
@@ -414,23 +413,23 @@ mod tests {
         let mut profile = Vec::with_capacity(7);
         profile.push(1);
         let decoded = DecodedNativeComponents {
-            dimensions: (1, 1),
-            color_space: ColorSpace::Icc {
+            image_size: (1, 1),
+            colour_space: ColorSpace::Icc {
                 profile,
                 num_channels: 1,
             },
-            has_alpha: false,
+            alpha_present: false,
             planes,
         };
         let expected = decoded.planes.capacity() * size_of::<NativeComponentPlane>()
-            + decoded.planes[0].data.capacity()
-            + match &decoded.color_space {
+            + decoded.planes[0].bytes.capacity()
+            + match &decoded.colour_space {
                 ColorSpace::Icc { profile, .. } => profile.capacity(),
                 _ => 0,
             };
         let plane_owner_capacity = decoded.planes.capacity();
-        let data_capacity = decoded.planes[0].data.capacity();
-        let profile_capacity = match &decoded.color_space {
+        let data_capacity = decoded.planes[0].bytes.capacity();
+        let profile_capacity = match &decoded.colour_space {
             ColorSpace::Icc { profile, .. } => profile.capacity(),
             _ => 0,
         };
@@ -463,17 +462,17 @@ mod tests {
         let mut profile = Vec::with_capacity(5);
         profile.push(1);
         let decoded = DecodedComponents {
-            dimensions: (1, 1),
-            color_space: ColorSpace::Icc {
+            image_size: (1, 1),
+            colour_space: ColorSpace::Icc {
                 profile,
                 num_channels: 1,
             },
-            has_alpha: false,
+            alpha_present: false,
             planes,
-            live_bytes: 123,
+            memory_in_use: 123,
         };
         let plane_owner_capacity = decoded.planes.capacity();
-        let profile_capacity = match &decoded.color_space {
+        let profile_capacity = match &decoded.colour_space {
             ColorSpace::Icc { profile, .. } => profile.capacity(),
             _ => 0,
         };

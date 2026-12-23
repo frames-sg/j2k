@@ -4,16 +4,17 @@
 
 use crate::j2c::encode::{
     adjust_component_step_sizes_for_guard_delta, adjust_reversible_step_sizes_for_guard_delta,
-    max_total_bitplanes_for_components, validate_precinct_exponents_for_options, BlockCodingMode,
-    ComponentRoiEncodePlan, EncodeComponentSampleInfo, NativeEncodePipelineError,
-    NativeEncodePipelineResult, QuantStepSize, Vec,
+    max_total_bitplanes_for_components, validate_precinct_exponents_for_options,
+    ComponentRoiEncodePlan, ComputedStepSize, NativeEncodePipelineError,
+    NativeEncodePipelineResult, Vec,
 };
+use crate::measures::{BlockCoder, SampleFormat};
 
 use super::super::construction::{try_roi_plans, PlanConstruction};
 use super::{BuildRequest, PlanGeometry};
 
 pub(super) struct EncodeParamOwners {
-    pub(super) component_sample_info: Vec<EncodeComponentSampleInfo>,
+    pub(super) component_sample_info: Vec<SampleFormat>,
     pub(super) component_quantization_step_sizes: Vec<Vec<(u16, u16)>>,
     pub(super) component_sampling: Vec<(u8, u8)>,
     pub(super) roi_component_shifts: Vec<u8>,
@@ -22,9 +23,9 @@ pub(super) struct EncodeParamOwners {
 }
 
 pub(super) struct PlanOwners {
-    pub(super) step_sizes: Vec<QuantStepSize>,
+    pub(super) step_sizes: Vec<ComputedStepSize>,
     pub(super) quant_params: Vec<(u16, u16)>,
-    pub(super) component_step_sizes: Vec<Vec<QuantStepSize>>,
+    pub(super) component_step_sizes: Vec<Vec<ComputedStepSize>>,
     pub(super) roi_plans: Vec<ComponentRoiEncodePlan>,
     pub(super) roi_component_shifts: Vec<u8>,
     pub(super) params: EncodeParamOwners,
@@ -91,8 +92,8 @@ pub(super) fn try_build_plan_owners(
         construction.try_map_slice(&roi_plans, "single-tile ROI shifts", |plan| plan.shift)?;
     let marker_roi_component_shifts =
         construction.try_copy_slice(&roi_component_shifts, "single-tile marker ROI shifts")?;
-    let required_ht_magnitude_bound =
-        (request.block_coding_mode == BlockCodingMode::HighThroughput).then(|| {
+    let required_ht_magnitude_bound = (request.block_coding_mode == BlockCoder::HighThroughput)
+        .then(|| {
             max_base_bitplanes
                 .saturating_add(roi_component_shifts.iter().copied().max().unwrap_or(0))
                 .saturating_add(u8::from(!request.options.reversible))

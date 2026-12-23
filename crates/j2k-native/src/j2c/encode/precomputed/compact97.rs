@@ -8,13 +8,13 @@ use super::orchestrator::validate_legacy_packet_options;
 use super::{
     codestream_write, compact_payload_slice, count_compact_code_blocks, packet_encode,
     preencoded_compact_97_level_count, quantize, validate_precinct_exponents_for_options,
-    validate_preencoded_compact_htj2k97_image, BlockCodingMode, EncodeOptions, EncodeParams,
-    EncodeProgressionOrder, J2kEncodeStageAccelerator, J2kPacketizationEncodeJob,
-    NativeEncodePhase, NativeEncodePipelineError, NativeEncodePipelineResult,
-    NativeEncodeRetainedInput, NativeEncodeSession, PreencodedHtj2k97CompactCodeBlock,
-    PreencodedHtj2k97CompactComponent, PreencodedHtj2k97CompactImage,
-    PreencodedHtj2k97CompactResolution, PreencodedHtj2k97CompactSubband, PreparedCompactCodeBlock,
-    PreparedCompactResolutionPacket, PreparedCompactSubband, QuantStepSize, Vec,
+    validate_preencoded_compact_htj2k97_image, BorrowedHtBlock, CodestreamHeaderValues,
+    ComputedStepSize, EncodeOptions, EncodeProgressionOrder, J2kEncodeStageAccelerator,
+    J2kPacketizationEncodeJob, NativeEncodePhase, NativeEncodePipelineError,
+    NativeEncodePipelineResult, NativeEncodeRetainedInput, NativeEncodeSession,
+    PreencodedHtj2k97CompactCodeBlock, PreencodedHtj2k97CompactComponent,
+    PreencodedHtj2k97CompactImage, PreencodedHtj2k97CompactResolution,
+    PreencodedHtj2k97CompactSubband, PreparedCompactResolutionPacket, PreparedCompactSubband, Vec,
 };
 use crate::j2c::encode::allocation::{checked_add_bytes, checked_element_bytes};
 use crate::{
@@ -59,16 +59,16 @@ pub(super) fn encode_preencoded_htj2k_97_compact_owned_with_accelerator(
 }
 
 struct Compact97PacketPlan<'a> {
-    params: EncodeParams,
-    quant_params: Vec<(u16, u16)>,
+    params: CodestreamHeaderValues,
+    step_sizes: Vec<(u16, u16)>,
     prepared_packets: Vec<PreparedCompactResolutionPacket<'a>>,
     packet_descriptors: Vec<J2kPacketizationPacketDescriptor>,
     retained_input_bytes: usize,
 }
 
 struct Compact97Packetized {
-    params: EncodeParams,
-    quant_params: Vec<(u16, u16)>,
+    params: CodestreamHeaderValues,
+    step_sizes: Vec<(u16, u16)>,
     tile_data: Vec<u8>,
 }
 
@@ -120,7 +120,7 @@ impl<'a> Compact97PacketPlan<'a> {
                 )
             })?,
             num_layers: 1,
-            num_components: self.params.num_components,
+            num_components: self.params.component_count,
             code_block_count: count_compact_code_blocks(&self.prepared_packets)
                 .map_err(NativeEncodePipelineError::arithmetic_overflow)?,
             progression_order: self.params.progression_order.packetization_order(),
@@ -139,14 +139,14 @@ impl<'a> Compact97PacketPlan<'a> {
         drop(packetization_resolutions);
         let Self {
             params,
-            quant_params,
+            step_sizes: quant_params,
             prepared_packets: _,
             packet_descriptors: _,
             retained_input_bytes: _,
         } = self;
         Ok(Compact97Packetized {
             params,
-            quant_params,
+            step_sizes: quant_params,
             tile_data,
         })
     }
@@ -155,7 +155,7 @@ impl<'a> Compact97PacketPlan<'a> {
         let bytes = encode_params_retained_bytes(&self.params)?;
         let bytes = add_capacity::<(u16, u16)>(
             bytes,
-            self.quant_params.capacity(),
+            self.step_sizes.capacity(),
             "compact 9/7 quantization parameters",
         )?;
         prepared_compact_retained_bytes(
@@ -301,7 +301,7 @@ fn finalize_compact_codestream(
     let accounted = codestream_write::write_codestream_accounted_with_peak_check(
         &packetized.params,
         &packetized.tile_data,
-        &packetized.quant_params,
+        &packetized.step_sizes,
         |writer_peak_bytes| {
             reconcile_compact_final_codestream(session, packetized, writer_peak_bytes)
         },
@@ -328,7 +328,7 @@ fn compact_final_owner_retained_bytes(packetized: &Compact97Packetized) -> Encod
     let bytes = encode_params_retained_bytes(&packetized.params)?;
     let bytes = add_capacity::<(u16, u16)>(
         bytes,
-        packetized.quant_params.capacity(),
+        packetized.step_sizes.capacity(),
         "compact 9/7 final quantization parameters",
     )?;
     add_capacity::<u8>(
@@ -386,7 +386,7 @@ fn prepared_compact_retained_bytes(
             "prepared compact 9/7 subbands",
         )?;
         for subband in &packet.subbands {
-            bytes = add_capacity::<PreparedCompactCodeBlock<'_>>(
+            bytes = add_capacity::<BorrowedHtBlock<'_>>(
                 bytes,
                 subband.code_blocks.capacity(),
                 "prepared compact 9/7 code blocks",

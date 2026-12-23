@@ -3,22 +3,22 @@
 use super::super::parse_tile_part;
 use super::{header, inherited_tile_state, tile_part_bytes};
 use crate::error::{DecodeError, MarkerError};
-use crate::j2c::tile::TilePart;
-use crate::reader::BitReader;
+use crate::j2c::tile::TilePartPackets;
+use crate::reader::BitCursor;
 
 #[test]
 fn strict_and_lenient_missing_sod_preserve_tile_owner_state() {
     for strict in [true, false] {
-        let mut header = header();
-        header.strict = strict;
-        let (mut tiles, mut budget, retained_before) = inherited_tile_state(&header);
+        let mut main_header = header();
+        main_header.damage_is_error = strict;
+        let (mut tiles, mut budget, retained_before) = inherited_tile_state(&main_header);
         let bytes = tile_part_bytes(0, 0, false);
-        let mut reader = BitReader::new(&bytes);
+        let mut reader = BitCursor::new(&bytes);
         let mut ppm_packet_idx = 0;
 
         let result = parse_tile_part(
             &mut reader,
-            &header,
+            &main_header,
             &mut tiles,
             &mut ppm_packet_idx,
             &mut budget,
@@ -40,29 +40,29 @@ fn strict_and_lenient_missing_sod_preserve_tile_owner_state() {
 
 #[test]
 fn minimal_merged_tile_part_commits_one_empty_body_transactionally() {
-    let header = header();
-    let (mut tiles, mut budget, retained_before) = inherited_tile_state(&header);
+    let main_header = header();
+    let (mut tiles, mut budget, retained_before) = inherited_tile_state(&main_header);
     let bytes = tile_part_bytes(0, 14, true);
-    let mut reader = BitReader::new(&bytes);
+    let mut reader = BitCursor::new(&bytes);
     let mut ppm_packet_idx = 0;
 
     parse_tile_part(
         &mut reader,
-        &header,
+        &main_header,
         &mut tiles,
         &mut ppm_packet_idx,
         &mut budget,
     )
     .expect("minimal empty merged tile part");
 
-    assert_eq!(reader.offset(), bytes.len());
+    assert_eq!(reader.byte_position(), bytes.len());
     assert_eq!(ppm_packet_idx, 0);
     assert_eq!(tiles[0].tile_parts.len(), 1);
-    let TilePart::Merged(part) = &tiles[0].tile_parts[0] else {
+    let TilePartPackets::InlineHeaders(part) = &tiles[0].tile_parts[0] else {
         panic!("tile part without external headers stays merged");
     };
-    assert!(part.data.tail().is_none_or(<[u8]>::is_empty));
-    assert_eq!(part.packet_lengths.lengths, [] as [u32; 0]);
+    assert!(part.packets.remaining_bytes().is_none_or(<[u8]>::is_empty));
+    assert_eq!(part.plt_lengths.lengths, [] as [u32; 0]);
     assert!(budget.retained_bytes() >= retained_before);
     budget
         .validate_owner_graph(&tiles)
@@ -71,8 +71,8 @@ fn minimal_merged_tile_part_commits_one_empty_body_transactionally() {
 
 #[test]
 fn malformed_ppt_rolls_back_temporary_owner_capacity() {
-    let header = header();
-    let (mut tiles, mut budget, retained_before) = inherited_tile_state(&header);
+    let main_header = header();
+    let (mut tiles, mut budget, retained_before) = inherited_tile_state(&main_header);
 
     let malformed_ppt = [
         0xff, 0x90, // SOT
@@ -83,11 +83,11 @@ fn malformed_ppt_rolls_back_temporary_owner_capacity() {
         0xff, 0x61, // PPT
         0x00, 0x02, // Lppt has no Zppt byte
     ];
-    let mut reader = BitReader::new(&malformed_ppt);
+    let mut reader = BitCursor::new(&malformed_ppt);
     let mut ppm_packet_idx = 0;
     let error = parse_tile_part(
         &mut reader,
-        &header,
+        &main_header,
         &mut tiles,
         &mut ppm_packet_idx,
         &mut budget,

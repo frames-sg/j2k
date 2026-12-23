@@ -4,18 +4,18 @@
 
 use super::super::super::tier1_allocation::Tier1PhaseTracker;
 use super::super::super::{
-    BlockCodingMode, J2kEncodeStageAccelerator, LayeredPreparedBlock, LayeredPreparedPacket,
-    LayeredPreparedSubband, NativeEncodePipelineResult, NativeEncodeSession,
-    PreparedResolutionPacket, Vec,
+    J2kEncodeStageAccelerator, LayeredPreparedBlock, LayeredPreparedPacket, LayeredPreparedSubband,
+    NativeEncodePipelineResult, NativeEncodeSession, PreparedResolutionPacket, Vec,
 };
 use super::classic::{encode_layered_classic_subband, LayeredClassicContext};
 use super::ht::{encode_layered_ht_subband, LayeredHtContext};
 use super::ownership::{layered_packet_ownership, layered_packets_ownership};
 use super::state::LayeredRateControlState;
+use crate::measures::BlockCoder;
 
 #[derive(Clone, Copy)]
 pub(super) struct LayeredPacketContext<'a, 'session> {
-    pub(super) num_layers: u8,
+    pub(super) layer_count: u8,
     pub(super) quality_layer_byte_targets: &'a [u64],
     pub(super) source_bytes: usize,
     pub(super) session: &'a NativeEncodeSession<'session>,
@@ -59,19 +59,19 @@ pub(super) fn append_layered_prepared_packet(
             "layered code-block owners",
         )?;
         let mut layered_subband = LayeredPreparedSubband {
-            num_cbs_x: subband.num_cbs_x,
-            num_cbs_y: subband.num_cbs_y,
+            blocks_across: subband.blocks_across,
+            blocks_down: subband.blocks_down,
             blocks,
         };
         match subband.block_coding_mode {
-            BlockCodingMode::Classic => encode_layered_classic_subband(
+            BlockCoder::Part1 => encode_layered_classic_subband(
                 subband,
                 &mut layered_subband,
                 rate_control,
                 LayeredClassicContext {
                     packet_idx,
                     subband_idx,
-                    num_layers: context.num_layers,
+                    layer_count: context.layer_count,
                     quality_layer_byte_targets: context.quality_layer_byte_targets,
                     source_bytes: context.source_bytes,
                     layered_packets,
@@ -80,14 +80,14 @@ pub(super) fn append_layered_prepared_packet(
                 },
                 tracker,
             )?,
-            BlockCodingMode::HighThroughput => encode_layered_ht_subband(
+            BlockCoder::HighThroughput => encode_layered_ht_subband(
                 subband,
                 &mut layered_subband,
                 rate_control,
                 LayeredHtContext {
                     packet_idx,
                     subband_idx,
-                    num_layers: context.num_layers,
+                    layer_count: context.layer_count,
                     quality_layer_byte_targets: context.quality_layer_byte_targets,
                     source_bytes: context.source_bytes,
                     layered_packets,

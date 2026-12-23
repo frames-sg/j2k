@@ -7,9 +7,9 @@ use super::super::super::super::tier1_allocation::{
     resolution_packet_ownership, subband_precincts_ownership, Tier1PhaseTracker,
 };
 use super::super::super::super::{
-    CodeBlockPacketData, J2kPacketizationPacketDescriptor, LayeredPreparedPacket,
-    LayeredPreparedSubband, NativeEncodePipelineError, NativeEncodePipelineResult,
-    ResolutionPacket, SubbandPrecinct, Vec,
+    J2kPacketizationPacketDescriptor, LayeredPreparedPacket, LayeredPreparedSubband,
+    NativeEncodePipelineError, NativeEncodePipelineResult, PacketCodeBlock, PacketContents,
+    PacketSubBand, Vec,
 };
 use super::contributions::{build_block_contributions, ContributionOwners};
 
@@ -26,12 +26,12 @@ pub(super) struct LayerOutputContext {
 pub(super) fn append_layered_packet(
     layered_packet: LayeredPreparedPacket,
     state_index: usize,
-    resolution_packets: &mut Vec<ResolutionPacket>,
+    resolution_packets: &mut Vec<PacketContents>,
     descriptors: &mut Vec<J2kPacketizationPacketDescriptor>,
     context: LayerOutputContext,
     tracker: &mut Tier1PhaseTracker<'_, '_>,
 ) -> NativeEncodePipelineResult<()> {
-    let (mut layer_packets, _) = tracker.try_vec::<ResolutionPacket>(
+    let (mut layer_packets, _) = tracker.try_vec::<PacketContents>(
         context.layer_count,
         [
             context.fixed,
@@ -42,7 +42,7 @@ pub(super) fn append_layered_packet(
     )?;
     for _ in 0..context.layer_count {
         let current_bytes = resolution_packet_ownership(&layer_packets, layer_packets.capacity())?;
-        let (subbands, _) = tracker.try_vec::<SubbandPrecinct>(
+        let (subbands, _) = tracker.try_vec::<PacketSubBand>(
             layered_packet.subbands.len(),
             [
                 context.fixed,
@@ -52,7 +52,9 @@ pub(super) fn append_layered_packet(
             ],
             "per-layer subband owners",
         )?;
-        layer_packets.push(ResolutionPacket { subbands });
+        layer_packets.push(PacketContents {
+            sub_bands: subbands,
+        });
     }
     for subband in layered_packet.subbands {
         append_layered_subband(
@@ -88,8 +90,8 @@ pub(super) fn append_layered_packet(
 
 fn append_layered_subband(
     subband: LayeredPreparedSubband,
-    resolution_packets: &[ResolutionPacket],
-    layer_packets: &mut Vec<ResolutionPacket>,
+    resolution_packets: &[PacketContents],
+    layer_packets: &mut Vec<PacketContents>,
     context: LayerOutputContext,
     tracker: &mut Tier1PhaseTracker<'_, '_>,
 ) -> NativeEncodePipelineResult<()> {
@@ -109,7 +111,7 @@ fn append_layered_subband(
     )?;
     let mut layer_code_block_bytes = 0usize;
     for _ in 0..context.layer_count {
-        let (code_blocks, bytes) = tracker.try_vec::<CodeBlockPacketData>(
+        let (code_blocks, bytes) = tracker.try_vec::<PacketCodeBlock>(
             subband.blocks.len(),
             [
                 context.fixed,
@@ -126,10 +128,10 @@ fn append_layered_subband(
             bytes,
             "layer contribution code-block graph",
         )?;
-        layer_subbands.push(SubbandPrecinct {
+        layer_subbands.push(PacketSubBand {
             code_blocks,
-            num_cbs_x: subband.num_cbs_x,
-            num_cbs_y: subband.num_cbs_y,
+            blocks_across: subband.blocks_across,
+            blocks_down: subband.blocks_down,
         });
     }
 
@@ -161,7 +163,7 @@ fn append_layered_subband(
         }
     }
     for (layer_packet, layer_subband) in layer_packets.iter_mut().zip(layer_subbands) {
-        layer_packet.subbands.push(layer_subband);
+        layer_packet.sub_bands.push(layer_subband);
     }
     Ok(())
 }

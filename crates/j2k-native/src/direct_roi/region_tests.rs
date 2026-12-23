@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::{J2kRect, J2kRequiredBandRegion};
+use crate::tiles::Rect;
+use crate::{DecodeError, DecodingError, J2kRect, J2kRequiredBandRegion};
 
 fn region(x0: u32, y0: u32, x1: u32, y1: u32) -> J2kRequiredBandRegion {
     J2kRequiredBandRegion { x0, y0, x1, y1 }
@@ -87,5 +88,19 @@ fn from_required_region_matches_the_explicit_rect_conversion() {
         region(u32::MAX - 4, u32::MAX - 3, u32::MAX, u32::MAX),
     ] {
         assert_eq!(J2kRect::from(required), required.to_rect());
+    }
+}
+
+#[test]
+fn internal_rectangles_convert_to_and_from_public_ones() {
+    let public = J2kRect::from(Rect::spanning(3..11, 5..17));
+    assert_eq!(public, rect(3, 5, 11, 17));
+    assert_eq!(Rect::try_from(public), Ok(Rect::spanning(3..11, 5..17)));
+
+    for backwards in [rect(4, 0, 3, 9), rect(0, 4, 9, 3)] {
+        assert_eq!(
+            Rect::try_from(backwards),
+            Err(DecodeError::Decoding(DecodingError::CodeBlockDecodeFailure))
+        );
     }
 }

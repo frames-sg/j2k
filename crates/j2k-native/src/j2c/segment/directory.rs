@@ -9,9 +9,9 @@ use core::mem::size_of;
 use super::{parse_with_walk, PacketWalk};
 use crate::error::{Result, ValidationError};
 use crate::j2c::build::{self, PrecinctSelection};
-use crate::j2c::codestream::{Header, ProgressionOrder};
-use crate::j2c::decode::{DecodeAllocationBudget, DecompositionStorage};
-use crate::j2c::tile::Tile;
+use crate::j2c::codestream::{MainHeader, ProgressionOrder};
+use crate::j2c::decode::{DecodeAllocationBudget, TileRecords};
+use crate::j2c::tile::TileToDecode;
 
 #[derive(Debug)]
 pub(crate) struct PacketDirectory {
@@ -34,15 +34,13 @@ impl PacketDirectory {
     /// validation has already succeeded. In particular, a bad trailing packet
     /// must not make an earlier, otherwise valid ROI fail eagerly.
     pub(crate) fn prepare(
-        tile: &Tile<'_>,
-        header: &Header<'_>,
+        tile: &TileToDecode<'_>,
+        main_header: &MainHeader<'_>,
         live_bytes: usize,
         max_directory_bytes: usize,
     ) -> Result<Option<Self>> {
-        if !matches!(
-            tile.progression_order,
-            ProgressionOrder::ResolutionPositionComponentLayer
-        ) || !tile.progression_changes.is_empty()
+        if !matches!(tile.progression_order, ProgressionOrder::Rpcl)
+            || !tile.progression_changes.is_empty()
             || tile.tile_parts.len() != 1
         {
             return Ok(None);
@@ -55,14 +53,15 @@ impl PacketDirectory {
             .component_tiles()
             .try_fold(0_usize, |count, component| {
                 component
+                    .ok()?
                     .resolution_tiles()
                     .try_fold(count, |count, resolution| {
-                        count.checked_add(usize::try_from(resolution.num_precincts()).ok()?)
+                        count.checked_add(usize::try_from(resolution.precinct_count()).ok()?)
                     })
             })
             .ok_or(ValidationError::ImageTooLarge)?;
         let count = precincts
-            .checked_mul(usize::from(tile.num_layers))
+            .checked_mul(usize::from(tile.layer_count))
             .ok_or(ValidationError::ImageTooLarge)?
             .checked_add(1)
             .ok_or(ValidationError::ImageTooLarge)?;
@@ -82,10 +81,10 @@ impl PacketDirectory {
             return Ok(None);
         }
         boundaries.push(u64::try_from(start).map_err(|_| ValidationError::ImageTooLarge)?);
-        let mut storage = DecompositionStorage::default();
+        let mut records = TileRecords::default();
         build::build(
             tile,
-            &mut storage,
+            &mut records,
             budget.live_bytes(),
             false,
             build::BuildWorkspace::MetadataOnly,
@@ -95,7 +94,7 @@ impl PacketDirectory {
             recording: Some(&mut boundaries),
             ..PacketWalk::default()
         };
-        parse_with_walk(tile, header, &mut storage, Some(&selection), &mut walk)?;
+        parse_with_walk(tile, main_header, &mut records, Some(&selection), &mut walk)?;
         // Exact expected coverage, including all layers, and the entire
         // tile-part. No partial directory is ever published.
         if boundaries.len() != count || boundaries.last().copied() != u64::try_from(end).ok() {

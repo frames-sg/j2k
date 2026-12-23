@@ -18,18 +18,18 @@
 //! last level's samples become `f32` values once, at the hand-over, where
 //! the level shift is added in the same pass ([`values_from_bits`]).
 
-use super::filter_common::{periodic_symmetric_extension_left, periodic_symmetric_extension_right};
+use super::levels::mirrored_neighbors;
 use super::model::CoefficientSource;
-use crate::j2c::rect::IntRect;
 use crate::math::{dispatch, f32x8, i32x8, Level, Simd, SIMD_WIDTH};
+use crate::tiles::Rect;
 
 /// Whether a level (or window) `rect` lifts in `i32` lanes to the samples
 /// the `f32` lifting gives: a level of one column at an odd column, or of
 /// one row at an odd row, is halved (F.3.6), which `f32` keeps as a
 /// fraction. Those keep the `f32` lifting.
-pub(crate) fn lifts_exactly(rect: IntRect) -> bool {
-    (rect.width() != 1 || rect.x0.is_multiple_of(2))
-        && (rect.height() != 1 || rect.y0.is_multiple_of(2))
+pub(crate) fn lifts_exactly(rect: Rect) -> bool {
+    (rect.width() != 1 || rect.x.start().is_multiple_of(2))
+        && (rect.height() != 1 || rect.y.start().is_multiple_of(2))
 }
 
 /// How a buffer of `f32` slots holds the integers a lifting step reads.
@@ -289,12 +289,7 @@ const STACK_BAND_ROW: usize = 128;
 /// which holds bits when `ll_bits` and decoded coefficients otherwise, and
 /// its HL, LH and HH bands of decoded coefficients, each packed as wide as
 /// its rectangle (see `banded::packed_band_rects`).
-pub(super) fn synthesize_level(
-    rect: IntRect,
-    bands: [&[f32]; 4],
-    ll_bits: bool,
-    target: &mut [f32],
-) {
+pub(super) fn synthesize_level(rect: Rect, bands: [&[f32]; 4], ll_bits: bool, target: &mut [f32]) {
     dispatch!(Level::new(), simd => {
         if ll_bits {
             synthesize_level_at::<_, Bits>(simd, rect, bands, target);
@@ -314,7 +309,7 @@ pub(super) fn synthesize_level(
 #[inline(always)]
 fn synthesize_level_at<S: Simd, L: Load>(
     simd: S,
-    rect: IntRect,
+    rect: Rect,
     [ll, hl, lh, hh]: [&[f32]; 4],
     target: &mut [f32],
 ) {
@@ -324,15 +319,15 @@ fn synthesize_level_at<S: Simd, L: Load>(
         return;
     }
     let target = &mut target[..width * height];
-    let x0 = rect.x0 as usize;
+    let x0 = rect.x.start() as usize;
     // See Figure F.8.
-    let low_width = (rect.x1.div_ceil(2) - rect.x0.div_ceil(2)) as usize;
+    let low_width = (rect.x.end().div_ceil(2) - rect.x.start().div_ceil(2)) as usize;
     let high_width = width - low_width;
     let in_lanes = low_width.max(high_width) <= STACK_BAND_ROW;
     let mut low = [0.0; STACK_BAND_ROW + 2];
     let mut high = [0.0; STACK_BAND_ROW + 2];
     // Rows of even absolute index lift LL and HL, the others LH and HH.
-    let even_start = usize::from(!rect.y0.is_multiple_of(2));
+    let even_start = usize::from(!rect.y.start().is_multiple_of(2));
     for (row, target) in target.chunks_exact_mut(width).enumerate() {
         let (low_band, high_band, band_row, ll_row) = if row % 2 == even_start {
             (ll, hl, (row - even_start) / 2, true)
@@ -364,7 +359,7 @@ fn synthesize_level_at<S: Simd, L: Load>(
             }
         }
     }
-    filter_columns(simd, target, width, rect.y0 as usize);
+    filter_columns(simd, target, width, rect.y.start() as usize);
 }
 
 /// Interleave a row's low band row, held as `L` holds it, and its high band
@@ -422,8 +417,7 @@ pub(super) fn filter_row(row: &mut [f32], x0: usize) {
 fn filter_step_horizontal(row: &mut [f32], first: usize, step: impl Fn(i32, i32, i32) -> i32) {
     let width = row.len();
     for index in (first..width).step_by(2) {
-        let left = periodic_symmetric_extension_left(index, 1);
-        let right = periodic_symmetric_extension_right(index, 1, width);
+        let (left, right) = mirrored_neighbors(index, width);
         row[index] = slot(step(bits(row[index]), bits(row[left]), bits(row[right])));
     }
 }
@@ -471,8 +465,8 @@ fn lift_band<S: Simd>(
     target: &mut [f32],
     source: &mut [f32],
     (first_offset, second_offset): (usize, usize),
-    f_simd: impl Fn(i32x8<S>, i32x8<S>, i32x8<S>) -> i32x8<S>,
-    f_scalar: impl Fn(i32, i32, i32) -> i32,
+    of_lanes: impl Fn(i32x8<S>, i32x8<S>, i32x8<S>) -> i32x8<S>,
+    of_one: impl Fn(i32, i32, i32) -> i32,
 ) {
     let source_len = source.len() - 2;
     source[0] = source[1];
@@ -486,10 +480,10 @@ fn lift_band<S: Simd>(
         let s = i32x8::from_bits(simd, &target[index..]);
         let x = i32x8::from_bits(simd, &first[index..]);
         let y = i32x8::from_bits(simd, &second[index..]);
-        f_simd(s, x, y).store_bits(&mut target[index..]);
+        of_lanes(s, x, y).store_bits(&mut target[index..]);
     }
     for index in simd_len..len {
-        target[index] = slot(f_scalar(
+        target[index] = slot(of_one(
             bits(target[index]),
             bits(first[index]),
             bits(second[index]),
@@ -716,8 +710,7 @@ pub(super) fn filter_columns<S: Simd>(simd: S, samples: &mut [f32], width: usize
     let first_even = y0 % 2;
     for (high, first) in [(false, first_even), (true, 1 - first_even)] {
         for row in (first..height).step_by(2) {
-            let above = periodic_symmetric_extension_left(row, 1);
-            let below = periodic_symmetric_extension_right(row, 1, height);
+            let (above, below) = mirrored_neighbors(row, height);
             let (current, above, below) =
                 super::vertical::split_rows(samples, width, row, above, below);
             lift_rows(simd, high, current, above, below);

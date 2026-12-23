@@ -19,7 +19,7 @@ use super::state::LayeredRateControlState;
 pub(super) struct LayeredClassicContext<'a> {
     pub(super) packet_idx: usize,
     pub(super) subband_idx: usize,
-    pub(super) num_layers: u8,
+    pub(super) layer_count: u8,
     pub(super) quality_layer_byte_targets: &'a [u64],
     pub(super) source_bytes: usize,
     pub(super) layered_packets: &'a [LayeredPreparedPacket],
@@ -70,23 +70,23 @@ pub(super) fn encode_layered_classic_subband(
         )?;
         let encoded = match block.coefficients {
             PreparedCodeBlockCoefficients::I32(values) => {
-                bitplane_encode::try_encode_code_block_segments_with_style(
+                bitplane_encode::try_encode_code_block_segments(
                     &values,
                     block.width,
                     block.height,
-                    subband.sub_band_type,
+                    subband.sub_band_kind,
                     subband.total_bitplanes,
-                    &style,
+                    style,
                 )?
             }
             PreparedCodeBlockCoefficients::I64(values) => {
-                bitplane_encode::try_encode_code_block_segments_with_style_i64(
+                bitplane_encode::try_encode_code_block_segments(
                     &values,
                     block.width,
                     block.height,
-                    subband.sub_band_type,
+                    subband.sub_band_kind,
                     subband.total_bitplanes,
-                    &style,
+                    style,
                 )?
             }
             PreparedCodeBlockCoefficients::Empty => {
@@ -102,7 +102,7 @@ pub(super) fn encode_layered_classic_subband(
                 packet_idx: context.packet_idx,
                 subband_idx: context.subband_idx,
                 block_idx,
-                layer_count: usize::from(context.num_layers),
+                layer_count: usize::from(context.layer_count),
                 budgeted: !context.quality_layer_byte_targets.is_empty(),
                 layered_owners,
                 layered_live,
@@ -123,7 +123,7 @@ pub(super) fn encode_layered_classic_subband(
 }
 
 fn classic_segment_layers(
-    encoded: &bitplane_encode::EncodedCodeBlockWithSegments,
+    encoded: &bitplane_encode::EncodedPart1Block,
     rate_control: &mut LayeredRateControlState,
     context: ClassicSegmentContext,
     tracker: &mut Tier1PhaseTracker<'_, '_>,
@@ -182,8 +182,8 @@ fn classic_segment_layers(
             .push(SegmentAssignmentCandidate {
                 block_index: rate_control.classic_block_index,
                 segment_index: segment_idx,
-                rate: u64::from(segment.data_length),
-                distortion_delta: segment.distortion_delta,
+                rate: u64::from(segment.byte_count),
+                distortion_delta: segment.error_reduction,
             });
         rate_control.classic_locations.push(SegmentLocation {
             packet_idx: context.packet_idx,

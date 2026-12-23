@@ -2,771 +2,350 @@
 
 use alloc::{vec, vec::Vec};
 
-use super::cleanup::{
-    cleanup_segment_suffix_length, cleanup_symbol_stride, decode_cleanup_symbols,
-};
-use super::magnitude::decode_magnitude_sign_phase;
-use super::pipeline::{decode_impl, prepare_scratch, PHASE_LIMIT_MAGREF};
-use super::readers::{ForwardBitReader, ReverseBitReader};
-use super::refinement::apply_magnitude_refinement_phase;
-use super::segments::{CombinedCodeBlockData, HtCodeBlockSegments};
-use super::significance::{
-    apply_significance_propagation_phase, build_sigma_from_cleanup_phase,
-    decode_group_significance, sigma_stride, SIGPROP_SPREAD_MASKS,
-};
-use super::state::{zeroed_u16_scratch, zeroed_u32_scratch, HtBlockDecodeScratch};
-use super::stats::{HtBlockDecodeStats, NoHtDecodeStats};
-use super::validation::{
-    decode_combined_validated_with_scratch, decode_segments_validated_with_scratch,
-};
-use super::{coefficient_to_f32, coefficient_to_i32, store_coefficient_row};
+use super::coefficients::{coefficient_to_i32, store_coefficient_row};
 use super::{
-    decode_combined_validated, decode_segments_validated_for_phase,
-    decode_segments_validated_with_scratch_for_phase,
+    ht_decode_workspace_bytes, HtBlockDecodeStats, HtBlockDecoder, HtBlockToDecode,
+    HtCodeBlockSegments,
 };
 use crate::error::{DecodeError, DecodingError};
-use crate::j2c::ht_block_encode::encode_code_block;
+use crate::j2c::bitplane_encode::EncodedBlock;
+use crate::j2c::ht_block_encode::try_encode_code_block_with_passes;
+use crate::measures::Dimensions;
 
-fn assert_direct_roundtrip(
-    original: &[i32],
+fn block(
+    encoded: &EncodedBlock,
+    width: u32,
+    height: u32,
     total_bitplanes: u8,
-) -> crate::j2c::bitplane_encode::EncodedCodeBlock {
-    let encoded = encode_code_block(original, 4, 4, total_bitplanes).expect("encode HT block");
-    let mut decoded = vec![0u32; original.len()];
-    let mut scratch = HtBlockDecodeScratch::default();
-    prepare_scratch(&mut scratch, 4, 4).expect("prepare HT scratch");
-    let decoded_ok = decode_impl::<PHASE_LIMIT_MAGREF, _>(
-        &encoded.data,
-        &[],
-        &mut decoded,
-        u32::from(encoded.num_zero_bitplanes),
-        u32::from(encoded.num_coding_passes),
-        4,
-        4,
-        4,
-        false,
-        &mut scratch,
-        &mut NoHtDecodeStats,
-    );
-    assert!(decoded_ok.is_some(), "encoded={:02x?}", encoded.data);
-    let decoded_i32: Vec<i32> = decoded
-        .into_iter()
-        .map(|value| coefficient_to_i32(value, total_bitplanes))
-        .collect();
-    assert_eq!(decoded_i32, original, "encoded={:02x?}", encoded.data);
-    encoded
-}
-
-#[test]
-fn sigprop_reader_discards_stuffed_msb_even_when_overlap_sets_it() {
-    let mut reader = ForwardBitReader::<0>::new(&[0xFF, 0x80, 0x00, 0x00, 0x00]);
-
-    assert_eq!(reader.fetch(), 0x0000_00FF);
-}
-
-#[test]
-fn magref_reader_discards_stuffed_msb_in_shared_refinement_byte() {
-    let mut reader = ReverseBitReader::new_mrp(&[0x00, 0x00, 0x00, 0x00, 0xFF]);
-
-    assert_eq!(reader.fetch(), 0x0000_007F);
-}
-
-#[test]
-fn test_coefficient_to_i32_shifted_alignment() {
-    let aligned = 3u32 << (31 - 5);
-    assert_eq!(coefficient_to_i32(aligned, 5), 3);
-    assert_eq!(coefficient_to_i32(0x8000_0000 | aligned, 5), -3);
-}
-
-#[test]
-fn irreversible_coefficient_preserves_the_ht_midpoint_fraction() {
-    let midpoint = 3u32 << (31 - 5 - 1);
-
-    assert_eq!(coefficient_to_f32(midpoint, 5).to_bits(), 1.5_f32.to_bits());
-    assert_eq!(
-        coefficient_to_f32(0x8000_0000 | midpoint, 5).to_bits(),
-        (-1.5_f32).to_bits()
-    );
-}
-
-#[test]
-fn test_direct_ht_block_roundtrip_varied_4x4() {
-    let original: Vec<i32> = (0..16).map(|i| (i * 3) - 20).collect();
-    let total_bitplanes = 6u8;
-    let encoded = assert_direct_roundtrip(&original, total_bitplanes);
-    assert_eq!(encoded.num_coding_passes, 1);
-}
-
-#[test]
-fn test_direct_ht_block_roundtrip_positive_varied_4x4() {
-    let original: Vec<i32> = (0..16).map(|i| i * 3).collect();
-    let total_bitplanes = 6u8;
-    let encoded = assert_direct_roundtrip(&original, total_bitplanes);
-    assert_eq!(encoded.num_coding_passes, 1);
-}
-
-#[test]
-fn direct_ht_block_roundtrip_31_bit_cleanup_path() {
-    let original = vec![
-        0,
-        1,
-        -1,
-        255,
-        -255,
-        65_535,
-        -65_535,
-        16_777_216,
-        -16_777_216,
-        (1_i32 << 30) + 17,
-        -((1_i32 << 30) + 17),
-        (1_i32 << 30) - 1,
-        -((1_i32 << 30) - 1),
-        1_i32 << 30,
-        -(1_i32 << 30),
-        i32::MAX,
-    ];
-    let total_bitplanes = 31u8;
-    let encoded = assert_direct_roundtrip(&original, total_bitplanes);
-    assert_eq!(encoded.num_coding_passes, 1);
-    assert_eq!(encoded.num_zero_bitplanes, 30);
-}
-
-/// With 30 missing MSBs the cleanup pass reaches bitplane 0 (`p == 0`), so
-/// refinement passes have no bitplane to refine. A block that signals them
-/// anyway, as a lenient decode accepts, decodes its cleanup pass alone, as
-/// at 29 missing MSBs, instead of shifting by `p - 2`.
-#[test]
-fn refinement_passes_after_a_bitplane_0_cleanup_decode_the_cleanup_alone() {
-    let original: Vec<i32> = (0..16)
-        .map(|index| {
-            if index % 3 == 0 {
-                -(1 << 30) - index
-            } else {
-                index * 977
-            }
-        })
-        .collect();
-    let encoded = encode_code_block(&original, 4, 4, 31).expect("encode HT31 block");
-    assert_eq!(encoded.num_zero_bitplanes, 30);
-    let decode = |num_passes: u32, refinement: &[u8]| {
-        let mut decoded = vec![0u32; original.len()];
-        let mut scratch = HtBlockDecodeScratch::default();
-        prepare_scratch(&mut scratch, 4, 4).expect("prepare HT scratch");
-        decode_impl::<PHASE_LIMIT_MAGREF, _>(
-            &encoded.data,
-            refinement,
-            &mut decoded,
-            30,
-            num_passes,
-            4,
-            4,
-            4,
-            false,
-            &mut scratch,
-            &mut NoHtDecodeStats,
+) -> HtBlockToDecode<'_> {
+    HtBlockToDecode {
+        segments: HtCodeBlockSegments::from_combined_payload(
+            &encoded.bytes,
+            encoded.ht_lengths.cleanup,
+            encoded.ht_lengths.refinement,
         )
-        .map(|()| decoded)
-    };
-    let cleanup = decode(1, &[]).expect("cleanup pass");
-    for num_passes in [2, 3] {
-        assert_eq!(
-            decode(num_passes, &[0xA5, 0x5A]),
-            Some(cleanup.clone()),
-            "{num_passes} passes"
-        );
+        .expect("the segments fill the data"),
+        size: Dimensions { width, height },
+        zero_bit_planes: encoded.zero_bit_planes,
+        magnitude_bit_planes: total_bitplanes,
+        pass_count: encoded.pass_count,
+        vertically_causal: false,
+        damage_is_error: true,
     }
 }
 
-#[test]
-fn cleanup_and_magnitude_sign_phases_decode_odd_sized_block() {
-    let width = 15u32;
-    let height = 13u32;
-    let original: Vec<i32> = (0..(width * height))
-        .map(|i| {
-            let value = (i32::try_from(i).expect("test coefficient index fits i32") % 61) - 30;
-            if i % 7 == 0 {
-                0
-            } else {
-                value
-            }
-        })
-        .collect();
-    let total_bitplanes = 6u8;
-    let encoded =
-        encode_code_block(&original, width, height, total_bitplanes).expect("encode HT block");
-    assert_eq!(encoded.num_coding_passes, 1);
-
-    let lcup = encoded.data.len();
-    let scup = cleanup_segment_suffix_length(&encoded.data, lcup).expect("valid cleanup info");
-    let sstr = cleanup_symbol_stride(width);
-    let quad_rows = height.div_ceil(2) as usize;
-    let mut cleanup = vec![0u16; sstr * (quad_rows + 1)];
-    decode_cleanup_symbols(&encoded.data, lcup, scup, width, height, sstr, &mut cleanup)
-        .expect("decode cleanup symbols");
-
-    let mut decoded = vec![0u32; original.len()];
-    let mut v_n_scratch = vec![0u32; width.div_ceil(2) as usize + 2];
-    let mut magsgn = Vec::with_capacity(
-        super::readers::flat_magsgn_capacity(original.len()).expect("MagSgn capacity"),
-    );
-    decode_magnitude_sign_phase(
-        &encoded.data,
-        lcup,
-        scup,
-        &cleanup,
-        &mut decoded,
-        u32::from(encoded.num_zero_bitplanes),
-        width,
-        height,
-        width,
-        sstr,
-        &mut v_n_scratch,
-        &mut magsgn,
-    )
-    .expect("decode magnitude/sign phase");
-
-    let decoded_i32: Vec<i32> = decoded
-        .into_iter()
-        .map(|value| coefficient_to_i32(value, total_bitplanes))
-        .collect();
-    assert_eq!(decoded_i32, original, "encoded={:02x?}", encoded.data);
-}
-
-#[test]
-fn sigma_phase_builds_masks_and_zeroes_edge_sentinels() {
-    let width = 7u32;
-    let height = 5u32;
-    let sstr = cleanup_symbol_stride(width);
-    let mstr = sigma_stride(width);
-    let sigma_rows = height.div_ceil(4) as usize + 1;
-    let mut cleanup = vec![0u16; sstr * (height.div_ceil(2) as usize + 1)];
-    cleanup[0] = 0x30;
-    cleanup[2] = 0xC0;
-    cleanup[sstr] = 0xF0;
-    cleanup[sstr + 2] = 0x30;
-    cleanup[2 * sstr] = 0xC0;
-    cleanup[2 * sstr + 2] = 0xF0;
-    let mut sigma = vec![0u16; sigma_rows * mstr];
-
-    build_sigma_from_cleanup_phase(&cleanup, &mut sigma, width, height, sstr, mstr)
-        .expect("build sigma");
-
-    let expected_first = u16::try_from(
-        ((u32::from(cleanup[0]) & 0x30) >> 4)
-            | ((u32::from(cleanup[0]) & 0xC0) >> 2)
-            | ((u32::from(cleanup[2]) & 0x30) << 4)
-            | ((u32::from(cleanup[2]) & 0xC0) << 6)
-            | ((u32::from(cleanup[sstr]) & 0x30) >> 2)
-            | (u32::from(cleanup[sstr]) & 0xC0)
-            | ((u32::from(cleanup[sstr + 2]) & 0x30) << 6)
-            | ((u32::from(cleanup[sstr + 2]) & 0xC0) << 8),
-    )
-    .expect("sigma test mask fits u16");
-    let expected_second = u16::try_from(
-        ((u32::from(cleanup[4]) & 0x30) >> 4)
-            | ((u32::from(cleanup[4]) & 0xC0) >> 2)
-            | ((u32::from(cleanup[6]) & 0x30) << 4)
-            | ((u32::from(cleanup[6]) & 0xC0) << 6)
-            | ((u32::from(cleanup[sstr + 4]) & 0x30) >> 2)
-            | (u32::from(cleanup[sstr + 4]) & 0xC0)
-            | ((u32::from(cleanup[sstr + 6]) & 0x30) << 6)
-            | ((u32::from(cleanup[sstr + 6]) & 0xC0) << 8),
-    )
-    .expect("sigma test mask fits u16");
-    assert_eq!(sigma[0], expected_first);
-    assert_eq!(sigma[1], expected_second);
-    assert_eq!(sigma[2], 0);
-
-    let bottom = height.div_ceil(4) as usize * mstr;
-    for x in 0..=width.div_ceil(4) as usize {
-        assert_eq!(sigma[bottom + x], 0);
-    }
-}
-
-#[test]
-fn refinement_phases_leave_output_unchanged_for_empty_sigma() {
-    let width = 7u32;
-    let height = 5u32;
-    let stride = width;
-    let mstr = sigma_stride(width);
-    let sigma = vec![0u16; (height.div_ceil(4) as usize + 1) * mstr];
-    let mut prev_row_sig = vec![0u16; width.div_ceil(4) as usize + 8];
-    let mut decoded = vec![0x1234_5678u32; (stride * height) as usize];
-    let expected = decoded.clone();
-
-    apply_significance_propagation_phase(
-        &[],
-        &sigma,
-        &mut decoded,
-        width,
-        height,
-        stride,
-        mstr,
-        false,
-        5,
-        &mut prev_row_sig,
-    )
-    .expect("empty sigma sigprop");
-    apply_magnitude_refinement_phase(&[], &sigma, &mut decoded, width, height, stride, mstr, 5)
-        .expect("empty sigma magref");
-
-    assert_eq!(decoded, expected);
-}
-
-#[test]
-fn magnitude_refinement_skips_significance_outside_the_code_block() {
-    // A malformed cleanup pass can mark samples of quads that lie across the
-    // block edge as significant. Here every sample of an 8 x 4 group is
-    // marked in a 5 x 1 block. Refinement must not write outside the block,
-    // but those samples still consume their bits, so the in-block samples
-    // refine exactly as the first row of an 8 x 4 block does.
-    let p = 5;
-    let refinement = [0xA5u8, 0x3C, 0x5A, 0xC3];
-    let refine = |width: u32, height: u32| {
-        let mstr = sigma_stride(width);
-        let mut sigma = vec![0u16; (height.div_ceil(4) as usize + 1) * mstr];
-        sigma[0] = 0xFFFF;
-        sigma[1] = 0xFFFF;
-        let mut decoded = vec![1u32 << p; (width * height) as usize];
-        apply_magnitude_refinement_phase(
-            &refinement,
-            &sigma,
-            &mut decoded,
-            width,
-            height,
-            width,
-            mstr,
-            p,
+fn assert_round_trip(samples: &[i32], width: u32, height: u32, total_bitplanes: u8) {
+    let encoded = try_encode_code_block_with_passes(samples, width, height, total_bitplanes, 1)
+        .expect("encode");
+    let mut words = vec![0; samples.len()];
+    HtBlockDecoder::new()
+        .decode(
+            &block(&encoded, width, height, total_bitplanes),
+            &mut words,
+            width as usize,
         )
-        .expect("magref");
-        decoded
-    };
-
-    let block = refine(5, 1);
-    let larger = refine(8, 4);
-    assert_eq!(block, larger[..5]);
-    assert_ne!(block, vec![1u32 << p; 5], "refinement data was applied");
+        .expect("decode");
+    let decoded: Vec<_> = words
+        .iter()
+        .map(|&word| coefficient_to_i32(word, total_bitplanes))
+        .collect();
+    assert_eq!(decoded, samples, "encoded={:02x?}", encoded.bytes);
 }
 
 #[test]
-fn fuzzed_code_block_with_significance_below_a_one_row_block_decodes() {
-    // From `region_scaled_fuzz`: a 41 x 1 block whose cleanup pass marks
-    // samples in rows 1-3 as significant. Its refinement pass used to index
-    // past the block.
-    let data = [
-        0xca, 0x36, 0xf6, 0x9d, 0xab, 0xe3, 0xf0, 0x71, 0xfb, 0x35, 0xfb, 0x5a, 0x36, 0xb5, 0x1e,
-        0x45, 0xa7, 0x0f, 0xce, 0xe7, 0x7b, 0xa4, 0x8d, 0xff, 0x1f, 0x64, 0x01, 0x8b, 0x5b, 0x00,
-        0x3d, 0x82, 0x0d,
-    ];
-    let job = crate::HtCodeBlockDecodeJob {
-        data: &data,
-        cleanup_length: 27,
-        refinement_length: 6,
-        width: 41,
-        height: 1,
-        output_stride: 41,
-        missing_bit_planes: 7,
-        number_of_coding_passes: 3,
-        num_bitplanes: 14,
-        roi_shift: 0,
-        stripe_causal: false,
-        strict: true,
-        dequantization_step: 1.0,
-    };
-    let mut output = vec![0.0f32; 41];
-
-    crate::decode_ht_code_block_scalar(job, &mut output).expect("decodes");
+fn small_blocks_survive_a_round_trip() {
+    let varied = [0, 1, -2, 3, 4, -5, 6, -7, 8, -9, 10, -11, 12, -13, 14, -15];
+    assert_round_trip(&varied, 4, 4, 6);
+    assert_round_trip(&varied.map(i32::abs), 4, 4, 6);
+    let largest = i32::MAX;
+    assert_round_trip(&[largest, -largest, 1, 0], 2, 2, 31);
+    assert_round_trip(&[largest, 0, 1, -1, 1 << 29, 0], 3, 2, 31);
 }
 
+/// Magnitudes of every size next to each other, with both signs.
 #[test]
-fn sigprop_spread_masks_follow_column_major_scan_order() {
-    let row_patterns = [0x33u32, 0x76, 0xEC, 0xC8];
+fn blocks_of_31_bitplanes_survive_a_round_trip() {
+    let mut samples = vec![i32::MAX, -i32::MAX, 0, 0];
+    for bit in 0..31 {
+        let power = 1_i32 << bit;
+        samples.extend([power, -power, power - 1, 1 - power]);
+    }
+    assert_round_trip(&samples, 16, 8, 31);
+    assert_round_trip(&samples, 8, 16, 31);
+}
 
-    for bit in 0..16 {
-        let expected = row_patterns[bit & 3] << (bit & !3);
-        assert_eq!(SIGPROP_SPREAD_MASKS[bit], expected, "bit={bit}");
-        assert_eq!(SIGPROP_SPREAD_MASKS[bit] & ((1u32 << bit) - 1), 0);
+/// Blocks can share a decoder: what one leaves behind doesn't change the next.
+#[test]
+fn a_used_decoder_decodes_like_a_new_one() {
+    let samples = |seed: i32| -> Vec<i32> {
+        (0..16 * 16)
+            .map(|index| ((index * 37 + seed) % 47 - 23) * i32::from(index % 5 != 0))
+            .collect()
+    };
+    let mut used = HtBlockDecoder::new();
+    used.plan(16, 16).expect("prepare");
+    let bytes = used.charged_bytes();
+    for passes in [3, 1, 2, 1] {
+        let encoded =
+            try_encode_code_block_with_passes(&samples(i32::from(passes)), 16, 16, 6, passes)
+                .expect("encode");
+        let block = block(&encoded, 16, 16, 6);
+        let (mut first, mut second) = (vec![1; 256], vec![2; 256]);
+        used.decode(&block, &mut first, 16).expect("used decoder");
+        HtBlockDecoder::new()
+            .decode(&block, &mut second, 16)
+            .expect("new decoder");
+        assert_eq!(first, second, "{passes} passes");
+        assert_eq!(used.charged_bytes(), bytes);
     }
 }
 
-/// One `SigProp` group decoded a candidate at a time, in scan order: the
-/// reference for the column-table decode.
-fn group_significance_by_candidate(candidates: u32, insignificant: u32, cwd: u32) -> (u32, u32) {
-    let (mut candidates, mut cwd) = (candidates, cwd);
-    let (mut significant, mut processed, mut used) = (0u32, 0u32, 0u32);
-    while candidates != 0 {
-        let bit = candidates.trailing_zeros();
-        let sample = 1u32 << bit;
-        candidates &= !sample;
-        processed |= sample;
-        if cwd & 1 != 0 {
-            significant |= sample;
-            candidates |= SIGPROP_SPREAD_MASKS[bit as usize] & insignificant & !processed;
-        }
-        cwd >>= 1;
-        used += 1;
-    }
-    (significant, used)
+/// A cleanup pass of bit-plane 0 has nothing below it to refine, so refinement
+/// passes after it are ignored.
+#[test]
+fn refinement_after_a_bitplane_0_cleanup_is_ignored() {
+    let samples = [1, -1, 0, 1, 0, 0, -1, 1, 1, 0, 1, -1, 0, 1, 0, 1];
+    let encoded = try_encode_code_block_with_passes(&samples, 4, 4, 31, 1).expect("encode");
+    let mut data = encoded.bytes.clone();
+    data.extend_from_slice(&[0x35, 0x7A, 0x12]);
+    let cleanup = block(&encoded, 4, 4, 31);
+    let refined = HtBlockToDecode {
+        segments: HtCodeBlockSegments::from_combined_payload(&data, encoded.ht_lengths.cleanup, 3)
+            .expect("both segments"),
+        pass_count: 3,
+        damage_is_error: false,
+        ..cleanup
+    };
+    let (mut expected, mut actual) = ([0; 16], [0; 16]);
+    let mut decoder = HtBlockDecoder::new();
+    decoder.decode(&cleanup, &mut expected, 4).expect("cleanup");
+    decoder.decode(&refined, &mut actual, 4).expect("refined");
+    assert_eq!(actual, expected);
 }
 
+/// A lenient decode takes a block that can't have any passes as zeros, and a
+/// strict one refuses it without touching the output.
 #[test]
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "the test draws its random fields from the low bits of 64-bit generator words"
-)]
-fn sigprop_group_columns_match_candidate_scan() {
-    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
-    let mut next = || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state
-    };
-    for case in 0..200_000 {
-        let word = next();
-        let insignificant = (word & 0xFFFF) as u32;
-        // Sparse and dense candidate sets, always among the insignificant
-        // samples, as the decoder builds them.
-        let dense = if case % 2 == 0 {
-            0
-        } else {
-            (word >> 48) as u32
-        };
-        let candidates = (((word >> 16) as u32 & (word >> 32) as u32) | dense) & insignificant;
-        let cwd = next() as u32;
-        let (significant, used) = group_significance_by_candidate(candidates, insignificant, cwd);
-        assert_eq!(
-            decode_group_significance(candidates, insignificant, cwd),
-            (significant, used, significant.count_ones()),
-            "candidates={candidates:#06x} insignificant={insignificant:#06x} cwd={cwd:#010x}"
-        );
-    }
-}
-
-#[test]
-fn combined_data_exposes_borrowed_segment_slices() {
-    let combined = CombinedCodeBlockData {
-        data: vec![0x11, 0x22, 0x33, 0x44, 0x55],
-        cleanup_length: 3,
-        refinement_length: 2,
-    };
-
-    let segments = combined.segments().expect("split combined data");
-
-    assert_eq!(segments.cleanup, &[0x11, 0x22, 0x33]);
-    assert_eq!(segments.refinement, &[0x44, 0x55]);
-}
-
-#[test]
-fn borrowed_segments_decode_matches_owned_combined_decode() {
-    let width = 16u32;
-    let height = 16u32;
-    let original: Vec<i32> = (0..(width * height))
-        .map(|i| {
-            let value = (i32::try_from(i).expect("test coefficient index fits i32") % 47) - 23;
-            if i % 5 == 0 {
-                0
-            } else {
-                value
-            }
-        })
-        .collect();
-    let total_bitplanes = 6u8;
-    let encoded =
-        encode_code_block(&original, width, height, total_bitplanes).expect("encode HT block");
-    let combined = CombinedCodeBlockData {
-        data: encoded.data.clone(),
-        cleanup_length: u32::try_from(encoded.data.len()).expect("test payload length fits u32"),
-        refinement_length: 0,
-    };
-    let segments = HtCodeBlockSegments {
-        cleanup: &encoded.data,
-        refinement: &[],
-    };
-    let mut owned_decoded = vec![0u32; original.len()];
-    let mut borrowed_decoded = vec![0u32; original.len()];
-    let mut scratch = HtBlockDecodeScratch::default();
-
-    decode_combined_validated(
-        &combined,
-        encoded.num_zero_bitplanes,
-        total_bitplanes,
-        encoded.num_coding_passes,
-        false,
-        true,
-        &mut owned_decoded,
-        width,
-        height,
-        width,
-    )
-    .expect("decode owned combined payload");
-    decode_segments_validated_with_scratch(
-        &segments,
-        encoded.num_zero_bitplanes,
-        total_bitplanes,
-        encoded.num_coding_passes,
-        false,
-        true,
-        &mut borrowed_decoded,
-        width,
-        height,
-        width,
-        &mut scratch,
-    )
-    .expect("decode borrowed payload segments");
-
-    assert_eq!(borrowed_decoded, owned_decoded);
-}
-
-#[test]
-fn scratch_resize_zeroes_existing_values_when_growing() {
-    let mut scratch = HtBlockDecodeScratch::default();
-    scratch
-        .cleanup
-        .try_reserve_exact(8)
-        .expect("cleanup scratch");
-    scratch.v_n.try_reserve_exact(8).expect("v_n scratch");
-
-    zeroed_u16_scratch(&mut scratch.cleanup, 4)
-        .expect("reserved cleanup scratch")
-        .fill(7);
-    assert_eq!(
-        zeroed_u16_scratch(&mut scratch.cleanup, 8).expect("reserved cleanup scratch"),
-        &[0; 8]
-    );
-
-    zeroed_u32_scratch(&mut scratch.v_n, 4)
-        .expect("reserved v_n scratch")
-        .fill(9);
-    assert_eq!(
-        zeroed_u32_scratch(&mut scratch.v_n, 8).expect("reserved v_n scratch"),
-        &[0; 8]
-    );
-}
-
-#[test]
-fn undersized_scratch_returns_none_without_allocating() {
-    let mut cleanup = Vec::<u16>::new();
-    let mut v_n = Vec::<u32>::new();
-
-    assert!(zeroed_u16_scratch(&mut cleanup, 1).is_none());
-    assert!(zeroed_u32_scratch(&mut v_n, 1).is_none());
-    assert_eq!(cleanup.capacity(), 0);
-    assert_eq!(v_n.capacity(), 0);
-}
-
-#[test]
-fn decode_combined_validated_with_scratch_reuses_zeroed_buffers() {
-    let width = 16u32;
-    let height = 16u32;
-    let original: Vec<i32> = (0..(width * height))
-        .map(|i| {
-            let value = (i32::try_from(i).expect("test coefficient index fits i32") % 47) - 23;
-            if i % 5 == 0 {
-                0
-            } else {
-                value
-            }
-        })
-        .collect();
-    let total_bitplanes = 6u8;
-    let encoded =
-        encode_code_block(&original, width, height, total_bitplanes).expect("encode HT block");
-    let combined = CombinedCodeBlockData {
-        data: encoded.data.clone(),
-        cleanup_length: u32::try_from(encoded.data.len()).expect("test payload length fits u32"),
-        refinement_length: 0,
-    };
-    let mut scratch = HtBlockDecodeScratch::default();
-    let mut decoded = vec![0u32; original.len()];
-
-    decode_combined_validated_with_scratch(
-        &combined,
-        encoded.num_zero_bitplanes,
-        total_bitplanes,
-        encoded.num_coding_passes,
-        false,
-        true,
-        &mut decoded,
-        width,
-        height,
-        width,
-        &mut scratch,
-    )
-    .expect("decode HT block");
-
-    let first_capacities = scratch.capacities_for_test();
-    assert!(first_capacities.cleanup > 0);
-    assert!(first_capacities.v_n > 0);
-    #[cfg(feature = "simd")]
-    assert!(first_capacities.vlc > 0);
-    #[cfg(not(feature = "simd"))]
-    assert_eq!(first_capacities.vlc, 0);
-
-    scratch.poison_for_test();
-    decoded.fill(0);
-
-    decode_combined_validated_with_scratch(
-        &combined,
-        encoded.num_zero_bitplanes,
-        total_bitplanes,
-        encoded.num_coding_passes,
-        false,
-        true,
-        &mut decoded,
-        width,
-        height,
-        width,
-        &mut scratch,
-    )
-    .expect("decode HT block after scratch poison");
-
-    assert_eq!(scratch.capacities_for_test(), first_capacities);
-    let decoded_i32: Vec<i32> = decoded
-        .into_iter()
-        .map(|value| coefficient_to_i32(value, total_bitplanes))
-        .collect();
-    assert_eq!(decoded_i32, original, "encoded={:02x?}", encoded.data);
-}
-
-#[test]
-fn segment_and_strict_validation_errors_remain_exact_and_non_mutating() {
-    let Err(error) = HtCodeBlockSegments::from_combined_payload(&[1, 2, 3], 2, 2) else {
-        panic!("short combined payload must fail");
-    };
-    assert_eq!(
-        error,
-        DecodeError::Decoding(DecodingError::CodeBlockDecodeFailure)
-    );
-
-    let segments = HtCodeBlockSegments {
-        cleanup: &[],
-        refinement: &[],
-    };
-    let mut decoded = [0xDEAD_BEEFu32];
-    // A band with no bitplanes is checked like any other: a block in it
-    // that claims missing bitplanes or passes is malformed.
-    let invalid_cases = [
-        (0, 32, 1, DecodingError::TooManyBitplanes),
+fn invalid_bitplane_and_pass_counts() {
+    let mut decoder = HtBlockDecoder::new();
+    for (missing_bit_planes, total_bitplanes, number_of_coding_passes, expected) in [
         (2, 1, 1, DecodingError::InvalidBitplaneCount),
         (0, 1, 2, DecodingError::TooManyCodingPasses),
         (16, 0, 1, DecodingError::InvalidBitplaneCount),
         (0, 0, 1, DecodingError::TooManyCodingPasses),
-    ];
-
-    for (missing, total, passes, expected) in invalid_cases {
-        let error = decode_segments_validated_for_phase::<PHASE_LIMIT_MAGREF>(
-            &segments,
-            missing,
-            total,
-            passes,
-            false,
-            true,
-            &mut decoded,
-            1,
-            1,
-            1,
-        )
-        .expect_err("strict validation must reject invalid metadata");
-        assert_eq!(error, DecodeError::Decoding(expected));
-        assert_eq!(decoded, [0xDEAD_BEEF]);
+        (0, 32, 1, DecodingError::TooManyBitplanes),
+    ] {
+        let strict = HtBlockToDecode {
+            segments: HtCodeBlockSegments::default(),
+            size: Dimensions {
+                width: 1,
+                height: 1,
+            },
+            zero_bit_planes: missing_bit_planes,
+            magnitude_bit_planes: total_bitplanes,
+            pass_count: number_of_coding_passes,
+            vertically_causal: false,
+            damage_is_error: true,
+        };
+        let mut words = [0xDEAD_BEEF];
+        assert_eq!(
+            decoder.decode(&strict, &mut words, 1),
+            Err(DecodeError::Decoding(expected))
+        );
+        assert_eq!(words, [0xDEAD_BEEF]);
+        let lenient = HtBlockToDecode {
+            damage_is_error: false,
+            ..strict
+        };
+        if missing_bit_planes >= total_bitplanes {
+            decoder.decode(&lenient, &mut words, 1).expect("zeros");
+            assert_eq!(words, [0]);
+        }
     }
 }
 
+/// An HT set has at most three passes, but only a refinement segment makes the
+/// ones after the first count.
 #[test]
-fn decode_stats_preserve_cleanup_counts_and_disabled_timing() {
-    let width = 4u32;
-    let height = 4u32;
-    let total_bitplanes = 6u8;
-    let original: Vec<i32> = (0..16).map(|i| (i * 3) - 20).collect();
-    let encoded = encode_code_block(&original, width, height, total_bitplanes)
-        .expect("encode cleanup-only HT block");
-    assert_eq!(encoded.num_coding_passes, 1);
-    let segments = HtCodeBlockSegments {
-        cleanup: &encoded.data,
-        refinement: &[],
+fn more_than_three_passes_need_a_refinement_segment_to_fail() {
+    let samples: Vec<i32> = (0..64).map(|index| index * 5 % 63 - 31).collect();
+    let encoded = try_encode_code_block_with_passes(&samples, 8, 8, 6, 3).expect("encode");
+    let four_passes = HtBlockToDecode {
+        pass_count: 4,
+        ..block(&encoded, 8, 8, 6)
     };
-    let mut decoded = vec![0u32; original.len()];
-    let mut scratch = HtBlockDecodeScratch::default();
-    let mut stats = HtBlockDecodeStats::default();
+    let mut decoder = HtBlockDecoder::new();
+    let mut words = [0; 64];
+    for most_passes in 1..=3 {
+        assert_eq!(
+            decoder.decode_some_passes(&four_passes, most_passes, &mut words, 8),
+            Err(DecodeError::Decoding(DecodingError::CodeBlockDecodeFailure))
+        );
+    }
+    let without = HtBlockToDecode {
+        segments: HtCodeBlockSegments {
+            refinement: &[],
+            ..four_passes.segments
+        },
+        ..four_passes
+    };
+    let cleanup = HtBlockToDecode {
+        pass_count: 1,
+        ..four_passes
+    };
+    let mut expected = [0; 64];
+    decoder.decode(&without, &mut words, 8).expect("no segment");
+    decoder.decode(&cleanup, &mut expected, 8).expect("cleanup");
+    assert_eq!(words, expected);
+}
 
-    decode_segments_validated_with_scratch_for_phase::<PHASE_LIMIT_MAGREF>(
-        &segments,
-        encoded.num_zero_bitplanes,
-        total_bitplanes,
-        encoded.num_coding_passes,
-        false,
-        true,
-        &mut decoded,
-        width,
-        height,
-        width,
-        &mut scratch,
-        Some(&mut stats),
-        false,
-    )
-    .expect("decode cleanup-only HT block with stats");
-
-    assert_eq!(stats.blocks, 1);
-    assert_eq!(stats.refinement_blocks, 0);
-    assert_eq!(stats.cleanup_bytes, encoded.data.len() as u128);
-    assert_eq!(stats.refinement_bytes, 0);
+#[test]
+fn segments_that_do_not_fit_the_data_are_an_error() {
+    for (cleanup, refinement) in [(2, 2), (4, 0), (u32::MAX, 1)] {
+        let segments = HtCodeBlockSegments::from_combined_payload(&[1, 2, 3], cleanup, refinement);
+        assert_eq!(
+            segments.map(|_| ()),
+            Err(DecodeError::Decoding(DecodingError::CodeBlockDecodeFailure))
+        );
+    }
+    let segments =
+        HtCodeBlockSegments::from_combined_payload(&[1, 2, 3, 4], 1, 2).expect("they fit");
     assert_eq!(
+        (segments.cleanup, segments.refinement),
+        (&[1][..], &[2, 3][..])
+    );
+}
+
+/// Timing a block separates its passes, which must not change the result.
+#[test]
+fn timed_decoding_gives_the_same_words() {
+    let samples: Vec<i32> = (0..32 * 16).map(|index| index * 7 % 255 - 127).collect();
+    let mut decoder = HtBlockDecoder::new();
+    let mut stats = HtBlockDecodeStats::default();
+    for passes in 1..=3 {
+        let encoded =
+            try_encode_code_block_with_passes(&samples, 32, 16, 8, passes).expect("encode");
+        let block = block(&encoded, 32, 16, 8);
+        let (mut expected, mut actual) = (vec![0; 512], vec![0; 512]);
+        decoder.decode(&block, &mut expected, 32).expect("decode");
+        decoder
+            .decode_with_stats(&block, &mut actual, 32, &mut stats, true)
+            .expect("timed decode");
+        assert_eq!(actual, expected, "{passes} passes");
+    }
+    assert_eq!((stats.blocks, stats.refinement_blocks), (3, 2));
+    assert!(stats.cleanup_bytes > 0 && stats.refinement_bytes > 0);
+
+    let counted = stats;
+    let encoded = try_encode_code_block_with_passes(&samples, 32, 16, 8, 1).expect("encode");
+    decoder
+        .decode_with_stats(
+            &block(&encoded, 32, 16, 8),
+            &mut vec![0; 512],
+            32,
+            &mut stats,
+            false,
+        )
+        .expect("counted decode");
+    assert_eq!(stats.blocks, 4);
+    assert_eq!(
+        (stats.ht_cleanup_us, stats.ht_sigprop_us, stats.ht_magref_us),
         (
-            stats.ht_cleanup_us,
-            stats.ht_mag_sgn_us,
-            stats.ht_sigma_us,
-            stats.ht_sigprop_us,
-            stats.ht_magref_us,
-        ),
-        (0, 0, 0, 0, 0)
+            counted.ht_cleanup_us,
+            counted.ht_sigprop_us,
+            counted.ht_magref_us
+        )
     );
 }
 
 #[test]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "mirrors the per-sample conversion"
-)]
+fn the_plan_is_what_a_decoder_can_allocate() {
+    for (width, height) in [(4, 4), (64, 64), (1024, 4), (4, 1024), (1024, 1024)] {
+        let mut decoder = HtBlockDecoder::new();
+        decoder.plan(width, height).expect("plan");
+        let planned = decoder.charged_bytes();
+        decoder.allocate(width, height).expect("allocate");
+        assert_eq!(decoder.charged_bytes(), planned, "{width}x{height}");
+        // Smaller blocks need no more.
+        decoder.plan(4, 4).expect("plan");
+        assert_eq!(decoder.charged_bytes(), planned, "{width}x{height}");
+    }
+}
+
+/// The memory for the largest width and the largest height of several blocks is
+/// enough for each of them.
+#[test]
+fn workspace_for_two_shapes_has_room_for_both() {
+    let mut decoder = HtBlockDecoder::new();
+    decoder.plan(1024, 1024).expect("prepare");
+    let bytes = decoder.charged_bytes();
+    assert_eq!(
+        ht_decode_workspace_bytes(1024, 1024).expect("workspace bytes"),
+        bytes + 1024 * 1024 * 4
+    );
+    for (width, height) in [(1024, 4), (4, 1024), (64, 64)] {
+        let samples = vec![3; 4096];
+        let encoded =
+            try_encode_code_block_with_passes(&samples, width, height, 4, 3).expect("encode");
+        decoder
+            .decode(
+                &block(&encoded, width, height, 4),
+                &mut vec![0; 4096],
+                width as usize,
+            )
+            .expect("decode");
+        assert_eq!(decoder.charged_bytes(), bytes);
+    }
+}
+
+#[test]
+fn midpoint_output_keeps_the_fraction() {
+    let words = [3_u32 << 25, 1 << 31 | 3 << 25];
+    let (mut whole, mut fraction) = ([0.0; 2], [0.0; 2]);
+    store_coefficient_row(&words, &mut whole, 5, 0, false, 2.0);
+    store_coefficient_row(&words, &mut fraction, 5, 0, true, 2.0);
+    assert_eq!(whole.map(f32::to_bits), [2.0_f32, -2.0].map(f32::to_bits));
+    assert_eq!(
+        fraction.map(f32::to_bits),
+        [3.0_f32, -3.0].map(f32::to_bits)
+    );
+}
+
+/// Rows against the definition, one sample at a time.
+#[test]
+#[expect(clippy::cast_precision_loss, reason = "samples are handed on as f32")]
 fn coefficient_rows_match_the_per_sample_conversion() {
-    let mut coefficients = vec![0, 1, 0x8000_0000, 0x8000_0001, 0x7FFF_FFFF, 0xFFFF_FFFF];
+    let mut words = vec![0, 1, 0x8000_0000, 0x8000_0001, 0x7FFF_FFFF, 0xFFFF_FFFF];
     let mut state = 0x1234_5678_u32;
     for _ in 0..200 {
         state ^= state << 13;
         state ^= state >> 17;
         state ^= state << 5;
-        coefficients.push(state);
+        words.push(state);
     }
-    for k_max in [1_u8, 6, 16, 17, 30, 31] {
+    for bitplanes in [1_u8, 6, 16, 17, 30, 31] {
         for roi_shift in [0_u8, 3] {
-            for irreversible_midpoint in [false, true] {
+            for midpoint in [false, true] {
                 for step in [1.0_f32, 0.375] {
-                    let mut actual = vec![f32::NAN; coefficients.len()];
-                    store_coefficient_row(
-                        &coefficients,
-                        &mut actual,
-                        k_max,
-                        roi_shift,
-                        irreversible_midpoint,
-                        step,
-                    );
-                    for (&coefficient, sample) in coefficients.iter().zip(&actual) {
-                        let expected = if irreversible_midpoint {
-                            crate::apply_roi_maxshift_inverse_f32(
-                                coefficient_to_f32(coefficient, k_max),
-                                roi_shift,
-                            )
+                    let mut row = vec![f32::NAN; words.len()];
+                    store_coefficient_row(&words, &mut row, bitplanes, roi_shift, midpoint, step);
+                    for (&word, sample) in words.iter().zip(&row) {
+                        let magnitude = word & 0x7FFF_FFFF;
+                        let negative = word >> 31 != 0;
+                        let expected = if midpoint {
+                            let unit = crate::math::pow2i(i32::from(bitplanes) - 31);
+                            let value = magnitude as f32 * unit;
+                            let value = if negative { -value } else { value };
+                            crate::roi::apply_roi_maxshift_inverse_f32(value, roi_shift)
                         } else {
-                            crate::apply_roi_maxshift_inverse_i32(
-                                coefficient_to_i32(coefficient, k_max),
-                                roi_shift,
-                            ) as f32
+                            let whole = (magnitude >> (31 - bitplanes)).cast_signed();
+                            let value = if negative { -whole } else { whole };
+                            crate::roi::apply_roi_maxshift_inverse_i32(value, roi_shift) as f32
                         } * step;
                         assert_eq!(
                             sample.to_bits(),
                             expected.to_bits(),
-                            "coefficient={coefficient:#x} k_max={k_max} roi={roi_shift} \
-                             midpoint={irreversible_midpoint} step={step}"
+                            "{word:#x}, {bitplanes} bit-planes, shift {roi_shift}, {midpoint}"
                         );
                     }
                 }

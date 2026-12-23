@@ -7,8 +7,8 @@ use super::super::orchestrator::Prepared97PacketPlan;
 use super::super::{
     encode_prepared_resolution_packets_for_session, packet_encode,
     prepare_precomputed_htj2k97_image_for_batch, EncodeOptions, J2kEncodeStageAccelerator,
-    NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession,
-    PrecomputedHtj2k97Image, PreparedResolutionPacket, ResolutionPacket, Vec,
+    NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession, PacketContents,
+    PrecomputedHtj2k97Image, PreparedResolutionPacket, Vec,
 };
 use crate::j2c::encode::allocation::{
     checked_add_bytes, checked_element_bytes, host_allocation_failed,
@@ -149,18 +149,18 @@ pub(super) fn encode_prepared_batch(
 }
 
 fn split_encoded_packets(
-    encoded: Vec<ResolutionPacket>,
+    encoded: Vec<PacketContents>,
     packet_counts: &[usize],
     session: &NativeEncodeSession<'_>,
     retained_base_bytes: usize,
-) -> NativeEncodePipelineResult<Vec<Vec<ResolutionPacket>>> {
+) -> NativeEncodePipelineResult<Vec<Vec<PacketContents>>> {
     let encoded_bytes = packet_encode::owned_packet_retained_bytes_for_public_descriptors(
         &encoded,
         encoded.capacity(),
         0,
         0,
     )?;
-    let outer_requested = checked_element_bytes::<Vec<ResolutionPacket>>(
+    let outer_requested = checked_element_bytes::<Vec<PacketContents>>(
         packet_counts.len(),
         "precomputed 9/7 encoded group owners",
     )?;
@@ -176,14 +176,14 @@ fn split_encoded_packets(
     groups.try_reserve_exact(packet_counts.len()).map_err(|_| {
         host_allocation_failed("precomputed 9/7 encoded group owners", outer_requested)
     })?;
-    let group_outer_bytes = checked_element_bytes::<Vec<ResolutionPacket>>(
+    let group_outer_bytes = checked_element_bytes::<Vec<PacketContents>>(
         groups.capacity(),
         "precomputed 9/7 encoded group owners",
     )?;
     let mut encoded = encoded.into_iter();
     let mut destination_outer_bytes = group_outer_bytes;
     for &packet_count in packet_counts {
-        let requested = checked_element_bytes::<ResolutionPacket>(
+        let requested = checked_element_bytes::<PacketContents>(
             packet_count,
             "precomputed 9/7 encoded packet group",
         )?;
@@ -205,7 +205,7 @@ fn split_encoded_packets(
         })?;
         let next_destination_outer_bytes = checked_add_bytes(
             destination_outer_bytes,
-            checked_element_bytes::<ResolutionPacket>(
+            checked_element_bytes::<PacketContents>(
                 group.capacity(),
                 "precomputed 9/7 encoded packet group",
             )?,

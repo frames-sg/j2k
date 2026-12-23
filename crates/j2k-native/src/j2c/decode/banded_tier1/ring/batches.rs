@@ -6,7 +6,7 @@
 use super::exact::{batch_rct_fits, reconstruct_rows_into, BatchIntegers};
 use super::{Rgb8Rows, RowOutput};
 use crate::error::{DecodingError, ValidationError};
-use crate::j2c::decode::{reversible_exact, store, Result, Tile};
+use crate::j2c::decode::{reversible_exact, store, Result, TileToDecode};
 use crate::j2c::idwt::{LineReconstruction, SubBandRows};
 use crate::j2c::mct::DeferredMct;
 use crate::ComponentPlane;
@@ -55,9 +55,9 @@ impl RowOutput<'_, '_, '_> {
         let mut integers = [BatchIntegers::default(); 2];
         // The rows, from a row, of the batch in `halves[1]` left to finish.
         let mut pending = None;
-        let mut y = copy.y0;
+        let mut y = copy.y.start();
         loop {
-            let rows = (copy.y1.saturating_sub(y) as usize).min(batch);
+            let rows = (copy.y.end().saturating_sub(y) as usize).min(batch);
             let [now, before] = &mut halves;
             let [now_integers, before_integers] = &mut integers;
             let done = pending.take();
@@ -123,7 +123,7 @@ impl RowOutput<'_, '_, '_> {
     /// `alongside` runs here.
     fn finish_batch(
         &mut self,
-        transform: (&Tile<'_>, bool),
+        transform: (&TileToDecode<'_>, bool),
         (buffer, integers): (&mut [f32], Option<&BatchIntegers>),
         (y, rows): (u32, usize),
         (batch_len, components, tasks): (usize, usize, usize),
@@ -200,8 +200,8 @@ impl RowOutput<'_, '_, '_> {
                 sampling: (1, 1),
             });
         self.target.write_rows(
-            copy.x0 - region.x0,
-            y - region.y0,
+            copy.x.start() - region.x.start(),
+            y - region.y.start(),
             &component_rows[..parts.len()],
         )
     }
@@ -307,7 +307,7 @@ struct BatchRows<'p, 'o, 'l, 'i> {
 /// samples round, the RGB8 pack's MCT, and a checked tile's integers.
 #[cfg(feature = "parallel")]
 type BatchTransform<'t, 'i> = (
-    (&'t Tile<'t>, bool),
+    (&'t TileToDecode<'t>, bool),
     Option<DeferredMct>,
     Option<&'i BatchIntegers>,
 );
@@ -321,7 +321,7 @@ impl BatchRows<'_, '_, '_, '_> {
     /// inverse RCT ran in integers.
     fn finish(
         mut self,
-        ((tile, round_irreversible_output), mct): ((&Tile<'_>, bool), Option<DeferredMct>),
+        ((tile, round_irreversible_output), mct): ((&TileToDecode<'_>, bool), Option<DeferredMct>),
         components: usize,
         width: usize,
     ) -> Result<usize> {
@@ -388,7 +388,7 @@ impl BatchRows<'_, '_, '_, '_> {
     /// integers, then the rows are packed.
     fn finish_checked(
         mut self,
-        (tile, round_irreversible_output): (&Tile<'_>, bool),
+        (tile, round_irreversible_output): (&TileToDecode<'_>, bool),
         (integers, first): (&BatchIntegers, usize),
         components: usize,
         width: usize,

@@ -1,10 +1,14 @@
 # Notices
 
 Portions of the native JPEG 2000 engine were originally imported from
-dicom-toolkit-jpeg2000 0.5.0, a Hayro-derived implementation, and have since
-been modified and extended for j2k. Applicable upstream copyright and license
-notices are retained; Hayro's license texts are `LICENSE-MIT.Hayro` and
-`LICENSE-APACHE.Hayro` in `crates/j2k-native/`.
+dicom-toolkit-jpeg2000 0.5.0, a Hayro-derived implementation. The code has
+since been written anew from the ITU-T standards; what is still the same is
+part of the public interface, such as names of types and their fields. Some
+functions of the CUDA and Metal kernels, mainly in HTJ2K block coding, are
+still translations of the imported CPU code.
+Applicable upstream copyright and license notices are retained; Hayro's license
+texts are `LICENSE-MIT.Hayro` and `LICENSE-APACHE.Hayro` in
+`crates/j2k-native/`.
 
 The following standards and implementations were also used for derived code,
 design, verification, generated tables, or small test/data assets as noted. This file
@@ -95,10 +99,10 @@ determination.
   are available under CC0 1.0 Universal; the retained license text is in
   `crates/j2k-native/assets/LICENSE.txt`.
 
-- **OpenJPH** <https://github.com/aous72/OpenJPH> — HTJ2K lookup tables in
-  `crates/j2k-native/src/j2c/ht_tables.rs` and
-  `crates/j2k-native/src/j2c/ht_encode_tables.rs` are generated from
-  OpenJPH source tables. They are table data, not linked OpenJPH source files.
+- **OpenJPH** <https://github.com/aous72/OpenJPH> — The HTJ2K lookup tables that
+  the Metal and CUDA kernels get from `crates/j2k-native/src/j2c/ht_tables.rs`
+  have the layout of OpenJPH's tables. Their contents are computed from
+  ITU-T T.814 Annex C.
   The fixtures in `crates/j2k-test-support/fixtures/htj2k/openjph_batch/`, and
   their copies in `crates/j2k-native/fixtures/htj2k/`, were encoded with
   OpenJPH 0.27.0; the retained BSD 2-Clause license is `LICENSE.OpenJPH` in

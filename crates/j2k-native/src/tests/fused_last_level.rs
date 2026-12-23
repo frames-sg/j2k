@@ -98,11 +98,11 @@ fn decode(bytes: &[u8], staged: bool, parallelism: CpuDecodeParallelism) -> Deco
     if parallelism == CpuDecodeParallelism::Serial {
         assert_eq!(crate::j2c::idwt::zero_initialized_samples(), 0);
     }
-    let tile_ctx = &context.tile_decode_context;
+    let workspace = &context.tile_decode_context;
     Decoded {
         pixels,
-        idwt_samples: tile_ctx.debug_counters.idwt_output_samples,
-        peak: tile_ctx.debug_counters.workspace_peak.bytes().total(),
+        idwt_samples: workspace.debug_counters.idwt_output_samples,
+        peak: workspace.debug_counters.workspace_peak.bytes().total(),
     }
 }
 

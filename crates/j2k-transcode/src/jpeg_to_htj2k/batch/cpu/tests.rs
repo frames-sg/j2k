@@ -121,7 +121,7 @@ fn restricted_cpu_batch_keeps_input_order_and_recovers_quota_failures() {
         let mut recovered_budgets = 0;
         // Sweep the small interval around the encoder's admission boundary;
         // its exact metadata size varies with the target's pointer width.
-        for available in (4_096..=262_144).step_by(4_096) {
+        for available in (4_096..=1_048_576).step_by(8_192) {
             let cap = metadata + available;
             let mut plans = [
                 TilePlan {

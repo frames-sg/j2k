@@ -8,50 +8,54 @@ use super::metadata::{
     try_clone_coding_parameters, try_clone_quantization_info, TileMetadataBudget,
     TileMetadataTransaction,
 };
-use super::{MergedTilePart, PacketLengthMetadata, SeparatedTilePart, Tile, TilePart, TilePartEnd};
-use crate::error::{bail, err, DecodingError, MarkerError, Result, TileError, ValidationError};
-use crate::j2c::codestream::{
-    self, markers, skip_marker_segment, CodingStyleComponent, CodingStyleDefault, Header,
-    PacketLengthMarker, QuantizationInfo,
+use super::{
+    InlineHeaderPackets, PackedHeaderPackets, PltPacketLengths, TilePartEnd, TilePartPackets,
+    TileToDecode,
 };
-use crate::reader::BitReader;
+use crate::error::{DecodingError, MarkerError, Result, TileError, ValidationError};
+use crate::headers::segments::{Ppm, Sot};
+use crate::j2c::codestream::{
+    self, markers, skip_marker_segment, CodingDefaults, ComponentCoding, ComponentQuantization,
+    MainHeader, PacketLengthSegment,
+};
+use crate::reader::BitCursor;
 
 #[expect(
     clippy::too_many_lines,
     reason = "the ordered JPEG 2000 state machine stays cohesive to preserve marker, packet, pass, and sample order"
 )]
 pub(super) fn parse_tile_part<'a>(
-    reader: &mut BitReader<'a>,
-    main_header: &Header<'a>,
-    tiles: &mut [Tile<'a>],
+    reader: &mut BitCursor<'a>,
+    main_header: &MainHeader<'a>,
+    tiles: &mut [TileToDecode<'a>],
     ppm_packet_idx: &mut usize,
     metadata_budget: &mut TileMetadataBudget,
 ) -> Result<TilePartEnd> {
-    if main_header.partial && !tile_part_header_is_present(reader) {
+    if main_header.truncation_allowed && !tile_part_header_is_present(reader) {
         // The data ends inside this tile part's header: none of it is used,
         // and nothing after it is present.
         return Ok(TilePartEnd::Truncated);
     }
     let mut allocations = metadata_budget.transaction();
-    if reader.read_marker()? != markers::SOT {
-        bail!(MarkerError::Expected("SOT"));
+    if reader.take_marker()? != markers::SOT {
+        return Err(MarkerError::Expected("SOT").into());
     }
 
-    let tile_part_header = sot_marker(reader).ok_or(MarkerError::ParseFailure("SOT"))?;
+    let sot = codestream::read_segment(reader, Sot::parse)?;
 
-    if u32::from(tile_part_header.tile_index) >= main_header.size_data.num_tiles() {
-        bail!(TileError::InvalidIndex);
+    if u32::from(sot.tile) >= main_header.grid.tile_count() {
+        return Err(TileError::InvalidIndex.into());
     }
 
-    let data_len = match tile_part_header.tile_part_length {
+    let data_len = match sot.length {
         0 => None,
         psot => Some((psot as usize).checked_sub(12).ok_or(TileError::Invalid)?),
     };
-    let start = reader.offset();
+    let start = reader.byte_position();
 
-    let tile = &mut tiles[tile_part_header.tile_index as usize];
+    let tile = &mut tiles[usize::from(sot.tile)];
     let num_components =
-        u16::try_from(tile.component_infos.len()).map_err(|_| ValidationError::TooManyChannels)?;
+        u16::try_from(tile.components.len()).map_err(|_| ValidationError::TooManyChannels)?;
 
     let mut packet_length_markers = Vec::new();
     let mut packet_lengths_present = false;
@@ -59,41 +63,37 @@ pub(super) fn parse_tile_part<'a>(
     let mut coding = TilePartCoding::default();
 
     loop {
-        reader.check_cancelled()?;
+        reader.check_stop_flag()?;
         let Some(marker) = reader.peek_marker() else {
-            return if main_header.strict {
-                err!(MarkerError::Invalid)
+            return if main_header.damage_is_error {
+                Err(MarkerError::Invalid.into())
             } else {
                 coding.apply(tile, &mut allocations)?;
                 Ok(TilePartEnd::Complete)
             };
         };
 
+        if marker == markers::EOC {
+            break;
+        }
+        // Every other marker is taken here, with its segment still to read.
+        reader.take_marker()?;
         match marker {
-            markers::SOD => {
-                reader.read_marker()?;
-                break;
-            }
-            // COD, COC, QCD and QCC should only be used in the _first_
-            // tile-part header, if they appear at all.
+            markers::SOD => break,
+            // Only the first tile-part of a tile may have COD, COC, QCD and QCC.
             markers::COD => {
-                reader.read_marker()?;
                 coding.read_cod(reader, &mut allocations)?;
             }
             markers::QCD => {
-                reader.read_marker()?;
                 coding.read_qcd(reader, &mut allocations)?;
             }
             markers::COC => {
-                reader.read_marker()?;
                 coding.read_coc(reader, num_components, &mut allocations)?;
             }
             markers::QCC => {
-                reader.read_marker()?;
                 coding.read_qcc(reader, num_components, &mut allocations)?;
             }
             markers::POC => {
-                reader.read_marker()?;
                 let progression_changes = codestream::poc_marker(
                     reader,
                     num_components,
@@ -103,33 +103,25 @@ pub(super) fn parse_tile_part<'a>(
                 allocations.append_temporary(&mut tile.progression_changes, progression_changes)?;
             }
             markers::RGN => {
-                reader.read_marker()?;
-                let rgn = codestream::rgn_marker(reader, num_components)
-                    .ok_or(MarkerError::ParseFailure("RGN"))?;
-                if rgn.style != 0 {
-                    bail!(DecodingError::UnsupportedFeature("explicit ROI coding"));
-                }
-                tile.component_infos
-                    .get_mut(rgn.component_index as usize)
+                let rgn = codestream::rgn_marker(reader, num_components)?;
+                tile.components
+                    .get_mut(usize::from(rgn.component))
                     .ok_or(ValidationError::InvalidComponentMetadata)?
                     .roi_shift = rgn.shift;
             }
-            markers::EOC => break,
             markers::PPT => {
-                if !main_header.ppm_packets.is_empty() {
-                    bail!(TileError::PpmPptConflict);
+                if !main_header.ppm_headers.is_empty() {
+                    return Err(TileError::PpmPptConflict.into());
                 }
 
-                reader.read_marker()?;
                 let target_len = ppt_headers
                     .len()
                     .checked_add(1)
                     .ok_or(ValidationError::ImageTooLarge)?;
                 allocations.try_reserve_temporary(&mut ppt_headers, target_len)?;
-                ppt_headers.push(ppt_marker(reader).ok_or(MarkerError::ParseFailure("PPT"))?);
+                ppt_headers.push(ppt_marker(reader)?);
             }
             markers::PLT => {
-                reader.read_marker()?;
                 packet_lengths_present = true;
                 let target_len = packet_length_markers
                     .len()
@@ -140,51 +132,47 @@ pub(super) fn parse_tile_part<'a>(
                 allocations.track_temporary_vec(&marker.packet_lengths)?;
                 packet_length_markers.push(marker);
             }
-            markers::COM => {
-                reader.read_marker()?;
-                skip_marker_segment(reader).ok_or(MarkerError::ParseFailure("COM"))?;
-            }
-            (0x30..=0x3F) => {
-                // Reserved marker codes without marker segment parameters.
-                reader.read_marker()?;
-            }
-            _ => {
-                bail!(MarkerError::Unsupported);
-            }
+            markers::COM => skip_marker_segment(reader, marker)?,
+            // These have no segment (A.1).
+            0x30..=0x3F => {}
+            _ => return Err(MarkerError::Unsupported.into()),
         }
     }
 
     coding.apply(tile, &mut allocations)?;
     if tile
-        .component_infos
+        .components
         .iter()
-        .any(|component| component.num_resolution_levels() <= main_header.skipped_resolution_levels)
+        .any(|component| component.resolution_levels() <= main_header.omitted_resolutions)
     {
-        bail!(DecodingError::UnsupportedFeature(
+        return Err(DecodingError::UnsupportedFeature(
             "tile coding style has fewer levels than the requested reduction",
-        ));
+        )
+        .into());
     }
 
     let mut truncated = false;
     let mut remaining_bytes = if let Some(data_len) = data_len {
-        let Some(len) = data_len.checked_sub(reader.offset() - start) else {
-            return if main_header.strict {
-                err!(TileError::Invalid)
+        let Some(len) = data_len.checked_sub(reader.byte_position() - start) else {
+            return if main_header.damage_is_error {
+                Err(TileError::Invalid.into())
             } else {
                 Ok(TilePartEnd::Complete)
             };
         };
         len
     } else {
-        let (len, found_eoc) =
-            open_ended_packet_length(reader, main_header.strict && !main_header.partial)?;
-        truncated = main_header.partial && !found_eoc;
+        let (len, found_eoc) = open_ended_packet_length(
+            reader,
+            main_header.damage_is_error && !main_header.truncation_allowed,
+        )?;
+        truncated = main_header.truncation_allowed && !found_eoc;
         len
     };
-    if main_header.partial {
+    if main_header.truncation_allowed {
         // A partial codestream holds the tile part's data up to its last
         // byte present; the packets past it are missing.
-        let available = reader.tail().map_or(0, <[u8]>::len);
+        let available = reader.remaining_bytes().map_or(0, <[u8]>::len);
         if remaining_bytes > available {
             remaining_bytes = available;
             truncated = true;
@@ -210,7 +198,7 @@ pub(super) fn parse_tile_part<'a>(
             })?;
     let ppt_header_capacity = ppt_headers.capacity();
 
-    ppt_headers.sort_by_key(|ppt_header| ppt_header.sequence_idx);
+    ppt_headers.sort_by_key(|ppt_header| ppt_header.index);
     let ppm_header_count = ppm_header_count(main_header, *ppm_packet_idx)?;
     let header_count = ppt_headers
         .len()
@@ -221,18 +209,18 @@ pub(super) fn parse_tile_part<'a>(
     headers.extend(
         ppt_headers
             .iter()
-            .map(|ppt_header| reader.child(ppt_header.data)),
+            .map(|ppt_header| reader.over_other_bytes(ppt_header.data)),
     );
-    packet_length_markers.sort_by_key(|marker| marker.sequence_idx);
+    packet_length_markers.sort_by_key(|marker| marker.index);
     let use_main_header_packet_lengths = !packet_lengths_present
-        && !main_header.plm_packet_lengths.is_empty()
-        && main_header.size_data.num_tiles() == 1
-        && tile_part_header.tile_part_index == 0
-        && tile_part_header.num_tile_parts == 1;
+        && !main_header.packet_lengths.is_empty()
+        && main_header.grid.tile_count() == 1
+        && sot.part == 0
+        && sot.part_count == 1;
     let packet_lengths = if use_main_header_packet_lengths {
-        PacketLengthMetadata::new(
+        PltPacketLengths::new(
             true,
-            allocations.try_copy_temporary(&main_header.plm_packet_lengths)?,
+            allocations.try_copy_temporary(&main_header.packet_lengths)?,
         )
     } else {
         let mut packet_lengths = Vec::new();
@@ -240,43 +228,43 @@ pub(super) fn parse_tile_part<'a>(
         for marker in &mut packet_length_markers {
             packet_lengths.append(&mut marker.packet_lengths);
         }
-        PacketLengthMetadata::new(packet_lengths_present, packet_lengths)
+        PltPacketLengths::new(packet_lengths_present, packet_lengths)
     };
 
     let ppm_packet_end = ppm_packet_idx
         .checked_add(ppm_header_count)
         .ok_or(ValidationError::ImageTooLarge)?;
     let ppm_packets = main_header
-        .ppm_packets
+        .ppm_headers
         .get(*ppm_packet_idx..ppm_packet_end)
         .ok_or(TileError::Invalid)?;
     headers.extend(
         ppm_packets
             .iter()
-            .map(|ppm_packet| reader.child(ppm_packet.data)),
+            .map(|ppm_packet| reader.over_other_bytes(ppm_packet.bytes)),
     );
     *ppm_packet_idx = ppm_packet_end;
 
     drop(packet_length_markers);
-    allocations.release_temporary_capacity::<PacketLengthMarker>(packet_length_marker_capacity)?;
+    allocations.release_temporary_capacity::<PacketLengthSegment>(packet_length_marker_capacity)?;
     allocations.release_temporary_capacity::<u32>(temporary_packet_length_capacity)?;
     drop(ppt_headers);
-    allocations.release_temporary_capacity::<PptMarkerData<'_>>(ppt_header_capacity)?;
+    allocations.release_temporary_capacity::<Ppm<'_>>(ppt_header_capacity)?;
 
     let data = reader
-        .read_bytes(remaining_bytes)
+        .take_bytes(remaining_bytes)
         .ok_or(TileError::Invalid)?;
 
     let tile_part = if headers.is_empty() {
-        TilePart::Merged(MergedTilePart {
-            data: reader.child(data),
-            packet_lengths,
+        TilePartPackets::InlineHeaders(InlineHeaderPackets {
+            packets: reader.over_other_bytes(data),
+            plt_lengths: packet_lengths,
         })
     } else {
-        TilePart::Separated(SeparatedTilePart {
+        TilePartPackets::PackedHeaders(PackedHeaderPackets {
             headers,
-            body: reader.child(data),
-            packet_lengths,
+            bodies: reader.over_other_bytes(data),
+            plt_lengths: packet_lengths,
         })
     };
 
@@ -290,7 +278,7 @@ pub(super) fn parse_tile_part<'a>(
     tile.tile_parts.push(tile_part);
 
     if truncated {
-        tile.truncated_last_part = true;
+        tile.last_part_truncated = true;
         return Ok(TilePartEnd::Truncated);
     }
     Ok(TilePartEnd::Complete)
@@ -299,8 +287,8 @@ pub(super) fn parse_tile_part<'a>(
 /// Whether a partial codestream holds the tile-part header that starts at
 /// `reader`'s SOT marker in full, up to its SOD marker. A header that is
 /// present but malformed counts as present, for the parser to reject.
-fn tile_part_header_is_present(reader: &BitReader<'_>) -> bool {
-    let Some(data) = reader.tail() else {
+fn tile_part_header_is_present(reader: &BitCursor<'_>) -> bool {
+    let Some(data) = reader.remaining_bytes() else {
         return false;
     };
     if data.len() >= 2 && data[..2] != [0xff, markers::SOT] {
@@ -314,11 +302,11 @@ fn tile_part_header_is_present(reader: &BitReader<'_>) -> bool {
 /// Start after SOD so marker-like bytes in header segments are never examined.
 /// Returns the data length and whether EOC was found; without `strict`, data
 /// with no EOC runs to the end of the input.
-fn open_ended_packet_length(reader: &BitReader<'_>, strict: bool) -> Result<(usize, bool)> {
-    let data = reader.tail().ok_or(TileError::Invalid)?;
+fn open_ended_packet_length(reader: &BitCursor<'_>, strict: bool) -> Result<(usize, bool)> {
+    let data = reader.remaining_bytes().ok_or(TileError::Invalid)?;
     let mut offset = 0;
     while let Some(tail) = data.get(offset..) {
-        reader.check_cancelled()?;
+        reader.check_stop_flag()?;
         let Some(skip) = tail.iter().position(|&byte| byte == 0xff) else {
             break;
         };
@@ -332,16 +320,16 @@ fn open_ended_packet_length(reader: &BitReader<'_>, strict: bool) -> Result<(usi
                     return Ok((data.len(), false));
                 }
                 if !data[offset + 2..].starts_with(&[0, 4]) {
-                    bail!(MarkerError::ParseFailure("SOP"));
+                    return Err(MarkerError::ParseFailure("SOP").into());
                 }
                 offset += 6;
             }
-            Some(&markers::SOT) => bail!(TileError::Invalid),
+            Some(&markers::SOT) => return Err(TileError::Invalid.into()),
             _ => offset += 1,
         }
     }
     if strict {
-        err!(MarkerError::Expected("EOC"))
+        Err(MarkerError::Expected("EOC").into())
     } else {
         Ok((data.len(), false))
     }
@@ -358,31 +346,31 @@ fn open_ended_packet_length(reader: &BitReader<'_>, strict: bool) -> Result<(usi
 /// releases did.
 #[derive(Default)]
 struct TilePartCoding {
-    cod: Option<CodingStyleDefault>,
-    qcd: Option<QuantizationInfo>,
+    cod: Option<CodingDefaults>,
+    qcd: Option<ComponentQuantization>,
     /// Empty until the header holds a COC, then one slot per component.
-    cocs: Vec<Option<CodingStyleComponent>>,
+    cocs: Vec<Option<ComponentCoding>>,
     /// Empty until the header holds a QCC, then one slot per component.
-    qccs: Vec<Option<QuantizationInfo>>,
+    qccs: Vec<Option<ComponentQuantization>>,
 }
 
 impl TilePartCoding {
     fn read_cod(
         &mut self,
-        reader: &mut BitReader<'_>,
+        reader: &mut BitCursor<'_>,
         allocations: &mut TileMetadataTransaction<'_>,
     ) -> Result<()> {
         let cod = codestream::cod_marker(&mut codestream::declared_segment(reader, "COD")?)?;
-        allocations.track_temporary_vec(&cod.component_parameters.parameters.precinct_exponents)?;
+        allocations.track_temporary_vec(&cod.component_coding.parameters.precinct_exponents)?;
         if let Some(replaced) = self.cod.replace(cod) {
-            release_coding_style(&replaced.component_parameters, allocations)?;
+            release_coding_style(&replaced.component_coding, allocations)?;
         }
         Ok(())
     }
 
     fn read_qcd(
         &mut self,
-        reader: &mut BitReader<'_>,
+        reader: &mut BitCursor<'_>,
         allocations: &mut TileMetadataTransaction<'_>,
     ) -> Result<()> {
         let qcd = codestream::qcd_marker(&mut codestream::declared_segment(reader, "QCD")?)?;
@@ -395,7 +383,7 @@ impl TilePartCoding {
 
     fn read_coc(
         &mut self,
-        reader: &mut BitReader<'_>,
+        reader: &mut BitCursor<'_>,
         num_components: u16,
         allocations: &mut TileMetadataTransaction<'_>,
     ) -> Result<()> {
@@ -407,7 +395,7 @@ impl TilePartCoding {
         let slot = component_slot(&mut self.cocs, num_components, component_index, allocations)?;
         if let Some(replaced) = slot.take() {
             // Every COC's Scoc flags apply, as when each was applied in turn.
-            coc.flags.raw |= replaced.flags.raw;
+            coc.style.0 |= replaced.style.0;
             release_coding_style(&replaced, allocations)?;
         }
         *slot = Some(coc);
@@ -416,7 +404,7 @@ impl TilePartCoding {
 
     fn read_qcc(
         &mut self,
-        reader: &mut BitReader<'_>,
+        reader: &mut BitCursor<'_>,
         num_components: u16,
         allocations: &mut TileMetadataTransaction<'_>,
     ) -> Result<()> {
@@ -434,7 +422,7 @@ impl TilePartCoding {
 
     fn apply(
         self,
-        tile: &mut Tile<'_>,
+        tile: &mut TileToDecode<'_>,
         allocations: &mut TileMetadataTransaction<'_>,
     ) -> Result<()> {
         let Self {
@@ -455,28 +443,26 @@ impl TilePartCoding {
                 continue;
             };
             let component = tile
-                .component_infos
+                .components
                 .get_mut(component_index)
                 .ok_or(ValidationError::InvalidComponentMetadata)?;
-            allocations.replace_coding_parameters(
-                &mut component.coding_style.parameters,
-                coc.parameters,
-            )?;
-            component.coding_style.flags.raw |= coc.flags.raw;
+            allocations
+                .replace_coding_parameters(&mut component.coding.parameters, coc.parameters)?;
+            component.coding.style.0 |= coc.style.0;
         }
-        allocations.release_temporary_capacity::<Option<CodingStyleComponent>>(coc_capacity)?;
+        allocations.release_temporary_capacity::<Option<ComponentCoding>>(coc_capacity)?;
         let qcc_capacity = qccs.capacity();
         for (component_index, qcc) in qccs.into_iter().enumerate() {
             let Some(qcc) = qcc else {
                 continue;
             };
             let component = tile
-                .component_infos
+                .components
                 .get_mut(component_index)
                 .ok_or(ValidationError::InvalidComponentMetadata)?;
-            allocations.replace_quantization(&mut component.quantization_info, qcc)?;
+            allocations.replace_quantization(&mut component.quantization, qcc)?;
         }
-        allocations.release_temporary_capacity::<Option<QuantizationInfo>>(qcc_capacity)?;
+        allocations.release_temporary_capacity::<Option<ComponentQuantization>>(qcc_capacity)?;
         Ok(())
     }
 }
@@ -490,7 +476,7 @@ fn component_slot<'s, T>(
     allocations: &mut TileMetadataTransaction<'_>,
 ) -> Result<&'s mut Option<T>> {
     if index >= num_components {
-        bail!(ValidationError::InvalidComponentMetadata);
+        return Err(ValidationError::InvalidComponentMetadata.into());
     }
     if slots.is_empty() {
         let len = usize::from(num_components);
@@ -504,7 +490,7 @@ fn component_slot<'s, T>(
 
 /// Release the precinct sizes of a coding style that another replaced.
 fn release_coding_style(
-    style: &CodingStyleComponent,
+    style: &ComponentCoding,
     allocations: &mut TileMetadataTransaction<'_>,
 ) -> Result<()> {
     allocations
@@ -513,7 +499,7 @@ fn release_coding_style(
 
 /// Release the step sizes of a quantization that another replaced.
 fn release_quantization(
-    quantization: &QuantizationInfo,
+    quantization: &ComponentQuantization,
     allocations: &mut TileMetadataTransaction<'_>,
 ) -> Result<()> {
     allocations.release_temporary_capacity::<crate::j2c::codestream::StepSize>(
@@ -522,21 +508,21 @@ fn release_quantization(
 }
 
 fn apply_tile_cod(
-    cod: CodingStyleDefault,
-    tile: &mut Tile<'_>,
+    cod: CodingDefaults,
+    tile: &mut TileToDecode<'_>,
     allocations: &mut TileMetadataTransaction<'_>,
 ) -> Result<()> {
-    tile.mct = cod.mct;
-    tile.num_layers = cod.num_layers;
+    tile.multiple_component_transformation = cod.multiple_component_transformation;
+    tile.layer_count = cod.layer_count;
     tile.progression_order = cod.progression_order;
 
-    let component_count = tile.component_infos.len();
+    let component_count = tile.components.len();
     if component_count == 0 {
         return Err(ValidationError::InvalidComponentMetadata.into());
     }
-    let flags = cod.component_parameters.flags;
-    let mut source = Some(cod.component_parameters.parameters);
-    for (component_idx, component) in tile.component_infos.iter_mut().enumerate() {
+    let flags = cod.component_coding.style;
+    let mut source = Some(cod.component_coding.parameters);
+    for (component_idx, component) in tile.components.iter_mut().enumerate() {
         let replacement = if component_idx + 1 == component_count {
             source
                 .take()
@@ -549,24 +535,23 @@ fn apply_tile_cod(
                 allocations,
             )?
         };
-        allocations
-            .replace_coding_parameters(&mut component.coding_style.parameters, replacement)?;
-        component.coding_style.flags = flags;
+        allocations.replace_coding_parameters(&mut component.coding.parameters, replacement)?;
+        component.coding.style = flags;
     }
     Ok(())
 }
 
 fn apply_tile_qcd(
-    qcd: QuantizationInfo,
-    tile: &mut Tile<'_>,
+    qcd: ComponentQuantization,
+    tile: &mut TileToDecode<'_>,
     allocations: &mut TileMetadataTransaction<'_>,
 ) -> Result<()> {
-    let component_count = tile.component_infos.len();
+    let component_count = tile.components.len();
     if component_count == 0 {
         return Err(ValidationError::InvalidComponentMetadata.into());
     }
     let mut source = Some(qcd);
-    for (component_idx, component) in tile.component_infos.iter_mut().enumerate() {
+    for (component_idx, component) in tile.components.iter_mut().enumerate() {
         let replacement = if component_idx + 1 == component_count {
             source
                 .take()
@@ -579,33 +564,33 @@ fn apply_tile_qcd(
                 allocations,
             )?
         };
-        allocations.replace_quantization(&mut component.quantization_info, replacement)?;
+        allocations.replace_quantization(&mut component.quantization, replacement)?;
     }
     Ok(())
 }
 
 fn retain_tile_part_metadata(
     allocations: &mut TileMetadataTransaction<'_>,
-    tile_part: &TilePart<'_>,
+    tile_part: &TilePartPackets<'_>,
 ) -> Result<()> {
     match tile_part {
-        TilePart::Merged(part) => {
-            allocations.retain_temporary_vec(&part.packet_lengths.lengths)?;
+        TilePartPackets::InlineHeaders(part) => {
+            allocations.retain_temporary_vec(&part.plt_lengths.lengths)?;
         }
-        TilePart::Separated(part) => {
+        TilePartPackets::PackedHeaders(part) => {
             allocations.retain_temporary_vec(&part.headers)?;
-            allocations.retain_temporary_vec(&part.packet_lengths.lengths)?;
+            allocations.retain_temporary_vec(&part.plt_lengths.lengths)?;
         }
     }
     Ok(())
 }
 
-fn ppm_header_count(main_header: &Header<'_>, ppm_packet_idx: usize) -> Result<usize> {
-    if main_header.ppm_packets.is_empty() {
+fn ppm_header_count(main_header: &MainHeader<'_>, ppm_packet_idx: usize) -> Result<usize> {
+    if main_header.ppm_headers.is_empty() {
         return Ok(0);
     }
     main_header
-        .ppm_packets
+        .ppm_headers
         .get(ppm_packet_idx..)
         .ok_or(TileError::Invalid)?
         .iter()
@@ -614,46 +599,10 @@ fn ppm_header_count(main_header: &Header<'_>, ppm_packet_idx: usize) -> Result<u
         .ok_or(TileError::Invalid.into())
 }
 
-struct TilePartHeader {
-    tile_index: u16,
-    tile_part_length: u32,
-    tile_part_index: u8,
-    num_tile_parts: u8,
-}
-
-struct PptMarkerData<'a> {
-    data: &'a [u8],
-    sequence_idx: u8,
-}
-
-fn ppt_marker<'a>(reader: &mut BitReader<'a>) -> Option<PptMarkerData<'a>> {
-    let length = reader.read_u16()?.checked_sub(2)?;
-    let header_len = length.checked_sub(1)?;
-    let sequence_idx = reader.read_byte()?;
-    Some(PptMarkerData {
-        data: reader.read_bytes(header_len as usize)?,
-        sequence_idx,
-    })
-}
-
-fn sot_marker(reader: &mut BitReader<'_>) -> Option<TilePartHeader> {
-    if reader.read_u16()? != 10 {
-        return None;
-    }
-
-    let tile_index = reader.read_u16()?;
-    let tile_part_length = reader.read_u32()?;
-
-    // We infer those ourselves.
-    let tile_part_index = reader.read_byte()?;
-    let num_tile_parts = reader.read_byte()?;
-
-    Some(TilePartHeader {
-        tile_index,
-        tile_part_length,
-        tile_part_index,
-        num_tile_parts,
-    })
+/// Read PPT (A.7.5), which has the fields of PPM.
+fn ppt_marker<'a>(reader: &mut BitCursor<'a>) -> Result<Ppm<'a>> {
+    codestream::read_segment(reader, Ppm::parse)
+        .map_err(|_| MarkerError::ParseFailure("PPT").into())
 }
 
 #[cfg(test)]

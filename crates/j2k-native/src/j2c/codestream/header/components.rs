@@ -6,22 +6,22 @@ use alloc::vec::Vec;
 
 use super::super::{
     allocation::{try_clone_coding_style, try_clone_quantization_info},
-    CodingStyleComponent, CodingStyleDefault, ComponentInfo, ComponentSizeInfo, QuantizationInfo,
+    CodingDefaults, ComponentCoding, ComponentParameters, ComponentQuantization, SizComponent,
     StepSize,
 };
 use super::allocation::{account_component_metadata_peak, HeaderMarkerBudget};
 use crate::error::{Result, ValidationError};
 
 pub(super) fn build_component_infos(
-    component_sizes: &[ComponentSizeInfo],
-    coding_overrides: &[Option<CodingStyleComponent>],
-    quantization_overrides: &[Option<QuantizationInfo>],
+    siz_components: &[SizComponent],
+    coding_overrides: &[Option<ComponentCoding>],
+    quantization_overrides: &[Option<ComponentQuantization>],
     roi_shifts: &[Option<u8>],
-    coding_default: &CodingStyleDefault,
-    quantization_default: &QuantizationInfo,
+    coding_default: &CodingDefaults,
+    quantization_default: &ComponentQuantization,
     budget: &mut HeaderMarkerBudget,
-) -> Result<Vec<ComponentInfo>> {
-    let component_count = component_sizes.len();
+) -> Result<Vec<ComponentParameters>> {
+    let component_count = siz_components.len();
     if coding_overrides.len() != component_count
         || quantization_overrides.len() != component_count
         || roi_shifts.len() != component_count
@@ -30,7 +30,7 @@ pub(super) fn build_component_infos(
     }
 
     account_component_metadata_peak(
-        component_sizes,
+        siz_components,
         coding_overrides,
         quantization_overrides,
         coding_default,
@@ -38,19 +38,19 @@ pub(super) fn build_component_infos(
         budget,
     )?;
 
-    let mut component_infos = Vec::new();
-    crate::try_reserve_decode_elements(&mut component_infos, component_count)?;
+    let mut components = Vec::new();
+    crate::try_reserve_decode_elements(&mut components, component_count)?;
     budget
-        .account_capacity_overage::<ComponentInfo>(component_count, component_infos.capacity())?;
+        .account_capacity_overage::<ComponentParameters>(component_count, components.capacity())?;
 
-    for (idx, size_info) in component_sizes.iter().copied().enumerate() {
+    for (idx, size_info) in siz_components.iter().copied().enumerate() {
         let coding_source = component_coding_source(coding_overrides[idx].as_ref(), coding_default);
         let mut coding_style = try_clone_coding_style(coding_source)?;
         budget.account_capacity_overage::<(u8, u8)>(
             coding_source.parameters.precinct_exponents.len(),
             coding_style.parameters.precinct_exponents.capacity(),
         )?;
-        coding_style.flags.raw |= coding_default.component_parameters.flags.raw;
+        coding_style.style.0 |= coding_default.component_coding.style.0;
 
         let quantization_source = quantization_overrides[idx]
             .as_ref()
@@ -61,22 +61,22 @@ pub(super) fn build_component_infos(
             quantization_info.step_sizes.capacity(),
         )?;
 
-        component_infos.push(ComponentInfo {
-            size_info,
-            coding_style,
-            quantization_info,
+        components.push(ComponentParameters {
+            siz: size_info,
+            coding: coding_style,
+            quantization: quantization_info,
             roi_shift: roi_shifts[idx].unwrap_or(0),
         });
     }
 
-    Ok(component_infos)
+    Ok(components)
 }
 
 /// The coding style a component's parameters come from: its main-header COC,
 /// or else COD (ITU-T T.800 A.6.2).
 pub(super) fn component_coding_source<'s>(
-    coding_override: Option<&'s CodingStyleComponent>,
-    coding_default: &'s CodingStyleDefault,
-) -> &'s CodingStyleComponent {
-    coding_override.unwrap_or(&coding_default.component_parameters)
+    coding_override: Option<&'s ComponentCoding>,
+    coding_default: &'s CodingDefaults,
+) -> &'s ComponentCoding {
+    coding_override.unwrap_or(&coding_default.component_coding)
 }

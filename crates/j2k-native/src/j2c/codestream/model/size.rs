@@ -1,134 +1,118 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! SIZ marker image, tile-grid, and component geometry.
+//! The image, its tiles and its components, as SIZ gives them (T.800 A.5.1).
 
 use alloc::vec::Vec;
 
 use crate::error::{Result, ValidationError};
+use crate::headers::segments::Axis;
+pub(crate) use crate::headers::segments::Component as SizComponent;
+use crate::measures::{Dimensions, GridDivisor, Position};
+use crate::tiles::Rect;
 
+/// The image and tile grid from SIZ, and how much smaller the output is.
 #[derive(Debug)]
-pub(crate) struct SizeData {
+pub(crate) struct ImageAndTileGrid {
     /// Decoder capabilities/profile word (`Rsiz`).
-    pub(crate) decoder_capabilities: u16,
-    /// Width of the reference grid (Xsiz).
-    pub(crate) reference_grid_width: u32,
-    /// Height of the reference grid (Ysiz).
-    pub(crate) reference_grid_height: u32,
-    /// Horizontal offset from the origin of the reference grid to the
-    /// left side of the image area (`XOsiz`).
-    pub(crate) image_area_x_offset: u32,
-    /// Vertical offset from the origin of the reference grid to the top side of the image area (`YOsiz`).
-    pub(crate) image_area_y_offset: u32,
-    /// Width of one reference tile with respect to the reference grid (`XTSiz`).
-    pub(crate) tile_width: u32,
-    /// Height of one reference tile with respect to the reference grid (`YTSiz`).
-    pub(crate) tile_height: u32,
-    /// Horizontal offset from the origin of the reference grid to the left side of the first tile (`XTOSiz`).
-    pub(crate) tile_x_offset: u32,
-    /// Vertical offset from the origin of the reference grid to the top side of the first tile (`YTOSiz`).
-    pub(crate) tile_y_offset: u32,
+    pub(crate) capabilities: u16,
+    /// `Xsiz`, `Ysiz`: extent of the reference grid, from its origin.
+    pub(crate) reference_grid: Dimensions,
+    /// `XOsiz`, `YOsiz`: upper left corner of the image area.
+    pub(crate) image_offset: Position,
+    /// `XTsiz`, `YTsiz`: nominal size of a tile.
+    pub(crate) tile_size: Dimensions,
+    /// `XTOsiz`, `YTOsiz`: upper left corner of the first tile.
+    pub(crate) first_tile_offset: Position,
     /// Component information (SSiz/XRSiz/YRSiz).
-    pub(crate) component_sizes: Vec<ComponentSizeInfo>,
-    /// Shrink factor in the x direction. See the comment in the parsing method.
-    pub(crate) x_shrink_factor: u32,
-    /// Shrink factor in the y direction. See the comment in the parsing method.
-    pub(crate) y_shrink_factor: u32,
-    /// Shrink factor in the x direction due to requesting a lower resolution level.
-    pub(crate) x_resolution_shrink_factor: u32,
-    /// Shrink factor in the y direction due to requesting a lower resolution level.
-    pub(crate) y_resolution_shrink_factor: u32,
+    pub(crate) components: Vec<SizComponent>,
+    /// Sample separation that all components share; 1 if they differ.
+    pub(crate) shared_separation: GridDivisor,
+    /// What the chosen lower resolution divides the columns and rows by.
+    pub(crate) resolution_divisor: GridDivisor,
 }
 
-/// Component information (A.5.1 and Table A.11).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ComponentSizeInfo {
-    pub(crate) precision: u8,
-    pub(crate) signed: bool,
-    pub(crate) horizontal_resolution: u8,
-    pub(crate) vertical_resolution: u8,
-}
-
-impl SizeData {
-    pub(crate) fn tile_x_coord(&self, idx: u32) -> u32 {
-        // See B-6.
-        idx % self.num_x_tiles()
+impl ImageAndTileGrid {
+    /// The image and its tiles across. `None` for sizes that SIZ can't have.
+    fn across(&self) -> Option<Axis> {
+        let image = (self.image_offset.x, self.reference_grid.width);
+        Axis::new(image, self.first_tile_offset.x, self.tile_size.width).ok()
     }
 
-    pub(crate) fn tile_y_coord(&self, idx: u32) -> u32 {
-        // See B-6.
-        idx / self.num_x_tiles()
+    /// The image and its tiles down.
+    fn down(&self) -> Option<Axis> {
+        let image = (self.image_offset.y, self.reference_grid.height);
+        Axis::new(image, self.first_tile_offset.y, self.tile_size.height).ok()
     }
 
-    /// The number of tiles in the x direction.
-    pub(crate) fn num_x_tiles(&self) -> u32 {
-        // See formula B-5.
-        (self.reference_grid_width - self.tile_x_offset).div_ceil(self.tile_width)
+    /// Tiles in a row.
+    pub(crate) fn tiles_across(&self) -> u32 {
+        self.across().map_or(0, Axis::tiles)
     }
 
-    /// The number of tiles in the y direction.
-    pub(crate) fn num_y_tiles(&self) -> u32 {
-        // See formula B-5.
-        (self.reference_grid_height - self.tile_y_offset).div_ceil(self.tile_height)
+    /// Tiles in a column.
+    pub(crate) fn tiles_down(&self) -> u32 {
+        self.down().map_or(0, Axis::tiles)
     }
 
-    /// The total number of tiles.
-    ///
-    /// Saturating: `size_marker` rejects grids beyond `MAX_TILES`, so any
-    /// validated header stays far below the saturation point; saturation only
-    /// keeps unvalidated values panic-free.
-    pub(crate) fn num_tiles(&self) -> u32 {
-        self.num_x_tiles().saturating_mul(self.num_y_tiles())
+    /// The total number of tiles, at most 65,536 in a header that was read.
+    pub(crate) fn tile_count(&self) -> u32 {
+        self.tiles_across().saturating_mul(self.tiles_down())
     }
 
-    /// Return the overall width of the image.
-    pub(crate) fn image_width(&self) -> u32 {
-        self.checked_image_width()
-            .expect("validated JPEG 2000 horizontal shrink factors")
+    /// The part of the image that the tile in `column` and `row` covers on the
+    /// reference grid. `None` if there is no such tile.
+    pub(crate) fn tile_area(&self, column: u32, row: u32) -> Option<Rect> {
+        let (x0, x1) = self.across()?.tile(column)?;
+        let (y0, y1) = self.down()?.tile(row)?;
+        Some(Rect::spanning(x0..x1, y0..y1))
     }
 
-    /// Return the overall height of the image.
-    pub(crate) fn image_height(&self) -> u32 {
-        self.checked_image_height()
-            .expect("validated JPEG 2000 vertical shrink factors")
+    /// Size of the output. Both divisors must have been checked before, as
+    /// reading the header does.
+    pub(crate) fn output_size(&self) -> Dimensions {
+        self.checked_output_size()
+            .expect("the header's divisors were checked")
     }
 
-    // On the shrunk grid the image spans [ceil(origin / s), ceil(extent / s)),
-    // which can be one sample narrower than ceil((extent - origin) / s).
-    pub(crate) fn checked_image_width(&self) -> Result<u32> {
-        let shrink_factor = self.checked_x_shrink_factor()?;
-        Ok(self.reference_grid_width.div_ceil(shrink_factor)
-            - self.image_area_x_offset.div_ceil(shrink_factor))
+    /// Size of the output, or an error if a divisor is impossible.
+    pub(crate) fn checked_output_size(&self) -> Result<Dimensions> {
+        let divisor = self.output_divisor()?;
+        // Both ends are divided and rounded up, so an image that starts at an
+        // odd place can be a sample smaller than its size divided by itself.
+        let across = |start: u32, end: u32, by: u32| end.div_ceil(by) - start.div_ceil(by);
+        Ok(Dimensions {
+            width: across(
+                self.image_offset.x,
+                self.reference_grid.width,
+                divisor.columns,
+            ),
+            height: across(
+                self.image_offset.y,
+                self.reference_grid.height,
+                divisor.rows,
+            ),
+        })
     }
 
-    pub(crate) fn checked_image_height(&self) -> Result<u32> {
-        let shrink_factor = self.checked_y_shrink_factor()?;
-        Ok(self.reference_grid_height.div_ceil(shrink_factor)
-            - self.image_area_y_offset.div_ceil(shrink_factor))
+    /// Shared separation times resolution divisor. An error if one of the
+    /// products is 0 or overflows.
+    pub(crate) fn output_divisor(&self) -> Result<GridDivisor> {
+        let product = |separation: u32, resolution: u32| match separation.checked_mul(resolution) {
+            None | Some(0) => Err(ValidationError::InvalidDimensions),
+            Some(product) => Ok(product),
+        };
+        let (separation, resolution) = (self.shared_separation, self.resolution_divisor);
+        Ok(GridDivisor {
+            columns: product(separation.columns, resolution.columns)?,
+            rows: product(separation.rows, resolution.rows)?,
+        })
     }
 
-    pub(crate) fn checked_x_shrink_factor(&self) -> Result<u32> {
-        self.x_shrink_factor
-            .checked_mul(self.x_resolution_shrink_factor)
-            .filter(|factor| *factor != 0)
-            .ok_or(ValidationError::InvalidDimensions.into())
-    }
-
-    pub(crate) fn checked_y_shrink_factor(&self) -> Result<u32> {
-        self.y_shrink_factor
-            .checked_mul(self.y_resolution_shrink_factor)
-            .filter(|factor| *factor != 0)
-            .ok_or(ValidationError::InvalidDimensions.into())
-    }
-
-    /// Return the reference-grid image width before component or resolution
-    /// downscaling is applied.
-    pub(crate) fn reference_image_width(&self) -> u32 {
-        self.reference_grid_width - self.image_area_x_offset
-    }
-
-    /// Return the reference-grid image height before component or resolution
-    /// downscaling is applied.
-    pub(crate) fn reference_image_height(&self) -> u32 {
-        self.reference_grid_height - self.image_area_y_offset
+    /// The image area's size on the reference grid.
+    pub(crate) fn image_area_size(&self) -> Dimensions {
+        Dimensions {
+            width: self.reference_grid.width - self.image_offset.x,
+            height: self.reference_grid.height - self.image_offset.y,
+        }
     }
 }

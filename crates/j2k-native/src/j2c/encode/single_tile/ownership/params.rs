@@ -5,14 +5,14 @@
 use crate::j2c::encode::precomputed::allocation::{
     encode_params_retained_bytes_with_labels, EncodeParamsRetentionLabels,
 };
-use crate::j2c::encode::EncodeParams;
+use crate::j2c::encode::CodestreamHeaderValues;
 use crate::EncodeResult;
 
 pub(in crate::j2c::encode) fn encode_params_retained_bytes(
-    params: &EncodeParams,
+    header_values: &CodestreamHeaderValues,
 ) -> EncodeResult<usize> {
     encode_params_retained_bytes_with_labels(
-        params,
+        header_values,
         &EncodeParamsRetentionLabels {
             component_samples: "tile component metadata",
             quantization_owners: "tile component quantization vectors",

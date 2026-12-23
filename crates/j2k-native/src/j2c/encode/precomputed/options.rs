@@ -3,10 +3,12 @@
 //! Fallible option ownership for direct precomputed coefficient encoders.
 
 use super::allocation::ConstructionTracker;
-use super::{EncodeOptions, EncodeParams, NativeEncodePipelineError, NativeEncodePipelineResult};
+use super::{
+    CodestreamHeaderValues, EncodeOptions, NativeEncodePipelineError, NativeEncodePipelineResult,
+};
 
 pub(super) fn apply_required_ht_magnitude_bound(
-    params: &mut EncodeParams,
+    params: &mut CodestreamHeaderValues,
     required_bound: Option<u8>,
 ) -> NativeEncodePipelineResult<()> {
     if let Some(required_bound) = required_bound {
@@ -15,7 +17,7 @@ pub(super) fn apply_required_ht_magnitude_bound(
                 "HTJ2K magnitude bound must be between 8 and 74",
             ));
         }
-        params.required_ht_magnitude_bound = Some(required_bound);
+        params.ht_magnitude_bound = Some(required_bound);
     }
     Ok(())
 }

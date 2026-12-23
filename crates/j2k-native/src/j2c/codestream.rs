@@ -1,4 +1,4 @@
-//! Read and decode a JPEG2000 codestream, as described in Annex A.
+//! The headers of a codestream (T.800 Annex A).
 
 pub(crate) mod allocation;
 mod auxiliary;
@@ -8,6 +8,7 @@ pub(crate) mod markers;
 mod model;
 mod progression;
 mod quantization;
+mod read;
 mod size;
 mod validation;
 
@@ -23,17 +24,16 @@ pub(crate) use header::{
 };
 #[cfg(test)]
 pub(crate) use model::FORCE_EXACT_INTEGER_DECODE;
+pub(crate) use model::{every_component_is_reversible, unsigned_level_shift_for_precision};
 pub(crate) use model::{
-    component_index_bytes, every_component_is_reversible, unsigned_level_shift_for_precision,
-};
-pub(crate) use model::{
-    CodeBlockStyle, CodingStyleComponent, CodingStyleDefault, CodingStyleFlags,
-    CodingStyleParameters, ComponentInfo, ComponentSizeInfo, Header, PacketLengthMarker,
-    PpmMarkerData, PpmPacket, ProgressionChange, ProgressionOrder, QuantizationInfo,
-    QuantizationStyle, RgnMarkerData, SegmentFailure, SizeData, StepSize, WaveletTransform,
+    CodeBlockStyle, CodingDefaults, ComponentCoding, ComponentParameters, ComponentQuantization,
+    ImageAndTileGrid, MainHeader, PacketLengthSegment, PpmHeaderStretch, PpmPayload,
+    ProgressionChange, ProgressionOrder, QuantizationStyle, SegmentFailure, SizComponent, StepSize,
+    Transformation, WaveletAndBlockParameters,
 };
 pub(crate) use progression::poc_marker;
 pub(crate) use quantization::{qcc_marker, qcd_marker};
+pub(crate) use read::read_segment;
 
 #[cfg(test)]
 mod tests;

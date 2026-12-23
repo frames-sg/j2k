@@ -3,7 +3,7 @@
 //! Run retained component steps in codestream order. Both payload formats feed
 //! the same wavelet, store and color-transform operations.
 
-use crate::error::{bail, DecodingError, Result};
+use crate::error::{DecodingError, Result};
 use crate::{
     HtCodeBlockPayloadRanges, J2kClassicCodeBlockPayload, J2kCodestreamRange,
     J2kDirectGrayscalePlan, J2kRect, J2kWaveletTransform,
@@ -229,7 +229,7 @@ fn execute_components(
             out.planes.len() < components.len() || out.initialized.len() < components.len()
         })
     {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     let writes_planes = output.is_some();
     let mct = transform.is_some_and(|(_, mct, _)| mct);
@@ -277,7 +277,7 @@ fn execute_components(
     }
     if let (Some(out), Some((depths, true, wavelet))) = (output, transform) {
         let [r, g, b, ..] = out.planes else {
-            bail!(DecodingError::CodeBlockDecodeFailure);
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         };
         apply_inverse_mct_region(
             wavelet,

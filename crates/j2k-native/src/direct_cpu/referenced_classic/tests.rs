@@ -12,7 +12,7 @@ fn rgb_fixture(width: u32, height: u32, reversible: bool) -> Vec<u8> {
     rgb_fixture_with_layers(width, height, reversible, 1)
 }
 
-fn rgb_fixture_with_layers(width: u32, height: u32, reversible: bool, num_layers: u8) -> Vec<u8> {
+fn rgb_fixture_with_layers(width: u32, height: u32, reversible: bool, layer_count: u8) -> Vec<u8> {
     let samples = (0..width * height * 3)
         .map(|index| {
             let (pixel, channel) = (index / 3, index % 3);
@@ -24,7 +24,7 @@ fn rgb_fixture_with_layers(width: u32, height: u32, reversible: bool, num_layers
     let options = EncodeOptions {
         reversible,
         num_decomposition_levels: 4,
-        num_layers,
+        num_layers: layer_count,
         ..EncodeOptions::default()
     };
     encode(&samples, width, height, 3, 8, false, &options).expect("encode classic RGB fixture")

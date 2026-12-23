@@ -7,12 +7,12 @@ use super::super::single_tile::ownership::dwt_decompositions_retained_bytes;
 use super::super::NativeEncodeRetainedInput;
 use super::super::{
     allocation::{checked_add_bytes, checked_element_bytes, host_allocation_failed},
-    DwtDecomposition, J2kForwardDwt53Level, J2kForwardDwt53Output, NativeEncodePipelineResult,
-    NativeEncodeSession, Vec,
+    J2kForwardDwt53Level, J2kForwardDwt53Output, NativeEncodePipelineResult, NativeEncodeSession,
+    SeparateSubBands, Vec,
 };
 
 pub(in crate::j2c::encode) fn try_forward_dwt53_output_from_decomposition(
-    decomposition: DwtDecomposition,
+    decomposition: SeparateSubBands,
     session: &NativeEncodeSession<'_>,
     retained_base_bytes: usize,
 ) -> NativeEncodePipelineResult<J2kForwardDwt53Output> {
@@ -64,31 +64,31 @@ pub(in crate::j2c::encode) fn try_forward_dwt53_output_from_decomposition(
         "typed component DWT conversion overlap",
     )?;
     levels.extend(decomposition.levels.into_iter().map(|level| {
-        let width = level.low_width + level.high_width;
-        let height = level.low_height + level.high_height;
+        let width = level.low.width + level.high.width;
+        let height = level.low.height + level.high.height;
         J2kForwardDwt53Level {
             hl: level.hl,
             lh: level.lh,
             hh: level.hh,
             width,
             height,
-            low_width: level.low_width,
-            low_height: level.low_height,
-            high_width: level.high_width,
-            high_height: level.high_height,
+            low_width: level.low.width,
+            low_height: level.low.height,
+            high_width: level.high.width,
+            high_height: level.high.height,
         }
     }));
     Ok(J2kForwardDwt53Output {
         ll: decomposition.ll,
-        ll_width: decomposition.ll_width,
-        ll_height: decomposition.ll_height,
+        ll_width: decomposition.ll_size.width,
+        ll_height: decomposition.ll_size.height,
         levels,
     })
 }
 
 #[cfg(test)]
 pub(in crate::j2c::encode) fn forward_dwt53_output_from_decomposition(
-    decomposition: DwtDecomposition,
+    decomposition: SeparateSubBands,
 ) -> J2kForwardDwt53Output {
     let session = NativeEncodeSession::try_new(NativeEncodeRetainedInput::none())
         .expect("test DWT conversion session");

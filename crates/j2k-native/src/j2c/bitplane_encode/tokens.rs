@@ -2,17 +2,17 @@
 
 // Token packing for externally generated classic Tier-1 symbols.
 
+use alloc::vec::Vec;
 use core::mem::size_of;
 
-use super::super::arithmetic_encoder::{ArithmeticEncoder, ArithmeticEncoderContext};
 #[cfg(test)]
 use super::super::coefficient_view::legacy_coefficient_view_error;
-use super::super::encode::allocation::try_untracked_vec;
-use crate::writer::BitWriter;
+use super::super::encode::allocation::{try_reserve_untracked_bounded, try_untracked_vec};
+use super::super::mq::{MqContext, MqEncoder};
+use crate::writer::StuffedBitWriter;
 use crate::{EncodeError, EncodeResult, DEFAULT_MAX_CODEC_BYTES};
 
-use super::segments::{reset_contexts, try_push_segment, PendingSegment};
-use super::{EncodedCodeBlockSegment, EncodedCodeBlockWithSegments};
+use super::{EncodedPart1Block, EncodedPart1Segment};
 
 mod reader;
 use reader::ClassicTier1TokenReader;
@@ -23,12 +23,17 @@ pub(crate) fn try_pack_classic_selective_bypass_tier1_tokens(
     token_bytes: &[u8],
     token_segments: &[ClassicTier1TokenSegment],
     number_of_coding_passes: u8,
-    missing_bit_planes: u8,
-) -> EncodeResult<EncodedCodeBlockWithSegments> {
+    zero_bit_planes: u8,
+) -> EncodeResult<EncodedPart1Block> {
     let allocation = token_allocation(token_segments, number_of_coding_passes)?;
     let mut reader = ClassicTier1TokenReader::new(token_bytes);
-    let mut contexts = [ArithmeticEncoderContext::default(); 19];
-    reset_contexts(&mut contexts);
+    // One context for each label of T.800 Tables D.1 to D.5, as Table D.7
+    // initializes them.
+    let mut contexts = [MqContext::INITIAL; 19];
+    contexts[0] = MqContext::ZERO_NEIGHBOURS;
+    contexts[17] = MqContext::RUN_LENGTH;
+    contexts[18] = MqContext::UNIFORM;
+    let mut encoder = MqEncoder::new();
     let mut data = try_untracked_vec(
         allocation.payload_bytes.min(256),
         "classic Tier-1 token payload",
@@ -66,7 +71,7 @@ pub(crate) fn try_pack_classic_selective_bypass_tier1_tokens(
             }
             let symbol_count = token_bit_count / 6;
             let segment_limit = arithmetic_token_payload_bound(symbol_count)?;
-            let mut encoder = ArithmeticEncoder::try_with_byte_limit(segment_limit)?;
+            encoder.clear();
             for _ in 0..symbol_count {
                 let token = reader.read_bits(6).map_err(token_input_error)?;
                 let ctx = (token & 0x1F) as usize;
@@ -76,49 +81,83 @@ pub(crate) fn try_pack_classic_selective_bypass_tier1_tokens(
                     });
                 }
                 let bit = (token >> 5) & 1;
-                encoder.encode(bit, &mut contexts[ctx]);
+                encoder
+                    .encode(&mut contexts[ctx], bit)
+                    .map_err(encoder_error)?;
             }
-            try_push_segment(
+            encoder.flush().map_err(encoder_error)?;
+            if encoder.bytes().len() > segment_limit {
+                return Err(EncodeError::InternalInvariant {
+                    what: "classic Tier-1 MQ token segment exceeded its checked bound",
+                });
+            }
+            segments.push(append_segment(
                 &mut data,
-                &mut segments,
                 allocation.payload_bytes,
-                token_segments.len(),
-                PendingSegment {
-                    start_coding_pass: segment.start_coding_pass,
-                    end_coding_pass: segment.end_coding_pass,
-                    data: encoder.finish_checked()?,
-                    distortion_delta: f64::EPSILON,
-                    use_arithmetic: true,
-                },
-            )?;
+                encoder.bytes(),
+                segment,
+            )?);
         } else {
             let segment_limit = raw_token_payload_bound(token_bit_count)?;
-            let mut writer = BitWriter::try_with_byte_limit(segment_limit)?;
+            let mut writer = StuffedBitWriter::with_byte_limit(segment_limit)?;
             for _ in 0..token_bit_count {
-                writer.write_bit(reader.read_bits(1).map_err(token_input_error)?);
+                writer.push_bit(reader.read_bits(1).map_err(token_input_error)?);
             }
-            try_push_segment(
+            segments.push(append_segment(
                 &mut data,
-                &mut segments,
                 allocation.payload_bytes,
-                token_segments.len(),
-                PendingSegment {
-                    start_coding_pass: segment.start_coding_pass,
-                    end_coding_pass: segment.end_coding_pass,
-                    data: writer.finish_checked()?,
-                    distortion_delta: f64::EPSILON,
-                    use_arithmetic: false,
-                },
-            )?;
+                &writer.finish_checked()?,
+                segment,
+            )?);
         }
     }
 
-    Ok(EncodedCodeBlockWithSegments {
-        data,
+    Ok(EncodedPart1Block {
+        bytes: data,
         segments,
-        num_coding_passes: number_of_coding_passes,
-        num_zero_bitplanes: missing_bit_planes,
+        pass_count: number_of_coding_passes,
+        zero_bit_planes,
     })
+}
+
+/// Append the bytes of `segment` to `data`, which holds at most
+/// `payload_limit` bytes. Tokens say nothing about distortion.
+fn append_segment(
+    data: &mut Vec<u8>,
+    payload_limit: usize,
+    bytes: &[u8],
+    segment: &ClassicTier1TokenSegment,
+) -> EncodeResult<EncodedPart1Segment> {
+    let length = |bytes: usize| {
+        u32::try_from(bytes).map_err(|_| EncodeError::InternalInvariant {
+            what: "classic Tier-1 token payload exceeds u32",
+        })
+    };
+    let (data_offset, data_length) = (length(data.len())?, length(bytes.len())?);
+    try_reserve_untracked_bounded(
+        data,
+        bytes.len(),
+        payload_limit,
+        "classic Tier-1 token payload",
+    )?;
+    data.extend_from_slice(bytes);
+    Ok(EncodedPart1Segment {
+        byte_offset: data_offset,
+        byte_count: data_length,
+        first_pass: segment.start_coding_pass,
+        end_pass: segment.end_coding_pass,
+        error_reduction: f64::EPSILON,
+        arithmetic_coded: segment.use_arithmetic,
+    })
+}
+
+fn encoder_error(error: super::super::mq::Error) -> EncodeError {
+    match error {
+        super::super::mq::Error::OutOfMemory => EncodeError::HostAllocationFailed {
+            what: "classic Tier-1 MQ token encoder",
+            bytes: 0,
+        },
+    }
 }
 
 #[cfg(test)]
@@ -126,13 +165,13 @@ pub(crate) fn pack_classic_selective_bypass_tier1_tokens(
     token_bytes: &[u8],
     token_segments: &[ClassicTier1TokenSegment],
     number_of_coding_passes: u8,
-    missing_bit_planes: u8,
-) -> Result<EncodedCodeBlockWithSegments, &'static str> {
+    zero_bit_planes: u8,
+) -> Result<EncodedPart1Block, &'static str> {
     try_pack_classic_selective_bypass_tier1_tokens(
         token_bytes,
         token_segments,
         number_of_coding_passes,
-        missing_bit_planes,
+        zero_bit_planes,
     )
     .map_err(legacy_coefficient_view_error)
 }
@@ -215,7 +254,7 @@ fn token_allocation(
     }
     let metadata_bytes = token_segments
         .len()
-        .checked_mul(size_of::<EncodedCodeBlockSegment>())
+        .checked_mul(size_of::<EncodedPart1Segment>())
         .ok_or(EncodeError::ArithmeticOverflow {
             what: "classic Tier-1 token segment metadata",
         })?;

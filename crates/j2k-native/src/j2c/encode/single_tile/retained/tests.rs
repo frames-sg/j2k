@@ -101,7 +101,7 @@ impl Case {
         let (width, height) = self.size;
         let options = self.options_at(scale);
         let session = NativeEncodeSession::try_with_cap(NativeEncodeRetainedInput::none(), cap)?;
-        super::super::encode_impl(
+        super::super::encode_as_one_tile(
             pixels,
             width,
             height,
@@ -109,7 +109,7 @@ impl Case {
             self.bit_depth,
             self.signed,
             &options,
-            block_coding_mode(&options),
+            block_coder_for(&options),
             &self.roi,
             &[],
             &session,

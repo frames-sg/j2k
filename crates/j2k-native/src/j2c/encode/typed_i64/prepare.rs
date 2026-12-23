@@ -7,11 +7,11 @@ use alloc::vec::Vec;
 use super::super::allocation::{checked_add_bytes, checked_element_bytes, host_allocation_failed};
 use super::super::tier1_allocation::{prepared_packets_ownership, prepared_subbands_ownership};
 use super::super::{
-    roi_subband_scale, I64SubbandEncodeSettings, NativeEncodePipelineError,
+    roi_subband_scale, ComputedStepSize, I64SubbandEncodeSettings, NativeEncodePipelineError,
     NativeEncodePipelineResult, NativeEncodeSession, PreparedEncodeSubband,
-    PreparedResolutionPacket, QuantStepSize, SubBandType,
+    PreparedResolutionPacket, SubBandKind,
 };
-use crate::j2c::fdwt::{PackedDwtGeometry, PackedSubbandRect, PackedSubbandView};
+use crate::j2c::fdwt::{BufferRectangle, PackedDwtGeometry, PackedSubbandView};
 
 mod subband;
 use subband::{prepare_packed_subband_i64, PackedSubbandRequest};
@@ -27,7 +27,7 @@ pub(in crate::j2c::encode) struct I64ComponentPrepareRequest<'a, 'input> {
     pub(in crate::j2c::encode) width: u32,
     pub(in crate::j2c::encode) height: u32,
     pub(in crate::j2c::encode) num_levels: u8,
-    pub(in crate::j2c::encode) step_sizes: &'a [QuantStepSize],
+    pub(in crate::j2c::encode) step_sizes: &'a [ComputedStepSize],
     pub(in crate::j2c::encode) subband_settings: I64SubbandEncodeSettings<'a>,
     pub(in crate::j2c::encode) retained_base_bytes: usize,
     pub(in crate::j2c::encode) session: &'a NativeEncodeSession<'input>,
@@ -36,9 +36,9 @@ pub(in crate::j2c::encode) struct I64ComponentPrepareRequest<'a, 'input> {
 #[derive(Clone, Copy)]
 struct BandRequest<'a> {
     origin: (u32, u32),
-    rect: PackedSubbandRect,
-    step_size: &'a QuantStepSize,
-    sub_band_type: SubBandType,
+    rect: BufferRectangle,
+    step_size: &'a ComputedStepSize,
+    sub_band_kind: SubBandKind,
     roi_scale: u32,
 }
 
@@ -99,13 +99,13 @@ fn try_prepare_resolution_packets(
         origin: super::super::tile_grid::subband_origin(
             request.origin,
             request.num_levels,
-            SubBandType::LowLow,
+            SubBandKind::LL,
         )?,
         rect: geometry.ll()?,
         step_size: request.step_sizes.first().ok_or_else(|| {
             NativeEncodePipelineError::internal_invariant("reversible quantization step missing")
         })?,
-        sub_band_type: SubBandType::LowLow,
+        sub_band_kind: SubBandKind::LL,
         roi_scale: roi_subband_scale(request.num_levels, None)
             .map_err(NativeEncodePipelineError::internal_invariant)?,
     }];
@@ -132,7 +132,7 @@ fn try_prepare_resolution_packets(
                 origin: super::super::tile_grid::subband_origin(
                     request.origin,
                     request.num_levels - resolution,
-                    SubBandType::HighLow,
+                    SubBandKind::HL,
                 )?,
                 rect: level.hl,
                 step_size: request.step_sizes.get(step_base).ok_or_else(|| {
@@ -140,14 +140,14 @@ fn try_prepare_resolution_packets(
                         "reversible quantization step missing",
                     )
                 })?,
-                sub_band_type: SubBandType::HighLow,
+                sub_band_kind: SubBandKind::HL,
                 roi_scale,
             },
             BandRequest {
                 origin: super::super::tile_grid::subband_origin(
                     request.origin,
                     request.num_levels - resolution,
-                    SubBandType::LowHigh,
+                    SubBandKind::LH,
                 )?,
                 rect: level.lh,
                 step_size: request.step_sizes.get(step_base + 1).ok_or_else(|| {
@@ -155,14 +155,14 @@ fn try_prepare_resolution_packets(
                         "reversible quantization step missing",
                     )
                 })?,
-                sub_band_type: SubBandType::LowHigh,
+                sub_band_kind: SubBandKind::LH,
                 roi_scale,
             },
             BandRequest {
                 origin: super::super::tile_grid::subband_origin(
                     request.origin,
                     request.num_levels - resolution,
-                    SubBandType::HighHigh,
+                    SubBandKind::HH,
                 )?,
                 rect: level.hh,
                 step_size: request.step_sizes.get(step_base + 2).ok_or_else(|| {
@@ -170,7 +170,7 @@ fn try_prepare_resolution_packets(
                         "reversible quantization step missing",
                     )
                 })?,
-                sub_band_type: SubBandType::HighHigh,
+                sub_band_kind: SubBandKind::HH,
                 roi_scale,
             },
         ];
@@ -244,7 +244,7 @@ fn push_resolution_packet(
             origin: band.origin,
             view,
             step_size: band.step_size,
-            sub_band_type: band.sub_band_type,
+            sub_band_kind: band.sub_band_kind,
             settings: I64SubbandEncodeSettings {
                 roi_scale: band.roi_scale,
                 ..request.base_settings

@@ -13,8 +13,9 @@ use crate::j2c::encode::allocation::{
 };
 use crate::{EncodeError, EncodeResult, DEFAULT_MAX_CODEC_BYTES};
 
+use super::super::block::BlockEncoder;
 use super::super::coefficient_view::validate_tier1_code_block_geometry;
-use super::EncodedCodeBlockSegment;
+use super::EncodedPart1Segment;
 
 /// Maximum number of magnitude bitplanes representable by the classic scalar
 /// encoder's `u64` magnitude storage.
@@ -28,14 +29,13 @@ const MAX_SHIFTS_PER_SYMBOL: usize = 15;
 const MIN_BITS_PER_BYTE: usize = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::struct_field_names, reason = "fields expose byte units")]
 pub(crate) struct ClassicWorkerAllocation {
     /// Heap bytes retained by the encoded block after the worker returns.
     pub(crate) output_bytes: usize,
     /// Maximum additional heap bytes live while this worker is encoding.
     pub(crate) scratch_bytes: usize,
-    pub(super) padded_coefficients: usize,
     pub(super) payload_bytes: usize,
-    pub(super) coding_passes: usize,
 }
 
 impl ClassicWorkerAllocation {
@@ -50,10 +50,9 @@ impl ClassicWorkerAllocation {
 
 /// Plan a schedule-independent upper bound for one classic Tier-1 block.
 ///
-/// The bound depends only on the sequence of coded symbols and output bytes,
-/// so it holds for both pass implementations: the column-word passes code the
-/// same symbols in the same order as the per-coefficient passes, which
-/// `column_word_passes_match_neighbor_byte_passes` checks.
+/// The bound on the output depends only on the sequence of coded symbols that
+/// T.800 Annex D prescribes. The scratch is what [`BlockEncoder`] needs at
+/// most.
 ///
 /// Symbols per bitplane, n = w * h coefficients: every coefficient is coded in
 /// exactly one of the three passes, and outside run mode with at most two
@@ -97,21 +96,6 @@ pub(crate) fn classic_worker_allocation(
     }
 
     let coefficients = validate_tier1_code_block_geometry(width, height)?;
-    let padded_width = width
-        .checked_add(2)
-        .ok_or(EncodeError::ArithmeticOverflow {
-            what: "classic Tier-1 padded width",
-        })?;
-    let padded_height = height
-        .checked_add(2)
-        .ok_or(EncodeError::ArithmeticOverflow {
-            what: "classic Tier-1 padded height",
-        })?;
-    let padded_coefficients = checked_mul(
-        padded_width,
-        padded_height,
-        "classic Tier-1 padded coefficient count",
-    )?;
     let bitplanes = usize::from(total_bitplanes);
     let coding_passes = if bitplanes == 0 {
         0
@@ -154,7 +138,7 @@ pub(crate) fn classic_worker_allocation(
 
     let segment_metadata_bytes = checked_mul(
         coding_passes,
-        size_of::<EncodedCodeBlockSegment>(),
+        size_of::<EncodedPart1Segment>(),
         "classic Tier-1 segment metadata",
     )?;
     let output_bytes = checked_add(
@@ -163,29 +147,16 @@ pub(crate) fn classic_worker_allocation(
         "classic Tier-1 retained output",
     )?;
 
-    // A u64 magnitude and two state bytes per padded sample. The column-word
-    // path needs less: 16 bytes per column of each four-row stripe plus one
-    // u32 per padded stripe column, so per padded column at most
-    // 5 * height + 23 bytes against 10 * height + 20 here, for any height.
-    let padded_storage_bytes = checked_mul(
-        padded_coefficients,
-        size_of::<u64>() + size_of::<u8>() * 2,
-        "classic Tier-1 padded scratch",
-    )?;
-    let active_segment_bytes =
-        checked_add(payload_bytes, 1, "classic Tier-1 active segment scratch")?;
-    let scratch_bytes = checked_add(
-        padded_storage_bytes,
-        active_segment_bytes,
-        "classic Tier-1 worker scratch",
+    let scratch_bytes = BlockEncoder::workspace_bytes(width, height, total_bitplanes).ok_or(
+        EncodeError::InternalInvariant {
+            what: "classic Tier-1 encoder has no plan for a valid code-block",
+        },
     )?;
 
     let allocation = ClassicWorkerAllocation {
         output_bytes,
         scratch_bytes,
-        padded_coefficients,
         payload_bytes,
-        coding_passes,
     };
     let requested = allocation.total_bytes()?;
     if requested > DEFAULT_MAX_CODEC_BYTES {
@@ -216,7 +187,10 @@ mod tests {
     fn worker_plan_separates_retained_output_from_scratch() {
         let plan = classic_worker_allocation(64, 64, 31).expect("valid Part 1 code-block plan");
         assert!(plan.output_bytes > plan.payload_bytes);
-        assert!(plan.scratch_bytes > plan.padded_coefficients);
+        assert_eq!(
+            Some(plan.scratch_bytes),
+            BlockEncoder::workspace_bytes(64, 64, 31)
+        );
         assert_eq!(
             plan.total_bytes().expect("plan total fits"),
             plan.output_bytes + plan.scratch_bytes

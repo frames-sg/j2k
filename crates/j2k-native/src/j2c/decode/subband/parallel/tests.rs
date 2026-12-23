@@ -7,12 +7,13 @@ use super::{
     validate_pending_blocks, HtParallelParameters,
 };
 use crate::error::{DecodeError, ValidationError};
-use crate::j2c::build::{SubBand, SubBandType};
+use crate::j2c::build::{SubBandKind, SubBandRecord};
 use crate::j2c::decode::subband::pending::PendingHtBlock;
 use crate::j2c::decode::subband::BlockPlacement;
 use crate::j2c::decode::DecodeAllocationBudget;
-use crate::j2c::ht_block_decode::CombinedCodeBlockData;
-use crate::j2c::rect::IntRect;
+use crate::j2c::ht_block_decode::JoinedHtSegments;
+use crate::measures::HtSegmentLengths;
+use crate::tiles::Rect;
 use crate::{try_reserve_decode_elements, try_resize_decode_elements};
 use alloc::vec::Vec;
 use core::mem::size_of;
@@ -22,27 +23,29 @@ fn ht_pending(dimensions: &[(u32, u32)]) -> Vec<PendingHtBlock> {
     dimensions
         .iter()
         .map(|&(width, height)| PendingHtBlock {
-            combined: CombinedCodeBlockData {
-                data: Vec::new(),
-                cleanup_length: 0,
-                refinement_length: 0,
+            combined: JoinedHtSegments {
+                bytes: Vec::new(),
+                lengths: HtSegmentLengths {
+                    cleanup: 0,
+                    refinement: 0,
+                },
             },
             placement: BlockPlacement::whole(0, 0, width, height),
             width,
             height,
-            missing_bit_planes: 0,
+            zero_bit_planes: 0,
             number_of_coding_passes: 0,
         })
         .collect()
 }
 
-fn test_sub_band(width: u32, height: u32) -> SubBand {
-    SubBand {
-        sub_band_type: SubBandType::LowLow,
-        rect: IntRect::from_xywh(0, 0, width, height),
+fn test_sub_band(width: u32, height: u32) -> SubBandRecord {
+    SubBandRecord {
+        kind: SubBandKind::LL,
+        area: Rect::with_size(0, 0, width, height),
         precincts: 0..0,
         coefficients: 0..(width as usize * height as usize),
-        storage_rect: IntRect::from_xywh(0, 0, width, height),
+        stored_area: Rect::with_size(0, 0, width, height),
     }
 }
 
@@ -96,7 +99,7 @@ fn ht_capacity_retry_uses_actual_capacity_and_an_unpoisoned_budget() {
     pool.install(|| {
         let pending = ht_pending(&[(32, 32); 8]);
         let mut workspace = crate::HtCodeBlockDecodeWorkspace::default();
-        workspace.reserve(32, 32).unwrap();
+        workspace.prepare(32, 32).unwrap();
         let workspace_bytes = workspace.allocated_bytes().unwrap();
         let mut metadata = Vec::<super::HtTaskWorkspace>::new();
         try_reserve_decode_elements(&mut metadata, 1).unwrap();
@@ -221,7 +224,7 @@ fn ht_failed_growth_rolls_back_then_retry_evicts_and_rebuilds_exactly() {
         let mut structural = 0;
         let mut initial_budget = DecodeAllocationBudget::from_live_bytes(0).unwrap();
         prepare_ht_task_workspaces(
-            &ht_pending(&[(64, 16); 4]),
+            &ht_pending(&[(16, 64); 4]),
             &mut workspaces,
             &mut structural,
             &mut initial_budget,
@@ -237,7 +240,7 @@ fn ht_failed_growth_rolls_back_then_retry_evicts_and_rebuilds_exactly() {
             DecodeAllocationBudget::from_live_bytes_with_cap(old_bytes, old_bytes).unwrap();
 
         try_prepare_ht_task_workspaces(
-            &ht_pending(&[(16, 64); 4]),
+            &ht_pending(&[(64, 16); 4]),
             plan,
             &mut workspaces,
             &mut structural,
@@ -255,7 +258,7 @@ fn ht_failed_growth_rolls_back_then_retry_evicts_and_rebuilds_exactly() {
         );
 
         let mut fresh_workspace = crate::HtCodeBlockDecodeWorkspace::default();
-        fresh_workspace.reserve(16, 64).unwrap();
+        fresh_workspace.prepare(64, 16).unwrap();
         let mut fresh_metadata = Vec::<super::HtTaskWorkspace>::new();
         try_reserve_decode_elements(&mut fresh_metadata, 2).unwrap();
         let fresh_cap = fresh_metadata.capacity() * core::mem::size_of::<super::HtTaskWorkspace>()
@@ -264,7 +267,7 @@ fn ht_failed_growth_rolls_back_then_retry_evicts_and_rebuilds_exactly() {
         let mut retry_budget =
             DecodeAllocationBudget::from_live_bytes_with_cap(old_bytes, fresh_cap).unwrap();
         let (plan, growths) = prepare_ht_task_workspaces(
-            &ht_pending(&[(16, 64); 4]),
+            &ht_pending(&[(64, 16); 4]),
             &mut workspaces,
             &mut structural,
             &mut retry_budget,
@@ -276,7 +279,7 @@ fn ht_failed_growth_rolls_back_then_retry_evicts_and_rebuilds_exactly() {
         assert_eq!(workspaces.len(), 2);
         assert!(workspaces
             .iter()
-            .all(|slot| { (slot.prepared_width, slot.prepared_height) == (16, 64) }));
+            .all(|slot| { (slot.prepared_width, slot.prepared_height) == (64, 16) }));
         assert_eq!(super::task_workspace_bytes(&workspaces).unwrap(), fresh_cap);
         assert_eq!(structural, fresh_cap);
         assert_eq!(retry_budget.live_bytes(), fresh_cap);
@@ -296,7 +299,7 @@ fn ht_entropy_error_leaves_workspace_bank_reusable_for_valid_blocks() {
             irreversible_midpoint: false,
         };
         let mut malformed = ht_pending(&[(16, 16); 4]);
-        malformed[2].combined.cleanup_length = 1;
+        malformed[2].combined.lengths.cleanup = 1;
         malformed[2].number_of_coding_passes = 1;
         let sub_band = test_sub_band(16, 16);
         let mut workspaces = Vec::new();
@@ -360,12 +363,12 @@ fn ht_entropy_error_leaves_workspace_bank_reusable_for_valid_blocks() {
 
 #[test]
 fn coefficient_total_rejects_overflow_before_output_allocation() {
-    let sub_band = SubBand {
-        sub_band_type: SubBandType::LowLow,
-        rect: IntRect::from_xywh(0, 0, u32::MAX, u32::MAX),
+    let sub_band = SubBandRecord {
+        kind: SubBandKind::LL,
+        area: Rect::with_size(0, 0, u32::MAX, u32::MAX),
         precincts: 0..0,
         coefficients: 0..0,
-        storage_rect: IntRect::from_xywh(0, 0, u32::MAX, u32::MAX),
+        stored_area: Rect::with_size(0, 0, u32::MAX, u32::MAX),
     };
     let error = validate_pending_blocks(
         [(
@@ -430,9 +433,10 @@ fn descriptor_reservation_releases_an_oversized_retained_slab_under_a_tight_cap(
     let sub_band = test_sub_band(1, 1);
     let mut coefficients = vec![7.0; 16];
     let old_bytes = coefficients.capacity() * size_of::<f32>();
-    let mut descriptor_probe: Vec<super::DecodedBlock<'static>> = Vec::new();
+    let mut descriptor_probe: Vec<super::DecodedBlockToPlace<'static>> = Vec::new();
     try_reserve_decode_elements(&mut descriptor_probe, pending.len()).unwrap();
-    let descriptor_bytes = descriptor_probe.capacity() * size_of::<super::DecodedBlock<'_>>();
+    let descriptor_bytes =
+        descriptor_probe.capacity() * size_of::<super::DecodedBlockToPlace<'_>>();
     let mut slab_probe = Vec::new();
     try_resize_decode_elements(&mut slab_probe, pending.len(), 0.0).unwrap();
     let fresh_slab_bytes = slab_probe.capacity() * size_of::<f32>();
@@ -538,13 +542,13 @@ fn classic_workspace_cap_can_release_an_oversized_coefficient_slab() {
             placement: BlockPlacement::whole(index * 32, 0, 32, 32),
             width: 32,
             height: 32,
-            missing_bit_planes: 0,
+            zero_bit_planes: 0,
             number_of_coding_passes: 0,
         })
         .collect::<Vec<_>>();
     let sub_band = test_sub_band(128, 32);
     let parameters = super::ClassicJobParameters {
-        sub_band_type: crate::J2kSubBandType::LowLow,
+        sub_band_kind: crate::J2kSubBandType::LowLow,
         style: crate::J2kCodeBlockStyle {
             selective_arithmetic_coding_bypass: false,
             reset_context_probabilities: false,
@@ -617,7 +621,7 @@ fn classic_mixed_blocks_fit_a_worker_sized_workspace_budget() {
                         placement: BlockPlacement::whole(0, 0, width, height),
                         width,
                         height,
-                        missing_bit_planes: 0,
+                        zero_bit_planes: 0,
                         number_of_coding_passes: 0,
                     }
                 })

@@ -11,7 +11,7 @@ use super::ownership::{checked_sum, layered_packets_ownership};
 use super::state::LayeredRateControlState;
 
 mod location;
-use crate::j2c::codestream_write::BlockCodingMode;
+use crate::measures::BlockCoder;
 use location::segment_layer_mut;
 
 pub(super) fn apply_budget_assignments(
@@ -26,17 +26,17 @@ pub(super) fn apply_budget_assignments(
         return Ok(());
     }
     let layered_bytes = layered_packets_ownership(layered_packets, layered_packet_capacity)?;
-    for mode in [BlockCodingMode::Classic, BlockCodingMode::HighThroughput] {
+    for mode in [BlockCoder::Part1, BlockCoder::HighThroughput] {
         let (candidates, locations, other_candidates, retained_phase, location_mismatch) =
             match mode {
-                BlockCodingMode::Classic => (
+                BlockCoder::Part1 => (
                     &rate_control.classic_candidates,
                     &rate_control.classic_locations,
                     rate_control.ht_candidate_bytes,
                     "classic PCRD retained owners",
                     "classic PCRD assignment location mismatch",
                 ),
-                BlockCodingMode::HighThroughput => (
+                BlockCoder::HighThroughput => (
                     &rate_control.ht_candidates,
                     &rate_control.ht_locations,
                     rate_control.classic_candidate_bytes,

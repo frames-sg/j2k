@@ -4,7 +4,7 @@
 
 use alloc::vec::Vec;
 
-use super::{markers, write_marker, TilePartData};
+use super::{markers, TilePartData};
 use crate::j2c::encode::allocation::checked_add_bytes;
 use crate::{EncodeError, EncodeResult};
 
@@ -67,17 +67,23 @@ pub(super) fn ppm_marker_bytes(tiles: &[TilePartData<'_>]) -> EncodeResult<usize
     Ok(total)
 }
 
-pub(super) fn ppt_marker_bytes(packet_headers: &[Vec<u8>]) -> EncodeResult<usize> {
-    let payload = packet_headers.iter().try_fold(0usize, |bytes, header| {
-        checked_add_bytes(bytes, header.len(), "PPT marker payload length")
-    })?;
-    chunked_marker_bytes(
-        payload,
-        PACKET_HEADER_MARKER_PAYLOAD_LIMIT,
-        5,
-        "PPT packet headers require more than 256 marker segments",
-        "PPT marker byte length overflow",
-    )
+/// Bytes the PPT segments of a tile-part take. Refuses packet headers that no
+/// series of PPT segments can hold.
+pub(crate) fn ppt_marker_bytes(packet_headers: &[Vec<u8>]) -> EncodeResult<usize> {
+    let mut total = 0usize;
+    let mut segments = 0usize;
+    let mut start = 0usize;
+    while let Some((end, payload)) = next_ppt_segment(packet_headers, start)? {
+        if segments == MAX_PACKET_MARKERS {
+            return Err(EncodeError::Unsupported {
+                what: "PPT packet headers require more than 256 marker segments",
+            });
+        }
+        segments += 1;
+        total = checked_add_bytes(total, payload + 5, "PPT marker byte length overflow")?;
+        start = end;
+    }
+    Ok(total)
 }
 
 pub(super) fn write_plt_markers(out: &mut Vec<u8>, packet_lengths: &[u32]) -> EncodeResult<()> {
@@ -122,7 +128,7 @@ pub(super) fn write_ppm_markers(out: &mut Vec<u8>, tiles: &[TilePartData<'_>]) -
     let mut cursor = HeaderCursor::default();
     let mut sequence = 0usize;
     while let Some((end, payload)) = next_ppm_chunk(tiles, cursor)? {
-        write_marker(out, markers::PPM);
+        out.extend_from_slice(&[0xFF, markers::PPM]);
         let marker_len =
             u16::try_from(payload + 3).map_err(|_| EncodeError::InternalInvariant {
                 what: "validated PPM marker length exceeds u16",
@@ -134,14 +140,14 @@ pub(super) fn write_ppm_markers(out: &mut Vec<u8>, tiles: &[TilePartData<'_>]) -
             })?,
         );
         while cursor != end {
-            let header =
+            let main_header =
                 next_ppm_header(tiles, &mut cursor)?.ok_or(EncodeError::InternalInvariant {
                     what: "validated PPM header cursor ended early",
                 })?;
-            if let Some(tile_part_len) = header.tile_part_len {
+            if let Some(tile_part_len) = main_header.tile_part_len {
                 out.extend_from_slice(&tile_part_len.to_be_bytes());
             }
-            out.extend_from_slice(header.data);
+            out.extend_from_slice(main_header.data);
         }
         sequence += 1;
     }
@@ -149,40 +155,43 @@ pub(super) fn write_ppm_markers(out: &mut Vec<u8>, tiles: &[TilePartData<'_>]) -
 }
 
 pub(super) fn write_ppt_markers(out: &mut Vec<u8>, packet_headers: &[Vec<u8>]) -> EncodeResult<()> {
-    let total_payload = packet_headers.iter().try_fold(0usize, |bytes, header| {
-        checked_add_bytes(bytes, header.len(), "PPT marker payload length")
-    })?;
     ppt_marker_bytes(packet_headers)?;
-    let mut payload_remaining = total_payload;
-    let mut chunk_remaining = 0usize;
+    let mut start = 0usize;
     let mut sequence = 0usize;
-    for header in packet_headers {
-        let mut remaining = header.as_slice();
-        while !remaining.is_empty() {
-            if chunk_remaining == 0 {
-                let chunk_len = payload_remaining.min(PACKET_HEADER_MARKER_PAYLOAD_LIMIT);
-                write_marker(out, markers::PPT);
-                let marker_len =
-                    u16::try_from(chunk_len + 3).map_err(|_| EncodeError::InternalInvariant {
-                        what: "validated PPT marker length exceeds u16",
-                    })?;
-                out.extend_from_slice(&marker_len.to_be_bytes());
-                out.push(
-                    u8::try_from(sequence).map_err(|_| EncodeError::InternalInvariant {
-                        what: "validated PPT marker sequence exceeds u8",
-                    })?,
-                );
-                sequence += 1;
-                chunk_remaining = chunk_len;
-                payload_remaining -= chunk_len;
-            }
-            let take = chunk_remaining.min(remaining.len());
-            out.extend_from_slice(&remaining[..take]);
-            remaining = &remaining[take..];
-            chunk_remaining -= take;
+    while let Some((end, payload)) = next_ppt_segment(packet_headers, start)? {
+        begin_packet_length_segment(out, markers::PPT, sequence, payload)?;
+        for main_header in &packet_headers[start..end] {
+            out.extend_from_slice(main_header);
         }
+        sequence += 1;
+        start = end;
     }
     Ok(())
+}
+
+/// The packet headers from `start` that fit one PPT segment. Every segment
+/// ends with a completed packet header (T.800 A.7.5), so a header is never
+/// split across two. Returns the index after the last header taken and the
+/// segment's payload bytes, or `None` once every header is placed.
+fn next_ppt_segment(
+    packet_headers: &[Vec<u8>],
+    start: usize,
+) -> EncodeResult<Option<(usize, usize)>> {
+    let mut end = start;
+    let mut payload = 0usize;
+    while let Some(header) = packet_headers.get(end) {
+        if header.len() > PACKET_HEADER_MARKER_PAYLOAD_LIMIT {
+            return Err(EncodeError::Unsupported {
+                what: "PPT packet header exceeds marker payload limit",
+            });
+        }
+        if payload + header.len() > PACKET_HEADER_MARKER_PAYLOAD_LIMIT {
+            break;
+        }
+        payload += header.len();
+        end += 1;
+    }
+    Ok((payload != 0).then_some((end, payload)))
 }
 
 /// The packet lengths from `start` that fit one PLT segment. A segment ends
@@ -259,7 +268,7 @@ fn begin_packet_length_segment(
     sequence: usize,
     payload: usize,
 ) -> EncodeResult<()> {
-    write_marker(out, marker_code);
+    out.extend_from_slice(&[0xFF, marker_code]);
     let segment_len = u16::try_from(payload + 3).map_err(|_| EncodeError::InternalInvariant {
         what: "validated packet-length marker length exceeds u16",
     })?;
@@ -314,29 +323,6 @@ fn encode_packet_length(mut value: u32) -> ([u8; 5], usize) {
         *byte |= 0x80;
     }
     (encoded, start)
-}
-
-fn chunked_marker_bytes(
-    payload: usize,
-    chunk_size: usize,
-    marker_overhead: usize,
-    count_error: &'static str,
-    overflow_what: &'static str,
-) -> EncodeResult<usize> {
-    if payload == 0 {
-        return Ok(0);
-    }
-    let marker_count = payload.div_ceil(chunk_size);
-    if marker_count > MAX_PACKET_MARKERS {
-        return invalid(count_error);
-    }
-    let overhead =
-        marker_count
-            .checked_mul(marker_overhead)
-            .ok_or(EncodeError::ArithmeticOverflow {
-                what: overflow_what,
-            })?;
-    checked_add_bytes(payload, overhead, overflow_what)
 }
 
 fn add_ppm_marker(total: usize, payload: usize, marker_count: &mut usize) -> EncodeResult<usize> {

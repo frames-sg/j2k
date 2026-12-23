@@ -13,18 +13,17 @@
 
 use alloc::vec::Vec;
 
-use super::allocation::{checked_include_elements, code_block_grid};
-use super::{Decomposition, Precinct, SubBand, SubBandType};
+use super::allocation::checked_include_elements;
+use super::{DecompositionLevelRecord, PrecinctRecord, SubBandKind, SubBandRecord};
 use crate::error::{DecodingError, Result, ValidationError};
-use crate::j2c::codestream::{Header, ProgressionOrder};
-use crate::j2c::decode::{
-    DecodeAllocationBudget, DecompositionStorage, OutputRegion, TileDecompositions,
-};
-use crate::j2c::progression::{progression_iterator, ProgressionData};
-use crate::j2c::rect::IntRect;
+use crate::j2c::codestream::{MainHeader, ProgressionOrder};
+use crate::j2c::decode::{DecodeAllocationBudget, TileComponentRecord, TileRecords, WantedOutput};
+use crate::j2c::progression::{Packet, PacketPlan};
 use crate::j2c::roi::RoiPlan;
-use crate::j2c::tag_tree::TagNode;
-use crate::j2c::tile::{ResolutionTile, Tile};
+use crate::j2c::tag_tree::TagTreeNode;
+use crate::j2c::tile::{code_block_area, ResolutionLevelView, TileToDecode};
+use crate::measures::{Dimensions, Position};
+use crate::tiles::Rect;
 use crate::DEFAULT_MAX_DECODE_BYTES;
 
 /// How region decode uses one precinct of one component and resolution.
@@ -77,7 +76,7 @@ impl PrecinctSelection {
     /// Full RPCL header scan, using the same bounded scratch precincts as
     /// parsed-only ROI packets. No block gets a layer/segment graph.
     #[cfg(feature = "std")]
-    pub(crate) fn for_packet_scan(tile: &Tile<'_>, live_bytes: usize) -> Result<Self> {
+    pub(crate) fn for_packet_scan(tile: &TileToDecode<'_>, live_bytes: usize) -> Result<Self> {
         let counts = count(tile)?;
         let mut budget = DecodeAllocationBudget::from_live_bytes(live_bytes)?;
         let mut uses = Vec::new();
@@ -88,10 +87,11 @@ impl PrecinctSelection {
         budget.reserve_new(&mut component_runs, counts.components)?;
         let mut precincts = 0;
         for component in tile.component_tiles() {
+            let component = component?;
             component_runs.push(runs.len());
             for resolution in component.resolution_tiles() {
                 runs.push(precincts);
-                precincts += usize::try_from(resolution.num_precincts())
+                precincts += usize::try_from(resolution.precinct_count())
                     .map_err(|_| ValidationError::ImageTooLarge)?;
             }
         }
@@ -105,7 +105,7 @@ impl PrecinctSelection {
             parsed_in_scratch: true,
             required_packets: counts
                 .run_precincts
-                .checked_mul(usize::from(tile.num_layers))
+                .checked_mul(usize::from(tile.layer_count))
                 .ok_or(ValidationError::ImageTooLarge)?,
             owned_bytes: 0,
             scanned_packets: 0,
@@ -139,7 +139,7 @@ impl PrecinctSelection {
 
     /// How the decode uses the packet's precinct, or `None` when the packet
     /// names a precinct the tile does not have.
-    pub(crate) fn packet_use(&self, packet: &ProgressionData) -> Option<PrecinctUse> {
+    pub(crate) fn packet_use(&self, packet: &Packet) -> Option<PrecinctUse> {
         self.index(packet).map(|index| self.uses[index])
     }
 
@@ -176,7 +176,7 @@ impl PrecinctSelection {
 
     /// Where the packet's precinct lies among its sub-bands' precinct
     /// records, or `None` when it has none.
-    pub(crate) fn record_offset(&self, packet: &ProgressionData) -> Option<usize> {
+    pub(crate) fn record_offset(&self, packet: &Packet) -> Option<usize> {
         let precinct = usize::try_from(packet.precinct).ok()?;
         if self.record_runs.is_empty() {
             return Some(precinct);
@@ -201,7 +201,7 @@ impl PrecinctSelection {
         self.records.get(start..end)?.binary_search(&number).ok()
     }
 
-    fn index(&self, packet: &ProgressionData) -> Option<usize> {
+    fn index(&self, packet: &Packet) -> Option<usize> {
         let run = self
             .component_runs
             .get(usize::from(packet.component))?
@@ -226,39 +226,39 @@ struct SelectionCounts {
 }
 
 /// Build the ROI plan for a region decode and choose the precincts the decode
-/// will parse. Leaves `storage.roi_plan` set and the rest of `storage` empty.
+/// will parse. Leaves `records.region_plan` set and the rest of `records` empty.
 /// Returns `None` when no ROI plan applies, so the whole tile is built.
 ///
 /// The selection's vectors stay live through packet parsing. The caller
 /// charges [`PrecinctSelection::owned_bytes`] on top of
 /// `retained_baseline_bytes` until it drops the selection.
 pub(crate) fn select_region_precincts(
-    tile: &Tile<'_>,
-    header: &Header<'_>,
-    storage: &mut DecompositionStorage<'_>,
-    output_region: OutputRegion,
+    tile: &TileToDecode<'_>,
+    main_header: &MainHeader<'_>,
+    records: &mut TileRecords<'_>,
+    output_region: WantedOutput,
     retained_baseline_bytes: usize,
 ) -> Result<Option<PrecinctSelection>> {
     // Region selection allocates a skeleton, ROI plan, selection map and, for
     // position-major orders, a progression workspace at the same time. A
     // previous tile's empty capacities are not useful during this phase and
     // must not remain live beside those owners.
-    let released_storage_bytes = storage.retained_capacity_bytes()?;
-    let exact_integer_decode = storage.exact_integer_decode;
-    storage.release_all_allocations();
-    storage.exact_integer_decode = exact_integer_decode;
+    let released_storage_bytes = records.retained_capacity_bytes()?;
+    let exact_integer_decode = records.decodes_integers;
+    records.release_all_allocations();
+    records.decodes_integers = exact_integer_decode;
 
     let counts = count(tile)?;
     let owned_bytes = selection_owned_bytes(&counts)?;
     preflight_unavoidable_minimum(&counts, retained_baseline_bytes, owned_bytes)?;
 
     let mut budget = DecodeAllocationBudget::from_live_bytes(retained_baseline_bytes)?;
-    build_skeleton(tile, &counts, storage, &mut budget)?;
-    storage.roi_plan = RoiPlan::build(tile, header, storage, output_region, &mut budget)?;
-    let selection = match storage.roi_plan.as_ref() {
+    build_skeleton(tile, &counts, records, &mut budget)?;
+    records.region_plan = RoiPlan::build(tile, main_header, records, output_region, &mut budget)?;
+    let selection = match records.region_plan.as_ref() {
         Some(plan) => Some(select(
             tile,
-            storage,
+            records,
             plan,
             &counts,
             &mut budget,
@@ -266,9 +266,9 @@ pub(crate) fn select_region_precincts(
         )?),
         None => None,
     };
-    storage.sub_bands.clear();
-    storage.decompositions.clear();
-    storage.tile_decompositions.clear();
+    records.sub_bands.clear();
+    records.decomposition_levels.clear();
+    records.tile_components.clear();
     Ok(selection)
 }
 
@@ -278,12 +278,12 @@ pub(crate) fn select_region_precincts(
 /// same packets; otherwise `None`, every packet being read. `live_bytes` are
 /// live beside `storage`, whose retained capacity the build reuses.
 pub(crate) fn select_whole_image_precincts(
-    tile: &Tile<'_>,
-    header: &Header<'_>,
-    storage: &DecompositionStorage<'_>,
+    tile: &TileToDecode<'_>,
+    main_header: &MainHeader<'_>,
+    records: &TileRecords<'_>,
     live_bytes: usize,
 ) -> Result<Option<PrecinctSelection>> {
-    if header.skipped_resolution_levels == 0 && !has_precincts_without_code_blocks(tile) {
+    if main_header.omitted_resolutions == 0 && !has_precincts_without_code_blocks(tile) {
         return Ok(None);
     }
     // The build stores a record and two tag-tree roots for every precinct
@@ -292,9 +292,9 @@ pub(crate) fn select_whole_image_precincts(
     let counts = count(tile)?;
     preflight_structure(&counts, live_bytes, selection_owned_bytes(&counts)?, false)?;
     let retained_baseline_bytes = live_bytes
-        .checked_add(storage.retained_capacity_bytes()?)
+        .checked_add(records.retained_capacity_bytes()?)
         .ok_or(ValidationError::ImageTooLarge)?;
-    whole_image_selection(tile, header, &counts, retained_baseline_bytes)
+    whole_image_selection(tile, main_header, &counts, retained_baseline_bytes)
 }
 
 /// The selection a region decode of the whole image parses a tile with, for a
@@ -311,21 +311,22 @@ pub(crate) fn select_whole_image_precincts(
 /// them later, in the retained capacity, after its own preflight. Only what
 /// is allocated here is charged.
 fn whole_image_selection(
-    tile: &Tile<'_>,
-    header: &Header<'_>,
+    tile: &TileToDecode<'_>,
+    main_header: &MainHeader<'_>,
     counts: &SelectionCounts,
     retained_baseline_bytes: usize,
 ) -> Result<Option<PrecinctSelection>> {
-    let whole_image = OutputRegion {
-        x: 0,
-        y: 0,
-        width: header.size_data.image_width(),
-        height: header.size_data.image_height(),
+    let whole_image = WantedOutput {
+        upper_left: Position { x: 0, y: 0 },
+        size: Dimensions {
+            width: main_header.grid.output_size().width,
+            height: main_header.grid.output_size().height,
+        },
     };
     let mut budget = DecodeAllocationBudget::from_live_bytes(retained_baseline_bytes)?;
-    let mut skeleton = DecompositionStorage::default();
+    let mut skeleton = TileRecords::default();
     build_skeleton(tile, counts, &mut skeleton, &mut budget)?;
-    RoiPlan::build(tile, header, &skeleton, whole_image, &mut budget)?
+    RoiPlan::build(tile, main_header, &skeleton, whole_image, &mut budget)?
         .map(|plan| select(tile, &skeleton, &plan, counts, &mut budget, 0)?.with_every_record())
         .transpose()
 }
@@ -343,12 +344,12 @@ fn whole_image_selection(
 /// precinct, at the resolution's bottom-right corner, can: one precinct per
 /// resolution is checked, whatever the tile declares. A precinct grid the
 /// build rejects counts as holding code-blocks, so the build reports it.
-fn has_precincts_without_code_blocks(tile: &Tile<'_>) -> bool {
-    tile.component_tiles().any(|component_tile| {
+fn has_precincts_without_code_blocks(tile: &TileToDecode<'_>) -> bool {
+    tile.component_tiles().flatten().any(|component_tile| {
         component_tile.resolution_tiles().any(|resolution_tile| {
-            resolution_tile.resolution > 0
+            resolution_tile.number > 0
                 && resolution_tile
-                    .num_precincts()
+                    .precinct_count()
                     .checked_sub(1)
                     .and_then(|last| usize::try_from(last).ok())
                     .is_some_and(|last| {
@@ -360,28 +361,22 @@ fn has_precincts_without_code_blocks(tile: &Tile<'_>) -> bool {
 
 /// Whether precinct `index` of `resolution_tile` holds a code-block of one of
 /// its sub-bands, or `None` where its grid is invalid.
-fn precinct_holds_code_blocks(resolution_tile: &ResolutionTile<'_>, index: usize) -> Option<bool> {
-    let precinct_rect = resolution_tile.precinct_grid()?.rect_at(index)?;
-    let sub_band_types: &[SubBandType] = if resolution_tile.resolution == 0 {
-        &[SubBandType::LowLow]
+fn precinct_holds_code_blocks(resolution_tile: &ResolutionLevelView, index: usize) -> Option<bool> {
+    let sub_band_types: &[SubBandKind] = if resolution_tile.number == 0 {
+        &[SubBandKind::LL]
     } else {
-        &[
-            SubBandType::HighLow,
-            SubBandType::LowHigh,
-            SubBandType::HighHigh,
-        ]
+        &[SubBandKind::HL, SubBandKind::LH, SubBandKind::HH]
     };
     for &sub_band_type in sub_band_types {
-        let rect = resolution_tile.sub_band_rect(sub_band_type);
-        let grid = code_block_grid(resolution_tile, rect, precinct_rect).ok()?;
-        if grid.columns > 0 && grid.rows > 0 && rect.intersects(grid.area.intersect(rect)) {
+        let rect = resolution_tile.sub_band_area(sub_band_type);
+        if resolution_tile.code_blocks(rect, index).ok()?.count() > 0 {
             return Some(true);
         }
     }
     Some(false)
 }
 
-fn count(tile: &Tile<'_>) -> Result<SelectionCounts> {
+fn count(tile: &TileToDecode<'_>) -> Result<SelectionCounts> {
     let mut counts = SelectionCounts {
         components: 0,
         decompositions: 0,
@@ -397,11 +392,12 @@ fn count(tile: &Tile<'_>) -> Result<SelectionCounts> {
         Ok(())
     };
     for component_tile in tile.component_tiles() {
+        let component_tile = component_tile?;
         add(&mut counts.components, 1)?;
         for resolution_tile in component_tile.resolution_tiles() {
-            let precincts = usize::try_from(resolution_tile.num_precincts())
+            let precincts = usize::try_from(resolution_tile.precinct_count())
                 .map_err(|_| ValidationError::ImageTooLarge)?;
-            let sub_bands = if resolution_tile.resolution == 0 {
+            let sub_bands = if resolution_tile.number == 0 {
                 1
             } else {
                 add(&mut counts.decompositions, 1)?;
@@ -467,11 +463,11 @@ fn preflight_structure(
     };
     include_bytes(owned_bytes)?;
     let mut structure = 0usize;
-    checked_include_elements::<TileDecompositions>(&mut structure, counts.components)?;
-    checked_include_elements::<Decomposition>(&mut structure, counts.decompositions)?;
-    checked_include_elements::<SubBand>(&mut structure, counts.sub_bands)?;
+    checked_include_elements::<TileComponentRecord>(&mut structure, counts.components)?;
+    checked_include_elements::<DecompositionLevelRecord>(&mut structure, counts.decompositions)?;
+    checked_include_elements::<SubBandRecord>(&mut structure, counts.sub_bands)?;
     if roi_windows {
-        checked_include_elements::<Option<IntRect>>(
+        checked_include_elements::<Option<Rect>>(
             &mut structure,
             counts
                 .sub_bands
@@ -480,8 +476,8 @@ fn preflight_structure(
                 .ok_or(ValidationError::ImageTooLarge)?,
         )?;
     }
-    checked_include_elements::<Precinct>(&mut structure, counts.sub_band_precincts)?;
-    checked_include_elements::<TagNode>(
+    checked_include_elements::<PrecinctRecord>(&mut structure, counts.sub_band_precincts)?;
+    checked_include_elements::<TagTreeNode>(
         &mut structure,
         counts
             .sub_band_precincts
@@ -495,63 +491,63 @@ fn preflight_structure(
 /// order, without precincts or coefficients, so the ROI plan's indices match
 /// the full build.
 fn build_skeleton(
-    tile: &Tile<'_>,
+    tile: &TileToDecode<'_>,
     counts: &SelectionCounts,
-    storage: &mut DecompositionStorage<'_>,
+    records: &mut TileRecords<'_>,
     budget: &mut DecodeAllocationBudget,
 ) -> Result<()> {
-    budget.reserve_new(&mut storage.sub_bands, counts.sub_bands)?;
-    budget.reserve_new(&mut storage.decompositions, counts.decompositions)?;
-    budget.reserve_new(&mut storage.tile_decompositions, counts.components)?;
+    budget.reserve_new(&mut records.sub_bands, counts.sub_bands)?;
+    budget.reserve_new(&mut records.decomposition_levels, counts.decompositions)?;
+    budget.reserve_new(&mut records.tile_components, counts.components)?;
 
     for component_tile in tile.component_tiles() {
-        let start = storage.decompositions.len();
+        let component_tile = component_tile?;
+        let start = records.decomposition_levels.len();
         let mut resolution_tiles = component_tile.resolution_tiles();
         let ll = resolution_tiles
             .next()
             .ok_or(DecodingError::InvalidPrecinct)?;
-        let first_ll_sub_band =
-            push_skeleton_sub_band(storage, ll.sub_band_rect(SubBandType::LowLow))?;
+        let first_ll_sub_band = push_skeleton_sub_band(records, ll.sub_band_area(SubBandKind::LL))?;
         for resolution_tile in resolution_tiles {
             let mut sub_bands = [0; 3];
-            for (slot, sub_band_type) in sub_bands.iter_mut().zip([
-                SubBandType::HighLow,
-                SubBandType::LowHigh,
-                SubBandType::HighHigh,
-            ]) {
+            for (slot, sub_band_kind) in
+                sub_bands
+                    .iter_mut()
+                    .zip([SubBandKind::HL, SubBandKind::LH, SubBandKind::HH])
+            {
                 *slot =
-                    push_skeleton_sub_band(storage, resolution_tile.sub_band_rect(sub_band_type))?;
+                    push_skeleton_sub_band(records, resolution_tile.sub_band_area(sub_band_kind))?;
             }
             push_within_capacity(
-                &mut storage.decompositions,
-                Decomposition {
+                &mut records.decomposition_levels,
+                DecompositionLevelRecord {
                     sub_bands,
-                    rect: resolution_tile.rect,
+                    combined_area: resolution_tile.area,
                 },
             )?;
         }
         push_within_capacity(
-            &mut storage.tile_decompositions,
-            TileDecompositions {
-                decompositions: start..storage.decompositions.len(),
-                first_ll_sub_band,
+            &mut records.tile_components,
+            TileComponentRecord {
+                decomposition_levels: start..records.decomposition_levels.len(),
+                ll_sub_band: first_ll_sub_band,
             },
         )?;
     }
     Ok(())
 }
 
-fn push_skeleton_sub_band(storage: &mut DecompositionStorage<'_>, rect: IntRect) -> Result<usize> {
-    let idx = storage.sub_bands.len();
+fn push_skeleton_sub_band(records: &mut TileRecords<'_>, rect: Rect) -> Result<usize> {
+    let idx = records.sub_bands.len();
     push_within_capacity(
-        &mut storage.sub_bands,
-        SubBand {
+        &mut records.sub_bands,
+        SubBandRecord {
             // The type is not read before the full build replaces this entry.
-            sub_band_type: SubBandType::LowLow,
-            rect,
+            kind: SubBandKind::LL,
+            area: rect,
             precincts: 0..0,
             coefficients: 0..0,
-            storage_rect: rect,
+            stored_area: rect,
         },
     )?;
     Ok(idx)
@@ -566,13 +562,9 @@ fn push_within_capacity<T>(values: &mut Vec<T>, value: T) -> Result<()> {
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one pass marks every component's and resolution's precincts in the order the use table indexes them"
-)]
 fn select(
-    tile: &Tile<'_>,
-    storage: &DecompositionStorage<'_>,
+    tile: &TileToDecode<'_>,
+    records: &TileRecords<'_>,
     plan: &RoiPlan,
     counts: &SelectionCounts,
     budget: &mut DecodeAllocationBudget,
@@ -585,71 +577,51 @@ fn select(
     let mut component_runs = Vec::new();
     budget.reserve_new(&mut component_runs, counts.components)?;
 
-    let layers = usize::from(tile.num_layers);
+    let layers = usize::from(tile.layer_count);
     let mut required_packets = 0usize;
     for (component_tile, tile_decompositions) in
-        tile.component_tiles().zip(&storage.tile_decompositions)
+        tile.component_tiles().zip(&records.tile_components)
     {
+        let component_tile = component_tile?;
         push_within_capacity(&mut component_runs, runs.len())?;
         for (resolution, resolution_tile) in component_tile.resolution_tiles().enumerate() {
             push_within_capacity(&mut runs, uses.len())?;
-            let (sub_band_types, sub_band_indices): (&[SubBandType], [usize; 3]) =
+            let (sub_band_types, sub_band_indices): (&[SubBandKind], [usize; 3]) =
                 if resolution == 0 {
-                    (
-                        &[SubBandType::LowLow],
-                        [tile_decompositions.first_ll_sub_band; 3],
-                    )
+                    (&[SubBandKind::LL], [tile_decompositions.ll_sub_band; 3])
                 } else {
-                    let decomposition = storage
-                        .decompositions
-                        .get(tile_decompositions.decompositions.start + resolution - 1)
+                    let decomposition = records
+                        .decomposition_levels
+                        .get(tile_decompositions.decomposition_levels.start + resolution - 1)
                         .ok_or(DecodingError::InvalidPrecinct)?;
                     (
-                        &[
-                            SubBandType::HighLow,
-                            SubBandType::LowHigh,
-                            SubBandType::HighHigh,
-                        ],
+                        &[SubBandKind::HL, SubBandKind::LH, SubBandKind::HH],
                         decomposition.sub_bands,
                     )
                 };
             // Each sub-band the ROI plan reads, in order, with its window.
-            let windows: [Option<(IntRect, IntRect)>; 3] = core::array::from_fn(|slot| {
-                let sub_band_type = sub_band_types.get(slot)?;
+            let windows: [Option<(Rect, Rect)>; 3] = core::array::from_fn(|slot| {
+                let sub_band_kind = sub_band_types.get(slot)?;
                 let window = plan.sub_band_window(sub_band_indices[slot])?;
-                Some((window, resolution_tile.sub_band_rect(*sub_band_type)))
+                Some((window, resolution_tile.sub_band_area(*sub_band_kind)))
             });
-            let precincts = resolution_tile
-                .precinct_grid()
-                .ok_or(DecodingError::InvalidPrecinct)?;
-            let precinct_count = usize::try_from(resolution_tile.num_precincts())
+            let precinct_count = usize::try_from(resolution_tile.precinct_count())
                 .map_err(|_| ValidationError::ImageTooLarge)?;
             if windows.iter().all(Option::is_none) {
                 // The plan reads none of this resolution's sub-bands (a
-                // reduced decode's finer levels): every precinct is unused,
-                // and only the index check of its rectangle remains.
-                let rects = precincts.rect_count();
-                for precinct_idx in 0..precinct_count {
+                // reduced decode's finer levels): every precinct is unused.
+                for _ in 0..precinct_count {
                     tile.check_cancelled()?;
-                    if precinct_idx >= rects {
-                        return Err(DecodingError::InvalidPrecinct.into());
-                    }
                     push_within_capacity(&mut uses, PrecinctUse::Unused)?;
                 }
                 continue;
             }
             for precinct_idx in 0..precinct_count {
                 tile.check_cancelled()?;
-                let precinct_rect = precincts
-                    .rect_at(precinct_idx)
-                    .ok_or(DecodingError::InvalidPrecinct)?;
                 let mut required = false;
                 for (window, rect) in windows.iter().flatten().copied() {
-                    let grid = code_block_grid(&resolution_tile, rect, precinct_rect)?;
-                    if grid.columns > 0
-                        && grid.rows > 0
-                        && window.intersects(grid.area.intersect(rect))
-                    {
+                    let grid = resolution_tile.code_blocks(rect, precinct_idx)?;
+                    if code_block_area(&grid).is_some_and(|area| window.intersects(area)) {
                         required = true;
                         break;
                     }
@@ -756,7 +728,7 @@ fn index_records(
 /// because a skipped packet leaves its precinct's tag trees and Lblock state
 /// unread, so a later packet of that precinct could never be parsed.
 fn packets_skippable_by_length(
-    tile: &Tile<'_>,
+    tile: &TileToDecode<'_>,
     counts: &SelectionCounts,
     layers: usize,
 ) -> Result<bool> {
@@ -787,13 +759,11 @@ fn packets_skippable_by_length(
 /// of another precinct of the same component and resolution, and never comes
 /// back to it: RPCL, PCRL and CPRL, where the layer is the innermost index.
 /// Progression changes can split a precinct's layers, so they are excluded.
-fn reads_precinct_layers_in_a_row(tile: &Tile<'_>) -> bool {
+fn reads_precinct_layers_in_a_row(tile: &TileToDecode<'_>) -> bool {
     tile.progression_changes.is_empty()
         && matches!(
             tile.progression_order,
-            ProgressionOrder::ResolutionPositionComponentLayer
-                | ProgressionOrder::PositionComponentResolutionLayer
-                | ProgressionOrder::ComponentPositionResolutionLayer
+            ProgressionOrder::Rpcl | ProgressionOrder::Pcrl | ProgressionOrder::Cprl
         )
 }
 
@@ -804,7 +774,7 @@ fn reads_precinct_layers_in_a_row(tile: &Tile<'_>) -> bool {
 /// the tile's packet-header bytes either: every packet header takes at least
 /// one byte, so the parser cannot reach a later packet.
 fn mark_precincts_parsed_before_last_required(
-    tile: &Tile<'_>,
+    tile: &TileToDecode<'_>,
     selection: &mut PrecinctSelection,
     retained_live_bytes: usize,
 ) -> Result<()> {
@@ -819,7 +789,8 @@ fn mark_precincts_parsed_before_last_required(
             total.checked_add(tile_part.packet_header_bytes())
         })
         .ok_or(ValidationError::ImageTooLarge)?;
-    for packet in progression_iterator(tile, retained_live_bytes)?.take(parseable_packets) {
+    let mut order = PacketPlan::new(tile, retained_live_bytes)?;
+    for packet in order.packets()?.take(parseable_packets) {
         tile.check_cancelled()?;
         selection.scanned_packets += 1;
         let Some(index) = selection.index(&packet) else {
@@ -872,11 +843,11 @@ mod tests {
             (1, 0, vec![None, None]),
         ] {
             for (precinct, offset) in expected.into_iter().enumerate() {
-                let packet = ProgressionData {
+                let packet = Packet {
                     component,
                     resolution,
                     precinct: precinct as u64,
-                    layer_num: 0,
+                    layer: 0,
                 };
                 assert_eq!(selection.record_offset(&packet), offset, "{packet:?}");
             }
@@ -912,8 +883,8 @@ mod tests {
         .expect("encode fixture");
         let image = Image::new(&bytes, &DecodeSettings::default()).expect("parse fixture");
         let tiles = crate::j2c::tile::parse(
-            &mut crate::reader::BitReader::new(image.codestream),
-            &image.header,
+            &mut crate::reader::BitCursor::new(image.tile_part_bytes),
+            &image.main_header,
             0,
         )
         .expect("parse tile");
@@ -929,16 +900,16 @@ mod tests {
                 rejected = baseline;
             }
         }
-        let whole_image = OutputRegion::from_tuple((0, 0, WIDTH, HEIGHT));
+        let whole_image = WantedOutput::from_tuple((0, 0, WIDTH, HEIGHT));
         assert!(select_region_precincts(
             tile,
-            &image.header,
-            &mut DecompositionStorage::default(),
+            &image.main_header,
+            &mut TileRecords::default(),
             whole_image,
             rejected,
         )
         .is_err());
-        let selection = whole_image_selection(tile, &image.header, &counts, rejected)
+        let selection = whole_image_selection(tile, &image.main_header, &counts, rejected)
             .expect("the whole-image selection fits beside the retained storage")
             .expect("a selection");
         // Every 4 x 4 precinct of the 120 x 64 tile, one layer.
@@ -976,7 +947,7 @@ mod tests {
         bytes
     }
 
-    fn with_tile<R>(codestream: &[u8], check: impl FnOnce(&Tile<'_>) -> R) -> R {
+    fn with_tile<R>(codestream: &[u8], check: impl FnOnce(&TileToDecode<'_>) -> R) -> R {
         with_tile_and_header(codestream, &DecodeSettings::default(), |tile, _| {
             check(tile)
         })
@@ -985,23 +956,23 @@ mod tests {
     fn with_tile_and_header<R>(
         codestream: &[u8],
         settings: &DecodeSettings,
-        check: impl FnOnce(&Tile<'_>, &Header<'_>) -> R,
+        check: impl FnOnce(&TileToDecode<'_>, &MainHeader<'_>) -> R,
     ) -> R {
         let image = Image::new(codestream, settings).expect("parse header");
         let tiles = crate::j2c::tile::parse(
-            &mut crate::reader::BitReader::new(image.codestream),
-            &image.header,
+            &mut crate::reader::BitCursor::new(image.tile_part_bytes),
+            &image.main_header,
             0,
         )
         .expect("parse tile");
-        check(&tiles[0], &image.header)
+        check(&tiles[0], &image.main_header)
     }
 
     /// Every precinct of every resolution of `tile`, checked one by one.
-    fn every_precinct_holds_code_blocks(tile: &Tile<'_>) -> bool {
-        tile.component_tiles().all(|component_tile| {
+    fn every_precinct_holds_code_blocks(tile: &TileToDecode<'_>) -> bool {
+        tile.component_tiles().flatten().all(|component_tile| {
             component_tile.resolution_tiles().all(|resolution_tile| {
-                let count = usize::try_from(resolution_tile.num_precincts()).unwrap();
+                let count = usize::try_from(resolution_tile.precinct_count()).unwrap();
                 (0..count).all(|index| {
                     precinct_holds_code_blocks(&resolution_tile, index).expect("valid precinct")
                 })
@@ -1060,10 +1031,11 @@ mod tests {
         with_tile(&codestream, |tile| {
             let precinct_counts: Vec<_> = tile
                 .component_tiles()
+                .flatten()
                 .flat_map(|component_tile| {
                     component_tile
                         .resolution_tiles()
-                        .map(|resolution_tile| resolution_tile.num_precincts())
+                        .map(|resolution_tile| resolution_tile.precinct_count())
                         .collect::<Vec<_>>()
                 })
                 .collect();
@@ -1085,15 +1057,11 @@ mod tests {
             ..DecodeSettings::default()
         };
         with_tile_and_header(&codestream, &half, |tile, header| {
-            assert_eq!(header.skipped_resolution_levels, 1);
+            assert_eq!(header.omitted_resolutions, 1);
             assert_eq!(count(tile).unwrap().sub_band_precincts, 4 << 26);
-            assert!(select_whole_image_precincts(
-                tile,
-                header,
-                &DecompositionStorage::default(),
-                0,
-            )
-            .is_err());
+            assert!(
+                select_whole_image_precincts(tile, header, &TileRecords::default(), 0,).is_err()
+            );
         });
     }
 
@@ -1142,21 +1110,21 @@ mod tests {
                 .expect("encode fixture");
                 let image = Image::new(&bytes, &DecodeSettings::default()).expect("parse fixture");
                 let tiles = crate::j2c::tile::parse(
-                    &mut crate::reader::BitReader::new(image.codestream),
-                    &image.header,
+                    &mut crate::reader::BitCursor::new(image.tile_part_bytes),
+                    &image.main_header,
                     0,
                 )
                 .expect("parse tile");
                 let tile = &tiles[0];
                 let counts = count(tile).unwrap();
-                let mut storage = DecompositionStorage::default();
+                let mut records = TileRecords::default();
                 let mut budget = DecodeAllocationBudget::from_live_bytes(0).unwrap();
-                build_skeleton(tile, &counts, &mut storage, &mut budget).unwrap();
+                build_skeleton(tile, &counts, &mut records, &mut budget).unwrap();
                 let plan = RoiPlan::build(
                     tile,
-                    &image.header,
-                    &storage,
-                    OutputRegion::from_tuple(roi),
+                    &image.main_header,
+                    &records,
+                    WantedOutput::from_tuple(roi),
                     &mut budget,
                 )
                 .unwrap()
@@ -1165,11 +1133,11 @@ mod tests {
                 let cap = live + selection_owned_bytes(&counts).unwrap();
                 let mut exact =
                     DecodeAllocationBudget::from_live_bytes_with_cap(live, cap).unwrap();
-                let selection = select(tile, &storage, &plan, &counts, &mut exact, 0)
+                let selection = select(tile, &records, &plan, &counts, &mut exact, 0)
                     .expect("dense selection fits the existing cap");
                 assert_eq!(exact.live_bytes(), cap);
                 assert_eq!(selection.owned_bytes(), cap - live);
-                for packet in progression_iterator(tile, 0).unwrap() {
+                for packet in PacketPlan::new(tile, 0).unwrap().packets().unwrap() {
                     assert_eq!(
                         selection.record_offset(&packet),
                         usize::try_from(packet.precinct).ok()
@@ -1178,7 +1146,7 @@ mod tests {
                 let mut short =
                     DecodeAllocationBudget::from_live_bytes_with_cap(live, cap - 1).unwrap();
                 assert!(matches!(
-                    select(tile, &storage, &plan, &counts, &mut short, 0),
+                    select(tile, &records, &plan, &counts, &mut short, 0),
                     Err(crate::DecodeError::Validation(
                         ValidationError::ImageTooLarge
                     ))

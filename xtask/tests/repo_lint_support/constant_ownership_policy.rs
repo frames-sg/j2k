@@ -51,7 +51,7 @@ const OWNED_LITERALS: &[(&str, &[&str])] = &[
     // The sYCC colour space (JP2 `colr`) uses the exact BT.601 matrix, a
     // different contract from the ICT, so it has its own owner.
     (
-        "crates/j2k-native/src/color/sycc.rs",
+        "crates/j2k-native/src/color/convert/kernels/sycc.rs",
         &["0.344136", "0.714136"],
     ),
     // Derived Q14/Q15 forms of the YCbCr matrix (see DERIVED_FORM_PATHS).
@@ -64,7 +64,7 @@ const OWNED_LITERALS: &[(&str, &[&str])] = &[
 /// Paths that may spell an owned literal under another contract, with the
 /// literals and the reason. Review each addition; none of these is a copy.
 const SHARED_DIGIT_SITES: &[(&str, &[&str], &str)] = &[(
-    "crates/j2k-native/src/color/sycc.rs",
+    "crates/j2k-native/src/color/convert/kernels/sycc.rs",
     &["1.402", "1.772"],
     "the exact BT.601 sYCC matrix shares these two digits strings with the ICT",
 )];

@@ -10,7 +10,7 @@ use crate::color::{
 };
 use crate::error::Result;
 use crate::image::allocation::DecodeOwnerBudget;
-use crate::j2c::ComponentData;
+use crate::j2c::DecodedComponentPlane;
 use crate::try_reserve_decode_elements;
 
 fn bit_capacity_bytes(capacity_bits: usize) -> usize {
@@ -25,7 +25,7 @@ pub(in crate::image) struct NativeOutputBudget {
 impl NativeOutputBudget {
     pub(in crate::image) fn for_decoded_channels(
         retained_image_bytes: usize,
-        components: &[ComponentData],
+        components: &[DecodedComponentPlane],
         component_owner_capacity: usize,
     ) -> Result<Self> {
         Ok(Self {
@@ -51,21 +51,21 @@ impl NativeOutputBudget {
         let mut budget = Self::for_output();
         budget.include_elements::<NativeComponentPlane>(packed.planes.capacity())?;
         for plane in &packed.planes {
-            budget.include_elements::<u8>(plane.data.capacity())?;
+            budget.include_elements::<u8>(plane.bytes.capacity())?;
         }
-        budget.include_color_space(&packed.color_space)
+        budget.include_color_space(&packed.colour_space)
     }
 
     pub(in crate::image) fn validate_borrowed_pack(
         retained_image_bytes: usize,
-        components: &[ComponentData],
+        components: &[DecodedComponentPlane],
         component_owner_capacity: usize,
         packed: &DecodedComponents<'_>,
     ) -> Result<usize> {
         let mut peak_budget =
             Self::for_decoded_channels(retained_image_bytes, components, component_owner_capacity)?;
         peak_budget.include_elements::<ComponentPlane<'_>>(packed.planes.capacity())?;
-        peak_budget.include_color_space(&packed.color_space)?;
+        peak_budget.include_color_space(&packed.colour_space)?;
 
         // The source Image and its original color profile can be dropped after
         // this handoff. The decoded channel owners cannot: every returned plane
@@ -73,13 +73,13 @@ impl NativeOutputBudget {
         // retained baseline alongside the output metadata's actual capacities.
         let mut live_budget = Self::for_decoded_channels(0, components, component_owner_capacity)?;
         live_budget.include_elements::<ComponentPlane<'_>>(packed.planes.capacity())?;
-        live_budget.include_color_space(&packed.color_space)?;
+        live_budget.include_color_space(&packed.colour_space)?;
         Ok(live_budget.allocation.bytes())
     }
 
     pub(in crate::image) fn validate_raw_pack(
         retained_image_bytes: usize,
-        components: &[ComponentData],
+        components: &[DecodedComponentPlane],
         component_owner_capacity: usize,
         packed: &RawBitmap,
     ) -> Result<()> {
@@ -91,7 +91,7 @@ impl NativeOutputBudget {
 
     pub(in crate::image) fn validate_bitmap_pack(
         retained_image_bytes: usize,
-        components: &[ComponentData],
+        components: &[DecodedComponentPlane],
         component_owner_capacity: usize,
         packed: &Bitmap,
     ) -> Result<()> {

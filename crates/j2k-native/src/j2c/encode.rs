@@ -1,9 +1,7 @@
-//! Top-level JPEG 2000 encode orchestration.
+//! The encoder: component transform, wavelet transform, quantization, block
+//! coding and packets, in this order.
 //!
-//! Coordinates the full encoding pipeline:
-//!   pixels → MCT → DWT → quantize → EBCOT T1 → T2 → codestream
-//!
-//! Supports both lossless (5-3 reversible) and lossy (9-7 irreversible) encoding.
+//! The 5/3 wavelet makes it lossless, the 9/7 wavelet lossy.
 
 use alloc::vec::Vec;
 use core::cmp::Ordering;
@@ -11,16 +9,17 @@ use core::ops::Range;
 use j2k_types::encode_geometry::maximum_decomposition_levels;
 
 use super::bitplane_encode;
-use super::build::SubBandType;
+use super::build::SubBandKind;
 use super::codestream::CodeBlockStyle;
-use super::codestream_write::{self, BlockCodingMode, EncodeComponentSampleInfo, EncodeParams};
-use super::fdwt::{self, DwtDecomposition};
+use super::codestream_write::{self, CodestreamHeaderValues};
+use super::fdwt::{self, SeparateSubBands};
 use super::forward_mct;
 use super::ht_block_encode;
-use super::packet_encode::{self, CodeBlockPacketData, ResolutionPacket, SubbandPrecinct};
+use super::packet_encode::{self, PacketCodeBlock, PacketContents, PacketSubBand};
 #[doc(hidden)]
 pub use super::quantize::irreversible_quantization_step_for_subband;
-use super::quantize::{self, QuantStepSize};
+use super::quantize::{self, ComputedStepSize};
+use crate::measures::{BlockCoder, HtSegmentLengths, SampleFormat};
 use crate::profile;
 pub(crate) use crate::J2kSubBandType;
 use crate::{
@@ -53,13 +52,13 @@ use super::MAX_F32_PLANE_PRECISION;
 fn reversible_encode_needs_integers(
     bit_depth: u8,
     reversible: bool,
-    component_sample_info: &[EncodeComponentSampleInfo],
+    component_sample_info: &[SampleFormat],
 ) -> bool {
     reversible
         && (super::reversible_coding_needs_integers(bit_depth)
             || component_sample_info
                 .iter()
-                .any(|info| super::reversible_coding_needs_integers(info.bit_depth)))
+                .any(|info| super::reversible_coding_needs_integers(info.bits)))
 }
 const MAX_PART1_SAMPLE_BIT_DEPTH: u8 = j2k_types::MAX_JPEG2000_PART1_SAMPLE_BIT_DEPTH;
 use j2k_types::{
@@ -104,9 +103,7 @@ mod resident_contract;
 #[doc(hidden)]
 pub use self::resident_contract::ResidentHtj2kEncodeError;
 mod exact;
-use self::exact::{
-    forward_rct_i64, validate_htj2k_codestream, validate_reversible_i64_encode_options,
-};
+use self::exact::{validate_htj2k_codestream, validate_reversible_i64_encode_options};
 mod magnitude;
 mod multitile;
 mod tile_grid;
@@ -185,7 +182,7 @@ use self::single_tile::ownership::{cpu_dwt_transient_bytes, dwt_decompositions_r
 #[doc(hidden)]
 pub use self::single_tile::IrreversibleScaleEncoder;
 use self::single_tile::{
-    encode_impl, encode_precomputed_53_single_tile, encode_precomputed_97_single_tile,
+    encode_as_one_tile, encode_precomputed_53_single_tile, encode_precomputed_97_single_tile,
     encode_resident_impl,
 };
 mod subband;
@@ -218,19 +215,14 @@ use self::typed_i64::encode_typed_component_planes_53_i64;
 mod typed_components;
 use self::typed_components::encode_typed_component_planes_53_for_session;
 
-/// Encode pixel data into a JPEG 2000 codestream.
+/// Encode an image as a Part 1 codestream.
 ///
-/// # Arguments
-/// * `pixels` — Raw pixel data. For 8-bit: one byte per sample. For >8-bit: two bytes per sample (little-endian u16).
-/// * `width` — Image width in pixels.
-/// * `height` — Image height in pixels.
-/// * `num_components` — Number of components (1 for grayscale, 3 for RGB).
-/// * `bit_depth` — Bits per sample (e.g., 8, 12, 16).
-/// * `signed` — Whether samples are signed.
-/// * `options` — Encoding parameters.
+/// `pixels` has the samples of `width` x `height` pixels, row by row and with
+/// the `num_components` samples of a pixel next to each other. A sample has
+/// `bit_depth` bits in as many bytes as they need, the lowest first, and is in
+/// two's complement if `signed`.
 ///
-/// # Returns
-/// The encoded JPEG 2000 codestream bytes (`.j2c` format).
+/// The result has no JP2 file around it.
 ///
 /// # Errors
 ///
@@ -366,7 +358,10 @@ pub fn encode_htj2k_with_qfactor_and_accelerator(
         options,
         qfactor,
     )?;
-    let component_sample_info = [EncodeComponentSampleInfo { bit_depth, signed }; 3];
+    let component_sample_info = [SampleFormat {
+        bits: bit_depth,
+        signed,
+    }; 3];
     encode_with_accelerator_and_component_sample_info_for_session(
         pixels,
         width,
@@ -409,7 +404,7 @@ fn validate_openhtj2k_qfactor_request(
     Ok(())
 }
 
-/// Encode pixel data into a JPEG 2000 codestream using optional encode-stage hooks.
+/// [`encode`] with hooks that may take over some stages.
 ///
 /// Stage hooks may accelerate forward RCT, forward 5/3 DWT, Tier-1 code-block
 /// encode, and packetization. Returning fallback from a hook preserves the CPU
@@ -453,7 +448,7 @@ pub fn encode_resident_htj2k_with_accelerator(
     options: &EncodeOptions,
     accelerator: &mut impl J2kEncodeStageAccelerator,
 ) -> Result<Vec<u8>, ResidentHtj2kEncodeError> {
-    encode_resident_impl(input, options, block_coding_mode(options), accelerator)
+    encode_resident_impl(input, options, block_coder_for(options), accelerator)
 }
 
 #[expect(
@@ -468,11 +463,11 @@ fn encode_with_accelerator_and_component_sample_info_for_session(
     bit_depth: u8,
     signed: bool,
     options: &EncodeOptions,
-    component_sample_info: &[EncodeComponentSampleInfo],
+    component_sample_info: &[SampleFormat],
     session: &NativeEncodeSession<'_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
 ) -> crate::EncodeResult<Vec<u8>> {
-    let block_coding_mode = block_coding_mode(options);
+    let block_coding_mode = block_coder_for(options);
     encode_with_accelerator_and_mode_for_session(
         pixels,
         width,
@@ -500,12 +495,12 @@ fn encode_with_accelerator_and_mode_for_session(
     bit_depth: u8,
     signed: bool,
     options: &EncodeOptions,
-    component_sample_info: &[EncodeComponentSampleInfo],
-    block_coding_mode: BlockCodingMode,
+    component_sample_info: &[SampleFormat],
+    block_coding_mode: BlockCoder,
     session: &NativeEncodeSession<'_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
 ) -> crate::EncodeResult<Vec<u8>> {
-    let codestream = encode_impl(
+    let codestream = encode_as_one_tile(
         pixels,
         width,
         height,
@@ -533,7 +528,7 @@ fn encode_with_accelerator_and_mode_for_session(
     )
 }
 
-/// Encode pixel data into a JPEG 2000 codestream with rectangular ROI maxshift.
+/// [`encode`] with rectangles that get their quality before the rest (maxshift).
 ///
 /// This uses the normal native encoder pipeline. Non-empty `roi_regions`
 /// produce RGN markers and shift selected quantized coefficients before
@@ -591,8 +586,8 @@ pub fn encode_with_accelerator_and_roi_regions(
     accelerator: &mut impl J2kEncodeStageAccelerator,
 ) -> crate::EncodeResult<Vec<u8>> {
     let session = NativeEncodeSession::try_for_options(NativeEncodeRetainedInput::none(), options)?;
-    let block_coding_mode = block_coding_mode(options);
-    let codestream = encode_impl(
+    let block_coding_mode = block_coder_for(options);
+    let codestream = encode_as_one_tile(
         pixels,
         width,
         height,
@@ -632,9 +627,9 @@ fn finish_encoded_codestream(
     bit_depth: u8,
     signed: bool,
     options: &EncodeOptions,
-    block_coding_mode: BlockCodingMode,
+    block_coding_mode: BlockCoder,
 ) -> crate::EncodeResult<Vec<u8>> {
-    if block_coding_mode == BlockCodingMode::HighThroughput
+    if block_coding_mode == BlockCoder::HighThroughput
         && options.validate_high_throughput_codestream
     {
         validate_htj2k_codestream(
@@ -652,9 +647,9 @@ fn finish_encoded_codestream(
     Ok(codestream)
 }
 
-/// Encode pixel data into an HTJ2K codestream.
+/// Encode an image as an HTJ2K codestream. The arguments are those of [`encode`].
 ///
-/// Lossless HTJ2K output is self-validated before it is returned.
+/// A lossless result is decoded and compared before it is returned.
 ///
 /// # Errors
 ///
@@ -682,7 +677,7 @@ pub fn encode_htj2k(
             signed,
             options,
             &[],
-            BlockCodingMode::HighThroughput,
+            BlockCoder::HighThroughput,
             &session,
             &mut accelerator,
         )
@@ -775,19 +770,19 @@ pub fn encode_typed_component_planes_53(
 /// Encode precomputed reversible 5/3 wavelet coefficients into a classic
 /// JPEG 2000 Part 1 codestream.
 ///
-fn block_coding_mode(options: &EncodeOptions) -> BlockCodingMode {
+fn block_coder_for(options: &EncodeOptions) -> BlockCoder {
     if options.use_ht_block_coding {
-        BlockCodingMode::HighThroughput
+        BlockCoder::HighThroughput
     } else {
-        BlockCodingMode::Classic
+        BlockCoder::Part1
     }
 }
 
 fn ht_target_coding_passes_for_options(
     options: &EncodeOptions,
-    block_coding_mode: BlockCodingMode,
+    block_coding_mode: BlockCoder,
 ) -> u8 {
-    if block_coding_mode == BlockCodingMode::HighThroughput
+    if block_coding_mode == BlockCoder::HighThroughput
         && !options.reversible
         && options.num_layers > 1
     {
@@ -893,15 +888,15 @@ struct PreparedEncodeSubband {
     code_blocks: Vec<PreparedEncodeCodeBlock>,
     preencoded_ht_code_blocks: Option<Vec<EncodedHtJ2kCodeBlock>>,
     preencoded_ht_maximum_cleanup_magnitude: Option<u64>,
-    num_cbs_x: u32,
-    num_cbs_y: u32,
+    blocks_across: u32,
+    blocks_down: u32,
     code_block_width: u32,
     code_block_height: u32,
     width: u32,
     height: u32,
-    sub_band_type: SubBandType,
+    sub_band_kind: SubBandKind,
     total_bitplanes: u8,
-    block_coding_mode: BlockCodingMode,
+    block_coding_mode: BlockCoder,
     ht_target_coding_passes: u8,
 }
 
@@ -912,18 +907,18 @@ struct PreparedResolutionPacket {
     subbands: Vec<PreparedEncodeSubband>,
 }
 
-struct PreparedCompactCodeBlock<'a> {
-    data: &'a [u8],
-    cleanup_length: u32,
-    refinement_length: u32,
-    num_coding_passes: u8,
-    num_zero_bitplanes: u8,
+/// An HT code-block that was encoded elsewhere, for example on a GPU.
+struct BorrowedHtBlock<'a> {
+    bytes: &'a [u8],
+    ht_lengths: HtSegmentLengths,
+    pass_count: u8,
+    zero_bit_planes: u8,
 }
 
 struct PreparedCompactSubband<'a> {
-    code_blocks: Vec<PreparedCompactCodeBlock<'a>>,
-    num_cbs_x: u32,
-    num_cbs_y: u32,
+    code_blocks: Vec<BorrowedHtBlock<'a>>,
+    blocks_across: u32,
+    blocks_down: u32,
 }
 
 struct PreparedCompactResolutionPacket<'a> {

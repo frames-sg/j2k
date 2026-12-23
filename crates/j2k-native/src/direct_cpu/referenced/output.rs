@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::direct_cpu::plan_view::ReferencedPlanView;
-use crate::error::{bail, DecodingError, Result};
+use crate::error::{DecodingError, Result};
 use crate::J2kReferencedTilePlan;
 
 use super::super::{DirectComponentPlane, J2kDirectCpuScratch};
@@ -77,11 +77,11 @@ pub(in crate::direct_cpu) fn decoded_components<'scratch>(
     let bit_depths = output_bit_depths(first, component_count, dimensions)?;
     for tile in rest {
         if output_bit_depths(tile, component_count, dimensions)? != bit_depths {
-            bail!(DecodingError::CodeBlockDecodeFailure);
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
     }
     if scratch.component_planes.len() < component_count {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     let mut planes = [None, None, None, None];
     for component in 0..component_count {
@@ -129,7 +129,7 @@ fn decoded_plane(
     if (plane.width, plane.height) != dimensions
         || plane.samples.len() != super::super::checked_area(dimensions.0, dimensions.1)?
     {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     Ok(J2kDirectDecodedPlane {
         dimensions,

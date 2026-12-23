@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::error::{bail, DecodingError, Result};
+use crate::error::{DecodingError, Result};
 use crate::{
     J2kDirectGrayscalePlan, J2kDirectGrayscaleStep, J2kReferencedClassicPlan,
     J2kReferencedHtj2kPlan,
@@ -97,7 +97,7 @@ pub(super) fn prepare_entropy_bands(
     scratch: &mut J2kDirectCpuScratch,
 ) -> Result<()> {
     if scratch.component_band_sets.len() < components.len() {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     for (component_index, component) in components.iter().enumerate() {
         let bands = &mut scratch.component_band_sets[component_index];
@@ -120,7 +120,7 @@ pub(super) fn prepare_entropy_bands(
                 )),
                 (StagedDirectRoute::Classic, J2kDirectGrayscaleStep::HtSubBand(_))
                 | (StagedDirectRoute::Htj2k, J2kDirectGrayscaleStep::ClassicSubBand(_)) => {
-                    bail!(DecodingError::CodeBlockDecodeFailure)
+                    return Err(DecodingError::CodeBlockDecodeFailure.into())
                 }
                 (_, J2kDirectGrayscaleStep::Idwt(_) | J2kDirectGrayscaleStep::Store(_)) => None,
             };

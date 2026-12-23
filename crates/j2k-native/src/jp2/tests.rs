@@ -3,12 +3,13 @@
 use alloc::{vec, vec::Vec};
 use core::mem::size_of;
 
-use super::cdef::ChannelType;
-use super::cmap::{ComponentMappingEntry, ComponentMappingType};
-use super::colr::{ColorSpace as NativeColorSpace, ColorSpecificationBox};
+use super::cdef::ChannelKind;
+use super::cmap::{ChannelMapping, MappingKind};
+use super::colr::{ColourSpace as NativeColorSpace, KeptColourSpecification};
 use super::container::{implicit_mapping_budget, parse_jp2_header_box};
 use super::metadata::{public_metadata_from_boxes, Jp2ColorSpec};
-use super::{inspect_jp2_container, ComponentDescriptor, ImageBoxes, Jp2FileKind};
+use super::{inspect_jp2_container, Jp2BoxContents, Jp2FileKind};
+use crate::headers::BitDepth;
 use crate::{encode_htj2k, DecodeSettings, EncodeOptions, Image};
 
 #[test]
@@ -101,43 +102,46 @@ fn a_cap_that_declares_part_15_makes_the_codestream_htj2k() {
 
 #[test]
 fn repeated_metadata_boxes_replace_old_owners_without_losing_accounting() {
-    let mut header = required_header_prefix(&[1, 0, 0, 0, 0, 0, 17]);
-    push_child(&mut header, *b"bpcc", &[7]);
-    push_child(&mut header, *b"bpcc", &[0x87]);
-    push_child(&mut header, *b"pclr", &palette_payload(7));
-    push_child(&mut header, *b"pclr", &palette_payload(9));
-    push_child(&mut header, *b"cdef", &cdef_payload(0));
-    push_child(&mut header, *b"cdef", &cdef_payload(1));
-    push_child(&mut header, *b"cmap", &[0, 0, 0, 0]);
-    push_child(&mut header, *b"cmap", &[0, 0, 1, 0]);
+    let mut main_header = required_header_prefix(&[1, 0, 0, 0, 0, 0, 17]);
+    push_child(&mut main_header, *b"bpcc", &[7]);
+    push_child(&mut main_header, *b"bpcc", &[0x87]);
+    push_child(&mut main_header, *b"pclr", &palette_payload(7));
+    push_child(&mut main_header, *b"pclr", &palette_payload(9));
+    push_child(&mut main_header, *b"cdef", &cdef_payload(0));
+    push_child(&mut main_header, *b"cdef", &cdef_payload(1));
+    push_child(&mut main_header, *b"cmap", &[0, 0, 0, 0]);
+    push_child(&mut main_header, *b"cmap", &[0, 0, 1, 0]);
 
-    let boxes = parse_jp2_header_box(&header, true, 0).expect("repeated metadata parses");
+    let boxes = parse_jp2_header_box(&main_header, true, 0).expect("repeated metadata parses");
     assert_eq!(
         boxes.bits_per_component,
-        [ComponentDescriptor {
-            bit_depth: 8,
+        [BitDepth {
+            bits: 8,
             signed: true,
         }]
     );
     assert_eq!(
-        boxes.palette.as_ref().and_then(|palette| palette.map(0, 0)),
+        boxes
+            .palette
+            .as_ref()
+            .and_then(|palette| palette.value(0, 0)),
         Some(9)
     );
     assert!(matches!(
         boxes
-            .channel_definition
+            .channel_definitions
             .as_ref()
-            .and_then(|box_| box_.channel_definitions.first())
-            .map(|definition| definition.channel_type),
-        Some(ChannelType::Opacity)
+            .and_then(|box_| box_.definitions.first())
+            .map(|definition| definition.kind),
+        Some(ChannelKind::Opacity)
     ));
     assert!(matches!(
         boxes
             .component_mapping
             .as_ref()
-            .and_then(|box_| box_.entries.first())
-            .map(|entry| entry.mapping_type),
-        Some(ComponentMappingType::Palette { column: 0 })
+            .and_then(|box_| box_.mappings.first())
+            .map(|entry| (entry.kind, entry.palette_column)),
+        Some((MappingKind::Palette, 0))
     ));
 
     let expected = shallow_allocated_bytes(&boxes);
@@ -149,22 +153,25 @@ fn repeated_metadata_boxes_replace_old_owners_without_losing_accounting() {
 
 #[test]
 fn non_strict_mid_palette_error_keeps_the_previous_complete_owner() {
-    let mut header = required_header_prefix(&[1, 0, 0, 0, 0, 0, 17]);
-    push_child(&mut header, *b"pclr", &palette_payload(7));
+    let mut main_header = required_header_prefix(&[1, 0, 0, 0, 0, 0, 17]);
+    push_child(&mut main_header, *b"pclr", &palette_payload(7));
     // Two rows and two columns are declared, but the first row is truncated.
-    push_child(&mut header, *b"pclr", &[0, 2, 2, 7, 7, 1]);
-    push_child(&mut header, *b"cmap", &[0, 0, 1, 0]);
+    push_child(&mut main_header, *b"pclr", &[0, 2, 2, 7, 7, 1]);
+    push_child(&mut main_header, *b"cmap", &[0, 0, 1, 0]);
 
-    let boxes = parse_jp2_header_box(&header, false, 0).expect("non-strict palette recovery");
+    let boxes = parse_jp2_header_box(&main_header, false, 0).expect("non-strict palette recovery");
     assert_eq!(
-        boxes.palette.as_ref().and_then(|palette| palette.map(0, 0)),
+        boxes
+            .palette
+            .as_ref()
+            .and_then(|palette| palette.value(0, 0)),
         Some(7)
     );
     assert_eq!(
         boxes
             .component_mapping
             .as_ref()
-            .map_or(0, |mapping| mapping.entries.len()),
+            .map_or(0, |mapping| mapping.mappings.len()),
         1
     );
     assert_eq!(
@@ -179,42 +186,42 @@ fn palette_columns_deeper_than_38_bits_are_rejected() {
     // range as `ihdr` and `bpcc`. Deeper columns used to reach the 8-bit
     // packer, whose `1 << depth` overflows from 64 bits up.
     for descriptor in [38_u8, 63, 71, 127, 0x80 | 63] {
-        let mut header = required_header_prefix(&[1, 0, 0, 0, 0, 0, 17]);
+        let mut main_header = required_header_prefix(&[1, 0, 0, 0, 0, 0, 17]);
         push_child(
-            &mut header,
+            &mut main_header,
             *b"pclr",
             &palette_payload_with_depth(descriptor),
         );
-        push_child(&mut header, *b"cmap", &[0, 0, 1, 0]);
+        push_child(&mut main_header, *b"cmap", &[0, 0, 1, 0]);
 
         assert!(
             matches!(
-                parse_jp2_header_box(&header, true, 0),
+                parse_jp2_header_box(&main_header, true, 0),
                 Err(crate::DecodeError::Format(crate::FormatError::InvalidBox))
             ),
             "palette depth descriptor {descriptor:#04x} must be rejected"
         );
     }
 
-    let mut header = required_header_prefix(&[1, 0, 0, 0, 0, 0, 17]);
-    push_child(&mut header, *b"pclr", &palette_payload_with_depth(37));
-    push_child(&mut header, *b"cmap", &[0, 0, 1, 0]);
-    let boxes = parse_jp2_header_box(&header, true, 0).expect("38-bit palette column parses");
+    let mut main_header = required_header_prefix(&[1, 0, 0, 0, 0, 0, 17]);
+    push_child(&mut main_header, *b"pclr", &palette_payload_with_depth(37));
+    push_child(&mut main_header, *b"cmap", &[0, 0, 1, 0]);
+    let boxes = parse_jp2_header_box(&main_header, true, 0).expect("38-bit palette column parses");
     assert_eq!(
         boxes
             .palette
             .as_ref()
-            .map(|palette| palette.columns[0].bit_depth),
+            .map(|palette| palette.column_depths[0].bits),
         Some(38)
     );
 }
 
 #[test]
 fn public_conversion_moves_icc_and_palette_payload_owners() {
-    let mut header = required_header_prefix(&[2, 0, 0, 1, 2, 3, 4]);
-    push_child(&mut header, *b"pclr", &palette_payload(11));
-    let boxes = parse_jp2_header_box(&header, true, 0).expect("metadata parses");
-    let source_icc_capacity = match &boxes.color_specifications[0].color_space {
+    let mut main_header = required_header_prefix(&[2, 0, 0, 1, 2, 3, 4]);
+    push_child(&mut main_header, *b"pclr", &palette_payload(11));
+    let boxes = parse_jp2_header_box(&main_header, true, 0).expect("metadata parses");
+    let source_icc_capacity = match &boxes.colour_specifications[0].colour_space {
         NativeColorSpace::Icc(profile) => profile.capacity(),
         _ => panic!("expected ICC profile"),
     };
@@ -234,17 +241,17 @@ fn public_conversion_moves_icc_and_palette_payload_owners() {
 
 #[test]
 fn retained_jp2_parse_baseline_covers_nested_icc_and_palette_owners() {
-    let mut header = required_header_prefix(&[2, 0, 0, 1, 2, 3, 4]);
-    push_child(&mut header, *b"pclr", &palette_payload(11));
-    let probe = parse_jp2_header_box(&header, true, 0).expect("probe JP2 metadata parses");
+    let mut main_header = required_header_prefix(&[2, 0, 0, 1, 2, 3, 4]);
+    push_child(&mut main_header, *b"pclr", &palette_payload(11));
+    let probe = parse_jp2_header_box(&main_header, true, 0).expect("probe JP2 metadata parses");
     let retained = probe.allocated_bytes().expect("probe metadata capacity");
     drop(probe);
 
     let exact_baseline = crate::DEFAULT_MAX_DECODE_BYTES - retained;
-    parse_jp2_header_box(&header, true, exact_baseline)
+    parse_jp2_header_box(&main_header, true, exact_baseline)
         .expect("nested JP2 metadata fits exact aggregate cap");
     assert!(
-        parse_jp2_header_box(&header, true, exact_baseline + 1).is_err(),
+        parse_jp2_header_box(&main_header, true, exact_baseline + 1).is_err(),
         "one byte beyond nested JP2 metadata cap must fail"
     );
 }
@@ -252,19 +259,19 @@ fn retained_jp2_parse_baseline_covers_nested_icc_and_palette_owners() {
 #[test]
 fn implicit_mapping_allocation_counts_external_baseline_at_exact_boundary() {
     let retained_container_bytes = 17;
-    let mapping_bytes = size_of::<ComponentMappingEntry>();
+    let mapping_bytes = size_of::<ChannelMapping>();
     let exact_baseline = crate::DEFAULT_MAX_DECODE_BYTES - retained_container_bytes - mapping_bytes;
     let mut exact = implicit_mapping_budget(retained_container_bytes, exact_baseline)
         .expect("implicit mapping exact baseline");
     exact
-        .try_vec::<ComponentMappingEntry>(1, "implicit JP2 component mappings")
+        .try_vec::<ChannelMapping>(1, "implicit JP2 component mappings")
         .expect("one implicit mapping fits exact aggregate cap");
     assert_eq!(exact.live_bytes(), crate::DEFAULT_MAX_DECODE_BYTES);
 
     let mut one_over = implicit_mapping_budget(retained_container_bytes, exact_baseline + 1)
         .expect("baseline alone remains under the cap");
     assert!(matches!(
-        one_over.try_vec::<ComponentMappingEntry>(1, "implicit JP2 component mappings"),
+        one_over.try_vec::<ChannelMapping>(1, "implicit JP2 component mappings"),
         Err(crate::DecodeError::AllocationTooLarge { .. })
     ));
 }
@@ -293,15 +300,15 @@ fn zero_padding_after_the_codestream_box_is_not_a_box() {
 }
 
 fn required_header_prefix(color_payload: &[u8]) -> Vec<u8> {
-    let mut header = Vec::new();
+    let mut main_header = Vec::new();
     let mut image_header = Vec::new();
     image_header.extend_from_slice(&1_u32.to_be_bytes());
     image_header.extend_from_slice(&1_u32.to_be_bytes());
     image_header.extend_from_slice(&1_u16.to_be_bytes());
     image_header.extend_from_slice(&[0xff, 7, 0, 0]);
-    push_child(&mut header, *b"ihdr", &image_header);
-    push_child(&mut header, *b"colr", color_payload);
-    header
+    push_child(&mut main_header, *b"ihdr", &image_header);
+    push_child(&mut main_header, *b"colr", color_payload);
+    main_header
 }
 
 fn wrapper_without_colr(brand: [u8; 4], cdef: Option<&[u8]>, codestream: &[u8]) -> Vec<u8> {
@@ -324,15 +331,15 @@ fn wrapper(brand: [u8; 4], colr: Option<&[u8]>, cdef: Option<&[u8]>, codestream:
     image_header.extend_from_slice(&1_u32.to_be_bytes());
     image_header.extend_from_slice(&1_u16.to_be_bytes());
     image_header.extend_from_slice(&[7, 7, 0, 0]);
-    let mut header = Vec::new();
-    push_child(&mut header, *b"ihdr", &image_header);
+    let mut main_header = Vec::new();
+    push_child(&mut main_header, *b"ihdr", &image_header);
     if let Some(colr) = colr {
-        push_child(&mut header, *b"colr", colr);
+        push_child(&mut main_header, *b"colr", colr);
     }
     if let Some(cdef) = cdef {
-        push_child(&mut header, *b"cdef", cdef);
+        push_child(&mut main_header, *b"cdef", cdef);
     }
-    push_child(&mut output, *b"jp2h", &header);
+    push_child(&mut output, *b"jp2h", &main_header);
     push_child(&mut output, *b"jp2c", codestream);
     output
 }
@@ -365,25 +372,25 @@ fn push_child(output: &mut Vec<u8>, box_type: [u8; 4], payload: &[u8]) {
     output.extend_from_slice(payload);
 }
 
-fn shallow_allocated_bytes(boxes: &ImageBoxes) -> usize {
-    let mut bytes = boxes.bits_per_component.capacity() * size_of::<ComponentDescriptor>();
-    bytes += boxes.color_specifications.capacity() * size_of::<ColorSpecificationBox>();
-    for color in &boxes.color_specifications {
-        if let NativeColorSpace::Icc(profile) = &color.color_space {
+fn shallow_allocated_bytes(boxes: &Jp2BoxContents) -> usize {
+    let mut bytes = boxes.bits_per_component.capacity() * size_of::<BitDepth>();
+    bytes += boxes.colour_specifications.capacity() * size_of::<KeptColourSpecification>();
+    for color in &boxes.colour_specifications {
+        if let NativeColorSpace::Icc(profile) = &color.colour_space {
             bytes += profile.capacity();
         }
     }
     if let Some(palette) = &boxes.palette {
-        bytes += palette.columns.capacity() * size_of::<crate::jp2::pclr::PaletteColumn>();
+        bytes += palette.column_depths.capacity() * size_of::<BitDepth>();
         bytes += palette.entries.capacity() * size_of::<Vec<u64>>();
         bytes += palette.entries.iter().map(Vec::capacity).sum::<usize>() * size_of::<u64>();
     }
     if let Some(mapping) = &boxes.component_mapping {
-        bytes += mapping.entries.capacity() * size_of::<ComponentMappingEntry>();
+        bytes += mapping.mappings.capacity() * size_of::<ChannelMapping>();
     }
-    if let Some(definition) = &boxes.channel_definition {
-        bytes += definition.channel_definitions.capacity()
-            * size_of::<crate::jp2::cdef::ChannelDefinition>();
+    if let Some(definition) = &boxes.channel_definitions {
+        bytes +=
+            definition.definitions.capacity() * size_of::<crate::jp2::cdef::ChannelDefinition>();
     }
     bytes
 }

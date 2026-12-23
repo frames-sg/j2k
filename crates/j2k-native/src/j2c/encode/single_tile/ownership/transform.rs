@@ -7,10 +7,10 @@ use alloc::vec::Vec;
 use super::super::super::allocation::{
     checked_add_bytes, checked_add_capacity as add_capacity, checked_element_bytes,
 };
-use super::super::super::DwtDecomposition;
+use super::super::super::SeparateSubBands;
 use super::super::accelerator::PreparedComponentTransforms;
 use super::super::coefficient_source::OwnedDwtComponent;
-use crate::j2c::fdwt::DwtLevel;
+use crate::j2c::fdwt::SeparateLevel;
 use crate::EncodeResult;
 
 pub(in crate::j2c::encode::single_tile) fn component_planes_retained_bytes(
@@ -30,14 +30,14 @@ pub(in crate::j2c::encode::single_tile) fn component_planes_retained_bytes(
 }
 
 pub(in crate::j2c::encode) fn dwt_decompositions_retained_bytes(
-    decompositions: &[DwtDecomposition],
+    decompositions: &[SeparateSubBands],
     outer_capacity: usize,
 ) -> EncodeResult<usize> {
     let mut bytes =
-        add_capacity::<DwtDecomposition>(0, outer_capacity, "transform DWT component owners")?;
+        add_capacity::<SeparateSubBands>(0, outer_capacity, "transform DWT component owners")?;
     for decomposition in decompositions {
         bytes = add_capacity::<f32>(bytes, decomposition.ll.capacity(), "transform LL samples")?;
-        bytes = add_capacity::<DwtLevel>(
+        bytes = add_capacity::<SeparateLevel>(
             bytes,
             decomposition.levels.capacity(),
             "transform DWT level owners",
@@ -83,7 +83,7 @@ pub(in crate::j2c::encode::single_tile) fn dwt_component_sources_retained_bytes(
 /// grid, so the larger overlap is two full planes plus level metadata.
 pub(in crate::j2c::encode) fn cpu_dwt_transient_bytes(
     sample_count: usize,
-    num_levels: u8,
+    level_count: u8,
 ) -> EncodeResult<usize> {
     let coefficient_bytes =
         checked_element_bytes::<f32>(sample_count, "CPU DWT packed coefficient samples")?;
@@ -96,7 +96,7 @@ pub(in crate::j2c::encode) fn cpu_dwt_transient_bytes(
     )?;
     checked_add_bytes(
         bytes,
-        checked_element_bytes::<DwtLevel>(usize::from(num_levels), "CPU DWT level metadata")?,
+        checked_element_bytes::<SeparateLevel>(usize::from(level_count), "CPU DWT level metadata")?,
         "CPU DWT transient owners",
     )
 }

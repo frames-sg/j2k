@@ -1,17 +1,22 @@
-//! Parsing of layers and their segments, as specified in Annex B.
+//! Reads the packets of a tile (T.800 Annex B), to find the data of each code-block.
 
 use alloc::vec::Vec;
 use core::mem::size_of;
+use core::num::NonZeroU8;
 
-use super::build::{CodeBlock, ParseScratch, Precinct, PrecinctSelection, PrecinctUse, Segment};
+use super::build::{
+    CodeBlockRecord, ParseScratch, PrecinctRecord, PrecinctSelection, PrecinctUse,
+    SegmentShareRecord,
+};
 use super::codestream::markers::{EPH, SOP};
-use super::codestream::{ComponentInfo, Header};
-use super::decode::{DecodeAllocationBudget, DecompositionStorage};
-use super::progression::{progression_iterator, ProgressionData, ProgressionIterator};
-use super::tag_tree::TagNode;
-use super::tile::{Tile, TilePartCursor};
-use crate::error::{bail, DecodeError, DecodingError, Result, ValidationError};
-use crate::reader::BitReader;
+use super::codestream::{ComponentParameters, MainHeader};
+use super::decode::{DecodeAllocationBudget, TileRecords};
+use super::progression::{Packet, PacketPlan, Packets};
+use super::tag_tree::{TagTree, TagTreeNode};
+use super::tile::{TilePartCursor, TileToDecode};
+use crate::error::{DecodeError, DecodingError, Result, ValidationError};
+use crate::reader::BitCursor;
+use crate::tiles::header::{self, CodeBlockPlace, HeaderBits, HeaderError};
 use crate::{try_reserve_decode_elements, DEFAULT_MAX_DECODE_BYTES};
 
 mod classic;
@@ -53,7 +58,7 @@ type PacketResult<T = ()> = core::result::Result<T, &'static str>;
 pub(super) enum SegmentSink<'s, 'a> {
     /// Record each segment, for a code-block the decode reads.
     Record {
-        segments: &'s mut Vec<Segment<'a>>,
+        segments: &'s mut Vec<SegmentShareRecord<'a>>,
         structural_workspace_bytes: usize,
         packet_workspace_error: &'s mut Option<DecodeError>,
     },
@@ -62,7 +67,7 @@ pub(super) enum SegmentSink<'s, 'a> {
 }
 
 impl<'a> SegmentSink<'_, 'a> {
-    fn push(&mut self, segment: Segment<'a>) -> Option<()> {
+    fn push(&mut self, segment: SegmentShareRecord<'a>) -> Option<()> {
         match self {
             Self::Record {
                 segments,
@@ -75,7 +80,7 @@ impl<'a> SegmentSink<'_, 'a> {
                 segment,
             ),
             Self::Skip(bytes) => {
-                **bytes = bytes.checked_add(usize::try_from(segment.data_length).ok()?)?;
+                **bytes = bytes.checked_add(usize::try_from(segment.byte_count).ok()?)?;
                 Some(())
             }
         }
@@ -99,13 +104,13 @@ impl PacketSkips {
     /// of each of a resolution's (at most three) sub-bands, built or borrowing
     /// scratch. Code-blocks are
     /// only skipped this way when an ROI plan leaves some out.
-    fn new(storage: &DecompositionStorage<'_>, live_bytes: usize) -> Result<Self> {
-        let capacity = if storage.roi_plan.is_some() || storage.parse_scratch.is_some() {
-            storage
+    fn new(records: &TileRecords<'_>, live_bytes: usize) -> Result<Self> {
+        let capacity = if records.region_plan.is_some() || records.parse_scratch.is_some() {
+            records
                 .precincts
                 .iter()
                 .map(|precinct| precinct.code_blocks.len())
-                .chain(storage.parse_scratch.map(|scratch| scratch.code_blocks()))
+                .chain(records.parse_scratch.map(|scratch| scratch.code_blocks()))
                 .max()
                 .unwrap_or(0)
                 .checked_mul(3)
@@ -146,38 +151,38 @@ impl PacketSkips {
 }
 
 pub(crate) fn parse<'a>(
-    tile: &Tile<'a>,
-    header: &Header<'_>,
-    storage: &mut DecompositionStorage<'a>,
+    tile: &TileToDecode<'a>,
+    main_header: &MainHeader<'_>,
+    records: &mut TileRecords<'a>,
 ) -> Result<()> {
-    parse_selected(tile, header, storage, None).map(|_| ())
+    parse_selected(tile, main_header, records, None).map(|_| ())
 }
 
 /// For each component of `tile`, how many of its resolution levels, counted
 /// from the lowest, have every packet present in a partial codestream. Reads
 /// packet headers only; no coefficients are allocated.
 pub(crate) fn complete_resolution_levels(
-    tile: &Tile<'_>,
-    header: &Header<'_>,
+    tile: &TileToDecode<'_>,
+    main_header: &MainHeader<'_>,
     live_bytes: usize,
 ) -> Result<Vec<u8>> {
     let mut levels = Vec::new();
-    try_reserve_decode_elements(&mut levels, tile.component_infos.len())?;
+    try_reserve_decode_elements(&mut levels, tile.components.len())?;
     levels.extend(
-        tile.component_infos
+        tile.components
             .iter()
-            .map(ComponentInfo::num_resolution_levels),
+            .map(ComponentParameters::resolution_levels),
     );
-    if !tile.stream_truncated {
+    if !tile.end_marker_missing {
         return Ok(levels);
     }
     let live_bytes = live_bytes
         .checked_add(levels.capacity())
         .ok_or(ValidationError::ImageTooLarge)?;
-    let mut storage = DecompositionStorage::default();
+    let mut records = TileRecords::default();
     super::build::build(
         tile,
-        &mut storage,
+        &mut records,
         live_bytes,
         false,
         super::build::BuildWorkspace::MetadataOnly,
@@ -185,8 +190,8 @@ pub(crate) fn complete_resolution_levels(
     )?;
     parse_with_walk(
         tile,
-        header,
-        &mut storage,
+        main_header,
+        &mut records,
         None,
         &mut PacketWalk {
             completeness: Some(&mut levels),
@@ -200,65 +205,66 @@ pub(crate) fn complete_resolution_levels(
 /// unused precincts are skipped or parsed only to reach later packets, and
 /// parsing stops once every required packet has been read.
 pub(crate) fn parse_selected<'a>(
-    tile: &Tile<'a>,
-    header: &Header<'_>,
-    storage: &mut DecompositionStorage<'a>,
+    tile: &TileToDecode<'a>,
+    main_header: &MainHeader<'_>,
+    records: &mut TileRecords<'a>,
     selection: Option<&PrecinctSelection>,
 ) -> Result<PacketParseStats> {
     let mut walk = PacketWalk {
         #[cfg(feature = "std")]
-        indexed: tile.packet_directory.as_deref(),
+        indexed: tile.packet_index.as_deref(),
         ..PacketWalk::default()
     };
-    parse_with_walk(tile, header, storage, selection, &mut walk)?;
+    parse_with_walk(tile, main_header, records, selection, &mut walk)?;
     Ok(walk.stats)
 }
 
 fn parse_with_walk<'a>(
-    tile: &Tile<'a>,
-    header: &Header<'_>,
-    storage: &mut DecompositionStorage<'a>,
+    tile: &TileToDecode<'a>,
+    main_header: &MainHeader<'_>,
+    records: &mut TileRecords<'a>,
     selection: Option<&PrecinctSelection>,
     walk: &mut PacketWalk<'_>,
 ) -> Result<()> {
     if selection.is_some_and(|selection| selection.required_packets() == 0) {
         return Ok(());
     }
-    let retained_live_bytes = DecodeAllocationBudget::for_storage(storage)?.live_bytes();
-    let mut progression_iterator = progression_iterator(tile, retained_live_bytes)?;
+    let retained_live_bytes = DecodeAllocationBudget::for_storage(records)?.live_bytes();
+    let mut order = PacketPlan::new(tile, retained_live_bytes)?;
+    let order_bytes = order.owned_bytes();
+    let mut packets = order.packets()?;
     let mut skips = PacketSkips::new(
-        storage,
+        records,
         retained_live_bytes
-            .checked_add(progression_iterator.owned_bytes())
+            .checked_add(order_bytes)
             .ok_or(ValidationError::ImageTooLarge)?,
     )?;
     #[cfg(feature = "std")]
     {
         skips.discard_contributions = walk.recording.is_some();
     }
-    let parse_bytes = progression_iterator
-        .owned_bytes()
+    let parse_bytes = order_bytes
         .checked_add(skips.owned_bytes())
         .ok_or(ValidationError::ImageTooLarge)?;
-    storage.structural_workspace_bytes = storage
+    records.structural_workspace_bytes = records
         .structural_workspace_bytes
         .checked_add(parse_bytes)
         .ok_or(ValidationError::ImageTooLarge)?;
     let result = parse_selected_inner(
         tile,
-        &mut progression_iterator,
+        &mut packets,
         &mut skips,
-        header,
-        storage,
+        main_header,
+        records,
         selection,
         walk,
     )
     .and_then(|remaining_required| {
-        if tile.stream_truncated {
+        if tile.end_marker_missing {
             finish_partial_walk(
                 tile,
-                header,
-                &mut progression_iterator,
+                main_header,
+                &mut packets,
                 selection.is_some(),
                 remaining_required,
                 walk,
@@ -269,7 +275,7 @@ fn parse_with_walk<'a>(
     });
     #[cfg(feature = "std")]
     let result = result.and_then(|()| {
-        if walk.recording.is_some() && progression_iterator.next().is_some() {
+        if walk.recording.is_some() && packets.next().is_some() {
             return Err(DecodingError::PacketParseFailure(
                 "packet directory has incomplete progression coverage",
             )
@@ -277,7 +283,7 @@ fn parse_with_walk<'a>(
         }
         Ok(())
     });
-    storage.structural_workspace_bytes = storage
+    records.structural_workspace_bytes = records
         .structural_workspace_bytes
         .checked_sub(parse_bytes)
         .ok_or(ValidationError::ImageTooLarge)?;
@@ -285,21 +291,21 @@ fn parse_with_walk<'a>(
 }
 
 fn parse_selected_inner<'a>(
-    tile: &Tile<'a>,
-    progression_iterator: &mut ProgressionIterator<'_>,
+    tile: &TileToDecode<'a>,
+    packets: &mut Packets<'_>,
     skips: &mut PacketSkips,
-    header: &Header<'_>,
-    storage: &mut DecompositionStorage<'a>,
+    main_header: &MainHeader<'_>,
+    records: &mut TileRecords<'a>,
     selection: Option<&PrecinctSelection>,
     walk: &mut PacketWalk<'_>,
 ) -> Result<usize> {
-    let mut relevance = selection.map(|selection| PacketRelevance::new(selection, storage));
+    let mut relevance = selection.map(|selection| PacketRelevance::new(selection, records));
     let result = parse_tile_parts(
         tile,
-        progression_iterator,
+        packets,
         skips,
-        header,
-        storage,
+        main_header,
+        records,
         relevance.as_mut(),
         walk,
     );
@@ -307,7 +313,7 @@ fn parse_selected_inner<'a>(
         .as_ref()
         .map_or(0, |relevance| relevance.remaining_packets);
     if let Some(mut scratch) = relevance.and_then(|relevance| relevance.scratch) {
-        scratch.give_all_back(&mut storage.precincts);
+        scratch.give_all_back(&mut records.precincts);
     }
     result.map(|()| remaining_required)
 }
@@ -317,9 +323,9 @@ fn parse_selected_inner<'a>(
 /// completeness scan records them; a decode fails if it needs one: one of
 /// the resolutions it keeps or, for a region, a packet its plan requires.
 fn finish_partial_walk(
-    tile: &Tile<'_>,
-    header: &Header<'_>,
-    progression_iterator: &mut ProgressionIterator<'_>,
+    tile: &TileToDecode<'_>,
+    main_header: &MainHeader<'_>,
+    packets: &mut Packets<'_>,
     selection: bool,
     remaining_required: usize,
     walk: &mut PacketWalk<'_>,
@@ -333,7 +339,7 @@ fn finish_partial_walk(
         if let Some((component, resolution)) = walk.in_flight {
             lower(component, resolution);
         }
-        for (index, packet) in progression_iterator.by_ref().enumerate() {
+        for (index, packet) in packets.by_ref().enumerate() {
             if index.is_multiple_of(4096) {
                 tile.check_cancelled()?;
             }
@@ -343,50 +349,50 @@ fn finish_partial_walk(
     }
     if selection {
         if remaining_required > 0 {
-            bail!(DecodingError::IncompleteCodestream);
+            return Err(DecodingError::IncompleteCodestream.into());
         }
         return Ok(());
     }
     let needed = |component: u16, resolution: u8| {
-        tile.component_infos
+        tile.components
             .get(usize::from(component))
             .is_none_or(|info| {
                 resolution
                     < info
-                        .num_resolution_levels()
-                        .saturating_sub(header.skipped_resolution_levels)
+                        .resolution_levels()
+                        .saturating_sub(main_header.omitted_resolutions)
             })
     };
     if walk
         .in_flight
         .is_some_and(|(component, resolution)| needed(component, resolution))
     {
-        bail!(DecodingError::IncompleteCodestream);
+        return Err(DecodingError::IncompleteCodestream.into());
     }
-    for (index, packet) in progression_iterator.by_ref().enumerate() {
+    for (index, packet) in packets.by_ref().enumerate() {
         if index.is_multiple_of(4096) {
             tile.check_cancelled()?;
         }
         if needed(packet.component, packet.resolution) {
-            bail!(DecodingError::IncompleteCodestream);
+            return Err(DecodingError::IncompleteCodestream.into());
         }
     }
     Ok(())
 }
 
 fn parse_tile_parts<'a>(
-    tile: &Tile<'a>,
-    progression_iterator: &mut ProgressionIterator<'_>,
+    tile: &TileToDecode<'a>,
+    packets: &mut Packets<'_>,
     skips: &mut PacketSkips,
-    header: &Header<'_>,
-    storage: &mut DecompositionStorage<'a>,
+    main_header: &MainHeader<'_>,
+    records: &mut TileRecords<'a>,
     mut relevance: Option<&mut PacketRelevance<'_>>,
     walk: &mut PacketWalk<'_>,
 ) -> Result<()> {
     #[cfg(feature = "std")]
-    let strict = header.strict || walk.recording.is_some();
+    let strict = main_header.damage_is_error || walk.recording.is_some();
     #[cfg(not(feature = "std"))]
-    let strict = header.strict;
+    let strict = main_header.damage_is_error;
     let last_part = tile.tile_parts.len().checked_sub(1);
     for (part_index, tile_part) in tile.tile_parts.iter().enumerate() {
         if relevance
@@ -403,10 +409,10 @@ fn parse_tile_parts<'a>(
             .and_then(|cursor| {
                 parse_inner(
                     cursor,
-                    progression_iterator,
-                    &tile.component_infos,
-                    tile.num_layers,
-                    storage,
+                    packets,
+                    &tile.components,
+                    tile.layer_count,
+                    records,
                     skips,
                     relevance.as_deref_mut(),
                     walk,
@@ -414,20 +420,20 @@ fn parse_tile_parts<'a>(
                 )
             });
         if let Some(mut cursor) = tile_part.cursor() {
-            cursor.header().check_cancelled()?;
+            cursor.header().check_stop_flag()?;
         }
-        if let Some(error) = storage.packet_workspace_error.take() {
+        if let Some(error) = records.packet_workspace_error.take() {
             return Err(error);
         }
         if let Err(context) = parsed {
-            if tile.truncated_last_part && Some(part_index) == last_part {
+            if tile.last_part_truncated && Some(part_index) == last_part {
                 // A partial codestream ends inside this tile part: the packet
                 // that failed and every one after it are missing.
-                lwarn!("partial codestream ends inside a packet: {context}");
+                log_message!(warn: "partial codestream ends inside a packet: {context}");
                 break;
             }
             if strict {
-                bail!(DecodingError::PacketParseFailure(context));
+                return Err(DecodingError::PacketParseFailure(context).into());
             }
         }
     }
@@ -450,11 +456,11 @@ struct PacketRelevance<'s> {
 }
 
 impl<'s> PacketRelevance<'s> {
-    fn new(selection: &'s PrecinctSelection, storage: &mut DecompositionStorage<'_>) -> Self {
+    fn new(selection: &'s PrecinctSelection, records: &mut TileRecords<'_>) -> Self {
         Self {
             selection,
             remaining_packets: selection.required_packets(),
-            scratch: storage.parse_scratch.take(),
+            scratch: records.parse_scratch.take(),
         }
     }
 
@@ -464,10 +470,10 @@ impl<'s> PacketRelevance<'s> {
     /// every contribution.
     fn lend_scratch(
         relevance: Option<&mut Self>,
-        packet: &ProgressionData,
+        packet: &Packet,
         precinct_offset: usize,
         sub_bands: impl Iterator<Item = usize>,
-        storage: &mut DecompositionStorage<'_>,
+        records: &mut TileRecords<'_>,
     ) -> PacketResult<bool> {
         let Some(relevance) = relevance else {
             return Ok(false);
@@ -479,7 +485,7 @@ impl<'s> PacketRelevance<'s> {
             return Ok(false);
         }
         for (slot, sub_band_idx) in sub_bands.enumerate() {
-            let precinct = storage.sub_bands[sub_band_idx]
+            let precinct = records.sub_bands[sub_band_idx]
                 .precincts
                 .start
                 .checked_add(precinct_offset)
@@ -488,10 +494,10 @@ impl<'s> PacketRelevance<'s> {
                 .lend(
                     slot,
                     precinct,
-                    packet.layer_num,
-                    &mut storage.precincts,
-                    &mut storage.code_blocks,
-                    &mut storage.tag_tree_nodes,
+                    packet.layer,
+                    &mut records.precincts,
+                    &mut records.code_blocks,
+                    &mut records.tag_tree_nodes,
                 )
                 .ok_or("parsed-only precinct cannot borrow its scratch precinct")?;
         }
@@ -501,14 +507,14 @@ impl<'s> PacketRelevance<'s> {
     /// Whether a packet must be parsed: always without a selection. A packet
     /// for a precinct the tile lacks counts as required so the parser reports
     /// it.
-    fn requires(relevance: Option<&Self>, packet: &ProgressionData) -> bool {
+    fn requires(relevance: Option<&Self>, packet: &Packet) -> bool {
         relevance.is_none_or(|relevance| {
             relevance.selection.packet_use(packet) != Some(PrecinctUse::Unused)
         })
     }
 
     /// Count one parsed packet. Returns whether it was the last required one.
-    fn record_parsed(relevance: Option<&mut Self>, packet: &ProgressionData) -> bool {
+    fn record_parsed(relevance: Option<&mut Self>, packet: &Packet) -> bool {
         relevance.is_some_and(|relevance| {
             if relevance.selection.packet_use(packet) == Some(PrecinctUse::Required) {
                 relevance.remaining_packets = relevance.remaining_packets.saturating_sub(1);
@@ -531,10 +537,10 @@ impl<'s> PacketRelevance<'s> {
 )]
 fn parse_inner<'a>(
     mut tile_part: TilePartCursor<'_, 'a>,
-    progression_iterator: &mut ProgressionIterator<'_>,
-    component_infos: &[ComponentInfo],
-    num_layers: u8,
-    storage: &mut DecompositionStorage<'a>,
+    packets: &mut Packets<'_>,
+    components: &[ComponentParameters],
+    layer_count: u8,
+    records: &mut TileRecords<'a>,
     skips: &mut PacketSkips,
     mut relevance: Option<&mut PacketRelevance<'_>>,
     walk: &mut PacketWalk<'_>,
@@ -544,29 +550,29 @@ fn parse_inner<'a>(
     // resolution, precinct): position-major progressions read all of a
     // precinct's layers in a row, so it is looked up once for them.
     let mut last_record: Option<((u16, u8, u64), usize)> = None;
-    while !tile_part.header().at_end() {
+    while !tile_part.header().all_read() {
         // The outer parser restores the typed cancellation error before any
         // lenient packet recovery; this internal error only unwinds the walk.
         tile_part
             .header()
-            .check_cancelled()
+            .check_stop_flag()
             .map_err(|_| "decode cancelled")?;
-        let Some(progression_data) = progression_iterator.next() else {
+        let Some(packet) = packets.next() else {
             // Every packet of the tile has been read. Bytes the tile-part
             // holds after them belong to no packet and are left unread, as
             // a region decode leaves the packets after its last required one.
-            lwarn!("tile-part data continues after the tile's last packet");
+            log_message!(warn: "tile-part data continues after the tile's last packet");
             return Ok(false);
         };
         let ordinal = walk.next_packet;
         walk.next_packet = ordinal.checked_add(1).ok_or("packet ordinal overflows")?;
-        walk.in_flight = Some((progression_data.component, progression_data.resolution));
+        walk.in_flight = Some((packet.component, packet.resolution));
         #[cfg(feature = "std")]
         {
             if let Some(directory) = walk.indexed {
                 if relevance.as_ref().is_some_and(|relevance| {
                     matches!(
-                        relevance.selection.packet_use(&progression_data),
+                        relevance.selection.packet_use(&packet),
                         Some(PrecinctUse::Parsed | PrecinctUse::Unused)
                     )
                 }) {
@@ -585,19 +591,20 @@ fn parse_inner<'a>(
                 }
             }
         }
-        let resolution = progression_data.resolution;
-        let precinct_index = usize::try_from(progression_data.precinct)
+        let resolution = packet.resolution;
+        let precinct_index = usize::try_from(packet.precinct)
             .map_err(|_| "packet precinct index does not fit the platform")?;
-        let component_index = usize::from(progression_data.component);
-        let component_info = component_infos
+        let component_index = usize::from(packet.component);
+        let component_parameters = components
             .get(component_index)
             .ok_or("packet progression references a missing component")?;
-        let tile_decompositions = storage
-            .tile_decompositions
+        let tile_decompositions = records
+            .tile_components
             .get_mut(component_index)
             .ok_or("packet storage has no matching component")?;
-        let sub_band_iter = tile_decompositions.sub_band_iter(resolution, &storage.decompositions);
-        let packet_required = PacketRelevance::requires(relevance.as_deref(), &progression_data);
+        let sub_band_iter =
+            tile_decompositions.sub_bands_added(resolution, &records.decomposition_levels);
+        let packet_required = PacketRelevance::requires(relevance.as_deref(), &packet);
         // When PLT lengths cover every packet of the tile, an unneeded packet
         // is skipped without parsing its header. Otherwise it is parsed to
         // find where the next one starts. Skipping is decided for the whole
@@ -613,15 +620,15 @@ fn parse_inner<'a>(
             // skipped with this one, up to the end of the tile-part.
             #[cfg(feature = "std")]
             let layers = if walk.recording.is_none() {
-                progression_iterator.remaining_precinct_layers()
+                packets.layers_left()
             } else {
                 0
             };
             #[cfg(not(feature = "std"))]
-            let layers = progression_iterator.remaining_precinct_layers();
+            let layers = packets.layers_left();
             // A packet header takes a byte at least, and its EPH marker two
             // more where the coding style requires one.
-            let min_length = if component_info.coding_style.flags.uses_eph_marker() {
+            let min_length = if component_parameters.coding.style.end_of_packet_header() {
                 3
             } else {
                 1
@@ -634,7 +641,7 @@ fn parse_inner<'a>(
             } else {
                 skipped
             };
-            progression_iterator.skip_precinct_layers(further);
+            packets.skip_layers(further);
             walk.next_packet = walk
                 .next_packet
                 .checked_add(further)
@@ -650,18 +657,14 @@ fn parse_inner<'a>(
         // precinct records. A region decode keeps none for unused
         // precincts. A packet for a precinct without a record gets an offset
         // past them all, so it fails below as one for a missing precinct.
-        let key = (
-            progression_data.component,
-            progression_data.resolution,
-            progression_data.precinct,
-        );
+        let key = (packet.component, packet.resolution, packet.precinct);
         let precinct_offset = match last_record {
             Some((last, offset)) if last == key => offset,
             _ => {
                 let offset = relevance
                     .as_deref()
                     .map_or(Some(precinct_index), |relevance| {
-                        relevance.selection.record_offset(&progression_data)
+                        relevance.selection.record_offset(&packet)
                     })
                     .unwrap_or(usize::MAX);
                 last_record = Some((key, offset));
@@ -672,7 +675,7 @@ fn parse_inner<'a>(
         let packet_start = tile_part.packet_start_offset();
         let body_reader = tile_part.body();
 
-        if component_info.coding_style.flags.may_use_sop_markers()
+        if component_parameters.coding.style.start_of_packet()
             && body_reader.peek_marker() == Some(SOP)
         {
             parse_sop_marker(body_reader, ordinal)?;
@@ -681,44 +684,41 @@ fn parse_inner<'a>(
         let header_reader = tile_part.header();
 
         let zero_length = header_reader
-            .read_bits_with_stuffing(1)
+            .take_header_bits(1)
             .ok_or("packet empty/non-empty flag is truncated")?
             == 0;
 
-        // B.10.3 Zero length packet
-        // "The first bit in the packet header denotes whether the packet has a length of zero
-        // (empty packet). The value 0 indicates a zero length; no code-blocks are included in this
-        // case. The value 1 indicates a non-zero length."
+        // A packet without data has a header of a single 0 bit (B.10.3).
         skips.clear();
         // Even an empty packet starts its precinct: a precinct's first packet
         // is the one that borrows its scratch.
         let in_scratch = PacketRelevance::lend_scratch(
             relevance.as_deref_mut(),
-            &progression_data,
+            &packet,
             precinct_offset,
             sub_band_iter.clone(),
-            storage,
+            records,
         )?;
         if !zero_length {
             for sub_band in sub_band_iter.clone() {
                 resolve_segments(
                     sub_band,
-                    &progression_data,
+                    &packet,
                     precinct_offset,
                     header_reader,
-                    storage,
-                    component_info,
-                    num_layers,
+                    records,
+                    component_parameters,
+                    layer_count,
                     skips,
                 )?;
             }
         }
 
-        header_reader.align();
+        header_reader.leave_partial_byte();
 
-        if component_info.coding_style.flags.uses_eph_marker()
+        if component_parameters.coding.style.end_of_packet_header()
             && header_reader
-                .read_marker()
+                .take_marker()
                 .map_err(|_| "EPH marker is truncated")?
                 != EPH
         {
@@ -731,13 +731,13 @@ fn parse_inner<'a>(
         if !zero_length && in_scratch {
             // Every contribution was skipped: the body is just their bytes.
             body_reader
-                .skip_bytes(skips.bytes)
+                .pass_over(skips.bytes)
                 .ok_or("skipped packet body is shorter than its segment lengths")?;
         } else if !zero_length {
             let mut skipped = skips.entries.iter().peekable();
-            for sub_band_idx in sub_band_iter {
-                let sub_band = &storage.sub_bands[sub_band_idx];
-                let precinct = &storage.precincts[sub_band.precincts.clone()][precinct_offset];
+            for sub_band_index in sub_band_iter {
+                let sub_band = &records.sub_bands[sub_band_index];
+                let precinct = &records.precincts[sub_band.precincts.clone()][precinct_offset];
 
                 for code_block_idx in precinct.code_blocks.clone() {
                     // A code-block the decode doesn't read has no layers; its
@@ -746,28 +746,28 @@ fn parse_inner<'a>(
                         skipped.next_if(|&&(block, _)| block == code_block_idx)
                     {
                         body_reader
-                            .skip_bytes(bytes)
+                            .pass_over(bytes)
                             .ok_or("skipped packet body is shorter than its segment lengths")?;
                         continue;
                     }
-                    let code_block = &storage.code_blocks[code_block_idx];
+                    let code_block = &records.code_blocks[code_block_idx];
                     if code_block.layers.is_empty() {
                         continue;
                     }
-                    let required = code_block_is_read(storage, sub_band_idx, code_block);
-                    let layer = &mut storage.layers[code_block.layers.clone()]
-                        [progression_data.layer_num as usize];
+                    let required = code_block_is_read(records, sub_band_index, code_block);
+                    let layer =
+                        &mut records.layers[code_block.layers.clone()][packet.layer as usize];
 
-                    if let Some(segments) = layer.segments() {
-                        let segments = &mut storage.segments[segments.clone()];
+                    if let Some(segments) = layer.segment_shares() {
+                        let segments = &mut records.segment_shares[segments.clone()];
 
                         for segment in segments {
                             if required {
-                                segment.data = body_reader
-                                    .read_bytes(segment.data_length as usize)
+                                segment.bytes = body_reader
+                                    .take_bytes(segment.byte_count as usize)
                                     .ok_or("packet body is shorter than its segment lengths")?;
                             } else {
-                                body_reader.skip_bytes(segment.data_length as usize).ok_or(
+                                body_reader.pass_over(segment.byte_count as usize).ok_or(
                                     "skipped packet body is shorter than its segment lengths",
                                 )?;
                             }
@@ -810,7 +810,7 @@ fn parse_inner<'a>(
         }
 
         walk.in_flight = None;
-        if PacketRelevance::record_parsed(relevance.as_deref_mut(), &progression_data) {
+        if PacketRelevance::record_parsed(relevance.as_deref_mut(), &packet) {
             return Ok(true);
         }
     }
@@ -824,7 +824,7 @@ fn parse_inner<'a>(
     if !strict {
         return Err("packet length markers contain unused entries");
     }
-    if let Some(next) = progression_iterator.next() {
+    if let Some(next) = packets.next() {
         // The look-ahead took the next packet from the progression. A
         // partial codestream that ends here doesn't hold it, so it is the
         // packet the walk stopped in.
@@ -835,22 +835,22 @@ fn parse_inner<'a>(
     Ok(false)
 }
 
-fn parse_sop_marker(body_reader: &mut BitReader<'_>, packet_ordinal: usize) -> PacketResult {
+fn parse_sop_marker(body_reader: &mut BitCursor<'_>, packet_ordinal: usize) -> PacketResult {
     if body_reader
-        .read_marker()
+        .take_marker()
         .map_err(|_| "SOP marker is truncated")?
         != SOP
     {
         return Err("packet does not start with an SOP marker");
     }
     let length = body_reader
-        .read_u16()
+        .take_u16()
         .ok_or("SOP marker segment is truncated")?;
     if length != 4 {
         return Err("SOP marker segment length is not 4");
     }
     let sequence = body_reader
-        .read_u16()
+        .take_u16()
         .ok_or("SOP marker segment is truncated")?;
     let modulus = usize::from(u16::MAX) + 1;
     let expected = u16::try_from(packet_ordinal % modulus)
@@ -862,14 +862,14 @@ fn parse_sop_marker(body_reader: &mut BitReader<'_>, packet_ordinal: usize) -> P
 }
 
 fn try_push_segment_with_budget<'a>(
-    segments: &mut Vec<Segment<'a>>,
+    segments: &mut Vec<SegmentShareRecord<'a>>,
     structural_workspace_bytes: usize,
-    segment: Segment<'a>,
+    segment: SegmentShareRecord<'a>,
 ) -> Result<()> {
     let available_bytes = DEFAULT_MAX_DECODE_BYTES
         .checked_sub(structural_workspace_bytes)
         .ok_or(ValidationError::ImageTooLarge)?;
-    let max_segment_count = available_bytes / size_of::<Segment<'_>>();
+    let max_segment_count = available_bytes / size_of::<SegmentShareRecord<'_>>();
     let required_count = segments
         .len()
         .checked_add(1)
@@ -936,7 +936,7 @@ fn validate_segment_reallocation_peak(
         .checked_add(new_capacity)
         .ok_or(ValidationError::ImageTooLarge)?;
     let segment_bytes = simultaneous_capacity
-        .checked_mul(size_of::<Segment<'_>>())
+        .checked_mul(size_of::<SegmentShareRecord<'_>>())
         .ok_or(ValidationError::ImageTooLarge)?;
     let peak = structural_workspace_bytes
         .checked_add(segment_bytes)
@@ -948,10 +948,10 @@ fn validate_segment_reallocation_peak(
 }
 
 fn push_segment_or_record_error<'a>(
-    segments: &mut Vec<Segment<'a>>,
+    segments: &mut Vec<SegmentShareRecord<'a>>,
     structural_workspace_bytes: usize,
     packet_workspace_error: &mut Option<DecodeError>,
-    segment: Segment<'a>,
+    segment: SegmentShareRecord<'a>,
 ) -> Option<()> {
     match try_push_segment_with_budget(segments, structural_workspace_bytes, segment) {
         Ok(()) => Some(()),
@@ -967,180 +967,135 @@ fn push_segment_or_record_error<'a>(
     reason = "the packet, its precinct's offset among the records, and the parser state it fills stay explicit"
 )]
 fn resolve_segments(
-    sub_band_dx: usize,
-    progression_data: &ProgressionData,
+    sub_band_index: usize,
+    packet: &Packet,
     precinct_offset: usize,
-    reader: &mut BitReader<'_>,
-    storage: &mut DecompositionStorage<'_>,
-    component_info: &ComponentInfo,
-    num_layers: u8,
+    reader: &mut BitCursor<'_>,
+    records: &mut TileRecords<'_>,
+    component: &ComponentParameters,
+    layer_count: u8,
     skips: &mut PacketSkips,
 ) -> PacketResult {
-    if component_info
-        .coding_style
+    if component
+        .coding
         .parameters
         .code_block_style
-        .uses_high_throughput_block_coding()
+        .high_throughput()
     {
         ht::resolve_segments(
-            sub_band_dx,
-            progression_data,
+            sub_band_index,
+            packet,
             precinct_offset,
             reader,
-            storage,
-            component_info,
-            num_layers,
+            records,
+            component,
+            layer_count,
             skips,
         )
     } else {
         classic::resolve_segments(
-            sub_band_dx,
-            progression_data,
+            sub_band_index,
+            packet,
             precinct_offset,
             reader,
-            storage,
-            component_info,
-            num_layers,
+            records,
+            component,
+            layer_count,
             skips,
         )
     }
 }
 
-/// Whether the decode reads `code_block` of `sub_band_idx`: always without an
+/// Whether the decode reads `code_block` of `sub_band_index`: always without an
 /// ROI plan. Only these code-blocks have layer records.
 fn code_block_is_read(
-    storage: &DecompositionStorage<'_>,
-    sub_band_idx: usize,
-    code_block: &CodeBlock,
+    records: &TileRecords<'_>,
+    sub_band_index: usize,
+    code_block: &CodeBlockRecord,
 ) -> bool {
-    storage
-        .roi_plan
+    records
+        .region_plan
         .as_ref()
-        .is_none_or(|plan| plan.code_block_required(sub_band_idx, code_block.rect))
+        .is_none_or(|plan| plan.code_block_required(sub_band_index, code_block.area))
 }
 
-#[derive(Clone, Copy)]
-struct CodeBlockInclusion {
-    included: bool,
-    included_first_time: bool,
+/// What a packet header says about a code-block's place in the packet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Inclusion {
+    /// The packet has nothing for the code-block.
+    No,
+    /// The packet is the first with something for it.
+    First,
+    Again,
 }
 
-fn resolve_code_block_inclusion(
-    code_block: &mut CodeBlock,
-    precinct: &mut Precinct,
-    progression_data: &ProgressionData,
-    reader: &mut BitReader<'_>,
-    tag_tree_nodes: &mut [TagNode],
-) -> Option<CodeBlockInclusion> {
-    // B.10.4 Code-block inclusion
-    let included_first_time = !code_block.has_been_included;
-    let is_included = if code_block.has_been_included {
-        // "For code-blocks that have been included in a previous packet,
-        // a single bit is used to represent the information, where a 1
-        // means that the code-block is included in this layer and a 0 means
-        // that it is not."
-        reader.read_bits_with_stuffing(1)? == 1
-    } else {
-        // "For code-blocks that have not been previously included in any packet,
-        // this information is signalled with a separate tag tree code for each precinct
-        // as confined to a sub-band. The values in this tag tree are the number of the
-        // layer in which the current code-block is first included. Although the exact
-        // sequence of bits that represent the inclusion tag tree appears in the bit
-        // stream, only the bits needed for determining whether the code-block is
-        // included are placed in the packet header. If some of the tag tree is already
-        // known from previous code-blocks or previous layers, it is not repeated.
-        // Likewise, only as much of the tag tree as is needed to determine inclusion in
-        // the current layer is included. If a code-block is not included until a later
-        // layer, then only a partial tag tree is included at that point in the bit
-        // stream."
-        precinct.code_inclusion_tree.read(
-            code_block.x_idx,
-            code_block.y_idx,
-            reader,
-            u32::from(progression_data.layer_num) + 1,
-            tag_tree_nodes,
-        )? <= u32::from(progression_data.layer_num)
-    };
-
-    ltrace!("code-block inclusion: {}", is_included);
-
-    if !is_included {
-        return Some(CodeBlockInclusion {
-            included: false,
-            included_first_time: false,
+/// Read whether the packet includes `code_block` (B.10.4), and with the first
+/// inclusion its zero bit-planes (B.10.5).
+fn read_inclusion(
+    code_block: &mut CodeBlockRecord,
+    precinct: &mut PrecinctRecord,
+    layer: u8,
+    reader: &mut BitCursor<'_>,
+    tag_tree_nodes: &mut [TagTreeNode],
+) -> core::result::Result<Inclusion, HeaderError> {
+    if code_block.included {
+        return Ok(if header::read_included_again(reader)? {
+            Inclusion::Again
+        } else {
+            Inclusion::No
         });
     }
-
-    // B.10.5 Zero bit-plane information
-    // "If a code-block is included for the first time, the packet header contains
-    // information identifying the actual number of bit-planes used to represent
-    // coefficients from the code-block."
-    if included_first_time {
-        code_block.missing_bit_planes = u8::try_from(precinct.zero_bitplane_tree.read(
-            code_block.x_idx,
-            code_block.y_idx,
-            reader,
-            u32::MAX,
-            tag_tree_nodes,
-        )?)
-        .ok()?;
-        ltrace!(
-            "zero bit-plane information: {}",
-            code_block.missing_bit_planes
-        );
+    let place = CodeBlockPlace {
+        layer,
+        column: code_block.column,
+        row: code_block.row,
+    };
+    let mut inclusion = PlacedTree(&mut precinct.first_layer_tree, tag_tree_nodes);
+    if !header::read_first_inclusion(&mut inclusion, place, reader)? {
+        return Ok(Inclusion::No);
     }
-
-    code_block.has_been_included = true;
-
-    Some(CodeBlockInclusion {
-        included: true,
-        included_first_time,
-    })
+    let mut zero_bit_planes = PlacedTree(&mut precinct.zero_planes_tree, tag_tree_nodes);
+    code_block.zero_bit_planes = header::read_zero_bit_planes(&mut zero_bit_planes, place, reader)?;
+    code_block.included = true;
+    Ok(Inclusion::First)
 }
 
-fn decode_num_coding_passes(reader: &mut BitReader<'_>) -> Option<u8> {
-    // Table B.4, read a prefix at a time: 0 -> 1, 10 -> 2, 11xx -> 3 + xx
-    // (xx < 3), 1111 xxxxx -> 6 + xxxxx (xxxxx < 31) and 1111 11111 xxxxxxx
-    // -> 37 + xxxxxxx. Each codeword's bits are read once, in order.
-    if reader.read_bits_with_stuffing(1)? == 0 {
-        return Some(1);
+/// A tag tree with the node list that its nodes lie in.
+struct PlacedTree<'a>(&'a mut TagTree, &'a mut [TagTreeNode]);
+
+impl header::TagTree for PlacedTree<'_> {
+    fn below<B: HeaderBits>(
+        &mut self,
+        column: u32,
+        row: u32,
+        threshold: u32,
+        bits: &mut B,
+    ) -> Option<Option<u32>> {
+        let value = self.0.read(column, row, bits, threshold, self.1)?;
+        Some((value < threshold).then_some(value))
     }
-    if reader.read_bits_with_stuffing(1)? == 0 {
-        return Some(2);
-    }
-    let two = reader.read_bits_with_stuffing(2)?;
-    if two != 0b11 {
-        return u8::try_from(two + 3).ok();
-    }
-    let five = reader.read_bits_with_stuffing(5)?;
-    if five != 0b1_1111 {
-        return u8::try_from(five + 6).ok();
-    }
-    u8::try_from(reader.read_bits_with_stuffing(7)? + 37).ok()
 }
 
-fn read_lblock_increment(reader: &mut BitReader<'_>) -> Option<u32> {
-    let mut increment = 0;
-
-    while reader.read_bits_with_stuffing(1)? == 1 {
-        increment += 1;
+impl HeaderBits for BitCursor<'_> {
+    fn bits(&mut self, count: u32) -> Option<u32> {
+        self.take_header_bits(u8::try_from(count).ok()?)
     }
+}
 
-    Some(increment)
+fn decode_num_coding_passes(reader: &mut BitCursor<'_>) -> Option<u8> {
+    header::read_coding_passes(reader).ok().map(NonZeroU8::get)
 }
 
 fn read_segment_length(
-    reader: &mut BitReader<'_>,
+    reader: &mut BitCursor<'_>,
     l_block: u32,
     coding_passes: u8,
 ) -> PacketResult<u32> {
-    let bits = l_block
-        .checked_add(coding_passes.ilog2())
-        .ok_or("code-block segment-length field width overflows")?;
-    let bits = u8::try_from(bits).map_err(|_| "code-block segment-length field is too wide")?;
-    reader
-        .read_bits_with_stuffing(bits)
-        .ok_or("code-block segment length is truncated")
+    let passes = NonZeroU8::new(coding_passes).ok_or("code-block segment has no coding passes")?;
+    header::read_length(l_block, passes, reader).map_err(|error| match error {
+        HeaderError::EndOfData => "code-block segment length is truncated",
+        _ => "code-block segment-length field is too wide",
+    })
 }
 
 #[cfg(test)]
@@ -1158,39 +1113,34 @@ mod tests {
         ] {
             let sequence = sequence.to_be_bytes();
             let bytes = [0xff, SOP, 0, 4, sequence[0], sequence[1]];
-            let mut reader = BitReader::new(&bytes);
+            let mut reader = BitCursor::new(&bytes);
             assert_eq!(parse_sop_marker(&mut reader, ordinal), Ok(()));
-            assert!(reader.at_end());
+            assert!(reader.all_read());
         }
     }
 
-    /// The original chain of separate peeks, as the reference for
+    /// Table B.4 of T.800, one codeword after the other, as the reference for
     /// `decode_num_coding_passes`.
-    fn coding_passes_by_peeks(reader: &mut BitReader<'_>) -> Option<u8> {
-        if reader.peak_bits_with_stuffing(9) == Some(0x1ff) {
-            reader.read_bits_with_stuffing(9)?;
-            u8::try_from(reader.read_bits_with_stuffing(7)? + 37).ok()
-        } else if reader.peak_bits_with_stuffing(4) == Some(0x0f) {
-            reader.read_bits_with_stuffing(4)?;
-            u8::try_from(reader.read_bits_with_stuffing(5)? + 6).ok()
-        } else if reader.peak_bits_with_stuffing(4) == Some(0b1110) {
-            reader.read_bits_with_stuffing(4)?;
-            Some(5)
-        } else if reader.peak_bits_with_stuffing(4) == Some(0b1101) {
-            reader.read_bits_with_stuffing(4)?;
-            Some(4)
-        } else if reader.peak_bits_with_stuffing(4) == Some(0b1100) {
-            reader.read_bits_with_stuffing(4)?;
-            Some(3)
-        } else if reader.peak_bits_with_stuffing(2) == Some(0b10) {
-            reader.read_bits_with_stuffing(2)?;
-            Some(2)
-        } else if reader.peak_bits_with_stuffing(1) == Some(0) {
-            reader.read_bits_with_stuffing(1)?;
-            Some(1)
-        } else {
-            None
-        }
+    fn coding_passes_by_table(reader: &mut BitCursor<'_>) -> Option<u8> {
+        // Codeword, its length, how many bits follow, and the passes if they are 0.
+        const CODEWORDS: [(u32, u8, u8, u32); 7] = [
+            (0b0, 1, 0, 1),
+            (0b10, 2, 0, 2),
+            (0b1100, 4, 0, 3),
+            (0b1101, 4, 0, 4),
+            (0b1110, 4, 0, 5),
+            (0b1_1111_1111, 9, 7, 37),
+            (0b1111, 4, 5, 6),
+        ];
+        let (_, len, more, passes) = CODEWORDS
+            .into_iter()
+            .find(|&(word, len, ..)| reader.peek_header_bits(len) == Some(word))?;
+        reader.take_header_bits(len)?;
+        let extra = match more {
+            0 => 0,
+            more => reader.take_header_bits(more)?,
+        };
+        u8::try_from(passes + extra).ok()
     }
 
     #[test]
@@ -1211,24 +1161,24 @@ mod tests {
                 })
                 .collect();
             let skip = u8::try_from(next() % 8).expect("bit offset");
-            let mut fast = BitReader::new(&data);
-            if fast.read_bits_with_stuffing(skip).is_none() {
+            let mut fast = BitCursor::new(&data);
+            if fast.take_header_bits(skip).is_none() {
                 continue;
             }
             let mut reference = fast.clone();
             loop {
                 let (a, b) = (
                     decode_num_coding_passes(&mut fast),
-                    coding_passes_by_peeks(&mut reference),
+                    coding_passes_by_table(&mut reference),
                 );
                 assert_eq!(a, b, "{data:02x?} skip {skip}");
                 if a.is_none() {
                     break;
                 }
-                assert_eq!(fast.offset(), reference.offset());
+                assert_eq!(fast.byte_position(), reference.byte_position());
                 assert_eq!(
-                    fast.clone().read_bits_with_stuffing(1),
-                    reference.clone().read_bits_with_stuffing(1)
+                    fast.clone().take_header_bits(1),
+                    reference.clone().take_header_bits(1)
                 );
             }
         }
@@ -1238,27 +1188,37 @@ mod tests {
     fn non_strict_segments(codestream: &[u8]) -> Vec<(u8, u8, u32)> {
         use crate::j2c::{build, tile};
 
-        let mut parsed = crate::j2c::parse_raw(codestream, &crate::DecodeSettings::default())
+        let mut parsed = crate::j2c::open_codestream(codestream, &crate::DecodeSettings::default())
             .expect("parse codestream");
-        parsed.header.strict = false;
-        let tiles =
-            tile::parse(&mut BitReader::new(parsed.data), &parsed.header, 0).expect("parse tiles");
+        parsed.main_header.damage_is_error = false;
+        let tiles = tile::parse(
+            &mut BitCursor::new(parsed.tile_part_bytes),
+            &parsed.main_header,
+            0,
+        )
+        .expect("parse tiles");
         let tile = tiles.iter().next().expect("one tile");
-        let mut storage = DecompositionStorage::default();
+        let mut records = TileRecords::default();
         build::build(
             tile,
-            &mut storage,
+            &mut records,
             tiles.structural_workspace_bytes(),
             false,
             build::BuildWorkspace::MetadataOnly,
             None,
         )
         .expect("plan code-blocks");
-        parse(tile, &parsed.header, &mut storage).expect("non-strict walk");
-        storage
-            .segments
+        parse(tile, &parsed.main_header, &mut records).expect("non-strict walk");
+        records
+            .segment_shares
             .iter()
-            .map(|segment| (segment.idx, segment.coding_pases, segment.data_length))
+            .map(|segment| {
+                (
+                    segment.segment_index,
+                    segment.pass_count,
+                    segment.byte_count,
+                )
+            })
             .collect()
     }
 
@@ -1308,29 +1268,29 @@ mod tests {
 
     #[test]
     fn packet_segment_growth_respects_remaining_workspace_budget() {
-        let segment_bytes = size_of::<Segment<'_>>();
+        let segment_bytes = size_of::<SegmentShareRecord<'_>>();
         let structural_bytes = DEFAULT_MAX_DECODE_BYTES - segment_bytes;
         let mut segments = Vec::new();
 
         try_push_segment_with_budget(
             &mut segments,
             structural_bytes,
-            Segment {
-                idx: 0,
-                coding_pases: 1,
-                data_length: 0,
-                data: &[],
+            SegmentShareRecord {
+                segment_index: 0,
+                pass_count: 1,
+                byte_count: 0,
+                bytes: &[],
             },
         )
         .unwrap();
         let error = try_push_segment_with_budget(
             &mut segments,
             structural_bytes,
-            Segment {
-                idx: 1,
-                coding_pases: 1,
-                data_length: 0,
-                data: &[],
+            SegmentShareRecord {
+                segment_index: 1,
+                pass_count: 1,
+                byte_count: 0,
+                bytes: &[],
             },
         )
         .unwrap_err();
@@ -1350,26 +1310,26 @@ mod tests {
             .expect("small retained segment buffer");
         let old_capacity = segments.capacity();
         for idx in 0..old_capacity {
-            segments.push(Segment {
-                idx: u8::try_from(idx).unwrap_or(u8::MAX),
-                coding_pases: 1,
-                data_length: 0,
-                data: &[],
+            segments.push(SegmentShareRecord {
+                segment_index: u8::try_from(idx).unwrap_or(u8::MAX),
+                pass_count: 1,
+                byte_count: 0,
+                bytes: &[],
             });
         }
         let required_count = old_capacity + 1;
         let transient_count = old_capacity + required_count;
         let structural_bytes =
-            DEFAULT_MAX_DECODE_BYTES - transient_count * size_of::<Segment<'_>>();
+            DEFAULT_MAX_DECODE_BYTES - transient_count * size_of::<SegmentShareRecord<'_>>();
 
         try_push_segment_with_budget(
             &mut segments,
             structural_bytes,
-            Segment {
-                idx: u8::MAX,
-                coding_pases: 1,
-                data_length: 0,
-                data: &[],
+            SegmentShareRecord {
+                segment_index: u8::MAX,
+                pass_count: 1,
+                byte_count: 0,
+                bytes: &[],
             },
         )
         .expect("exact old-plus-required reallocation peak fits");
@@ -1379,7 +1339,7 @@ mod tests {
 
     #[test]
     fn packet_segment_growth_rejects_old_plus_new_transient_over_cap() {
-        let segment_bytes = size_of::<Segment<'_>>();
+        let segment_bytes = size_of::<SegmentShareRecord<'_>>();
         let structural_bytes = DEFAULT_MAX_DECODE_BYTES - 8 * segment_bytes;
         assert_eq!(
             segment_growth_capacity(structural_bytes, 4, 5, 8),

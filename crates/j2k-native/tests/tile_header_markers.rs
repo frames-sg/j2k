@@ -1389,3 +1389,46 @@ fn tiles_that_differ_in_needing_exact_integer_decode_are_rejected() {
         );
     }
 }
+
+/// Small code-blocks in many layers give packet headers that one PPT segment
+/// cannot hold. Each segment has to end with a completed packet header
+/// (T.800 A.7.5).
+#[test]
+fn packet_headers_in_several_ppt_segments_round_trip() {
+    const WIDTH: u32 = 160;
+    const HEIGHT: u32 = 160;
+    const COMPONENTS: u16 = 4;
+    let mut state = 0x9E37_79B9_u32;
+    let pixels: Vec<u8> = (0..WIDTH * HEIGHT * u32::from(COMPONENTS))
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state.to_le_bytes()[0]
+        })
+        .collect();
+    let options = EncodeOptions {
+        reversible: true,
+        num_decomposition_levels: 1,
+        code_block_width_exp: 0,
+        code_block_height_exp: 0,
+        num_layers: 5,
+        write_ppt: true,
+        ..EncodeOptions::default()
+    };
+    let codestream =
+        encode(&pixels, WIDTH, HEIGHT, COMPONENTS, 8, false, &options).expect("PPT encode");
+
+    let mut segments = 0;
+    let mut at = marker_offset(&codestream, 0x90) + 12;
+    while codestream[at + 1] != 0x93 {
+        segments += usize::from(codestream[at + 1] == 0x61);
+        at += segment_len(&codestream, at);
+    }
+    assert!(segments > 1, "the headers need several PPT segments");
+
+    let decoded = Image::new(&codestream, &DecodeSettings::default())
+        .and_then(|image| image.decode())
+        .expect("PPT decode");
+    assert!(decoded == pixels, "lossless round trip");
+}

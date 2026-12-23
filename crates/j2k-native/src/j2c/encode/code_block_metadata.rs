@@ -61,24 +61,24 @@ pub(super) fn validate_ht_code_block_metadata(
     data_len: usize,
     cleanup_length: u32,
     refinement_length: u32,
-    num_coding_passes: u8,
-    num_zero_bitplanes: u8,
+    pass_count: u8,
+    zero_bit_planes: u8,
     total_bitplanes: u8,
 ) -> Result<(), &'static str> {
     let data_len = u32::try_from(data_len).map_err(|_| "HTJ2K payload too large")?;
-    if num_coding_passes == 0 {
+    if pass_count == 0 {
         if data_len != 0 || cleanup_length != 0 || refinement_length != 0 {
             return Err("empty HTJ2K code-block payload metadata mismatch");
         }
-        if num_zero_bitplanes != total_bitplanes {
+        if zero_bit_planes != total_bitplanes {
             return Err("empty HTJ2K code-block zero-bitplane count mismatch");
         }
         return Ok(());
     }
-    if num_coding_passes > MAX_PACKET_CODING_PASSES {
+    if pass_count > MAX_PACKET_CODING_PASSES {
         return Err("HTJ2K code-block coding pass count out of range");
     }
-    if num_zero_bitplanes >= total_bitplanes {
+    if zero_bit_planes >= total_bitplanes {
         return Err("HTJ2K code-block zero-bitplane count out of range");
     }
     let segment_len = cleanup_length
@@ -90,7 +90,7 @@ pub(super) fn validate_ht_code_block_metadata(
     if cleanup_length == 0 {
         return Err("HTJ2K cleanup segment is missing");
     }
-    if num_coding_passes == 1 {
+    if pass_count == 1 {
         if refinement_length != 0 {
             return Err("single-pass HTJ2K code-block must not carry refinement bytes");
         }

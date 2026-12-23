@@ -1,25 +1,25 @@
-//! Decoding JPEG2000 code streams.
-//!
-//! This is the "core" module of the crate that orchestrates all
-//! stages in such a way that a given codestream is decoded into its
-//! component channels.
+//! From the tiles of a codestream to the samples of each component: the order
+//! of the stages, and what they hand on.
 
 use alloc::vec::Vec;
 
-use super::build::{CodeBlock, Decomposition, Layer, Precinct, Segment, SubBand, SubBandType};
-use super::codestream::{ComponentInfo, Header, QuantizationStyle, WaveletTransform};
+use super::build::{
+    CodeBlockRecord, DecompositionLevelRecord, LayerRecord, PrecinctRecord, SegmentShareRecord,
+    SubBandKind, SubBandRecord,
+};
+use super::codestream::{ComponentParameters, MainHeader, QuantizationStyle, Transformation};
 use super::ht_block_decode;
 use super::roi::{roi_required_output_margin, tile_intersects_output_region};
-use super::tag_tree::TagNode;
-use super::tile::{ComponentTile, ParsedTiles, ResolutionTile, Tile};
-use super::{bitplane, build, idwt, mct, segment, tile, ComponentData};
+use super::tag_tree::TagTreeNode;
+use super::tile::{ParsedTiles, ResolutionLevelView, TileComponentView, TileToDecode};
+use super::{bitplane, build, idwt, mct, segment, tile, DecodedComponentPlane};
 use crate::error::{
-    bail, ColorError, DecodingError, DirectPlanUnsupportedReason, Result, TileError,
-    ValidationError,
+    ColorError, DecodingError, DirectPlanUnsupportedReason, Result, TileError, ValidationError,
 };
 use crate::j2c::segment::MAX_BITPLANE_COUNT;
+use crate::measures::{Dimensions, Position};
 use crate::profile;
-use crate::reader::BitReader;
+use crate::reader::BitCursor;
 use crate::{
     add_roi_shift_to_bitplanes, apply_roi_maxshift_inverse_i64, checked_decode_sample_count,
     decode_j2k_code_block_scalar_with_workspace,
@@ -59,13 +59,13 @@ pub(crate) use self::allocation::DecodeAllocationBudget;
 use self::direct_plan::collect_classic_code_block_data;
 pub(crate) use self::direct_plan::{
     build_component_grid_color_plan, build_direct_color_plan, build_direct_grayscale_plan,
-    ReferencedLayout, ReferencedPlanInput,
+    BlocksInFileRequest, ReferencedLayout,
 };
 pub(crate) use self::peak::{record_workspace, WorkspaceBytes, WorkspacePeak};
 pub(crate) use self::planes_floor::full_decode_planes_floor;
 #[cfg(any(test, feature = "std"))]
 pub(crate) use self::reuse::is_capacity_error;
-pub(crate) use self::state::{DecompositionStorage, TileDecodeContext, TileDecompositions};
+pub(crate) use self::state::{TileComponentRecord, TileRecords, TileWorkspace};
 use self::store::{
     apply_inverse_mct_per_tile, apply_sign_shift_after_mct, fused_last_level,
     publish_exact_planes_as_floats, store, store_last_level_bands,
@@ -78,7 +78,8 @@ use self::subband::{
 };
 #[cfg(all(test, feature = "parallel"))]
 use self::subband::{
-    copy_decoded_classic_blocks_to_sub_band, copy_decoded_ht_blocks_to_sub_band, DecodedBlock,
+    copy_decoded_classic_blocks_to_sub_band, copy_decoded_ht_blocks_to_sub_band,
+    DecodedBlockToPlace,
 };
 #[cfg(test)]
 pub(crate) use self::subband::{
@@ -95,7 +96,7 @@ pub use self::workspace::{
 #[cfg(test)]
 pub(crate) fn decode_with_capacity_retry<'a>(
     data: &'a [u8],
-    header: &Header<'a>,
+    main_header: &MainHeader<'a>,
     retained_image_bytes: usize,
     ctx: &mut DecoderContext<'a>,
     ht_decoder: &mut Option<&mut dyn HtCodeBlockDecoder>,
@@ -105,7 +106,7 @@ pub(crate) fn decode_with_capacity_retry<'a>(
 ) -> Result<()> {
     decode_rows_with_capacity_retry(
         data,
-        header,
+        main_header,
         retained_image_bytes,
         ctx,
         ht_decoder,
@@ -121,7 +122,7 @@ pub(crate) fn decode_with_capacity_retry<'a>(
 /// usual, and `ctx` records which happened.
 pub(crate) fn decode_rows_with_capacity_retry<'a>(
     data: &'a [u8],
-    header: &Header<'a>,
+    main_header: &MainHeader<'a>,
     retained_image_bytes: usize,
     ctx: &mut DecoderContext<'a>,
     ht_decoder: &mut Option<&mut dyn HtCodeBlockDecoder>,
@@ -133,7 +134,7 @@ pub(crate) fn decode_rows_with_capacity_retry<'a>(
     run_decode_with_capacity_retry(ctx, |ctx| {
         decode(
             data,
-            header,
+            main_header,
             retained_image_bytes,
             ctx,
             ht_decoder,
@@ -186,7 +187,7 @@ fn run_decode_with_capacity_retry<'a>(
 
 pub(crate) fn prepare_region_tiles<'a>(
     data: &'a [u8],
-    header: &Header<'a>,
+    main_header: &MainHeader<'a>,
     retained_image_bytes: usize,
     ctx: &mut DecoderContext<'a>,
 ) -> Result<ParsedTiles<'a>> {
@@ -194,27 +195,27 @@ pub(crate) fn prepare_region_tiles<'a>(
     // from a fresh lifetime-free workspace so its baseline is exact and later
     // stripe allocations can account the retained graph explicitly.
     ctx.release_reusable_allocations();
-    let mut reader = BitReader::with_cancellation(data, ctx.operation_control().cancellation());
-    let tiles = tile::parse(&mut reader, header, retained_image_bytes)?;
+    let mut reader = BitCursor::with_stop_flag(data, ctx.operation_control().cancellation());
+    let tiles = tile::parse(&mut reader, main_header, retained_image_bytes)?;
     if tiles.is_empty() {
-        bail!(TileError::Invalid);
+        return Err(TileError::Invalid.into());
     }
     Ok(tiles)
 }
 
 pub(crate) fn decode_preparsed_with_capacity_retry<'a>(
-    header: &Header<'a>,
+    main_header: &MainHeader<'a>,
     retained_image_bytes: usize,
     tiles: &ParsedTiles<'a>,
     ctx: &mut DecoderContext<'a>,
 ) -> Result<()> {
     run_decode_with_capacity_retry(ctx, |ctx| {
-        decode_preparsed(header, retained_image_bytes, tiles, ctx)
+        decode_preparsed(main_header, retained_image_bytes, tiles, ctx)
     })
 }
 
 fn decode_preparsed<'a>(
-    header: &Header<'a>,
+    main_header: &MainHeader<'a>,
     retained_image_bytes: usize,
     tiles: &ParsedTiles<'a>,
     ctx: &mut DecoderContext<'a>,
@@ -225,11 +226,11 @@ fn decode_preparsed<'a>(
         .checked_add(tiles.metadata_owner_bytes())
         .ok_or(ValidationError::ImageTooLarge)?;
     if structural_workspace_bytes > crate::DEFAULT_MAX_DECODE_BYTES {
-        bail!(ValidationError::ImageTooLarge);
+        return Err(ValidationError::ImageTooLarge.into());
     }
     let profile_enabled = profile::profile_stages_enabled();
     decode_parsed_tiles(
-        header,
+        main_header,
         tiles,
         structural_workspace_bytes,
         reused_baseline,
@@ -244,7 +245,7 @@ fn decode_preparsed<'a>(
 
 fn decode<'a>(
     data: &'a [u8],
-    header: &Header<'a>,
+    main_header: &MainHeader<'a>,
     retained_image_bytes: usize,
     ctx: &mut DecoderContext<'a>,
     ht_decoder: &mut Option<&mut dyn HtCodeBlockDecoder>,
@@ -258,10 +259,10 @@ fn decode<'a>(
     let total_start = profile::profile_now(profile_enabled);
     let mut profile_timings = DecodeProfileTimings::default();
     let stage_start = profile::profile_now(profile_enabled);
-    if let Some(tiles) = &header.planning_tiles {
+    if let Some(tiles) = &main_header.parsed_tiles {
         ctx.operation_control().check()?;
         return decode_parsed_tiles(
-            header,
+            main_header,
             tiles,
             reused_baseline.parser_live,
             reused_baseline,
@@ -273,8 +274,8 @@ fn decode<'a>(
             total_start,
         );
     }
-    let mut reader = BitReader::with_cancellation(data, ctx.operation_control().cancellation());
-    let mut parsed_tiles = tile::parse(&mut reader, header, reused_baseline.parser_live);
+    let mut reader = BitCursor::with_stop_flag(data, ctx.operation_control().cancellation());
+    let mut parsed_tiles = tile::parse(&mut reader, main_header, reused_baseline.parser_live);
     if reused_baseline.scratch_capacity == 0
         && reused_baseline.channel_capacity != 0
         && matches!(
@@ -290,8 +291,8 @@ fn decode<'a>(
             channel_capacity: 0,
             scratch_capacity: 0,
         };
-        reader = BitReader::with_cancellation(data, ctx.operation_control().cancellation());
-        parsed_tiles = tile::parse(&mut reader, header, reused_baseline.parser_live);
+        reader = BitCursor::with_stop_flag(data, ctx.operation_control().cancellation());
+        parsed_tiles = tile::parse(&mut reader, main_header, reused_baseline.parser_live);
     }
     let tiles = parsed_tiles?;
     #[cfg(feature = "std")]
@@ -303,7 +304,7 @@ fn decode<'a>(
     profile_timings.parse_tiles_us += profile::elapsed_us(stage_start);
 
     decode_parsed_tiles(
-        header,
+        main_header,
         &tiles,
         tiles.structural_workspace_bytes(),
         reused_baseline,
@@ -318,35 +319,39 @@ fn decode<'a>(
 
 fn finalize_deferred_last_level(
     tiles: &ParsedTiles<'_>,
-    tile_ctx: &mut TileDecodeContext,
+    workspace: &mut TileWorkspace,
 ) -> Result<()> {
     // Planes holding a last level's sub-bands need the deferred MCT's pack or
     // the single-component native grayscale pack.
-    let Some(level) = tile_ctx.fused_last_level.take() else {
+    let Some(level) = workspace.fused_last_level.take() else {
         return Ok(());
     };
-    if tile_ctx.defer_native_last_level
+    if workspace.defer_native_last_level
         && tiles.len() == 1
-        && !tiles[0].mct
-        && tile_ctx.channel_data.len() == 1
+        && !tiles[0].multiple_component_transformation
+        && workspace.component_planes.len() == 1
     {
-        let info = &tiles[0].component_infos[0];
+        let info = &tiles[0].components[0];
         let shift = mct::SampleShift::for_component(
-            info.unsigned_level_shift(),
+            info.level_shift_f32(),
             info,
-            tile_ctx.round_irreversible_output,
+            workspace.round_irreversible_output,
         );
-        tile_ctx.deferred_native_last_level = Some((level, mct::NativePackTransform::Gray(shift)));
+        workspace.deferred_native_last_level = Some((level, mct::NativePackTransform::Gray(shift)));
         Ok(())
-    } else if tile_ctx.defer_native_last_level
+    } else if workspace.defer_native_last_level
         && tiles.len() == 1
-        && tile_ctx.channel_data.len() == 3
+        && workspace.component_planes.len() == 3
     {
-        tile_ctx.deferred_native_last_level =
-            Some((level, mct::NativePackTransform::Rgb { mct: tiles[0].mct }));
+        workspace.deferred_native_last_level = Some((
+            level,
+            mct::NativePackTransform::Rgb {
+                mct: tiles[0].multiple_component_transformation,
+            },
+        ));
         Ok(())
     } else {
-        bail!(DecodingError::IncompletePlaneStore);
+        Err(DecodingError::IncompletePlaneStore.into())
     }
 }
 
@@ -355,7 +360,7 @@ fn finalize_deferred_last_level(
     reason = "the parsed decode boundary keeps graph ownership, allocation baseline, adapter, and profiling state explicit"
 )]
 fn decode_parsed_tiles<'a>(
-    header: &Header<'a>,
+    main_header: &MainHeader<'a>,
     tiles: &ParsedTiles<'a>,
     structural_workspace_bytes: usize,
     reused_baseline: reuse::ReusedDecodeBaseline,
@@ -366,12 +371,10 @@ fn decode_parsed_tiles<'a>(
     mut profile_timings: DecodeProfileTimings,
     total_start: Option<profile::ProfileInstant>,
 ) -> Result<()> {
-    if tiles.is_empty() {
-        bail!(TileError::Invalid);
-    }
+    let first_tile = tiles.first().ok_or(TileError::Invalid)?;
     ensure_tiles_share_sample_type(tiles)?;
     let (structural_workspace_bytes, reused_baseline, cpu_decode_parallelism) = choose_region_idwt(
-        header,
+        main_header,
         tiles,
         ctx,
         (ht_decoder.is_some(), row_sink.is_some()),
@@ -382,9 +385,9 @@ fn decode_parsed_tiles<'a>(
     // The row-streamed IDWT writes rows straight into the planes, so they
     // need no padding.
     let last_idwt_level_padding = last_idwt_level_padding(
-        header,
+        main_header,
         tiles,
-        ctx.tile_decode_context.output_region,
+        ctx.tile_decode_context.wanted_output,
         ht_decoder.is_some(),
     )
     .filter(|_| !ctx.tile_decode_context.line_region_idwt);
@@ -392,8 +395,8 @@ fn decode_parsed_tiles<'a>(
     let last_idwt_level_padding =
         last_idwt_level_padding.filter(|_| !ctx.tile_decode_context.separate_last_idwt_level);
     let retained_decode_baseline = ctx.reset(
-        header,
-        &tiles[0],
+        main_header,
+        first_tile,
         structural_workspace_bytes,
         reused_baseline.channel_capacity,
         ht_decoder.is_some(),
@@ -410,25 +413,24 @@ fn decode_parsed_tiles<'a>(
     let decoded_by_workers = cpu_decode_parallelism == CpuDecodeParallelism::Auto
         && ht_decoder.is_none()
         && !profile_enabled
-        && tile_workers::decode(header, tiles, tile_ctx, retained_decode_baseline, row_sink);
+        && tile_workers::decode(
+            main_header,
+            tiles,
+            tile_ctx,
+            retained_decode_baseline,
+            row_sink,
+        );
     #[cfg(not(feature = "parallel"))]
     let decoded_by_workers = false;
 
     tile_ctx.fused_last_level = None;
     for tile in tiles.iter().filter(|_| !decoded_by_workers) {
         tile_ctx.operation_control.check()?;
-        ltrace!(
-            "tile {} rect [{},{} {}x{}]",
-            tile.idx,
-            tile.rect.x0,
-            tile.rect.y0,
-            tile.rect.width(),
-            tile.rect.height(),
-        );
+        log_message!(trace: "decoding tile {} at {:?}", tile.index, tile.area);
 
-        if let Some(output_region) = tile_ctx.output_region {
-            if !tile_intersects_output_region(tile.rect, &header.size_data, output_region) {
-                ltrace!("tile {} outside output region, skipped", tile.idx);
+        if let Some(output_region) = tile_ctx.wanted_output {
+            if !tile_intersects_output_region(tile.area, &main_header.grid, output_region) {
+                log_message!(trace: "tile {} has no part in the output", tile.index);
                 continue;
             }
         }
@@ -439,7 +441,7 @@ fn decode_parsed_tiles<'a>(
         };
         decode_tile(
             tile,
-            header,
+            main_header,
             tile_ctx,
             storage,
             ht_decoder,
@@ -452,7 +454,7 @@ fn decode_parsed_tiles<'a>(
     }
 
     tile_ctx.operation_control.check()?;
-    ensure_every_sample_streamed(header, tile_ctx)?;
+    ensure_every_sample_streamed(main_header, tile_ctx)?;
     tile_ctx.ensure_unzeroed_planes_overwritten()?;
 
     tile_ctx.deferred_mct = None;
@@ -460,11 +462,16 @@ fn decode_parsed_tiles<'a>(
     // Streamed rows were transformed on the way to the sink.
     let native_rgb_pack = tile_ctx.defer_native_last_level
         && tile_ctx.fused_last_level.is_some()
-        && tile_ctx.channel_data.len() == 3;
-    if tiles.iter().any(|tile| tile.mct) && !stream_rows && !native_rgb_pack {
+        && tile_ctx.component_planes.len() == 3;
+    if tiles
+        .iter()
+        .any(|tile| tile.multiple_component_transformation)
+        && !stream_rows
+        && !native_rgb_pack
+    {
         let stage_start = profile::profile_now(profile_enabled);
         let parallel = cpu_decode_parallelism == CpuDecodeParallelism::Auto;
-        apply_inverse_mct(tile_ctx, header, tiles, ht_decoder, parallel)?;
+        apply_inverse_mct(tile_ctx, main_header, tiles, ht_decoder, parallel)?;
         profile_timings.mct_us += profile::elapsed_us(stage_start);
     }
     finalize_deferred_last_level(tiles, tile_ctx)?;
@@ -485,33 +492,37 @@ fn decode_parsed_tiles<'a>(
 
 /// The planes hold integers or floats for the whole image, as the first tile
 /// needs, so every tile must need the same.
-fn ensure_tiles_share_sample_type(tiles: &[Tile<'_>]) -> Result<()> {
+fn ensure_tiles_share_sample_type(tiles: &[TileToDecode<'_>]) -> Result<()> {
     let exact_integer_decode = tile_requires_exact_integer_decode(&tiles[0]);
     if tiles
         .iter()
         .any(|tile| tile_requires_exact_integer_decode(tile) != exact_integer_decode)
     {
-        bail!(DecodingError::UnsupportedFeature(
-            "tiles that differ in needing exact integer decode"
-        ));
+        return Err(DecodingError::UnsupportedFeature(
+            "tiles that differ in needing exact integer decode",
+        )
+        .into());
     }
     Ok(())
 }
 
 /// A decode that streamed its rows has no planes: the sink must have
 /// received every sample of every component, transformed, once.
-fn ensure_every_sample_streamed(header: &Header<'_>, tile_ctx: &TileDecodeContext) -> Result<()> {
-    if !tile_ctx.stream_rows {
+fn ensure_every_sample_streamed(
+    main_header: &MainHeader<'_>,
+    workspace: &TileWorkspace,
+) -> Result<()> {
+    if !workspace.stream_rows {
         return Ok(());
     }
-    let expected = tile_ctx
-        .output_region
-        .map(OutputRegion::dimensions)
+    let expected = workspace
+        .wanted_output
+        .map(WantedOutput::dimensions)
         .and_then(|(width, height)| checked_decode_sample_count(width, height).ok())
-        .and_then(|samples| samples.checked_mul(header.component_infos.len()))
+        .and_then(|samples| samples.checked_mul(main_header.components.len()))
         .ok_or(ValidationError::ImageTooLarge)?;
-    if tile_ctx.streamed_samples != expected {
-        bail!(DecodingError::IncompletePlaneStore);
+    if workspace.streamed_samples != expected {
+        return Err(DecodingError::IncompletePlaneStore.into());
     }
     Ok(())
 }
@@ -521,38 +532,40 @@ fn ensure_every_sample_streamed(header: &Header<'_>, tile_ctx: &TileDecodeContex
 /// COD and COC can set them per tile, and then each tile with an MCT
 /// transforms its own samples.
 fn apply_inverse_mct(
-    tile_ctx: &mut TileDecodeContext,
-    header: &Header<'_>,
-    tiles: &[Tile<'_>],
+    workspace: &mut TileWorkspace,
+    main_header: &MainHeader<'_>,
+    tiles: &[TileToDecode<'_>],
     ht_decoder: &mut Option<&mut dyn HtCodeBlockDecoder>,
     parallel: bool,
 ) -> Result<()> {
     // A tile whose colour transform runs in integers transforms its own
     // samples, as tiles with their own MCT do.
-    if !mct_matches_first_tile(tiles) || !tile_ctx.exact_rct_tiles.is_empty() {
-        return apply_inverse_mct_per_tile(tile_ctx, header, tiles);
+    if !mct_matches_first_tile(tiles) || !workspace.exact_rct_tiles.is_empty() {
+        return apply_inverse_mct_per_tile(workspace, main_header, tiles);
     }
     mct::apply_inverse(
-        tile_ctx,
-        &tiles[0].component_infos,
-        header,
+        workspace,
+        &tiles[0].components,
+        main_header,
         ht_decoder,
         parallel,
     )?;
-    apply_sign_shift_after_mct(tile_ctx, &tiles[0].component_infos);
+    apply_sign_shift_after_mct(workspace, &tiles[0].components);
     Ok(())
 }
 
 /// Whether every tile has the first tile's MCT and, with an MCT, its
 /// wavelets, which also round the components after the first three.
-fn mct_matches_first_tile(tiles: &[Tile<'_>]) -> bool {
+fn mct_matches_first_tile(tiles: &[TileToDecode<'_>]) -> bool {
     let first = &tiles[0];
     tiles.iter().all(|tile| {
-        tile.mct == first.mct
-            && (!tile.mct
-                || tile.component_infos.iter().zip(&first.component_infos).all(
-                    |(component, first)| component.wavelet_transform() == first.wavelet_transform(),
-                ))
+        tile.multiple_component_transformation == first.multiple_component_transformation
+            && (!tile.multiple_component_transformation
+                || tile
+                    .components
+                    .iter()
+                    .zip(&first.components)
+                    .all(|(component, first)| component.transformation() == first.transformation()))
     })
 }
 
@@ -566,9 +579,9 @@ fn mct_matches_first_tile(tiles: &[Tile<'_>]) -> bool {
 /// so it pays off only when all planes' padding together is smaller than one
 /// padded window.
 fn last_idwt_level_padding(
-    header: &Header<'_>,
+    main_header: &MainHeader<'_>,
     tiles: &ParsedTiles<'_>,
-    output_region: Option<OutputRegion>,
+    output_region: Option<WantedOutput>,
     hooked: bool,
 ) -> Option<(u32, u32)> {
     if !region_decode_without_hook_or_special_samples(tiles, output_region, hooked) {
@@ -577,14 +590,14 @@ fn last_idwt_level_padding(
     let output_region = output_region?;
     let mut covering = tiles
         .iter()
-        .filter(|tile| tile_intersects_output_region(tile.rect, &header.size_data, output_region));
-    let components = &covering.next()?.component_infos;
+        .filter(|tile| tile_intersects_output_region(tile.area, &main_header.grid, output_region));
+    let components = &covering.next()?.components;
     if covering.next().is_some() {
         return None;
     }
     let margin = components
         .iter()
-        .map(|component| roi_required_output_margin(component.wavelet_transform()))
+        .map(|component| roi_required_output_margin(component.transformation()))
         .max()?;
     let padded = |start: u32, len: u32, bound: u32| {
         let end = start.checked_add(len)?;
@@ -593,36 +606,37 @@ fn last_idwt_level_padding(
             .checked_add(margin.min(after))
     };
     let width = padded(
-        output_region.x,
-        output_region.width,
-        header.size_data.image_width(),
+        output_region.upper_left.x,
+        output_region.size.width,
+        main_header.grid.output_size().width,
     )?;
     let height = padded(
-        output_region.y,
-        output_region.height,
-        header.size_data.image_height(),
+        output_region.upper_left.y,
+        output_region.size.height,
+        main_header.grid.output_size().height,
     )?;
     let window = u64::from(width) * u64::from(height);
-    let padding = window - u64::from(output_region.width) * u64::from(output_region.height);
+    let padding =
+        window - u64::from(output_region.size.width) * u64::from(output_region.size.height);
     let planes = u64::try_from(components.len()).ok()?;
     (planes.checked_mul(padding)? < window).then_some((width, height))
 }
 
 /// Whether a decode is a region decode without a code-block decoder hook,
 /// whose components need neither exact-integer samples nor subsampling: the
-/// decodes whose region IDWT may write into `channel_data` itself.
+/// decodes whose region IDWT may write into `component_planes` itself.
 fn region_decode_without_hook_or_special_samples(
     tiles: &ParsedTiles<'_>,
-    output_region: Option<OutputRegion>,
+    output_region: Option<WantedOutput>,
     hooked: bool,
 ) -> bool {
     output_region.is_some()
         && !hooked
         && tiles.first().is_some_and(|tile| {
-            tile.component_infos.iter().all(|component| {
-                !component.requires_exact_integer_decode()
-                    && component.size_info.horizontal_resolution == 1
-                    && component.size_info.vertical_resolution == 1
+            tile.components.iter().all(|component| {
+                !component.needs_integer_decoding()
+                    && component.siz.separation_x.get() == 1
+                    && component.siz.separation_y.get() == 1
             })
         })
 }
@@ -638,7 +652,7 @@ fn region_decode_without_hook_or_special_samples(
 /// pass the decode budget even in a fresh context: the planes decode would
 /// be refused, so this costs no decode that succeeds today its parallelism.
 fn choose_region_idwt(
-    header: &Header<'_>,
+    main_header: &MainHeader<'_>,
     tiles: &ParsedTiles<'_>,
     ctx: &mut DecoderContext<'_>,
     (hooked, wants_rows): (bool, bool),
@@ -649,12 +663,12 @@ fn choose_region_idwt(
         && ctx.tile_decode_context.line_region_idwt_permitted
         && region_decode_without_hook_or_special_samples(
             tiles,
-            ctx.tile_decode_context.output_region,
+            ctx.tile_decode_context.wanted_output,
             hooked,
         );
     ctx.tile_decode_context.line_region_idwt = line_region_idwt;
-    let streams = |tile_ctx: &TileDecodeContext, parallelism| {
-        wants_rows && line_region_idwt && streams_rows(header, tiles, tile_ctx, parallelism)
+    let streams = |workspace: &TileWorkspace, parallelism| {
+        wants_rows && line_region_idwt && streams_rows(main_header, tiles, workspace, parallelism)
     };
     let mut parallelism = ctx.cpu_decode_parallelism;
     let mut stream_rows = streams(&ctx.tile_decode_context, parallelism);
@@ -662,7 +676,7 @@ fn choose_region_idwt(
         && parallelism == CpuDecodeParallelism::Auto
         && streams(&ctx.tile_decode_context, CpuDecodeParallelism::Serial)
         && planes_pass_budget(
-            header,
+            main_header,
             &ctx.tile_decode_context,
             structural_workspace_bytes,
             reused_baseline,
@@ -686,7 +700,7 @@ fn choose_region_idwt(
 /// No sample, code-block or transform storage is allocated by this query.
 pub(crate) fn region_rows_plan(
     data: &[u8],
-    header: &Header<'_>,
+    main_header: &MainHeader<'_>,
     retained_image_bytes: usize,
     region: (u32, u32, u32, u32),
     parallelism: CpuDecodeParallelism,
@@ -702,12 +716,12 @@ pub(crate) fn region_rows_plan(
     });
     let baseline = context.prepare_reused_decode_baseline(retained_image_bytes)?;
     let tiles = tile::parse(
-        &mut BitReader::with_cancellation(data, control.cancellation()),
-        header,
+        &mut BitCursor::with_stop_flag(data, control.cancellation()),
+        main_header,
         baseline.parser_live,
     )?;
     choose_region_idwt(
-        header,
+        main_header,
         &tiles,
         &mut context,
         (false, true),
@@ -722,23 +736,23 @@ pub(crate) fn region_rows_plan(
 /// retained capacity, as `reset` charges them; planes too large to count
 /// pass it too.
 fn planes_pass_budget(
-    header: &Header<'_>,
-    tile_ctx: &TileDecodeContext,
+    main_header: &MainHeader<'_>,
+    workspace: &TileWorkspace,
     structural_workspace_bytes: usize,
     reused_baseline: reuse::ReusedDecodeBaseline,
 ) -> bool {
-    let (width, height) = tile_ctx.output_region.map_or(
+    let (width, height) = workspace.wanted_output.map_or(
         (
-            header.size_data.image_width(),
-            header.size_data.image_height(),
+            main_header.grid.output_size().width,
+            main_header.grid.output_size().height,
         ),
-        OutputRegion::dimensions,
+        WantedOutput::dimensions,
     );
     let fresh = structural_workspace_bytes
         .saturating_sub(reused_baseline.channel_capacity)
         .saturating_sub(reused_baseline.scratch_capacity);
-    planes_floor::region_planes_bytes(header, width, height).map_or(true, |planes| {
-        planes.saturating_add(fresh) > tile_ctx.planes_budget()
+    planes_floor::region_planes_bytes(main_header, width, height).map_or(true, |planes| {
+        planes.saturating_add(fresh) > workspace.planes_budget()
     })
 }
 
@@ -753,29 +767,29 @@ fn planes_pass_budget(
 /// `ensure_every_sample_streamed` checks afterwards that the rows covered
 /// the region.
 fn streams_rows(
-    header: &Header<'_>,
+    main_header: &MainHeader<'_>,
     tiles: &ParsedTiles<'_>,
-    tile_ctx: &TileDecodeContext,
+    workspace: &TileWorkspace,
     parallelism: CpuDecodeParallelism,
 ) -> bool {
-    let components = header.component_infos.len();
-    image_streams_rows(header)
+    let components = main_header.components.len();
+    image_streams_rows(main_header)
         && tiles.iter().all(|tile| {
-            let infos = &tile.component_infos;
+            let infos = &tile.components;
             infos.len() == components
                 // The row-streamed IDWT already excludes hooks.
-                && (tile_bands(header, tile, tile_ctx, false, parallelism)
-                    || pool_bands(header, tile, tile_ctx, false, parallelism))
+                && (tile_bands(main_header, tile, workspace, false, parallelism)
+                    || pool_bands(main_header, tile, workspace, false, parallelism))
                 && infos
                     .iter()
-                    .all(|component| !component.requires_exact_integer_decode())
+                    .all(|component| !component.needs_integer_decoding())
                 // Each tile's rows take its own MCT, as the planes do. A tile
                 // whose MCT the planes reject decodes into them instead, so
                 // the decode reports their error.
-                && (!tile.mct
+                && (!tile.multiple_component_transformation
                     || (components >= 3
                         && infos[1..3].iter().all(|component| {
-                            component.wavelet_transform() == infos[0].wavelet_transform()
+                            component.transformation() == infos[0].transformation()
                         })))
         })
 }
@@ -784,36 +798,33 @@ fn streams_rows(
 /// image and its tiles have no offsets, and there are one to four
 /// components. The plans that choose a streamed route before decoding
 /// check them here too (see `Image::region_decode_streams_rows`).
-pub(crate) fn image_streams_rows(header: &Header<'_>) -> bool {
-    let size = &header.size_data;
-    size.image_area_x_offset == 0
-        && size.image_area_y_offset == 0
-        && size.tile_x_offset == 0
-        && size.tile_y_offset == 0
-        && (1..=4).contains(&header.component_infos.len())
+pub(crate) fn image_streams_rows(main_header: &MainHeader<'_>) -> bool {
+    let size = &main_header.grid;
+    size.image_offset.x == 0
+        && size.image_offset.y == 0
+        && size.first_tile_offset.x == 0
+        && size.first_tile_offset.y == 0
+        && (1..=4).contains(&main_header.components.len())
 }
 
+/// The part of the output that the caller wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct OutputRegion {
-    pub(crate) x: u32,
-    pub(crate) y: u32,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
+pub(crate) struct WantedOutput {
+    pub(crate) upper_left: Position,
+    pub(crate) size: Dimensions,
 }
 
-impl OutputRegion {
+impl WantedOutput {
     pub(crate) fn from_tuple(region: (u32, u32, u32, u32)) -> Self {
         let (x, y, width, height) = region;
         Self {
-            x,
-            y,
-            width,
-            height,
+            upper_left: Position { x, y },
+            size: Dimensions { width, height },
         }
     }
 
     fn dimensions(self) -> (u32, u32) {
-        (self.width, self.height)
+        (self.size.width, self.size.height)
     }
 }
 
@@ -994,10 +1005,10 @@ impl ParallelCoefficientStats {
     reason = "the tile boundary keeps ordered stages and live selection/workspace owners explicit without extra allocation or indirection"
 )]
 fn decode_tile<'a>(
-    tile: &Tile<'a>,
-    header: &Header<'_>,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'a>,
+    tile: &TileToDecode<'a>,
+    main_header: &MainHeader<'_>,
+    workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'a>,
     ht_decoder: &mut Option<&mut dyn HtCodeBlockDecoder>,
     cpu_decode_parallelism: CpuDecodeParallelism,
     profile_enabled: bool,
@@ -1005,110 +1016,112 @@ fn decode_tile<'a>(
     retained_decode_baseline: usize,
     output: TileOutput<'_, '_>,
 ) -> Result<()> {
-    storage.reset_for_next_tile();
+    records.reset_for_next_tile();
     let retained_decode_baseline = retained_decode_baseline
-        .checked_add(tile_ctx.retained_scratch_bytes()?)
+        .checked_add(workspace.retained_scratch_bytes()?)
         .ok_or(ValidationError::ImageTooLarge)?;
     if retained_decode_baseline > crate::DEFAULT_MAX_DECODE_BYTES {
         return Err(ValidationError::ImageTooLarge.into());
     }
-    storage.exact_integer_decode = tile_requires_exact_integer_decode(tile);
-    if storage.exact_integer_decode {
+    records.decodes_integers = tile_requires_exact_integer_decode(tile);
+    if records.decodes_integers {
         validate_exact_integer_decode_tile(tile)?;
     }
-    storage.defer_coefficient_zeroing =
-        defers_coefficient_zeroing(cpu_decode_parallelism, tile_ctx);
+    records.defer_coefficient_zeroing =
+        defers_coefficient_zeroing(cpu_decode_parallelism, workspace);
 
-    // This is the method that orchestrates all steps.
+    // A tile goes through all stages here, one after the other.
 
-    // First, we build the decompositions, including their sub-bands, precincts
-    // and code blocks.
+    // Set up the sub-bands with their precincts and code-blocks.
     let stage_start = profile::profile_now(profile_enabled);
     // Region decode builds its ROI plan first so that precincts the decode
     // will never parse get no code-blocks or tag trees.
-    let selection = match tile_ctx.output_region {
+    let selection = match workspace.wanted_output {
         Some(output_region) => build::select_region_precincts(
             tile,
-            header,
-            storage,
+            main_header,
+            records,
             output_region,
             retained_decode_baseline,
         )?,
         // A decode that builds every precinct reads the packets a region
         // decode of the whole image reads.
-        None => {
-            build::select_whole_image_precincts(tile, header, storage, retained_decode_baseline)?
-        }
+        None => build::select_whole_image_precincts(
+            tile,
+            main_header,
+            records,
+            retained_decode_baseline,
+        )?,
     };
     // The selection stays live through packet parsing, so its bytes are part
     // of the baseline every later phase budgets against until it is dropped.
     let selection_bytes = selection
         .as_ref()
         .map_or(0, build::PrecinctSelection::owned_bytes);
-    tile_ctx.debug_counters.selection_scanned_packets += selection
+    workspace.debug_counters.selection_scanned_packets += selection
         .as_ref()
         .map_or(0, build::PrecinctSelection::scanned_packets);
-    tile_ctx.debug_counters.selection_released_storage_bytes += selection
+    workspace.debug_counters.selection_released_storage_bytes += selection
         .as_ref()
         .map_or(0, build::PrecinctSelection::released_storage_bytes);
     build::build(
         tile,
-        storage,
+        records,
         retained_decode_baseline
             .checked_add(selection_bytes)
             .ok_or(ValidationError::ImageTooLarge)?,
-        tile_ctx.output_region.is_some(),
+        workspace.wanted_output.is_some(),
         build::BuildWorkspace::DecodePixels {
-            skipped_resolution_levels: header.skipped_resolution_levels,
+            skipped_resolution_levels: main_header.omitted_resolutions,
             // A code-block decoder hook may rely on every component's
             // coefficients being live together, so it keeps the tile layout,
             // as do streamed rows, which decode the components together.
-            coefficient_layout: if ht_decoder.is_some() || tile_ctx.stream_rows {
+            coefficient_layout: if ht_decoder.is_some() || workspace.stream_rows {
                 build::CoefficientLayout::Tile
             } else {
                 build::CoefficientLayout::Component
             },
         },
         // Only a region decode builds just the selected precincts.
-        tile_ctx.output_region.and(selection.as_ref()),
+        workspace.wanted_output.and(selection.as_ref()),
     )?;
-    if tile_ctx.output_region.is_some() {
+    if workspace.wanted_output.is_some() {
         prepare_region_storage(
             tile,
-            header,
-            tile_ctx,
-            storage,
+            main_header,
+            workspace,
+            records,
             ht_decoder.is_some(),
             cpu_decode_parallelism,
         )?;
     }
-    count_built_storage(tile_ctx, storage);
-    record_workspace(tile_ctx, storage, selection_bytes)?;
+    count_built_storage(workspace, records);
+    record_workspace(workspace, records, selection_bytes)?;
     profile_timings.build_us += profile::elapsed_us(stage_start);
-    // Next, we parse the layers/segments for each code block.
+    // Read the packets, which say where the data of each code-block are.
     let stage_start = profile::profile_now(profile_enabled);
-    let packet_stats = zero_coefficients_while(storage, |storage| {
-        segment::parse_selected(tile, header, storage, selection.as_ref())
+    let packet_stats = zero_coefficients_while(records, |records| {
+        segment::parse_selected(tile, main_header, records, selection.as_ref())
     })?;
     #[cfg(not(test))]
     let _ = packet_stats;
     #[cfg(test)]
     {
-        tile_ctx.debug_counters.packet_headers += packet_stats.parsed_headers;
-        tile_ctx.debug_counters.directory_skips += packet_stats.skipped_packets;
+        workspace.debug_counters.packet_headers += packet_stats.parsed_headers;
+        workspace.debug_counters.directory_skips += packet_stats.skipped_packets;
     }
-    record_workspace(tile_ctx, storage, selection_bytes)?;
+    record_workspace(workspace, records, selection_bytes)?;
     drop(selection);
-    storage.structural_workspace_bytes = storage
+    records.structural_workspace_bytes = records
         .structural_workspace_bytes
         .checked_sub(selection_bytes)
         .ok_or(ValidationError::ImageTooLarge)?;
     profile_timings.segment_us += profile::elapsed_us(stage_start);
     decode_components(
         tile,
-        header,
-        tile_ctx,
-        storage,
+        main_header,
+        workspace,
+        records,
         ht_decoder,
         cpu_decode_parallelism,
         profile_enabled,
@@ -1121,16 +1134,16 @@ fn decode_tile<'a>(
 /// Count what `build` stored: the coefficients, zeroed or reserved for
 /// zeroing beside packet parsing, and the code-blocks, layer records and
 /// precincts.
-fn count_built_storage(tile_ctx: &mut TileDecodeContext, storage: &DecompositionStorage<'_>) {
-    let counters = &mut tile_ctx.debug_counters;
-    counters.stored_coefficients += storage.coefficients.len() + storage.unzeroed_coefficients;
+fn count_built_storage(workspace: &mut TileWorkspace, records: &TileRecords<'_>) {
+    let counters = &mut workspace.debug_counters;
+    counters.stored_coefficients += records.coefficients_f32.len() + records.unzeroed_coefficients;
     #[cfg(test)]
     {
-        counters.deferred_zeroed_coefficients += storage.unzeroed_coefficients;
+        counters.deferred_zeroed_coefficients += records.unzeroed_coefficients;
     }
-    counters.built_code_blocks += storage.code_blocks.len();
-    counters.built_layer_records += storage.layers.len();
-    counters.built_precincts += storage.precincts.len();
+    counters.built_code_blocks += records.code_blocks.len();
+    counters.built_layer_records += records.layers.len();
+    counters.built_precincts += records.precincts.len();
 }
 
 /// Whether `build` may leave the coefficients unzeroed for packet parsing,
@@ -1139,7 +1152,7 @@ fn count_built_storage(tile_ctx: &mut TileDecodeContext, storage: &Decomposition
 /// threads. Region decodes size their coefficients after `build`.
 fn defers_coefficient_zeroing(
     cpu_decode_parallelism: CpuDecodeParallelism,
-    tile_ctx: &TileDecodeContext,
+    workspace: &TileWorkspace,
 ) -> bool {
     #[cfg(feature = "parallel")]
     let pooled = rayon::current_thread_index().is_some() && rayon::current_num_threads() > 1;
@@ -1147,77 +1160,83 @@ fn defers_coefficient_zeroing(
     let pooled = false;
     pooled
         && cpu_decode_parallelism == CpuDecodeParallelism::Auto
-        && tile_ctx.output_region.is_none()
+        && workspace.wanted_output.is_none()
 }
 
 /// Run `parse`, which never reads the coefficients, while another pool
 /// thread zeroes those `build` only reserved. `build` reserved them, so the
 /// zeroing does not allocate; it ends before this returns, also on error.
 fn zero_coefficients_while<'a, R: Send>(
-    storage: &mut DecompositionStorage<'a>,
-    parse: impl FnOnce(&mut DecompositionStorage<'a>) -> Result<R> + Send,
+    records: &mut TileRecords<'a>,
+    parse: impl FnOnce(&mut TileRecords<'a>) -> Result<R> + Send,
 ) -> Result<R> {
-    let unzeroed = core::mem::take(&mut storage.unzeroed_coefficients);
+    let unzeroed = core::mem::take(&mut records.unzeroed_coefficients);
     if unzeroed == 0 {
-        return parse(storage);
+        return parse(records);
     }
-    let mut coefficients = core::mem::take(&mut storage.coefficients);
+    let mut coefficients = core::mem::take(&mut records.coefficients_f32);
     #[cfg(feature = "parallel")]
-    let parsed = rayon::join(|| parse(storage), || coefficients.resize(unzeroed, 0.0)).0;
+    let parsed = rayon::join(|| parse(records), || coefficients.resize(unzeroed, 0.0)).0;
     #[cfg(not(feature = "parallel"))]
     let parsed = {
         coefficients.resize(unzeroed, 0.0);
-        parse(storage)
+        parse(records)
     };
-    storage.coefficients = coefficients;
+    records.coefficients_f32 = coefficients;
     parsed
 }
 
 /// After `build`, choose how a region decode's IDWT and Tier-1 run and size
 /// its coefficient storage to match.
 fn prepare_region_storage(
-    tile: &Tile<'_>,
-    header: &Header<'_>,
-    tile_ctx: &TileDecodeContext,
-    storage: &mut DecompositionStorage<'_>,
+    tile: &TileToDecode<'_>,
+    main_header: &MainHeader<'_>,
+    workspace: &TileWorkspace,
+    records: &mut TileRecords<'_>,
     hooked: bool,
     cpu_decode_parallelism: CpuDecodeParallelism,
 ) -> Result<()> {
-    if storage.roi_plan.is_none() {
-        build::release_unused_roi_workspace(storage, tile.component_infos.len())?;
+    if records.region_plan.is_none() {
+        build::release_unused_roi_workspace(records, tile.components.len())?;
     }
-    storage.line_region_idwt = tile_ctx.line_region_idwt && storage.roi_plan.is_some();
-    storage.last_idwt_level_in_channels =
-        !storage.line_region_idwt && idwt::last_level_fits_channels(storage, tile_ctx, header)?;
+    records.line_region_idwt = workspace.line_region_idwt && records.region_plan.is_some();
+    records.last_idwt_level_in_channels = !records.line_region_idwt
+        && idwt::last_level_fits_channels(records, workspace, main_header)?;
     // Region decode sizes coefficient storage to the code-blocks the ROI
     // plan keeps, clipped to the windows the IDWT reads unless a hook
     // writes whole code-blocks, or to the whole tile when there is no plan.
-    let clip_to_idwt_windows = clips_to_idwt_windows(tile_ctx, hooked);
-    storage.banded_tier1 = storage.line_region_idwt
-        && tile_bands(header, tile, tile_ctx, hooked, cpu_decode_parallelism);
+    let clip_to_idwt_windows = clips_to_idwt_windows(workspace, hooked);
+    records.banded_tier1 = records.line_region_idwt
+        && tile_bands(main_header, tile, workspace, hooked, cpu_decode_parallelism);
     #[cfg(feature = "parallel")]
     {
-        storage.parallel_bands = storage.line_region_idwt
-            && !storage.banded_tier1
-            && parallel_bands::applies(header, tile, tile_ctx, hooked, cpu_decode_parallelism);
+        records.parallel_bands = records.line_region_idwt
+            && !records.banded_tier1
+            && parallel_bands::applies(
+                main_header,
+                tile,
+                workspace,
+                hooked,
+                cpu_decode_parallelism,
+            );
     }
-    storage.lockstep_lines =
-        (storage.banded_tier1 || storage.parallel_bands) && tile_ctx.stream_rows;
+    records.lockstep_lines =
+        (records.banded_tier1 || records.parallel_bands) && workspace.stream_rows;
     #[cfg(feature = "parallel")]
     {
-        storage.deep_band_rings = storage.parallel_bands
-            && storage.lockstep_lines
+        records.deep_band_rings = records.parallel_bands
+            && records.lockstep_lines
             && parallel_bands::deep_rings(tile)
-            && parallel_bands::reads_whole_rows(header, storage);
-        storage.one_synthesis_reader = storage.parallel_bands
-            && storage.lockstep_lines
-            && parallel_bands::one_reader(tile, storage);
-        storage.shallow_band_rings = parallel_bands::shallow_rings(tile, storage);
-        storage.shared_pool_band_rings = parallel_bands::shared_rings(tile_ctx, storage);
+            && parallel_bands::reads_whole_rows(main_header, records);
+        records.one_synthesis_reader = records.parallel_bands
+            && records.lockstep_lines
+            && parallel_bands::one_reader(tile, records);
+        records.shallow_band_rings = parallel_bands::shallow_rings(tile, records);
+        records.shared_pool_band_rings = parallel_bands::shared_rings(workspace, records);
     }
     build::allocate_deferred_coefficients(
-        storage,
-        header.skipped_resolution_levels,
+        records,
+        main_header.omitted_resolutions,
         clip_to_idwt_windows,
     )?;
     Ok(())
@@ -1225,12 +1244,12 @@ fn prepare_region_storage(
 
 /// Whether a tile clips its stored windows to the ones the IDWT reads: a hook
 /// writes whole code-blocks instead.
-fn clips_to_idwt_windows(tile_ctx: &TileDecodeContext, hooked: bool) -> bool {
+fn clips_to_idwt_windows(workspace: &TileWorkspace, hooked: bool) -> bool {
     #[cfg(test)]
-    return !hooked && !tile_ctx.store_whole_code_blocks;
+    return !hooked && !workspace.store_whole_code_blocks;
     #[cfg(not(test))]
     {
-        let _ = tile_ctx;
+        let _ = workspace;
         !hooked
     }
 }
@@ -1239,38 +1258,38 @@ fn clips_to_idwt_windows(tile_ctx: &TileDecodeContext, hooked: bool) -> bool {
 /// IDWT (see [`banded_tier1::applies`]). The tile's layout and
 /// [`streams_rows`], which needs every tile to band, share this check.
 fn tile_bands(
-    header: &Header<'_>,
-    tile: &Tile<'_>,
-    tile_ctx: &TileDecodeContext,
+    main_header: &MainHeader<'_>,
+    tile: &TileToDecode<'_>,
+    workspace: &TileWorkspace,
     hooked: bool,
     parallelism: CpuDecodeParallelism,
 ) -> bool {
-    let bands = tile_ctx.line_region_idwt
+    let bands = workspace.line_region_idwt
         && banded_tier1::applies(
-            header,
+            main_header,
             tile,
             parallelism,
-            clips_to_idwt_windows(tile_ctx, hooked),
+            clips_to_idwt_windows(workspace, hooked),
         );
     #[cfg(test)]
-    let bands = bands && !tile_ctx.whole_window_tier1;
+    let bands = bands && !workspace.whole_window_tier1;
     bands
 }
 
 /// Whether `tile` decodes its bands on the worker pool ahead of this
 /// decode's row-streamed IDWT (see [`parallel_bands::applies`]).
 fn pool_bands(
-    header: &Header<'_>,
-    tile: &Tile<'_>,
-    tile_ctx: &TileDecodeContext,
+    main_header: &MainHeader<'_>,
+    tile: &TileToDecode<'_>,
+    workspace: &TileWorkspace,
     hooked: bool,
     parallelism: CpuDecodeParallelism,
 ) -> bool {
     #[cfg(feature = "parallel")]
-    return parallel_bands::applies(header, tile, tile_ctx, hooked, parallelism);
+    return parallel_bands::applies(main_header, tile, workspace, hooked, parallelism);
     #[cfg(not(feature = "parallel"))]
     {
-        let _ = (header, tile, tile_ctx, hooked, parallelism);
+        let _ = (main_header, tile, workspace, hooked, parallelism);
         false
     }
 }
@@ -1318,10 +1337,10 @@ impl<'o, 'p> TileOutput<'o, 'p> {
     reason = "the per-component stages share decode_tile's state, adapter, and profiling explicitly, and the sink routes and the Tier-1, IDWT and store order stay in one place"
 )]
 fn decode_components<'a>(
-    tile: &Tile<'a>,
-    header: &Header<'_>,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'a>,
+    tile: &TileToDecode<'a>,
+    main_header: &MainHeader<'_>,
+    workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'a>,
     ht_decoder: &mut Option<&mut dyn HtCodeBlockDecoder>,
     cpu_decode_parallelism: CpuDecodeParallelism,
     profile_enabled: bool,
@@ -1333,12 +1352,12 @@ fn decode_components<'a>(
             #[cfg(feature = "parallel")]
             let target = {
                 let mut target = target;
-                if storage.parallel_bands {
+                if records.parallel_bands {
                     if parallel_bands::decode_tile_rows(
                         tile,
-                        header,
-                        tile_ctx,
-                        storage,
+                        main_header,
+                        workspace,
+                        records,
                         target.reborrow(),
                         profile_enabled,
                         profile_timings,
@@ -1347,16 +1366,16 @@ fn decode_components<'a>(
                     }
                     // The route declined the bands: decode them serially,
                     // which the pool's band slots also hold.
-                    storage.parallel_bands = false;
-                    storage.banded_tier1 = true;
+                    records.parallel_bands = false;
+                    records.banded_tier1 = true;
                 }
                 target
             };
             return banded_tier1::decode_tile_rows(
                 tile,
-                header,
-                tile_ctx,
-                storage,
+                main_header,
+                workspace,
+                records,
                 target,
                 profile_enabled,
                 profile_timings,
@@ -1364,14 +1383,14 @@ fn decode_components<'a>(
         }
         Err(output) => output,
     };
-    let per_component = storage.coefficient_layout == build::CoefficientLayout::Component;
+    let per_component = records.coefficient_layout == build::CoefficientLayout::Component;
     if !per_component {
         decode_tier1_stage(
             tile,
-            0..tile.component_infos.len(),
-            header,
-            tile_ctx,
-            storage,
+            0..tile.components.len(),
+            main_header,
+            workspace,
+            records,
             ht_decoder,
             cpu_decode_parallelism,
             profile_enabled,
@@ -1385,170 +1404,171 @@ fn decode_components<'a>(
     // The row-streamed region IDWT checks each level as it reads its rows
     // instead, and the planes record what it wrote for the colour transform.
     let needs_check = reversible_exact::tile_needs_data_check(tile);
-    let streamed_check = needs_check && storage.line_region_idwt;
-    let data_check = needs_check && !streamed_check && !tile_ctx.stream_rows;
+    let streamed_check = needs_check && records.line_region_idwt;
+    let data_check = needs_check && !streamed_check && !workspace.stream_rows;
     let mut sample_bounds = reversible_exact::TileSampleBounds::default();
-    // Unlike before, we interleave the apply_idwt and store stages
-    // for each component tile so we can reuse allocations better.
-    tile_ctx.fused_last_level = (matches!(output, TileOutput::Planes) && !data_check)
+    // A component is transformed and stored before the next one, which then
+    // uses the same buffers.
+    workspace.fused_last_level = (matches!(output, TileOutput::Planes) && !data_check)
         .then(|| {
             fused_last_level(
                 tile,
-                header,
-                tile_ctx,
-                storage,
+                main_header,
+                workspace,
+                records,
                 ht_decoder.is_some(),
                 cpu_decode_parallelism == CpuDecodeParallelism::Auto,
             )
         })
         .flatten();
-    let fused = tile_ctx.fused_last_level.is_some();
+    let fused = workspace.fused_last_level.is_some();
     if !fused {
-        tile_ctx.prepare_deferred_plane()?;
+        workspace.prepare_deferred_plane()?;
     }
     // A tile-part COD or COC can give the tile its own coding style.
-    for (idx, component_info) in tile.component_infos.iter().enumerate() {
+    for (idx, component_parameters) in tile.components.iter().enumerate() {
         // `line_check` checks only the tiles that need the data check, so
         // the streamed region IDWT takes it for every tile: it says too
         // where the levels lift in `i32` lanes.
-        storage.line_check = if storage.line_region_idwt {
+        records.line_check = if records.line_region_idwt {
             reversible_exact::line_check(tile, idx)
         } else {
             reversible_exact::LineCheck::default()
         };
-        tile_ctx.checked_line_samples = None;
+        workspace.checked_line_samples = None;
         if decode_component_bands(
             tile,
             idx,
-            header,
-            tile_ctx,
-            storage,
-            component_info.wavelet_transform(),
+            main_header,
+            workspace,
+            records,
+            component_parameters.transformation(),
             profile_enabled,
             profile_timings,
         )? {
-            record_workspace(tile_ctx, storage, 0)?;
+            record_workspace(workspace, records, 0)?;
         } else {
             if per_component {
                 // Code-blocks the decode skips leave their samples untouched, so
                 // Tier-1 clears the previous component's coefficients first.
-                storage.stale_coefficients = idx > 0;
+                records.stale_coefficients = idx > 0;
                 decode_tier1_stage(
                     tile,
                     idx..idx + 1,
-                    header,
-                    tile_ctx,
-                    storage,
+                    main_header,
+                    workspace,
+                    records,
                     ht_decoder,
                     cpu_decode_parallelism,
                     profile_enabled,
                     profile_timings,
                 )?;
             }
-            // Next, we apply the inverse discrete wavelet transform. A last level
-            // left to the pack ends at its LL band.
+            // The inverse wavelet transform. A last level left to the pack ends at its
+            // LL band.
             let stage_start = profile::profile_now(profile_enabled);
             let parallel = cpu_decode_parallelism == CpuDecodeParallelism::Auto;
             // A component whose header bounds its transform within `i32`
             // lifts in lanes where this route allows them, which need no
             // data check. The store turns their bits into values.
-            let lanes = reversible_exact::integer_lanes(tile, component_info)
+            let lanes = reversible_exact::integer_lanes(tile, component_parameters)
                 && idwt::lifts_in_lanes(
-                    storage,
-                    tile_ctx,
+                    records,
+                    workspace,
                     idx,
-                    header,
-                    (component_info.wavelet_transform(), ht_decoder.is_some()),
+                    main_header,
+                    (component_parameters.transformation(), ht_decoder.is_some()),
                 );
             if data_check && !lanes {
                 reversible_exact::apply_idwt(
                     tile,
                     idx,
-                    header,
-                    tile_ctx,
-                    storage,
+                    main_header,
+                    workspace,
+                    records,
                     ht_decoder,
                     parallel,
                     &mut sample_bounds,
                 )?;
             } else {
-                let idwt_final_shift = if !tile.mct
-                    && tile_ctx.output_region.is_none()
-                    && tile_ctx.fused_last_level.is_none()
+                let idwt_final_shift = if !tile.multiple_component_transformation
+                    && workspace.wanted_output.is_none()
+                    && workspace.fused_last_level.is_none()
                     && ht_decoder.is_none()
                     && matches!(output, TileOutput::Planes)
-                    && component_info.size_info.horizontal_resolution == 1
-                    && component_info.size_info.vertical_resolution == 1
+                    && component_parameters.siz.separation_x.get() == 1
+                    && component_parameters.siz.separation_y.get() == 1
                 {
                     mct::SampleShift::for_component(
-                        component_info.unsigned_level_shift(),
-                        component_info,
-                        tile_ctx.round_irreversible_output,
+                        component_parameters.level_shift_f32(),
+                        component_parameters,
+                        workspace.round_irreversible_output,
                     )
                 } else {
                     mct::SampleShift::Copy
                 };
                 idwt::apply(
-                    storage,
-                    tile_ctx,
+                    records,
+                    workspace,
                     idx,
-                    header,
-                    component_info.wavelet_transform(),
+                    main_header,
+                    component_parameters.transformation(),
                     ht_decoder,
                     parallel,
                     lanes,
                     idwt_final_shift,
                 )?;
             }
-            record_workspace(tile_ctx, storage, 0)?;
+            record_workspace(workspace, records, 0)?;
             profile_timings.idwt_us += profile::elapsed_us(stage_start);
         }
-        if let Some(samples) = tile_ctx.checked_line_samples.take() {
-            sample_bounds.record_streamed(samples, tile, header, tile_ctx, storage)?;
+        if let Some(samples) = workspace.checked_line_samples.take() {
+            sample_bounds.record_streamed(samples, tile, main_header, workspace, records)?;
         }
-        // Finally, we store the raw samples for the tile area in the correct
-        // location. Note that in case we have MCT, we are not applying it yet.
-        // It will be applied in the very end once all tiles have been processed.
-        // The reason we do this is that applying MCT requires access to the
-        // data from _all_ components. If we didn't defer this until the end
-        // we would have to collect the IDWT outputs of all components before
-        // applying it. By not applying MCT here, we can get away with doing
-        // IDWT and store on a per-component basis. Thus, we only need to
-        // store one IDWT output at a time, allowing for better reuse of
-        // allocations.
+        // Copy the samples to their place in the plane. The component transform
+        // needs all components, so it waits until the planes are complete. That
+        // way there is only one transformed component at a time besides them.
         let stage_start = profile::profile_now(profile_enabled);
         let parallel = cpu_decode_parallelism == CpuDecodeParallelism::Auto;
-        if let Some(level) = tile_ctx.fused_last_level {
-            store_last_level_bands(tile_ctx, storage, idx, &level)?;
+        if let Some(level) = workspace.fused_last_level {
+            store_last_level_bands(workspace, records, idx, &level)?;
         } else {
             match &mut output {
                 #[cfg(feature = "parallel")]
                 TileOutput::Rows(rows) => {
-                    store_rows(rows, tile, header, tile_ctx, component_info, idx, parallel)?;
+                    store_rows(
+                        rows,
+                        tile,
+                        main_header,
+                        workspace,
+                        component_parameters,
+                        idx,
+                        parallel,
+                    )?;
                 }
                 _ => store(
                     tile,
-                    header,
-                    tile_ctx,
-                    component_info,
+                    main_header,
+                    workspace,
+                    component_parameters,
                     idx,
                     ht_decoder,
                     parallel,
                 )?,
             }
         }
-        record_workspace(tile_ctx, storage, 0)?;
+        record_workspace(workspace, records, 0)?;
         profile_timings.store_us += profile::elapsed_us(stage_start);
     }
-    storage.line_check = reversible_exact::LineCheck::default();
+    records.line_check = reversible_exact::LineCheck::default();
     if data_check || streamed_check {
-        sample_bounds.finish(tile, header, tile_ctx, storage)?;
+        sample_bounds.finish(tile, main_header, workspace, records)?;
     }
 
     Ok(())
 }
 
-/// Decode component `component_idx` of a tile that decodes in bands as the
+/// Decode component `component_index` of a tile that decodes in bands as the
 /// streamed IDWT reads them, on the pool or serially. Returns `false` when it
 /// takes the whole-window path instead.
 #[expect(
@@ -1556,38 +1576,38 @@ fn decode_components<'a>(
     reason = "the banded stage shares decode_tile's state and profiling explicitly"
 )]
 fn decode_component_bands<'a>(
-    tile: &Tile<'a>,
-    component_idx: usize,
-    header: &Header<'_>,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'a>,
-    transform: WaveletTransform,
+    tile: &TileToDecode<'a>,
+    component_index: usize,
+    main_header: &MainHeader<'_>,
+    workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'a>,
+    transform: Transformation,
     profile_enabled: bool,
     profile_timings: &mut DecodeProfileTimings,
 ) -> Result<bool> {
     // Unless the route declines and the sub-bands hold whole windows again.
     #[cfg(feature = "parallel")]
-    if storage.parallel_bands {
+    if records.parallel_bands {
         return parallel_bands::decode_component(
             tile,
-            component_idx,
-            header,
-            tile_ctx,
-            storage,
+            component_index,
+            main_header,
+            workspace,
+            records,
             transform,
             profile_enabled,
             profile_timings,
         );
     }
-    if !storage.banded_tier1 {
+    if !records.banded_tier1 {
         return Ok(false);
     }
     banded_tier1::decode_component(
         tile,
-        component_idx,
-        header,
-        tile_ctx,
-        storage,
+        component_index,
+        main_header,
+        workspace,
+        records,
         transform,
         profile_enabled,
         profile_timings,
@@ -1601,30 +1621,30 @@ fn decode_component_bands<'a>(
     reason = "the Tier-1 stage shares decode_tile's state, adapter, and profiling explicitly"
 )]
 fn decode_tier1_stage<'a>(
-    tile: &Tile<'a>,
+    tile: &TileToDecode<'a>,
     components: Range<usize>,
-    header: &Header<'_>,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'a>,
+    main_header: &MainHeader<'_>,
+    workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'a>,
     ht_decoder: &mut Option<&mut dyn HtCodeBlockDecoder>,
     cpu_decode_parallelism: CpuDecodeParallelism,
     profile_enabled: bool,
     profile_timings: &mut DecodeProfileTimings,
 ) -> Result<()> {
-    // We decode the bitplanes of each code block, yielding the (possibly
-    // dequantized) coefficients of each code block.
+    // Decode the code-blocks to coefficients, scaled if the wavelet transform
+    // is irreversible.
     let stage_start = profile::profile_now(profile_enabled);
     decode_component_tile_bit_planes_budgeted(
         tile,
         components,
-        tile_ctx,
-        storage,
-        header,
+        workspace,
+        records,
+        main_header,
         ht_decoder,
         cpu_decode_parallelism,
         profile_enabled,
     )?;
-    record_workspace(tile_ctx, storage, 0)?;
+    record_workspace(workspace, records, 0)?;
     profile_timings.codeblock_us += profile::elapsed_us(stage_start);
     Ok(())
 }
@@ -1634,32 +1654,32 @@ fn decode_tier1_stage<'a>(
     reason = "this codec boundary keeps geometry, state buffers, and validated options explicit without allocation or indirection"
 )]
 pub(crate) fn decode_component_tile_bit_planes_budgeted<'a>(
-    tile: &Tile<'a>,
+    tile: &TileToDecode<'a>,
     components: Range<usize>,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'a>,
-    header: &Header<'_>,
+    workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'a>,
+    main_header: &MainHeader<'_>,
     ht_decoder: &mut Option<&mut dyn HtCodeBlockDecoder>,
     cpu_decode_parallelism: CpuDecodeParallelism,
     profile_enabled: bool,
 ) -> Result<()> {
     let tier1_workspace_bytes =
-        tier1::prepare_tier1_workspace(tile, components.clone(), header, tile_ctx, storage)?;
+        tier1::prepare_tier1_workspace(tile, components.clone(), main_header, workspace, records)?;
     let decode_result = decode_component_tile_bit_planes(
         tile,
         components,
-        tile_ctx,
-        storage,
-        header,
+        workspace,
+        records,
+        main_header,
         ht_decoder,
         cpu_decode_parallelism,
         profile_enabled,
     );
-    tier1::release_tier1_workspace(tile_ctx, storage, &tier1_workspace_bytes)?;
+    tier1::release_tier1_workspace(workspace, records, &tier1_workspace_bytes)?;
     decode_result
 }
 
-fn tile_requires_exact_integer_decode(tile: &Tile<'_>) -> bool {
+fn tile_requires_exact_integer_decode(tile: &TileToDecode<'_>) -> bool {
     super::reversible_range::tile_reversible_route(tile)
         == super::reversible_range::ReversibleRoute::Integer
 }
@@ -1669,39 +1689,39 @@ fn tile_requires_exact_integer_decode(tile: &Tile<'_>) -> bool {
 /// whether its header leaves the `f32` transforms unproven. Tests
 /// compare it with what decode plans take.
 #[cfg(test)]
-pub(crate) fn decodes_without_header_proof(tile: &Tile<'_>) -> bool {
+pub(crate) fn decodes_without_header_proof(tile: &TileToDecode<'_>) -> bool {
     tile_requires_exact_integer_decode(tile) || reversible_exact::tile_needs_data_check(tile)
 }
 
 pub(crate) fn decode_selected_wavelet_bands<'a>(
-    tile: &Tile<'a>,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'a>,
-    header: &Header<'_>,
+    tile: &TileToDecode<'a>,
+    tile_workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'a>,
+    main_header: &MainHeader<'_>,
     parallelism: CpuDecodeParallelism,
     selection: &j2k_types::WaveletSelection,
 ) -> Result<()> {
     let workspace = tier1::prepare_tier1_workspace(
         tile,
-        0..tile.component_infos.len(),
-        header,
-        tile_ctx,
-        storage,
+        0..tile.components.len(),
+        main_header,
+        tile_workspace,
+        records,
     )?;
     let result = (|| {
-        for (component_index, info) in tile.component_infos.iter().enumerate() {
+        for (component_index, info) in tile.components.iter().enumerate() {
             if !super::wavelets::select_component(selection, component_index) {
                 continue;
             }
-            storage.exact_integer_decode =
-                info.wavelet_transform() == WaveletTransform::Reversible53;
-            for resolution in 0..info.num_resolution_levels() {
-                let composition = &storage.tile_decompositions[component_index];
-                for index in composition.sub_band_iter(resolution, &storage.decompositions) {
+            records.decodes_integers = info.transformation() == Transformation::Reversible53;
+            for resolution in 0..info.resolution_levels() {
+                let composition = &records.tile_components[component_index];
+                for index in composition.sub_bands_added(resolution, &records.decomposition_levels)
+                {
                     if !super::wavelets::select_band(
                         selection,
                         resolution,
-                        storage.sub_bands[index].sub_band_type,
+                        records.sub_bands[index].kind,
                     ) {
                         continue;
                     }
@@ -1709,9 +1729,9 @@ pub(crate) fn decode_selected_wavelet_bands<'a>(
                         index,
                         resolution,
                         info,
-                        tile_ctx,
-                        storage,
-                        header,
+                        tile_workspace,
+                        records,
+                        main_header,
                         &mut None,
                         parallelism,
                         false,
@@ -1721,26 +1741,27 @@ pub(crate) fn decode_selected_wavelet_bands<'a>(
         }
         Ok(())
     })();
-    tier1::release_tier1_workspace(tile_ctx, storage, &workspace)?;
+    tier1::release_tier1_workspace(tile_workspace, records, &workspace)?;
     result
 }
 
-fn validate_exact_integer_decode_tile(tile: &Tile<'_>) -> Result<()> {
-    for component in &tile.component_infos {
-        if component.size_info.precision > j2k_types::MAX_JPEG2000_PART1_SAMPLE_BIT_DEPTH {
-            bail!(DecodingError::UnsupportedFeature(
-                "JPEG 2000 Part 1 component precision is limited to 38 bits"
-            ));
+fn validate_exact_integer_decode_tile(tile: &TileToDecode<'_>) -> Result<()> {
+    for component in &tile.components {
+        if component.siz.depth.bits > j2k_types::MAX_JPEG2000_PART1_SAMPLE_BIT_DEPTH {
+            return Err(DecodingError::UnsupportedFeature(
+                "JPEG 2000 Part 1 component precision is limited to 38 bits",
+            )
+            .into());
         }
-        if component.wavelet_transform() != WaveletTransform::Reversible53 {
-            bail!(DecodingError::UnsupportedFeature(
+        if component.transformation() != Transformation::Reversible53 {
+            return Err(DecodingError::UnsupportedFeature(
                 "a tile with reversible samples deeper than 20 bits needs reversible 5/3 coding in every component"
-            ));
+            ).into());
         }
-        if component.quantization_info.quantization_style != QuantizationStyle::NoQuantization {
-            bail!(DecodingError::UnsupportedFeature(
+        if component.quantization.style != QuantizationStyle::None {
+            return Err(DecodingError::UnsupportedFeature(
                 "a tile with reversible samples deeper than 20 bits needs no quantization in every component"
-            ));
+            ).into());
         }
     }
     Ok(())
@@ -1764,11 +1785,11 @@ struct DecodeProfileTimings {
 #[cold]
 #[inline(never)]
 fn emit_decode_profile_row(
-    tile_ctx: &TileDecodeContext,
+    workspace: &TileWorkspace,
     profile_timings: &DecodeProfileTimings,
     total_start: Option<profile::ProfileInstant>,
 ) {
-    let peak = tile_ctx.debug_counters.workspace_peak.bytes();
+    let peak = workspace.debug_counters.workspace_peak.bytes();
     let widen = |bytes: usize| bytes as u128;
     profile::emit_profile_row(
         "decode",
@@ -1778,38 +1799,30 @@ fn emit_decode_profile_row(
             ("build_us", profile_timings.build_us),
             ("segment_us", profile_timings.segment_us),
             ("codeblock_us", profile_timings.codeblock_us),
-            ("ht_blocks", tile_ctx.debug_counters.ht_phase_stats.blocks),
+            ("ht_blocks", workspace.debug_counters.ht_phase_stats.blocks),
             (
                 "ht_refinement_blocks",
-                tile_ctx.debug_counters.ht_phase_stats.refinement_blocks,
+                workspace.debug_counters.ht_phase_stats.refinement_blocks,
             ),
             (
                 "ht_cleanup_bytes",
-                tile_ctx.debug_counters.ht_phase_stats.cleanup_bytes,
+                workspace.debug_counters.ht_phase_stats.cleanup_bytes,
             ),
             (
                 "ht_refinement_bytes",
-                tile_ctx.debug_counters.ht_phase_stats.refinement_bytes,
+                workspace.debug_counters.ht_phase_stats.refinement_bytes,
             ),
             (
                 "ht_cleanup_us",
-                tile_ctx.debug_counters.ht_phase_stats.ht_cleanup_us,
-            ),
-            (
-                "ht_mag_sgn_us",
-                tile_ctx.debug_counters.ht_phase_stats.ht_mag_sgn_us,
-            ),
-            (
-                "ht_sigma_us",
-                tile_ctx.debug_counters.ht_phase_stats.ht_sigma_us,
+                workspace.debug_counters.ht_phase_stats.ht_cleanup_us,
             ),
             (
                 "ht_sigprop_us",
-                tile_ctx.debug_counters.ht_phase_stats.ht_sigprop_us,
+                workspace.debug_counters.ht_phase_stats.ht_sigprop_us,
             ),
             (
                 "ht_magref_us",
-                tile_ctx.debug_counters.ht_phase_stats.ht_magref_us,
+                workspace.debug_counters.ht_phase_stats.ht_magref_us,
             ),
             ("idwt_us", profile_timings.idwt_us),
             ("store_us", profile_timings.store_us),
@@ -1828,14 +1841,16 @@ fn emit_decode_profile_row(
 #[cfg(test)]
 mod tests {
     use super::{
-        collect_classic_code_block_data, zero_coefficients_while, CodeBlock,
-        DecodeAllocationBudget, DecoderContext, DecompositionStorage, Layer, Segment,
+        collect_classic_code_block_data, zero_coefficients_while, CodeBlockRecord,
+        DecodeAllocationBudget, DecoderContext, LayerRecord, SegmentShareRecord, TileRecords,
     };
     use crate::error::DecodingError;
     #[cfg(feature = "parallel")]
-    use crate::j2c::build::{SubBand, SubBandType};
+    use crate::j2c::build::{SubBandKind, SubBandRecord};
     use crate::j2c::codestream::CodeBlockStyle;
-    use crate::j2c::rect::IntRect;
+    #[cfg(feature = "parallel")]
+    use crate::measures::Dimensions;
+    use crate::tiles::Rect;
     use alloc::vec;
 
     /// Coefficients `build` only reserved are zeroed, without allocating,
@@ -1843,15 +1858,15 @@ mod tests {
     #[test]
     fn coefficients_reserved_for_parsing_are_zeroed_when_it_returns() {
         for fails in [false, true] {
-            let mut storage = DecompositionStorage {
-                coefficients: vec![7.0; 64],
+            let mut records = TileRecords {
+                coefficients_f32: vec![7.0; 64],
                 unzeroed_coefficients: 64,
-                ..DecompositionStorage::default()
+                ..TileRecords::default()
             };
-            storage.coefficients.clear();
-            let capacity = storage.coefficients.capacity();
-            let parsed = zero_coefficients_while(&mut storage, |storage| {
-                assert_eq!(storage.coefficients, Vec::<f32>::new());
+            records.coefficients_f32.clear();
+            let capacity = records.coefficients_f32.capacity();
+            let parsed = zero_coefficients_while(&mut records, |records| {
+                assert_eq!(records.coefficients_f32, Vec::<f32>::new());
                 if fails {
                     Err(DecodingError::InvalidPrecinct.into())
                 } else {
@@ -1859,109 +1874,102 @@ mod tests {
                 }
             });
             assert_eq!(parsed.is_err(), fails);
-            assert_eq!(storage.coefficients, vec![0.0; 64]);
-            assert_eq!(storage.coefficients.capacity(), capacity);
-            assert_eq!(storage.unzeroed_coefficients, 0);
+            assert_eq!(records.coefficients_f32, vec![0.0; 64]);
+            assert_eq!(records.coefficients_f32.capacity(), capacity);
+            assert_eq!(records.unzeroed_coefficients, 0);
         }
     }
 
     fn classic_test_style() -> CodeBlockStyle {
-        CodeBlockStyle {
-            selective_arithmetic_coding_bypass: false,
-            reset_context_probabilities: false,
-            termination_on_each_pass: true,
-            vertically_causal_context: false,
-            segmentation_symbols: false,
-            high_throughput_block_coding: false,
-            mixed_block_coding: false,
-        }
+        CodeBlockStyle::TERMINATE_EACH_PASS
     }
 
-    fn classic_test_code_block() -> CodeBlock {
-        CodeBlock {
-            rect: IntRect::from_xywh(0, 0, 1, 1),
-            x_idx: 0,
-            y_idx: 0,
+    fn classic_test_code_block() -> CodeBlockRecord {
+        CodeBlockRecord {
+            area: Rect::with_size(0, 0, 1, 1),
+            column: 0,
+            row: 0,
             layers: 0..1,
-            has_been_included: true,
-            missing_bit_planes: 0,
-            number_of_coding_passes: 3,
-            ht_total_coding_passes: 0,
-            ht_first_cleanup_pass: None,
-            ht_selected_set: None,
-            coding: Some(crate::j2c::build::CodeBlockCoding::Classic),
-            l_block: 3,
-            non_empty_layer_count: 1,
+            included: true,
+            zero_bit_planes: 0,
+            passes_to_decode: 3,
+            passes_announced: 0,
+            first_filled_cleanup: None,
+            decoded_set: None,
+            block_coder: Some(crate::measures::BlockCoder::Part1),
+            lblock: 3,
+            contributing_layers: 1,
         }
     }
 
     #[test]
     fn cross_image_release_drops_reusable_decode_capacities() {
         let mut ctx = DecoderContext::default();
-        ctx.storage.coefficients.reserve(64);
-        ctx.storage.segments.reserve(16);
-        ctx.tile_decode_context.idwt_scratch_buffer.reserve(64);
+        ctx.storage.coefficients_f32.reserve(64);
+        ctx.storage.segment_shares.reserve(16);
+        ctx.tile_decode_context.wavelet_scratch.reserve(64);
         ctx.tile_decode_context
-            .bit_plane_decode_context
+            .classic_block
             .reserve_coefficients_for_test(64);
 
         ctx.release_reusable_allocations();
 
-        assert_eq!(ctx.storage.coefficients.capacity(), 0);
-        assert_eq!(ctx.storage.segments.capacity(), 0);
-        assert_eq!(ctx.tile_decode_context.idwt_scratch_buffer.capacity(), 0);
+        assert_eq!(ctx.storage.coefficients_f32.capacity(), 0);
+        assert_eq!(ctx.storage.segment_shares.capacity(), 0);
+        assert_eq!(ctx.tile_decode_context.wavelet_scratch.capacity(), 0);
         assert_eq!(
             ctx.tile_decode_context
-                .bit_plane_decode_context
-                .coefficient_capacity_for_test(),
+                .classic_block
+                .coefficients_owner_for_test()
+                .1,
             0
         );
     }
 
     #[test]
     fn next_tile_reset_preserves_storage_capacity_for_accounted_reuse() {
-        let mut storage = DecompositionStorage::default();
-        storage.coefficients.reserve(64);
-        storage.layers.reserve(16);
-        let coefficient_capacity = storage.coefficients.capacity();
-        let layer_capacity = storage.layers.capacity();
+        let mut records = TileRecords::default();
+        records.coefficients_f32.reserve(64);
+        records.layers.reserve(16);
+        let coefficient_capacity = records.coefficients_f32.capacity();
+        let layer_capacity = records.layers.capacity();
 
-        storage.reset_for_next_tile();
+        records.reset_for_next_tile();
 
-        assert_eq!(storage.coefficients.capacity(), coefficient_capacity);
-        assert_eq!(storage.layers.capacity(), layer_capacity);
+        assert_eq!(records.coefficients_f32.capacity(), coefficient_capacity);
+        assert_eq!(records.layers.capacity(), layer_capacity);
     }
 
     #[test]
     fn collect_classic_code_block_data_preserves_zero_length_segments() {
-        let mut storage = DecompositionStorage::default();
-        storage
+        let mut records = TileRecords::default();
+        records
             .layers
-            .push(Layer::with_segments(0..3).expect("test segment range"));
-        storage.segments.push(Segment {
-            idx: 0,
-            coding_pases: 1,
-            data_length: 1,
-            data: &[0xAA],
+            .push(LayerRecord::with_segments(0..3).expect("test segment range"));
+        records.segment_shares.push(SegmentShareRecord {
+            segment_index: 0,
+            pass_count: 1,
+            byte_count: 1,
+            bytes: &[0xAA],
         });
-        storage.segments.push(Segment {
-            idx: 1,
-            coding_pases: 1,
-            data_length: 0,
-            data: &[],
+        records.segment_shares.push(SegmentShareRecord {
+            segment_index: 1,
+            pass_count: 1,
+            byte_count: 0,
+            bytes: &[],
         });
-        storage.segments.push(Segment {
-            idx: 2,
-            coding_pases: 1,
-            data_length: 1,
-            data: &[0xBB],
+        records.segment_shares.push(SegmentShareRecord {
+            segment_index: 2,
+            pass_count: 1,
+            byte_count: 1,
+            bytes: &[0xBB],
         });
 
-        let mut budget = DecodeAllocationBudget::for_storage(&storage).expect("budget baseline");
+        let mut budget = DecodeAllocationBudget::for_storage(&records).expect("budget baseline");
         let (combined_data, segments) = collect_classic_code_block_data(
             &classic_test_code_block(),
             &classic_test_style(),
-            &storage,
+            &records,
             &mut budget,
         )
         .expect("collect classic segments");
@@ -1984,28 +1992,28 @@ mod tests {
 
     #[test]
     fn collect_classic_code_block_data_rejects_non_contiguous_segment_indices() {
-        let mut storage = DecompositionStorage::default();
-        storage
+        let mut records = TileRecords::default();
+        records
             .layers
-            .push(Layer::with_segments(0..2).expect("test segment range"));
-        storage.segments.push(Segment {
-            idx: 0,
-            coding_pases: 1,
-            data_length: 1,
-            data: &[0xAA],
+            .push(LayerRecord::with_segments(0..2).expect("test segment range"));
+        records.segment_shares.push(SegmentShareRecord {
+            segment_index: 0,
+            pass_count: 1,
+            byte_count: 1,
+            bytes: &[0xAA],
         });
-        storage.segments.push(Segment {
-            idx: 2,
-            coding_pases: 2,
-            data_length: 1,
-            data: &[0xBB],
+        records.segment_shares.push(SegmentShareRecord {
+            segment_index: 2,
+            pass_count: 2,
+            byte_count: 1,
+            bytes: &[0xBB],
         });
 
-        let mut budget = DecodeAllocationBudget::for_storage(&storage).expect("budget baseline");
+        let mut budget = DecodeAllocationBudget::for_storage(&records).expect("budget baseline");
         let error = collect_classic_code_block_data(
             &classic_test_code_block(),
             &classic_test_style(),
-            &storage,
+            &records,
             &mut budget,
         )
         .expect_err("non-contiguous segment indices must fail");
@@ -2014,20 +2022,20 @@ mod tests {
     }
 
     #[cfg(feature = "parallel")]
-    fn copyback_test_sub_band(width: u32, height: u32) -> (SubBand, DecompositionStorage<'static>) {
+    fn copyback_test_sub_band(width: u32, height: u32) -> (SubBandRecord, TileRecords<'static>) {
         let len = (width * height) as usize;
-        let storage = DecompositionStorage {
-            coefficients: vec![-1.0; len],
-            ..DecompositionStorage::default()
+        let records = TileRecords {
+            coefficients_f32: vec![-1.0; len],
+            ..TileRecords::default()
         };
-        let sub_band = SubBand {
-            sub_band_type: SubBandType::LowLow,
-            rect: IntRect::from_xywh(0, 0, width, height),
+        let sub_band = SubBandRecord {
+            kind: SubBandKind::LL,
+            area: Rect::with_size(0, 0, width, height),
             precincts: 0..0,
             coefficients: 0..len,
-            storage_rect: IntRect::from_xywh(0, 0, width, height),
+            stored_area: Rect::with_size(0, 0, width, height),
         };
-        (sub_band, storage)
+        (sub_band, records)
     }
 
     #[cfg(feature = "parallel")]
@@ -2038,10 +2046,12 @@ mod tests {
         let mut coefficients = (0..12)
             .map(|value| f32::from(u8::try_from(value).expect("test value fits u8")))
             .collect::<Vec<_>>();
-        let block = super::DecodedBlock {
-            placement: super::subband::BlockPlacement::whole(0, 0, 4, 3),
-            width: 4,
-            height: 3,
+        let block = super::DecodedBlockToPlace {
+            destination: super::subband::BlockPlacement::whole(0, 0, 4, 3),
+            size: Dimensions {
+                width: 4,
+                height: 3,
+            },
             coefficients: &mut coefficients,
         };
 
@@ -2054,7 +2064,7 @@ mod tests {
         .expect("full classic block copyback");
 
         assert_eq!(
-            storage.coefficients,
+            storage.coefficients_f32,
             (0..12)
                 .map(|value| f32::from(u8::try_from(value).expect("test value fits u8")))
                 .collect::<Vec<_>>()
@@ -2068,10 +2078,12 @@ mod tests {
         let (sub_band, mut storage) = copyback_test_sub_band(5, 3);
         let mut coefficient_stats = super::ParallelCoefficientStats::default();
         let mut coefficients = vec![1.0, 2.0, 3.0, 4.0];
-        let block = super::DecodedBlock {
-            placement: super::subband::BlockPlacement::whole(3, 1, 2, 2),
-            width: 2,
-            height: 2,
+        let block = super::DecodedBlockToPlace {
+            destination: super::subband::BlockPlacement::whole(3, 1, 2, 2),
+            size: Dimensions {
+                width: 2,
+                height: 2,
+            },
             coefficients: &mut coefficients,
         };
 
@@ -2084,7 +2096,7 @@ mod tests {
         .expect("partial HT block copyback");
 
         assert_eq!(
-            storage.coefficients,
+            storage.coefficients_f32,
             vec![
                 -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, 1.0, 2.0, -1.0, -1.0, -1.0, 3.0,
                 4.0,
@@ -2099,10 +2111,12 @@ mod tests {
         let (sub_band, mut storage) = copyback_test_sub_band(5, 3);
         let mut coefficient_stats = super::ParallelCoefficientStats::default();
         let mut coefficients = vec![1.0, 2.0];
-        let block = super::DecodedBlock {
-            placement: super::subband::BlockPlacement::whole(4, 1, 2, 1),
-            width: 2,
-            height: 1,
+        let block = super::DecodedBlockToPlace {
+            destination: super::subband::BlockPlacement::whole(4, 1, 2, 1),
+            size: Dimensions {
+                width: 2,
+                height: 1,
+            },
             coefficients: &mut coefficients,
         };
 

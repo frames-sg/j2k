@@ -15,7 +15,7 @@ use super::{
     ht_layer_contributions, ht_target_coding_passes_for_options, prepare_subband,
     prepared_subband_from_preencoded_owned, public_sub_band_type, quantize,
     validate_packet_header_marker_payloads, validate_precomputed_dwt97_geometry,
-    validate_precomputed_dwt_geometry, BlockCodingMode, CpuOnlyJ2kEncodeStageAccelerator,
+    validate_precomputed_dwt_geometry, ComputedStepSize, CpuOnlyJ2kEncodeStageAccelerator,
     EncodeOptions, EncodedHtJ2kCodeBlock, J2kEncodeStageAccelerator, J2kForwardDwt53Level,
     J2kForwardDwt53Output, J2kForwardDwt97Level, J2kForwardDwt97Output, J2kSubBandType,
     PrecomputedHtj2k53Component, PrecomputedHtj2k53Image, PrecomputedHtj2k97Component,
@@ -25,8 +25,9 @@ use super::{
     PreencodedHtj2k97Component, PreencodedHtj2k97Image, PreencodedHtj2k97Resolution,
     PreencodedHtj2k97Subband, PreparedCodeBlockCoefficients, PrequantizedHtj2k97Component,
     PrequantizedHtj2k97Image, PrequantizedHtj2k97Resolution, PrequantizedHtj2k97Subband,
-    QuantStepSize, SegmentAssignmentCandidate, SubBandType, HT_CPU_PARALLEL_FALLBACK_MIN_JOBS,
+    SegmentAssignmentCandidate, SubBandKind, HT_CPU_PARALLEL_FALLBACK_MIN_JOBS,
 };
+use crate::measures::{BlockCoder, Dimensions, HtSegmentLengths};
 use crate::{DecodeSettings, EncodeError, Image, PrequantizedHtj2k97CodeBlock};
 use alloc::{vec, vec::Vec};
 
@@ -868,17 +869,17 @@ fn prepare_subband_uses_fused_ht_subband_without_host_quantized_codeblocks() {
         &coefficients,
         4,
         4,
-        &QuantStepSize {
+        &ComputedStepSize {
             exponent: 8,
             mantissa: 0,
         },
         8,
         2,
         true,
-        BlockCodingMode::HighThroughput,
+        BlockCoder::HighThroughput,
         2,
         2,
-        SubBandType::LowLow,
+        SubBandKind::LL,
         0,
         &[],
         1,
@@ -900,7 +901,7 @@ fn prepare_subband_uses_fused_ht_subband_without_host_quantized_codeblocks() {
 
     assert_eq!(accelerator.ht_batch_calls, 0);
     assert_eq!(precincts[0].code_blocks.len(), 4);
-    assert_eq!(precincts[0].code_blocks[2].data, vec![2, 0]);
+    assert_eq!(precincts[0].code_blocks[2].bytes, vec![2, 0]);
 }
 
 #[test]
@@ -913,38 +914,38 @@ fn ht_target_coding_passes_tracks_ht_quality_layers() {
     };
 
     assert_eq!(
-        ht_target_coding_passes_for_options(&options, BlockCodingMode::HighThroughput),
+        ht_target_coding_passes_for_options(&options, BlockCoder::HighThroughput),
         1
     );
 
     options.num_layers = 2;
     assert_eq!(
-        ht_target_coding_passes_for_options(&options, BlockCodingMode::HighThroughput),
+        ht_target_coding_passes_for_options(&options, BlockCoder::HighThroughput),
         2
     );
 
     options.num_layers = 3;
     assert_eq!(
-        ht_target_coding_passes_for_options(&options, BlockCodingMode::HighThroughput),
+        ht_target_coding_passes_for_options(&options, BlockCoder::HighThroughput),
         3
     );
 
     options.num_layers = 4;
     assert_eq!(
-        ht_target_coding_passes_for_options(&options, BlockCodingMode::HighThroughput),
+        ht_target_coding_passes_for_options(&options, BlockCoder::HighThroughput),
         3
     );
 
     options.reversible = true;
     assert_eq!(
-        ht_target_coding_passes_for_options(&options, BlockCodingMode::HighThroughput),
+        ht_target_coding_passes_for_options(&options, BlockCoder::HighThroughput),
         1
     );
 
     options.reversible = false;
     options.use_ht_block_coding = false;
     assert_eq!(
-        ht_target_coding_passes_for_options(&options, BlockCodingMode::Classic),
+        ht_target_coding_passes_for_options(&options, BlockCoder::Part1),
         1
     );
 }
@@ -959,7 +960,7 @@ fn reversible_ht_quality_layers_keep_the_final_cleanup_pass() {
     };
 
     assert_eq!(
-        ht_target_coding_passes_for_options(&options, BlockCodingMode::HighThroughput),
+        ht_target_coding_passes_for_options(&options, BlockCoder::HighThroughput),
         1,
         "reversible HT encoding must retain the final cleanup bitplane"
     );
@@ -973,12 +974,15 @@ fn reversible_ht_quality_layers_keep_the_final_cleanup_pass() {
 fn packet_header_validation_allows_chunked_ppm_and_ppt_payloads() {
     const MARKER_PAYLOAD_LIMIT: usize = u16::MAX as usize - 3;
     let ppm_headers = vec![vec![0_u8; MARKER_PAYLOAD_LIMIT - 4], vec![1_u8; 1]];
-    let ppt_headers = vec![vec![2_u8; MARKER_PAYLOAD_LIMIT + 1]];
+    let ppt_headers = vec![vec![2_u8; MARKER_PAYLOAD_LIMIT], vec![3_u8; 1]];
+    let long_ppt_header = vec![vec![2_u8; MARKER_PAYLOAD_LIMIT + 1]];
 
     validate_packet_header_marker_payloads(true, false, &[&ppm_headers])
         .expect("chunked PPM payload should validate");
     validate_packet_header_marker_payloads(false, true, &[&ppt_headers])
         .expect("chunked PPT payload should validate");
+    validate_packet_header_marker_payloads(false, true, &[&long_ppt_header])
+        .expect_err("a PPT segment cannot hold part of a packet header");
 }
 
 #[test]
@@ -1007,36 +1011,41 @@ fn ht_cpu_fallback_encodes_two_pass_sigprop_refinement() {
     let encoded = encode_all_ht_code_blocks_serial_cpu(&jobs).expect("two-pass CPU HT encode");
 
     assert_eq!(encoded.len(), 1);
-    assert_eq!(encoded[0].num_coding_passes, 2);
-    assert_eq!(encoded[0].ht_refinement_length, 48);
+    assert_eq!(encoded[0].pass_count, 2);
+    assert_eq!(encoded[0].ht_lengths.refinement, 48);
     assert_eq!(
-        encoded[0].data.len(),
-        encoded[0].ht_cleanup_length as usize + encoded[0].ht_refinement_length as usize
+        encoded[0].bytes.len(),
+        encoded[0].ht_lengths.cleanup as usize + encoded[0].ht_lengths.refinement as usize
     );
-    assert!(encoded[0].data[encoded[0].ht_cleanup_length as usize..]
+    assert!(encoded[0].bytes[encoded[0].ht_lengths.cleanup as usize..]
         .iter()
         .all(|byte| *byte == 0));
 
     let segments = crate::j2c::ht_block_decode::HtCodeBlockSegments::from_combined_payload(
-        &encoded[0].data,
-        encoded[0].ht_cleanup_length,
-        encoded[0].ht_refinement_length,
+        &encoded[0].bytes,
+        encoded[0].ht_lengths.cleanup,
+        encoded[0].ht_lengths.refinement,
     )
     .expect("split HT segments");
     let mut decoded = vec![0u32; coefficients.len()];
-    crate::j2c::ht_block_decode::decode_segments_validated(
-        &segments,
-        encoded[0].num_zero_bitplanes,
-        10,
-        encoded[0].num_coding_passes,
-        false,
-        true,
-        &mut decoded,
-        64,
-        64,
-        64,
-    )
-    .expect("decode two-pass HT block");
+    crate::j2c::ht_block_decode::HtBlockDecoder::new()
+        .decode(
+            &crate::j2c::ht_block_decode::HtBlockToDecode {
+                segments,
+                size: Dimensions {
+                    width: 64,
+                    height: 64,
+                },
+                zero_bit_planes: encoded[0].zero_bit_planes,
+                magnitude_bit_planes: 10,
+                pass_count: encoded[0].pass_count,
+                vertically_causal: false,
+                damage_is_error: true,
+            },
+            &mut decoded,
+            64,
+        )
+        .expect("decode two-pass HT block");
     let decoded_i32 = decoded
         .into_iter()
         .map(|value| crate::j2c::ht_block_decode::coefficient_to_i32(value, 10))
@@ -1072,35 +1081,40 @@ fn ht_cpu_fallback_sigprop_refinement_encodes_new_significance_bits() {
 
     let encoded = encode_all_ht_code_blocks_serial_cpu(&jobs).expect("two-pass CPU HT encode");
 
-    assert_eq!(encoded[0].num_coding_passes, 2);
-    assert!(encoded[0].ht_refinement_length > 0);
+    assert_eq!(encoded[0].pass_count, 2);
+    assert!(encoded[0].ht_lengths.refinement > 0);
     assert!(
-        encoded[0].data[encoded[0].ht_cleanup_length as usize..]
+        encoded[0].bytes[encoded[0].ht_lengths.cleanup as usize..]
             .iter()
             .any(|byte| *byte != 0),
         "sigprop refinement should encode new significance/sign bits"
     );
 
     let segments = crate::j2c::ht_block_decode::HtCodeBlockSegments::from_combined_payload(
-        &encoded[0].data,
-        encoded[0].ht_cleanup_length,
-        encoded[0].ht_refinement_length,
+        &encoded[0].bytes,
+        encoded[0].ht_lengths.cleanup,
+        encoded[0].ht_lengths.refinement,
     )
     .expect("split HT segments");
     let mut decoded = vec![0u32; coefficients.len()];
-    crate::j2c::ht_block_decode::decode_segments_validated(
-        &segments,
-        encoded[0].num_zero_bitplanes,
-        4,
-        encoded[0].num_coding_passes,
-        false,
-        true,
-        &mut decoded,
-        8,
-        8,
-        8,
-    )
-    .expect("decode two-pass HT block");
+    crate::j2c::ht_block_decode::HtBlockDecoder::new()
+        .decode(
+            &crate::j2c::ht_block_decode::HtBlockToDecode {
+                segments,
+                size: Dimensions {
+                    width: 8,
+                    height: 8,
+                },
+                zero_bit_planes: encoded[0].zero_bit_planes,
+                magnitude_bit_planes: 4,
+                pass_count: encoded[0].pass_count,
+                vertically_causal: false,
+                damage_is_error: true,
+            },
+            &mut decoded,
+            8,
+        )
+        .expect("decode two-pass HT block");
     let decoded_i32 = decoded
         .into_iter()
         .map(|value| crate::j2c::ht_block_decode::coefficient_to_i32(value, 4))
@@ -1131,29 +1145,34 @@ fn ht_cpu_fallback_encodes_three_pass_magref_refinement() {
 
     let encoded = encode_all_ht_code_blocks_serial_cpu(&jobs).expect("three-pass CPU HT encode");
 
-    assert_eq!(encoded[0].num_coding_passes, 3);
-    assert!(encoded[0].ht_refinement_length > 0);
+    assert_eq!(encoded[0].pass_count, 3);
+    assert!(encoded[0].ht_lengths.refinement > 0);
 
     let segments = crate::j2c::ht_block_decode::HtCodeBlockSegments::from_combined_payload(
-        &encoded[0].data,
-        encoded[0].ht_cleanup_length,
-        encoded[0].ht_refinement_length,
+        &encoded[0].bytes,
+        encoded[0].ht_lengths.cleanup,
+        encoded[0].ht_lengths.refinement,
     )
     .expect("split HT segments");
     let mut decoded = vec![0u32; coefficients.len()];
-    crate::j2c::ht_block_decode::decode_segments_validated(
-        &segments,
-        encoded[0].num_zero_bitplanes,
-        4,
-        encoded[0].num_coding_passes,
-        false,
-        true,
-        &mut decoded,
-        8,
-        8,
-        8,
-    )
-    .expect("decode three-pass HT block");
+    crate::j2c::ht_block_decode::HtBlockDecoder::new()
+        .decode(
+            &crate::j2c::ht_block_decode::HtBlockToDecode {
+                segments,
+                size: Dimensions {
+                    width: 8,
+                    height: 8,
+                },
+                zero_bit_planes: encoded[0].zero_bit_planes,
+                magnitude_bit_planes: 4,
+                pass_count: encoded[0].pass_count,
+                vertically_causal: false,
+                damage_is_error: true,
+            },
+            &mut decoded,
+            8,
+        )
+        .expect("decode three-pass HT block");
     let decoded_i32 = decoded
         .into_iter()
         .map(|value| crate::j2c::ht_block_decode::coefficient_to_i32(value, 4))
@@ -1223,9 +1242,9 @@ fn ht_cpu_parallel_fallback_threshold_matches_parallel_output() {
     assert_eq!(parallel.len(), HT_CPU_PARALLEL_FALLBACK_MIN_JOBS);
     assert_eq!(serial_threshold.len(), parallel.len());
     for (serial, parallel) in serial_threshold.iter().zip(&parallel) {
-        assert_eq!(serial.data, parallel.data);
-        assert_eq!(serial.num_coding_passes, parallel.num_coding_passes);
-        assert_eq!(serial.num_zero_bitplanes, parallel.num_zero_bitplanes);
+        assert_eq!(serial.bytes, parallel.bytes);
+        assert_eq!(serial.pass_count, parallel.pass_count);
+        assert_eq!(serial.zero_bit_planes, parallel.zero_bit_planes);
     }
 }
 
@@ -1477,9 +1496,9 @@ fn prequantized_htj2k97_accepts_empty_high_subbands() {
     assert!(encoded.starts_with(&[0xff, 0x4f]));
 }
 
-fn empty_prequantized_subband(sub_band_type: J2kSubBandType) -> PrequantizedHtj2k97Subband {
+fn empty_prequantized_subband(sub_band_kind: J2kSubBandType) -> PrequantizedHtj2k97Subband {
     PrequantizedHtj2k97Subband {
-        sub_band_type,
+        sub_band_type: sub_band_kind,
         num_cbs_x: 0,
         num_cbs_y: 0,
         total_bitplanes: 0,
@@ -1583,12 +1602,12 @@ fn prequantized_htj2k97_image_from_precomputed_for_test(
     );
     let cb_width = 1u32 << (options.code_block_width_exp + 2);
     let cb_height = 1u32 << (options.code_block_height_exp + 2);
-    let subband = |coefficients, width, height, sub_band_type, step_size: &QuantStepSize| {
+    let subband = |coefficients, width, height, sub_band_kind, step_size: &ComputedStepSize| {
         prequantized_subband_for_test(PrequantizedSubbandForTest {
             coefficients,
             width,
             height,
-            sub_band_type,
+            sub_band_kind,
             step_size,
             bit_depth: image.bit_depth,
             guard_bits,
@@ -1607,7 +1626,7 @@ fn prequantized_htj2k97_image_from_precomputed_for_test(
                     &component.dwt.ll,
                     component.dwt.ll_width,
                     component.dwt.ll_height,
-                    SubBandType::LowLow,
+                    SubBandKind::LL,
                     &step_sizes[0],
                 )?],
             });
@@ -1620,21 +1639,21 @@ fn prequantized_htj2k97_image_from_precomputed_for_test(
                             &level.hl,
                             level.high_width,
                             level.low_height,
-                            SubBandType::HighLow,
+                            SubBandKind::HL,
                             &step_sizes[step_base],
                         )?,
                         subband(
                             &level.lh,
                             level.low_width,
                             level.high_height,
-                            SubBandType::LowHigh,
+                            SubBandKind::LH,
                             &step_sizes[step_base + 1],
                         )?,
                         subband(
                             &level.hh,
                             level.high_width,
                             level.high_height,
-                            SubBandType::HighHigh,
+                            SubBandKind::HH,
                             &step_sizes[step_base + 2],
                         )?,
                     ],
@@ -1663,8 +1682,8 @@ struct PrequantizedSubbandForTest<'a> {
     coefficients: &'a [f32],
     width: u32,
     height: u32,
-    sub_band_type: SubBandType,
-    step_size: &'a QuantStepSize,
+    sub_band_kind: SubBandKind,
+    step_size: &'a ComputedStepSize,
     bit_depth: u8,
     guard_bits: u8,
     cb_width: u32,
@@ -1678,7 +1697,7 @@ fn prequantized_subband_for_test(
         coefficients,
         width,
         height,
-        sub_band_type,
+        sub_band_kind: sub_band_type,
         step_size,
         bit_depth,
         guard_bits,
@@ -1694,7 +1713,7 @@ fn prequantized_subband_for_test(
         bit_depth,
         guard_bits,
         false,
-        BlockCodingMode::HighThroughput,
+        BlockCoder::HighThroughput,
         cb_width,
         cb_height,
         sub_band_type,
@@ -1707,8 +1726,8 @@ fn prequantized_subband_for_test(
 
     Ok(PrequantizedHtj2k97Subband {
         sub_band_type: public_sub_band_type(sub_band_type),
-        num_cbs_x: prepared.num_cbs_x,
-        num_cbs_y: prepared.num_cbs_y,
+        num_cbs_x: prepared.blocks_across,
+        num_cbs_y: prepared.blocks_down,
         total_bitplanes: prepared.total_bitplanes,
         code_blocks: prepared
             .code_blocks
@@ -1792,21 +1811,22 @@ fn preencoded_subband_from_prequantized_for_test(
         .code_blocks
         .iter()
         .map(|block| {
-            let encoded = ht_block_encode::encode_code_block(
+            let encoded = ht_block_encode::try_encode_code_block(
                 &block.coefficients,
                 block.width,
                 block.height,
                 subband.total_bitplanes,
-            )?;
+            )
+            .map_err(crate::j2c::coefficient_view::legacy_coefficient_view_error)?;
             Ok(PreencodedHtj2k97CodeBlock {
                 width: block.width,
                 height: block.height,
                 encoded: EncodedHtJ2kCodeBlock {
-                    data: encoded.data,
-                    cleanup_length: encoded.ht_cleanup_length,
-                    refinement_length: encoded.ht_refinement_length,
-                    num_coding_passes: encoded.num_coding_passes,
-                    num_zero_bitplanes: encoded.num_zero_bitplanes,
+                    data: encoded.bytes,
+                    cleanup_length: encoded.ht_lengths.cleanup,
+                    refinement_length: encoded.ht_lengths.refinement,
+                    num_coding_passes: encoded.pass_count,
+                    num_zero_bitplanes: encoded.zero_bit_planes,
                 },
             })
         })
@@ -1826,7 +1846,7 @@ fn assert_htj2k_lossless_roundtrip(
     width: u32,
     height: u32,
     bit_depth: u8,
-    num_decomposition_levels: u8,
+    decomposition_levels: u8,
 ) {
     let codestream = encode_htj2k(
         pixels,
@@ -1836,7 +1856,7 @@ fn assert_htj2k_lossless_roundtrip(
         bit_depth,
         false,
         &EncodeOptions {
-            num_decomposition_levels,
+            num_decomposition_levels: decomposition_levels,
             ..Default::default()
         },
     )
@@ -1882,7 +1902,7 @@ fn lossy_htj2k_roundtrip_u8(
     pixels: &[u8],
     width: u32,
     height: u32,
-    num_decomposition_levels: u8,
+    decomposition_levels: u8,
 ) -> (Vec<u8>, usize) {
     let codestream = encode_htj2k(
         pixels,
@@ -1892,7 +1912,7 @@ fn lossy_htj2k_roundtrip_u8(
         8,
         false,
         &EncodeOptions {
-            num_decomposition_levels,
+            num_decomposition_levels: decomposition_levels,
             reversible: false,
             guard_bits: 2,
             ..Default::default()
@@ -2163,10 +2183,7 @@ fn test_encode_too_short() {
 
 #[test]
 fn test_deinterleave_rgb() {
-    let pixels = vec![
-        10u8, 20, 30, // pixel 0: R=10, G=20, B=30
-        40, 50, 60, // pixel 1: R=40, G=50, B=60
-    ];
+    let pixels = vec![10u8, 20, 30, 40, 50, 60];
     let comps = deinterleave_to_f32(&pixels, 2, 3, 8, false);
     assert_eq!(comps[0], vec![-118.0, -88.0]); // R
     assert_eq!(comps[1], vec![-108.0, -78.0]); // G
@@ -2191,7 +2208,7 @@ fn deinterleave_rgb8_unsigned_fast_path_matches_generic_output() {
 fn test_encode_decode_roundtrip_gray_8bit() {
     use crate::{DecodeSettings, Image};
 
-    // Constant image: all pixels = 42 — simplest possible test
+    // One value everywhere leaves nothing in the high sub-bands.
     let original: Vec<u8> = vec![42u8; 64]; // 8x8, all same value
     let encoded = encode(
         &original,
@@ -2653,59 +2670,63 @@ fn ht_layer_assignment_prefers_the_highest_legal_slope() {
 
 #[test]
 fn ht_layer_contributions_emit_the_selected_ht_set_atomically() {
-    let encoded = bitplane_encode::EncodedCodeBlock {
-        data: vec![0x11, 0x22, 0x33, 0x44, 0x55],
-        num_coding_passes: 3,
-        num_zero_bitplanes: 2,
-        ht_cleanup_length: 3,
-        ht_refinement_length: 2,
-        ht_sigprop_length: 2,
-        ht_magref_length: 0,
-        ht_distortion_deltas: [1.0; 3],
+    let encoded = bitplane_encode::EncodedBlock {
+        bytes: vec![0x11, 0x22, 0x33, 0x44, 0x55],
+        pass_count: 3,
+        zero_bit_planes: 2,
+        ht_lengths: HtSegmentLengths {
+            cleanup: 3,
+            refinement: 2,
+        },
+        sig_prop_length: 2,
+        mag_ref_length: 0,
+        error_reductions: [1.0; 3],
     };
 
     let contributions = ht_layer_contributions(&encoded, 2, &[0, 1]).expect("layered HT set");
 
     assert_eq!(contributions.len(), 2);
-    assert_eq!(contributions[0].data, [] as [u8; 0]);
-    assert_eq!(contributions[0].ht_cleanup_length, 0);
-    assert_eq!(contributions[0].ht_refinement_length, 0);
-    assert_eq!(contributions[0].num_coding_passes, 0);
-    assert_eq!(contributions[1].data, encoded.data);
-    assert_eq!(contributions[1].ht_cleanup_length, 3);
-    assert_eq!(contributions[1].ht_refinement_length, 2);
-    assert_eq!(contributions[1].num_coding_passes, 3);
+    assert_eq!(contributions[0].bytes, [] as [u8; 0]);
+    assert_eq!(contributions[0].ht_lengths.cleanup, 0);
+    assert_eq!(contributions[0].ht_lengths.refinement, 0);
+    assert_eq!(contributions[0].pass_count, 0);
+    assert_eq!(contributions[1].bytes, encoded.bytes);
+    assert_eq!(contributions[1].ht_lengths.cleanup, 3);
+    assert_eq!(contributions[1].ht_lengths.refinement, 2);
+    assert_eq!(contributions[1].pass_count, 3);
 }
 
 #[test]
 fn ht_layer_contributions_preserve_refinement_metadata_when_co_located() {
-    let encoded = bitplane_encode::EncodedCodeBlock {
-        data: vec![0x11, 0x22, 0x33, 0x44, 0x55, 0x66],
-        num_coding_passes: 3,
-        num_zero_bitplanes: 2,
-        ht_cleanup_length: 3,
-        ht_refinement_length: 3,
-        ht_sigprop_length: 1,
-        ht_magref_length: 2,
-        ht_distortion_deltas: [1.0; 3],
+    let encoded = bitplane_encode::EncodedBlock {
+        bytes: vec![0x11, 0x22, 0x33, 0x44, 0x55, 0x66],
+        pass_count: 3,
+        zero_bit_planes: 2,
+        ht_lengths: HtSegmentLengths {
+            cleanup: 3,
+            refinement: 3,
+        },
+        sig_prop_length: 1,
+        mag_ref_length: 2,
+        error_reductions: [1.0; 3],
     };
 
     let contributions =
         ht_layer_contributions(&encoded, 3, &[0, 1, 2]).expect("layered HT pass assignment");
 
     assert_eq!(contributions.len(), 3);
-    assert_eq!(contributions[0].data, [] as [u8; 0]);
-    assert_eq!(contributions[0].ht_cleanup_length, 0);
-    assert_eq!(contributions[0].ht_refinement_length, 0);
-    assert_eq!(contributions[0].num_coding_passes, 0);
-    assert_eq!(contributions[1].data, [] as [u8; 0]);
-    assert_eq!(contributions[1].ht_cleanup_length, 0);
-    assert_eq!(contributions[1].ht_refinement_length, 0);
-    assert_eq!(contributions[1].num_coding_passes, 0);
-    assert_eq!(contributions[2].data, encoded.data);
-    assert_eq!(contributions[2].ht_cleanup_length, 3);
-    assert_eq!(contributions[2].ht_refinement_length, 3);
-    assert_eq!(contributions[2].num_coding_passes, 3);
+    assert_eq!(contributions[0].bytes, [] as [u8; 0]);
+    assert_eq!(contributions[0].ht_lengths.cleanup, 0);
+    assert_eq!(contributions[0].ht_lengths.refinement, 0);
+    assert_eq!(contributions[0].pass_count, 0);
+    assert_eq!(contributions[1].bytes, [] as [u8; 0]);
+    assert_eq!(contributions[1].ht_lengths.cleanup, 0);
+    assert_eq!(contributions[1].ht_lengths.refinement, 0);
+    assert_eq!(contributions[1].pass_count, 0);
+    assert_eq!(contributions[2].bytes, encoded.bytes);
+    assert_eq!(contributions[2].ht_lengths.cleanup, 3);
+    assert_eq!(contributions[2].ht_lengths.refinement, 3);
+    assert_eq!(contributions[2].pass_count, 3);
 }
 
 #[test]
@@ -2845,8 +2866,7 @@ fn htj2k_bounded_rate_control_accepts_exact_accelerator_sets() {
         ) -> crate::J2kEncodeStageResult<Option<Vec<crate::EncodedHtJ2kCodeBlockSet>>> {
             assert!(jobs.iter().all(|job| job.total_bitplanes != 0));
             self.set_jobs += jobs.len();
-            let mut workspace = crate::j2c::ht_block_encode::HtEncodeWorkspace::try_new()
-                .map_err(|error| crate::J2kEncodeStageError::backend("test", "workspace", error))?;
+            let mut workspace = crate::j2c::ht_block_encode::HtEncodeWorkspace::new();
             jobs.iter()
                 .map(|job| {
                     crate::j2c::ht_block_encode::try_encode_code_block_set_with_workspace(
@@ -2859,12 +2879,12 @@ fn htj2k_bounded_rate_control_accepts_exact_accelerator_sets() {
                         &mut workspace,
                     )
                     .map(|encoded| crate::EncodedHtJ2kCodeBlockSet {
-                        data: encoded.data,
-                        cleanup_length: encoded.ht_cleanup_length,
-                        sigprop_length: encoded.ht_sigprop_length,
-                        magref_length: encoded.ht_magref_length,
-                        num_coding_passes: encoded.num_coding_passes,
-                        num_zero_bitplanes: encoded.num_zero_bitplanes,
+                        data: encoded.bytes,
+                        cleanup_length: encoded.ht_lengths.cleanup,
+                        sigprop_length: encoded.sig_prop_length,
+                        magref_length: encoded.mag_ref_length,
+                        num_coding_passes: encoded.pass_count,
+                        num_zero_bitplanes: encoded.zero_bit_planes,
                     })
                     .map_err(|error| {
                         crate::J2kEncodeStageError::backend("test", "candidate encode", error)

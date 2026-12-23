@@ -5,24 +5,24 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::samples::{raw_pixel_bytes_per_sample, read_le_sample_value, sign_extend_sample};
-use super::SubBandType;
+use super::SubBandKind;
 use crate::{EncodeError, EncodeResult, J2kSubBandType};
 
-pub(super) fn public_sub_band_type(sub_band_type: SubBandType) -> J2kSubBandType {
-    match sub_band_type {
-        SubBandType::LowLow => J2kSubBandType::LowLow,
-        SubBandType::HighLow => J2kSubBandType::HighLow,
-        SubBandType::LowHigh => J2kSubBandType::LowHigh,
-        SubBandType::HighHigh => J2kSubBandType::HighHigh,
+pub(super) fn public_sub_band_type(sub_band_kind: SubBandKind) -> J2kSubBandType {
+    match sub_band_kind {
+        SubBandKind::LL => J2kSubBandType::LowLow,
+        SubBandKind::HL => J2kSubBandType::HighLow,
+        SubBandKind::LH => J2kSubBandType::LowHigh,
+        SubBandKind::HH => J2kSubBandType::HighHigh,
     }
 }
 
-pub(super) fn internal_sub_band_type(sub_band_type: J2kSubBandType) -> SubBandType {
-    match sub_band_type {
-        J2kSubBandType::LowLow => SubBandType::LowLow,
-        J2kSubBandType::HighLow => SubBandType::HighLow,
-        J2kSubBandType::LowHigh => SubBandType::LowHigh,
-        J2kSubBandType::HighHigh => SubBandType::HighHigh,
+pub(super) fn internal_sub_band_type(sub_band_kind: J2kSubBandType) -> SubBandKind {
+    match sub_band_kind {
+        J2kSubBandType::LowLow => SubBandKind::LL,
+        J2kSubBandType::HighLow => SubBandKind::HL,
+        J2kSubBandType::LowHigh => SubBandKind::LH,
+        J2kSubBandType::HighHigh => SubBandKind::HH,
     }
 }
 
@@ -36,11 +36,9 @@ pub(super) fn default_public_code_block_style() -> crate::J2kCodeBlockStyle {
     }
 }
 
-/// Convert interleaved pixel bytes to per-component f32 arrays.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "the codec float domain intentionally receives bounded integer samples or metadata at this rounding boundary"
-)]
+/// The samples of each component of interleaved pixels, level shifted, one at
+/// a time: the reference for [`try_deinterleave_to_f32`].
+#[expect(clippy::cast_precision_loss, reason = "samples are handed on as f32")]
 #[cfg(test)]
 pub(crate) fn deinterleave_to_f32(
     pixels: &[u8],
@@ -49,36 +47,25 @@ pub(crate) fn deinterleave_to_f32(
     bit_depth: u8,
     signed: bool,
 ) -> Vec<Vec<f32>> {
-    if num_components == 3 && bit_depth == 8 && !signed {
-        return deinterleave_rgb8_unsigned_to_f32(pixels, num_pixels);
-    }
-
-    let nc = num_components as usize;
-    let mut components = vec![vec![0.0f32; num_pixels]; nc];
-    let unsigned_offset = if signed {
-        0.0
-    } else {
-        (1_u64 << (u32::from(bit_depth) - 1)) as f32
-    };
-
-    let bytes_per_sample = raw_pixel_bytes_per_sample(bit_depth).unwrap_or(2);
-    for (i, pixel) in pixels
-        .chunks_exact(nc * bytes_per_sample)
-        .take(num_pixels)
-        .enumerate()
-    {
-        for (c, component) in components.iter_mut().enumerate().take(nc) {
-            let offset = c * bytes_per_sample;
-            let raw = read_le_sample_value(&pixel[offset..offset + bytes_per_sample], bit_depth);
-            component[i] = if signed {
-                sign_extend_sample(raw, bit_depth) as f32
-            } else {
-                raw as f32 - unsigned_offset
-            };
+    let sample_bytes = raw_pixel_bytes_per_sample(bit_depth).expect("supported bit depth");
+    let level_shift = 1_i64 << (bit_depth - 1);
+    let mut samples = pixels.chunks_exact(sample_bytes).map(|sample| {
+        let raw = read_le_sample_value(sample, bit_depth);
+        if signed {
+            sign_extend_sample(raw, bit_depth) as f32
+        } else {
+            raw as f32 - level_shift as f32
+        }
+    });
+    // Pixels that aren't there are 0.
+    let complete = pixels.len() / (sample_bytes * usize::from(num_components));
+    let mut planes = vec![vec![0.0; num_pixels]; usize::from(num_components)];
+    for pixel in 0..num_pixels.min(complete) {
+        for plane in &mut planes {
+            plane[pixel] = samples.next().expect("a complete pixel");
         }
     }
-
-    components
+    planes
 }
 
 /// Fallible production deinterleave used by the phase-bounded encode path.

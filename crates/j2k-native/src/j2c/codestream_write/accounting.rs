@@ -4,15 +4,13 @@
 
 use alloc::vec::Vec;
 
+use super::main_header::main_header_len;
 use super::packet_markers::{
     plm_marker_bytes, plt_marker_bytes, ppm_marker_bytes, ppt_marker_bytes,
 };
-use super::{EncodeParams, TilePartData};
+use super::{CodestreamHeaderValues, TilePartData};
 use crate::j2c::encode::allocation::{checked_add_bytes, checked_element_bytes};
 use crate::{EncodeError, EncodeResult};
-
-mod header;
-use header::main_header_prefix_len;
 
 /// Completed codestream and the simultaneous writer-owned allocation peak.
 #[derive(Debug)]
@@ -22,7 +20,7 @@ pub(crate) struct AccountedCodestream {
 }
 
 pub(super) fn single_tile_output_len(
-    params: &EncodeParams,
+    header_values: &CodestreamHeaderValues,
     tile_data_len: usize,
     quantization_step_sizes: &[(u16, u16)],
 ) -> EncodeResult<usize> {
@@ -32,8 +30,8 @@ pub(super) fn single_tile_output_len(
         .ok_or(EncodeError::InvalidInput {
             what: "tile-part length exceeds u32",
         })?;
-    let mut bytes = main_header_prefix_len(params, quantization_step_sizes)?;
-    if params.write_tlm {
+    let mut bytes = main_header_len(header_values, quantization_step_sizes)?;
+    if header_values.markers.tlm {
         bytes = checked_add_bytes(bytes, 12, "codestream TLM marker bytes")?;
     }
     bytes = checked_add_bytes(bytes, 14, "codestream single tile-part bytes")?;
@@ -42,31 +40,35 @@ pub(super) fn single_tile_output_len(
 }
 
 pub(super) fn codestream_tiles_output_len(
-    params: &EncodeParams,
+    header_values: &CodestreamHeaderValues,
     tiles: &[TilePartData<'_>],
     quantization_step_sizes: &[(u16, u16)],
 ) -> EncodeResult<usize> {
-    if !(params.write_plt || params.write_plm || params.write_ppm || params.write_ppt) {
+    if !(header_values.markers.plt
+        || header_values.markers.plm
+        || header_values.markers.ppm
+        || header_values.markers.ppt)
+    {
         if let [tile] = tiles {
-            return single_tile_output_len(params, tile.data.len(), quantization_step_sizes);
+            return single_tile_output_len(header_values, tile.data.len(), quantization_step_sizes);
         }
     }
-    let mut bytes = main_header_prefix_len(params, quantization_step_sizes)?;
-    if params.write_plm {
+    let mut bytes = main_header_len(header_values, quantization_step_sizes)?;
+    if header_values.markers.plm {
         bytes = checked_add_bytes(
             bytes,
             plm_marker_bytes(tiles)?,
             "codestream PLM marker bytes",
         )?;
     }
-    if params.write_ppm {
+    if header_values.markers.ppm {
         bytes = checked_add_bytes(
             bytes,
             ppm_marker_bytes(tiles)?,
             "codestream PPM marker bytes",
         )?;
     }
-    if params.write_tlm {
+    if header_values.markers.tlm {
         bytes = checked_add_bytes(
             bytes,
             checked_element_bytes::<[u8; 12]>(tiles.len(), "codestream TLM marker bytes")?,
@@ -76,7 +78,7 @@ pub(super) fn codestream_tiles_output_len(
     for tile in tiles {
         bytes = checked_add_bytes(
             bytes,
-            usize::try_from(tile_part_len(params, tile)?).map_err(|_| {
+            usize::try_from(tile_part_len(header_values, tile)?).map_err(|_| {
                 EncodeError::ArithmeticOverflow {
                     what: "codestream tile-part bytes",
                 }
@@ -87,16 +89,19 @@ pub(super) fn codestream_tiles_output_len(
     checked_add_bytes(bytes, 2, "codestream EOC marker bytes")
 }
 
-pub(super) fn tile_part_len(params: &EncodeParams, tile: &TilePartData<'_>) -> EncodeResult<u32> {
+pub(super) fn tile_part_len(
+    header_values: &CodestreamHeaderValues,
+    tile: &TilePartData<'_>,
+) -> EncodeResult<u32> {
     let mut bytes = 14usize;
-    if params.write_plt {
+    if header_values.markers.plt {
         bytes = checked_add_bytes(
             bytes,
             plt_marker_bytes(tile.packet_lengths)?,
             "tile PLT bytes",
         )?;
     }
-    if params.write_ppt {
+    if header_values.markers.ppt {
         bytes = checked_add_bytes(
             bytes,
             ppt_marker_bytes(tile.packet_headers)?,

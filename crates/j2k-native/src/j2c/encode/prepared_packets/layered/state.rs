@@ -21,19 +21,19 @@ pub(super) struct LayeredRateControlState {
     pub(super) ht_locations: Vec<SegmentLocation>,
     pub(super) ht_location_bytes: usize,
     pub(super) ht_block_index: usize,
-    selected_ht_candidates: Vec<bitplane_encode::EncodedCodeBlock>,
+    selected_ht_candidates: Vec<bitplane_encode::EncodedBlock>,
     selected_ht_payload_bytes: usize,
 }
 
 impl LayeredRateControlState {
     pub(super) fn try_with_selected_ht_candidates(
-        selected_ht_candidates: Vec<bitplane_encode::EncodedCodeBlock>,
+        selected_ht_candidates: Vec<bitplane_encode::EncodedBlock>,
     ) -> NativeEncodePipelineResult<Self> {
         let selected_ht_payload_bytes =
             selected_ht_candidates
                 .iter()
                 .try_fold(0usize, |total, candidate| {
-                    total.checked_add(candidate.data.capacity()).ok_or(
+                    total.checked_add(candidate.bytes.capacity()).ok_or(
                         crate::EncodeError::ArithmeticOverflow {
                             what: "selected HT candidate payload ownership",
                         },
@@ -48,7 +48,7 @@ impl LayeredRateControlState {
 
     pub(super) fn take_selected_ht_candidate(
         &mut self,
-    ) -> NativeEncodePipelineResult<bitplane_encode::EncodedCodeBlock> {
+    ) -> NativeEncodePipelineResult<bitplane_encode::EncodedBlock> {
         let candidate = self.selected_ht_candidates.pop().ok_or_else(|| {
             NativeEncodePipelineError::internal_invariant(
                 "whole-tile selected HT candidate is missing",
@@ -56,7 +56,7 @@ impl LayeredRateControlState {
         })?;
         self.selected_ht_payload_bytes = self
             .selected_ht_payload_bytes
-            .checked_sub(candidate.data.capacity())
+            .checked_sub(candidate.bytes.capacity())
             .ok_or(crate::EncodeError::InternalInvariant {
                 what: "selected HT candidate payload ownership underflowed",
             })?;
@@ -74,7 +74,7 @@ impl LayeredRateControlState {
     }
 
     pub(super) fn owner_bytes(&self) -> Result<usize, crate::EncodeError> {
-        let selected_structural = checked_element_bytes::<bitplane_encode::EncodedCodeBlock>(
+        let selected_structural = checked_element_bytes::<bitplane_encode::EncodedBlock>(
             self.selected_ht_candidates.capacity(),
             "selected HT candidate owners",
         )?;

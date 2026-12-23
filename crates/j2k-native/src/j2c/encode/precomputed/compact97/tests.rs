@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
+use crate::measures::{Dimensions, HtSegmentLengths};
 use crate::{
     CpuOnlyJ2kEncodeStageAccelerator, J2kPacketizationCodeBlock, J2kPacketizationSubband,
     J2kSubBandType,
@@ -51,15 +52,15 @@ fn compact_plan_accepts_an_observed_cleanup_bound_override() {
         .guard_bits
         .saturating_add(u8::try_from(step_sizes[0].exponent).expect("test exponent fits u8"))
         .saturating_sub(1);
-    let encoded = crate::j2c::ht_block_encode::encode_code_block(&[1], 1, 1, total_bitplanes)
+    let encoded = crate::j2c::ht_block_encode::try_encode_code_block(&[1], 1, 1, total_bitplanes)
         .expect("encode compact test block");
-    let payload_len = encoded.data.len();
+    let payload_len = encoded.bytes.len();
     let image = PreencodedHtj2k97CompactImage {
         width: 1,
         height: 1,
         bit_depth: 12,
         signed: false,
-        payload: encoded.data,
+        payload: encoded.bytes,
         components: vec![PreencodedHtj2k97CompactComponent {
             x_rsiz: 1,
             y_rsiz: 1,
@@ -73,10 +74,10 @@ fn compact_plan_accepts_an_observed_cleanup_bound_override() {
                         width: 1,
                         height: 1,
                         payload_range: 0..payload_len,
-                        cleanup_length: encoded.ht_cleanup_length,
-                        refinement_length: encoded.ht_refinement_length,
-                        num_coding_passes: encoded.num_coding_passes,
-                        num_zero_bitplanes: encoded.num_zero_bitplanes,
+                        cleanup_length: encoded.ht_lengths.cleanup,
+                        refinement_length: encoded.ht_lengths.refinement,
+                        num_coding_passes: encoded.pass_count,
+                        num_zero_bitplanes: encoded.zero_bit_planes,
                     }],
                 }],
             }],
@@ -92,7 +93,7 @@ fn compact_plan_accepts_an_observed_cleanup_bound_override() {
         let plan = Compact97PacketPlan::try_new(&image, &options, retained_input_bytes, &session)
             .expect("build compact packet plan");
 
-        assert_eq!(plan.params.required_ht_magnitude_bound, Some(8));
+        assert_eq!(plan.params.ht_magnitude_bound, Some(8));
     }
 
     let codestream = encode_preencoded_htj2k_97_compact_owned_with_accelerator(
@@ -311,19 +312,21 @@ fn compact_image_retained_owner_counts_every_nested_actual_capacity() {
 #[test]
 fn compact_packet_phase_counts_nested_metadata_actual_capacities() {
     let payload = [7_u8];
-    let mut code_blocks = vector_with_capacity::<PreparedCompactCodeBlock<'_>>(6);
-    code_blocks.push(PreparedCompactCodeBlock {
-        data: &payload,
-        cleanup_length: 1,
-        refinement_length: 0,
-        num_coding_passes: 1,
-        num_zero_bitplanes: 0,
+    let mut code_blocks = vector_with_capacity::<BorrowedHtBlock<'_>>(6);
+    code_blocks.push(BorrowedHtBlock {
+        bytes: &payload,
+        ht_lengths: HtSegmentLengths {
+            cleanup: 1,
+            refinement: 0,
+        },
+        pass_count: 1,
+        zero_bit_planes: 0,
     });
     let mut subbands = vector_with_capacity::<PreparedCompactSubband<'_>>(4);
     subbands.push(PreparedCompactSubband {
         code_blocks,
-        num_cbs_x: 1,
-        num_cbs_y: 1,
+        blocks_across: 1,
+        blocks_down: 1,
     });
     let mut prepared_packets = vector_with_capacity::<PreparedCompactResolutionPacket<'_>>(3);
     prepared_packets.push(PreparedCompactResolutionPacket {
@@ -333,10 +336,10 @@ fn compact_packet_phase_counts_nested_metadata_actual_capacities() {
         subbands,
     });
     let packet_descriptors = vector_with_capacity::<J2kPacketizationPacketDescriptor>(5);
-    let quant_params = vector_with_capacity::<(u16, u16)>(7);
+    let step_sizes = vector_with_capacity::<(u16, u16)>(7);
     let plan = Compact97PacketPlan {
-        params: EncodeParams::default(),
-        quant_params,
+        params: CodestreamHeaderValues::default(),
+        step_sizes,
         prepared_packets,
         packet_descriptors,
         retained_input_bytes: 0,
@@ -356,13 +359,13 @@ fn compact_packet_phase_counts_nested_metadata_actual_capacities() {
     )
     .expect("fallible compact public metadata");
     let public_code_blocks = &public_resolutions[0].subbands[0].code_blocks;
-    let expected = plan.quant_params.capacity() * core::mem::size_of::<(u16, u16)>()
+    let expected = plan.step_sizes.capacity() * core::mem::size_of::<(u16, u16)>()
         + plan.prepared_packets.capacity()
             * core::mem::size_of::<PreparedCompactResolutionPacket<'_>>()
         + plan.prepared_packets[0].subbands.capacity()
             * core::mem::size_of::<PreparedCompactSubband<'_>>()
         + plan.prepared_packets[0].subbands[0].code_blocks.capacity()
-            * core::mem::size_of::<PreparedCompactCodeBlock<'_>>()
+            * core::mem::size_of::<BorrowedHtBlock<'_>>()
         + plan.packet_descriptors.capacity()
             * core::mem::size_of::<J2kPacketizationPacketDescriptor>()
         + public_resolutions.capacity() * core::mem::size_of::<J2kPacketizationResolution<'_>>()
@@ -380,20 +383,30 @@ fn compact_packet_phase_counts_nested_metadata_actual_capacities() {
     );
 }
 
+fn one_sample_image() -> CodestreamHeaderValues {
+    CodestreamHeaderValues {
+        image_size: Dimensions {
+            width: 1,
+            height: 1,
+        },
+        ..CodestreamHeaderValues::default()
+    }
+}
+
 #[test]
 fn compact_final_codestream_high_water_accepts_exact_cap_and_rejects_one_byte_over() {
     let mut tile_data = vector_with_capacity::<u8>(11);
     tile_data.extend_from_slice(&[1, 2, 3]);
-    let quant_params = vector_with_capacity::<(u16, u16)>(5);
+    let step_sizes = vector_with_capacity::<(u16, u16)>(5);
     let packetized = Compact97Packetized {
-        params: EncodeParams::default(),
-        quant_params,
+        params: one_sample_image(),
+        step_sizes,
         tile_data,
     };
     let accounted = codestream_write::write_codestream_accounted_with_peak_check(
         &packetized.params,
         &packetized.tile_data,
-        &packetized.quant_params,
+        &packetized.step_sizes,
         |_| Ok(()),
     )
     .expect("accounted compact codestream");
@@ -428,20 +441,20 @@ fn compact_final_codestream_high_water_accepts_exact_cap_and_rejects_one_byte_ov
 #[test]
 fn compact_accounted_finalizer_preserves_codestream_byte_parity() {
     let packetized = Compact97Packetized {
-        params: EncodeParams::default(),
-        quant_params: Vec::new(),
+        params: one_sample_image(),
+        step_sizes: Vec::new(),
         tile_data: vec![1, 3, 3, 7],
     };
-    let expected = codestream_write::write_codestream(
+    let expected = codestream_write::single_tile_codestream(
         &packetized.params,
         &packetized.tile_data,
-        &packetized.quant_params,
+        &packetized.step_sizes,
     )
     .expect("legacy codestream writer");
     let actual = codestream_write::write_codestream_accounted_with_peak_check(
         &packetized.params,
         &packetized.tile_data,
-        &packetized.quant_params,
+        &packetized.step_sizes,
         |_| Ok(()),
     )
     .expect("accounted codestream writer");
@@ -451,11 +464,11 @@ fn compact_accounted_finalizer_preserves_codestream_byte_parity() {
 
 #[test]
 fn compact_final_writer_rejects_preflight_before_reservation() {
-    let params = EncodeParams::default();
+    let header_values = one_sample_image();
     let tile_data = [1_u8, 2, 3];
     let mut observed_peak = None;
     let error = codestream_write::write_codestream_accounted_with_peak_check(
-        &params,
+        &header_values,
         &tile_data,
         &[],
         |requested| {

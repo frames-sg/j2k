@@ -74,7 +74,7 @@ pub(super) fn encode_precomputed_for_session(
     validate_irreversible_quantization_profile(options)
         .map_err(NativeEncodePipelineError::invalid_input)?;
     validate_precomputed_dwt97_geometry(image).map_err(NativeEncodePipelineError::invalid_input)?;
-    let num_levels = precomputed_97_level_count(&image.components)
+    let level_count = precomputed_97_level_count(&image.components)
         .map_err(NativeEncodePipelineError::invalid_input)?;
     let mut tracker = ConstructionTracker::new(session, 0);
     let adjusted = try_precomputed_options(
@@ -84,7 +84,7 @@ pub(super) fn encode_precomputed_for_session(
             .iter()
             .map(|component| (component.x_rsiz, component.y_rsiz)),
         PrecomputedOptionMode {
-            num_levels,
+            num_levels: level_count,
             reversible: false,
             use_ht_block_coding: true,
             use_mct: false,
@@ -144,7 +144,7 @@ pub(super) fn prepare_prequantized_plan(
             .iter()
             .map(|component| (component.x_rsiz, component.y_rsiz)),
     )?;
-    let num_levels = prequantized_97_level_count(&image.components)
+    let level_count = prequantized_97_level_count(&image.components)
         .map_err(NativeEncodePipelineError::invalid_input)?;
     let mut tracker = ConstructionTracker::new(session, 0);
     let metadata = try_packet_metadata(
@@ -156,7 +156,7 @@ pub(super) fn prepare_prequantized_plan(
             .components
             .iter()
             .map(|component| (component.x_rsiz, component.y_rsiz)),
-        num_levels,
+        level_count,
         options,
         &mut tracker,
     )?;
@@ -210,7 +210,7 @@ fn prepare_borrowed_preencoded_plan(
     session: &NativeEncodeSession<'_>,
 ) -> NativeEncodePipelineResult<orchestrator::Prepared97PacketPlan> {
     validate_preencoded_request(image)?;
-    let num_levels = preencoded_97_level_count(&image.components)
+    let level_count = preencoded_97_level_count(&image.components)
         .map_err(NativeEncodePipelineError::invalid_input)?;
     let mut tracker = ConstructionTracker::new(session, 0);
     let metadata = try_packet_metadata(
@@ -222,7 +222,7 @@ fn prepare_borrowed_preencoded_plan(
             .components
             .iter()
             .map(|component| (component.x_rsiz, component.y_rsiz)),
-        num_levels,
+        level_count,
         options,
         &mut tracker,
     )?;
@@ -290,7 +290,7 @@ fn prepare_owned_preencoded_handoff(
     max_host_bytes: usize,
 ) -> NativeEncodePipelineResult<OwnedPreencodedHandoff> {
     validate_preencoded_request(image)?;
-    let num_levels = preencoded_97_level_count(&image.components)
+    let level_count = preencoded_97_level_count(&image.components)
         .map_err(NativeEncodePipelineError::invalid_input)?;
     let input_bytes = preencoded_97_image_retained_bytes(image)?;
     let input_session = NativeEncodeSession::try_with_lowered_cap(
@@ -307,7 +307,7 @@ fn prepare_owned_preencoded_handoff(
             .components
             .iter()
             .map(|component| (component.x_rsiz, component.y_rsiz)),
-        num_levels,
+        level_count,
         options,
         &mut tracker,
     )?;
@@ -343,12 +343,19 @@ fn try_packet_metadata(
     bit_depth: u8,
     signed: bool,
     sampling: impl ExactSizeIterator<Item = (u8, u8)> + Clone,
-    num_levels: u8,
+    level_count: u8,
     options: &EncodeOptions,
     tracker: &mut ConstructionTracker<'_, '_>,
 ) -> NativeEncodePipelineResult<Prepared97Metadata> {
     orchestrator::try_metadata(
-        width, height, bit_depth, signed, sampling, num_levels, options, tracker,
+        width,
+        height,
+        bit_depth,
+        signed,
+        sampling,
+        level_count,
+        options,
+        tracker,
     )
 }
 

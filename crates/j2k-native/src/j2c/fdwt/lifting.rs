@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 
 use super::packed::{usize_from_u32, LevelRegion};
 use super::{ALPHA, BETA, DELTA, GAMMA, INV_KAPPA, KAPPA};
-use crate::j2c::idwt::{lift_rows, scale_samples};
+use crate::j2c::transform::{self, forward_high_row_53, forward_low_row_53, scale_row};
 use crate::math::{
     f32x8, floor_f32, floor_half_sum_f32, mul_add, simd_lift_mirror, simd_lift_predict,
     simd_lift_update, Simd, SIMD_WIDTH,
@@ -668,7 +668,7 @@ fn lift_row_97<S: Simd>(simd: S, row: &mut [f32], high: &mut [f32]) {
 /// high-pass rows `high`. At an even origin high sample `k` lies between low
 /// samples `k` and `k + 1`; at an odd origin, between `k - 1` and `k`. The
 /// rows may be a window of longer lines of `samples` samples each, whose
-/// length selects the reversible edge forms.
+/// length says whether there is anything to lift.
 #[expect(
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"
@@ -686,43 +686,27 @@ fn lift<S: Simd>(
     if samples < 2 {
         // T.800 F.4.6: a single sample at an odd coordinate is high-pass and
         // doubled; at an even one it is low-pass and unchanged.
-        scale_samples(simd, high, 2.0);
+        scale_row(simd, high, 2.0);
         return;
     }
     if reversible {
-        // The even-length, even-origin line transform writes its edge steps
-        // with one operand; they equal the two-operand forms unless `a + a`
-        // overflows.
-        let closed = !odd_origin && samples.is_multiple_of(2);
         step(
-            simd,
             (high, low),
             columns,
             !odd_origin,
             #[inline(always)]
-            |s, a, b| s - ((a + b) * 0.5).floor(),
+            |rows, above, below| forward_high_row_53(simd, rows, above, below),
             #[inline(always)]
-            |s, a, b| s - floor_half_sum_f32(a, b),
-            #[inline(always)]
-            |s, a| {
-                s - if closed {
-                    floor_f32(a)
-                } else {
-                    floor_half_sum_f32(a, a)
-                }
-            },
+            |s, a| s - floor_half_sum_f32(a, a),
         );
         step(
-            simd,
             (low, high),
             columns,
             odd_origin,
             #[inline(always)]
-            |s, a, b| s + ((a + b) * 0.25 + 0.5).floor(),
+            |rows, above, below| forward_low_row_53(simd, rows, above, below),
             #[inline(always)]
-            |s, a, b| s + floor_f32((a + b) * 0.25 + 0.5),
-            #[inline(always)]
-            |s, a| s + floor_f32(if closed { a * 0.5 } else { (a + a) * 0.25 } + 0.5),
+            |s, a| s + floor_f32((a + a) * 0.25 + 0.5),
         );
         return;
     }
@@ -734,40 +718,35 @@ fn lift<S: Simd>(
         } else {
             (&mut *low, &*high)
         };
-        let vector = f32x8::splat(simd, coefficient);
         step(
-            simd,
             bands,
             columns,
             predict != odd_origin,
             #[inline(always)]
-            move |s, a, b| (a + b).mul_add(vector, s),
-            #[inline(always)]
-            move |s, a, b| mul_add(coefficient, a + b, s),
+            |rows, above, below| transform::lift_row_97(simd, rows, above, below, coefficient),
             #[inline(always)]
             move |s, a| mul_add(coefficient, a + a, s),
         );
     }
-    scale_samples(simd, low, INV_KAPPA);
-    scale_samples(simd, high, KAPPA);
+    scale_row(simd, low, INV_KAPPA);
+    scale_row(simd, high, KAPPA);
 }
 
 /// One lifting step over `(target, source)`: target row `k` reads source rows
 /// `k` and `k + 1` when `next`, else rows `k - 1` and `k`. A neighbor outside
 /// the source mirrors onto the other one (T.800 F.4.7), and those edge rows
-/// use `edge(target, neighbor)`.
+/// use `edge(target, neighbor)`; `interior(target, before, after)` does the
+/// others.
 #[expect(
     clippy::inline_always,
     reason = "the lifting kernels are specialized inside each SIMD dispatch target"
 )]
 #[inline(always)]
-fn step<S: Simd>(
-    simd: S,
+fn step(
     (target, source): (&mut [f32], &[f32]),
     columns: usize,
     next: bool,
-    f_simd: impl Fn(f32x8<S>, f32x8<S>, f32x8<S>) -> f32x8<S>,
-    f_scalar: impl Fn(f32, f32, f32) -> f32,
+    interior: impl FnOnce(&mut [f32], &[f32], &[f32]) -> Result<(), transform::Error>,
     edge: impl Fn(f32, f32) -> f32,
 ) {
     let (first, end) = if next {
@@ -776,16 +755,10 @@ fn step<S: Simd>(
         (columns, target.len().min(source.len()))
     };
     let (leading, rest) = target.split_at_mut(first);
-    let (interior, trailing) = rest.split_at_mut(end - first);
-    let samples = interior.len();
-    lift_rows(
-        simd,
-        interior,
-        &source[..samples],
-        &source[columns..][..samples],
-        f_simd,
-        f_scalar,
-    );
+    let (middle, trailing) = rest.split_at_mut(end - first);
+    let samples = middle.len();
+    let lifted = interior(middle, &source[..samples], &source[columns..][..samples]);
+    debug_assert!(lifted.is_ok(), "the three slices have one length");
     let last = &source[source.len() - columns..];
     for (rows, neighbor) in [(leading, &source[..columns]), (trailing, last)] {
         for (sample, &a) in rows.iter_mut().zip(neighbor) {

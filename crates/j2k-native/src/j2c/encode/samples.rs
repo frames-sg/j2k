@@ -23,42 +23,15 @@ pub(super) fn sign_extend_sample(raw: u64, bit_depth: u8) -> i64 {
     i64::from_ne_bytes((raw << shift).to_ne_bytes()) >> shift
 }
 
-pub(super) fn native_samples_equal(
-    expected: &[u8],
-    actual: &[u8],
-    bit_depth: u8,
-    signed: bool,
-) -> bool {
-    if expected.len() != actual.len() {
-        return false;
-    }
-
-    let Ok(bytes_per_sample) = raw_pixel_bytes_per_sample(bit_depth) else {
+/// Whether two images have the same samples. Bits above the bit depth don't
+/// count.
+pub(super) fn native_samples_equal(expected: &[u8], actual: &[u8], bit_depth: u8) -> bool {
+    let Ok(sample_bytes) = raw_pixel_bytes_per_sample(bit_depth) else {
         return false;
     };
-    let sample_count = expected.len() / bytes_per_sample;
-    (0..sample_count).all(|sample_index| {
-        decode_native_sample(expected, sample_index, bytes_per_sample, bit_depth, signed)
-            == decode_native_sample(actual, sample_index, bytes_per_sample, bit_depth, signed)
-    })
-}
-
-fn decode_native_sample(
-    bytes: &[u8],
-    sample_index: usize,
-    bytes_per_sample: usize,
-    bit_depth: u8,
-    signed: bool,
-) -> i64 {
-    let byte_offset = sample_index * bytes_per_sample;
-    let raw = read_le_sample_value(
-        &bytes[byte_offset..byte_offset + bytes_per_sample],
-        bit_depth,
-    );
-
-    if signed {
-        sign_extend_sample(raw, bit_depth)
-    } else {
-        raw.cast_signed()
-    }
+    let samples = |bytes| {
+        <[u8]>::chunks_exact(bytes, sample_bytes)
+            .map(|sample| read_le_sample_value(sample, bit_depth))
+    };
+    expected.len() == actual.len() && samples(expected).eq(samples(actual))
 }

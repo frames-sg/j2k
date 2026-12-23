@@ -2,21 +2,21 @@
 
 //! JP2 header child traversal and recoverable optional-metadata parsing.
 
-use crate::error::{bail, FormatError, Result};
-use crate::reader::BitReader;
+use crate::error::{FormatError, Result};
+use crate::headers::boxes::{BitsPerComponent, ImageHeader};
+use crate::reader::BitCursor;
 
 use super::{read_recoverable_metadata_box, Jp2FileKind};
 use crate::jp2::allocation;
 use crate::jp2::cdef;
 use crate::jp2::cmap;
 use crate::jp2::colr;
-use crate::jp2::image_header::{parse_bits_per_component, parse_image_header};
-use crate::jp2::metadata::ImageBoxes;
+use crate::jp2::metadata::Jp2BoxContents;
 use crate::jp2::pclr;
-use crate::jp2::r#box;
+use crate::jp2::r#box::BoxType;
 
 pub(super) struct ParsedJp2Header {
-    pub(super) boxes: ImageBoxes,
+    pub(super) boxes: Jp2BoxContents,
     pub(super) used_lenient_metadata_recovery: bool,
 }
 
@@ -25,7 +25,7 @@ pub(in crate::jp2) fn parse_jp2_header_box(
     data: &[u8],
     strict: bool,
     retained_baseline_bytes: usize,
-) -> Result<ImageBoxes> {
+) -> Result<Jp2BoxContents> {
     Ok(parse_jp2_header_box_tracked(
         data,
         strict,
@@ -46,14 +46,14 @@ pub(super) fn parse_jp2_header_box_tracked(
     let (color_spec_count, mut used_lenient_metadata_recovery) =
         count_color_specification_boxes(data, strict, control)?;
     let mut budget = allocation::Jp2AllocationBudget::from_live_bytes(retained_baseline_bytes)?;
-    let mut boxes = ImageBoxes {
-        color_specifications: budget.try_vec(color_spec_count, "JP2 COLR metadata")?,
-        ..ImageBoxes::default()
+    let mut boxes = Jp2BoxContents {
+        colour_specifications: budget.try_vec(color_spec_count, "JP2 COLR metadata")?,
+        ..Jp2BoxContents::default()
     };
     let mut saw_image_header = false;
-    let mut reader = BitReader::with_cancellation(data, control.cancellation());
+    let mut reader = BitCursor::with_stop_flag(data, control.cancellation());
 
-    while !reader.at_end() {
+    while !reader.all_read() {
         let Some(child_box) = read_recoverable_metadata_box(
             &mut reader,
             strict,
@@ -62,22 +62,23 @@ pub(super) fn parse_jp2_header_box_tracked(
         else {
             break;
         };
-        match child_box.box_type {
-            r#box::IMAGE_HEADER => {
+        match child_box.kind {
+            BoxType::IMAGE_HEADER => {
                 if saw_image_header {
-                    bail!(FormatError::InvalidBox);
+                    return Err(FormatError::InvalidBox.into());
                 }
-                boxes.image_header = Some(parse_image_header(child_box.data)?);
+                boxes.image_header = Some(ImageHeader::parse(child_box.contents)?);
                 saw_image_header = true;
             }
-            r#box::BITS_PER_COMPONENT => {
-                let parsed = parse_bits_per_component(child_box.data, &mut budget)?;
+            BoxType::BITS_PER_COMPONENT => {
+                let depths = BitsPerComponent::parse(child_box.contents)?.depths;
+                let parsed = budget.try_copy_view(depths, "JP2 BPCC metadata")?;
                 let replaced = core::mem::replace(&mut boxes.bits_per_component, parsed);
                 budget.release_vec(&replaced)?;
             }
-            r#box::CHANNEL_DEFINITION => {
+            BoxType::CHANNEL_DEFINITION => {
                 let mut attempt = budget;
-                match cdef::parse(&mut boxes, child_box.data, &mut attempt) {
+                match cdef::parse(&mut boxes, child_box.contents, &mut attempt) {
                     Ok(()) => budget = attempt,
                     Err(crate::DecodeError::Format(_)) if !strict => {
                         used_lenient_metadata_recovery = true;
@@ -85,12 +86,12 @@ pub(super) fn parse_jp2_header_box_tracked(
                     Err(error) => return Err(error),
                 }
             }
-            r#box::COLOUR_SPECIFICATION => {
-                colr::parse(&mut boxes, child_box.data, &mut budget)?;
+            BoxType::COLOUR_SPECIFICATION => {
+                colr::parse(&mut boxes, child_box.contents, &mut budget)?;
             }
-            r#box::PALETTE => {
+            BoxType::PALETTE => {
                 let mut attempt = budget;
-                match pclr::parse(&mut boxes, child_box.data, &mut attempt) {
+                match pclr::parse(&mut boxes, child_box.contents, &mut attempt) {
                     Ok(()) => budget = attempt,
                     Err(crate::DecodeError::Format(_)) if !strict => {
                         used_lenient_metadata_recovery = true;
@@ -98,20 +99,20 @@ pub(super) fn parse_jp2_header_box_tracked(
                     Err(error) => return Err(error),
                 }
             }
-            r#box::COMPONENT_MAPPING => {
-                cmap::parse(&mut boxes, child_box.data, &mut budget)?;
+            BoxType::COMPONENT_MAPPING => {
+                cmap::parse(&mut boxes, child_box.contents, &mut budget)?;
             }
             _ => {
-                ldebug!("ignoring header box 0x{:08X}", child_box.box_type);
+                log_message!(debug: "passing over the box {:?} in the JP2 header", child_box.kind);
             }
         }
     }
 
     if !saw_image_header {
-        bail!(FormatError::MissingRequiredBox("ihdr"));
+        return Err(FormatError::MissingRequiredBox("ihdr").into());
     }
     if file_kind == Jp2FileKind::Jp2 && boxes.primary_color_specification().is_none() {
-        bail!(FormatError::MissingRequiredBox("colr"));
+        return Err(FormatError::MissingRequiredBox("colr").into());
     }
     Ok(ParsedJp2Header {
         boxes,
@@ -126,8 +127,8 @@ fn count_color_specification_boxes(
 ) -> Result<(usize, bool)> {
     let mut count = 0_usize;
     let mut used_lenient_metadata_recovery = false;
-    let mut reader = BitReader::with_cancellation(data, control.cancellation());
-    while !reader.at_end() {
+    let mut reader = BitCursor::with_stop_flag(data, control.cancellation());
+    while !reader.all_read() {
         let Some(child_box) = read_recoverable_metadata_box(
             &mut reader,
             strict,
@@ -136,7 +137,7 @@ fn count_color_specification_boxes(
         else {
             break;
         };
-        if child_box.box_type == r#box::COLOUR_SPECIFICATION {
+        if child_box.kind == BoxType::COLOUR_SPECIFICATION {
             count = count
                 .checked_add(1)
                 .ok_or(crate::DecodeError::AllocationTooLarge {

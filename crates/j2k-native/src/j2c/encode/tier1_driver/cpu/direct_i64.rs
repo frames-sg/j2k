@@ -5,14 +5,14 @@
 use super::super::super::allocation::checked_add_bytes;
 use super::super::super::tier1_allocation::Tier1PhaseTracker;
 use super::super::super::{
-    bitplane_encode, NativeEncodePipelineError, NativeEncodePipelineResult,
-    PreparedCodeBlockCoefficients, PreparedEncodeSubband, SubbandPrecinct,
+    bitplane_encode, NativeEncodePipelineError, NativeEncodePipelineResult, PacketSubBand,
+    PreparedCodeBlockCoefficients, PreparedEncodeSubband,
 };
 use super::super::output::push_packet_block;
 
 pub(in crate::j2c::encode::tier1_driver) fn encode_classic_i64_direct(
     prepared_subbands: &[PreparedEncodeSubband],
-    precincts: &mut [SubbandPrecinct],
+    precincts: &mut [PacketSubBand],
     prepared_bytes: usize,
     packet_structural_bytes: usize,
     tracker: &mut Tier1PhaseTracker<'_, '_>,
@@ -41,16 +41,16 @@ pub(in crate::j2c::encode::tier1_driver) fn encode_classic_i64_direct(
                         values,
                         block.width,
                         block.height,
-                        subband.sub_band_type,
+                        subband.sub_band_kind,
                         subband.total_bitplanes,
                     )?
                 }
                 PreparedCodeBlockCoefficients::I64(values) => {
-                    bitplane_encode::try_encode_code_block_i64(
+                    bitplane_encode::try_encode_code_block(
                         values,
                         block.width,
                         block.height,
-                        subband.sub_band_type,
+                        subband.sub_band_kind,
                         subband.total_bitplanes,
                     )?
                 }
@@ -62,7 +62,7 @@ pub(in crate::j2c::encode::tier1_driver) fn encode_classic_i64_direct(
             };
             packet_payload_bytes = checked_add_bytes(
                 packet_payload_bytes,
-                encoded.data.capacity(),
+                encoded.bytes.capacity(),
                 "classic i64 Tier-1 packet payload",
             )?;
             tracker.check(

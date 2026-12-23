@@ -9,9 +9,10 @@ use crate::j2c::encode::allocation::{
 };
 use crate::j2c::encode::multitile::try_copy_slice;
 use crate::j2c::encode::{
-    quantize, EncodeComponentSampleInfo, EncodeOptions, EncodeTypedComponentPlane,
-    NativeEncodePipelineResult, NativeEncodeSession, QuantStepSize,
+    quantize, ComputedStepSize, EncodeOptions, EncodeTypedComponentPlane,
+    NativeEncodePipelineResult, NativeEncodeSession,
 };
+use crate::measures::SampleFormat;
 
 pub(super) struct PlanConstruction<'a, 'input> {
     session: &'a NativeEncodeSession<'input>,
@@ -59,13 +60,13 @@ impl<'a, 'input> PlanConstruction<'a, 'input> {
 
 pub(super) fn try_step_sizes(
     bit_depth: u8,
-    num_levels: u8,
+    level_count: u8,
     guard_bits: u8,
     options: &EncodeOptions,
     construction: &mut PlanConstruction<'_, '_>,
-) -> NativeEncodePipelineResult<Vec<QuantStepSize>> {
-    let count = usize::from(num_levels) * 3 + 1;
-    let requested = checked_element_bytes::<QuantStepSize>(count, "typed i64 step sizes")?;
+) -> NativeEncodePipelineResult<Vec<ComputedStepSize>> {
+    let count = usize::from(level_count) * 3 + 1;
+    let requested = checked_element_bytes::<ComputedStepSize>(count, "typed i64 step sizes")?;
     construction.before(requested, "typed i64 step sizes")?;
     let mut steps = Vec::new();
     steps
@@ -74,14 +75,14 @@ pub(super) fn try_step_sizes(
     quantize::append_step_sizes_with_irreversible_profile(
         &mut steps,
         bit_depth,
-        num_levels,
+        level_count,
         true,
         guard_bits,
         options.irreversible_quantization_scale,
         options.irreversible_quantization_subband_scales,
     );
     construction.retain(
-        checked_element_bytes::<QuantStepSize>(steps.capacity(), "typed i64 step sizes")?,
+        checked_element_bytes::<ComputedStepSize>(steps.capacity(), "typed i64 step sizes")?,
         "typed i64 step sizes",
     )?;
     Ok(steps)
@@ -90,57 +91,52 @@ pub(super) fn try_step_sizes(
 pub(super) fn try_component_sample_info(
     planes: &[EncodeTypedComponentPlane<'_>],
     construction: &mut PlanConstruction<'_, '_>,
-) -> NativeEncodePipelineResult<Vec<EncodeComponentSampleInfo>> {
-    let requested = checked_element_bytes::<EncodeComponentSampleInfo>(
-        planes.len(),
-        "typed i64 component metadata",
-    )?;
+) -> NativeEncodePipelineResult<Vec<SampleFormat>> {
+    let requested =
+        checked_element_bytes::<SampleFormat>(planes.len(), "typed i64 component metadata")?;
     construction.before(requested, "typed i64 component metadata")?;
     let mut values = Vec::new();
     values
         .try_reserve_exact(planes.len())
         .map_err(|_| host_allocation_failed("typed i64 component metadata", requested))?;
-    values.extend(planes.iter().map(|plane| EncodeComponentSampleInfo {
-        bit_depth: plane.bit_depth,
+    values.extend(planes.iter().map(|plane| SampleFormat {
+        bits: plane.bit_depth,
         signed: plane.signed,
     }));
     construction.retain(
-        checked_element_bytes::<EncodeComponentSampleInfo>(
-            values.capacity(),
-            "typed i64 component metadata",
-        )?,
+        checked_element_bytes::<SampleFormat>(values.capacity(), "typed i64 component metadata")?,
         "typed i64 component metadata",
     )?;
     Ok(values)
 }
 
 pub(super) fn try_component_step_sizes(
-    component_info: &[EncodeComponentSampleInfo],
-    num_levels: u8,
+    component_parameters: &[SampleFormat],
+    level_count: u8,
     guard_bits: u8,
     options: &EncodeOptions,
     construction: &mut PlanConstruction<'_, '_>,
-) -> NativeEncodePipelineResult<Vec<Vec<QuantStepSize>>> {
-    let outer_requested = checked_element_bytes::<Vec<QuantStepSize>>(
-        component_info.len(),
+) -> NativeEncodePipelineResult<Vec<Vec<ComputedStepSize>>> {
+    let outer_requested = checked_element_bytes::<Vec<ComputedStepSize>>(
+        component_parameters.len(),
         "typed i64 component step owners",
     )?;
     construction.before(outer_requested, "typed i64 component step owners")?;
     let mut components = Vec::new();
     components
-        .try_reserve_exact(component_info.len())
+        .try_reserve_exact(component_parameters.len())
         .map_err(|_| host_allocation_failed("typed i64 component step owners", outer_requested))?;
     construction.retain(
-        checked_element_bytes::<Vec<QuantStepSize>>(
+        checked_element_bytes::<Vec<ComputedStepSize>>(
             components.capacity(),
             "typed i64 component step owners",
         )?,
         "typed i64 component step owners",
     )?;
-    for info in component_info {
+    for info in component_parameters {
         components.push(try_step_sizes(
-            info.bit_depth,
-            num_levels,
+            info.bits,
+            level_count,
             guard_bits,
             options,
             construction,
@@ -150,7 +146,7 @@ pub(super) fn try_component_step_sizes(
 }
 
 pub(super) fn try_quantization(
-    steps: &[QuantStepSize],
+    steps: &[ComputedStepSize],
     construction: &mut PlanConstruction<'_, '_>,
 ) -> NativeEncodePipelineResult<Vec<(u16, u16)>> {
     let requested = checked_element_bytes::<(u16, u16)>(steps.len(), "typed i64 quantization")?;
@@ -168,7 +164,7 @@ pub(super) fn try_quantization(
 }
 
 pub(super) fn try_component_quantization(
-    component_steps: &[Vec<QuantStepSize>],
+    component_steps: &[Vec<ComputedStepSize>],
     construction: &mut PlanConstruction<'_, '_>,
 ) -> NativeEncodePipelineResult<Vec<Vec<(u16, u16)>>> {
     let requested = checked_element_bytes::<Vec<(u16, u16)>>(
@@ -216,11 +212,11 @@ pub(super) fn try_component_sampling(
 
 pub(in crate::j2c::encode::typed_i64) fn try_precinct_exponents(
     options: &EncodeOptions,
-    num_levels: u8,
+    level_count: u8,
     retained_base_bytes: usize,
     session: &NativeEncodeSession<'_>,
 ) -> NativeEncodePipelineResult<Vec<(u8, u8)>> {
-    super::super::super::validate_precinct_exponents_for_options(options, num_levels)
+    super::super::super::validate_precinct_exponents_for_options(options, level_count)
         .map_err(super::super::super::NativeEncodePipelineError::invalid_input)?;
     let requested = checked_element_bytes::<(u8, u8)>(
         options.precinct_exponents.len(),

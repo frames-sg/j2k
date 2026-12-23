@@ -27,7 +27,7 @@ pub(super) fn encode_typed_component_planes_53_i64_single(
     options: &EncodeOptions,
     session: &NativeEncodeSession<'_>,
 ) -> NativeEncodePipelineResult<Vec<u8>> {
-    let num_levels = planes
+    let level_count = planes
         .iter()
         .map(|plane| {
             let component_width = width.div_ceil(u32::from(plane.x_rsiz));
@@ -37,19 +37,19 @@ pub(super) fn encode_typed_component_planes_53_i64_single(
         .min()
         .unwrap_or(0)
         .min(options.num_decomposition_levels);
-    let plan = TypedI64HighBitPlan::try_new(planes, options, num_levels, 0, session)?;
+    let plan = TypedI64HighBitPlan::try_new(planes, options, level_count, 0, session)?;
     let plan_bytes = plan.retained_bytes()?;
     let high_bit_options = try_high_bit_options(
         options,
         plan.component_sampling(),
-        num_levels,
+        level_count,
         plan_bytes,
         session,
     )?;
     let options_bytes = encode_options_retained_bytes(&high_bit_options)?;
     let precinct_exponents = try_precinct_exponents(
         &high_bit_options,
-        num_levels,
+        level_count,
         checked_add_bytes(plan_bytes, options_bytes, "typed i64 single plan")?,
         session,
     )?;
@@ -81,9 +81,9 @@ pub(super) fn encode_typed_component_planes_53_i64_single(
             tile_origin: (0, 0),
             component_dimensions: &component_dimensions,
             component_step_sizes: &execution.component_step_sizes,
-            num_levels,
+            num_levels: level_count,
             subband_settings: execution.subband_settings(options),
-            component_roi_shifts: &execution.params.roi_component_shifts,
+            component_roi_shifts: &execution.params.roi_shifts,
             retained_base_bytes: checked_add_bytes(
                 planning_bytes,
                 dimension_bytes,
@@ -101,7 +101,7 @@ pub(super) fn encode_typed_component_planes_53_i64_single(
         component_resolution_packets,
         TilePacketRequest {
             tile_bounds: super::super::tile_grid::tile_bounds(width, height, (0, 0))?,
-            num_levels,
+            num_levels: level_count,
             params: &execution.params,
             options: &high_bit_options,
             retained_base_bytes: planning_bytes,
@@ -121,21 +121,21 @@ pub(super) fn encode_typed_component_planes_53_i64_single(
 /// magnitude bound the packetized code blocks require.
 fn write_typed_single_tile(
     execution: TypedI64ExecutionPlan,
-    packetized_tile: &crate::j2c::packet_encode::PacketizedTileData,
+    packetized_tile: &crate::j2c::packet_encode::WrittenTilePackets,
     tile_part_packet_limit: Option<u16>,
     session: &NativeEncodeSession<'_>,
 ) -> NativeEncodePipelineResult<Vec<u8>> {
-    let (mut params, quant_params) = execution.into_final_parts();
-    params.required_ht_magnitude_bound = packetized_tile.required_ht_magnitude_bound;
+    let (mut params, step_sizes) = execution.into_final_parts();
+    params.ht_magnitude_bound = packetized_tile.ht_magnitude_bound;
     let final_planning_bytes = checked_add_bytes(
         encode_params_retained_bytes(&params)?,
-        quantization_retained_bytes(&quant_params)?,
+        quantization_retained_bytes(&step_sizes)?,
         "typed i64 single final plan",
     )?;
     write_single_tile_packetized_codestream_for_session(
         &params,
         packetized_tile,
-        &quant_params,
+        &step_sizes,
         tile_part_packet_limit,
         final_planning_bytes,
         session,

@@ -4,7 +4,7 @@
 
 use core::mem::size_of;
 
-use super::{DecompositionStorage, TileDecodeContext};
+use super::{TileRecords, TileWorkspace};
 use crate::Result;
 
 /// Decode workspace bytes live at one sampled point, by owner.
@@ -17,7 +17,7 @@ use crate::Result;
 pub(crate) struct WorkspaceBytes {
     /// Sub-band coefficient storage.
     pub(crate) coefficients: usize,
-    /// Decoded component planes (`channel_data`).
+    /// Decoded component planes (`component_planes`).
     pub(crate) channels: usize,
     /// IDWT output, scratch and window buffers.
     pub(crate) idwt: usize,
@@ -28,17 +28,14 @@ pub(crate) struct WorkspaceBytes {
 }
 
 impl WorkspaceBytes {
-    pub(crate) fn sample(
-        tile_ctx: &TileDecodeContext,
-        storage: &DecompositionStorage<'_>,
-    ) -> Result<Self> {
+    pub(crate) fn sample(workspace: &TileWorkspace, records: &TileRecords<'_>) -> Result<Self> {
         Ok(Self {
-            coefficients: capacity_bytes::<f32>(storage.coefficients.capacity())
-                .saturating_add(capacity_bytes::<i64>(storage.coefficients_i64.capacity())),
-            channels: tile_ctx.retained_channel_bytes()?,
-            idwt: tile_ctx.idwt_capacity_bytes()?,
-            tier1: tile_ctx.tier1_capacity_bytes()?,
-            structure: structure_bytes(storage),
+            coefficients: capacity_bytes::<f32>(records.coefficients_f32.capacity())
+                .saturating_add(capacity_bytes::<i64>(records.coefficients_i64.capacity())),
+            channels: workspace.retained_channel_bytes()?,
+            idwt: workspace.idwt_capacity_bytes()?,
+            tier1: workspace.tier1_capacity_bytes()?,
+            structure: structure_bytes(records),
         })
     }
 
@@ -104,25 +101,25 @@ impl WorkspacePeak {
 /// Samples the context and storage, adding `extra_structure_bytes` held
 /// outside them, into the decode's peak.
 pub(crate) fn record_workspace(
-    tile_ctx: &mut TileDecodeContext,
-    storage: &DecompositionStorage<'_>,
+    workspace: &mut TileWorkspace,
+    records: &TileRecords<'_>,
     extra_structure_bytes: usize,
 ) -> Result<()> {
-    let sample = WorkspaceBytes::sample(tile_ctx, storage)?.with_structure(extra_structure_bytes);
-    tile_ctx.debug_counters.workspace_peak.record(sample);
+    let sample = WorkspaceBytes::sample(workspace, records)?.with_structure(extra_structure_bytes);
+    workspace.debug_counters.workspace_peak.record(sample);
     Ok(())
 }
 
-fn structure_bytes(storage: &DecompositionStorage<'_>) -> usize {
+fn structure_bytes(records: &TileRecords<'_>) -> usize {
     [
-        capacity_bytes::<super::Segment<'_>>(storage.segments.capacity()),
-        capacity_bytes::<super::Layer>(storage.layers.capacity()),
-        capacity_bytes::<super::CodeBlock>(storage.code_blocks.capacity()),
-        capacity_bytes::<super::Precinct>(storage.precincts.capacity()),
-        capacity_bytes::<super::TagNode>(storage.tag_tree_nodes.capacity()),
-        capacity_bytes::<super::SubBand>(storage.sub_bands.capacity()),
-        capacity_bytes::<super::Decomposition>(storage.decompositions.capacity()),
-        capacity_bytes::<super::TileDecompositions>(storage.tile_decompositions.capacity()),
+        capacity_bytes::<super::SegmentShareRecord<'_>>(records.segment_shares.capacity()),
+        capacity_bytes::<super::LayerRecord>(records.layers.capacity()),
+        capacity_bytes::<super::CodeBlockRecord>(records.code_blocks.capacity()),
+        capacity_bytes::<super::PrecinctRecord>(records.precincts.capacity()),
+        capacity_bytes::<super::TagTreeNode>(records.tag_tree_nodes.capacity()),
+        capacity_bytes::<super::SubBandRecord>(records.sub_bands.capacity()),
+        capacity_bytes::<super::DecompositionLevelRecord>(records.decomposition_levels.capacity()),
+        capacity_bytes::<super::TileComponentRecord>(records.tile_components.capacity()),
     ]
     .into_iter()
     .fold(0, usize::saturating_add)

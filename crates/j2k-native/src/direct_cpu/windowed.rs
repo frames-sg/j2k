@@ -2,9 +2,9 @@
 
 //! Row-window reconstruction over retained direct-plan coefficient bands.
 
-use crate::error::{bail, DecodingError, ValidationError};
+use crate::error::{DecodingError, ValidationError};
 use crate::j2c::idwt::window::WindowedLinePlan;
-use crate::j2c::idwt::{IntRect, LineReconstruction, SubBandRows};
+use crate::j2c::idwt::{LineReconstruction, Rect, SubBandRows};
 use crate::{J2kDirectBandId, J2kDirectGrayscalePlan, J2kDirectStoreStep, Result};
 
 use super::{DirectComponentBandScratch, DirectComponentPlane, DirectWorkspaceBudget};
@@ -19,14 +19,14 @@ impl SubBandRows for DirectBandRows<'_> {
         Ok(())
     }
 
-    fn samples(&self, sub_band: usize) -> (&[f32], IntRect, u32) {
+    fn samples(&self, sub_band: usize) -> (&[f32], Rect, u32) {
         let Some(id) = self.ids.get(sub_band) else {
-            return (&[], IntRect::from_ltrb(0, 0, 0, 0), 0);
+            return (&[], Rect::default(), 0);
         };
         let Some(band) = self.bands.active().iter().find(|band| band.band_id == *id) else {
-            return (&[], IntRect::from_ltrb(0, 0, 0, 0), 0);
+            return (&[], Rect::default(), 0);
         };
-        let rect = IntRect::try_from(band.rect).unwrap_or_else(|_| IntRect::from_ltrb(0, 0, 0, 0));
+        let rect = Rect::try_from(band.rect).unwrap_or_else(|_| Rect::default());
         (&band.coefficients, rect, band.rect.width())
     }
 }
@@ -36,7 +36,7 @@ struct WindowComponent<'a> {
     reconstruction: LineReconstruction<'a>,
     rows: DirectBandRows<'a>,
     store: J2kDirectStoreStep,
-    copy: IntRect,
+    copy: Rect,
     metadata_bytes: usize,
 }
 
@@ -83,7 +83,7 @@ fn write_rows<const N: usize>(
         store.output_width as usize,
         store.output_height as usize,
     )?;
-    for y in copy.y0..copy.y1 {
+    for y in copy.y.start()..copy.y.end() {
         // RGB transforms its three rows in place. Finish every component
         // before waiting for the lifting steps to release the first row.
         if N > 1 {
@@ -106,13 +106,13 @@ fn write_rows<const N: usize>(
             }
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
             if row.y != y || row.samples.len() != copy.width() as usize {
-                bail!(DecodingError::CodeBlockDecodeFailure);
+                return Err(DecodingError::CodeBlockDecodeFailure.into());
             }
             *target = row.samples;
         }
         let dest_y = store
             .output_y
-            .checked_add(y - copy.y0)
+            .checked_add(y - copy.y.start())
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
         let first = (dest_y as usize)
             .checked_mul(store.output_width as usize)
@@ -151,7 +151,7 @@ pub(super) fn reconstruct_windowed_rgb(
     components: [&J2kDirectGrayscalePlan; 3],
     bands: [&DirectComponentBandScratch; 3],
     [red, green, blue]: [&mut DirectComponentPlane; 3],
-    format: crate::image::NativeRgbFormat,
+    format: crate::image::IntegerRgbFormat,
     output: &mut [u8],
     budget: DirectWorkspaceBudget,
 ) -> Result<()> {

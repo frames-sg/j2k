@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::super::super::{
-    BlockCodingMode, NativeEncodeRetainedInput, PreparedCodeBlockCoefficients,
-    PreparedEncodeCodeBlock, SubBandType,
+    NativeEncodeRetainedInput, PreparedCodeBlockCoefficients, PreparedEncodeCodeBlock, SubBandKind,
 };
 use super::*;
+use crate::measures::BlockCoder;
 use crate::EncodeError;
 
 fn vector_with_capacity<T>(capacity: usize) -> Vec<T> {
@@ -44,15 +44,15 @@ fn prepared_precinct_fixture() -> Vec<Vec<PreparedResolutionPacket>> {
         code_blocks,
         preencoded_ht_code_blocks: Some(preencoded),
         preencoded_ht_maximum_cleanup_magnitude: None,
-        num_cbs_x: 4,
-        num_cbs_y: 2,
+        blocks_across: 4,
+        blocks_down: 2,
         code_block_width: 2,
         code_block_height: 2,
         width: 8,
         height: 4,
-        sub_band_type: SubBandType::LowLow,
+        sub_band_kind: SubBandKind::LL,
         total_bitplanes: 8,
-        block_coding_mode: BlockCodingMode::HighThroughput,
+        block_coding_mode: BlockCoder::HighThroughput,
         ht_target_coding_passes: 1,
     });
     let mut packets = vector_with_capacity(2);
@@ -114,8 +114,8 @@ fn precinct_split_moves_tier1_payloads_without_clone() {
             u64::try_from(precinct).expect("small precinct index")
         );
         assert_eq!(packet.subbands.len(), 1);
-        assert_eq!(packet.subbands[0].num_cbs_x, 2);
-        assert_eq!(packet.subbands[0].num_cbs_y, 1);
+        assert_eq!(packet.subbands[0].blocks_across, 2);
+        assert_eq!(packet.subbands[0].blocks_down, 1);
         assert_eq!(packet.subbands[0].width, 4);
         assert_eq!(packet.subbands[0].height, 2);
     }

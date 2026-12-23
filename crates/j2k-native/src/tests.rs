@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
-use crate::j2c::ComponentData;
+use crate::j2c::DecodedComponentPlane;
+use crate::measures::SampleFormat;
 
 mod banded_tier1;
 mod classic_passes;
@@ -222,20 +223,18 @@ fn cielab_conversion_uses_b_range_independently_from_a_range() {
         lab_component(vec![255.0]),
     ];
     let lab = CieLab {
-        rl: Some(100),
-        ol: Some(0),
-        ra: Some(100),
-        oa: Some(0),
-        rb: Some(220),
-        ob: Some(0),
+        range_l: Some(100),
+        offset_l: Some(0),
+        range_a: Some(100),
+        offset_a: Some(0),
+        range_b: Some(220),
+        offset_b: Some(0),
+        illuminant: None,
     };
 
-    dispatch!(Level::new(), simd => {
-        cielab_to_rgb(simd, &mut components, 8, &lab)
-    })
-    .expect("CIELab conversion succeeds");
+    cielab_to_icc(&mut components, 8, &lab).expect("CIELab conversion succeeds");
 
-    let b = components[2].container.truncated()[0];
+    let b = components[2].samples_f32.without_padding()[0];
     assert!(
         (b - 348.0).abs() < 0.001,
         "b channel must use rb=220, not ra=100; got {b}"
@@ -250,32 +249,32 @@ fn cielab_conversion_honors_b_range_when_a_range_is_missing() {
         lab_component(vec![255.0]),
     ];
     let lab = CieLab {
-        rl: Some(100),
-        ol: Some(0),
-        ra: None,
-        oa: Some(0),
-        rb: Some(220),
-        ob: Some(0),
+        range_l: Some(100),
+        offset_l: Some(0),
+        range_a: None,
+        offset_a: Some(0),
+        range_b: Some(220),
+        offset_b: Some(0),
+        illuminant: None,
     };
 
-    dispatch!(Level::new(), simd => {
-        cielab_to_rgb(simd, &mut components, 8, &lab)
-    })
-    .expect("CIELab conversion succeeds");
+    cielab_to_icc(&mut components, 8, &lab).expect("CIELab conversion succeeds");
 
-    let b = components[2].container.truncated()[0];
+    let b = components[2].samples_f32.without_padding()[0];
     assert!(
         (b - 348.0).abs() < 0.001,
         "b channel must use explicit rb even when ra is absent; got {b}"
     );
 }
 
-fn lab_component(samples: Vec<f32>) -> ComponentData {
-    ComponentData {
-        container: math::SimdBuffer::new(samples),
-        integer_container: None,
-        bit_depth: 8,
-        signed: false,
+fn lab_component(samples: Vec<f32>) -> DecodedComponentPlane {
+    DecodedComponentPlane {
+        samples_f32: math::PaddedSamples::new(samples),
+        samples_i64: None,
+        sample_format: SampleFormat {
+            bits: 8,
+            signed: false,
+        },
     }
 }
 
@@ -908,11 +907,13 @@ fn chunked_native_sample_packing_matches_per_sample_packing() {
     }
     for bit_depth in 1_u8..=20 {
         for signed in [false, true] {
-            let component = crate::j2c::ComponentData {
-                container: crate::math::SimdBuffer::new(samples.clone()),
-                integer_container: None,
-                bit_depth,
-                signed,
+            let component = crate::j2c::DecodedComponentPlane {
+                samples_f32: crate::math::PaddedSamples::new(samples.clone()),
+                samples_i64: None,
+                sample_format: SampleFormat {
+                    bits: bit_depth,
+                    signed,
+                },
             };
             let mut expected = Vec::new();
             for index in 0..samples.len() {
@@ -1045,15 +1046,17 @@ fn tile_parse_rejects_component_tile_structural_bomb_before_allocation() {
     let mut bytes = fixture_gray();
     rewrite_siz_component_count(&mut bytes, MAX_J2K_SPEC_COMPONENTS);
     rewrite_siz_tile_grid(&mut bytes, (256, 256), (1, 1));
-    let parsed = j2c::parse_raw(&bytes, &DecodeSettings::default()).expect("raw header parses");
+    let parsed =
+        j2c::open_codestream(&bytes, &DecodeSettings::default()).expect("raw header parses");
     let mut context = j2c::DecoderContext::default();
     let mut ht_decoder: Option<&mut dyn HtCodeBlockDecoder> = None;
 
-    let retained_header_bytes = j2c::codestream::allocation::retained_header_bytes(&parsed.header)
-        .expect("parsed header capacity");
+    let retained_header_bytes =
+        j2c::codestream::allocation::retained_header_bytes(&parsed.main_header)
+            .expect("parsed header capacity");
     let err = j2c::decode(
-        parsed.data,
-        &parsed.header,
+        parsed.tile_part_bytes,
+        &parsed.main_header,
         retained_header_bytes,
         &mut context,
         &mut ht_decoder,
@@ -1068,7 +1071,7 @@ fn tile_parse_rejects_component_tile_structural_bomb_before_allocation() {
 #[test]
 fn retained_container_metadata_rejects_header_parse_before_decode_growth() {
     let bytes = fixture_gray();
-    let Err(error) = j2c::parse_raw_with_retained_baseline(
+    let Err(error) = j2c::open_codestream_with_retained_baseline(
         &bytes,
         &DecodeSettings::default(),
         DEFAULT_MAX_DECODE_BYTES,
@@ -1115,10 +1118,10 @@ fn decode_into_rejects_large_siz_before_allocating_component_storage() {
     assert!(
         context
             .tile_decode_context
-            .channel_data
+            .component_planes
             .iter()
-            .all(|component| component.container.capacity() == 0
-                && component.integer_container.is_none()),
+            .all(|component| component.samples_f32.capacity() == 0
+                && component.samples_i64.is_none()),
         "the cap must reject before component sample owners are allocated"
     );
 }
@@ -2185,12 +2188,12 @@ fn region_decode_reuses_region_sized_component_storage() {
         .expect("region decode");
 
     assert_eq!((bitmap.width, bitmap.height), (1, 2));
-    assert_eq!(context.tile_decode_context.channel_data.len(), 3);
+    assert_eq!(context.tile_decode_context.component_planes.len(), 3);
     assert!(context
         .tile_decode_context
-        .channel_data
+        .component_planes
         .iter()
-        .all(|component| component.container.truncated().len() == 2));
+        .all(|component| component.samples_f32.without_padding().len() == 2));
 }
 
 #[test]
@@ -2204,17 +2207,17 @@ fn native_region_decode_reuses_region_sized_component_storage() {
         .expect("native region decode");
 
     assert_eq!((bitmap.width, bitmap.height), (1, 2));
-    assert_eq!(context.tile_decode_context.channel_data.len(), 3);
+    assert_eq!(context.tile_decode_context.component_planes.len(), 3);
     assert!(context
         .tile_decode_context
-        .channel_data
+        .component_planes
         .iter()
-        .all(|component| component.container.truncated().len() == 2));
+        .all(|component| component.samples_f32.without_padding().len() == 2));
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct ChannelCapacitySnapshot {
-    outer_ptr: *const ComponentData,
+    outer_ptr: *const DecodedComponentPlane,
     outer_capacity: usize,
     /// Sample planes and the IDWT output, sorted: storing a whole plane swaps
     /// its allocation with the IDWT output's instead of copying.
@@ -2223,11 +2226,16 @@ struct ChannelCapacitySnapshot {
 }
 
 fn channel_capacity_snapshot(context: &DecoderContext<'_>) -> ChannelCapacitySnapshot {
-    let components = &context.tile_decode_context.channel_data;
-    let idwt_output = &context.tile_decode_context.idwt_output.coefficients;
+    let components = &context.tile_decode_context.component_planes;
+    let idwt_output = &context.tile_decode_context.reconstructed.samples_f32;
     let mut sample_owners = components
         .iter()
-        .map(|component| (component.container.as_ptr(), component.container.capacity()))
+        .map(|component| {
+            (
+                component.samples_f32.as_ptr(),
+                component.samples_f32.capacity(),
+            )
+        })
         .chain([(idwt_output.as_ptr(), idwt_output.capacity())])
         .collect::<Vec<_>>();
     sample_owners.sort_unstable();
@@ -2239,7 +2247,7 @@ fn channel_capacity_snapshot(context: &DecoderContext<'_>) -> ChannelCapacitySna
             .iter()
             .map(|component| {
                 component
-                    .integer_container
+                    .samples_i64
                     .as_ref()
                     .map(|samples| (samples.as_ptr(), samples.capacity()))
             })
@@ -2256,10 +2264,10 @@ fn decoder_context_reuses_component_owners_across_packed_and_component_outputs()
     let first = image
         .decode_with_context(&mut context)
         .expect("first packed decode");
-    assert_eq!(context.tile_decode_context.channel_data.len(), 3);
+    assert_eq!(context.tile_decode_context.component_planes.len(), 3);
     let expected = first.data.clone();
     let owners = channel_capacity_snapshot(&context);
-    context.tile_decode_context.channel_data[0].container[0] = f32::INFINITY;
+    context.tile_decode_context.component_planes[0].samples_f32[0] = f32::INFINITY;
     drop(first);
 
     let second = image
@@ -2317,8 +2325,8 @@ fn exact_integer_decoder_context_reuses_and_resets_i64_samples() {
         .expect("first exact decode");
     assert_eq!(first.data, pixels);
     let owners = channel_capacity_snapshot(&context);
-    let integer_samples = context.tile_decode_context.channel_data[0]
-        .integer_container
+    let integer_samples = context.tile_decode_context.component_planes[0]
+        .samples_i64
         .as_mut()
         .expect("29-bit decode uses exact integer samples");
     assert_eq!(integer_samples.len(), 4);
@@ -2426,7 +2434,7 @@ fn grayscale_direct_plan_is_built_without_materializing_channel_data() {
         "classic J2K direct plan must contain at least one non-empty classic sub-band job"
     );
     assert!(
-        context.tile_decode_context.channel_data.is_empty(),
+        context.tile_decode_context.component_planes.is_empty(),
         "building a direct plan must not materialize host component planes"
     );
     assert_eq!(
@@ -2464,7 +2472,7 @@ fn grayscale_direct_plan_honors_target_resolution() {
             if store.output_width == 2 && store.output_height == 2
     )));
     assert!(
-        context.tile_decode_context.channel_data.is_empty(),
+        context.tile_decode_context.component_planes.is_empty(),
         "building a scaled direct plan must not materialize host component planes"
     );
 }
@@ -3105,7 +3113,7 @@ fn color_direct_plan_honors_target_resolution() {
             )));
         }
         assert!(
-                context.tile_decode_context.channel_data.is_empty(),
+                context.tile_decode_context.component_planes.is_empty(),
                 "{name}: building a scaled color direct plan must not materialize host component planes"
             );
     }
@@ -3335,8 +3343,8 @@ fn forward_dwt53_reference_matches_internal_path() {
     let internal = j2c::fdwt::forward_dwt(&samples, 4, 4, 1, true);
 
     assert_eq!(out.ll, internal.ll, "LL subband mismatch");
-    assert_eq!(out.ll_width, internal.ll_width, "LL width mismatch");
-    assert_eq!(out.ll_height, internal.ll_height, "LL height mismatch");
+    assert_eq!(out.ll_width, internal.ll_size.width, "LL width mismatch");
+    assert_eq!(out.ll_height, internal.ll_size.height, "LL height mismatch");
     assert_eq!(out.levels.len(), internal.levels.len(), "level count");
     for (pub_lvl, int_lvl) in out.levels.iter().zip(internal.levels.iter()) {
         assert_eq!(pub_lvl.hl, int_lvl.hl, "HL mismatch");
@@ -3406,8 +3414,8 @@ fn forward_dwt97_reference_matches_internal_path() {
     let internal = j2c::fdwt::forward_dwt(&samples, 8, 8, 2, false);
 
     assert_eq!(result.ll, internal.ll, "DWT 9/7 LL mismatch");
-    assert_eq!(result.ll_width, internal.ll_width);
-    assert_eq!(result.ll_height, internal.ll_height);
+    assert_eq!(result.ll_width, internal.ll_size.width);
+    assert_eq!(result.ll_height, internal.ll_size.height);
     assert_eq!(result.levels.len(), internal.levels.len());
     for (actual, expected) in result.levels.iter().zip(internal.levels.iter()) {
         assert_eq!(actual.hl, expected.hl, "DWT 9/7 HL mismatch");
@@ -3426,7 +3434,7 @@ fn quantize_reversible_reference_matches_internal_path() {
     let result = quantize_reversible_reference(&coefficients, exponent, mantissa, range_bits, true);
 
     // Internal path
-    let step = j2c::quantize::QuantStepSize { exponent, mantissa };
+    let step = j2c::quantize::ComputedStepSize { exponent, mantissa };
     let internal = j2c::quantize::quantize_subband(&coefficients, &step, range_bits, true);
 
     assert_eq!(result, internal, "quantize output mismatch");
@@ -3444,7 +3452,7 @@ fn quantize_subband_reference_matches_irreversible_internal_path() {
 
     let result = quantize_subband_reference(&coefficients, exponent, mantissa, range_bits, false);
 
-    let step = j2c::quantize::QuantStepSize { exponent, mantissa };
+    let step = j2c::quantize::ComputedStepSize { exponent, mantissa };
     let internal = j2c::quantize::quantize_subband(&coefficients, &step, range_bits, false);
 
     assert_eq!(result, internal, "irreversible quantize output mismatch");

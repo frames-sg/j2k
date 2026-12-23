@@ -2,15 +2,14 @@
 
 //! Shared ordering and monotonicity rules for layer assignment.
 
-use super::super::{
-    BlockCodingMode, NativeEncodePipelineError, NativeEncodePipelineResult, Ordering,
-};
+use super::super::{NativeEncodePipelineError, NativeEncodePipelineResult, Ordering};
 use super::{LayeredPreparedBlock, LayeredPreparedPacket, SegmentAssignmentCandidate};
 
 mod accounted;
 pub(in crate::j2c::encode) use accounted::assign_segment_layers;
 #[cfg(test)]
 mod legacy;
+use crate::measures::BlockCoder;
 #[cfg(test)]
 pub(in crate::j2c::encode) use legacy::{
     assign_classic_segment_layers_by_slope, assign_ht_segment_layers_by_budget,
@@ -95,17 +94,14 @@ fn enforce_assignment_monotonicity(
 
 pub(in crate::j2c::encode) fn enforce_segment_layer_monotonicity(
     layered_packets: &mut [LayeredPreparedPacket],
-    mode: BlockCodingMode,
+    mode: BlockCoder,
 ) {
     for packet in layered_packets {
         for subband in &mut packet.subbands {
             for block in &mut subband.blocks {
-                let ((
-                    BlockCodingMode::Classic,
-                    LayeredPreparedBlock::Classic { segment_layers, .. },
-                )
+                let ((BlockCoder::Part1, LayeredPreparedBlock::Classic { segment_layers, .. })
                 | (
-                    BlockCodingMode::HighThroughput,
+                    BlockCoder::HighThroughput,
                     LayeredPreparedBlock::HighThroughput { segment_layers, .. },
                 )) = (mode, block)
                 else {

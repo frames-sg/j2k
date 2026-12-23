@@ -5,8 +5,8 @@
 use super::super::super::super::allocation::{checked_add_bytes, checked_element_bytes};
 use super::super::super::super::tier1_allocation::{segmented_block_ownership, Tier1PhaseTracker};
 use super::super::super::super::{
-    classic_layer_contributions_accounted, ht_layer_contributions_accounted, CodeBlockPacketData,
-    LayeredPreparedBlock, NativeEncodePipelineResult, Vec,
+    classic_layer_contributions_accounted, ht_layer_contributions_accounted, LayeredPreparedBlock,
+    NativeEncodePipelineResult, PacketCodeBlock, Vec,
 };
 use super::super::ownership::checked_sum;
 
@@ -20,10 +20,10 @@ pub(super) struct ContributionOwners {
 
 pub(super) fn build_block_contributions(
     block: LayeredPreparedBlock,
-    num_layers: u8,
+    layer_count: u8,
     owners: ContributionOwners,
     tracker: &mut Tier1PhaseTracker<'_, '_>,
-) -> NativeEncodePipelineResult<Vec<CodeBlockPacketData>> {
+) -> NativeEncodePipelineResult<Vec<PacketCodeBlock>> {
     match block {
         LayeredPreparedBlock::Classic {
             encoded,
@@ -39,7 +39,7 @@ pub(super) fn build_block_contributions(
             )?;
             classic_layer_contributions_accounted(
                 &encoded,
-                num_layers,
+                layer_count,
                 &segment_layers,
                 segment_layers.capacity(),
                 tracker,
@@ -56,7 +56,7 @@ pub(super) fn build_block_contributions(
             segment_layers,
         } => {
             let current_block_bytes = checked_add_bytes(
-                encoded.data.capacity(),
+                encoded.bytes.capacity(),
                 checked_element_bytes::<usize>(
                     segment_layers.capacity(),
                     "HT segment-layer metadata",
@@ -65,7 +65,7 @@ pub(super) fn build_block_contributions(
             )?;
             ht_layer_contributions_accounted(
                 &encoded,
-                num_layers,
+                layer_count,
                 &segment_layers,
                 segment_layers.capacity(),
                 tracker,

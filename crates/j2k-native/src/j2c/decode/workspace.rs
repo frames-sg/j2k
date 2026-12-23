@@ -2,7 +2,7 @@
 
 //! Reusable decoder workspace ownership, policy, and diagnostics.
 
-use super::{DecompositionStorage, OutputRegion, TileDecodeContext};
+use super::{TileRecords, TileWorkspace, WantedOutput};
 #[cfg(feature = "parallel")]
 use crate::{HtCodeBlockDecodeWorkspace, J2kCodeBlockDecodeWorkspace};
 #[cfg(feature = "parallel")]
@@ -36,7 +36,7 @@ impl TaskScratch for HtCodeBlockDecodeWorkspace {
     }
 
     fn prepare_for(&mut self, width: u32, height: u32) -> crate::Result<()> {
-        self.reserve(width, height)
+        self.prepare(width, height)
     }
 
     fn owned_bytes(&self) -> crate::Result<usize> {
@@ -167,7 +167,7 @@ impl DecoderWorkspaceStats {
 /// otherwise reject a request a fresh workspace could decode.
 #[derive(Default)]
 pub struct DecoderWorkspace {
-    tile_decode_context: TileDecodeContext,
+    tile_decode_context: TileWorkspace,
     pub(super) cpu_decode_parallelism: CpuDecodeParallelism,
     stats: DecoderWorkspaceStats,
 }
@@ -180,10 +180,10 @@ impl DecoderWorkspace {
     }
 }
 
-/// A decoder context for decoding JPEG2000 images.
+/// Buffers that decoding one image leaves for the next.
 pub struct DecoderContext<'a> {
-    pub(crate) tile_decode_context: TileDecodeContext,
-    pub(crate) storage: DecompositionStorage<'a>,
+    pub(crate) tile_decode_context: TileWorkspace,
+    pub(crate) storage: TileRecords<'a>,
     #[cfg(test)]
     pub(crate) direct_plan_code_blocks: usize,
     pub(super) cpu_decode_parallelism: CpuDecodeParallelism,
@@ -204,8 +204,8 @@ pub struct DecoderContext<'a> {
 impl Default for DecoderContext<'_> {
     fn default() -> Self {
         Self {
-            tile_decode_context: TileDecodeContext::default(),
-            storage: DecompositionStorage::default(),
+            tile_decode_context: TileWorkspace::default(),
+            storage: TileRecords::default(),
             #[cfg(test)]
             direct_plan_code_blocks: 0,
             cpu_decode_parallelism: CpuDecodeParallelism::Auto,
@@ -286,10 +286,10 @@ impl DecoderContext<'_> {
         Self {
             cpu_decode_parallelism: self.cpu_decode_parallelism,
             line_region_idwt: self.line_region_idwt,
-            tile_decode_context: TileDecodeContext {
+            tile_decode_context: TileWorkspace {
                 shared_pool: self.tile_decode_context.shared_pool,
                 operation_control: self.operation_control().clone(),
-                ..TileDecodeContext::default()
+                ..TileWorkspace::default()
             },
             ..Self::default()
         }
@@ -300,7 +300,7 @@ impl DecoderContext<'_> {
         workspace.tile_decode_context.shared_pool = false;
         Self {
             tile_decode_context: workspace.tile_decode_context,
-            storage: DecompositionStorage::default(),
+            storage: TileRecords::default(),
             #[cfg(test)]
             direct_plan_code_blocks: 0,
             cpu_decode_parallelism: workspace.cpu_decode_parallelism,
@@ -400,7 +400,7 @@ impl DecoderContext<'_> {
     }
 
     pub(crate) fn set_output_region(&mut self, output_region: Option<(u32, u32, u32, u32)>) {
-        self.tile_decode_context.output_region = output_region.map(OutputRegion::from_tuple);
+        self.tile_decode_context.wanted_output = output_region.map(WantedOutput::from_tuple);
     }
 
     pub(crate) fn set_round_irreversible_output(&mut self, enabled: bool) {

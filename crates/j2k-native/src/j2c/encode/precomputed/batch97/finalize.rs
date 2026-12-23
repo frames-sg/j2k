@@ -7,7 +7,7 @@ use super::super::{
     packet_encode, packetization_requires_scalar,
     packetize_resolution_packets_with_options_for_session,
     write_single_tile_packetized_codestream_for_session, J2kEncodeStageAccelerator,
-    NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession, ResolutionPacket,
+    NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession, PacketContents,
     Vec,
 };
 use crate::j2c::encode::allocation::{
@@ -17,7 +17,7 @@ use crate::EncodeResult;
 
 pub(super) fn packetize_and_finalize_batch(
     plans: Vec<Prepared97PacketPlan>,
-    groups: Vec<Vec<ResolutionPacket>>,
+    groups: Vec<Vec<PacketContents>>,
     session: &NativeEncodeSession<'_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
 ) -> NativeEncodePipelineResult<Vec<Vec<u8>>> {
@@ -79,7 +79,7 @@ pub(super) fn packetize_and_finalize_batch(
 struct BatchTailOwners<'a> {
     plans: &'a [Prepared97PacketPlan],
     plan_outer_capacity: usize,
-    groups: &'a [Vec<ResolutionPacket>],
+    groups: &'a [Vec<PacketContents>],
     group_outer_capacity: usize,
     codestreams: &'a [Vec<u8>],
     output_outer_bytes: usize,
@@ -87,14 +87,14 @@ struct BatchTailOwners<'a> {
 
 fn finalize_batch_plan(
     plan: Prepared97PacketPlan,
-    resolution_packets: Vec<ResolutionPacket>,
+    resolution_packets: Vec<PacketContents>,
     remaining: &BatchTailOwners<'_>,
     session: &NativeEncodeSession<'_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
 ) -> NativeEncodePipelineResult<Vec<u8>> {
     let Prepared97PacketPlan {
         params,
-        quant_params,
+        step_sizes: quant_params,
         mut packet_descriptors,
         prepared_packets,
         tile_part_packet_limit,
@@ -126,11 +126,15 @@ fn finalize_batch_plan(
             &mut packet_descriptors,
             descriptor_capacity,
             &params,
-            crate::j2c::encode::tile_grid::tile_bounds(params.width, params.height, (0, 0))?,
-            packet_encode::PacketMarkerOptions {
-                write_sop: params.write_sop,
-                write_eph: params.write_eph,
-                separate_packet_headers: params.write_ppm || params.write_ppt,
+            crate::j2c::encode::tile_grid::tile_bounds(
+                params.image_size.width,
+                params.image_size.height,
+                (0, 0),
+            )?,
+            packet_encode::PacketFraming {
+                sop: params.markers.sop,
+                eph: params.markers.eph,
+                headers_apart: params.markers.ppm || params.markers.ppt,
             },
             true,
             packetization_requires_scalar(&params, tile_part_packet_limit),
@@ -223,11 +227,8 @@ fn nested_plan_metadata_bytes(plans: &[Prepared97PacketPlan]) -> EncodeResult<us
     })
 }
 
-fn batch_group_bytes(
-    groups: &[Vec<ResolutionPacket>],
-    outer_capacity: usize,
-) -> EncodeResult<usize> {
-    let mut bytes = checked_element_bytes::<Vec<ResolutionPacket>>(
+fn batch_group_bytes(groups: &[Vec<PacketContents>], outer_capacity: usize) -> EncodeResult<usize> {
+    let mut bytes = checked_element_bytes::<Vec<PacketContents>>(
         outer_capacity,
         "precomputed 9/7 encoded group owners",
     )?;

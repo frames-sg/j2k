@@ -17,12 +17,12 @@ fn exact_vec<T: Copy>(values: &[T]) -> Vec<T> {
     output
 }
 
-fn packetized_fixture() -> PacketizedTileData {
-    PacketizedTileData {
-        data: exact_vec(&[1, 2, 3, 4]),
+fn packetized_fixture() -> WrittenTilePackets {
+    WrittenTilePackets {
+        bytes: exact_vec(&[1, 2, 3, 4]),
         packet_lengths: exact_vec(&[2, 2]),
-        packet_headers: vec![exact_vec(&[0xA1]), exact_vec(&[0xB1, 0xB2])],
-        required_ht_magnitude_bound: None,
+        separate_headers: vec![exact_vec(&[0xA1]), exact_vec(&[0xB1, 0xB2])],
+        ht_magnitude_bound: None,
     }
 }
 
@@ -38,8 +38,8 @@ fn consume_with_cap(
 #[test]
 fn unsplit_transition_moves_packetized_owners_without_payload_copy() {
     let packetized = packetized_fixture();
-    let data_ptr = packetized.data.as_ptr();
-    let header_ptr = packetized.packet_headers[0].as_ptr();
+    let data_ptr = packetized.bytes.as_ptr();
+    let header_ptr = packetized.separate_headers[0].as_ptr();
     let source_bytes = packet_encode::packetized_tile_retained_bytes(&packetized)
         .expect("packetized source bytes");
     let session = NativeEncodeSession::try_with_cap(
@@ -123,7 +123,7 @@ fn malformed_packet_metadata_is_a_typed_internal_invariant() {
     ));
 
     let mut mismatched_headers = packetized_fixture();
-    mismatched_headers.packet_headers.pop();
+    mismatched_headers.separate_headers.pop();
     let header_error =
         consume_packetized_tile_into_tile_parts(3, mismatched_headers, None, 0, &session)
             .err()
@@ -135,11 +135,11 @@ fn malformed_packet_metadata_is_a_typed_internal_invariant() {
         })
     ));
 
-    let missing_lengths = PacketizedTileData {
-        data: exact_vec(&[1, 2]),
+    let missing_lengths = WrittenTilePackets {
+        bytes: exact_vec(&[1, 2]),
         packet_lengths: Vec::new(),
-        packet_headers: Vec::new(),
-        required_ht_magnitude_bound: None,
+        separate_headers: Vec::new(),
+        ht_magnitude_bound: None,
     };
     let split_error =
         consume_packetized_tile_into_tile_parts(3, missing_lengths, Some(1), 0, &session)

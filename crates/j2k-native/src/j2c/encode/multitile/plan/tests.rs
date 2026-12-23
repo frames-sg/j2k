@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::j2c::encode::NativeEncodePipelineError;
+use crate::measures::{BlockCoder, SampleFormat};
 use crate::{EncodeError, NativeEncodeRetainedInput};
 use alloc::vec;
 
@@ -12,7 +13,7 @@ fn session_with_cap(cap: usize) -> NativeEncodeSession<'static> {
 
 fn loop_request<'a, 'input>(
     options: &'a EncodeOptions,
-    component_sample_info: &'a [EncodeComponentSampleInfo],
+    component_sample_info: &'a [SampleFormat],
     session: &'a NativeEncodeSession<'input>,
 ) -> LoopPlanRequest<'a, 'input> {
     LoopPlanRequest {
@@ -25,7 +26,7 @@ fn loop_request<'a, 'input>(
         options,
         roi_regions: &[],
         component_sample_info,
-        block_coding_mode: BlockCodingMode::Classic,
+        block_coding_mode: BlockCoder::Part1,
         session,
     }
 }
@@ -42,24 +43,23 @@ fn loop_plan_accepts_exact_observed_peak_and_rejects_cap_minus_one() {
         },
         ..EncodeOptions::default()
     };
-    let component_info = [EncodeComponentSampleInfo {
-        bit_depth: 8,
+    let component = [SampleFormat {
+        bits: 8,
         signed: false,
     }];
     let discovery = session_with_cap(crate::DEFAULT_MAX_CODEC_BYTES);
-    let discovered = build_loop_plan(&loop_request(&options, &component_info, &discovery))
+    let discovered = build_loop_plan(&loop_request(&options, &component, &discovery))
         .expect("discover loop plan");
-    let (steps, component_steps) = build_step_graph(8, 1, 1, &options, &component_info, &discovery)
-        .expect("discover step graph");
+    let (steps, component_steps) =
+        build_step_graph(8, 1, 1, &options, &component, &discovery).expect("discover step graph");
     let step_peak = step_graph_retained_bytes(&steps, &component_steps).expect("step bytes");
     let exact_cap = step_peak.max(discovered.retained_bytes());
 
     let exact = session_with_cap(exact_cap);
-    build_loop_plan(&loop_request(&options, &component_info, &exact))
-        .expect("loop plan at exact cap");
+    build_loop_plan(&loop_request(&options, &component, &exact)).expect("loop plan at exact cap");
 
     let over = session_with_cap(exact_cap - 1);
-    let error = build_loop_plan(&loop_request(&options, &component_info, &over))
+    let error = build_loop_plan(&loop_request(&options, &component, &over))
         .err()
         .expect("loop plan is one byte over cap");
     assert!(matches!(
@@ -90,7 +90,7 @@ fn final_plan_accepts_exact_observed_peak_and_rejects_cap_minus_one() {
             options: &options,
             roi_regions: &[],
             component_sample_info: &[],
-            block_coding_mode: BlockCodingMode::Classic,
+            block_coding_mode: BlockCoder::Part1,
             tile_bodies: &tile_bodies,
             session: &discovery,
         })
@@ -99,7 +99,7 @@ fn final_plan_accepts_exact_observed_peak_and_rejects_cap_minus_one() {
         build_step_graph(8, 1, 1, &options, &[], &discovery).expect("discover step graph");
     let exact_cap = step_graph_retained_bytes(&steps, &component_steps).expect("step bytes")
         + encode_params_retained_bytes(&discovered.params).expect("parameter bytes")
-        + discovered.quant_params.capacity() * core::mem::size_of::<(u16, u16)>();
+        + discovered.step_sizes.capacity() * core::mem::size_of::<(u16, u16)>();
 
     let exact = session_with_cap(exact_cap);
     let loop_plan = build_loop_plan(&loop_request(&options, &[], &exact)).expect("exact loop plan");
@@ -115,7 +115,7 @@ fn final_plan_accepts_exact_observed_peak_and_rejects_cap_minus_one() {
             options: &options,
             roi_regions: &[],
             component_sample_info: &[],
-            block_coding_mode: BlockCodingMode::Classic,
+            block_coding_mode: BlockCoder::Part1,
             tile_bodies: &tile_bodies,
             session: &exact,
         })
@@ -136,7 +136,7 @@ fn final_plan_accepts_exact_observed_peak_and_rejects_cap_minus_one() {
             options: &options,
             roi_regions: &[],
             component_sample_info: &[],
-            block_coding_mode: BlockCodingMode::Classic,
+            block_coding_mode: BlockCoder::Part1,
             tile_bodies: &tile_bodies,
             session: &over,
         })

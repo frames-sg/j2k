@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::error::bail;
 use crate::{DecodingError, Result, ValidationError};
 use j2k_codec_math::roi::roi_maxshift_is_region;
 
@@ -29,10 +28,10 @@ pub(crate) fn add_roi_shift_to_bitplanes(
     max_bitplanes: u8,
 ) -> Result<u8> {
     let Some(coded_bitplanes) = bitplanes.checked_add(roi_shift) else {
-        bail!(DecodingError::TooManyBitplanes);
+        return Err(DecodingError::TooManyBitplanes.into());
     };
     if coded_bitplanes > max_bitplanes {
-        bail!(DecodingError::TooManyBitplanes);
+        return Err(DecodingError::TooManyBitplanes.into());
     }
     Ok(coded_bitplanes)
 }

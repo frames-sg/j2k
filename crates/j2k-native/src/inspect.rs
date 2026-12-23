@@ -12,7 +12,7 @@ use crate::j2c::capabilities::{CapabilityMarkerError, CapabilityMarkerState, Htj
 use crate::j2c::codestream::{
     self, markers, MainHeaderPosition, MainHeaderSegments, MainHeaderUse, SegmentFailure,
 };
-use crate::reader::BitReader;
+use crate::reader::BitCursor;
 
 /// Parsed JPEG 2000 codestream metadata from the main header.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -320,9 +320,9 @@ fn inspect_main_header(input: &[u8]) -> Result<InspectedMainHeader<'_>, J2kCodes
         return Err(signature_error(input));
     }
 
-    let mut reader = BitReader::new(input);
+    let mut reader = BitCursor::new(input);
     reader
-        .skip_bytes(2)
+        .pass_over(2)
         .ok_or(J2kCodestreamHeaderError::TooShort {
             need: 2,
             have: input.len(),
@@ -360,14 +360,14 @@ fn signature_error(input: &[u8]) -> J2kCodestreamHeaderError {
 /// segments, then each component's step sizes.
 fn check_segments(
     segments: &mut MainHeaderSegments<'_>,
-    tile_parts: &BitReader<'_>,
+    tile_parts: &BitCursor<'_>,
 ) -> Result<(), J2kCodestreamHeaderError> {
     if segments.cod.is_none() {
         return Err(J2kCodestreamHeaderError::MissingRequiredMarker { marker: "COD" });
     }
     segments
         .capabilities
-        .validate_rsiz(segments.size_data.decoder_capabilities)
+        .validate_rsiz(segments.grid.capabilities)
         .map_err(map_capability_error)?;
     segments.check_plm(tile_parts).map_err(|failure| {
         series_error(
@@ -395,35 +395,33 @@ fn summarize(
     let Some(cod) = segments.cod.as_ref() else {
         return Err(J2kCodestreamHeaderError::MissingRequiredMarker { marker: "COD" });
     };
-    let parameters = &cod.component_parameters.parameters;
+    let parameters = &cod.component_coding.parameters;
     let high_throughput = segments.is_htj2k();
     let reversible = segments
         .component_coding_parameters()
         .is_some_and(codestream::every_component_is_reversible);
     let cod_defaults = (
-        cod.num_layers,
-        parameters
-            .code_block_style
-            .uses_high_throughput_block_coding(),
-        parameters.code_block_style.allows_mixed_block_coding(),
+        cod.layer_count,
+        parameters.code_block_style.high_throughput(),
+        parameters.code_block_style.mixed(),
     );
     let coding_style = J2kCodestreamCodingStyle {
-        progression_order: cod.progression_order.code(),
-        quality_layers: u16::from(cod.num_layers),
-        decomposition_levels: parameters.num_decomposition_levels,
+        progression_order: cod.progression_order as u8,
+        quality_layers: u16::from(cod.layer_count),
+        decomposition_levels: parameters.decomposition_levels,
         code_block_size: (
-            1 << parameters.code_block_width,
-            1 << parameters.code_block_height,
+            1 << parameters.code_block_exponents.width,
+            1 << parameters.code_block_exponents.height,
         ),
     };
-    let resolution_levels = parameters.num_resolution_levels;
-    let has_mct = cod.mct;
+    let resolution_levels = parameters.decomposition_levels + 1;
+    let has_mct = cod.multiple_component_transformation;
 
-    let size = &segments.size_data;
-    let component_info = component_headers(&size.component_sizes)?;
-    let component_len = component_info.len();
-    let dimensions = (size.reference_image_width(), size.reference_image_height());
-    let tile_size = (size.tile_width, size.tile_height);
+    let size = &segments.grid;
+    let component_parameters = component_headers(&size.components)?;
+    let component_len = component_parameters.len();
+    let dimensions = (size.image_area_size().width, size.image_area_size().height);
+    let tile_size = (size.tile_size.width, size.tile_size.height);
     let metadata = J2kCodestreamHeaderMetadata {
         dimensions,
         components: u16::try_from(component_len).map_err(|_| {
@@ -431,23 +429,23 @@ fn summarize(
                 what: "component count exceeds JPEG 2000 limit",
             }
         })?,
-        bit_depth: component_info
+        bit_depth: component_parameters
             .iter()
             .map(|component| component.bit_depth)
             .max()
             .unwrap_or(0),
         tile_size,
-        tile_count: (size.num_x_tiles(), size.num_y_tiles()),
-        component_info,
+        tile_count: (size.tiles_across(), size.tiles_down()),
+        component_info: component_parameters,
         resolution_levels,
         has_mct,
         reversible,
         high_throughput,
     };
     let reference_grid = J2kCodestreamReferenceGrid {
-        image_origin: (size.image_area_x_offset, size.image_area_y_offset),
+        image_origin: (size.image_offset.x, size.image_offset.y),
         image_size: dimensions,
-        tile_origin: (size.tile_x_offset, size.tile_y_offset),
+        tile_origin: (size.first_tile_offset.x, size.first_tile_offset.y),
         tile_size,
         output_sampling: crate::image::shared_sampling(
             metadata
@@ -469,7 +467,7 @@ fn summarize(
 /// are read from SIZ and include components omitted from decoded output.
 #[doc(hidden)]
 pub struct ParsedCodestreamHeader<'a> {
-    size: &'a codestream::SizeData,
+    size: &'a codestream::ImageAndTileGrid,
     /// Resolution levels in the main COD.
     pub resolution_levels: u8,
     /// Multi-component transform selected by COD.
@@ -484,16 +482,12 @@ impl ParsedCodestreamHeader<'_> {
     /// Number of tiles on the reference grid.
     #[must_use]
     pub fn tile_count(&self) -> (u32, u32) {
-        (self.size.num_x_tiles(), self.size.num_y_tiles())
+        (self.size.tiles_across(), self.size.tiles_down())
     }
 
     /// Validated component precision, signedness and sampling in file order.
     pub fn components(&self) -> impl ExactSizeIterator<Item = J2kCodestreamComponentHeader> + '_ {
-        self.size
-            .component_sizes
-            .iter()
-            .copied()
-            .map(component_header)
+        self.size.components.iter().copied().map(component_header)
     }
 }
 
@@ -502,15 +496,15 @@ impl crate::Image<'_> {
     #[doc(hidden)]
     #[must_use]
     pub fn coding_style(&self) -> J2kCodestreamCodingStyle {
-        let cod = &self.header.global_coding_style;
-        let parameters = &cod.component_parameters.parameters;
+        let cod = &self.main_header.coding_defaults;
+        let parameters = &cod.component_coding.parameters;
         J2kCodestreamCodingStyle {
-            progression_order: cod.progression_order.code(),
-            quality_layers: u16::from(cod.num_layers),
-            decomposition_levels: parameters.num_decomposition_levels,
+            progression_order: cod.progression_order as u8,
+            quality_layers: u16::from(cod.layer_count),
+            decomposition_levels: parameters.decomposition_levels,
             code_block_size: (
-                1 << parameters.code_block_width,
-                1 << parameters.code_block_height,
+                1 << parameters.code_block_exponents.width,
+                1 << parameters.code_block_exponents.height,
             ),
         }
     }
@@ -520,25 +514,25 @@ impl crate::Image<'_> {
     #[doc(hidden)]
     #[must_use]
     pub fn codestream_header(&self) -> ParsedCodestreamHeader<'_> {
-        let header = &self.header;
-        let cod = &header.global_coding_style;
+        let main_header = &self.main_header;
+        let cod = &main_header.coding_defaults;
         ParsedCodestreamHeader {
-            size: &header.size_data,
-            resolution_levels: cod.component_parameters.parameters.num_resolution_levels,
-            has_mct: cod.mct,
+            size: &main_header.grid,
+            resolution_levels: cod.component_coding.parameters.decomposition_levels + 1,
+            has_mct: cod.multiple_component_transformation,
             reversible: codestream::every_component_is_reversible(
-                header
-                    .component_infos
+                main_header
+                    .components
                     .iter()
-                    .map(|component| &component.coding_style.parameters),
+                    .map(|component| &component.coding.parameters),
             ),
-            high_throughput: header.htj2k,
+            high_throughput: main_header.high_throughput,
         }
     }
 }
 
 fn component_headers(
-    components: &[crate::j2c::codestream::ComponentSizeInfo],
+    components: &[crate::j2c::codestream::SizComponent],
 ) -> Result<Vec<J2kCodestreamComponentHeader>, J2kCodestreamHeaderError> {
     let component_bytes = components
         .len()
@@ -554,12 +548,12 @@ fn component_headers(
     Ok(headers)
 }
 
-fn component_header(component: codestream::ComponentSizeInfo) -> J2kCodestreamComponentHeader {
+fn component_header(component: codestream::SizComponent) -> J2kCodestreamComponentHeader {
     J2kCodestreamComponentHeader {
-        bit_depth: component.precision,
-        signed: component.signed,
-        x_rsiz: component.horizontal_resolution,
-        y_rsiz: component.vertical_resolution,
+        bit_depth: component.depth.bits,
+        signed: component.depth.signed,
+        x_rsiz: component.separation_x.get(),
+        y_rsiz: component.separation_y.get(),
     }
 }
 
@@ -611,7 +605,7 @@ fn walk_error(
         _ => {}
     }
 
-    let segment = markers::to_string(marker);
+    let segment = markers::name(marker);
     let length_offset = offset + 2;
     if segment_runs_past(input, length_offset) {
         return J2kCodestreamHeaderError::TruncatedAt {
@@ -724,7 +718,7 @@ fn resource_error(error: DecodeError) -> Option<J2kCodestreamHeaderError> {
 /// [`crate::Image::new`] takes such input as a codestream.
 #[must_use]
 pub fn looks_like_j2k_codestream(input: &[u8]) -> bool {
-    input.starts_with(crate::CODESTREAM_MAGIC)
+    input.starts_with(crate::CODESTREAM_START)
 }
 
 #[cfg(test)]
@@ -818,15 +812,15 @@ mod tests {
 
     #[test]
     fn inspect_j2k_codestream_header_accepts_minimal_main_header() {
-        let header = inspect_j2k_codestream_header(&minimal_codestream()).expect("header");
+        let main_header = inspect_j2k_codestream_header(&minimal_codestream()).expect("header");
 
-        assert_eq!(header.dimensions, (128, 64));
-        assert_eq!(header.components, 3);
-        assert_eq!(header.bit_depth, 8);
-        assert_eq!(header.tile_size, (64, 64));
-        assert_eq!(header.tile_count, (2, 1));
-        assert_eq!(header.resolution_levels, 6);
-        assert!(header.reversible);
+        assert_eq!(main_header.dimensions, (128, 64));
+        assert_eq!(main_header.components, 3);
+        assert_eq!(main_header.bit_depth, 8);
+        assert_eq!(main_header.tile_size, (64, 64));
+        assert_eq!(main_header.tile_count, (2, 1));
+        assert_eq!(main_header.resolution_levels, 6);
+        assert!(main_header.reversible);
     }
 
     #[test]
@@ -838,9 +832,10 @@ mod tests {
             .expect("SOT marker");
         bytes.splice(sot..sot, [0xFF, 0x30]);
 
-        let header = inspect_j2k_codestream_header(&bytes).expect("header with reserved marker");
+        let main_header =
+            inspect_j2k_codestream_header(&bytes).expect("header with reserved marker");
 
-        assert_eq!(header.dimensions, (128, 64));
+        assert_eq!(main_header.dimensions, (128, 64));
     }
 
     #[test]
@@ -858,8 +853,8 @@ mod tests {
         let mut bytes = minimal_codestream();
         rewrite_siz_u32(&mut bytes, 2, 60_001);
 
-        let header = inspect_j2k_codestream_header(&bytes).expect("large width is valid");
-        assert_eq!(header.dimensions, (60_001, 64));
+        let main_header = inspect_j2k_codestream_header(&bytes).expect("large width is valid");
+        assert_eq!(main_header.dimensions, (60_001, 64));
     }
 
     #[test]
@@ -880,9 +875,9 @@ mod tests {
         rewrite_siz_u32(&mut bytes, 18, 10);
         rewrite_siz_u32(&mut bytes, 26, u32::MAX - 2);
 
-        let header = inspect_j2k_codestream_header(&bytes).expect("tile is clipped to image");
-        assert_eq!(header.dimensions, (1, 64));
-        assert_eq!(header.tile_count, (1, 1));
+        let main_header = inspect_j2k_codestream_header(&bytes).expect("tile is clipped to image");
+        assert_eq!(main_header.dimensions, (1, 64));
+        assert_eq!(main_header.tile_count, (1, 1));
     }
 
     #[test]
@@ -904,13 +899,13 @@ mod tests {
         rewrite_component_descriptor(&mut bytes, 0, 0x25);
         rewrite_component_descriptor(&mut bytes, 1, 0x80 | 0x25);
 
-        let header = inspect_j2k_codestream_header(&bytes).expect("legal 38-bit SIZ inspect");
+        let main_header = inspect_j2k_codestream_header(&bytes).expect("legal 38-bit SIZ inspect");
 
-        assert_eq!(header.bit_depth, 38);
-        assert_eq!(header.component_info[0].bit_depth, 38);
-        assert!(!header.component_info[0].signed);
-        assert_eq!(header.component_info[1].bit_depth, 38);
-        assert!(header.component_info[1].signed);
+        assert_eq!(main_header.bit_depth, 38);
+        assert_eq!(main_header.component_info[0].bit_depth, 38);
+        assert!(!main_header.component_info[0].signed);
+        assert_eq!(main_header.component_info[1].bit_depth, 38);
+        assert!(main_header.component_info[1].signed);
     }
 
     fn minimal_codestream() -> Vec<u8> {

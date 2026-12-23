@@ -1,92 +1,33 @@
-//! The channel definition box (cdef), defined in I.5.3.6.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The Channel Definition box (T.800 I.5.3.6) as the decoder keeps it.
 
 use alloc::vec::Vec;
 
-use crate::error::{bail, FormatError, Result};
-use crate::jp2::{allocation::Jp2AllocationBudget, ImageBoxes};
-use crate::reader::BitReader;
+use crate::error::Result;
+use crate::headers::boxes::ChannelDefinitions;
+use crate::jp2::{allocation::Jp2AllocationBudget, Jp2BoxContents};
 
+pub(crate) use crate::headers::boxes::{Association, ChannelDefinition, ChannelKind};
+
+/// The Channel Definition box.
+#[derive(Debug)]
+pub(crate) struct ChannelDefinitionTable {
+    pub(crate) definitions: Vec<ChannelDefinition>,
+}
+
+/// Keep the definitions of the box, in place of those of an earlier one.
 pub(super) fn parse(
-    boxes: &mut ImageBoxes,
-    data: &[u8],
+    boxes: &mut Jp2BoxContents,
+    contents: &[u8],
     budget: &mut Jp2AllocationBudget,
 ) -> Result<()> {
-    let mut reader = BitReader::new(data);
-    let count = usize::from(reader.read_u16().ok_or(FormatError::InvalidBox)?);
-
-    if count == 0 {
-        bail!(FormatError::InvalidBox);
-    }
-    let mut definitions = budget.try_vec(count, "JP2 channel definitions")?;
-
-    for _ in 0..count {
-        let channel_index = reader.read_u16().ok_or(FormatError::InvalidBox)?;
-        let channel_type = reader.read_u16().ok_or(FormatError::InvalidBox)?;
-        let association = reader.read_u16().ok_or(FormatError::InvalidBox)?;
-
-        definitions.push(ChannelDefinition {
-            channel_index,
-            channel_type: ChannelType::from_raw(channel_type),
-            association: ChannelAssociation::from_raw(association),
-        });
-    }
-
-    let replaced = boxes.channel_definition.replace(ChannelDefinitionBox {
-        channel_definitions: definitions,
+    let channel_definitions = budget.try_copy_view(
+        ChannelDefinitions::parse(contents)?,
+        "JP2 channel definitions",
+    )?;
+    let replaced = boxes.channel_definitions.replace(ChannelDefinitionTable {
+        definitions: channel_definitions,
     });
-    if let Some(replaced) = replaced {
-        budget.release_vec(&replaced.channel_definitions)?;
-    }
-
-    Ok(())
-}
-
-#[derive(Debug)]
-pub(crate) struct ChannelDefinitionBox {
-    pub(crate) channel_definitions: Vec<ChannelDefinition>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct ChannelDefinition {
-    pub(crate) channel_index: u16,
-    pub(crate) channel_type: ChannelType,
-    pub(crate) association: ChannelAssociation,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ChannelType {
-    Colour,
-    Opacity,
-    PremultipliedOpacity,
-    Unspecified,
-    Unknown(u16),
-}
-
-impl ChannelType {
-    fn from_raw(value: u16) -> Self {
-        match value {
-            0 => Self::Colour,
-            1 => Self::Opacity,
-            2 => Self::PremultipliedOpacity,
-            u16::MAX => Self::Unspecified,
-            value => Self::Unknown(value),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ChannelAssociation {
-    WholeImage,
-    Colour(u16),
-    Unspecified,
-}
-
-impl ChannelAssociation {
-    fn from_raw(value: u16) -> Self {
-        match value {
-            0 => Self::WholeImage,
-            u16::MAX => Self::Unspecified,
-            v => Self::Colour(v),
-        }
-    }
+    replaced.map_or(Ok(()), |old| budget.release_vec(&old.definitions))
 }

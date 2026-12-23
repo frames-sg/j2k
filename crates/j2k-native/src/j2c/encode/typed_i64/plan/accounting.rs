@@ -7,14 +7,15 @@ use alloc::vec::Vec;
 use super::{TypedI64ExecutionPlan, TypedI64HighBitPlan};
 use crate::j2c::encode::allocation::{checked_add_bytes, checked_element_bytes};
 use crate::j2c::encode::single_tile::ownership::encode_params_retained_bytes;
-use crate::j2c::encode::{EncodeComponentSampleInfo, NativeEncodePipelineResult};
+use crate::j2c::encode::NativeEncodePipelineResult;
+use crate::measures::SampleFormat;
 
 impl TypedI64HighBitPlan {
     pub(in crate::j2c::encode::typed_i64) fn retained_bytes(
         &self,
     ) -> NativeEncodePipelineResult<usize> {
         let mut bytes = checked_element_bytes::<(u16, u16)>(
-            self.quant_params.capacity(),
+            self.step_sizes.capacity(),
             "typed i64 quantization",
         )?;
         bytes = add_nested_capacity(
@@ -25,7 +26,7 @@ impl TypedI64HighBitPlan {
         )?;
         bytes = checked_add_bytes(
             bytes,
-            checked_element_bytes::<EncodeComponentSampleInfo>(
+            checked_element_bytes::<SampleFormat>(
                 self.component_sample_info.capacity(),
                 "typed i64 component metadata",
             )?,
@@ -57,7 +58,7 @@ impl TypedI64ExecutionPlan {
         bytes = checked_add_bytes(
             bytes,
             checked_element_bytes::<(u16, u16)>(
-                self.quant_params.capacity(),
+                self.step_sizes.capacity(),
                 "typed i64 quantization",
             )?,
             "typed i64 execution plan",

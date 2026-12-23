@@ -5,17 +5,16 @@
 use alloc::vec::Vec;
 
 use crate::j2c::encode::allocation::{checked_add_bytes, checked_element_bytes};
-use crate::j2c::encode::{
-    EncodeComponentSampleInfo, EncodeOptions, NativeEncodePipelineResult, QuantStepSize,
-};
+use crate::j2c::encode::{ComputedStepSize, EncodeOptions, NativeEncodePipelineResult};
+use crate::measures::SampleFormat;
 
 pub(super) fn requested_step_graph_bytes(
-    num_levels: u8,
+    level_count: u8,
     component_count: usize,
 ) -> NativeEncodePipelineResult<usize> {
-    let step_count = usize::from(num_levels) * 3 + 1;
-    let one = checked_element_bytes::<QuantStepSize>(step_count, "multi-tile step sizes")?;
-    let outer = checked_element_bytes::<Vec<QuantStepSize>>(
+    let step_count = usize::from(level_count) * 3 + 1;
+    let one = checked_element_bytes::<ComputedStepSize>(step_count, "multi-tile step sizes")?;
+    let outer = checked_element_bytes::<Vec<ComputedStepSize>>(
         component_count,
         "multi-tile component step owners",
     )?;
@@ -34,13 +33,14 @@ pub(super) fn requested_step_graph_bytes(
 }
 
 pub(super) fn step_graph_retained_bytes(
-    steps: &Vec<QuantStepSize>,
-    component_steps: &Vec<Vec<QuantStepSize>>,
+    steps: &Vec<ComputedStepSize>,
+    component_steps: &Vec<Vec<ComputedStepSize>>,
 ) -> NativeEncodePipelineResult<usize> {
-    let mut bytes = checked_element_bytes::<QuantStepSize>(steps.capacity(), "multi-tile steps")?;
+    let mut bytes =
+        checked_element_bytes::<ComputedStepSize>(steps.capacity(), "multi-tile steps")?;
     bytes = checked_add_bytes(
         bytes,
-        checked_element_bytes::<Vec<QuantStepSize>>(
+        checked_element_bytes::<Vec<ComputedStepSize>>(
             component_steps.capacity(),
             "multi-tile component step owners",
         )?,
@@ -49,7 +49,7 @@ pub(super) fn step_graph_retained_bytes(
     for component in component_steps {
         bytes = checked_add_bytes(
             bytes,
-            checked_element_bytes::<QuantStepSize>(
+            checked_element_bytes::<ComputedStepSize>(
                 component.capacity(),
                 "multi-tile component steps",
             )?,
@@ -103,14 +103,14 @@ pub(super) fn requested_options_clone_bytes(
 }
 
 pub(super) fn final_plan_requested_bytes(
-    num_levels: u8,
+    level_count: u8,
     num_components: u16,
     component_metadata_count: usize,
     precinct_count: usize,
 ) -> NativeEncodePipelineResult<usize> {
     let component_count = component_metadata_count;
-    let step_graph = requested_step_graph_bytes(num_levels, component_count)?;
-    let step_count = usize::from(num_levels) * 3 + 1;
+    let step_graph = requested_step_graph_bytes(level_count, component_count)?;
+    let step_count = usize::from(level_count) * 3 + 1;
     let quant_bytes = checked_element_bytes::<(u16, u16)>(step_count, "multi-tile quantization")?;
     let component_quant_outer = checked_element_bytes::<Vec<(u16, u16)>>(
         component_count,
@@ -127,7 +127,7 @@ pub(super) fn final_plan_requested_bytes(
     bytes = checked_add_bytes(bytes, component_quant_inner, "multi-tile final plan")?;
     bytes = checked_add_bytes(
         bytes,
-        checked_element_bytes::<EncodeComponentSampleInfo>(
+        checked_element_bytes::<SampleFormat>(
             component_metadata_count,
             "multi-tile component metadata",
         )?,

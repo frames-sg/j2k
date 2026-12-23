@@ -46,10 +46,13 @@ mod tests {
     #[test]
     fn reports_where_the_data_ends() {
         // SOC, a COM segment with two payload bytes, then SOT.
-        let header = [0xff, 0x4f, 0xff, 0x64, 0x00, 0x04, 0xaa, 0xbb, 0xff, 0x90];
-        assert!(header_is_present(&header, 2, markers::SOT));
-        for len in 0..header.len() {
-            assert!(!header_is_present(&header[..len], 2, markers::SOT), "{len}");
+        let main_header = [0xff, 0x4f, 0xff, 0x64, 0x00, 0x04, 0xaa, 0xbb, 0xff, 0x90];
+        assert!(header_is_present(&main_header, 2, markers::SOT));
+        for len in 0..main_header.len() {
+            assert!(
+                !header_is_present(&main_header[..len], 2, markers::SOT),
+                "{len}"
+            );
         }
     }
 

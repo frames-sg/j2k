@@ -3,15 +3,16 @@
 //! HT cleanup-magnitude aggregation before prepared coefficients are consumed.
 
 use super::{
-    ht_block_encode, BlockCodingMode, NativeEncodePipelineError, NativeEncodePipelineResult,
+    ht_block_encode, NativeEncodePipelineError, NativeEncodePipelineResult,
     PreparedCodeBlockCoefficients, PreparedEncodeCodeBlock, PreparedEncodeSubband,
     PreparedResolutionPacket,
 };
 use crate::j2c::capabilities::required_magnitude_bound;
+use crate::measures::BlockCoder;
 
 pub(super) fn decomposition_level_for_resolution(
     resolution: impl TryInto<u8>,
-    num_decomposition_levels: u8,
+    decomposition_levels: u8,
 ) -> NativeEncodePipelineResult<u8> {
     let resolution = resolution.try_into().map_err(|_| {
         NativeEncodePipelineError::internal_invariant(
@@ -19,9 +20,9 @@ pub(super) fn decomposition_level_for_resolution(
         )
     })?;
     if resolution == 0 {
-        Ok(num_decomposition_levels)
+        Ok(decomposition_levels)
     } else {
-        num_decomposition_levels
+        decomposition_levels
             .checked_sub(resolution - 1)
             .ok_or_else(|| {
                 NativeEncodePipelineError::internal_invariant(
@@ -34,16 +35,16 @@ pub(super) fn decomposition_level_for_resolution(
 /// `parallel` lets each subband's code blocks be scanned on the Rayon pool.
 pub(super) fn required_ht_magnitude_bound<'a>(
     packets: impl IntoIterator<Item = &'a PreparedResolutionPacket>,
-    num_decomposition_levels: u8,
+    decomposition_levels: u8,
     reversible: bool,
     parallel: bool,
 ) -> NativeEncodePipelineResult<Option<u8>> {
     let mut required = None::<u8>;
     for packet in packets {
         let decomposition_level =
-            decomposition_level_for_resolution(packet.resolution, num_decomposition_levels)?;
+            decomposition_level_for_resolution(packet.resolution, decomposition_levels)?;
         for subband in &packet.subbands {
-            if subband.block_coding_mode != BlockCodingMode::HighThroughput {
+            if subband.block_coding_mode != BlockCoder::HighThroughput {
                 continue;
             }
             let maximum = maximum_cleanup_magnitude(subband, parallel);
@@ -57,12 +58,12 @@ pub(super) fn required_ht_magnitude_bound<'a>(
 
 pub(super) fn cleanup_magnitude_upper_bound(
     total_bitplanes: u8,
-    num_zero_bitplanes: u8,
-    num_coding_passes: u8,
+    zero_bit_planes: u8,
+    pass_count: u8,
 ) -> u64 {
     let cleanup_bitplanes = total_bitplanes
-        .saturating_sub(num_zero_bitplanes)
-        .saturating_sub(u8::from(num_coding_passes >= 2));
+        .saturating_sub(zero_bit_planes)
+        .saturating_sub(u8::from(pass_count >= 2));
     if u32::from(cleanup_bitplanes) >= u64::BITS {
         u64::MAX
     } else if cleanup_bitplanes == 0 {

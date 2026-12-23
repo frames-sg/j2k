@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
+use crate::measures::BlockCoder;
 use crate::{EncodeError, EncodedHtJ2kCodeBlock};
 
 struct MalformedFusedHtAccelerator;
@@ -54,17 +55,17 @@ fn malformed_fused_ht_metadata_keeps_the_accelerator_operation_category() {
         &coefficients,
         4,
         4,
-        &QuantStepSize {
+        &ComputedStepSize {
             exponent: 8,
             mantissa: 0,
         },
         8,
         2,
         true,
-        BlockCodingMode::HighThroughput,
+        BlockCoder::HighThroughput,
         2,
         2,
-        SubBandType::LowLow,
+        SubBandKind::LL,
         0,
         &[],
         1,
@@ -127,17 +128,17 @@ fn zero_bitplane_subbands_bypass_fused_and_batch_entropy_hooks() {
         &coefficients,
         4,
         4,
-        &QuantStepSize {
+        &ComputedStepSize {
             exponent: 0,
             mantissa: 0,
         },
         8,
         1,
         false,
-        BlockCodingMode::HighThroughput,
+        BlockCoder::HighThroughput,
         2,
         2,
-        SubBandType::LowLow,
+        SubBandKind::LL,
         0,
         &[],
         1,
@@ -155,5 +156,5 @@ fn zero_bitplane_subbands_bypass_fused_and_batch_entropy_hooks() {
     assert!(encoded
         .iter()
         .flat_map(|subband| &subband.code_blocks)
-        .all(|block| block.data.is_empty() && block.num_coding_passes == 0));
+        .all(|block| block.bytes.is_empty() && block.pass_count == 0));
 }

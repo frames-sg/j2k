@@ -2,18 +2,18 @@
 
 use alloc::vec::Vec;
 
-use crate::error::{err, ValidationError};
+use crate::error::ValidationError;
 use crate::j2c::mct::DeferredMct;
-use crate::j2c::{self, ComponentData, Header};
-use crate::jp2::colr::EnumeratedColorspace;
-use crate::jp2::{self, DecodedImage, ImageBoxes};
+use crate::j2c::{self, DecodedComponentPlane, MainHeader};
+use crate::jp2::colr::EnumeratedColour;
+use crate::jp2::{self, DecodedImage, Jp2BoxContents};
 use crate::CpuDecodeParallelism;
 use crate::{
     checked_decode_byte_len3, convert_color_space, interleave_and_convert_after_mct,
     interleave_and_convert_region, resolve_palette_indices, try_resize_decode_elements,
     validate_and_reorder_channels, validate_interleaved_output_buffer, validate_roi, Bitmap,
     ColorSpace, DecodedComponents, DecodedNativeComponents, DecoderContext, DecodingError,
-    FormatError, HtCodeBlockDecoder, ResolvedColor, Result, CODESTREAM_MAGIC, JP2_MAGIC,
+    FormatError, HtCodeBlockDecoder, ResolvedColor, Result, CODESTREAM_START, JP2_FILE_START,
 };
 
 mod allocation;
@@ -30,7 +30,7 @@ use self::allocation::retained_metadata_bytes;
 pub(crate) use self::allocation::{retained_container_metadata_bytes, DecodeOwnerBudget};
 pub(crate) use self::native::{
     direct_rgb_pack_scratch_elements, pack_direct_gray_native, pack_direct_gray_window_row,
-    pack_direct_rgb_native, NativeRgbFormat,
+    pack_direct_rgb_native, IntegerRgbFormat,
 };
 use self::native::{try_clone_color_space, NativeOutputBudget};
 
@@ -58,7 +58,7 @@ impl DecodedForU8<'_, '_> {
         let scratch = [&mut **coarse, &mut **bands];
         validate_interleaved_output_buffer(image, output)?;
         if let Some((level, shift)) = gray.take() {
-            let plane = image.decoded_components[0].container.truncated();
+            let plane = image.decoded_components[0].samples_f32.without_padding();
             return native::pack_last_level_gray_native(
                 level,
                 shift,
@@ -102,12 +102,12 @@ pub(crate) fn shared_sampling(mut components: impl Iterator<Item = (u8, u8)>) ->
 /// codestream shorter than a signature it begins is cut off, not foreign.
 pub(crate) fn unrecognized_signature(data: &[u8], settings: &DecodeSettings) -> crate::DecodeError {
     let prefix_of = |magic: &[u8]| data.len() < magic.len() && magic.starts_with(data);
-    if settings.partial_codestream && (prefix_of(JP2_MAGIC) || prefix_of(CODESTREAM_MAGIC)) {
+    if settings.partial_codestream && (prefix_of(JP2_FILE_START) || prefix_of(CODESTREAM_START)) {
         return FormatError::TooShort {
-            need: if prefix_of(JP2_MAGIC) {
-                JP2_MAGIC.len()
+            need: if prefix_of(JP2_FILE_START) {
+                JP2_FILE_START.len()
             } else {
-                CODESTREAM_MAGIC.len()
+                CODESTREAM_START.len()
             },
             have: data.len(),
         }
@@ -119,25 +119,20 @@ pub(crate) fn unrecognized_signature(data: &[u8], settings: &DecodeSettings) -> 
 /// Settings to apply during decoding.
 #[derive(Debug, Copy, Clone)]
 pub struct DecodeSettings {
-    /// Whether palette indices should be resolved.
+    /// Whether an image with a palette is decoded to the palette's colours.
     ///
-    /// JPEG2000 images can be stored in two different ways. First, by storing
-    /// RGB values (depending on the color space) for each pixel. Secondly, by
-    /// only storing a single index for each channel, and then resolving the
-    /// actual color using the index.
-    ///
-    /// If you disable this option, in case you have an image with palette
-    /// indices, they will not be resolved, but instead a grayscale image
-    /// will be returned, with each pixel value corresponding to the palette
-    /// index of the location.
+    /// Such an image stores an index into the palette for each pixel. With
+    /// `false` the result has these indices in one channel, like a grayscale
+    /// image.
     pub resolve_palette_indices: bool,
-    /// Whether strict mode should be enabled when decoding.
+    /// Whether damaged data are an error.
     ///
     /// The default is strict. Lenient mode is limited to the recoveries listed
     /// on [`DecodeSettings::lenient`]; it never relaxes codestream, bounds,
     /// overflow, allocation, or resource-limit validation.
     pub strict: bool,
-    /// A hint for the target resolution that the image should be decoded at.
+    /// The size that is wanted. An image with several resolutions is decoded at
+    /// the largest one whose width or height is not above it.
     pub target_resolution: Option<(u32, u32)>,
     /// Whether the input may be the beginning of a codestream that was cut
     /// off, as when a progressive viewer has fetched only part of a file.
@@ -219,29 +214,29 @@ impl Default for DecodeSettings {
 pub struct Image<'a> {
     /// Complete encoded input retained by the caller. Referenced execution
     /// plans express compressed payload ranges relative to this owner.
-    pub(crate) encoded_input: &'a [u8],
-    /// The tile-part payload used by the legacy JPEG 2000 decoder.
-    pub(crate) codestream: &'a [u8],
+    pub(crate) file_bytes: &'a [u8],
+    /// The codestream from its first tile-part on.
+    pub(crate) tile_part_bytes: &'a [u8],
     /// The header of the J2C codestream.
-    pub(crate) header: Header<'a>,
+    pub(crate) main_header: MainHeader<'a>,
     /// The main header and original file boxes are fixed after parsing.
     /// Charge the resolved colour profile and operation state separately.
     container_bytes: usize,
-    /// The JP2 boxes of the image. In the case of a raw codestream, we
-    /// will synthesize the necessary boxes.
-    pub(crate) boxes: ImageBoxes,
-    /// Settings that should be applied during decoding.
-    pub(crate) settings: DecodeSettings,
+    /// What the boxes of the file say, or what stands in for them if there is
+    /// only a codestream.
+    pub(crate) box_contents: Jp2BoxContents,
+    /// What the caller chose.
+    pub(crate) caller_settings: DecodeSettings,
     /// Whether parsing used one of the explicitly documented lenient
     /// container-metadata recoveries.
-    pub(crate) used_lenient_metadata_recovery: bool,
-    /// Whether the image has an alpha channel.
-    pub(crate) has_alpha: bool,
+    pub(crate) box_fault_ignored: bool,
+    /// Whether the last channel is alpha.
+    pub(crate) last_channel_alpha: bool,
     /// The color space of the image.
-    pub(crate) color_space: ColorSpace,
+    pub(crate) colour_space: ColorSpace,
     /// Trailing codestream components that decoded output omits: extra
     /// channels no channel definition describes (see [`ResolvedColor`]).
-    pub(crate) ignored_components: usize,
+    pub(crate) trailing_components_omitted: usize,
     /// Codec-owned bytes already live when this image was parsed, set by
     /// `new_with_retained_baseline`. Only the planning entry points charge it:
     /// `prepare_region_decoder_with_context` and the `build_*_plan*_with_context`
@@ -283,14 +278,14 @@ impl<'a> ImageSource<'a> {
 }
 
 pub(crate) struct ImageProperties {
-    boxes: ImageBoxes,
+    boxes: Jp2BoxContents,
     settings: DecodeSettings,
     color: ResolvedColor,
 }
 
 impl ImageProperties {
     pub(crate) const fn new(
-        boxes: ImageBoxes,
+        boxes: Jp2BoxContents,
         settings: DecodeSettings,
         color: ResolvedColor,
     ) -> Self {
@@ -319,8 +314,8 @@ impl<'a> Image<'a> {
         )?;
         let tiles = self.with_packet_cache_retry(|| {
             j2c::prepare_region_tiles(
-                self.codestream,
-                &self.header,
+                self.tile_part_bytes,
+                &self.main_header,
                 decoder_context
                     .operation_control()
                     .baseline(self.retained_planning_bytes()?)?,
@@ -341,7 +336,7 @@ impl<'a> Image<'a> {
 
     pub(crate) fn from_parsed_parts(
         source: ImageSource<'a>,
-        header: Header<'a>,
+        header: MainHeader<'a>,
         properties: ImageProperties,
     ) -> Result<Self> {
         Self::from_parsed_parts_with_retained_baseline(source, header, properties, 0)
@@ -349,7 +344,7 @@ impl<'a> Image<'a> {
 
     pub(crate) fn from_parsed_parts_with_retained_baseline(
         source: ImageSource<'a>,
-        header: Header<'a>,
+        header: MainHeader<'a>,
         properties: ImageProperties,
         retained_baseline_bytes: usize,
     ) -> Result<Self> {
@@ -368,16 +363,16 @@ impl<'a> Image<'a> {
         let metadata_bytes = retained_metadata_bytes(container_bytes, &color_space)?;
         allocation::combine_retained_bytes(retained_baseline_bytes, metadata_bytes)?;
         Ok(Self {
-            encoded_input: source.encoded_input,
-            codestream: source.codestream,
-            header,
+            file_bytes: source.encoded_input,
+            tile_part_bytes: source.codestream,
+            main_header: header,
             container_bytes,
-            boxes,
-            settings,
-            used_lenient_metadata_recovery,
-            has_alpha,
-            color_space,
-            ignored_components,
+            box_contents: boxes,
+            caller_settings: settings,
+            box_fault_ignored: used_lenient_metadata_recovery,
+            last_channel_alpha: has_alpha,
+            colour_space: color_space,
+            trailing_components_omitted: ignored_components,
             retained_baseline_bytes,
             #[cfg(feature = "std")]
             packet_cache: packet_directory::PacketDirectoryCache::default(),
@@ -385,8 +380,8 @@ impl<'a> Image<'a> {
     }
 
     fn retained_header_metadata_bytes(&self) -> Result<usize> {
-        let bytes = retained_metadata_bytes(self.container_bytes, &self.color_space)?;
-        match &self.header.planning_tiles {
+        let bytes = retained_metadata_bytes(self.container_bytes, &self.colour_space)?;
+        match &self.main_header.parsed_tiles {
             Some(tiles) => allocation::combine_retained_bytes(bytes, tile_graph_bytes(tiles)?),
             None => Ok(bytes),
         }
@@ -430,8 +425,8 @@ impl<'a> Image<'a> {
     /// malformed, a resource limit is reached, or the parse is cancelled.
     pub fn codestream_completeness(&self) -> Result<crate::CodestreamCompleteness> {
         crate::j2c::codestream_completeness(
-            self.codestream,
-            &self.header,
+            self.tile_part_bytes,
+            &self.main_header,
             self.retained_planning_bytes()?,
         )
     }
@@ -440,16 +435,16 @@ impl<'a> Image<'a> {
     #[doc(hidden)]
     #[must_use]
     pub const fn used_lenient_metadata_recovery(&self) -> bool {
-        self.used_lenient_metadata_recovery
+        self.box_fault_ignored
     }
 
-    /// Try to create a new JPEG2000 image from the given data.
+    /// Read the headers of a JP2 or JPH file or of a codestream.
     ///
     /// # Errors
     ///
     /// Returns an error when the input signature, container, or codestream is invalid.
     pub fn new(data: &'a [u8], settings: &DecodeSettings) -> Result<Self> {
-        if data.starts_with(JP2_MAGIC) {
+        if data.starts_with(JP2_FILE_START) {
             jp2::parse(data, *settings, None)
         } else if crate::looks_like_j2k_codestream(data) {
             j2c::parse(data, settings, None)
@@ -494,11 +489,12 @@ impl<'a> Image<'a> {
         retained_baseline_bytes: usize,
     ) -> Result<Self> {
         if settings.target_resolution.is_some() {
-            return err!(DecodingError::UnsupportedFeature(
+            return Err(DecodingError::UnsupportedFeature(
                 "exact reduction cannot be combined with a target-resolution hint",
-            ));
+            )
+            .into());
         }
-        if data.starts_with(JP2_MAGIC) {
+        if data.starts_with(JP2_FILE_START) {
             jp2::parse_with_retained_baseline(
                 data,
                 *settings,
@@ -536,7 +532,7 @@ impl<'a> Image<'a> {
         if retained_baseline_bytes == 0 {
             return Self::new(data, settings);
         }
-        if data.starts_with(JP2_MAGIC) {
+        if data.starts_with(JP2_FILE_START) {
             jp2::parse_with_retained_baseline(data, *settings, retained_baseline_bytes, None)
         } else if crate::looks_like_j2k_codestream(data) {
             j2c::parse_with_retained_baseline(data, settings, retained_baseline_bytes, None)
@@ -545,10 +541,10 @@ impl<'a> Image<'a> {
         }
     }
 
-    /// Whether the image has an alpha channel.
+    /// Whether the last channel is alpha.
     #[must_use]
     pub fn has_alpha(&self) -> bool {
-        self.has_alpha
+        self.last_channel_alpha
     }
 
     /// Whether the single, whole-image alpha channel premultiplies the colour
@@ -558,12 +554,12 @@ impl<'a> Image<'a> {
     /// Rejects channel associations that one packed alpha cannot represent.
     #[doc(hidden)]
     pub fn alpha_is_premultiplied(&self) -> Result<bool> {
-        use jp2::cdef::{ChannelAssociation, ChannelType};
+        use jp2::cdef::{Association, ChannelKind};
 
-        if !self.has_alpha {
+        if !self.last_channel_alpha {
             return Ok(false);
         }
-        let Some(definitions) = self.boxes.channel_definition.as_ref() else {
+        let Some(definitions) = self.box_contents.channel_definitions.as_ref() else {
             return Ok(false);
         };
         let unsupported = || {
@@ -572,18 +568,18 @@ impl<'a> Image<'a> {
             )
         };
         let mut alpha = None;
-        for definition in &definitions.channel_definitions {
-            match (definition.channel_type, definition.association) {
-                (ChannelType::Colour, ChannelAssociation::Colour(_)) => {}
+        for definition in &definitions.definitions {
+            match (definition.kind, definition.association) {
+                (ChannelKind::Colour, Association::Colour(_)) => {}
                 (
-                    kind @ (ChannelType::Opacity | ChannelType::PremultipliedOpacity),
-                    ChannelAssociation::WholeImage,
+                    kind @ (ChannelKind::Opacity | ChannelKind::PremultipliedOpacity),
+                    Association::WholeImage,
                 ) if alpha.is_none() => alpha = Some(kind),
                 _ => return Err(unsupported().into()),
             }
         }
         alpha
-            .map(|kind| kind == ChannelType::PremultipliedOpacity)
+            .map(|kind| kind == ChannelKind::PremultipliedOpacity)
             .ok_or_else(|| unsupported().into())
     }
 
@@ -600,30 +596,27 @@ impl<'a> Image<'a> {
         if !self.alpha_is_premultiplied()? {
             return Ok(false);
         }
-        let Some(first) = self.header.component_infos.first() else {
+        let Some(first) = self.main_header.components.first() else {
             return Ok(false);
         };
-        let sampling = (
-            first.size_info.horizontal_resolution,
-            first.size_info.vertical_resolution,
-        );
+        let sampling = (first.siz.separation_x.get(), first.siz.separation_y.get());
         Ok(!self.selects_cielab_conversion()
-            && self.header.component_infos.iter().all(|component| {
-                !component.size_info.signed
+            && self.main_header.components.iter().all(|component| {
+                !component.siz.depth.signed
                     && (
-                        component.size_info.horizontal_resolution,
-                        component.size_info.vertical_resolution,
+                        component.siz.separation_x.get(),
+                        component.siz.separation_y.get(),
                     ) == sampling
             }))
     }
 
     fn selects_cielab_conversion(&self) -> bool {
         matches!(
-            self.boxes
+            self.box_contents
                 .primary_color_specification()
-                .map(|spec| &spec.color_space),
-            Some(jp2::colr::ColorSpace::Enumerated(
-                EnumeratedColorspace::CieLab(_)
+                .map(|spec| &spec.colour_space),
+            Some(jp2::colr::ColourSpace::Enumerated(
+                EnumeratedColour::CieLab(_)
             ))
         )
     }
@@ -652,12 +645,10 @@ impl<'a> Image<'a> {
             .into());
         }
         if matches!(
-            self.boxes
+            self.box_contents
                 .primary_color_specification()
-                .map(|spec| &spec.color_space),
-            Some(jp2::colr::ColorSpace::Enumerated(
-                EnumeratedColorspace::Sycc
-            ))
+                .map(|spec| &spec.colour_space),
+            Some(jp2::colr::ColourSpace::Enumerated(EnumeratedColour::Sycc))
         ) {
             return Err(DecodingError::UnsupportedFeature(
                 "sRGB normalization of premultiplied subsampled sYCC input is unsupported",
@@ -665,32 +656,29 @@ impl<'a> Image<'a> {
             .into());
         }
         let component_needs_scaling = || {
-            self.header
-                .component_infos
+            self.main_header
+                .components
                 .iter()
-                .any(|component| component.size_info.precision != 8)
+                .any(|component| component.siz.depth.bits != 8)
         };
-        let needs_scaling = if self.settings.resolve_palette_indices {
-            self.boxes
+        let needs_scaling = if self.caller_settings.resolve_palette_indices {
+            self.box_contents
                 .palette
                 .as_ref()
-                .zip(self.boxes.component_mapping.as_ref())
+                .zip(self.box_contents.component_mapping.as_ref())
                 .map_or_else(component_needs_scaling, |(palette, mapping)| {
-                    mapping
-                        .entries
-                        .iter()
-                        .any(|entry| match entry.mapping_type {
-                            jp2::cmap::ComponentMappingType::Direct => self
-                                .header
-                                .component_infos
-                                .get(usize::from(entry.component_index))
-                                .is_some_and(|component| component.size_info.precision != 8),
-                            jp2::cmap::ComponentMappingType::Palette { column } => palette
-                                .columns
-                                .get(usize::from(column))
-                                .is_some_and(|column| column.bit_depth != 8),
-                            jp2::cmap::ComponentMappingType::Unknown { .. } => false,
-                        })
+                    mapping.mappings.iter().any(|entry| match entry.kind {
+                        jp2::cmap::MappingKind::Direct => self
+                            .main_header
+                            .components
+                            .get(usize::from(entry.component))
+                            .is_some_and(|component| component.siz.depth.bits != 8),
+                        jp2::cmap::MappingKind::Palette => palette
+                            .column_depths
+                            .get(usize::from(entry.palette_column))
+                            .is_some_and(|column| column.bits != 8),
+                        jp2::cmap::MappingKind::Unknown(_) => false,
+                    })
                 })
         } else {
             component_needs_scaling()
@@ -706,7 +694,7 @@ impl<'a> Image<'a> {
     /// The color space of the image.
     #[must_use]
     pub fn color_space(&self) -> &ColorSpace {
-        &self.color_space
+        &self.colour_space
     }
 
     /// Trailing codestream components that decoded output omits.
@@ -718,19 +706,21 @@ impl<'a> Image<'a> {
     /// hold only the color (and alpha) channels.
     #[must_use]
     pub fn ignored_components(&self) -> usize {
-        self.ignored_components
+        self.trailing_components_omitted
     }
 
     /// Keep every codestream component in decoded output, as a re-encode of
     /// the whole codestream needs.
     #[doc(hidden)]
     pub fn keep_ignored_components(&mut self) {
-        self.ignored_components = 0;
+        self.trailing_components_omitted = 0;
     }
 
     /// Drop the [`Self::ignored_components`] from the end of `components`.
-    pub(crate) fn drop_ignored_components(&self, components: &mut Vec<ComponentData>) {
-        let kept = components.len().saturating_sub(self.ignored_components);
+    pub(crate) fn drop_ignored_components(&self, components: &mut Vec<DecodedComponentPlane>) {
+        let kept = components
+            .len()
+            .saturating_sub(self.trailing_components_omitted);
         components.truncate(kept);
     }
 
@@ -739,11 +729,11 @@ impl<'a> Image<'a> {
     #[must_use]
     pub fn primary_icc_profile(&self) -> Option<&[u8]> {
         match self
-            .boxes
+            .box_contents
             .primary_color_specification()
-            .map(|specification| &specification.color_space)
+            .map(|specification| &specification.colour_space)
         {
-            Some(jp2::colr::ColorSpace::Icc(profile)) => Some(profile),
+            Some(jp2::colr::ColourSpace::Icc(profile)) => Some(profile),
             _ => None,
         }
     }
@@ -751,13 +741,13 @@ impl<'a> Image<'a> {
     /// The width of the image.
     #[must_use]
     pub fn width(&self) -> u32 {
-        self.header.size_data.image_width()
+        self.main_header.grid.output_size().width
     }
 
     /// The height of the image.
     #[must_use]
     pub fn height(&self) -> u32 {
-        self.header.size_data.image_height()
+        self.main_header.grid.output_size().height
     }
 
     /// The image area's size on the full-resolution reference grid
@@ -769,8 +759,8 @@ impl<'a> Image<'a> {
     #[must_use]
     pub fn image_area_size(&self) -> (u32, u32) {
         (
-            self.header.size_data.reference_image_width(),
-            self.header.size_data.reference_image_height(),
+            self.main_header.grid.image_area_size().width,
+            self.main_header.grid.image_area_size().height,
         )
     }
 
@@ -783,8 +773,8 @@ impl<'a> Image<'a> {
     #[must_use]
     pub fn image_origin(&self) -> (u32, u32) {
         (
-            self.header.size_data.image_area_x_offset,
-            self.header.size_data.image_area_y_offset,
+            self.main_header.grid.image_offset.x,
+            self.main_header.grid.image_offset.y,
         )
     }
 
@@ -797,10 +787,10 @@ impl<'a> Image<'a> {
     #[doc(hidden)]
     #[must_use]
     pub fn output_sampling(&self) -> (u8, u8) {
-        shared_sampling(self.header.component_infos.iter().map(|component| {
+        shared_sampling(self.main_header.components.iter().map(|component| {
             (
-                component.size_info.horizontal_resolution,
-                component.size_info.vertical_resolution,
+                component.siz.separation_x.get(),
+                component.siz.separation_y.get(),
             )
         }))
     }
@@ -810,10 +800,10 @@ impl<'a> Image<'a> {
     #[doc(hidden)]
     #[must_use]
     pub fn tile_grid(&self) -> ((u32, u32), (u32, u32)) {
-        let size = &self.header.size_data;
+        let size = &self.main_header.grid;
         (
-            (size.tile_x_offset, size.tile_y_offset),
-            (size.tile_width, size.tile_height),
+            (size.first_tile_offset.x, size.first_tile_offset.y),
+            (size.tile_size.width, size.tile_size.height),
         )
     }
 
@@ -824,38 +814,38 @@ impl<'a> Image<'a> {
     #[doc(hidden)]
     #[must_use]
     pub fn uses_high_throughput_block_coding(&self) -> bool {
-        self.header
-            .global_coding_style
-            .component_parameters
+        self.main_header
+            .coding_defaults
+            .component_coding
             .parameters
             .code_block_style
-            .uses_high_throughput_block_coding()
+            .high_throughput()
     }
 
-    /// The original bit depth of the image. You usually don't need to do anything
-    /// with this parameter, it just exists for informational purposes.
+    /// Bits per sample in the file. [`Image::decode`] scales them to 8.
     #[must_use]
     pub fn original_bit_depth(&self) -> u8 {
-        // Note that this only works if all components have the same precision.
-        self.header.component_infos[0].size_info.precision
+        // The first component stands for all, which have the same depth in most images.
+        self.main_header.components[0].siz.depth.bits
     }
 
     /// Whether decode finishes with additional host-side component mutation or reordering.
     #[doc(hidden)]
     #[must_use]
     pub fn supports_direct_device_plane_reuse(&self) -> bool {
-        if self.settings.resolve_palette_indices && self.boxes.palette.is_some() {
+        if self.caller_settings.resolve_palette_indices && self.box_contents.palette.is_some() {
             return false;
         }
-        if self.boxes.channel_definition.is_some() || self.ignored_components != 0 {
+        if self.box_contents.channel_definitions.is_some() || self.trailing_components_omitted != 0
+        {
             return false;
         }
         !matches!(
-            self.boxes
+            self.box_contents
                 .primary_color_specification()
-                .map(|spec| &spec.color_space),
-            Some(jp2::colr::ColorSpace::Enumerated(
-                EnumeratedColorspace::Sycc | EnumeratedColorspace::CieLab(_)
+                .map(|spec| &spec.colour_space),
+            Some(jp2::colr::ColourSpace::Enumerated(
+                EnumeratedColour::Sycc | EnumeratedColour::CieLab(_)
             ))
         )
     }
@@ -864,11 +854,10 @@ impl<'a> Image<'a> {
     #[doc(hidden)]
     #[must_use]
     pub fn tile_count(&self) -> u32 {
-        self.header.size_data.num_tiles()
+        self.main_header.grid.tile_count()
     }
 
-    /// Decode the image and return its decoded result as a `Vec<u8>`, with each
-    /// channel interleaved.
+    /// Decode to interleaved samples of 8 bits.
     ///
     /// # Errors
     ///
@@ -878,8 +867,8 @@ impl<'a> Image<'a> {
         Ok(bitmap.data)
     }
 
-    /// Decode the image and return its decoded result using a caller-provided
-    /// decoder context so allocations can be reused across repeated decodes.
+    /// Decode to 8 bits per sample with the buffers of `decoder_context`, which
+    /// a later image can use again.
     ///
     /// # Errors
     ///
@@ -910,10 +899,10 @@ impl<'a> Image<'a> {
                     component_owner_capacity,
                 )?;
                 budget.include_elements::<u8>(buffer_size)?;
-                budget.include_color_space_clone(&self.color_space)?;
+                budget.include_color_space_clone(&self.colour_space)?;
 
-                let color_space = try_clone_color_space(&self.color_space)?;
-                budget.include_color_space_clone_overage(&self.color_space, &color_space)?;
+                let color_space = try_clone_color_space(&self.colour_space)?;
+                budget.include_color_space_clone_overage(&self.colour_space, &color_space)?;
                 let mut data = Vec::new();
                 try_resize_decode_elements(&mut data, buffer_size, 0_u8)?;
                 budget.include_capacity_overage::<u8>(buffer_size, data.capacity())?;
@@ -921,7 +910,7 @@ impl<'a> Image<'a> {
                 let bitmap = Bitmap {
                     color_space,
                     data,
-                    has_alpha: self.has_alpha,
+                    has_alpha: self.last_channel_alpha,
                     width: self.width(),
                     height: self.height(),
                     original_bit_depth: self.original_bit_depth(),
@@ -1019,25 +1008,25 @@ impl<'a> Image<'a> {
                 let parallel =
                     self.decode_parallelism(decoder_context, None) == CpuDecodeParallelism::Auto;
                 let defer_native = self.permits_line_region_idwt()
-                    && !self.has_alpha
-                    && (self.header.component_infos.len() == 1
-                        || (self.header.component_infos.len() == 3
-                            && matches!(self.color_space, ColorSpace::RGB)));
+                    && !self.last_channel_alpha
+                    && (self.main_header.components.len() == 1
+                        || (self.main_header.components.len() == 3
+                            && matches!(self.colour_space, ColorSpace::RGB)));
                 decoder_context.set_defer_native_last_level(defer_native);
                 let decoded =
                     self.run_decode(decoder_context, None, None, true, retained_baseline_bytes);
                 decoder_context.set_defer_native_last_level(false);
                 let retained_baseline_bytes = decoded?;
-                let tile_ctx = &mut decoder_context.tile_decode_context;
+                let workspace = &mut decoder_context.tile_decode_context;
                 #[cfg(all(test, feature = "parallel"))]
                 {
-                    tile_ctx.debug_counters.native_pack_on_pool = parallel;
+                    workspace.debug_counters.native_pack_on_pool = parallel;
                 }
-                let final_level = tile_ctx.deferred_native_last_level.take();
+                let final_level = workspace.deferred_native_last_level.take();
                 let decoded_image = self.finish_decoded_image(
-                    &mut tile_ctx.channel_data,
+                    &mut workspace.component_planes,
                     retained_baseline_bytes,
-                    tile_ctx.straight_alpha_output,
+                    workspace.straight_alpha_output,
                 )?;
                 let DecodedImage {
                     decoded_components,
@@ -1048,10 +1037,10 @@ impl<'a> Image<'a> {
                     final_level.map(|(level, transform)| native::FusedNativeLastLevel {
                         level,
                         transform,
-                        ll: tile_ctx.idwt_output.coefficients.as_slice(),
+                        ll: workspace.reconstructed.samples_f32.as_slice(),
                         scratch: [
-                            tile_ctx.idwt_scratch_buffer.as_mut_slice(),
-                            tile_ctx.idwt_band_scratch.as_mut_slice(),
+                            workspace.wavelet_scratch.as_mut_slice(),
+                            workspace.idwt_band_scratch.as_mut_slice(),
                         ],
                     });
                 self.pack_native_component_planes(
@@ -1210,10 +1199,10 @@ impl<'a> Image<'a> {
                     component_owner_capacity,
                 )?;
                 budget.include_elements::<u8>(data_len)?;
-                budget.include_color_space_clone(&self.color_space)?;
+                budget.include_color_space_clone(&self.colour_space)?;
 
-                let color_space = try_clone_color_space(&self.color_space)?;
-                budget.include_color_space_clone_overage(&self.color_space, &color_space)?;
+                let color_space = try_clone_color_space(&self.colour_space)?;
+                budget.include_color_space_clone_overage(&self.colour_space, &color_space)?;
                 let mut data = Vec::new();
                 try_resize_decode_elements(&mut data, data_len, 0_u8)?;
                 budget.include_capacity_overage::<u8>(data_len, data.capacity())?;
@@ -1230,7 +1219,7 @@ impl<'a> Image<'a> {
                 let bitmap = Bitmap {
                     color_space,
                     data,
-                    has_alpha: self.has_alpha,
+                    has_alpha: self.last_channel_alpha,
                     width,
                     height,
                     original_bit_depth: self.original_bit_depth(),
@@ -1246,15 +1235,11 @@ impl<'a> Image<'a> {
         })
     }
 
-    /// Decode the image into the given buffer.
+    /// Decode like [`Image::decode`], but into `buf` and with the buffers of
+    /// `decoder_context`.
     ///
-    /// This method does the same as [`Image::decode`], but you can provide
-    /// a custom buffer for the output, as well as a decoder context. Doing
-    /// so allows the internal decode engine to reuse memory allocations, so
-    /// this is especially recommended if you plan on converting multiple
-    /// images in the same session.
-    ///
-    /// The buffer must have the correct size.
+    /// For many images this saves the allocations: keep the context and `buf`
+    /// from one image to the next. `buf` needs a byte for each sample.
     ///
     /// # Errors
     ///
@@ -1342,7 +1327,7 @@ impl<'a> Image<'a> {
         )?;
         let straight_alpha = decoder_context.tile_decode_context.straight_alpha_output;
         let decoded = self.finish_decoded_image(
-            &mut decoder_context.tile_decode_context.channel_data,
+            &mut decoder_context.tile_decode_context.component_planes,
             retained_baseline_bytes,
             straight_alpha,
         )?;
@@ -1375,12 +1360,12 @@ impl<'a> Image<'a> {
             && parallel
             && output_region.is_none()
             && self.tile_count() == 1
-            && !self.has_alpha
+            && !self.last_channel_alpha
             && u64::from(self.width()) * u64::from(self.height()) >= 4 * 1024 * 1024
-            && matches!(self.header.component_infos.as_slice(), [info]
-                if info.size_info.precision == 8
-                    && !info.size_info.signed
-                    && info.wavelet_transform() == j2c::codestream::WaveletTransform::Irreversible97);
+            && matches!(self.main_header.components.as_slice(), [info]
+                if info.siz.depth.bits == 8
+                    && !info.siz.depth.signed
+                    && info.transformation() == j2c::codestream::Transformation::Irreversible97);
         #[cfg(feature = "parallel")]
         let defer_gray = defer_gray && rayon::current_num_threads() > 1;
         decoder_context.set_defer_native_last_level(defer_gray);
@@ -1394,14 +1379,14 @@ impl<'a> Image<'a> {
         decoder_context.set_defer_mct(false);
         decoder_context.set_defer_native_last_level(false);
         let retained_bytes = decoded?;
-        let tile_ctx = &mut decoder_context.tile_decode_context;
+        let workspace = &mut decoder_context.tile_decode_context;
         let image = self.finish_decoded_image(
-            &mut tile_ctx.channel_data,
+            &mut workspace.component_planes,
             retained_bytes,
-            tile_ctx.straight_alpha_output,
+            workspace.straight_alpha_output,
         )?;
         // Only a one-component image defers its last level here.
-        let gray = match tile_ctx.deferred_native_last_level.take() {
+        let gray = match workspace.deferred_native_last_level.take() {
             Some((level, j2c::mct::NativePackTransform::Gray(shift))) => Some((level, shift)),
             Some((_, j2c::mct::NativePackTransform::Rgb { .. })) => {
                 return Err(DecodingError::IncompletePlaneStore.into());
@@ -1411,12 +1396,12 @@ impl<'a> Image<'a> {
         Ok(DecodedForU8 {
             image,
             retained_bytes,
-            mct: tile_ctx.deferred_mct.take(),
+            mct: workspace.deferred_mct.take(),
             gray,
-            first_ll: &tile_ctx.idwt_output.coefficients,
+            first_ll: &workspace.reconstructed.samples_f32,
             scratch: [
-                &mut tile_ctx.idwt_scratch_buffer,
-                &mut tile_ctx.idwt_band_scratch,
+                &mut workspace.wavelet_scratch,
+                &mut workspace.idwt_band_scratch,
             ],
         })
     }
@@ -1464,7 +1449,7 @@ impl<'a> Image<'a> {
 
     /// [`Self::run_decode`] that hands a region's samples to `row_sink` as
     /// they are finished when the decode can stream them, in which case it
-    /// leaves no component planes (see `TileDecodeContext::stream_rows`).
+    /// leaves no component planes (see `TileWorkspace::stream_rows`).
     pub(super) fn run_decode_rows(
         &self,
         decoder_context: &mut DecoderContext<'a>,
@@ -1542,20 +1527,20 @@ impl<'a> Image<'a> {
         const FORK_NS_PER_THREAD: u64 = 25_000;
         let samples = u64::from(self.width())
             .saturating_mul(u64::from(self.height()))
-            .saturating_mul(u64::try_from(self.header.component_infos.len()).unwrap_or(u64::MAX));
-        let byte_ns = if self.header.component_infos.iter().all(|component| {
+            .saturating_mul(u64::try_from(self.main_header.components.len()).unwrap_or(u64::MAX));
+        let byte_ns = if self.main_header.components.iter().all(|component| {
             component
-                .coding_style
+                .coding
                 .parameters
                 .code_block_style
-                .uses_high_throughput_block_coding()
+                .high_throughput()
         }) {
             HT_BYTE_NS
         } else {
             CLASSIC_BYTE_NS
         };
         let serial_ns = samples.saturating_mul(SAMPLE_NS).saturating_add(
-            u64::try_from(self.codestream.len())
+            u64::try_from(self.tile_part_bytes.len())
                 .unwrap_or(u64::MAX)
                 .saturating_mul(byte_ns),
         );
@@ -1600,8 +1585,8 @@ impl<'a> Image<'a> {
                             let index_directory = directory
                                 .filter(|_| output_region.is_some() && ht_decoder.is_none());
                             j2c::decode_rows(
-                                self.codestream,
-                                &self.header,
+                                self.tile_part_bytes,
+                                &self.main_header,
                                 source_bytes,
                                 context,
                                 &mut ht_decoder,
@@ -1614,8 +1599,8 @@ impl<'a> Image<'a> {
                 #[cfg(not(feature = "std"))]
                 {
                     j2c::decode_rows(
-                        self.codestream,
-                        &self.header,
+                        self.tile_part_bytes,
+                        &self.main_header,
                         retained_baseline_bytes,
                         context,
                         &mut ht_decoder,
@@ -1675,17 +1660,17 @@ impl<'a> Image<'a> {
                         + 2 * core::mem::size_of::<usize>(),
                 )?;
             if let Some(tiles) = prepared_tiles {
-                return tiles.build_packet_directory(&self.header, live, limit);
+                return tiles.build_packet_directory(&self.main_header, live, limit);
             }
             let tiles = j2c::prepare_region_tiles(
-                self.codestream,
-                &self.header,
+                self.tile_part_bytes,
+                &self.main_header,
                 live,
                 &mut decoder_context.fresh_for_operation(),
             )
             .ok()?;
             let retained = live.checked_add(tiles.metadata_owner_bytes())?;
-            tiles.build_packet_directory(&self.header, retained, limit)
+            tiles.build_packet_directory(&self.main_header, retained, limit)
         })
     }
 
@@ -1693,28 +1678,28 @@ impl<'a> Image<'a> {
     /// IDWT: it has no palette, component-definition, sYCC or `CIELab`
     /// post-processing, which keep the whole-window path.
     pub(crate) fn permits_line_region_idwt(&self) -> bool {
-        self.boxes.palette.is_none()
-            && self.boxes.channel_definition.is_none()
+        self.box_contents.palette.is_none()
+            && self.box_contents.channel_definitions.is_none()
             && !matches!(
-                self.boxes
+                self.box_contents
                     .primary_color_specification()
-                    .map(|specification| &specification.color_space),
-                Some(jp2::colr::ColorSpace::Enumerated(
-                    EnumeratedColorspace::Sycc | EnumeratedColorspace::CieLab(_)
+                    .map(|specification| &specification.colour_space),
+                Some(jp2::colr::ColourSpace::Enumerated(
+                    EnumeratedColour::Sycc | EnumeratedColour::CieLab(_)
                 ))
             )
     }
 
     fn finish_decoded_image<'ctx>(
         &self,
-        channel_data: &'ctx mut Vec<ComponentData>,
+        channel_data: &'ctx mut Vec<DecodedComponentPlane>,
         retained_baseline_bytes: usize,
         straight_alpha: bool,
     ) -> Result<DecodedImage<'ctx, '_>> {
-        let settings = &self.settings;
+        let settings = &self.caller_settings;
         let mut decoded_image = DecodedImage {
             decoded_components: channel_data,
-            boxes: &self.boxes,
+            boxes: &self.box_contents,
         };
 
         if settings.resolve_palette_indices {
@@ -1726,7 +1711,7 @@ impl<'a> Image<'a> {
         if let Some(cdef) = decoded_image
             .boxes
             .primary_color_specification()
-            .and(decoded_image.boxes.channel_definition.as_ref())
+            .and(decoded_image.boxes.channel_definitions.as_ref())
         {
             validate_and_reorder_channels(
                 cdef,
@@ -1742,10 +1727,8 @@ impl<'a> Image<'a> {
                 decoded_image
                     .boxes
                     .primary_color_specification()
-                    .map(|spec| &spec.color_space),
-                Some(jp2::colr::ColorSpace::Enumerated(
-                    EnumeratedColorspace::Sycc
-                ))
+                    .map(|spec| &spec.colour_space),
+                Some(jp2::colr::ColourSpace::Enumerated(EnumeratedColour::Sycc))
             );
             crate::color::unassociate_alpha(decoded_image.decoded_components, sycc)?;
         }
@@ -1754,7 +1737,8 @@ impl<'a> Image<'a> {
             .decoded_components
             .first()
             .ok_or(DecodingError::CodeBlockDecodeFailure)?
-            .bit_depth;
+            .sample_format
+            .bits;
         convert_color_space(&mut decoded_image, bit_depth)?;
         Ok(decoded_image)
     }
@@ -1844,8 +1828,12 @@ impl<'a> Image<'a> {
                         (retained_image_bytes, retained_session_bytes),
                         |context, source_bytes, directory| {
                             tiles.set_packet_directory(directory.cloned());
-                            let result =
-                                j2c::decode_preparsed(&self.header, source_bytes, tiles, context);
+                            let result = j2c::decode_preparsed(
+                                &self.main_header,
+                                source_bytes,
+                                tiles,
+                                context,
+                            );
                             // Remove the execution reference before the shared helper
                             // decides whether this cache can be evicted and retried.
                             tiles.set_packet_directory(None);
@@ -1855,7 +1843,7 @@ impl<'a> Image<'a> {
                 }
                 #[cfg(not(feature = "std"))]
                 {
-                    j2c::decode_preparsed(&self.header, retained_image_bytes, tiles, context)
+                    j2c::decode_preparsed(&self.main_header, retained_image_bytes, tiles, context)
                         .map(|()| retained_session_bytes)
                 }
             },
@@ -1870,7 +1858,7 @@ impl<'a> Image<'a> {
         let (_x, _y, width, height) = roi;
         let straight_alpha = decoder_context.tile_decode_context.straight_alpha_output;
         let decoded_image = self.finish_decoded_image(
-            &mut decoder_context.tile_decode_context.channel_data,
+            &mut decoder_context.tile_decode_context.component_planes,
             charged_session_bytes,
             straight_alpha,
         )?;
@@ -1904,7 +1892,7 @@ impl<'a> core::ops::Deref for TileOperation<'_, 'a> {
 }
 impl Drop for TileOperation<'_, '_> {
     fn drop(&mut self) {
-        self.0.header.planning_tiles = None;
+        self.0.main_header.parsed_tiles = None;
     }
 }
 
@@ -1923,7 +1911,7 @@ impl<'a> TileOperation<'_, 'a> {
     /// Returns tile parsing, cancellation and working-memory errors.
     pub fn prepare_groups(&mut self, context: &mut DecoderContext<'a>) -> Result<()> {
         let control = context.operation_control();
-        if self.header.planning_tiles.is_some() {
+        if self.main_header.parsed_tiles.is_some() {
             let live = control.baseline(self.retained_planning_bytes()?)?;
             allocation::combine_retained_bytes(live, context.retained_allocation_bytes()?)?;
             return Ok(());
@@ -1936,9 +1924,9 @@ impl<'a> TileOperation<'_, 'a> {
                 live,
                 core::mem::size_of::<j2c::ParsedTiles<'_>>(),
             )?;
-            j2c::prepare_region_tiles(self.codestream, &self.header, live, context)
+            j2c::prepare_region_tiles(self.tile_part_bytes, &self.main_header, live, context)
         })?;
-        self.0.header.planning_tiles = Some(alloc::boxed::Box::new(tiles));
+        self.0.main_header.parsed_tiles = Some(alloc::boxed::Box::new(tiles));
         Ok(())
     }
 
@@ -1968,7 +1956,7 @@ impl<'a> TileOperation<'_, 'a> {
             )
             .is_ok()
             {
-                self.0.header.planning_tiles = Some(alloc::boxed::Box::new(tiles));
+                self.0.main_header.parsed_tiles = Some(alloc::boxed::Box::new(tiles));
             }
         }
         Ok(floor)

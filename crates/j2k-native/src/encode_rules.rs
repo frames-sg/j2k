@@ -185,11 +185,11 @@ pub fn validate_precinct_exponents(
 #[doc(hidden)]
 #[must_use]
 pub fn packet_route_accepts(
-    num_layers: u8,
+    layer_count: u8,
     targets: &[u64],
     tile_size: Option<(u32, u32)>,
 ) -> bool {
-    num_layers == 1 && targets.is_empty() && tile_size.is_none()
+    layer_count == 1 && targets.is_empty() && tile_size.is_none()
 }
 
 /// Whether compact preencoded input accepts markers and tile-part options.

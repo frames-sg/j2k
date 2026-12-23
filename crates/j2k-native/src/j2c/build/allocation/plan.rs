@@ -5,22 +5,16 @@
 use super::super::{PrecinctSelection, PrecinctUse};
 use super::{BuildWorkspace, DecompositionAllocationPlan};
 use crate::error::{DecodingError, Result, ValidationError};
-use crate::j2c::build::SubBandType;
-use crate::j2c::codestream::WaveletTransform;
+use crate::j2c::build::SubBandKind;
+use crate::j2c::codestream::Transformation;
 use crate::j2c::idwt::planned_workspace_elements;
-use crate::j2c::rect::IntRect;
 use crate::j2c::roi::RoiPlan;
-use crate::j2c::tile::{ComponentTile, ResolutionTile, Tile};
-
-#[derive(Clone, Copy)]
-pub(in crate::j2c::build) struct CodeBlockGrid {
-    pub(in crate::j2c::build) area: IntRect,
-    pub(in crate::j2c::build) columns: u32,
-    pub(in crate::j2c::build) rows: u32,
-}
+use crate::j2c::tile::{ResolutionLevelView, TileComponentView, TileToDecode};
+use crate::tiles::CodeBlockGrid;
+use crate::tiles::Rect;
 
 pub(super) fn build_allocation_plan(
-    tile: &Tile<'_>,
+    tile: &TileToDecode<'_>,
     retained_baseline_bytes: usize,
     exact_integer_decode: bool,
     include_roi_workspace: bool,
@@ -47,12 +41,13 @@ pub(super) fn build_allocation_plan(
     };
 
     for component_tile in tile.component_tiles() {
+        let component_tile = component_tile?;
         let total_decomposition_count = usize::from(
             component_tile
-                .component_info
-                .coding_style
                 .parameters
-                .num_decomposition_levels,
+                .coding
+                .parameters
+                .decomposition_levels,
         );
         let active_decomposition_count =
             workspace.active_decomposition_count(total_decomposition_count);
@@ -68,7 +63,7 @@ pub(super) fn build_allocation_plan(
             .ok_or(DecodingError::InvalidPrecinct)?;
         include_sub_band_allocations(
             &ll_resolution_tile,
-            SubBandType::LowLow,
+            SubBandKind::LL,
             tile,
             keep(resolution_run)?,
             parsed_in_scratch,
@@ -79,25 +74,21 @@ pub(super) fn build_allocation_plan(
 
         let mut idwt_tracker = IdwtWorkspaceTracker::new(
             active_decomposition_count,
-            component_tile.component_info.wavelet_transform(),
+            component_tile.parameters.transformation(),
         );
         let mut observed_decomposition_count = 0usize;
         for resolution_tile in resolution_tiles {
-            idwt_tracker.observe(resolution_tile.rect);
+            idwt_tracker.observe(resolution_tile.area);
             observed_decomposition_count = observed_decomposition_count
                 .checked_add(1)
                 .ok_or(ValidationError::ImageTooLarge)?;
             DecompositionAllocationPlan::checked_add_count(&mut plan.decompositions, 1)?;
             let resolution_keep = keep(resolution_run)?;
             resolution_run += 1;
-            for sub_band_type in [
-                SubBandType::HighLow,
-                SubBandType::LowHigh,
-                SubBandType::HighHigh,
-            ] {
+            for sub_band_kind in [SubBandKind::HL, SubBandKind::LH, SubBandKind::HH] {
                 include_sub_band_allocations(
                     &resolution_tile,
-                    sub_band_type,
+                    sub_band_kind,
                     tile,
                     resolution_keep,
                     parsed_in_scratch,
@@ -111,7 +102,7 @@ pub(super) fn build_allocation_plan(
         }
 
         if let Some(component_workspace) =
-            idwt_tracker.finish(ll_resolution_tile.sub_band_rect(SubBandType::LowLow))?
+            idwt_tracker.finish(ll_resolution_tile.sub_band_area(SubBandKind::LL))?
         {
             idwt_workspace_elements = idwt_workspace_elements.max(component_workspace);
         }
@@ -154,12 +145,12 @@ fn include_scratch_precincts(plan: &mut DecompositionAllocationPlan) -> Result<(
 /// precinct record at all, though one with root-only tag trees is charged.
 /// Precincts parsed in scratch get no code-blocks or tag-tree nodes, but
 /// theirs are charged. With
-/// `roi_plan`, only the code-blocks it requires get layers, as `build` makes
+/// `region_plan`, only the code-blocks it requires get layers, as `build` makes
 /// them.
 fn include_sub_band_allocations(
-    resolution_tile: &ResolutionTile<'_>,
-    sub_band_type: SubBandType,
-    tile: &Tile<'_>,
+    resolution_tile: &ResolutionLevelView,
+    sub_band_kind: SubBandKind,
+    tile: &TileToDecode<'_>,
     keep: Option<&[PrecinctUse]>,
     parsed_in_scratch: bool,
     roi_plan: Option<&RoiPlan>,
@@ -170,8 +161,8 @@ fn include_sub_band_allocations(
     let sub_band_idx = plan.sub_bands;
     DecompositionAllocationPlan::checked_add_count(&mut plan.sub_bands, 1)?;
 
-    let sub_band_rect = resolution_tile.sub_band_rect(sub_band_type);
-    let precinct_count = usize::try_from(resolution_tile.num_precincts())
+    let sub_band_rect = resolution_tile.sub_band_area(sub_band_kind);
+    let precinct_count = usize::try_from(resolution_tile.precinct_count())
         .map_err(|_| ValidationError::ImageTooLarge)?;
     DecompositionAllocationPlan::checked_add_count(&mut plan.precincts, precinct_count)?;
 
@@ -195,9 +186,6 @@ fn include_sub_band_allocations(
 
     let mut observed_precincts = 0usize;
     let mut observed_code_blocks = 0usize;
-    let precincts = resolution_tile
-        .precinct_grid()
-        .ok_or(DecodingError::InvalidPrecinct)?;
     for precinct_idx in 0..precinct_count {
         observed_precincts = observed_precincts
             .checked_add(1)
@@ -217,15 +205,11 @@ fn include_sub_band_allocations(
             DecompositionAllocationPlan::checked_add_count(&mut plan.unbuilt_precincts, 1)?;
             continue;
         }
-        let precinct_rect = precincts
-            .rect_at(precinct_idx)
-            .ok_or(DecodingError::InvalidPrecinct)?;
-        let grid = code_block_grid(resolution_tile, sub_band_rect, precinct_rect)?;
-        let block_count = (grid.columns as usize)
-            .checked_mul(grid.rows as usize)
-            .ok_or(ValidationError::ImageTooLarge)?;
+        let grid = resolution_tile.code_blocks(sub_band_rect, precinct_idx)?;
+        let block_count =
+            usize::try_from(grid.count()).map_err(|_| ValidationError::ImageTooLarge)?;
         if precinct_use == Some(PrecinctUse::Parsed) && parsed_in_scratch {
-            include_scratch_parsed_precinct(plan, &grid, block_count, tile, sub_band_type)?;
+            include_scratch_parsed_precinct(plan, &grid, block_count, tile, sub_band_kind)?;
             plan.validate_minimum_live_workspace(0)?;
             continue;
         }
@@ -244,7 +228,7 @@ fn include_sub_band_allocations(
             include_code_blocks(plan, block_count, layered_blocks, tile)?;
         }
 
-        let nodes_per_tree = tag_tree_node_count(grid.columns, grid.rows)?;
+        let nodes_per_tree = tag_tree_node_count(grid.columns(), grid.rows())?;
         let additional_nodes = nodes_per_tree
             .checked_sub(1)
             .and_then(|count| count.checked_mul(2))
@@ -270,10 +254,10 @@ fn include_scratch_parsed_precinct(
     plan: &mut DecompositionAllocationPlan,
     grid: &CodeBlockGrid,
     block_count: usize,
-    tile: &Tile<'_>,
-    sub_band_type: SubBandType,
+    tile: &TileToDecode<'_>,
+    sub_band_kind: SubBandKind,
 ) -> Result<()> {
-    let nodes_per_tree = tag_tree_node_count(grid.columns, grid.rows)?;
+    let nodes_per_tree = tag_tree_node_count(grid.columns(), grid.rows())?;
     plan.tag_tree_nodes = plan
         .tag_tree_nodes
         .checked_sub(2)
@@ -287,13 +271,13 @@ fn include_scratch_parsed_precinct(
     )?;
     DecompositionAllocationPlan::checked_add_count(&mut plan.parse_only_code_blocks, block_count)?;
     let layers = block_count
-        .checked_mul(usize::from(tile.num_layers))
+        .checked_mul(usize::from(tile.layer_count))
         .ok_or(ValidationError::ImageTooLarge)?;
     DecompositionAllocationPlan::checked_add_count(&mut plan.parse_only_layers, layers)?;
-    let slot = match sub_band_type {
-        SubBandType::LowLow | SubBandType::HighLow => 0,
-        SubBandType::LowHigh => 1,
-        SubBandType::HighHigh => 2,
+    let slot = match sub_band_kind {
+        SubBandKind::LL | SubBandKind::HL => 0,
+        SubBandKind::LH => 1,
+        SubBandKind::HH => 2,
     };
     plan.scratch_code_blocks[slot] = plan.scratch_code_blocks[slot].max(block_count);
     plan.scratch_tree_nodes[slot] = plan.scratch_tree_nodes[slot].max(nodes_per_tree);
@@ -307,10 +291,10 @@ fn include_code_blocks(
     plan: &mut DecompositionAllocationPlan,
     code_block_count: usize,
     layered_blocks: usize,
-    tile: &Tile<'_>,
+    tile: &TileToDecode<'_>,
 ) -> Result<()> {
     DecompositionAllocationPlan::checked_add_count(&mut plan.code_blocks, code_block_count)?;
-    let layers = usize::from(tile.num_layers);
+    let layers = usize::from(tile.layer_count);
     let parse_only_count = code_block_count
         .checked_sub(layered_blocks)
         .and_then(|blocks| blocks.checked_mul(layers))
@@ -322,28 +306,13 @@ fn include_code_blocks(
     DecompositionAllocationPlan::checked_add_count(&mut plan.layers, layer_count)
 }
 
+/// The number of code-blocks of a sub-band in all precincts together.
 pub(in crate::j2c) fn global_code_block_count(
-    resolution_tile: &ResolutionTile<'_>,
-    sub_band_rect: IntRect,
+    resolution_tile: &ResolutionLevelView,
+    sub_band_rect: Rect,
 ) -> Result<usize> {
-    if sub_band_rect.is_empty() {
-        return Ok(0);
-    }
-    let code_block_width = resolution_tile.code_block_width();
-    let code_block_height = resolution_tile.code_block_height();
-    let columns = sub_band_rect
-        .x1
-        .div_ceil(code_block_width)
-        .checked_sub(sub_band_rect.x0 / code_block_width)
-        .ok_or(DecodingError::InvalidPrecinct)?;
-    let rows = sub_band_rect
-        .y1
-        .div_ceil(code_block_height)
-        .checked_sub(sub_band_rect.y0 / code_block_height)
-        .ok_or(DecodingError::InvalidPrecinct)?;
-    (columns as usize)
-        .checked_mul(rows as usize)
-        .ok_or(ValidationError::ImageTooLarge.into())
+    let count = resolution_tile.all_code_blocks(sub_band_rect)?.count();
+    usize::try_from(count).map_err(|_| ValidationError::ImageTooLarge.into())
 }
 
 pub(in crate::j2c::build) fn tag_tree_node_count(width: u32, height: u32) -> Result<usize> {
@@ -369,83 +338,40 @@ pub(in crate::j2c::build) fn tag_tree_node_count(width: u32, height: u32) -> Res
     }
 }
 
-#[expect(
-    clippy::similar_names,
-    reason = "paired axis and code-block names follow JPEG 2000 specification notation"
-)]
-pub(in crate::j2c::build) fn code_block_grid(
-    resolution_tile: &ResolutionTile<'_>,
-    sub_band_rect: IntRect,
-    precinct_rect: IntRect,
-) -> Result<CodeBlockGrid> {
-    let cb_width = resolution_tile.code_block_width();
-    let cb_height = resolution_tile.code_block_height();
-
-    let cb_x0 = (u32::max(precinct_rect.x0, sub_band_rect.x0) / cb_width) * cb_width;
-    let cb_y0 = (u32::max(precinct_rect.y0, sub_band_rect.y0) / cb_height) * cb_height;
-    let block_end_x = u32::min(precinct_rect.x1, sub_band_rect.x1).div_ceil(cb_width);
-    let block_end_y = u32::min(precinct_rect.y1, sub_band_rect.y1).div_ceil(cb_height);
-    // Keep counts in block coordinates: the last grid cell can end at 2^32,
-    // beyond every representable image/subband endpoint. Only its rectangle
-    // is clipped; the last partial block must still contribute to the count.
-    let cb_x1 = block_end_x.saturating_mul(cb_width);
-    let cb_y1 = block_end_y.saturating_mul(cb_height);
-    if cb_x0 > cb_x1 || cb_y0 > cb_y1 {
-        return Err(DecodingError::InvalidPrecinct.into());
-    }
-
-    let area = IntRect::from_ltrb(cb_x0, cb_y0, cb_x1, cb_y1);
-    let columns = if sub_band_rect.width() == 0 {
-        0
-    } else {
-        block_end_x - cb_x0 / cb_width
-    };
-    let rows = if sub_band_rect.height() == 0 {
-        0
-    } else {
-        block_end_y - cb_y0 / cb_height
-    };
-
-    Ok(CodeBlockGrid {
-        area,
-        columns,
-        rows,
-    })
-}
-
 /// The code-blocks of `grid` the ROI plan requires: those whose rectangles,
 /// clipped to the sub-band, meet the sub-band's `window`. They form a run of
 /// columns by a run of rows, so they are counted without walking the grid,
 /// and an oversized precinct is still rejected from its block count alone.
 fn required_code_block_count(
     grid: &CodeBlockGrid,
-    resolution_tile: &ResolutionTile<'_>,
-    sub_band_rect: IntRect,
-    window: Option<IntRect>,
+    resolution_tile: &ResolutionLevelView,
+    sub_band_rect: Rect,
+    window: Option<Rect>,
 ) -> usize {
     let Some(window) = window.filter(|window| window.intersects(sub_band_rect)) else {
         return 0;
     };
     // The cells that start at `start` and step by `size`, `count` of them, which
-    // meet the span from `low` to `high` the way `IntRect::intersects` does.
+    // meet the span from `low` to `high` the way `Rect::intersects` does.
     let cells = |start: u32, size: u32, count: u32, low: u32, high: u32| {
         let first = (low.saturating_sub(start) / size).min(count);
         let end = high.saturating_sub(start).div_ceil(size).min(count);
         end.saturating_sub(first) as usize
     };
+    let ((left, top), size) = (grid.corner(), resolution_tile.code_block_size());
     let columns = cells(
-        grid.area.x0,
-        resolution_tile.code_block_width(),
-        grid.columns,
-        window.x0,
-        window.x1,
+        left,
+        size.width(),
+        grid.columns(),
+        window.x.start(),
+        window.x.end(),
     );
     let rows = cells(
-        grid.area.y0,
-        resolution_tile.code_block_height(),
-        grid.rows,
-        window.y0,
-        window.y1,
+        top,
+        size.height(),
+        grid.rows(),
+        window.y.start(),
+        window.y.end(),
     );
     columns * rows
 }
@@ -461,23 +387,19 @@ fn required_code_block_count(
 /// Returns `ImageTooLarge` when the count overflows, and `InvalidPrecinct`
 /// for a component tile without resolutions.
 fn stored_coefficient_count(
-    component_tile: &ComponentTile<'_>,
+    component_tile: &TileComponentView<'_>,
     active_decompositions: Option<usize>,
 ) -> Result<usize> {
     let mut resolution_tiles = component_tile.resolution_tiles();
     let ll = resolution_tiles
         .next()
         .ok_or(DecodingError::InvalidPrecinct)?;
-    let mut count = checked_rect_elements(ll.sub_band_rect(SubBandType::LowLow))?;
+    let mut count = checked_rect_elements(ll.sub_band_area(SubBandKind::LL))?;
     for resolution_tile in resolution_tiles.take(active_decompositions.unwrap_or(usize::MAX)) {
-        for sub_band_type in [
-            SubBandType::HighLow,
-            SubBandType::LowHigh,
-            SubBandType::HighHigh,
-        ] {
+        for sub_band_kind in [SubBandKind::HL, SubBandKind::LH, SubBandKind::HH] {
             count = count
                 .checked_add(checked_rect_elements(
-                    resolution_tile.sub_band_rect(sub_band_type),
+                    resolution_tile.sub_band_area(sub_band_kind),
                 )?)
                 .ok_or(ValidationError::ImageTooLarge)?;
         }
@@ -485,7 +407,7 @@ fn stored_coefficient_count(
     Ok(count)
 }
 
-fn checked_rect_elements(rect: IntRect) -> Result<usize> {
+fn checked_rect_elements(rect: Rect) -> Result<usize> {
     (rect.width() as usize)
         .checked_mul(rect.height() as usize)
         .ok_or(ValidationError::ImageTooLarge.into())
@@ -494,17 +416,17 @@ fn checked_rect_elements(rect: IntRect) -> Result<usize> {
 #[derive(Clone, Copy)]
 pub(in crate::j2c) struct IdwtWorkspaceTracker {
     active_decomposition_count: Option<usize>,
-    transform: WaveletTransform,
+    transform: Transformation,
     observed_count: usize,
-    third_highest_active_rect: Option<IntRect>,
-    second_highest_active_rect: Option<IntRect>,
-    highest_active_rect: Option<IntRect>,
+    third_highest_active_rect: Option<Rect>,
+    second_highest_active_rect: Option<Rect>,
+    highest_active_rect: Option<Rect>,
 }
 
 impl IdwtWorkspaceTracker {
     pub(in crate::j2c) fn new(
         active_decomposition_count: Option<usize>,
-        transform: WaveletTransform,
+        transform: Transformation,
     ) -> Self {
         Self {
             active_decomposition_count,
@@ -516,7 +438,7 @@ impl IdwtWorkspaceTracker {
         }
     }
 
-    pub(in crate::j2c) fn observe(&mut self, rect: IntRect) {
+    pub(in crate::j2c) fn observe(&mut self, rect: Rect) {
         if self
             .active_decomposition_count
             .is_some_and(|count| self.observed_count < count)
@@ -528,7 +450,7 @@ impl IdwtWorkspaceTracker {
         self.observed_count = self.observed_count.saturating_add(1);
     }
 
-    pub(in crate::j2c) fn finish(self, ll_rect: IntRect) -> Result<Option<usize>> {
+    pub(in crate::j2c) fn finish(self, ll_rect: Rect) -> Result<Option<usize>> {
         if self.active_decomposition_count.is_none() {
             return Ok(None);
         }

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{
-    allocation::checked_add_bytes, native_samples_equal, BlockCodingMode,
-    EncodeComponentSampleInfo, EncodeOptions, Vec,
-};
+use super::{allocation::checked_add_bytes, native_samples_equal, EncodeOptions};
+use crate::measures::BlockCoder;
+use crate::measures::SampleFormat;
 use crate::{DecodeError, DecodeSettings, DecoderContext, EncodeError, EncodeResult, Image};
 
 #[cfg(test)]
@@ -48,6 +47,7 @@ pub(super) fn validate_htj2k_codestream(
     if decoded.width != width
         || decoded.height != height
         || decoded.bit_depth != bit_depth
+        || decoded.signed != signed
         || decoded.num_components != num_components
     {
         return Err(EncodeError::CodestreamValidation {
@@ -55,7 +55,7 @@ pub(super) fn validate_htj2k_codestream(
         });
     }
 
-    if reversible && !native_samples_equal(pixels, &decoded.data, bit_depth, signed) {
+    if reversible && !native_samples_equal(pixels, &decoded.data, bit_depth) {
         return Err(EncodeError::CodestreamValidation {
             detail: "generated HTJ2K codestream did not roundtrip",
         });
@@ -86,8 +86,8 @@ fn map_self_validation_decode_error(error: DecodeError) -> EncodeError {
 
 pub(super) fn validate_reversible_i64_encode_options(
     options: &EncodeOptions,
-    block_coding_mode: BlockCodingMode,
-    component_sample_info: &[EncodeComponentSampleInfo],
+    block_coding_mode: BlockCoder,
+    component_sample_info: &[SampleFormat],
     component_sampling: &[(u8, u8)],
 ) -> Result<(), &'static str> {
     if !options.reversible {
@@ -95,7 +95,7 @@ pub(super) fn validate_reversible_i64_encode_options(
     }
     if !matches!(
         block_coding_mode,
-        BlockCodingMode::Classic | BlockCodingMode::HighThroughput
+        BlockCoder::Part1 | BlockCoder::HighThroughput
     ) {
         return Err("reversible encode of samples deeper than 20 bits requires classic J2K or HTJ2K block coding");
     }
@@ -111,26 +111,4 @@ pub(super) fn validate_reversible_i64_encode_options(
         );
     }
     Ok(())
-}
-
-pub(super) fn forward_rct_i64(components: &mut [Vec<i64>]) {
-    debug_assert!(components.len() >= 3);
-    let (r_components, rest) = components.split_at_mut(1);
-    let (g_components, b_components) = rest.split_at_mut(1);
-    let r_components = &mut r_components[0];
-    let g_components = &mut g_components[0];
-    let b_components = &mut b_components[0];
-
-    for ((r, g), b) in r_components
-        .iter_mut()
-        .zip(g_components.iter_mut())
-        .zip(b_components.iter_mut())
-    {
-        let r0 = *r;
-        let g0 = *g;
-        let b0 = *b;
-        *r = (r0 + 2 * g0 + b0).div_euclid(4);
-        *g = b0 - g0;
-        *b = r0 - g0;
-    }
 }

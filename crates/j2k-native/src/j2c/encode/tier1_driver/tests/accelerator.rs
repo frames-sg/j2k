@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
-use crate::j2c::build::SubBandType;
+use crate::j2c::build::SubBandKind;
 use crate::{EncodedJ2kCodeBlock, J2kCodeBlockSegment};
 
 #[derive(Default)]
@@ -42,14 +42,15 @@ fn ordinary_i32_coefficients_are_borrowed_without_a_downcast_graph() {
 
     assert_eq!(accelerator.batch_calls, 1);
     assert!(accelerator.borrowed_directly);
-    let reference = bitplane_encode::encode_code_block(
+    let reference = bitplane_encode::try_encode_code_block(
         &[4, -3, 2, 0, -1, 5, 0, 2, 1, -2, 3, 0, -4, 1, 2, -1],
         4,
         4,
-        SubBandType::LowLow,
+        SubBandKind::LL,
         5,
-    );
-    assert_eq!(encoded[0].code_blocks[0].data, reference.data);
+    )
+    .expect("reference encode");
+    assert_eq!(encoded[0].code_blocks[0].bytes, reference.bytes);
 }
 
 #[derive(Default)]

@@ -3,16 +3,17 @@
 //! Direct RGB/RGBA plan construction.
 
 use super::{
-    bail, build_and_parse_direct_tile_metadata, build_component_plan_from_storage,
-    require_f32_exact_transforms, tile, BitReader, ClassicPayloadCollector, ColorError,
-    DecodeAllocationBudget, DecoderContext, DecodingError, DirectPlanUnsupportedReason, Header,
+    build_and_parse_direct_tile_metadata, build_component_plan_from_storage,
+    require_f32_exact_transforms, tile, BitCursor, ClassicPayloadCollector, ColorError,
+    DecodeAllocationBudget, DecoderContext, DecodingError, DirectPlanUnsupportedReason,
     HtCodeBlockPayloadRanges, J2kDirectBandId, J2kDirectColorPlan, J2kDirectGrayscalePlan,
-    J2kDirectRgbaPlan, J2kWaveletTransform, PayloadRangeOwner, Result, Tile, Vec,
+    J2kDirectRgbaPlan, J2kWaveletTransform, MainHeader, PayloadRangeOwner, Result, TileToDecode,
+    Vec,
 };
 
 pub(crate) fn build_direct_color_plan<'a>(
     data: &'a [u8],
-    header: &Header<'a>,
+    main_header: &MainHeader<'a>,
     retained_image_bytes: usize,
     ctx: &mut DecoderContext<'a>,
 ) -> Result<J2kDirectColorPlan> {
@@ -20,7 +21,7 @@ pub(crate) fn build_direct_color_plan<'a>(
     let result = build_direct_color_components_plan_inner::<3>(
         data,
         data,
-        header,
+        main_header,
         retained_image_bytes,
         ctx,
         DirectPlanUnsupportedReason::ColorThreeComponentRgbCodestream,
@@ -35,7 +36,7 @@ pub(crate) fn build_direct_color_plan<'a>(
 
 pub(crate) fn build_component_grid_color_plan<'a>(
     data: &'a [u8],
-    header: &Header<'a>,
+    main_header: &MainHeader<'a>,
     retained_image_bytes: usize,
     ctx: &mut DecoderContext<'a>,
 ) -> Result<(J2kDirectColorPlan, [(u8, u8); 3])> {
@@ -43,7 +44,7 @@ pub(crate) fn build_component_grid_color_plan<'a>(
     let result = build_direct_color_components_plan_inner::<3>(
         data,
         data,
-        header,
+        main_header,
         retained_image_bytes,
         ctx,
         DirectPlanUnsupportedReason::ColorThreeComponentRgbCodestream,
@@ -99,7 +100,7 @@ impl DirectColorComponentPlans<4> {
 fn build_direct_color_components_plan_inner<'a, const COMPONENT_COUNT: usize>(
     data: &'a [u8],
     payload_range_owner: &'a [u8],
-    header: &Header<'a>,
+    main_header: &MainHeader<'a>,
     retained_image_bytes: usize,
     ctx: &mut DecoderContext<'a>,
     component_count_error: DirectPlanUnsupportedReason,
@@ -107,23 +108,24 @@ fn build_direct_color_components_plan_inner<'a, const COMPONENT_COUNT: usize>(
     classic_payloads: Option<&mut ClassicPayloadCollector<'_>>,
     component_grid: bool,
 ) -> Result<DirectColorComponentPlans<COMPONENT_COUNT>> {
-    let mut reader = BitReader::with_cancellation(data, ctx.operation_control().cancellation());
-    let tiles = tile::for_plan(&mut reader, header, retained_image_bytes)?;
+    let mut reader = BitCursor::with_stop_flag(data, ctx.operation_control().cancellation());
+    let tiles = tile::for_plan(&mut reader, main_header, retained_image_bytes)?;
     require_f32_exact_transforms(&tiles)?;
 
     if tiles.len() != 1 {
-        bail!(DecodingError::DirectPlanUnsupported(
-            DirectPlanUnsupportedReason::ColorSingleTileCodestream
-        ));
+        return Err(DecodingError::DirectPlanUnsupported(
+            DirectPlanUnsupportedReason::ColorSingleTileCodestream,
+        )
+        .into());
     }
 
     let mut next_band_id = 0;
-    let output_region = ctx.tile_decode_context.output_region;
+    let output_region = ctx.tile_decode_context.wanted_output;
     build_direct_color_tile_components_plan::<COMPONENT_COUNT>(
         data,
         payload_range_owner,
         &tiles[0],
-        header,
+        main_header,
         tiles.structural_workspace_bytes(),
         ctx,
         component_count_error,
@@ -143,48 +145,49 @@ fn build_direct_color_components_plan_inner<'a, const COMPONENT_COUNT: usize>(
 pub(super) fn build_direct_color_tile_components_plan<'a, const COMPONENT_COUNT: usize>(
     data: &'a [u8],
     payload_range_owner: &'a [u8],
-    tile: &Tile<'a>,
-    header: &Header<'a>,
+    tile: &TileToDecode<'a>,
+    main_header: &MainHeader<'a>,
     structural_workspace_bytes: usize,
     ctx: &mut DecoderContext<'a>,
     component_count_error: DirectPlanUnsupportedReason,
     next_band_id: &mut J2kDirectBandId,
-    decode_region: Option<super::super::OutputRegion>,
-    store_region: Option<super::super::OutputRegion>,
+    decode_region: Option<super::super::WantedOutput>,
+    store_region: Option<super::super::WantedOutput>,
     mut ht_payloads: Option<&mut Vec<HtCodeBlockPayloadRanges>>,
     mut classic_payloads: Option<&mut ClassicPayloadCollector<'_>>,
     component_grid: bool,
 ) -> Result<DirectColorComponentPlans<COMPONENT_COUNT>> {
-    if tile.component_infos.len() != COMPONENT_COUNT {
-        bail!(DecodingError::DirectPlanUnsupported(component_count_error));
+    if tile.components.len() != COMPONENT_COUNT {
+        return Err(DecodingError::DirectPlanUnsupported(component_count_error).into());
     }
     if component_grid
-        && (tile.mct
-            || tile.component_infos.iter().any(|c| c.size_info.signed)
-            || header.skipped_resolution_levels != 0
-            || header.size_data.image_area_x_offset != 0
-            || header.size_data.image_area_y_offset != 0
+        && (tile.multiple_component_transformation
+            || tile.components.iter().any(|c| c.siz.depth.signed)
+            || main_header.omitted_resolutions != 0
+            || main_header.grid.image_offset.x != 0
+            || main_header.grid.image_offset.y != 0
             || decode_region.is_some()
             || store_region.is_some())
     {
-        bail!(DecodingError::DirectPlanUnsupported(
-            DirectPlanUnsupportedReason::ComponentGridFullImage
-        ));
+        return Err(DecodingError::DirectPlanUnsupported(
+            DirectPlanUnsupportedReason::ComponentGridFullImage,
+        )
+        .into());
     }
-    let transform = tile.component_infos[0].wavelet_transform();
-    if tile.mct
-        && (transform != tile.component_infos[1].wavelet_transform()
-            || transform != tile.component_infos[2].wavelet_transform())
+    let transform = tile.components[0].transformation();
+    if tile.multiple_component_transformation
+        && (transform != tile.components[1].transformation()
+            || transform != tile.components[2].transformation())
     {
-        bail!(ColorError::Mct);
+        return Err(ColorError::Mct.into());
     }
 
-    ctx.tile_decode_context.channel_data.clear();
+    ctx.tile_decode_context.component_planes.clear();
     ctx.storage.reset_for_next_tile();
 
     build_and_parse_direct_tile_metadata(
         tile,
-        header,
+        main_header,
         structural_workspace_bytes,
         &mut ctx.storage,
         decode_region,
@@ -200,23 +203,23 @@ pub(super) fn build_direct_color_tile_components_plan<'a, const COMPONENT_COUNT:
     if let Some(collector) = classic_payloads.as_deref_mut() {
         collector.prepare(
             ctx.storage.code_blocks.len(),
-            ctx.storage.segments.len(),
+            ctx.storage.segment_shares.len(),
             &mut budget,
         )?;
     }
     let mut component_plans = Vec::new();
     budget.reserve_new(&mut component_plans, bit_depths.len())?;
     for (component_idx, bit_depth) in bit_depths.iter_mut().enumerate() {
-        let component_info = &tile.component_infos[component_idx];
-        *bit_depth = component_info.size_info.precision;
+        let component = &tile.components[component_idx];
+        *bit_depth = component.siz.depth.bits;
         sampling[component_idx] = (
-            component_info.size_info.horizontal_resolution,
-            component_info.size_info.vertical_resolution,
+            component.siz.separation_x.get(),
+            component.siz.separation_y.get(),
         );
-        let addend = if tile.mct && component_idx < 3 {
+        let addend = if tile.multiple_component_transformation && component_idx < 3 {
             0.0
         } else {
-            component_info.unsigned_level_shift()
+            component.level_shift_f32()
         };
         component_plans.push(build_component_plan_from_storage(
             PayloadRangeOwner {
@@ -224,7 +227,7 @@ pub(super) fn build_direct_color_tile_components_plan<'a, const COMPONENT_COUNT:
                 codestream: data,
             },
             tile,
-            header,
+            main_header,
             &ctx.storage,
             component_idx,
             addend,
@@ -240,17 +243,17 @@ pub(super) fn build_direct_color_tile_components_plan<'a, const COMPONENT_COUNT:
     let dimensions = store_region.map_or_else(
         || {
             (
-                header.size_data.image_width(),
-                header.size_data.image_height(),
+                main_header.grid.output_size().width,
+                main_header.grid.output_size().height,
             )
         },
-        |region| (region.width, region.height),
+        |region| (region.size.width, region.size.height),
     );
     Ok(DirectColorComponentPlans {
         dimensions,
         bit_depths,
         sampling,
-        mct: tile.mct,
+        mct: tile.multiple_component_transformation,
         transform: J2kWaveletTransform::from(transform),
         component_plans,
     })

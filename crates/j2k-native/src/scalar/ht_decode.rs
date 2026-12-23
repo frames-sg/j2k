@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    add_roi_shift_to_bitplanes, checked_code_block_output_layout, j2c, CodeBlockOutputLayout,
-    HtCodeBlockDecodeJob, HtCodeBlockDecodePhaseLimit, Result, Vec,
+    add_roi_shift_to_bitplanes, checked_code_block_output_layout, HtCodeBlockDecodeJob,
+    HtCodeBlockDecodePhaseLimit, Result, Vec,
 };
-use crate::try_reserve_decode_elements;
+use crate::j2c::ht_block_decode::{
+    store_coefficient_row, HtBlockDecodeStats, HtBlockDecoder, HtBlockToDecode, HtCodeBlockSegments,
+};
+use crate::measures::Dimensions;
+use crate::{checked_decode_sample_count, try_reserve_decode_elements};
 
 /// Adapter scalar HTJ2K decoder helper for backend experimentation.
 #[doc(hidden)]
@@ -12,9 +16,8 @@ pub fn decode_ht_code_block_scalar(
     job: HtCodeBlockDecodeJob<'_>,
     output: &mut [f32],
 ) -> Result<()> {
-    decode_ht_code_block_scalar_for_phase::<{ j2c::ht_block_decode::PHASE_LIMIT_MAGREF }>(
-        job, output,
-    )
+    let mut workspace = HtCodeBlockDecodeWorkspace::empty();
+    decode_ht_code_block_scalar_with_workspace(job, output, &mut workspace)
 }
 
 /// Adapter scalar HTJ2K decoder helper that stops after the selected phase.
@@ -24,36 +27,37 @@ pub fn decode_ht_code_block_scalar_until_phase(
     output: &mut [f32],
     phase_limit: HtCodeBlockDecodePhaseLimit,
 ) -> Result<()> {
-    match phase_limit {
-        HtCodeBlockDecodePhaseLimit::Cleanup => decode_ht_code_block_scalar_for_phase::<
-            { j2c::ht_block_decode::PHASE_LIMIT_CLEANUP },
-        >(job, output),
-        HtCodeBlockDecodePhaseLimit::SignificancePropagation => {
-            decode_ht_code_block_scalar_for_phase::<{ j2c::ht_block_decode::PHASE_LIMIT_SIGPROP }>(
-                job, output,
-            )
-        }
-        HtCodeBlockDecodePhaseLimit::MagnitudeRefinement => {
-            decode_ht_code_block_scalar_for_phase::<{ j2c::ht_block_decode::PHASE_LIMIT_MAGREF }>(
-                job, output,
-            )
-        }
-    }
+    let most_passes = match phase_limit {
+        HtCodeBlockDecodePhaseLimit::Cleanup => 1,
+        HtCodeBlockDecodePhaseLimit::SignificancePropagation => 2,
+        HtCodeBlockDecodePhaseLimit::MagnitudeRefinement => 3,
+    };
+    let mut workspace = HtCodeBlockDecodeWorkspace::empty();
+    decode_through_words(
+        &job,
+        output,
+        &mut workspace,
+        false,
+        |decoder, block, words, stride| {
+            decoder.decode_some_passes(block, most_passes, words, stride)
+        },
+    )
 }
 
 /// Adapter reusable scalar HTJ2K decode workspace for backend experimentation.
 #[derive(Debug, Default)]
 #[doc(hidden)]
 pub struct HtCodeBlockDecodeWorkspace {
+    /// The decoded words of blocks that don't decode straight to samples.
     coefficients: Vec<u32>,
-    scratch: j2c::ht_block_decode::HtBlockDecodeScratch,
+    decoder: HtBlockDecoder,
 }
 
 impl HtCodeBlockDecodeWorkspace {
     pub(crate) const fn empty() -> Self {
         Self {
             coefficients: Vec::new(),
-            scratch: j2c::ht_block_decode::HtBlockDecodeScratch::empty(),
+            decoder: HtBlockDecoder::new(),
         }
     }
 
@@ -63,46 +67,31 @@ impl HtCodeBlockDecodeWorkspace {
         self.coefficients.capacity()
     }
 
-    // Keep fallible allocation and actual-capacity reconciliation on the
-    // caller thread; parallel decode may initialize this owner only afterward.
-    pub(crate) fn reserve(&mut self, width: u32, height: u32) -> Result<()> {
-        let coefficient_count = (width as usize)
-            .checked_mul(height as usize)
-            .ok_or(crate::ValidationError::ImageTooLarge)?;
-        try_reserve_decode_elements(&mut self.coefficients, coefficient_count)?;
-        self.scratch.prepare(width, height)
-    }
-
-    pub(crate) fn initialize_reserved(&mut self, width: u32, height: u32) -> Result<()> {
-        let coefficient_count = (width as usize)
-            .checked_mul(height as usize)
-            .ok_or(crate::ValidationError::ImageTooLarge)?;
-        if self.coefficients.capacity() < coefficient_count {
-            return Err(crate::DecodingError::CodeBlockDecodeFailure.into());
-        }
-        self.coefficients.clear();
-        self.coefficients.resize(coefficient_count, 0);
-        Ok(())
-    }
-
+    /// Reserve the memory for the words of blocks of up to `width` by
+    /// `height`, and count what the decoder can allocate for them.
     pub(crate) fn prepare(&mut self, width: u32, height: u32) -> Result<()> {
-        self.reserve(width, height)?;
-        self.initialize_reserved(width, height)
+        let samples = checked_decode_sample_count(width, height)?;
+        try_reserve_decode_elements(&mut self.coefficients, samples)?;
+        self.decoder.plan(width, height)
     }
 
+    /// Allocate now what the decoder can need for blocks of up to `width` by
+    /// `height`.
+    #[cfg(all(test, feature = "parallel"))]
+    pub(crate) fn allocate_decoder(&mut self, width: u32, height: u32) -> Result<()> {
+        self.decoder.allocate(width, height)
+    }
+
+    /// The memory of this workspace, and what is planned for its decoder.
     pub(crate) fn allocated_bytes(&self) -> Result<usize> {
-        let coefficient_bytes = self
-            .coefficients
-            .capacity()
-            .checked_mul(core::mem::size_of::<u32>())
-            .ok_or(crate::ValidationError::ImageTooLarge)?;
-        coefficient_bytes
-            .checked_add(self.scratch.allocated_bytes()?)
+        let words = self.coefficients.capacity().checked_mul(size_of::<u32>());
+        words
+            .and_then(|bytes| bytes.checked_add(self.decoder.charged_bytes()))
             .ok_or(crate::ValidationError::ImageTooLarge.into())
     }
 }
 
-/// Adapter scalar HTJ2K phase timings for backend experimentation.
+/// Adapter scalar HTJ2K timings for backend experimentation.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[doc(hidden)]
@@ -115,75 +104,18 @@ pub struct HtCodeBlockDecodeProfile {
     pub cleanup_bytes: u128,
     /// Total refinement segment bytes consumed by decoded HT code blocks.
     pub refinement_bytes: u128,
-    /// Cleanup phase elapsed time in microseconds.
+    /// Cleanup pass elapsed time in microseconds.
     pub cleanup_us: u128,
-    /// Magnitude/sign phase elapsed time in microseconds.
+    /// Always 0: the decoder reads magnitudes and signs during the cleanup
+    /// pass, so `cleanup_us` has their time.
     pub mag_sgn_us: u128,
-    /// Sigma build phase elapsed time in microseconds.
+    /// Always 0: the refinement passes collect the significant samples
+    /// themselves, so `sigprop_us` and `magref_us` have that time.
     pub sigma_us: u128,
     /// Significance propagation phase elapsed time in microseconds.
     pub sigprop_us: u128,
     /// Magnitude refinement phase elapsed time in microseconds.
     pub magref_us: u128,
-}
-
-/// Whole-image cleanup-only fast path. Unlike the public scalar helpers, this
-/// may publish a prefix before malformed entropy is rejected; callers discard
-/// their internal coefficient plane when the image decode returns an error.
-#[cfg(all(feature = "simd", any(feature = "parallel", test)))]
-pub(crate) fn try_decode_ht_code_block_to_f32(
-    job: HtCodeBlockDecodeJob<'_>,
-    output: &mut [f32],
-    workspace: &mut HtCodeBlockDecodeWorkspace,
-    irreversible_midpoint: bool,
-) -> Result<bool> {
-    if job.number_of_coding_passes != 1
-        || job.roi_shift != 0
-        || !j2c::ht_block_decode::supports_cleanup_to_f32(job.missing_bit_planes, job.width)
-    {
-        return Ok(false);
-    }
-
-    let _layout =
-        checked_code_block_output_layout(job.width, job.height, job.output_stride, output.len())?;
-    let segments = j2c::ht_block_decode::HtCodeBlockSegments::from_combined_payload(
-        job.data,
-        job.cleanup_length,
-        job.refinement_length,
-    )?;
-    if !segments.refinement.is_empty() {
-        return Ok(false);
-    }
-    let coded_bitplanes = add_roi_shift_to_bitplanes(job.num_bitplanes, job.roi_shift, 31)?;
-    let stride = u32::try_from(job.output_stride)
-        .map_err(|_| crate::DecodingError::CodeBlockDecodeFailure)?;
-    if irreversible_midpoint {
-        j2c::ht_block_decode::decode_cleanup_validated_to_f32::<true>(
-            segments.cleanup,
-            job.missing_bit_planes,
-            coded_bitplanes,
-            job.strict,
-            output,
-            job.width,
-            job.height,
-            stride,
-            job.dequantization_step,
-            &mut workspace.scratch,
-        )
-    } else {
-        j2c::ht_block_decode::decode_cleanup_validated_to_f32::<false>(
-            segments.cleanup,
-            job.missing_bit_planes,
-            coded_bitplanes,
-            job.strict,
-            output,
-            job.width,
-            job.height,
-            stride,
-            job.dequantization_step,
-            &mut workspace.scratch,
-        )
-    }
 }
 
 impl HtCodeBlockDecodeProfile {
@@ -193,14 +125,12 @@ impl HtCodeBlockDecodeProfile {
         Self::default()
     }
 
-    fn add_native_stats(&mut self, stats: j2c::ht_block_decode::HtBlockDecodeStats) {
+    fn add_native_stats(&mut self, stats: HtBlockDecodeStats) {
         self.blocks += stats.blocks;
         self.refinement_blocks += stats.refinement_blocks;
         self.cleanup_bytes += stats.cleanup_bytes;
         self.refinement_bytes += stats.refinement_bytes;
         self.cleanup_us += stats.ht_cleanup_us;
-        self.mag_sgn_us += stats.ht_mag_sgn_us;
-        self.sigma_us += stats.ht_sigma_us;
         self.sigprop_us += stats.ht_sigprop_us;
         self.magref_us += stats.ht_magref_us;
     }
@@ -213,9 +143,7 @@ pub fn decode_ht_code_block_scalar_with_workspace(
     output: &mut [f32],
     workspace: &mut HtCodeBlockDecodeWorkspace,
 ) -> Result<()> {
-    decode_ht_code_block_scalar_for_phase_with_workspace_inner::<
-        { j2c::ht_block_decode::PHASE_LIMIT_MAGREF },
-    >(job, output, workspace, false)
+    decode_job(&job, output, workspace, false)
 }
 
 /// Adapter scalar HTJ2K decoder helper using irreversible midpoint reconstruction.
@@ -225,9 +153,7 @@ pub fn decode_ht_code_block_scalar_with_workspace_midpoint(
     output: &mut [f32],
     workspace: &mut HtCodeBlockDecodeWorkspace,
 ) -> Result<()> {
-    decode_ht_code_block_scalar_for_phase_with_workspace_inner::<
-        { j2c::ht_block_decode::PHASE_LIMIT_MAGREF },
-    >(job, output, workspace, true)
+    decode_job(&job, output, workspace, true)
 }
 
 /// Adapter scalar HTJ2K decoder helper that reuses scratch and records phase timings.
@@ -238,9 +164,7 @@ pub fn decode_ht_code_block_scalar_with_workspace_profiled(
     workspace: &mut HtCodeBlockDecodeWorkspace,
     profile: &mut HtCodeBlockDecodeProfile,
 ) -> Result<()> {
-    decode_ht_code_block_scalar_for_phase_with_workspace_profiled::<
-        { j2c::ht_block_decode::PHASE_LIMIT_MAGREF },
-    >(job, output, workspace, profile, false)
+    decode_job_profiled(&job, output, workspace, profile, false)
 }
 
 /// Adapter scalar HTJ2K decoder helper using irreversible midpoint
@@ -252,396 +176,266 @@ pub fn decode_ht_code_block_scalar_with_workspace_midpoint_profiled(
     workspace: &mut HtCodeBlockDecodeWorkspace,
     profile: &mut HtCodeBlockDecodeProfile,
 ) -> Result<()> {
-    decode_ht_code_block_scalar_for_phase_with_workspace_profiled::<
-        { j2c::ht_block_decode::PHASE_LIMIT_MAGREF },
-    >(job, output, workspace, profile, true)
+    decode_job_profiled(&job, output, workspace, profile, true)
 }
 
-fn decode_ht_code_block_scalar_for_phase<const PHASE_LIMIT: u8>(
-    job: HtCodeBlockDecodeJob<'_>,
-    output: &mut [f32],
-) -> Result<()> {
-    let mut workspace = HtCodeBlockDecodeWorkspace::default();
-    decode_ht_code_block_scalar_for_phase_with_workspace::<PHASE_LIMIT>(job, output, &mut workspace)
-}
-
-fn decode_ht_code_block_scalar_for_phase_with_workspace<const PHASE_LIMIT: u8>(
-    job: HtCodeBlockDecodeJob<'_>,
-    output: &mut [f32],
-    workspace: &mut HtCodeBlockDecodeWorkspace,
-) -> Result<()> {
-    decode_ht_code_block_scalar_for_phase_with_workspace_inner::<PHASE_LIMIT>(
-        job, output, workspace, false,
-    )
-}
-
-fn decode_ht_code_block_scalar_for_phase_with_workspace_inner<const PHASE_LIMIT: u8>(
-    job: HtCodeBlockDecodeJob<'_>,
+/// Decode a block. After an error `output` is as it was.
+fn decode_job(
+    job: &HtCodeBlockDecodeJob<'_>,
     output: &mut [f32],
     workspace: &mut HtCodeBlockDecodeWorkspace,
     irreversible_midpoint: bool,
 ) -> Result<()> {
-    let layout =
-        checked_code_block_output_layout(job.width, job.height, job.output_stride, output.len())?;
-    let segments = j2c::ht_block_decode::HtCodeBlockSegments::from_combined_payload(
-        job.data,
-        job.cleanup_length,
-        job.refinement_length,
-    )?;
-    let coded_bitplanes = add_roi_shift_to_bitplanes(job.num_bitplanes, job.roi_shift, 31)?;
-    workspace.prepare(job.width, job.height)?;
-    j2c::ht_block_decode::decode_segments_validated_with_scratch_for_phase::<PHASE_LIMIT>(
-        &segments,
-        job.missing_bit_planes,
-        coded_bitplanes,
-        job.number_of_coding_passes,
-        job.stripe_causal,
-        job.strict,
-        &mut workspace.coefficients,
-        job.width,
-        job.height,
-        job.width,
-        &mut workspace.scratch,
-        None,
-        false,
-    )?;
-
-    write_ht_code_block_output(
-        &workspace.coefficients,
+    decode_through_words(
         job,
-        layout,
-        coded_bitplanes,
         output,
+        workspace,
         irreversible_midpoint,
-    );
-
-    Ok(())
+        HtBlockDecoder::decode,
+    )
 }
 
-fn decode_ht_code_block_scalar_for_phase_with_workspace_profiled<const PHASE_LIMIT: u8>(
-    job: HtCodeBlockDecodeJob<'_>,
+/// Decode a block straight to samples, unless an ROI shift has to be undone
+/// first. After an error `output` can have parts of the block.
+#[cfg(any(feature = "parallel", test))]
+pub(crate) fn decode_ht_code_block_to_f32(
+    job: &HtCodeBlockDecodeJob<'_>,
+    output: &mut [f32],
+    workspace: &mut HtCodeBlockDecodeWorkspace,
+    irreversible_midpoint: bool,
+) -> Result<()> {
+    if job.roi_shift != 0 {
+        return decode_job(job, output, workspace, irreversible_midpoint);
+    }
+    checked_code_block_output_layout(job.width, job.height, job.output_stride, output.len())?;
+    workspace.decoder.decode_to_f32(
+        &block(job)?,
+        job.dequantization_step,
+        irreversible_midpoint,
+        output,
+        job.output_stride,
+    )
+}
+
+fn decode_job_profiled(
+    job: &HtCodeBlockDecodeJob<'_>,
     output: &mut [f32],
     workspace: &mut HtCodeBlockDecodeWorkspace,
     profile: &mut HtCodeBlockDecodeProfile,
     irreversible_midpoint: bool,
 ) -> Result<()> {
-    let layout =
-        checked_code_block_output_layout(job.width, job.height, job.output_stride, output.len())?;
-    let segments = j2c::ht_block_decode::HtCodeBlockSegments::from_combined_payload(
-        job.data,
-        job.cleanup_length,
-        job.refinement_length,
-    )?;
-    let coded_bitplanes = add_roi_shift_to_bitplanes(job.num_bitplanes, job.roi_shift, 31)?;
-    workspace.prepare(job.width, job.height)?;
-    let mut stats = j2c::ht_block_decode::HtBlockDecodeStats::default();
-    j2c::ht_block_decode::decode_segments_validated_with_scratch_for_phase::<PHASE_LIMIT>(
-        &segments,
-        job.missing_bit_planes,
-        coded_bitplanes,
-        job.number_of_coding_passes,
-        job.stripe_causal,
-        job.strict,
-        &mut workspace.coefficients,
-        job.width,
-        job.height,
-        job.width,
-        &mut workspace.scratch,
-        Some(&mut stats),
-        true,
+    let mut stats = HtBlockDecodeStats::default();
+    decode_through_words(
+        job,
+        output,
+        workspace,
+        irreversible_midpoint,
+        |decoder, block, words, stride| {
+            decoder.decode_with_stats(block, words, stride, &mut stats, true)
+        },
     )?;
     profile.add_native_stats(stats);
-
-    write_ht_code_block_output(
-        &workspace.coefficients,
-        job,
-        layout,
-        coded_bitplanes,
-        output,
-        irreversible_midpoint,
-    );
-
     Ok(())
 }
 
-fn write_ht_code_block_output(
-    coefficients: &[u32],
-    job: HtCodeBlockDecodeJob<'_>,
-    layout: CodeBlockOutputLayout,
-    coded_bitplanes: u8,
+/// Decode a block to words with `decode`, and turn these into samples.
+fn decode_through_words(
+    job: &HtCodeBlockDecodeJob<'_>,
     output: &mut [f32],
+    workspace: &mut HtCodeBlockDecodeWorkspace,
     irreversible_midpoint: bool,
-) {
-    for (row_idx, coeff_row) in coefficients
-        .chunks_exact(layout.stride)
-        .enumerate()
-        .take(job.height as usize)
-    {
-        let row_start = row_idx * job.output_stride;
-        let output_row = &mut output[row_start..row_start + layout.stride];
-        j2c::ht_block_decode::store_coefficient_row(
-            coeff_row,
-            output_row,
-            coded_bitplanes,
+    decode: impl FnOnce(&mut HtBlockDecoder, &HtBlockToDecode<'_>, &mut [u32], usize) -> Result<()>,
+) -> Result<()> {
+    checked_code_block_output_layout(job.width, job.height, job.output_stride, output.len())?;
+    let block = block(job)?;
+    let samples = checked_decode_sample_count(job.width, job.height)?;
+    let HtCodeBlockDecodeWorkspace {
+        coefficients,
+        decoder,
+    } = workspace;
+    coefficients.clear();
+    try_reserve_decode_elements(coefficients, samples)?;
+    coefficients.resize(samples, 0);
+    let width = job.width as usize;
+    decode(decoder, &block, coefficients, width)?;
+    for (index, words) in coefficients.chunks_exact(width.max(1)).enumerate() {
+        store_coefficient_row(
+            words,
+            &mut output[index * job.output_stride..][..width],
+            block.magnitude_bit_planes,
             job.roi_shift,
             irreversible_midpoint,
             job.dequantization_step,
         );
     }
+    Ok(())
+}
+
+fn block<'a>(job: &HtCodeBlockDecodeJob<'a>) -> Result<HtBlockToDecode<'a>> {
+    Ok(HtBlockToDecode {
+        segments: HtCodeBlockSegments::from_combined_payload(
+            job.data,
+            job.cleanup_length,
+            job.refinement_length,
+        )?,
+        size: Dimensions {
+            width: job.width,
+            height: job.height,
+        },
+        zero_bit_planes: job.missing_bit_planes,
+        magnitude_bit_planes: add_roi_shift_to_bitplanes(job.num_bitplanes, job.roi_shift, 31)?,
+        pass_count: job.number_of_coding_passes,
+        vertically_causal: job.stripe_causal,
+        damage_is_error: job.strict,
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "simd")]
+    use alloc::{vec, vec::Vec};
+
     use super::{
         decode_ht_code_block_scalar_with_workspace,
-        decode_ht_code_block_scalar_with_workspace_midpoint, try_decode_ht_code_block_to_f32,
+        decode_ht_code_block_scalar_with_workspace_midpoint, decode_ht_code_block_to_f32,
+        HtCodeBlockDecodeJob, HtCodeBlockDecodeWorkspace,
     };
-    use super::{
-        write_ht_code_block_output, CodeBlockOutputLayout, HtCodeBlockDecodeJob,
-        HtCodeBlockDecodeWorkspace,
-    };
-    #[cfg(feature = "simd")]
-    use crate::encode_ht_code_block_scalar;
+    use crate::{encode_ht_code_block_scalar_with_passes, EncodedHtJ2kCodeBlock};
 
     #[test]
-    fn irreversible_output_retains_the_ht_midpoint_before_dequantization() {
-        let job = HtCodeBlockDecodeJob {
-            data: &[],
-            cleanup_length: 0,
-            refinement_length: 0,
-            width: 1,
-            height: 1,
-            output_stride: 1,
-            missing_bit_planes: 0,
-            number_of_coding_passes: 1,
-            num_bitplanes: 5,
-            roi_shift: 0,
-            stripe_causal: false,
-            strict: true,
-            dequantization_step: 2.0,
-        };
-        let coefficients = [3_u32 << 25];
-        let layout = CodeBlockOutputLayout { stride: 1 };
-        let mut reversible = [0.0];
-        let mut irreversible = [0.0];
-
-        write_ht_code_block_output(&coefficients, job, layout, 5, &mut reversible, false);
-        write_ht_code_block_output(&coefficients, job, layout, 5, &mut irreversible, true);
-
-        assert_eq!(reversible.map(f32::to_bits), [2.0_f32.to_bits()]);
-        assert_eq!(irreversible.map(f32::to_bits), [3.0_f32.to_bits()]);
-    }
-
-    #[test]
-    fn reserved_workspace_initialization_does_not_grow_allocations() {
+    fn a_prepared_workspace_does_not_grow() {
         let mut workspace = HtCodeBlockDecodeWorkspace::default();
-        workspace
-            .reserve(64, 64)
-            .expect("workspace reservation should succeed");
-        assert_eq!(workspace.coefficients.len(), 0);
-        let reserved_bytes = workspace
-            .allocated_bytes()
-            .expect("reserved workspace bytes should be measurable");
-
-        workspace
-            .initialize_reserved(64, 64)
-            .expect("reserved workspace should initialize");
-
-        assert_eq!(workspace.coefficients.len(), 64 * 64);
+        workspace.prepare(64, 64).expect("workspace reservation");
+        let reserved = workspace.allocated_bytes().expect("workspace bytes");
         assert_eq!(
-            workspace
-                .allocated_bytes()
-                .expect("initialized workspace bytes should be measurable"),
-            reserved_bytes,
-            "parallel initialization must not grow beyond serially accounted capacity"
+            reserved,
+            crate::j2c::ht_block_decode::ht_decode_workspace_bytes(64, 64).expect("planned bytes")
         );
-    }
 
-    #[test]
-    fn unreserved_workspace_initialization_fails_without_allocating() {
-        let mut workspace = HtCodeBlockDecodeWorkspace::default();
-
-        workspace
-            .initialize_reserved(64, 64)
-            .expect_err("initialization must not allocate an unreserved workspace");
-
-        assert_eq!(workspace.coefficient_capacity(), 0);
-        assert_eq!(workspace.coefficients.len(), 0);
-    }
-
-    #[cfg(feature = "simd")]
-    #[test]
-    fn direct_cleanup_output_matches_transactional_decode_across_precisions() {
-        let width = 8u32;
-        let height = 5u32;
-        let stride = 11usize;
-        let output_len = stride * (height as usize - 1) + width as usize + 7;
-
-        for total_bitplanes in 1_u8..=31 {
-            // The current cleanup encoder selects at most the third highest
-            // cleanup bitplane. Reuse a supported 24-bit payload above that
-            // point while varying the decoder's final coefficient precision.
-            let encoded_bitplanes = total_bitplanes.min(24);
-            let limit = 1_i64 << encoded_bitplanes;
-            let mut coefficients: Vec<i32> = (0..width * height)
-                .map(|index| {
-                    let magnitude = (i64::from(index) * 104_729 + 17) % limit.max(1);
-                    let value = if index & 1 == 0 {
-                        magnitude
-                    } else {
-                        -magnitude
-                    };
-                    i32::try_from(value).expect("test coefficient fits i32")
-                })
-                .collect();
-            coefficients[0] = i32::try_from(limit - 1).expect("top magnitude fits i32");
-            let encoded =
-                encode_ht_code_block_scalar(&coefficients, width, height, encoded_bitplanes)
-                    .expect("encode cleanup-only block");
-            assert_eq!(encoded.num_coding_passes, 1);
+        let samples: Vec<i32> = (0..64 * 64).map(|index| index % 201 - 100).collect();
+        let encoded =
+            encode_ht_code_block_scalar_with_passes(&samples, 64, 64, 8, 3).expect("encode");
+        let mut output = vec![0.0; 64 * 64];
+        for roi_shift in [0, 3] {
             let job = HtCodeBlockDecodeJob {
-                data: &encoded.data,
-                cleanup_length: encoded.cleanup_length,
-                refinement_length: encoded.refinement_length,
-                width,
-                height,
-                output_stride: stride,
-                missing_bit_planes: encoded.num_zero_bitplanes,
-                number_of_coding_passes: encoded.num_coding_passes,
-                num_bitplanes: total_bitplanes,
-                roi_shift: 0,
-                stripe_causal: false,
-                strict: true,
-                dequantization_step: 0.375,
+                roi_shift,
+                num_bitplanes: 8 - roi_shift,
+                ..job(&encoded, 64, 64, 64)
             };
-
-            for midpoint in [false, true] {
-                let sentinel = f32::from_bits(0x7FC0_1234);
-                let mut expected = vec![sentinel; output_len];
-                let mut actual = expected.clone();
-                let mut expected_workspace = HtCodeBlockDecodeWorkspace::default();
-                let mut direct_workspace = HtCodeBlockDecodeWorkspace::default();
-                if midpoint {
-                    decode_ht_code_block_scalar_with_workspace_midpoint(
-                        job,
-                        &mut expected,
-                        &mut expected_workspace,
-                    )
-                    .expect("transactional midpoint decode");
-                } else {
-                    decode_ht_code_block_scalar_with_workspace(
-                        job,
-                        &mut expected,
-                        &mut expected_workspace,
-                    )
-                    .expect("transactional reversible decode");
-                }
-                assert!(
-                    try_decode_ht_code_block_to_f32(
-                        job,
-                        &mut actual,
-                        &mut direct_workspace,
-                        midpoint,
-                    )
-                    .expect("direct decode"),
-                    "total_bitplanes={total_bitplanes} midpoint={midpoint}"
-                );
-                assert_eq!(
-                    actual
-                        .iter()
-                        .map(|value| value.to_bits())
-                        .collect::<Vec<_>>(),
-                    expected
-                        .iter()
-                        .map(|value| value.to_bits())
-                        .collect::<Vec<_>>(),
-                    "total_bitplanes={total_bitplanes} midpoint={midpoint}"
-                );
-            }
+            decode_ht_code_block_to_f32(&job, &mut output, &mut workspace, true).expect("decode");
+            assert_eq!(
+                workspace.allocated_bytes().expect("workspace bytes"),
+                reserved
+            );
         }
     }
 
-    #[cfg(feature = "simd")]
-    #[test]
-    fn direct_cleanup_rejects_fallbacks_and_preserves_output_guards_on_error() {
-        let width = 8u32;
-        let height = 4u32;
-        let coefficients: Vec<i32> = (0..width * height)
-            .map(|index| i32::try_from(index).expect("fixture index fits i32") % 31 - 15)
-            .collect();
-        let encoded = encode_ht_code_block_scalar(&coefficients, width, height, 6)
-            .expect("encode cleanup-only block");
-        let base_job = HtCodeBlockDecodeJob {
+    fn job(
+        encoded: &EncodedHtJ2kCodeBlock,
+        width: u32,
+        height: u32,
+        output_stride: usize,
+    ) -> HtCodeBlockDecodeJob<'_> {
+        HtCodeBlockDecodeJob {
             data: &encoded.data,
             cleanup_length: encoded.cleanup_length,
             refinement_length: encoded.refinement_length,
             width,
             height,
-            output_stride: width as usize,
+            output_stride,
             missing_bit_planes: encoded.num_zero_bitplanes,
             number_of_coding_passes: encoded.num_coding_passes,
-            num_bitplanes: 6,
+            num_bitplanes: 8,
             roi_shift: 0,
             stripe_causal: false,
             strict: true,
-            dequantization_step: 1.0,
-        };
-        let sentinel = f32::from_bits(0x7FC0_4321);
-
-        for job in [
-            HtCodeBlockDecodeJob {
-                width: 7,
-                ..base_job
-            },
-            HtCodeBlockDecodeJob {
-                roi_shift: 1,
-                ..base_job
-            },
-            HtCodeBlockDecodeJob {
-                number_of_coding_passes: 2,
-                ..base_job
-            },
-        ] {
-            let mut output = vec![sentinel; width as usize * height as usize];
-            assert!(!try_decode_ht_code_block_to_f32(
-                job,
-                &mut output,
-                &mut HtCodeBlockDecodeWorkspace::default(),
-                false,
-            )
-            .expect("unsupported direct decode falls back"));
-            assert!(output
-                .iter()
-                .all(|value| value.to_bits() == sentinel.to_bits()));
+            dequantization_step: 0.375,
         }
+    }
 
-        let mut malformed = encoded.data.clone();
-        let last = malformed.len() - 1;
-        malformed[last] = 0xFF;
-        malformed[last - 1] |= 0x0F;
-        let malformed_job = HtCodeBlockDecodeJob {
-            data: &malformed,
-            cleanup_length: u32::try_from(malformed.len()).expect("payload length fits u32"),
-            ..base_job
+    fn bits(samples: &[f32]) -> Vec<u32> {
+        samples.iter().map(|sample| sample.to_bits()).collect()
+    }
+
+    /// Decoding straight to samples gives the samples that decoding to words
+    /// first gives, and leaves everything between the rows alone.
+    #[test]
+    fn direct_output_matches_the_output_through_words() {
+        let (width, height) = (8_u32, 5_u32);
+        let stride = 11;
+        let output_len = stride * (height as usize - 1) + width as usize + 7;
+        let sentinel = f32::from_bits(0x7FC0_1234);
+        for bitplanes in 1_u8..=31 {
+            let limit = 1_i64 << bitplanes;
+            let samples: Vec<i32> = (0..i64::from(width * height))
+                .map(|index| {
+                    let magnitude = if index == 0 {
+                        limit - 1
+                    } else {
+                        (index * 104_729 + 17) % limit
+                    };
+                    let sample = if index % 2 == 0 {
+                        magnitude
+                    } else {
+                        -magnitude
+                    };
+                    i32::try_from(sample).expect("sample fits i32")
+                })
+                .collect();
+            for passes in 1..=if bitplanes > 1 { 3 } else { 1 } {
+                let encoded = encode_ht_code_block_scalar_with_passes(
+                    &samples, width, height, bitplanes, passes,
+                )
+                .expect("encode");
+                let job = HtCodeBlockDecodeJob {
+                    num_bitplanes: bitplanes,
+                    ..job(&encoded, width, height, stride)
+                };
+                for midpoint in [false, true] {
+                    let mut workspace = HtCodeBlockDecodeWorkspace::default();
+                    let mut expected = vec![sentinel; output_len];
+                    let mut actual = expected.clone();
+                    let through_words = if midpoint {
+                        decode_ht_code_block_scalar_with_workspace_midpoint
+                    } else {
+                        decode_ht_code_block_scalar_with_workspace
+                    };
+                    through_words(job, &mut expected, &mut workspace).expect("through words");
+                    decode_ht_code_block_to_f32(&job, &mut actual, &mut workspace, midpoint)
+                        .expect("direct");
+                    assert_eq!(
+                        bits(&actual),
+                        bits(&expected),
+                        "{bitplanes} bit-planes, {passes} passes, midpoint {midpoint}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_damaged_block_leaves_the_output_alone() {
+        let samples: Vec<i32> = (0..8 * 4).map(|index| index % 31 - 15).collect();
+        let mut encoded =
+            encode_ht_code_block_scalar_with_passes(&samples, 8, 4, 8, 1).expect("encode");
+        // A suffix length that is longer than the segment.
+        let [.., before_last, last] = &mut encoded.data[..] else {
+            panic!("a cleanup segment has at least two bytes");
         };
-        let guard = 5usize;
-        let output_len = width as usize * height as usize;
-        let mut guarded = vec![sentinel; guard + output_len + guard];
-        let error = try_decode_ht_code_block_to_f32(
-            malformed_job,
-            &mut guarded[guard..guard + output_len],
-            &mut HtCodeBlockDecodeWorkspace::default(),
-            false,
-        )
-        .expect_err("malformed cleanup suffix must fail");
-        assert_eq!(
-            error,
-            crate::DecodeError::Decoding(crate::DecodingError::CodeBlockDecodeFailure)
-        );
-        assert!(guarded[..guard]
-            .iter()
-            .chain(&guarded[guard + output_len..])
-            .all(|value| value.to_bits() == sentinel.to_bits()));
+        (*before_last, *last) = (*before_last | 0x0F, 0xFF);
+        let job = job(&encoded, 8, 4, 8);
+        let failure = crate::DecodeError::Decoding(crate::DecodingError::CodeBlockDecodeFailure);
+        let mut workspace = HtCodeBlockDecodeWorkspace::default();
+        let mut output = [7.0; 32];
+        let error = decode_ht_code_block_scalar_with_workspace(job, &mut output, &mut workspace)
+            .expect_err("the suffix length is invalid");
+        assert_eq!(error, failure);
+        assert_eq!(bits(&output), bits(&[7.0; 32]));
+
+        // Decoding directly may write to the block, but not around it.
+        let mut guarded = [7.0; 32 + 10];
+        decode_ht_code_block_to_f32(&job, &mut guarded[5..37], &mut workspace, false)
+            .expect_err("the suffix length is invalid");
+        assert_eq!(bits(&guarded[..5]), bits(&[7.0; 5]));
+        assert_eq!(bits(&guarded[37..]), bits(&[7.0; 5]));
     }
 }

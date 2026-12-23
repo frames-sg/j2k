@@ -14,11 +14,11 @@
 //! instead (see `idwt::integer`): every value must stay within
 //! [`I32_LIFTING_LIMIT`], whatever the code blocks hold.
 
-use super::build::SubBandType;
-use super::codestream::{ComponentInfo, Header, QuantizationStyle, WaveletTransform};
-use super::tile::Tile;
+use super::build::SubBandKind;
+use super::codestream::{ComponentParameters, MainHeader, QuantizationStyle, Transformation};
+use super::tile::TileToDecode;
 use crate::error::Result;
-use crate::reader::BitReader;
+use crate::reader::BitCursor;
 
 /// The largest magnitude up to which `f32` holds every integer.
 pub(crate) const F32_EXACT_INTEGER_LIMIT: u64 = 1 << 24;
@@ -50,7 +50,7 @@ pub(crate) enum ReversibleRoute {
     DataChecked,
     /// Integers from Tier-1 on: a component's samples are too deep, or its
     /// coefficients may be integers `f32` doesn't hold (see
-    /// `ComponentInfo::requires_exact_integer_decode`).
+    /// `ComponentParameters::needs_integer_decoding`).
     Integer,
 }
 
@@ -58,11 +58,11 @@ pub(crate) enum ReversibleRoute {
 /// plans, which run them in `f32` with no check, take only
 /// [`ReversibleRoute::ProvenF32`] tiles (see
 /// [`tile_transforms_proven_f32_exact`]).
-pub(crate) fn tile_reversible_route(tile: &Tile<'_>) -> ReversibleRoute {
+pub(crate) fn tile_reversible_route(tile: &TileToDecode<'_>) -> ReversibleRoute {
     if tile
-        .component_infos
+        .components
         .iter()
-        .any(ComponentInfo::requires_exact_integer_decode)
+        .any(ComponentParameters::needs_integer_decoding)
     {
         ReversibleRoute::Integer
     } else if tile_header_fits_f32(tile) {
@@ -75,14 +75,14 @@ pub(crate) fn tile_reversible_route(tile: &Tile<'_>) -> ReversibleRoute {
 /// Whether the `f32` reversible transforms of `tile` are exact whatever its
 /// code blocks hold, as the image decoder decides for it: the condition
 /// under which a decode plan, which has no data check, may take the tile.
-pub(crate) fn tile_transforms_proven_f32_exact(tile: &Tile<'_>) -> bool {
+pub(crate) fn tile_transforms_proven_f32_exact(tile: &TileToDecode<'_>) -> bool {
     tile_reversible_route(tile) == ReversibleRoute::ProvenF32
 }
 
 /// Whether every tile of `tiles` passes [`tile_transforms_proven_f32_exact`]:
 /// whether the stream's `f32` reversible transforms are proven exact, as
 /// automatic GPU selection and every decode plan builder decide it.
-pub(crate) fn tiles_transforms_proven_f32_exact(tiles: &[Tile<'_>]) -> bool {
+pub(crate) fn tiles_transforms_proven_f32_exact(tiles: &[TileToDecode<'_>]) -> bool {
     tiles.iter().all(tile_transforms_proven_f32_exact)
 }
 
@@ -91,13 +91,13 @@ pub(crate) fn tiles_transforms_proven_f32_exact(tiles: &[Tile<'_>]) -> bool {
 /// quantization overrides applied.
 pub(crate) fn reversible_transforms_fit_f32(
     data: &[u8],
-    header: &Header<'_>,
+    main_header: &MainHeader<'_>,
     retained_baseline_bytes: usize,
     control: &crate::DecodeOperationControl,
 ) -> Result<bool> {
     control.check()?;
-    let mut reader = BitReader::with_cancellation(data, control.cancellation());
-    let tiles = super::tile::parse(&mut reader, header, retained_baseline_bytes)?;
+    let mut reader = BitCursor::with_stop_flag(data, control.cancellation());
+    let tiles = super::tile::parse(&mut reader, main_header, retained_baseline_bytes)?;
     control.check()?;
     Ok(tiles_transforms_proven_f32_exact(&tiles))
 }
@@ -105,9 +105,9 @@ pub(crate) fn reversible_transforms_fit_f32(
 /// Whether the header bounds prove every reversible transform value of
 /// `tile` within [`F32_EXACT_INTEGER_LIMIT`]. A header whose step sizes
 /// don't cover the bands proves nothing; its decode fails on them.
-pub(crate) fn tile_header_fits_f32(tile: &Tile<'_>) -> bool {
+pub(crate) fn tile_header_fits_f32(tile: &TileToDecode<'_>) -> bool {
     let mut sample_bounds = [0_u64; 3];
-    for (index, info) in tile.component_infos.iter().enumerate() {
+    for (index, info) in tile.components.iter().enumerate() {
         let Ok(Some(bound)) = header_sample_bound(info) else {
             return false;
         };
@@ -119,40 +119,36 @@ pub(crate) fn tile_header_fits_f32(tile: &Tile<'_>) -> bool {
 }
 
 /// Whether `tile` applies the inverse RCT to its first three components.
-pub(crate) fn tile_applies_rct(tile: &Tile<'_>) -> bool {
-    tile.mct
-        && tile.component_infos.len() >= 3
-        && tile.component_infos[..3].iter().all(is_reversible)
+pub(crate) fn tile_applies_rct(tile: &TileToDecode<'_>) -> bool {
+    tile.multiple_component_transformation
+        && tile.components.len() >= 3
+        && tile.components[..3].iter().all(is_reversible)
 }
 
 /// Whether `info` is coded with the reversible 5/3 wavelet and no
 /// quantization, so that its transform values are integers.
-pub(crate) fn is_reversible(info: &ComponentInfo) -> bool {
-    info.wavelet_transform() == WaveletTransform::Reversible53
-        && info.quantization_info.quantization_style == QuantizationStyle::NoQuantization
+pub(crate) fn is_reversible(info: &ComponentParameters) -> bool {
+    info.transformation() == Transformation::Reversible53
+        && info.quantization.style == QuantizationStyle::None
 }
 
 /// Whether every decoded coefficient of reversible `info` is an integer
 /// `f32` holds exactly, whatever its code blocks hold. Components coded
 /// otherwise, and headers whose step sizes don't cover the bands, whose
 /// decode fails on them, count as fitting.
-pub(crate) fn coefficients_fit_f32(info: &ComponentInfo) -> bool {
+pub(crate) fn coefficients_fit_f32(info: &ComponentParameters) -> bool {
     if !is_reversible(info) {
         return true;
     }
-    let fits = |sub_band_type, resolution| {
-        coefficient_bits(info, sub_band_type, resolution)
+    let fits = |sub_band_kind, resolution| {
+        coefficient_bits(info, sub_band_kind, resolution)
             .map_or(true, |bits| bits <= F32_EXACT_COEFFICIENT_BITS)
     };
-    fits(SubBandType::LowLow, 0)
-        && (1..=info.num_decomposition_levels()).all(|resolution| {
-            [
-                SubBandType::HighLow,
-                SubBandType::LowHigh,
-                SubBandType::HighHigh,
-            ]
-            .into_iter()
-            .all(|sub_band_type| fits(sub_band_type, resolution))
+    fits(SubBandKind::LL, 0)
+        && (1..=info.decomposition_levels()).all(|resolution| {
+            [SubBandKind::HL, SubBandKind::LH, SubBandKind::HH]
+                .into_iter()
+                .all(|sub_band_kind| fits(sub_band_kind, resolution))
         })
 }
 
@@ -163,14 +159,14 @@ pub(crate) fn coefficients_fit_f32(info: &ComponentInfo) -> bool {
 ///
 /// # Errors
 /// Returns the header's missing-step-size error.
-pub(crate) fn header_sample_bound(info: &ComponentInfo) -> Result<Option<u64>> {
+pub(crate) fn header_sample_bound(info: &ComponentParameters) -> Result<Option<u64>> {
     if !is_reversible(info) {
         return Ok(Some(0));
     }
-    let Some(low) = coefficient_bound(info, SubBandType::LowLow, 0)? else {
+    let Some(low) = coefficient_bound(info, SubBandKind::LL, 0)? else {
         return Ok(None);
     };
-    sample_bound(low, info.num_decomposition_levels(), |resolution| {
+    sample_bound(low, info.decomposition_levels(), |resolution| {
         header_band_bounds(info, resolution)
     })
 }
@@ -181,17 +177,17 @@ pub(crate) fn header_sample_bound(info: &ComponentInfo) -> Result<Option<u64>> {
 /// operand, sum and result of every level's lifting within
 /// [`I32_LIFTING_LIMIT`] for any code-block data. Headers whose step sizes
 /// don't cover the bands prove nothing.
-pub(crate) fn header_fits_i32(info: &ComponentInfo) -> bool {
+pub(crate) fn header_fits_i32(info: &ComponentParameters) -> bool {
     if !is_reversible(info) || !coefficients_fit_f32(info) {
         return false;
     }
-    let Ok(Some(low)) = coefficient_bound(info, SubBandType::LowLow, 0) else {
+    let Ok(Some(low)) = coefficient_bound(info, SubBandKind::LL, 0) else {
         return false;
     };
     matches!(
         sample_bound_within(
             low,
-            info.num_decomposition_levels(),
+            info.decomposition_levels(),
             |resolution| header_band_bounds(info, resolution),
             I32_LIFTING_LIMIT,
         ),
@@ -218,7 +214,7 @@ pub(crate) struct HeaderLevels {
 
 /// [`HeaderLevels`] of `info`. Components coded otherwise, and headers
 /// whose step sizes don't cover the bands, prove nothing.
-pub(crate) fn header_levels(info: &ComponentInfo) -> HeaderLevels {
+pub(crate) fn header_levels(info: &ComponentParameters) -> HeaderLevels {
     let mut levels = HeaderLevels {
         proven: 0,
         bounds: [0; 32],
@@ -229,8 +225,8 @@ pub(crate) fn header_levels(info: &ComponentInfo) -> HeaderLevels {
     }
     // An LL input of four times the samples' range: the LL band of the
     // reversible 5/3 transform keeps their range, and the RCT doubles it.
-    let sampled_low = 1_u64 << (u32::from(info.size_info.precision) + 2).min(40);
-    for (resolution, bands) in (1..=info.num_decomposition_levels()).zip(&mut levels.bands) {
+    let sampled_low = 1_u64 << (u32::from(info.siz.depth.bits) + 2).min(40);
+    for (resolution, bands) in (1..=info.decomposition_levels()).zip(&mut levels.bands) {
         *bands = header_band_bounds(info, resolution)
             .ok()
             .flatten()
@@ -238,10 +234,10 @@ pub(crate) fn header_levels(info: &ComponentInfo) -> HeaderLevels {
                 sample_bound(sampled_low, 1, |_| Ok(Some(bands))).is_ok_and(|bound| bound.is_some())
             });
     }
-    let Ok(Some(low)) = coefficient_bound(info, SubBandType::LowLow, 0) else {
+    let Ok(Some(low)) = coefficient_bound(info, SubBandKind::LL, 0) else {
         return levels;
     };
-    for (count, slot) in (1..=info.num_decomposition_levels()).zip(&mut levels.bounds) {
+    for (count, slot) in (1..=info.decomposition_levels()).zip(&mut levels.bounds) {
         match sample_bound(low, count, |resolution| {
             header_band_bounds(info, resolution)
         }) {
@@ -260,13 +256,16 @@ pub(crate) fn header_levels(info: &ComponentInfo) -> HeaderLevels {
 ///
 /// # Errors
 /// Returns the header's missing-step-size error.
-pub(crate) fn header_band_bounds(info: &ComponentInfo, resolution: u8) -> Result<Option<[u64; 3]>> {
-    let band = |sub_band_type| coefficient_bound(info, sub_band_type, resolution);
+pub(crate) fn header_band_bounds(
+    info: &ComponentParameters,
+    resolution: u8,
+) -> Result<Option<[u64; 3]>> {
+    let band = |sub_band_kind| coefficient_bound(info, sub_band_kind, resolution);
     Ok(
         match (
-            band(SubBandType::HighLow)?,
-            band(SubBandType::LowHigh)?,
-            band(SubBandType::HighHigh)?,
+            band(SubBandKind::HL)?,
+            band(SubBandKind::LH)?,
+            band(SubBandKind::HH)?,
         ) {
             (Some(hl), Some(lh), Some(hh)) => Some([hl, lh, hh]),
             _ => None,
@@ -337,13 +336,13 @@ pub(crate) fn rct_fits([y, cb, cr]: [u64; 3]) -> bool {
 /// # Errors
 /// Returns the header's missing-step-size error.
 fn coefficient_bits(
-    info: &ComponentInfo,
-    sub_band_type: SubBandType,
+    info: &ComponentParameters,
+    sub_band_kind: SubBandKind,
     resolution: u8,
 ) -> Result<u32> {
-    let (exponent, _) = info.exponent_mantissa(sub_band_type, resolution)?;
+    let (exponent, _) = info.step_size(sub_band_kind, resolution)?;
     Ok(
-        (u32::from(info.quantization_info.guard_bits) + u32::from(exponent))
+        (u32::from(info.quantization.guard_bits) + u32::from(exponent))
             .saturating_sub(1)
             .max(u32::from(info.roi_shift)),
     )
@@ -352,11 +351,11 @@ fn coefficient_bits(
 /// [`coefficient_bits`] as a magnitude bound, or `None` beyond
 /// [`F32_EXACT_COEFFICIENT_BITS`], which the transform can't take exactly.
 fn coefficient_bound(
-    info: &ComponentInfo,
-    sub_band_type: SubBandType,
+    info: &ComponentParameters,
+    sub_band_kind: SubBandKind,
     resolution: u8,
 ) -> Result<Option<u64>> {
-    let bits = coefficient_bits(info, sub_band_type, resolution)?;
+    let bits = coefficient_bits(info, sub_band_kind, resolution)?;
     Ok((bits <= F32_EXACT_COEFFICIENT_BITS).then(|| (1_u64 << bits) - 1))
 }
 

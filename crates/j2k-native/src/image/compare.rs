@@ -105,20 +105,20 @@ impl Image<'_> {
     }
 
     fn has_uniform_component_precision(&self) -> bool {
-        if self.settings.resolve_palette_indices && self.boxes.palette.is_some() {
+        if self.caller_settings.resolve_palette_indices && self.box_contents.palette.is_some() {
             // Palette columns carry their own bit depth and signedness. The
             // codestream header describes only the index component, so it
             // cannot prove that the resolved output can share one packed
             // native representation.
             return false;
         }
-        let Some(first) = self.header.component_infos.first() else {
+        let Some(first) = self.main_header.components.first() else {
             return false;
         };
-        self.header
-            .component_infos
+        self.main_header
+            .components
             .iter()
-            .all(|component| component.size_info.precision == first.size_info.precision)
+            .all(|component| component.siz.depth.bits == first.siz.depth.bits)
     }
 }
 

@@ -2,7 +2,7 @@
 
 //! Aggregate accounting for allocations created while decoded tile storage is live.
 
-use super::DecompositionStorage;
+use super::TileRecords;
 use crate::error::{Result, ValidationError};
 use crate::{try_reserve_decode_elements, try_resize_decode_elements, DEFAULT_MAX_DECODE_BYTES};
 use alloc::vec::Vec;
@@ -16,17 +16,17 @@ pub(crate) struct DecodeAllocationBudget {
 }
 
 impl DecodeAllocationBudget {
-    pub(crate) fn for_storage(storage: &DecompositionStorage<'_>) -> Result<Self> {
+    pub(crate) fn for_storage(records: &TileRecords<'_>) -> Result<Self> {
         // The structural plan carries parsed metadata, channels, coefficient
         // and graph capacities, ROI arrays, and IDWT workspace. Segment
         // ownership is intentionally separate so retained capacity and packet
         // growth can be charged exactly once here.
-        let segment_bytes = storage
-            .segments
+        let segment_bytes = records
+            .segment_shares
             .capacity()
-            .checked_mul(size_of::<super::Segment<'_>>())
+            .checked_mul(size_of::<super::SegmentShareRecord<'_>>())
             .ok_or(ValidationError::ImageTooLarge)?;
-        let live_bytes = storage
+        let live_bytes = records
             .structural_workspace_bytes
             .checked_add(segment_bytes)
             .ok_or(ValidationError::ImageTooLarge)?;

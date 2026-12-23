@@ -3,14 +3,13 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::super::codestream::WaveletTransform;
-use super::super::rect::IntRect;
+use super::super::codestream::Transformation;
 use super::direct::apply_single_decomposition_idwt_job;
-use super::horizontal::{filter_horizontal, filter_horizontal_i64};
-use super::model::{idwt_buffer_size, CoefficientSource};
+use super::levels::{filter_window, filter_window_i64};
+use super::model::{level_buffer_sizes, CoefficientSource};
 use super::roi::interleave_samples_roi;
-use super::vertical::{filter_vertical, filter_vertical_i64};
 use crate::error::{DecodeError, DecodingError};
+use crate::tiles::Rect;
 use crate::{J2kIdwtBand, J2kRect, J2kSingleDecompositionIdwtJob, J2kWaveletTransform, Result};
 
 fn bits(values: &[f32]) -> Vec<u32> {
@@ -40,9 +39,9 @@ fn assert_f32_bits_within_ulps(actual: &[f32], expected_bits: &[u32], max_ulps: 
 
 #[test]
 fn idwt_workspace_includes_shift_padding_for_degenerate_rectangles() {
-    let rect = IntRect::from_xywh(0, 0, 1, 7);
+    let rect = Rect::with_size(0, 0, 1, 7);
 
-    assert_eq!(idwt_buffer_size(rect).expect("bounded geometry"), (7, 16));
+    assert_eq!(level_buffer_sizes(rect).expect("bounded geometry"), (7, 16));
 }
 
 fn direct_job<'a>(
@@ -295,9 +294,8 @@ fn reversible_i64_filters_preserve_even_and_odd_goldens() {
         2_473_901_162_501,
     ];
     let mut even: Vec<i64> = (1..=16).collect();
-    let even_rect = IntRect::from_xywh(0, 0, 4, 4);
-    filter_horizontal_i64(&mut even, even_rect);
-    filter_vertical_i64(&mut even, even_rect);
+    let even_rect = Rect::with_size(0, 0, 4, 4);
+    filter_window_i64(&mut even, even_rect);
     assert_eq!(even.as_slice(), &EVEN_EXPECTED);
 
     let base = 1_i64 << 40;
@@ -318,22 +316,21 @@ fn reversible_i64_filters_preserve_even_and_odd_goldens() {
         -base + 14,
         base + 15,
     ];
-    let odd_rect = IntRect::from_xywh(0, 0, 5, 3);
-    filter_horizontal_i64(&mut odd, odd_rect);
-    filter_vertical_i64(&mut odd, odd_rect);
+    let odd_rect = Rect::with_size(0, 0, 5, 3);
+    filter_window_i64(&mut odd, odd_rect);
     assert_eq!(odd.as_slice(), &ODD_EXPECTED);
 }
 
 #[test]
 fn integer_roi_windows_match_full_lifting_at_absolute_origins() {
-    use super::super::build::{Decomposition, SubBand, SubBandType};
-    use super::super::decode::DecompositionStorage;
-    use super::interleave_i64::apply_level_i64;
-    use super::model::IDWTInputI64;
+    use super::super::build::{DecompositionLevelRecord, SubBandKind, SubBandRecord};
+    use super::super::decode::TileRecords;
+    use super::model::IntegerSubBandSamples;
+    use super::orchestrate::apply_level_i64;
 
     for (x0, y0) in [(0, 0), (1, 0), (0, 1), (3, 5)] {
         for (width, height) in [(1, 1), (1, 9), (9, 1), (17, 19), (65, 67)] {
-            let rect = IntRect::from_xywh(x0, y0, width, height);
+            let rect = Rect::with_size(x0, y0, width, height);
             let band_rects = super::banded::packed_band_rects(rect);
             let bands: [Vec<i64>; 4] = core::array::from_fn(|index| {
                 let band = band_rects[index];
@@ -343,31 +340,27 @@ fn integer_roi_windows_match_full_lifting_at_absolute_origins() {
                     1 << 40,
                 )
             });
-            let mut storage = DecompositionStorage::default();
+            let mut storage = TileRecords::default();
             for index in 0..3 {
                 let start = storage.coefficients_i64.len();
                 storage
                     .coefficients_i64
                     .extend_from_slice(&bands[index + 1]);
-                storage.sub_bands.push(SubBand {
-                    sub_band_type: [
-                        SubBandType::HighLow,
-                        SubBandType::LowHigh,
-                        SubBandType::HighHigh,
-                    ][index],
-                    rect: band_rects[index + 1],
-                    storage_rect: band_rects[index + 1],
+                storage.sub_bands.push(SubBandRecord {
+                    kind: [SubBandKind::HL, SubBandKind::LH, SubBandKind::HH][index],
+                    area: band_rects[index + 1],
+                    stored_area: band_rects[index + 1],
                     precincts: 0..0,
                     coefficients: start..storage.coefficients_i64.len(),
                 });
             }
-            let decomposition = Decomposition {
-                rect,
+            let decomposition = DecompositionLevelRecord {
+                combined_area: rect,
                 sub_bands: [0, 1, 2],
             };
             let mut full = Vec::new();
             apply_level_i64(
-                IDWTInputI64::from_output(&bands[0], band_rects[0]),
+                IntegerSubBandSamples::from_output(&bands[0], band_rects[0]),
                 &mut full,
                 &decomposition,
                 &storage,
@@ -380,9 +373,9 @@ fn integer_roi_windows_match_full_lifting_at_absolute_origins() {
             });
             for crop in [
                 rect,
-                IntRect::from_xywh(x0, y0, 1, 1),
-                IntRect::from_xywh(rect.x1 - 1, rect.y1 - 1, 1, 1),
-                IntRect::from_xywh(
+                Rect::with_size(x0, y0, 1, 1),
+                Rect::with_size(rect.x.end() - 1, rect.y.end() - 1, 1, 1),
+                Rect::with_size(
                     x0 + width / 3,
                     y0 + height / 3,
                     width.div_ceil(3),
@@ -399,15 +392,14 @@ fn integer_roi_windows_match_full_lifting_at_absolute_origins() {
                     &mut reconstructed,
                     window,
                 );
-                filter_horizontal_i64(&mut reconstructed, window);
-                filter_vertical_i64(&mut reconstructed, window);
-                let crop_samples = |samples: &[i64], source: IntRect| {
+                filter_window_i64(&mut reconstructed, window);
+                let crop_samples = |samples: &[i64], source: Rect| {
                     samples
                         .chunks_exact(source.width() as usize)
-                        .skip((crop.y0 - source.y0) as usize)
+                        .skip((crop.y.start() - source.y.start()) as usize)
                         .take(crop.height() as usize)
                         .flat_map(|row| {
-                            let start = (crop.x0 - source.x0) as usize;
+                            let start = (crop.x.start() - source.x.start()) as usize;
                             row[start..start + crop.width() as usize].iter().copied()
                         })
                         .collect::<Vec<_>>()
@@ -442,19 +434,23 @@ fn irreversible_97_nonzero_origin_roi_matches_scalar_reference_within_eight_ulps
     let hl = [6.5, -7.0, 8.25, -9.5];
     let lh = [10.0, -11.5, 12.75];
     let hh = [-13.0, 14.25];
-    let output_window = IntRect::from_ltrb(1, 0, 5, 3);
+    let output_window = Rect::spanning(1..5, 0..3);
     let mut output = vec![0.0; 12];
 
     interleave_samples_roi(
-        CoefficientSource::new(&ll, IntRect::from_ltrb(0, 0, 3, 2), 3),
-        CoefficientSource::new(&hl, IntRect::from_ltrb(0, 0, 2, 2), 2),
-        CoefficientSource::new(&lh, IntRect::from_ltrb(0, 0, 3, 1), 3),
-        CoefficientSource::new(&hh, IntRect::from_ltrb(0, 0, 2, 1), 2),
+        CoefficientSource::new(&ll, Rect::spanning(0..3, 0..2), 3),
+        CoefficientSource::new(&hl, Rect::spanning(0..2, 0..2), 2),
+        CoefficientSource::new(&lh, Rect::spanning(0..3, 0..1), 3),
+        CoefficientSource::new(&hh, Rect::spanning(0..2, 0..1), 2),
         &mut output,
         output_window,
     );
-    filter_horizontal(&mut output, output_window, WaveletTransform::Irreversible97);
-    filter_vertical(&mut output, output_window, WaveletTransform::Irreversible97);
+    filter_window(
+        &mut output,
+        output_window,
+        Transformation::Irreversible97,
+        j2k_codec_math::dwt::DWT97_INV_KAPPA_F32,
+    );
 
     assert_f32_bits_within_ulps(&output, &EXPECTED, 8);
 }
@@ -506,10 +502,10 @@ fn public_idwt_function_signatures_stay_stable() {
 /// integers for an unquantized 5/3 component, fractions for a 9/7 one and
 /// for a 5/3 one with scalar quantization (T.803 codes such streams, e.g.
 /// `p0_03` and `p0_15`), whose lifting floors fractional sums.
-const COEFFICIENT_KINDS: [(WaveletTransform, bool); 3] = [
-    (WaveletTransform::Reversible53, true),
-    (WaveletTransform::Reversible53, false),
-    (WaveletTransform::Irreversible97, false),
+const COEFFICIENT_KINDS: [(Transformation, bool); 3] = [
+    (Transformation::Reversible53, true),
+    (Transformation::Reversible53, false),
+    (Transformation::Irreversible97, false),
 ];
 
 /// Deterministic xorshift values: small integers, or sevenths of them.
@@ -555,7 +551,8 @@ fn pseudo_random_integers(count: usize, seed: u64, magnitude: i64) -> Vec<i64> {
     reason = "every value is below 2^23 in magnitude and exact in f32"
 )]
 fn reversible_53_lifting_terms_are_exact_floor_divisions() {
-    use super::filter_common::{floor_div_i64, reversible_53_predict, reversible_53_update};
+    use super::levels::{reversible_53_predict, reversible_53_update};
+    use crate::math::floor_div_i64;
 
     let mut values = vec![
         0,
@@ -601,7 +598,7 @@ fn reversible_53_lifting_terms_are_exact_floor_divisions() {
     reason = "the reference rounds the sum in f32 as the SIMD lanes do; f32::midpoint widens to f64"
 )]
 fn reversible_53_lifting_terms_floor_fractional_sums_like_the_simd_lanes() {
-    use super::filter_common::{reversible_53_predict, reversible_53_update};
+    use super::levels::{reversible_53_predict, reversible_53_update};
 
     let values = pseudo_random_coefficients(48, 13, false);
     for s in [0.0_f32, 2.5, -3.25, 1.0 / 7.0] {
@@ -653,14 +650,17 @@ fn reversible_53_f32_filters_match_the_exact_integer_reference() {
                 continue;
             }
             for (seed, magnitude) in [(1, 255), (2, 1 << 16), (3, 1 << 20)] {
-                let rect = IntRect::from_xywh(x0, y0, width, height);
+                let rect = Rect::with_size(x0, y0, width, height);
                 let count = (width * height) as usize;
                 let mut exact = pseudo_random_integers(count, seed, magnitude);
                 let mut samples: Vec<f32> = exact.iter().map(|&value| value as f32).collect();
-                filter_horizontal(&mut samples, rect, WaveletTransform::Reversible53);
-                filter_vertical(&mut samples, rect, WaveletTransform::Reversible53);
-                filter_horizontal_i64(&mut exact, rect);
-                filter_vertical_i64(&mut exact, rect);
+                filter_window(
+                    &mut samples,
+                    rect,
+                    Transformation::Reversible53,
+                    j2k_codec_math::dwt::DWT97_INV_KAPPA_F32,
+                );
+                filter_window_i64(&mut exact, rect);
                 let lifted: Vec<i64> = samples.iter().map(|&value| value as i64).collect();
                 assert_eq!(
                     lifted, exact,
@@ -678,13 +678,13 @@ fn reversible_53_f32_filters_match_the_exact_integer_reference() {
     reason = "one table-driven equivalence sweep; fixture band sizes fit u32"
 )]
 fn banded_2d_matches_plain_2d_bit_for_bit() {
-    use super::super::build::{Decomposition, SubBand, SubBandType};
-    use super::super::decode::DecompositionStorage;
+    use super::super::build::{DecompositionLevelRecord, SubBandKind, SubBandRecord};
+    use super::super::decode::TileRecords;
     #[cfg(feature = "parallel")]
     use super::banded::banded_scratch_elements_for_execution;
     use super::banded::{filter_2d_banded, use_banded};
     use super::direct::filter_2d;
-    use super::model::IDWTInput;
+    use super::model::SubBandSamples;
 
     #[cfg(feature = "parallel")]
     let pool = rayon::ThreadPoolBuilder::new()
@@ -721,15 +721,15 @@ fn banded_2d_matches_plain_2d_bit_for_bit() {
                 (1031, 133),
             ] {
                 assert!(use_banded(width as usize, height as usize));
-                let rect = IntRect::from_xywh(x0, y0, width, height);
-                let (u0, u1, v0, v1) = (rect.x0, rect.x1, rect.y0, rect.y1);
+                let rect = Rect::with_size(x0, y0, width, height);
+                let (u0, u1, v0, v1) = (rect.x.start(), rect.x.end(), rect.y.start(), rect.y.end());
                 let low_w = (u1.div_ceil(2) - u0.div_ceil(2)) as usize;
                 let high_w = (u1 / 2 - u0 / 2) as usize;
                 let low_h = (v1.div_ceil(2) - v0.div_ceil(2)) as usize;
                 let high_h = (v1 / 2 - v0 / 2) as usize;
                 seed += 1;
                 let ll = pseudo_random_coefficients(low_w * low_h, seed, integral);
-                let mut storage = DecompositionStorage::default();
+                let mut storage = TileRecords::default();
                 let mut start = 0;
                 for (index, len) in [high_w * low_h, low_w * high_h, high_w * high_h]
                     .into_iter()
@@ -737,28 +737,24 @@ fn banded_2d_matches_plain_2d_bit_for_bit() {
                 {
                     seed += 1;
                     storage
-                        .coefficients
+                        .coefficients_f32
                         .extend(pseudo_random_coefficients(len, seed, integral));
-                    storage.sub_bands.push(SubBand {
-                        sub_band_type: [
-                            SubBandType::HighLow,
-                            SubBandType::LowHigh,
-                            SubBandType::HighHigh,
-                        ][index],
-                        rect,
-                        storage_rect: rect,
+                    storage.sub_bands.push(SubBandRecord {
+                        kind: [SubBandKind::HL, SubBandKind::LH, SubBandKind::HH][index],
+                        area: rect,
+                        stored_area: rect,
                         precincts: 0..0,
                         coefficients: start..start + len,
                     });
                     start += len;
                 }
-                let decomposition = Decomposition {
+                let decomposition = DecompositionLevelRecord {
                     sub_bands: [0, 1, 2],
-                    rect,
+                    combined_area: rect,
                 };
-                let input = IDWTInput {
-                    rect: IntRect::from_xywh(0, 0, low_w as u32, low_h as u32),
-                    coefficients: &ll,
+                let input = SubBandSamples {
+                    area: Rect::with_size(0, 0, low_w as u32, low_h as u32),
+                    samples: &ll,
                 };
 
                 let mut plain = Vec::new();
@@ -789,9 +785,9 @@ fn banded_2d_matches_plain_2d_bit_for_bit() {
                 let packed = super::banded::packed_band_rects(rect);
                 let band_data = [
                     ll.as_slice(),
-                    &storage.coefficients[storage.sub_bands[0].coefficients.clone()],
-                    &storage.coefficients[storage.sub_bands[1].coefficients.clone()],
-                    &storage.coefficients[storage.sub_bands[2].coefficients.clone()],
+                    &storage.coefficients_f32[storage.sub_bands[0].coefficients.clone()],
+                    &storage.coefficients_f32[storage.sub_bands[1].coefficients.clone()],
+                    &storage.coefficients_f32[storage.sub_bands[2].coefficients.clone()],
                 ];
                 let job_band = |index: usize| band(J2kRect::from(packed[index]), band_data[index]);
                 let job = direct_job(
@@ -829,8 +825,12 @@ fn banded_2d_matches_plain_2d_bit_for_bit() {
                     &mut windowed,
                     rect,
                 );
-                filter_horizontal(&mut windowed, rect, transform);
-                filter_vertical(&mut windowed, rect, transform);
+                filter_window(
+                    &mut windowed,
+                    rect,
+                    transform,
+                    j2k_codec_math::dwt::DWT97_INV_KAPPA_F32,
+                );
                 let mut direct_standard = Vec::new();
                 apply_single_decomposition_idwt_job(job, &mut direct_standard)
                     .expect("direct standard level");
@@ -875,7 +875,7 @@ fn banded_2d_matches_plain_2d_bit_for_bit() {
 
 /// Sub-bands for the streamed IDWT, each stored in its own rectangle.
 struct StoredBands {
-    bands: Vec<(Vec<f32>, IntRect)>,
+    bands: Vec<(Vec<f32>, Rect)>,
 }
 
 impl super::lines::SubBandRows for StoredBands {
@@ -883,7 +883,7 @@ impl super::lines::SubBandRows for StoredBands {
         Ok(())
     }
 
-    fn samples(&self, sub_band: usize) -> (&[f32], IntRect, u32) {
+    fn samples(&self, sub_band: usize) -> (&[f32], Rect, u32) {
         let (samples, rect) = &self.bands[sub_band];
         (samples, *rect, rect.width())
     }
@@ -896,13 +896,11 @@ impl super::lines::SubBandRows for StoredBands {
     clippy::cast_possible_truncation,
     reason = "the fixture rectangles stay at small non-negative coordinates"
 )]
-fn adjusted(rect: IntRect, [left, top, right, bottom]: [i64; 4]) -> IntRect {
+fn adjusted(rect: Rect, [left, top, right, bottom]: [i64; 4]) -> Rect {
     let at = |value: u32, delta: i64| (i64::from(value) + delta).max(0) as u32;
-    IntRect::from_ltrb(
-        at(rect.x0, -left),
-        at(rect.y0, -top),
-        at(rect.x1, right).max(at(rect.x0, -left)),
-        at(rect.y1, bottom).max(at(rect.y0, -top)),
+    Rect::spanning(
+        at(rect.x.start(), -left)..at(rect.x.end(), right).max(at(rect.x.start(), -left)),
+        at(rect.y.start(), -top)..at(rect.y.end(), bottom).max(at(rect.y.start(), -top)),
     )
 }
 
@@ -912,9 +910,9 @@ fn adjusted(rect: IntRect, [left, top, right, bottom]: [i64; 4]) -> IntRect {
 fn streamed_rows_overwritten(
     rows: &mut StoredBands,
     sub_bands: &[[usize; 3]],
-    windows: &[IntRect],
-    transform: WaveletTransform,
-    copy: IntRect,
+    windows: &[Rect],
+    transform: Transformation,
+    copy: Rect,
 ) -> Vec<(u32, Vec<u32>)> {
     let mut ring = vec![
         f32::NAN;
@@ -946,7 +944,7 @@ impl super::lines::SubBandRows for LoggedBands<'_> {
         Ok(())
     }
 
-    fn samples(&self, sub_band: usize) -> (&[f32], IntRect, u32) {
+    fn samples(&self, sub_band: usize) -> (&[f32], Rect, u32) {
         let (samples, rect) = &self.bands.bands[sub_band];
         (samples, *rect, rect.width())
     }
@@ -963,13 +961,10 @@ fn rows_finished_in_place_ask_for_bands_as_final_rows_do() {
     use super::banded::packed_band_rects;
     use super::lines::{ring_samples, LineReconstruction};
 
-    for transform in [
-        WaveletTransform::Reversible53,
-        WaveletTransform::Irreversible97,
-    ] {
+    for transform in [Transformation::Reversible53, Transformation::Irreversible97] {
         for (x0, y0, width, height) in [(0, 0, 9, 7), (1, 1, 20, 13), (3, 2, 33, 21)] {
-            let first = IntRect::from_xywh(x0, y0, width, height);
-            let next = IntRect::from_xywh(2 * x0 + 1, 2 * y0, 2 * width - 1, 2 * height);
+            let first = Rect::with_size(x0, y0, width, height);
+            let next = Rect::with_size(2 * x0 + 1, 2 * y0, 2 * width - 1, 2 * height);
             let mut seed = 11_u64;
             let bands = StoredBands {
                 bands: packed_band_rects(first)
@@ -984,7 +979,10 @@ fn rows_finished_in_place_ask_for_bands_as_final_rows_do() {
             };
             let windows = [first, next];
             for (skipped, cut) in [(0, 0), (1, 0), (2, 1), (3, 2), (4, 3), (0, 5), (1, 6)] {
-                let copy = IntRect::from_ltrb(next.x0, next.y0 + skipped, next.x1, next.y1 - cut);
+                let copy = Rect::spanning(
+                    next.x.start()..next.x.end(),
+                    next.y.start() + skipped..next.y.end() - cut,
+                );
                 let order = |in_place: bool| {
                     let log = core::cell::RefCell::new(Vec::new());
                     let ring = ring_samples(windows, transform).expect("ring");
@@ -1010,7 +1008,7 @@ fn rows_finished_in_place_ask_for_bands_as_final_rows_do() {
                             log: &log,
                         })
                         .collect();
-                    for y in copy.y0..copy.y1 {
+                    for y in copy.y.start()..copy.y.end() {
                         if in_place {
                             for (line, source) in lines.iter_mut().zip(sources.iter_mut()) {
                                 line.finish_next_row(source).expect("final row");
@@ -1042,8 +1040,8 @@ fn rows_finished_in_place_ask_for_bands_as_final_rows_do() {
 /// The whole-window region IDWT of one level, as `roi::fill_level_roi` runs it.
 fn whole_window_level(
     sources: [CoefficientSource<'_>; 4],
-    window: IntRect,
-    transform: WaveletTransform,
+    window: Rect,
+    transform: Transformation,
 ) -> Vec<f32> {
     let mut output = vec![0.0; (window.width() * window.height()) as usize];
     interleave_samples_roi(
@@ -1054,8 +1052,12 @@ fn whole_window_level(
         &mut output,
         window,
     );
-    super::horizontal::filter_horizontal_codestream(&mut output, window, transform);
-    super::vertical::filter_vertical_codestream(&mut output, window, transform);
+    filter_window(
+        &mut output,
+        window,
+        transform,
+        super::OPENJPEG_NORMALIZED_HIGH_PASS_F32,
+    );
     output
 }
 
@@ -1107,7 +1109,7 @@ fn streamed_rows_match_the_whole_window_levels_bit_for_bit() {
                     let label = format!(
                         "{transform:?} integral={integral} origin=({x0},{y0}) size={width}x{height} clip={clip:?}"
                     );
-                    let window = IntRect::from_xywh(x0, y0, width, height);
+                    let window = Rect::with_size(x0, y0, width, height);
                     // A sub-band without code-blocks stores nothing and
                     // reads as zero: here HH, or LH with a clipped HL.
                     let empty = match clip {
@@ -1118,7 +1120,7 @@ fn streamed_rows_match_the_whole_window_levels_bit_for_bit() {
                     let mut bands = Vec::new();
                     for (index, rect) in packed_band_rects(window).into_iter().enumerate() {
                         let stored = if empty == Some(index) {
-                            IntRect::from_xywh(0, 0, 0, 0)
+                            Rect::default()
                         } else {
                             adjusted(rect, clip)
                         };
@@ -1151,7 +1153,7 @@ fn streamed_rows_match_the_whole_window_levels_bit_for_bit() {
                         &mut ring,
                         window,
                         &mut |y, samples| {
-                            let start = ((y - window.y0) * width) as usize;
+                            let start = ((y - window.y.start()) * width) as usize;
                             streamed[start..][..samples.len()].copy_from_slice(samples);
                             Ok(())
                         },
@@ -1170,7 +1172,7 @@ fn streamed_rows_match_the_whole_window_levels_bit_for_bit() {
                     );
                     assert_eq!(overwritten.len(), height as usize, "rows {label}");
                     for (y, row) in overwritten {
-                        let start = ((y - window.y0) * width) as usize;
+                        let start = ((y - window.y.start()) * width) as usize;
                         assert_eq!(
                             row,
                             bits(&expected[start..][..width as usize]),
@@ -1180,7 +1182,7 @@ fn streamed_rows_match_the_whole_window_levels_bit_for_bit() {
 
                     // A second level whose LL is the first level's window,
                     // clipped or grown the same way.
-                    let next = IntRect::from_xywh(2 * x0 + 1, 2 * y0, 2 * width - 3, 2 * height);
+                    let next = Rect::with_size(2 * x0 + 1, 2 * y0, 2 * width - 3, 2 * height);
                     let next_bands = packed_band_rects(next);
                     let first = adjusted(next_bands[0], clip);
                     if first.width() < 2 || first.height() < 2 {
@@ -1189,7 +1191,7 @@ fn streamed_rows_match_the_whole_window_levels_bit_for_bit() {
                     let stored = packed_band_rects(first)
                         .into_iter()
                         .chain(next_bands[1..].iter().map(|rect| adjusted(*rect, clip)));
-                    let levels: Vec<(Vec<f32>, IntRect)> = stored
+                    let levels: Vec<(Vec<f32>, Rect)> = stored
                         .map(|rect| {
                             seed += 1;
                             let len = (rect.width() * rect.height()) as usize;
@@ -1232,15 +1234,17 @@ fn streamed_rows_match_the_whole_window_levels_bit_for_bit() {
                         &mut ring,
                         copy,
                         &mut |y, samples| {
-                            let start = ((y - next.y0) * next.width() + copy.x0 - next.x0) as usize;
+                            let start = ((y - next.y.start()) * next.width() + copy.x.start()
+                                - next.x.start()) as usize;
                             streamed[start..][..samples.len()].copy_from_slice(samples);
                             Ok(())
                         },
                         &mut output_samples,
                     )
                     .expect("streamed levels");
-                    for y in copy.y0..copy.y1 {
-                        let start = ((y - next.y0) * next.width() + copy.x0 - next.x0) as usize;
+                    for y in copy.y.start()..copy.y.end() {
+                        let start = ((y - next.y.start()) * next.width() + copy.x.start()
+                            - next.x.start()) as usize;
                         let range = start..start + copy.width() as usize;
                         assert_eq!(
                             bits(&streamed[range.clone()]),
@@ -1257,7 +1261,8 @@ fn streamed_rows_match_the_whole_window_levels_bit_for_bit() {
                     );
                     assert_eq!(overwritten.len(), copy.height() as usize, "rows {label}");
                     for (y, row) in overwritten {
-                        let start = ((y - next.y0) * next.width() + copy.x0 - next.x0) as usize;
+                        let start = ((y - next.y.start()) * next.width() + copy.x.start()
+                            - next.x.start()) as usize;
                         assert_eq!(
                             row,
                             bits(&expected[start..][..copy.width() as usize]),
@@ -1280,14 +1285,14 @@ fn wide_empty_band_rows_match_the_whole_window_level_bit_for_bit() {
 
     for (transform, integral) in COEFFICIENT_KINDS {
         for (x0, empty) in [(0, 3), (1, 2), (1, 3)] {
-            let window = IntRect::from_xywh(x0, 2, 16_400, 6);
+            let window = Rect::with_size(x0, 2, 16_400, 6);
             let mut seed = 31_u64;
-            let bands: Vec<(Vec<f32>, IntRect)> = super::banded::packed_band_rects(window)
+            let bands: Vec<(Vec<f32>, Rect)> = super::banded::packed_band_rects(window)
                 .into_iter()
                 .enumerate()
                 .map(|(index, rect)| {
                     let stored = if index == empty {
-                        IntRect::from_xywh(0, 0, 0, 0)
+                        Rect::default()
                     } else {
                         rect
                     };
@@ -1314,7 +1319,7 @@ fn wide_empty_band_rows_match_the_whole_window_level_bit_for_bit() {
                 &mut ring,
                 window,
                 &mut |y, samples| {
-                    let start = ((y - window.y0) * window.width()) as usize;
+                    let start = ((y - window.y.start()) * window.width()) as usize;
                     streamed[start..][..samples.len()].copy_from_slice(samples);
                     Ok(())
                 },

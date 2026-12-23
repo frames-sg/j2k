@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::progression::read_component_index;
-use super::{component_index_bytes, PpmMarkerData, RgnMarkerData};
-use crate::error::{MarkerError, Result};
-use crate::reader::BitReader;
+use super::markers;
+use super::read::read_segment;
+use super::PpmPayload;
+use crate::error::{DecodingError, MarkerError, Result};
+use crate::headers::segments::{Ppm, Rgn, Uninterpreted};
+use crate::reader::BitCursor;
 
 mod packet_lengths;
 
@@ -14,72 +16,32 @@ pub(super) use packet_lengths::{
     count_plm_packet_lengths, plm_segment, visit_plm_packet_lengths, PlmSegment,
 };
 
-/// COM Marker (A.9.2).
-pub(super) fn com_marker(reader: &mut BitReader<'_>) -> Option<()> {
-    skip_marker_segment(reader)
-}
-
-/// TLM marker (A.7.1).
-pub(super) fn tlm_marker(reader: &mut BitReader<'_>) -> Option<()> {
-    skip_marker_segment(reader)
-}
-
-/// PPM marker (A.7.4).
-pub(super) fn ppm_marker<'a>(reader: &mut BitReader<'a>) -> Result<PpmMarkerData<'a>> {
-    let length_offset = reader.offset();
-    let segment_len = reader
-        .read_u16()
-        .and_then(|length| length.checked_sub(2))
-        .ok_or(MarkerError::ParseFailure("PPM"))? as usize;
-    let ppm_data = reader
-        .read_bytes(segment_len)
-        .ok_or(MarkerError::ParseFailure("PPM"))?;
-    let sequence_idx = ppm_data
-        .first()
-        .copied()
-        .ok_or(MarkerError::ParseFailure("PPM"))?;
-
-    Ok(PpmMarkerData {
+/// Read PPM (A.7.4).
+pub(super) fn ppm_marker<'a>(reader: &mut BitCursor<'a>) -> Result<PpmPayload<'a>> {
+    let length_offset = reader.byte_position();
+    let ppm = read_segment(reader, Ppm::parse)?;
+    Ok(PpmPayload {
         length_offset,
-        sequence_idx,
-        data: &ppm_data[1..],
+        index: ppm.index,
+        bytes: ppm.data,
     })
 }
 
-/// RGN marker (A.6.3).
-pub(crate) fn rgn_marker(reader: &mut BitReader<'_>, csiz: u16) -> Option<RgnMarkerData> {
-    let length = reader.read_u16()?;
-    if length != 4 + component_index_bytes(csiz) {
-        return None;
+/// Read RGN (A.6.3) of an image with `csiz` components.
+pub(crate) fn rgn_marker(reader: &mut BitCursor<'_>, csiz: u16) -> Result<Rgn> {
+    let rgn = read_segment(reader, |bytes| Rgn::parse(bytes, csiz))?;
+    if rgn.style != 0 {
+        return Err(DecodingError::UnsupportedFeature("explicit ROI coding").into());
     }
-
-    let component_index = read_component_index(reader, csiz)?;
-    if component_index >= csiz {
-        return None;
-    }
-
-    let style = reader.read_byte()?;
-    let shift = reader.read_byte()?;
-
-    Some(RgnMarkerData {
-        component_index,
-        style,
-        shift,
-    })
+    Ok(rgn)
 }
 
-/// CRG marker (A.6.2).
-pub(crate) fn crg_marker(reader: &mut BitReader<'_>, csiz: u16) -> Option<()> {
-    let length = reader.read_u16()?;
-    let payload_length = usize::from(csiz).checked_mul(4)?;
-    if usize::from(length) != payload_length.checked_add(2)? {
-        return None;
+/// Pass over the segment of `marker`, which says nothing a decode needs.
+pub(crate) fn skip_marker_segment(reader: &mut BitCursor<'_>, marker: u8) -> Result<()> {
+    match marker_segment_payload(reader) {
+        Some(_) => Ok(()),
+        None => Err(MarkerError::ParseFailure(markers::name(marker)).into()),
     }
-    reader.skip_bytes(payload_length)
-}
-
-pub(crate) fn skip_marker_segment(reader: &mut BitReader<'_>) -> Option<()> {
-    marker_segment_payload(reader).map(|_| ())
 }
 
 /// The marker segment at `reader`, from its length field to the end its
@@ -88,23 +50,25 @@ pub(crate) fn skip_marker_segment(reader: &mut BitReader<'_>) -> Option<()> {
 /// returned reader fails when they run past `L`, and does not see the bytes
 /// after the segment. Bytes after the fields, inside `L`, are left unread.
 pub(crate) fn declared_segment<'a>(
-    reader: &mut BitReader<'a>,
+    reader: &mut BitCursor<'a>,
     marker: &'static str,
-) -> Result<BitReader<'a>> {
+) -> Result<BitCursor<'a>> {
     let length = reader
         .peek_bytes(2)
         .map(|length| usize::from(u16::from_be_bytes([length[0], length[1]])))
         .filter(|&length| length >= 2)
         .ok_or(MarkerError::ParseFailure(marker))?;
     let segment = reader
-        .read_bytes(length)
+        .take_bytes(length)
         .ok_or(MarkerError::ParseFailure(marker))?;
-    Ok(reader.child(segment))
+    Ok(reader.over_other_bytes(segment))
 }
 
-pub(crate) fn marker_segment_payload<'a>(reader: &mut BitReader<'a>) -> Option<&'a [u8]> {
-    let length = reader.read_u16()?.checked_sub(2)?;
-    reader.read_bytes(length as usize)
+/// The contents of the segment whose length field `reader` stands on.
+pub(crate) fn marker_segment_payload<'a>(reader: &mut BitCursor<'a>) -> Option<&'a [u8]> {
+    read_segment(reader, Uninterpreted::parse)
+        .ok()
+        .map(|segment| segment.contents)
 }
 
 #[cfg(test)]
@@ -114,12 +78,12 @@ mod tests {
     #[test]
     fn ppm_retains_payload_for_cross_marker_accumulation() {
         let data = [0, 7, 3, 0, 0, 1, 0];
-        let mut reader = BitReader::new(&data);
+        let mut reader = BitCursor::new(&data);
 
         let marker = ppm_marker(&mut reader).expect("valid PPM marker segment");
 
-        assert_eq!(marker.sequence_idx, 3);
-        assert_eq!(marker.data, [0, 0, 1, 0]);
-        assert_eq!(reader.offset(), data.len());
+        assert_eq!(marker.index, 3);
+        assert_eq!(marker.bytes, [0, 0, 1, 0]);
+        assert_eq!(reader.byte_position(), data.len());
     }
 }

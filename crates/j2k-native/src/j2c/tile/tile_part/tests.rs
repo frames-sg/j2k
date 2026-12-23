@@ -3,37 +3,35 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::{Header, Tile, TileMetadataBudget};
+use super::{MainHeader, TileMetadataBudget, TileToDecode};
+use crate::headers::segments::CodingStyle;
 use crate::j2c::codestream::{
-    CodeBlockStyle, CodingStyleComponent, CodingStyleDefault, CodingStyleFlags,
-    CodingStyleParameters, ComponentInfo, ComponentSizeInfo, ProgressionOrder, QuantizationInfo,
-    QuantizationStyle, SizeData, StepSize, WaveletTransform,
+    CodeBlockStyle, CodingDefaults, ComponentCoding, ComponentParameters, ComponentQuantization,
+    ImageAndTileGrid, ProgressionOrder, QuantizationStyle, SizComponent, StepSize, Transformation,
+    WaveletAndBlockParameters,
 };
+use crate::measures::{Dimensions, GridDivisor, Position, SizeExponents};
 
-pub(super) fn header() -> Header<'static> {
-    let size_info = ComponentSizeInfo {
-        precision: 8,
-        signed: false,
-        horizontal_resolution: 1,
-        vertical_resolution: 1,
-    };
-    let parameters = || CodingStyleParameters {
-        num_decomposition_levels: 0,
-        num_resolution_levels: 1,
-        code_block_width: 6,
-        code_block_height: 6,
+pub(super) fn header() -> MainHeader<'static> {
+    let size_info = SizComponent::of(8, false, (1, 1));
+    let parameters = || WaveletAndBlockParameters {
+        decomposition_levels: 0,
+        code_block_exponents: SizeExponents {
+            width: 6,
+            height: 6,
+        },
         code_block_style: CodeBlockStyle::default(),
-        transformation: WaveletTransform::Reversible53,
+        transformation: Transformation::Reversible53,
         precinct_exponents: vec![(15, 15)],
     };
-    let component = ComponentInfo {
-        size_info,
-        coding_style: CodingStyleComponent {
-            flags: CodingStyleFlags::default(),
+    let component = ComponentParameters {
+        siz: size_info,
+        coding: ComponentCoding {
+            style: CodingStyle::default(),
             parameters: parameters(),
         },
-        quantization_info: QuantizationInfo {
-            quantization_style: QuantizationStyle::NoQuantization,
+        quantization: ComponentQuantization {
+            style: QuantizationStyle::None,
             guard_bits: 2,
             step_sizes: vec![StepSize {
                 mantissa: 0,
@@ -43,54 +41,60 @@ pub(super) fn header() -> Header<'static> {
         roi_shift: 0,
     };
 
-    Header {
-        size_data: SizeData {
-            decoder_capabilities: 0,
-            reference_grid_width: 1,
-            reference_grid_height: 1,
-            image_area_x_offset: 0,
-            image_area_y_offset: 0,
-            tile_width: 1,
-            tile_height: 1,
-            tile_x_offset: 0,
-            tile_y_offset: 0,
-            component_sizes: vec![size_info],
-            x_shrink_factor: 1,
-            y_shrink_factor: 1,
-            x_resolution_shrink_factor: 1,
-            y_resolution_shrink_factor: 1,
+    MainHeader {
+        grid: ImageAndTileGrid {
+            capabilities: 0,
+            reference_grid: Dimensions {
+                width: 1,
+                height: 1,
+            },
+            image_offset: Position { x: 0, y: 0 },
+            tile_size: Dimensions {
+                width: 1,
+                height: 1,
+            },
+            first_tile_offset: Position { x: 0, y: 0 },
+            components: vec![size_info],
+            shared_separation: GridDivisor {
+                columns: 1,
+                rows: 1,
+            },
+            resolution_divisor: GridDivisor {
+                columns: 1,
+                rows: 1,
+            },
         },
-        global_coding_style: CodingStyleDefault {
-            progression_order: ProgressionOrder::LayerResolutionComponentPosition,
-            num_layers: 1,
-            mct: false,
-            component_parameters: CodingStyleComponent {
-                flags: CodingStyleFlags::default(),
+        coding_defaults: CodingDefaults {
+            progression_order: ProgressionOrder::Lrcp,
+            layer_count: 1,
+            multiple_component_transformation: false,
+            component_coding: ComponentCoding {
+                style: CodingStyle::default(),
                 parameters: parameters(),
             },
         },
-        component_infos: vec![component],
+        components: vec![component],
         progression_changes: Vec::new(),
-        plm_packet_lengths: Vec::new(),
-        ppm_packets: Vec::new(),
-        skipped_resolution_levels: 0,
-        planning_tiles: None,
-        htj2k: false,
-        strict: true,
-        partial: false,
+        packet_lengths: Vec::new(),
+        ppm_headers: Vec::new(),
+        omitted_resolutions: 0,
+        parsed_tiles: None,
+        high_throughput: false,
+        damage_is_error: true,
+        truncation_allowed: false,
     }
 }
 
 pub(super) fn inherited_tile_state<'a>(
-    header: &'a Header<'a>,
-) -> (Vec<Tile<'a>>, TileMetadataBudget, usize) {
-    let mut budget = TileMetadataBudget::for_image(header, 0).expect("tile budget");
+    main_header: &'a MainHeader<'a>,
+) -> (Vec<TileToDecode<'a>>, TileMetadataBudget, usize) {
+    let mut budget = TileMetadataBudget::for_image(main_header, 0).expect("tile budget");
     let mut tiles = Vec::new();
     budget
         .try_reserve_retained(&mut tiles, 1)
         .expect("outer tile owner");
-    tiles.push(Tile::new(0, header));
-    super::super::metadata::inherit_tile_metadata(&mut tiles[0], header, &mut budget)
+    tiles.push(TileToDecode::new(0, main_header).expect("first tile"));
+    super::super::metadata::inherit_tile_metadata(&mut tiles[0], main_header, &mut budget)
         .expect("inherited tile metadata");
     let retained_before = budget.retained_bytes();
     (tiles, budget, retained_before)

@@ -6,8 +6,8 @@ use super::super::rate_control::classic_rate_target_tolerance;
 use super::super::tier1_allocation::{prepared_packets_ownership, Tier1PhaseTracker};
 use super::super::{
     J2kEncodeStageAccelerator, J2kPacketizationPacketDescriptor, LayeredPreparedPacket,
-    NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession,
-    PreparedResolutionPacket, ResolutionPacket, Vec,
+    NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession, PacketContents,
+    PreparedResolutionPacket, Vec,
 };
 
 mod assignment;
@@ -26,15 +26,15 @@ mod tests;
 
 pub(in crate::j2c::encode) fn encode_prepared_resolution_packets_layered_for_session(
     prepared_packets: Vec<PreparedResolutionPacket>,
-    num_layers: u8,
+    layer_count: u8,
     quality_layer_byte_targets: &[u64],
     session: &NativeEncodeSession<'_>,
     retained_base_bytes: usize,
     accelerator: &mut impl J2kEncodeStageAccelerator,
-) -> NativeEncodePipelineResult<(Vec<ResolutionPacket>, Vec<J2kPacketizationPacketDescriptor>)> {
+) -> NativeEncodePipelineResult<(Vec<PacketContents>, Vec<J2kPacketizationPacketDescriptor>)> {
     encode_prepared_resolution_packets_layered_accounted(
         prepared_packets,
-        num_layers,
+        layer_count,
         quality_layer_byte_targets,
         session,
         retained_base_bytes,
@@ -44,7 +44,7 @@ pub(in crate::j2c::encode) fn encode_prepared_resolution_packets_layered_for_ses
 }
 
 struct LayeredEncodeOutcome {
-    packets: Vec<ResolutionPacket>,
+    packets: Vec<PacketContents>,
     descriptors: Vec<J2kPacketizationPacketDescriptor>,
     #[cfg(test)]
     peak_phase_bytes: usize,
@@ -93,7 +93,7 @@ fn encode_prepared_resolution_packets_layered_accounted(
             &mut layered_packets,
             &mut rate_control,
             LayeredPacketContext {
-                num_layers,
+                layer_count: num_layers,
                 quality_layer_byte_targets,
                 source_bytes,
                 session,

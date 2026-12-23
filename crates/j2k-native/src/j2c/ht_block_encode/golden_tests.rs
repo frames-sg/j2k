@@ -2,7 +2,10 @@
 
 use alloc::vec::Vec;
 
-use super::{collect_encode_distribution, encode_code_block_with_passes};
+use super::{
+    collect_encode_distribution, try_encode_code_block_with_passes, MAGNITUDE_TOO_LARGE,
+    TOO_MANY_BITPLANES,
+};
 use crate::HtCleanupEncodeDistribution;
 
 #[derive(Clone, Copy)]
@@ -23,28 +26,28 @@ fn assert_encoded_block(
     passes: u8,
     expected: ExpectedBlock<'_>,
 ) {
-    let encoded = encode_code_block_with_passes(coefficients, width, height, bitplanes, passes)
+    let encoded = try_encode_code_block_with_passes(coefficients, width, height, bitplanes, passes)
         .expect("encode golden block");
 
-    assert_eq!(encoded.data, expected.data, "{name} bytes");
+    assert_eq!(encoded.bytes, expected.data, "{name} bytes");
     assert_eq!(
-        encoded.num_coding_passes, expected.coding_passes,
+        encoded.pass_count, expected.coding_passes,
         "{name} coding passes"
     );
     assert_eq!(
-        encoded.num_zero_bitplanes, expected.missing_bitplanes,
+        encoded.zero_bit_planes, expected.missing_bitplanes,
         "{name} missing bitplanes"
     );
     assert_eq!(
-        encoded.ht_cleanup_length, expected.cleanup_length,
+        encoded.ht_lengths.cleanup, expected.cleanup_length,
         "{name} cleanup length"
     );
     assert_eq!(
-        encoded.ht_refinement_length, expected.refinement_length,
+        encoded.ht_lengths.refinement, expected.refinement_length,
         "{name} refinement length"
     );
     assert_eq!(
-        encoded.data.len(),
+        encoded.bytes.len(),
         expected.cleanup_length as usize + expected.refinement_length as usize,
         "{name} segment boundary"
     );
@@ -216,16 +219,16 @@ fn sparse_cleanup_bytes_are_exact() {
                 }
             })
             .collect::<Vec<_>>();
-        let encoded = encode_code_block_with_passes(&coefficients, width, height, 8, 1)
+        let encoded = try_encode_code_block_with_passes(&coefficients, width, height, 8, 1)
             .expect("encode sparse block");
         let hash = encoded
-            .data
+            .bytes
             .iter()
             .fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
                 hash_u64(hash, u64::from(byte))
             });
         assert_eq!(
-            (encoded.data.len(), hash),
+            (encoded.bytes.len(), hash),
             expected,
             "{width}x{height}, one sample in {every}"
         );
@@ -290,39 +293,27 @@ fn representative_cleanup_distribution_is_exact() {
 }
 
 #[test]
-fn validation_error_text_and_empty_block_result_remain_exact() {
-    assert_eq!(
-        encode_code_block_with_passes(&[1], 1, 1, 32, 1).unwrap_err(),
-        "HTJ2K scalar encoder currently supports 0..=31 bitplanes"
-    );
-    assert_eq!(
-        encode_code_block_with_passes(&[1], 1, 1, 0, 1).unwrap_err(),
-        "HTJ2K block magnitude exceeds configured bitplane count"
-    );
-    for passes in [0, 4] {
-        let Err(error) = encode_code_block_with_passes(&[1], 1, 1, 5, passes) else {
-            panic!("invalid pass count must fail");
-        };
-        assert_eq!(
-            error,
-            "HTJ2K scalar encoder currently supports cleanup, sigprop, and one magref refinement pass"
-        );
-    }
-    let Err(error) = encode_code_block_with_passes(&[64], 1, 1, 5, 1) else {
-        panic!("oversized magnitude must fail");
+fn invalid_requests_are_errors_and_zeros_make_empty_blocks() {
+    let error = |sample, bitplanes, passes| {
+        try_encode_code_block_with_passes(&[sample], 1, 1, bitplanes, passes).unwrap_err()
     };
-    assert_eq!(
-        error,
-        "HTJ2K block magnitude exceeds configured bitplane count"
-    );
+    assert_eq!(error(1, 32, 1), TOO_MANY_BITPLANES);
+    assert_eq!(error(1, 0, 1), MAGNITUDE_TOO_LARGE);
+    assert_eq!(error(64, 5, 1), MAGNITUDE_TOO_LARGE);
+    for passes in [0, 4] {
+        assert!(matches!(
+            error(1, 5, passes),
+            crate::EncodeError::InvalidInput { .. }
+        ));
+    }
 
     for (bitplanes, passes) in [(0, 1), (8, 3)] {
-        let encoded = encode_code_block_with_passes(&[0; 9], 3, 3, bitplanes, passes)
+        let encoded = try_encode_code_block_with_passes(&[0; 9], 3, 3, bitplanes, passes)
             .expect("all-zero block is valid");
-        assert_eq!(encoded.data, [] as [u8; 0]);
-        assert_eq!(encoded.num_coding_passes, 0);
-        assert_eq!(encoded.num_zero_bitplanes, bitplanes);
-        assert_eq!(encoded.ht_cleanup_length, 0);
-        assert_eq!(encoded.ht_refinement_length, 0);
+        assert_eq!(encoded.bytes, [] as [u8; 0]);
+        assert_eq!(encoded.pass_count, 0);
+        assert_eq!(encoded.zero_bit_planes, bitplanes);
+        assert_eq!(encoded.ht_lengths.cleanup, 0);
+        assert_eq!(encoded.ht_lengths.refinement, 0);
     }
 }
