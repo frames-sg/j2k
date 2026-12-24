@@ -77,6 +77,10 @@ pub(crate) fn four<S: Simd>(simd: S, planes: [&[f32]; 4], out: &mut [u8]) {
 }
 
 /// Eight pixels of [`pack_3`](crate::color::convert::pack_3), for a loop that computes them.
+#[cfg_attr(
+    not(any(test, target_arch = "aarch64", target_arch = "x86_64")),
+    expect(dead_code, reason = "only these targets have such a loop")
+)]
 #[inline(always)]
 pub(crate) fn pack_3_block<S: Simd>(simd: S, planes: [f32x8<S>; 3], out: &mut [u8; 24]) {
     if X86 {

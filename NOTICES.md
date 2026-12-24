@@ -1,16 +1,6 @@
 # Notices
 
-Portions of the native JPEG 2000 engine were originally imported from
-dicom-toolkit-jpeg2000 0.5.0, a Hayro-derived implementation. The code has
-since been written anew from the ITU-T standards; what is still the same is
-part of the public interface, such as names of types and their fields. Some
-functions of the CUDA and Metal kernels, mainly in HTJ2K block coding, are
-still translations of the imported CPU code.
-Applicable upstream copyright and license notices are retained; Hayro's license
-texts are `LICENSE-MIT.Hayro` and `LICENSE-APACHE.Hayro` in
-`crates/j2k-native/`.
-
-The following standards and implementations were also used for derived code,
+The following standards and implementations were used for derived code,
 design, verification, generated tables, or small test/data assets as noted. This file
 records source and asset provenance; it does not make a legal-compliance
 determination.
@@ -20,6 +10,12 @@ determination.
   guidelines.* Primary reference for all SOF variants (baseline, extended
   sequential, progressive, lossless Annex H), marker semantics, Huffman coding,
   and color transform behavior.
+
+- **ITU-T Recommendations T.800, T.801 and T.814** (ISO/IEC 15444-1, -2 and
+  -15) — *JPEG 2000 image coding system: core coding system, extensions, and
+  high-throughput JPEG 2000.* Primary references for the codec engine in
+  `crates/j2k-native`, the CUDA and Metal kernels, and the wavelets of
+  `crates/j2k-transcode`. The code tables of HTJ2K are those of T.814 Annex C.
 
 - **libjpeg-turbo** <https://libjpeg-turbo.org/> — Reference implementation
   used as an oracle for parity verification. Expected outputs in

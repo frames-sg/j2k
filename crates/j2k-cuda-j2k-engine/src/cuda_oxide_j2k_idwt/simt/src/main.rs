@@ -157,19 +157,20 @@ fn source_get(source: *const f32, rect: CudaJ2kRect, x: u32, y: u32) -> f32 {
 }
 
 #[inline(always)]
-fn pse_left(idx: u32, offset: u32) -> u32 {
+fn left_neighbor(idx: u32, offset: u32) -> u32 {
     idx.abs_diff(offset)
 }
 
+/// Index of the sample `offset` to the right of `index` on a line of `length` samples, with
+/// whole-sample symmetric extension at the end (T.800 F.3.7). Needs `index < length`,
+/// `offset < length` and `length >= 2`.
+///
+/// Counted from the last sample, going past it by some steps is the same as stopping that
+/// many steps before it. No sum in here can be greater than `length`.
 #[inline(always)]
-fn pse_right(idx: u32, offset: u32, length: u32) -> u32 {
-    let new_idx = idx + offset;
-    if new_idx >= length {
-        let overshoot = new_idx - length;
-        length - 2 - overshoot
-    } else {
-        new_idx
-    }
+fn right_neighbor(index: u32, offset: u32, length: u32) -> u32 {
+    let last = length - 1;
+    last - (last - index).abs_diff(offset)
 }
 
 #[inline(always)]
@@ -196,8 +197,8 @@ fn lone_high_pass_sample(sample: f32, irreversible: bool) -> f32 {
 #[inline(always)]
 fn filter_step_horizontal_53(scanline: *mut f32, width: u32, first: u32, update_even: bool) {
     if first == 0 {
-        let left = pse_left(0, 1);
-        let right = pse_right(0, 1, width);
+        let left = left_neighbor(0, 1);
+        let right = right_neighbor(0, 1, width);
         let sample = load_f32(scanline.cast_const(), 0);
         let left_sample = load_f32(scanline.cast_const(), left);
         let right_sample = load_f32(scanline.cast_const(), right);
@@ -223,8 +224,8 @@ fn filter_step_horizontal_53(scanline: *mut f32, width: u32, first: u32, update_
 
     if width > 1 && ((width - 1) & 1) == first {
         let last = width - 1;
-        let left = pse_left(last, 1);
-        let right = pse_right(last, 1, width);
+        let left = left_neighbor(last, 1);
+        let right = right_neighbor(last, 1, width);
         let sample = load_f32(scanline.cast_const(), last);
         let left_sample = load_f32(scanline.cast_const(), left);
         let right_sample = load_f32(scanline.cast_const(), right);
@@ -239,8 +240,8 @@ fn filter_step_horizontal_53(scanline: *mut f32, width: u32, first: u32, update_
 #[inline(always)]
 fn filter_step_horizontal_97(scanline: *mut f32, width: u32, first: u32, coefficient: f32) {
     if first == 0 {
-        let left = pse_left(0, 1);
-        let right = pse_right(0, 1, width);
+        let left = left_neighbor(0, 1);
+        let right = right_neighbor(0, 1, width);
         let sample = load_f32(scanline.cast_const(), 0);
         let left_sample = load_f32(scanline.cast_const(), left);
         let right_sample = load_f32(scanline.cast_const(), right);
@@ -266,8 +267,8 @@ fn filter_step_horizontal_97(scanline: *mut f32, width: u32, first: u32, coeffic
 
     if width > 1 && ((width - 1) & 1) == first {
         let last = width - 1;
-        let left = pse_left(last, 1);
-        let right = pse_right(last, 1, width);
+        let left = left_neighbor(last, 1);
+        let right = right_neighbor(last, 1, width);
         let sample = load_f32(scanline.cast_const(), last);
         let left_sample = load_f32(scanline.cast_const(), left);
         let right_sample = load_f32(scanline.cast_const(), right);
@@ -346,8 +347,8 @@ fn filter_step_vertical_53_column(
 ) {
     let mut row = first;
     while row < height {
-        let row_above = pse_left(row, 1);
-        let row_below = pse_right(row, 1, height);
+        let row_above = left_neighbor(row, 1);
+        let row_below = right_neighbor(row, 1, height);
         let idx = row * width + col;
         let sample = load_f32(output.cast_const(), idx);
         let above = load_f32(output.cast_const(), row_above * width + col);
@@ -372,8 +373,8 @@ fn filter_step_vertical_97_column(
 ) {
     let mut row = first;
     while row < height {
-        let row_above = pse_left(row, 1);
-        let row_below = pse_right(row, 1, height);
+        let row_above = left_neighbor(row, 1);
+        let row_below = right_neighbor(row, 1, height);
         let idx = row * width + col;
         let sample = load_f32(output.cast_const(), idx);
         let above = load_f32(output.cast_const(), row_above * width + col);
@@ -546,8 +547,8 @@ fn filter_shared_53_step(line: SharedLine, index: u32, len: u32, first: u32, upd
         return;
     }
 
-    let left = pse_left(index, 1);
-    let right = pse_right(index, 1, len);
+    let left = left_neighbor(index, 1);
+    let right = right_neighbor(index, 1, len);
     line.store(
         index,
         lift_53_sample(
@@ -638,8 +639,8 @@ fn filter_shared_97_step(line: SharedLine, index: u32, len: u32, first: u32, coe
         return;
     }
 
-    let left = pse_left(index, 1);
-    let right = pse_right(index, 1, len);
+    let left = left_neighbor(index, 1);
+    let right = right_neighbor(index, 1, len);
     line.store(
         index,
         fused_mul_add_f32(

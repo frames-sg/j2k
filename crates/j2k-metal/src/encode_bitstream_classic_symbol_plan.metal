@@ -893,7 +893,7 @@ inline void j2k_plan_classic_tier1_symbols_bypass_u16_32_impl(
     counters.coding_passes = total_passes;
     uint current_segment_idx = 0xFFFFFFFFu;
     for (uint coding_pass = 0u; coding_pass < total_passes; ++coding_pass) {
-        const uint segment_idx = j2k_classic_bypass_segment_idx(coding_pass);
+        const uint segment_idx = j2k_bypass_segment(coding_pass);
         if (current_segment_idx != segment_idx) {
             current_segment_idx = segment_idx;
             counters.segment_count += 1u;
@@ -942,7 +942,7 @@ inline void j2k_plan_classic_tier1_passes_bypass_u16_32_impl(
     uint current_segment_idx = 0xFFFFFFFFu;
     for (uint coding_pass = 0u; coding_pass < total_passes; ++coding_pass) {
         emitter.current_pass = coding_pass;
-        const uint segment_idx = j2k_classic_bypass_segment_idx(coding_pass);
+        const uint segment_idx = j2k_bypass_segment(coding_pass);
         if (current_segment_idx != segment_idx) {
             current_segment_idx = segment_idx;
             emitter.counters.segment_count += 1u;
@@ -1007,7 +1007,7 @@ inline void j2k_record_classic_bypass_tokens(
     bool have_segment = false;
     for (uint coding_pass = 0u; coding_pass < total_passes; ++coding_pass) {
         const uint pass_type = coding_pass % 3u;
-        const uint segment_idx = j2k_classic_bypass_segment_idx(coding_pass);
+        const uint segment_idx = j2k_bypass_segment(coding_pass);
         const bool use_arithmetic = coding_pass <= 9u || pass_type == 0u;
         if (!have_segment || current_segment_idx != segment_idx) {
             if (have_segment) {
@@ -1167,7 +1167,7 @@ inline void j2k_profile_classic_tier1_raw_pack_bypass_u16_32_impl(
             const uint segment_idx =
                 (params.style_flags & J2K_CLASSIC_STYLE_TERMINATION_ON_EACH_PASS) != 0u
                     ? coding_pass
-                    : j2k_classic_bypass_segment_idx(coding_pass);
+                    : j2k_bypass_segment(coding_pass);
             if (!have_raw_segment || current_raw_segment_idx != segment_idx) {
                 if (have_raw_segment) {
                    j2k_raw_writer_finish(raw_writer);
@@ -1308,7 +1308,7 @@ inline void j2k_profile_classic_tier1_arithmetic_pack_bypass_u16_32_impl(
         const bool use_arithmetic = coding_pass <= 9u || pass_type == 0u;
 
         if (use_arithmetic) {
-            const uint segment_idx = j2k_classic_bypass_segment_idx(coding_pass);
+            const uint segment_idx = j2k_bypass_segment(coding_pass);
             if (!have_arithmetic_segment || current_arithmetic_segment_idx != segment_idx) {
                 if (have_arithmetic_segment) {
                     const uint segment_len = j2k_classic_finish_arithmetic_segment(arithmetic_encoder);

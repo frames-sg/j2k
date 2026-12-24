@@ -26,8 +26,8 @@ kernel void audit_idwt97_horizontal_reference(
     }
 
     out += ulong(gid.z) * params.width * params.height;
-    const uint left = periodic_symmetric_extension_left_u32(gid.x, 1u);
-    const uint right = periodic_symmetric_extension_right_u32(gid.x, 1u, params.width);
+    const uint left = left_neighbor(gid.x, 1u);
+    const uint right = right_neighbor(gid.x, 1u, params.width);
     const uint idx = gid.y * params.width + gid.x;
     out[idx] = fma(out[gid.y * params.width + left] + out[gid.y * params.width + right],
                    step.coefficient,
@@ -72,8 +72,8 @@ kernel void audit_idwt97_vertical_reference(
     }
 
     out += ulong(gid.z) * params.width * params.height;
-    const uint above = periodic_symmetric_extension_left_u32(gid.y, 1u);
-    const uint below = periodic_symmetric_extension_right_u32(gid.y, 1u, params.height);
+    const uint above = left_neighbor(gid.y, 1u);
+    const uint below = right_neighbor(gid.y, 1u, params.height);
     const uint idx = gid.y * params.width + gid.x;
     out[idx] = fma(out[above * params.width + gid.x] + out[below * params.width + gid.x],
                    step.coefficient,

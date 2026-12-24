@@ -5,6 +5,8 @@
 //! The production float path performs a separable 8x8 IDCT into a reusable
 //! spatial plane, then applies the separable single-level 9/7 transform.
 
+use std::cell::Cell;
+
 use rayon::prelude::*;
 
 use crate::allocation::{
@@ -347,51 +349,90 @@ fn linearized_97_from_sample_slice(samples: &[f64]) -> Dwt97OneDimensional {
     }
 }
 
+/// The four lifting steps as one pipeline that a line runs through from left to right. It
+/// keeps what the next samples need: the last even sample, and the last value that each of
+/// the first three steps gave.
+struct Lifting {
+    even: f64,
+    first_high: f64,
+    first_low: f64,
+    second_high: f64,
+}
+
+impl Lifting {
+    /// Takes the next odd sample and the even one behind it. Returns the finished low and high
+    /// value at the places three and two before the odd sample: steps 3 and 4 have to wait for
+    /// values to the right of them.
+    #[inline]
+    fn push(&mut self, [odd, next_even]: [f64; 2]) -> [f64; 2] {
+        let first_high = odd + ALPHA * (self.even + next_even);
+        let first_low = self.even + BETA * (self.first_high + first_high);
+        let second_high = self.first_high + GAMMA * (self.first_low + first_low);
+        let second_low = self.first_low + DELTA * (self.second_high + second_high);
+        *self = Self {
+            even: next_even,
+            first_high,
+            first_low,
+            second_high,
+        };
+        [second_low * INV_KAPPA, second_high * KAPPA]
+    }
+}
+
+/// The sample that whole-sample symmetric extension puts at `index`, or at `-index`, of a
+/// line whose last sample is `last`, which is not 0.
+#[inline]
+fn extended(mut index: usize, last: usize) -> usize {
+    while index > last {
+        index = index.abs_diff(2 * last);
+    }
+    index
+}
+
+/// Forward 9/7 transform (T.800 F.4.8.2) of a line that starts with an even sample, in
+/// place: low values at even places, high values at odd ones.
+///
+/// Each value goes through the same operations as with one loop for each step. One loop for
+/// all of them reads and writes each sample only once, and it still can be vectorized, as no
+/// value depends on one of the same step.
 fn forward_lift_97(data: &mut [f64]) {
-    let n = data.len();
-    if n < 2 {
+    if data.len() < 2 {
         return;
     }
+    let last = data.len() - 1;
 
-    let last_even = if n.is_multiple_of(2) { n - 2 } else { n - 1 };
-
-    for i in (1..n).step_by(2) {
-        let left = data[i - 1];
-        let right = if i + 1 < n {
-            data[i + 1]
-        } else {
-            data[last_even]
-        };
-        data[i] += ALPHA * (left + right);
+    // The extension by four samples on the left (Table F.8) brings the pipeline to where it
+    // would be inside of a longer line. The zeros that it starts with have no influence on
+    // that.
+    let left = |distance: usize| data[extended(distance, last)];
+    let mut lifting = Lifting {
+        even: left(4),
+        first_high: 0.0,
+        first_low: 0.0,
+        second_high: 0.0,
+    };
+    for pair in [[left(3), left(2)], [left(1), data[0]], [data[1], left(2)]] {
+        lifting.push(pair);
     }
 
-    for i in (0..n).step_by(2) {
-        let left = if i > 0 { data[i - 1] } else { data[1] };
-        let right = if i + 1 < n { data[i + 1] } else { left };
-        data[i] += BETA * (left + right);
+    // Taken before the loop writes over samples that are needed again for the extension.
+    let inner = data.len().saturating_sub(3) / 2;
+    let right = |i: usize| data[extended(2 * inner + 3 + i, last)];
+    let end = [[right(0), right(1)], [right(2), right(3)]];
+
+    // Cells, as the loop reads ahead of the place it writes to.
+    let line = Cell::from_mut(&mut *data).as_slice_of_cells();
+    let ahead = line.get(3..).unwrap_or_default().as_chunks().0;
+    for ([low, high], [odd, next_even]) in line.as_chunks().0.iter().zip(ahead) {
+        let done = lifting.push([odd.get(), next_even.get()]);
+        low.set(done[0]);
+        high.set(done[1]);
     }
 
-    for i in (1..n).step_by(2) {
-        let left = data[i - 1];
-        let right = if i + 1 < n {
-            data[i + 1]
-        } else {
-            data[last_even]
-        };
-        data[i] += GAMMA * (left + right);
-    }
-
-    for i in (0..n).step_by(2) {
-        let left = if i > 0 { data[i - 1] } else { data[1] };
-        let right = if i + 1 < n { data[i + 1] } else { left };
-        data[i] += DELTA * (left + right);
-    }
-
-    for i in (0..n).step_by(2) {
-        data[i] *= INV_KAPPA;
-    }
-    for i in (1..n).step_by(2) {
-        data[i] *= KAPPA;
+    for (samples, pair) in data[2 * inner..].chunks_mut(2).zip(end) {
+        for (sample, value) in samples.iter_mut().zip(lifting.push(pair)) {
+            *sample = value;
+        }
     }
 }
 

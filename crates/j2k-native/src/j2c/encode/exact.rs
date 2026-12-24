@@ -8,19 +8,25 @@ use crate::{DecodeError, DecodeSettings, DecoderContext, EncodeError, EncodeResu
 #[cfg(test)]
 mod tests;
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "this codec boundary keeps geometry, state buffers, and validated options explicit without allocation or indirection"
-)]
-pub(super) fn validate_htj2k_codestream(
+/// What the image in a codestream has to look like.
+pub(super) struct OutputShape {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) components: u16,
+    pub(super) bit_depth: u8,
+    pub(super) signed: bool,
+}
+
+/// Decodes what the encoder has just written and compares it with what went in: the shape
+/// always, the samples only if the coding is `reversible`.
+///
+/// `codestream_capacity` is the memory that the codestream takes while it is decoded. It
+/// counts towards the memory limit of the decoder.
+pub(super) fn check_own_output(
     codestream: &[u8],
     codestream_capacity: usize,
     pixels: &[u8],
-    width: u32,
-    height: u32,
-    num_components: u16,
-    bit_depth: u8,
-    signed: bool,
+    expected: &OutputShape,
     reversible: bool,
 ) -> EncodeResult<()> {
     let image = Image::new_with_retained_baseline(
@@ -29,38 +35,33 @@ pub(super) fn validate_htj2k_codestream(
         codestream_capacity,
     )
     .map_err(map_self_validation_decode_error)?;
-    let retained_decode_baseline = checked_add_bytes(
+    let image_bytes = image
+        .retained_allocation_bytes()
+        .map_err(map_self_validation_decode_error)?;
+    let baseline = checked_add_bytes(
         codestream_capacity,
-        image
-            .retained_allocation_bytes()
-            .map_err(map_self_validation_decode_error)?,
+        image_bytes,
         "HTJ2K self-validation retained output and metadata",
     )?;
-    let mut decoder_context = DecoderContext::default();
     let decoded = image
-        .decode_native_with_context_and_retained_baseline(
-            &mut decoder_context,
-            retained_decode_baseline,
-        )
+        .decode_native_with_context_and_retained_baseline(&mut DecoderContext::default(), baseline)
         .map_err(map_self_validation_decode_error)?;
 
-    if decoded.width != width
-        || decoded.height != height
-        || decoded.bit_depth != bit_depth
-        || decoded.signed != signed
-        || decoded.num_components != num_components
-    {
+    let same_shape = decoded.width == expected.width
+        && decoded.height == expected.height
+        && decoded.num_components == expected.components
+        && decoded.bit_depth == expected.bit_depth
+        && decoded.signed == expected.signed;
+    if !same_shape {
         return Err(EncodeError::CodestreamValidation {
-            detail: "generated HTJ2K codestream failed self-validation",
+            detail: "the encoded image decodes to another size or sample format",
         });
     }
-
-    if reversible && !native_samples_equal(pixels, &decoded.data, bit_depth) {
+    if reversible && !native_samples_equal(pixels, &decoded.data, expected.bit_depth) {
         return Err(EncodeError::CodestreamValidation {
-            detail: "generated HTJ2K codestream did not roundtrip",
+            detail: "the losslessly encoded image decodes to other samples",
         });
     }
-
     Ok(())
 }
 
@@ -79,7 +80,7 @@ fn map_self_validation_decode_error(error: DecodeError) -> EncodeError {
             EncodeError::HostAllocationFailed { what, bytes }
         }
         _ => EncodeError::CodestreamValidation {
-            detail: "generated HTJ2K codestream failed self-validation",
+            detail: "the encoded image cannot be decoded",
         },
     }
 }

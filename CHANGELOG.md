@@ -48,6 +48,10 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   Max, JPEG 2000 images take 25-33% less time to decode on one thread and
   18-26% less with 18, and HTJ2K images 17-23% and 3-15% less.
 
+- HTJ2K images decode faster on GPUs, with new block decoders for Metal and
+  CUDA. In our image tests they take 8-19% less time on an Apple M5 Max and
+  2-10% less on an RTX 4070 SUPER. Decoded pixels are unchanged.
+
 - When the header of a lossless grayscale HTJ2K image shows that every value of
   the inverse wavelet transform fits a 32-bit integer, the transform runs in
   integers. 8- and 16-bit gray output takes the samples without a conversion.
@@ -249,6 +253,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 - JPEG 2000 and HTJ2K encoding on the CPU is faster. On an Apple M5 Max, JPEG
   2000 takes 39-43% less time on one thread and 27-32% less with 18, and HTJ2K
   24-29% and 4-16% less.
+
+- HTJ2K encoding on GPUs is faster, with new block encoders for Metal and CUDA.
+  Coding the blocks takes 73-79% less time on an RTX 4070 SUPER. With Metal on
+  an Apple M5 Max, small images with several quality layers take 58-79% less
+  time in total. The files are unchanged.
 
 - PPT segments now always end with a whole packet header. When a tile's packet
   headers needed more than one segment, the encoder used to cut one in half and

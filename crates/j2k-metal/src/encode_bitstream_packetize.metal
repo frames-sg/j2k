@@ -765,19 +765,21 @@ inline void j2k_packet_encode_num_ht_passes(uint passes, thread J2kPacketBitWrit
     }
 }
 
-inline void j2k_packet_encode_length(
+// Writes the length of a codeword segment to a packet header (T.800 B.10.7.1). `bits` is the
+// number of bits for it with the current `lblock`. Both grow by one with each 1 bit until the
+// length fits, and a 0 bit ends that.
+inline void j2k_packet_write_segment_length(
     uint length,
-    thread uint &l_block,
-    uint num_bits,
+    thread uint &lblock,
+    uint bits,
     thread J2kPacketBitWriter &writer
 ) {
-    while (!j2k_packet_value_fits(length, num_bits)) {
-       j2k_packet_write_bit(writer, 1u);
-        l_block += 1u;
-        num_bits += 1u;
+    for (; !j2k_packet_value_fits(length, bits); ++bits) {
+        j2k_packet_write_bit(writer, 1u);
+        lblock += 1u;
     }
-   j2k_packet_write_bit(writer, 0u);
-   j2k_packet_write_bits(writer, length, num_bits);
+    j2k_packet_write_bit(writer, 0u);
+    j2k_packet_write_bits(writer, length, bits);
 }
 
 inline bool j2k_packet_encode_classic_segment_lengths_resident(
@@ -790,7 +792,7 @@ inline bool j2k_packet_encode_classic_segment_lengths_resident(
 ) {
     if (tier1_status.segment_count <= 1u) {
         const uint num_bits = j2k_packet_bits_for_length(l_block, block.num_coding_passes);
-       j2k_packet_encode_length(block.data_len, l_block, num_bits, writer);
+       j2k_packet_write_segment_length(block.data_len, l_block, num_bits, writer);
         return true;
     }
 
@@ -834,31 +836,34 @@ inline bool j2k_packet_encode_classic_segment_lengths_resident(
     return writer.failed == 0u;
 }
 
-inline uint j2k_packet_tree_offsets(
+// Lays out a tag tree (T.800 B.10.2) over width x height leaves, at least 1 x 1, with the
+// levels one behind the other from the leaves up to the root. Sets the size and the number of
+// the first node of each level and how many levels there are. Returns the number of nodes.
+//
+// The arrays need one entry more than the longer side has to be halved, rounding up, to get
+// to 1.
+inline uint j2k_tag_tree_layout(
     uint width,
     uint height,
-    thread uint *level_offsets,
-    thread uint *level_widths,
-    thread uint *level_heights,
+    thread uint *offsets,
+    thread uint *widths,
+    thread uint *heights,
     thread uint &levels
 ) {
-    uint total = 0u;
-    uint w = width;
-    uint h = height;
+    uint nodes = 0u;
     levels = 0u;
-    while (true) {
-        level_offsets[levels] = total;
-        level_widths[levels] = w;
-        level_heights[levels] = h;
-        total += w * h;
+    for (;;) {
+        offsets[levels] = nodes;
+        widths[levels] = width;
+        heights[levels] = height;
         levels += 1u;
-        if (w <= 1u && h <= 1u) {
-            break;
+        nodes += width * height;
+        if (width == 1u && height == 1u) {
+            return nodes;
         }
-        w = (w + 1u) / 2u;
-        h = (h + 1u) / 2u;
+        width -= width / 2u;
+        height -= height / 2u;
     }
-    return total;
 }
 
 struct J2kResidentClassicPacketBlocks {
@@ -907,7 +912,7 @@ inline bool j2k_packet_prepare_tree(
         return false;
     }
     const uint node_count =
-       j2k_packet_tree_offsets(num_cbs_x, num_cbs_y, level_offsets, level_widths, level_heights, levels);
+       j2k_tag_tree_layout(num_cbs_x, num_cbs_y, level_offsets, level_widths, level_heights, levels);
     if (node_count > node_capacity || levels > 16u) {
         return false;
     }
@@ -1178,12 +1183,12 @@ inline bool j2k_write_packet_lengths(
         const uint num_bits =
            j2k_packet_bits_for_length(local_l_block, block.num_coding_passes);
        j2k_packet_encode_num_passes(block.num_coding_passes, writer);
-       j2k_packet_encode_length(block.data_len, local_l_block, num_bits, writer);
+       j2k_packet_write_segment_length(block.data_len, local_l_block, num_bits, writer);
     } else if (block.block_coding_mode == 1u) {
         const uint num_bits =
            j2k_packet_bits_for_ht_length(local_l_block, block.num_coding_passes);
        j2k_packet_encode_num_ht_passes(block.num_coding_passes, writer);
-       j2k_packet_encode_length(block.data_len, local_l_block, num_bits, writer);
+       j2k_packet_write_segment_length(block.data_len, local_l_block, num_bits, writer);
     } else {
        j2k_set_packet_status(status, J2K_ENCODE_STATUS_FAIL, J2K_PACKET_FAIL_TIER1, block.aux);
         return false;

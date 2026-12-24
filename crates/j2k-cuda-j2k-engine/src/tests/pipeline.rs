@@ -3,11 +3,10 @@
 use super::*;
 
 mod expand_sampled;
-mod forward_reference;
 mod lone_sample;
 mod native_store;
 
-use forward_reference::{cpu_forward_dwt53_buffer, cpu_forward_dwt97_buffer};
+use j2k_test_support::forward_dwt::{forward_53_2d, forward_97_2d};
 
 #[test]
 fn j2k_inverse_dwt_mixed_column_tails_match_single_when_runtime_required() {
@@ -2143,7 +2142,7 @@ fn j2k_forward_dwt53_matches_cpu_when_runtime_required() {
             f32::from(sample)
         })
         .collect();
-    let expected = cpu_forward_dwt53_buffer(&samples, width, height, 1);
+    let expected = forward_53_2d(&samples, width, height, 1, false);
 
     let context = CudaContext::system_default().expect("CUDA context");
     let output = crate::J2kCudaEngine::new(&context)
@@ -2174,7 +2173,7 @@ fn j2k_forward_dwt97_matches_cpu_when_runtime_required() {
             f32::from(sample) - 12.0
         })
         .collect();
-    let expected = cpu_forward_dwt97_buffer(&samples, width, height, 1);
+    let expected = forward_97_2d(&samples, width, height, 1, false);
 
     let context = CudaContext::system_default().expect("CUDA context");
     let output = crate::J2kCudaEngine::new(&context)

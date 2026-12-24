@@ -655,11 +655,19 @@ inline void j2k_classic_encode_segmentation_symbols(
    j2k_mq_encode(encoder, contexts, 18u, 0u);
 }
 
-inline uint j2k_classic_bypass_segment_idx(uint pass_idx) {
-    if (pass_idx < 10u) {
-        return 0u;
-    }
-    return 1u + (2u * ((pass_idx - 10u) / 3u)) + (((pass_idx - 10u) % 3u) == 2u ? 1u : 0u);
+// The last pass before the first raw one: the fourth cleanup pass, which ends the segment
+// that all passes up to it share (T.800 D.6, Table D.9).
+constant uint J2K_FOURTH_CLEANUP_PASS = 9u;
+
+// Number of the codeword segment that coding pass `pass_index` of a block belongs to, with
+// selective arithmetic coding bypass and without termination on each pass.
+//
+// After the fourth cleanup pass, every pass starts a segment but the magnitude refinement:
+// it goes on in the raw segment of the significance propagation before it.
+inline uint j2k_bypass_segment(uint pass_index) {
+    const uint later = subsat(pass_index, J2K_FOURTH_CLEANUP_PASS);
+    const uint refinements = (later + 1u) / 3u;
+    return later - refinements;
 }
 
 inline bool j2k_classic_push_segment(
@@ -809,7 +817,7 @@ inline void j2k_encode_classic_code_block_impl_with_scratch(
             const uint segment_idx =
                 (style_flags & J2K_CLASSIC_STYLE_TERMINATION_ON_EACH_PASS) != 0u
                     ? coding_pass
-                    : j2k_classic_bypass_segment_idx(coding_pass);
+                    : j2k_bypass_segment(coding_pass);
             const bool use_arithmetic =
                 (style_flags & J2K_CLASSIC_STYLE_SELECTIVE_ARITHMETIC_CODING_BYPASS) == 0u ||
                 coding_pass <= 9u ||
@@ -1213,7 +1221,7 @@ inline void j2k_encode_classic_code_block_impl_bypass_32_with_scratch(
     thread J2kRawBitWriter raw_writer;
 
     for (uint coding_pass = 0u; coding_pass < total_passes; ++coding_pass) {
-        const uint segment_idx = j2k_classic_bypass_segment_idx(coding_pass);
+        const uint segment_idx = j2k_bypass_segment(coding_pass);
         const bool use_arithmetic = coding_pass <= 9u || (coding_pass % 3u) == 0u;
 
         if (!have_segment || current_segment_idx != segment_idx) {
