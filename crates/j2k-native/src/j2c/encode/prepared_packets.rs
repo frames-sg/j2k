@@ -12,10 +12,10 @@ use super::{
     encode_prepared_subbands_for_session, ordered_prepared_resolution_packets_for_session,
     packet_descriptors_for_session, packet_encode, packetization_requires_scalar,
     packetize_resolution_packets_with_options_for_session, profile,
-    split_component_resolution_packets_by_precinct_for_session, EncodeOptions, EncodeParams,
-    J2kEncodeStageAccelerator, J2kPacketizationPacketDescriptor, NativeEncodePipelineError,
-    NativeEncodePipelineResult, NativeEncodeSession, PreparedResolutionPacket, ResolutionPacket,
-    SubbandPrecinct, Vec,
+    split_component_resolution_packets_by_precinct_for_session, CodestreamHeaderValues,
+    EncodeOptions, J2kEncodeStageAccelerator, J2kPacketizationPacketDescriptor,
+    NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession, PacketContents,
+    PacketSubBand, PreparedResolutionPacket, Vec,
 };
 
 mod layered;
@@ -28,7 +28,7 @@ pub(super) use layered::encode_prepared_resolution_packets_layered_for_session;
 pub(super) struct TilePacketRequest<'a, 'input, A: J2kEncodeStageAccelerator, O: ?Sized> {
     pub(super) tile_bounds: j2k_types::J2kRect,
     pub(super) num_levels: u8,
-    pub(super) params: &'a EncodeParams,
+    pub(super) params: &'a CodestreamHeaderValues,
     pub(super) options: &'a EncodeOptions,
     pub(super) retained_base_bytes: usize,
     pub(super) phase_owners: &'a O,
@@ -39,7 +39,7 @@ pub(super) struct TilePacketRequest<'a, 'input, A: J2kEncodeStageAccelerator, O:
 }
 
 pub(super) struct EncodedTilePacketization {
-    pub(super) packetized_tile: packet_encode::PacketizedTileData,
+    pub(super) packetized_tile: packet_encode::WrittenTilePackets,
     pub(super) block_encode_us: u128,
     pub(super) packetize_us: u128,
 }
@@ -73,7 +73,7 @@ pub(super) fn encode_component_resolution_packets<A: J2kEncodeStageAccelerator, 
     let component_resolution_packets = split_component_resolution_packets_by_precinct_for_session(
         component_resolution_packets,
         tile_bounds,
-        &params.component_sampling,
+        &params.sample_separations,
         num_levels,
         &params.precinct_exponents,
         session,
@@ -156,17 +156,17 @@ pub(super) fn encode_component_resolution_packets<A: J2kEncodeStageAccelerator, 
         descriptor_capacity,
         params,
         tile_bounds,
-        packet_encode::PacketMarkerOptions {
-            write_sop: params.write_sop,
-            write_eph: params.write_eph,
-            separate_packet_headers: params.write_ppm || params.write_ppt,
+        packet_encode::PacketFraming {
+            sop: params.markers.sop,
+            eph: params.markers.eph,
+            headers_apart: params.markers.ppm || params.markers.ppt,
         },
         allow_packetization_accelerator,
         packetization_requires_scalar(params, options.tile_part_packet_limit),
         &packet_session,
         accelerator,
     )?;
-    packetized_tile.required_ht_magnitude_bound = required_ht_magnitude_bound;
+    packetized_tile.ht_magnitude_bound = required_ht_magnitude_bound;
     let packetize_us = profile::elapsed_us(stage_start);
     Ok(EncodedTilePacketization {
         packetized_tile,
@@ -180,7 +180,7 @@ pub(super) fn encode_prepared_resolution_packets_for_session(
     session: &NativeEncodeSession<'_>,
     retained_base_bytes: usize,
     accelerator: &mut impl J2kEncodeStageAccelerator,
-) -> NativeEncodePipelineResult<Vec<ResolutionPacket>> {
+) -> NativeEncodePipelineResult<Vec<PacketContents>> {
     let source = prepared_packets_ownership(&prepared_packets, prepared_packets.capacity())?;
     let source_bytes = source.total()?;
     let packet_count = prepared_packets.len();
@@ -220,7 +220,7 @@ pub(super) fn encode_prepared_resolution_packets_for_session(
     )?;
     let encoded_bytes =
         subband_precincts_ownership(&encoded_subbands, encoded_subbands.capacity())?;
-    let (mut resolution_packets, resolution_owner_bytes) = tracker.try_vec::<ResolutionPacket>(
+    let (mut resolution_packets, resolution_owner_bytes) = tracker.try_vec::<PacketContents>(
         packet_count,
         [subband_count_bytes, encoded_bytes],
         "encoded resolution packet owners",
@@ -228,7 +228,7 @@ pub(super) fn encode_prepared_resolution_packets_for_session(
     let mut rebuilt_structural_bytes = resolution_owner_bytes;
     let mut encoded_subbands = encoded_subbands.into_iter();
     for subband_count in subband_counts {
-        let (mut subbands, subband_owner_bytes) = tracker.try_vec::<SubbandPrecinct>(
+        let (mut subbands, subband_owner_bytes) = tracker.try_vec::<PacketSubBand>(
             subband_count,
             [subband_count_bytes, encoded_bytes, rebuilt_structural_bytes],
             "rebuilt encoded subband owners",
@@ -243,7 +243,9 @@ pub(super) fn encode_prepared_resolution_packets_for_session(
                 NativeEncodePipelineError::internal_invariant("encoded subband count mismatch")
             })?);
         }
-        resolution_packets.push(ResolutionPacket { subbands });
+        resolution_packets.push(PacketContents {
+            sub_bands: subbands,
+        });
     }
     if encoded_subbands.next().is_some() {
         return Err(NativeEncodePipelineError::internal_invariant(

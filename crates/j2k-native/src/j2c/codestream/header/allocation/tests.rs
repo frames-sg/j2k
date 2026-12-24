@@ -5,10 +5,11 @@ use core::mem::size_of;
 
 use super::*;
 use crate::error::DecodeError;
+use crate::headers::segments::CodingStyle;
 use crate::j2c::codestream::{
-    CodeBlockStyle, CodingStyleFlags, CodingStyleParameters, ProgressionOrder, QuantizationStyle,
-    WaveletTransform,
+    CodeBlockStyle, ProgressionOrder, QuantizationStyle, Transformation, WaveletAndBlockParameters,
 };
+use crate::measures::SizeExponents;
 
 fn none_vec<T>(len: usize) -> Vec<Option<T>> {
     let mut values = Vec::with_capacity(len);
@@ -19,31 +20,27 @@ fn none_vec<T>(len: usize) -> Vec<Option<T>> {
 #[test]
 fn component_preflight_rejects_quantization_clone_amplification() {
     let component_count = 4_097;
-    let component_size = ComponentSizeInfo {
-        precision: 8,
-        signed: false,
-        horizontal_resolution: 1,
-        vertical_resolution: 1,
-    };
-    let coding_default = CodingStyleDefault {
-        progression_order: ProgressionOrder::LayerResolutionComponentPosition,
-        num_layers: 1,
-        mct: false,
-        component_parameters: CodingStyleComponent {
-            flags: CodingStyleFlags::default(),
-            parameters: CodingStyleParameters {
-                num_decomposition_levels: 0,
-                num_resolution_levels: 1,
-                code_block_width: 6,
-                code_block_height: 6,
+    let component_size = SizComponent::of(8, false, (1, 1));
+    let coding_default = CodingDefaults {
+        progression_order: ProgressionOrder::Lrcp,
+        layer_count: 1,
+        multiple_component_transformation: false,
+        component_coding: ComponentCoding {
+            style: CodingStyle::default(),
+            parameters: WaveletAndBlockParameters {
+                decomposition_levels: 0,
+                code_block_exponents: SizeExponents {
+                    width: 6,
+                    height: 6,
+                },
                 code_block_style: CodeBlockStyle::default(),
-                transformation: WaveletTransform::Reversible53,
+                transformation: Transformation::Reversible53,
                 precinct_exponents: vec![(15, 15)],
             },
         },
     };
-    let quantization_default = QuantizationInfo {
-        quantization_style: QuantizationStyle::ScalarExpounded,
+    let quantization_default = ComponentQuantization {
+        style: QuantizationStyle::Expounded,
         guard_bits: 2,
         step_sizes: vec![
             StepSize {
@@ -53,14 +50,14 @@ fn component_preflight_rejects_quantization_clone_amplification() {
             32_766
         ],
     };
-    let component_sizes = vec![component_size; component_count];
+    let siz_components = vec![component_size; component_count];
     let coding_overrides = none_vec(component_count);
     let quantization_overrides = none_vec(component_count);
     let mut budget = HeaderMarkerBudget::default();
 
     assert!(matches!(
         account_component_metadata_peak(
-            &component_sizes,
+            &siz_components,
             &coding_overrides,
             &quantization_overrides,
             &coding_default,
@@ -74,7 +71,7 @@ fn component_preflight_rejects_quantization_clone_amplification() {
 
 #[test]
 fn retained_container_baseline_constrains_header_before_marker_growth() {
-    let fixed_header_bytes = size_of::<super::super::super::Header<'static>>();
+    let fixed_header_bytes = size_of::<super::super::super::MainHeader<'static>>();
     let exact_baseline = DEFAULT_MAX_DECODE_BYTES - fixed_header_bytes;
     let exact = HeaderMarkerBudget::with_retained_baseline(exact_baseline)
         .expect("container plus fixed header fits exactly");

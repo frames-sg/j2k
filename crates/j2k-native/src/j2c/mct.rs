@@ -1,15 +1,15 @@
-//! The irreversible multi-component transformation, as specified in
-//! Annex G.2 and G.3.
+//! The decoder's component transforms (T.800 G.2 and G.3).
 
-use super::codestream::{ComponentInfo, Header, WaveletTransform};
-use super::decode::TileDecodeContext;
+use super::codestream::{ComponentParameters, MainHeader, Transformation};
+use super::decode::TileWorkspace;
 use super::idwt::{pack_last_level, LastLevel};
-use crate::color::round_to_u8;
-use crate::error::{bail, err, ColorError, DecodingError, Result};
+use super::transform::{self, InverseIct};
+use crate::color::convert::to_byte;
+use crate::error::{ColorError, DecodingError, Result};
 use crate::math::{
-    dispatch, f32x8, floor_div_i64, floor_f32, mul_add, round_ties_even_then_add, Level, Simd,
+    dispatch, floor_div_i64, floor_f32, mul_add, round_ties_even_then_add, Level, Simd,
 };
-use crate::{HtCodeBlockDecoder, J2kInverseMctJob, J2kWaveletTransform};
+use crate::{HtCodeBlockDecoder, J2kInverseMctJob};
 use j2k_codec_math::mct;
 
 #[derive(Clone, Copy, Debug)]
@@ -18,123 +18,100 @@ pub(crate) enum NativePackTransform {
     Rgb { mct: bool },
 }
 
-/// Apply the inverse multi-component transform, as specified in G.2 and G.3.
+/// Undo the component transform of the first three planes.
 /// `parallel` lets the CPU transform run on the Rayon pool.
 pub(crate) fn apply_inverse(
-    tile_ctx: &mut TileDecodeContext,
-    component_infos: &[super::codestream::ComponentInfo],
-    header: &Header<'_>,
+    workspace: &mut TileWorkspace,
+    component_list: &[super::codestream::ComponentParameters],
+    main_header: &MainHeader<'_>,
     backend: &mut Option<&mut dyn HtCodeBlockDecoder>,
     parallel: bool,
 ) -> Result<()> {
-    if tile_ctx.channel_data.len() < 3 {
-        return if header.strict {
-            err!(ColorError::Mct)
+    let Some(planes) = workspace.component_planes.first_chunk_mut::<3>() else {
+        return if main_header.damage_is_error {
+            Err(ColorError::Mct.into())
         } else {
             Ok(())
         };
-    }
-
-    let round_irreversible_output = tile_ctx.round_irreversible_output;
-    let (s, _) = tile_ctx.channel_data.split_at_mut(3);
-    let [s0, s1, s2] = s else { unreachable!() };
-
-    let transform = component_infos[0].wavelet_transform();
-
-    if transform != component_infos[1].wavelet_transform()
-        || component_infos[1].wavelet_transform() != component_infos[2].wavelet_transform()
+    };
+    let components = component_list.first_chunk::<3>().ok_or(ColorError::Mct)?;
+    let transform = components[0].transformation();
+    let len = planes[0].samples_f32.len();
+    if components
+        .iter()
+        .any(|component| component.transformation() != transform)
+        || planes.iter().any(|plane| plane.samples_f32.len() != len)
     {
-        bail!(ColorError::Mct);
+        return Err(ColorError::Mct.into());
     }
 
-    if s0.container.len() != s1.container.len() || s1.container.len() != s2.container.len() {
-        bail!(ColorError::Mct);
+    if planes.iter().any(|plane| plane.samples_i64.is_some()) {
+        let shifts = components
+            .each_ref()
+            .map(ComponentParameters::level_shift_i64);
+        return apply_inverse_i64(transform, planes, shifts);
     }
 
-    if s0.integer_container.is_some()
-        || s1.integer_container.is_some()
-        || s2.integer_container.is_some()
-    {
-        return apply_inverse_i64(
-            transform,
-            s0,
-            s1,
-            s2,
-            [
-                component_infos[0].unsigned_level_shift_i64(),
-                component_infos[1].unsigned_level_shift_i64(),
-                component_infos[2].unsigned_level_shift_i64(),
-            ],
-        );
-    }
-
-    let addends = [
-        component_infos[0].unsigned_level_shift(),
-        component_infos[1].unsigned_level_shift(),
-        component_infos[2].unsigned_level_shift(),
-    ];
     let output = DeferredMct::new(
         transform,
-        addends,
-        round_irreversible_output && has_fractional_samples(component_infos),
+        components
+            .each_ref()
+            .map(ComponentParameters::level_shift_f32),
+        workspace.round_irreversible_output && has_fractional_samples(components),
     );
-
-    if tile_ctx.defer_mct && backend.is_none() {
-        tile_ctx.deferred_mct = Some(DeferredMct {
-            last_level: tile_ctx.fused_last_level.take(),
-            integer_shifts: integer_rct_shifts(transform, &component_infos[..3]),
+    if workspace.defer_mct && backend.is_none() {
+        workspace.deferred_mct = Some(DeferredMct {
+            last_level: workspace.fused_last_level.take(),
+            integer_shifts: integer_rct_shifts(transform, components),
             ..output
         });
         return Ok(());
     }
 
-    let handled = if output.rounding.is_some() {
-        false
-    } else if let Some(backend) = backend.as_deref_mut() {
-        backend.decode_inverse_mct(J2kInverseMctJob {
-            transform: J2kWaveletTransform::from(transform),
-            plane0: &mut s0.container,
-            plane1: &mut s1.container,
-            plane2: &mut s2.container,
+    let mut planes = planes.each_mut().map(|plane| &mut plane.samples_f32[..]);
+    // The backend doesn't round centered output, so that stays on the CPU.
+    if let (Some(backend), None) = (backend.as_deref_mut(), output.rounding) {
+        let [first, second, third] = planes.each_mut().map(|plane| &mut **plane);
+        let done = backend.decode_inverse_mct(J2kInverseMctJob {
+            transform: transform.into(),
+            plane0: first,
+            plane1: second,
+            plane2: third,
             addend0: output.addends[0],
             addend1: output.addends[1],
             addend2: output.addends[2],
-        })?
-    } else {
-        false
-    };
-
-    let planes = (
-        &mut s0.container[..],
-        &mut s1.container[..],
-        &mut s2.container[..],
-    );
-    // Centered output never goes to the backend, so its rounding always runs
-    // with the CPU transform.
-    if !handled {
-        transform_planes(transform, planes, output.addends, output.rounding, parallel);
+        })?;
+        if done {
+            return Ok(());
+        }
     }
-
+    transform_planes(
+        transform,
+        planes.into(),
+        output.addends,
+        output.rounding,
+        parallel,
+    );
     Ok(())
 }
 
-/// Whether any of the first three of `component_infos`, which the colour
+/// Whether any of the first three of `components`, which the colour
 /// transform mixes, has samples that can be fractional.
-fn has_fractional_samples(component_infos: &[ComponentInfo]) -> bool {
-    component_infos
+fn has_fractional_samples(components: &[ComponentParameters]) -> bool {
+    components
         .iter()
         .take(3)
-        .any(ComponentInfo::has_fractional_samples)
+        .any(ComponentParameters::has_fractional_samples)
 }
 
 /// The CPU transform [`apply_inverse`] applies to the first three planes,
-/// on one row of each: `component_infos` are those it receives.
+/// on one row of each: `components` are those it receives.
 pub(crate) fn apply_inverse_rows(
-    component_infos: &[ComponentInfo],
+    components: &[ComponentParameters],
     round_irreversible_output: bool,
     rows: (&mut [f32], &mut [f32], &mut [f32]),
 ) {
-    DeferredMct::for_rows(component_infos, round_irreversible_output).transform_chunk(rows);
+    DeferredMct::for_rows(components, round_irreversible_output).transform_chunk(rows);
 }
 
 /// [`apply_inverse_rows`] for reversible rows whose `f32` inverse RCT the
@@ -143,14 +120,14 @@ pub(crate) fn apply_inverse_rows(
 /// can't, else from its row, whose samples are integers `f32` holds. The
 /// outputs, level shift added, round to `f32` once.
 pub(crate) fn apply_inverse_rct_rows_exact<T: Copy + Into<i64>>(
-    component_infos: &[ComponentInfo],
+    components: &[ComponentParameters],
     (red, green, blue): (&mut [f32], &mut [f32], &mut [f32]),
     wide: [Option<&[T]>; 3],
 ) {
     let shifts = [
-        component_infos[0].unsigned_level_shift_i64(),
-        component_infos[1].unsigned_level_shift_i64(),
-        component_infos[2].unsigned_level_shift_i64(),
+        components[0].level_shift_i64(),
+        components[1].level_shift_i64(),
+        components[2].level_shift_i64(),
     ];
     #[expect(
         clippy::cast_possible_truncation,
@@ -182,14 +159,14 @@ pub(crate) fn apply_inverse_rct_rows_exact<T: Copy + Into<i64>>(
 /// place.
 #[cfg(feature = "parallel")]
 pub(crate) fn apply_inverse_rct_rows_exact_held(
-    component_infos: &[ComponentInfo],
+    components: &[ComponentParameters],
     (red, green, blue): (&mut [f32], &mut [f32], &mut [f32]),
     held: [bool; 3],
 ) {
     let shifts = [
-        component_infos[0].unsigned_level_shift_i64(),
-        component_infos[1].unsigned_level_shift_i64(),
-        component_infos[2].unsigned_level_shift_i64(),
+        components[0].level_shift_i64(),
+        components[1].level_shift_i64(),
+        components[2].level_shift_i64(),
     ];
     #[expect(
         clippy::cast_possible_truncation,
@@ -233,7 +210,7 @@ const MCT_POOL_SAMPLES: usize = 1 << 22;
 /// [`apply_inverse`] left to the RGB8 pack of a plain colour image.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DeferredMct {
-    transform: WaveletTransform,
+    transform: Transformation,
     addends: [f32; 3],
     rounding: Option<[f32; 3]>,
     /// The last IDWT level the decode also left to the pack: each plane
@@ -250,21 +227,20 @@ pub(crate) struct DeferredMct {
 /// coefficients, and the samples the exact `f32` transforms make of them,
 /// are integers.
 fn integer_rct_shifts(
-    transform: WaveletTransform,
-    components: &[ComponentInfo],
+    transform: Transformation,
+    components: &[ComponentParameters],
 ) -> Option<[i16; 3]> {
     let [first, second, third] = components else {
         return None;
     };
-    if transform != WaveletTransform::Reversible53
+    if transform != Transformation::Reversible53
         || !components
             .iter()
             .all(super::reversible_range::is_reversible)
     {
         return None;
     }
-    let shift =
-        |component: &ComponentInfo| i16::try_from(component.unsigned_level_shift_i64()).ok();
+    let shift = |component: &ComponentParameters| i16::try_from(component.level_shift_i64()).ok();
     Some([shift(first)?, shift(second)?, shift(third)?])
 }
 
@@ -279,20 +255,20 @@ const PACK_TASK_CHUNKS: usize = 64;
 
 impl DeferredMct {
     /// The transform [`apply_inverse_rows`] applies to rows of
-    /// `component_infos`, for a streamed decode to pack its rows with.
+    /// `components`, for a streamed decode to pack its rows with.
     pub(crate) fn for_rows(
-        component_infos: &[ComponentInfo],
+        components: &[ComponentParameters],
         round_irreversible_output: bool,
     ) -> Self {
         let addends = [
-            component_infos[0].unsigned_level_shift(),
-            component_infos[1].unsigned_level_shift(),
-            component_infos[2].unsigned_level_shift(),
+            components[0].level_shift_f32(),
+            components[1].level_shift_f32(),
+            components[2].level_shift_f32(),
         ];
         Self::new(
-            component_infos[0].wavelet_transform(),
+            components[0].transformation(),
             addends,
-            round_irreversible_output && has_fractional_samples(component_infos),
+            round_irreversible_output && has_fractional_samples(components),
         )
     }
 
@@ -300,12 +276,8 @@ impl DeferredMct {
     /// their level shifts `addends`, rounding the centered output to whole
     /// numbers, ties to even, before the shift when `round_centered`: for
     /// integer output of samples that can be fractional (see
-    /// [`ComponentInfo::has_fractional_samples`]).
-    pub(crate) fn new(
-        transform: WaveletTransform,
-        addends: [f32; 3],
-        round_centered: bool,
-    ) -> Self {
+    /// [`ComponentParameters::has_fractional_samples`]).
+    pub(crate) fn new(transform: Transformation, addends: [f32; 3], round_centered: bool) -> Self {
         Self {
             transform,
             addends: if round_centered { [0.0; 3] } else { addends },
@@ -322,10 +294,10 @@ impl DeferredMct {
     /// [`Self::pack_rgb8`]).
     pub(crate) fn fuses_rgb8_pack(self) -> bool {
         match self.transform {
-            WaveletTransform::Reversible53 => {
+            Transformation::Reversible53 => {
                 cfg!(all(feature = "simd", target_arch = "aarch64")) && self.rounding.is_none()
             }
-            WaveletTransform::Irreversible97 => cfg!(all(
+            Transformation::Irreversible97 => cfg!(all(
                 feature = "simd",
                 any(
                     target_arch = "x86_64",
@@ -345,8 +317,8 @@ impl DeferredMct {
             return;
         }
         match self.transform {
-            WaveletTransform::Reversible53 => self.pack_rct_rgb8(rows, output),
-            WaveletTransform::Irreversible97 => self.pack_ict_rgb8(rows, output),
+            Transformation::Reversible53 => self.pack_rct_rgb8(rows, output),
+            Transformation::Irreversible97 => self.pack_ict_rgb8(rows, output),
         }
     }
 
@@ -384,7 +356,7 @@ impl DeferredMct {
         parallel: bool,
     ) -> Result<()> {
         if self.last_level.is_some() {
-            bail!(DecodingError::IncompletePlaneStore);
+            return Err(DecodingError::IncompletePlaneStore.into());
         }
         transform_planes(
             self.transform,
@@ -482,7 +454,7 @@ impl DeferredMct {
         }
     }
 
-    /// The loop of [`Self::pack_ict_rgb8`]: [`apply_inner_impl`]'s 9/7
+    /// The loop of [`Self::pack_ict_rgb8`]: [`apply_inner`]'s 9/7
     /// expressions, then [`round_centered_and_shift`] for centered output,
     /// then the standard RGB8 pack's rounding and saturating cast.
     #[expect(
@@ -500,11 +472,16 @@ impl DeferredMct {
             .min(luma.len())
             .min(cb.len())
             .min(cr.len());
-        // On x86-64 whole blocks of eight pixels are packed by hand first,
-        // which measured faster there than LLVM's vectorization of the loop.
-        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-        let start = self.pack_ict_rgb8_blocks::<CENTERED, S>(simd, [luma, cb, cr], output, len);
-        #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
+        // Whole blocks of eight pixels are packed by hand first, which
+        // measured faster than LLVM's vectorization of the loop. For centered
+        // output that is so on x86-64 only.
+        #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
+        let start = if CENTERED && cfg!(target_arch = "aarch64") {
+            0
+        } else {
+            self.pack_ict_rgb8_blocks::<CENTERED, S>(simd, [luma, cb, cr], output, len)
+        };
+        #[cfg(not(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64"))))]
         let start = {
             let _ = simd;
             0
@@ -524,15 +501,15 @@ impl DeferredMct {
                 green = round_ties_even_then_add(green, shift[1]);
                 blue = round_ties_even_then_add(blue, shift[2]);
             }
-            pixels[index] = [round_to_u8(red), round_to_u8(green), round_to_u8(blue)];
+            pixels[index] = [to_byte(red), to_byte(green), to_byte(blue)];
         }
     }
 
     /// The whole blocks of eight among the first `len` pixels of
     /// [`Self::pack_ict_rgb8_at`], eight at a time: the expressions of
-    /// [`apply_inner_impl`] and [`round_centered_and_shift`], then the RGB8
+    /// [`apply_inner`] and [`round_centered_and_shift`], then the RGB8
     /// pack. Returns how many pixels it packed.
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
     #[inline(always)]
     fn pack_ict_rgb8_blocks<const CENTERED: bool, S: Simd>(
         self,
@@ -570,19 +547,15 @@ impl DeferredMct {
                 green = green.round_ties_even() + green_shift;
                 blue = blue.round_ties_even() + blue_shift;
                 store_whole_rgb8_x8(simd, [red, green, blue], &mut output[3 * start..3 * len]);
-            } else {
-                crate::color::store_rgb8_x8(
-                    simd,
-                    [red, green, blue],
-                    &mut output[3 * start..3 * start + 24],
-                );
+            } else if let Some(pixels) = output[3 * start..].first_chunk_mut() {
+                crate::color::convert::pack_3_block(simd, [red, green, blue], pixels);
             }
         }
         vector_len
     }
 
     /// The fused RCT pack of [`Self::pack_fused_rgb8`], at the dispatched
-    /// SIMD level: [`apply_inner_impl`]'s 5/3 expressions, then the standard
+    /// SIMD level: [`apply_inner`]'s 5/3 expressions, then the standard
     /// RGB8 pack's rounding and saturating cast. Kept out of line for the
     /// same reason as [`Self::pack_ict_rgb8`].
     #[inline(never)]
@@ -608,9 +581,9 @@ impl DeferredMct {
         for index in 0..len {
             let green = luma[index] - floor_f32((cr[index] + cb[index]) * mct::RCT_QUARTER);
             pixels[index] = [
-                round_to_u8(cr[index] + green + self.addends[0]),
-                round_to_u8(green + self.addends[1]),
-                round_to_u8(cb[index] + green + self.addends[2]),
+                to_byte(cr[index] + green + self.addends[0]),
+                to_byte(green + self.addends[1]),
+                to_byte(cb[index] + green + self.addends[2]),
             ];
         }
     }
@@ -623,12 +596,12 @@ impl DeferredMct {
 /// The RGB8 pack of eight pixels whose samples are whole numbers (the
 /// centered rounding already ran), into the first 24 bytes of `output`.
 /// Matches the saturating `as u8` cast (NaN to zero) like
-/// [`crate::color::store_rgb8_x8`], but skips its rounding and uses the
+/// [`crate::color::convert::pack_3_block`], but skips its rounding and uses the
 /// signed conversion, which is exact on `0..=255` and native on x86-64 where
 /// the unsigned one is emulated. With four spare bytes after the pixels, each
 /// half is stored with one overlapping 16-byte store; the next pixels (or the
 /// scalar remainder) overwrite the spare bytes.
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[inline(always)]
 fn store_whole_rgb8_x8<S: Simd>(
     simd: S,
@@ -654,7 +627,7 @@ fn store_whole_rgb8_x8<S: Simd>(
 
 /// One byte value per lane of eight whole-number samples: the saturating
 /// `as u8` cast (NaN to zero) through the native signed conversion.
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[inline(always)]
 fn whole_u8_x8<S: Simd>(simd: S, value: fearless_simd::f32x8<S>) -> fearless_simd::u32x8<S> {
     use fearless_simd::{f32x8, Bytes, Select, SimdBase};
@@ -672,7 +645,7 @@ fn whole_u8_x8<S: Simd>(simd: S, value: fearless_simd::f32x8<S>) -> fearless_sim
 /// Chunks are multiples of the SIMD width, so every sample sees the same
 /// operations as a whole-plane pass. `parallel` runs the chunks on the pool.
 fn transform_planes(
-    transform: WaveletTransform,
+    transform: Transformation,
     (s0, s1, s2): (&mut [f32], &mut [f32], &mut [f32]),
     addends: [f32; 3],
     rounding: Option<[f32; 3]>,
@@ -725,10 +698,10 @@ impl SampleShift {
 
     /// The step for the samples of `component`: centered output that can be
     /// fractional rounds when `round_irreversible_output` (see
-    /// [`ComponentInfo::has_fractional_samples`]).
+    /// [`ComponentParameters::has_fractional_samples`]).
     pub(crate) fn for_component(
         addend: f32,
-        component: &ComponentInfo,
+        component: &ComponentParameters,
         round_irreversible_output: bool,
     ) -> Self {
         Self::new(
@@ -813,140 +786,51 @@ fn round_centered_and_shift_at<S: Simd>(simd: S, samples: &mut [f32], addend: f3
 }
 
 fn apply_inverse_i64(
-    transform: WaveletTransform,
-    s0: &mut super::ComponentData,
-    s1: &mut super::ComponentData,
-    s2: &mut super::ComponentData,
+    transform: Transformation,
+    planes: &mut [super::DecodedComponentPlane; 3],
     addends: [i64; 3],
 ) -> Result<()> {
-    if transform != WaveletTransform::Reversible53 {
-        bail!(ColorError::Mct);
-    }
-
-    let (Some(y0), Some(y1), Some(y2)) = (
-        s0.integer_container.as_mut(),
-        s1.integer_container.as_mut(),
-        s2.integer_container.as_mut(),
-    ) else {
-        bail!(ColorError::Mct);
+    let [Some(first), Some(second), Some(third)] = planes
+        .each_mut()
+        .map(|plane| plane.samples_i64.as_deref_mut())
+    else {
+        return Err(ColorError::Mct.into());
     };
-    if y0.len() != y1.len() || y1.len() != y2.len() {
-        bail!(ColorError::Mct);
+    if transform != Transformation::Reversible53 {
+        return Err(ColorError::Mct.into());
     }
-
-    for ((y0, y1), y2) in y0.iter_mut().zip(y1.iter_mut()).zip(y2.iter_mut()) {
-        let src0 = *y0;
-        let src1 = *y1;
-        let src2 = *y2;
-        let green = src0 - floor_div_i64(src2 + src1, 4);
-        *y0 = src2 + green + addends[0];
-        *y1 = green + addends[1];
-        *y2 = src1 + green + addends[2];
-    }
-
-    Ok(())
+    // It refuses planes of different lengths.
+    dispatch!(Level::new(), simd => transform::inverse_rct(simd, [first, second, third], addends))
+        .map_err(|_| ColorError::Mct.into())
 }
 
+/// Undo the component transform that goes with `wavelet` on three planes of
+/// one size, then add each plane's level shift.
 pub(crate) fn apply_inner(
-    transform: WaveletTransform,
+    wavelet: Transformation,
     s0: &mut [f32],
     s1: &mut [f32],
     s2: &mut [f32],
     addends: [f32; 3],
 ) {
-    dispatch!(Level::new(), simd => apply_inner_impl(simd, transform, s0, s1, s2, addends));
+    let planes = [s0, s1, s2];
+    let transformed = match wavelet {
+        Transformation::Reversible53 => dispatch!(Level::new(), simd => {
+            transform::inverse_rct(simd, planes, addends)
+        }),
+        Transformation::Irreversible97 => dispatch!(Level::new(), simd => {
+            transform::inverse_ict(simd, planes, INVERSE_ICT, addends)
+        }),
+    };
+    debug_assert!(transformed.is_ok(), "the planes have one size");
 }
 
-#[expect(
-    clippy::inline_always,
-    reason = "the SIMD implementation is intentionally specialized and inlined at the architecture dispatch boundary"
-)]
-#[inline(always)]
-fn apply_inner_impl<S: Simd>(
-    simd: S,
-    transform: WaveletTransform,
-    s0: &mut [f32],
-    s1: &mut [f32],
-    s2: &mut [f32],
-    addends: [f32; 3],
-) {
-    match transform {
-        // Irreversible MCT, specified in G.3.
-        WaveletTransform::Irreversible97 => {
-            let red_from_chroma = f32x8::splat(simd, mct::ICT_INV_R_CR);
-            let green_from_red_chroma = f32x8::splat(simd, mct::ICT_INV_G_CR);
-            let green_from_blue_chroma = f32x8::splat(simd, mct::ICT_INV_G_CB);
-            let blue_from_chroma = f32x8::splat(simd, mct::ICT_INV_B_CB);
-            let red_level = f32x8::splat(simd, addends[0]);
-            let green_level = f32x8::splat(simd, addends[1]);
-            let blue_level = f32x8::splat(simd, addends[2]);
-            let (s0_chunks, s0_rest) = s0.as_chunks_mut::<8>();
-            let (s1_chunks, s1_rest) = s1.as_chunks_mut::<8>();
-            let (s2_chunks, s2_rest) = s2.as_chunks_mut::<8>();
-            for ((y0, y1), y2) in s0_chunks.iter_mut().zip(s1_chunks).zip(s2_chunks) {
-                let y_0 = f32x8::from_slice(simd, y0);
-                let y_1 = f32x8::from_slice(simd, y1);
-                let y_2 = f32x8::from_slice(simd, y2);
-
-                let i0 = y_2.mul_add(red_from_chroma, y_0) + red_level;
-                let i1 = y_2.mul_add(
-                    green_from_red_chroma,
-                    y_1.mul_add(green_from_blue_chroma, y_0),
-                ) + green_level;
-                let i2 = y_1.mul_add(blue_from_chroma, y_0) + blue_level;
-
-                i0.store(y0);
-                i1.store(y1);
-                i2.store(y2);
-            }
-            for ((y0, y1), y2) in s0_rest.iter_mut().zip(s1_rest).zip(s2_rest) {
-                let src0 = *y0;
-                let src1 = *y1;
-                let src2 = *y2;
-                // Same fused expressions as the SIMD body above and Metal.
-                *y0 = mul_add(src2, mct::ICT_INV_R_CR, src0) + addends[0];
-                *y1 = mul_add(
-                    src2,
-                    mct::ICT_INV_G_CR,
-                    mul_add(src1, mct::ICT_INV_G_CB, src0),
-                ) + addends[1];
-                *y2 = mul_add(src1, mct::ICT_INV_B_CB, src0) + addends[2];
-            }
-        }
-        // Reversible MCT, specified in G.2.
-        WaveletTransform::Reversible53 => {
-            let quarter = f32x8::splat(simd, mct::RCT_QUARTER);
-            let red_level = f32x8::splat(simd, addends[0]);
-            let green_level = f32x8::splat(simd, addends[1]);
-            let blue_level = f32x8::splat(simd, addends[2]);
-            let (s0_chunks, s0_rest) = s0.as_chunks_mut::<8>();
-            let (s1_chunks, s1_rest) = s1.as_chunks_mut::<8>();
-            let (s2_chunks, s2_rest) = s2.as_chunks_mut::<8>();
-            for ((y0, y1), y2) in s0_chunks.iter_mut().zip(s1_chunks).zip(s2_chunks) {
-                let y_0 = f32x8::from_slice(simd, y0);
-                let y_1 = f32x8::from_slice(simd, y1);
-                let y_2 = f32x8::from_slice(simd, y2);
-
-                let i1 = y_0 - ((y_2 + y_1) * quarter).floor();
-                let i0 = y_2 + i1 + red_level;
-                let i2 = y_1 + i1 + blue_level;
-
-                i0.store(y0);
-                (i1 + green_level).store(y1);
-                i2.store(y2);
-            }
-            for ((y0, y1), y2) in s0_rest.iter_mut().zip(s1_rest).zip(s2_rest) {
-                let src0 = *y0;
-                let src1 = *y1;
-                let src2 = *y2;
-                let i1 = src0 - floor_f32((src2 + src1) * mct::RCT_QUARTER);
-                *y0 = src2 + i1 + addends[0];
-                *y1 = i1 + addends[1];
-                *y2 = src1 + i1 + addends[2];
-            }
-        }
-    }
-}
+const INVERSE_ICT: InverseIct = InverseIct {
+    red_from_cr: mct::ICT_INV_R_CR,
+    green_from_cb: mct::ICT_INV_G_CB,
+    green_from_cr: mct::ICT_INV_G_CR,
+    blue_from_cb: mct::ICT_INV_B_CB,
+};
 
 #[cfg(test)]
 mod tests {
@@ -976,10 +860,7 @@ mod tests {
         };
         let planes = |len| [plane(7, len), plane(13, len), plane(29, len)];
         let addends = [128.0, 0.0, 2048.0];
-        for transform in [
-            WaveletTransform::Reversible53,
-            WaveletTransform::Irreversible97,
-        ] {
+        for transform in [Transformation::Reversible53, Transformation::Irreversible97] {
             for (rounding, parallel, len) in [
                 (None, false, small),
                 (None, true, large),
@@ -1060,10 +941,7 @@ mod tests {
         let source2 = [-6.0, 4.0, -2.0, 0.0, 2.0, -4.0, 6.0, -8.0, 10.0];
         let addends = [128.0, 0.0, 2048.0];
 
-        for transform in [
-            WaveletTransform::Reversible53,
-            WaveletTransform::Irreversible97,
-        ] {
+        for transform in [Transformation::Reversible53, Transformation::Irreversible97] {
             let mut plane0 = source0;
             let mut plane1 = source1;
             let mut plane2 = source2;
@@ -1071,12 +949,12 @@ mod tests {
 
             for index in 0..source0.len() {
                 let (expected0, expected1, expected2) = match transform {
-                    WaveletTransform::Reversible53 => {
+                    Transformation::Reversible53 => {
                         let green = source0[index]
                             - floor_f32((source2[index] + source1[index]) * mct::RCT_QUARTER);
                         (source2[index] + green, green, source1[index] + green)
                     }
-                    WaveletTransform::Irreversible97 => (
+                    Transformation::Irreversible97 => (
                         source0[index] + mct::ICT_INV_R_CR * source2[index],
                         source0[index]
                             + mct::ICT_INV_G_CB * source1[index]
@@ -1090,7 +968,7 @@ mod tests {
                     expected2 + addends[2],
                 ];
                 let actual = [plane0[index], plane1[index], plane2[index]];
-                if transform == WaveletTransform::Reversible53 {
+                if transform == Transformation::Reversible53 {
                     assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
                 } else {
                     for (actual, expected) in actual.into_iter().zip(expected) {
@@ -1127,7 +1005,7 @@ mod tests {
         let mut plane1 = [y1; 9];
         let mut plane2 = [y2; 9];
         apply_inner(
-            WaveletTransform::Irreversible97,
+            Transformation::Irreversible97,
             &mut plane0,
             &mut plane1,
             &mut plane2,
@@ -1145,7 +1023,7 @@ mod tests {
         // Move the FMA-sensitive values to a rounding tie. Unfused arithmetic
         // crosses this tie in either the direct or centered conversion.
         let deferred = DeferredMct {
-            transform: WaveletTransform::Irreversible97,
+            transform: Transformation::Irreversible97,
             addends: expected.map(|sample| 0.5 - sample),
             rounding: None,
             last_level: None,
@@ -1201,7 +1079,7 @@ mod tests {
             ([0.25, -3.0, 127.5], None),
         ] {
             let deferred = DeferredMct {
-                transform: WaveletTransform::Irreversible97,
+                transform: Transformation::Irreversible97,
                 addends,
                 rounding,
                 last_level: None,
@@ -1269,7 +1147,7 @@ mod tests {
         let (luma, chroma) = values.split_at(61);
         let (cb, cr) = chroma.split_at(61);
         for addends in [[128.0; 3], [0.0; 3], [0.25, -3.0, 127.5]] {
-            let deferred = DeferredMct::new(WaveletTransform::Reversible53, addends, true);
+            let deferred = DeferredMct::new(Transformation::Reversible53, addends, true);
             let mut planes = [luma.to_vec(), cb.to_vec(), cr.to_vec()];
             let [r, g, b] = &mut planes;
             deferred.transform_chunk((r.as_mut_slice(), g.as_mut_slice(), b.as_mut_slice()));
@@ -1345,7 +1223,7 @@ mod tests {
         );
 
         let deferred = DeferredMct {
-            transform: WaveletTransform::Irreversible97,
+            transform: Transformation::Irreversible97,
             addends: [0.0; 3],
             rounding: Some([128.0; 3]),
             last_level: None,
@@ -1388,7 +1266,7 @@ mod tests {
             plane2.copy_from_slice(&source2);
             let started = Instant::now();
             apply_inner(
-                WaveletTransform::Irreversible97,
+                Transformation::Irreversible97,
                 &mut plane0,
                 &mut plane1,
                 &mut plane2,
@@ -1402,7 +1280,7 @@ mod tests {
             plane2.copy_from_slice(&source2);
             let started = Instant::now();
             apply_inner(
-                WaveletTransform::Irreversible97,
+                Transformation::Irreversible97,
                 &mut plane0,
                 &mut plane1,
                 &mut plane2,

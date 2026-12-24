@@ -4,13 +4,14 @@ use super::allocation::{precomputed_53_image_retained_bytes, ConstructionTracker
 use super::{
     encode_precomputed_53_single_tile, precomputed_level_count, try_precomputed_options,
     validate_component_sample_info, validate_precomputed_dwt_geometry,
-    CpuOnlyJ2kEncodeStageAccelerator, EncodeComponentSampleInfo, EncodeOptions,
-    J2kEncodeStageAccelerator, NativeEncodePipelineError, NativeEncodePipelineResult,
-    NativeEncodeRetainedInput, NativeEncodeSession, PrecomputedHtj2k53Image, PrecomputedOptionMode,
+    CpuOnlyJ2kEncodeStageAccelerator, EncodeOptions, J2kEncodeStageAccelerator,
+    NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeRetainedInput,
+    NativeEncodeSession, PrecomputedHtj2k53Image, PrecomputedOptionMode,
     PrecomputedStageAccelerator, Vec, MAX_F32_PLANE_PRECISION, MAX_J2K_SPEC_COMPONENTS,
 };
 use crate::j2c::encode::multitile::encode_options_retained_bytes;
 use crate::j2c::encode::reversible_encode_needs_integers;
+use crate::measures::SampleFormat;
 
 /// This mirrors [`encode_precomputed_htj2k_53`] while selecting classic EBCOT
 /// block coding. It reuses the same quantization, packetization, and codestream
@@ -171,7 +172,7 @@ pub(super) fn encode_precomputed_53_with_component_sample_info_and_accelerator_w
     options: &EncodeOptions,
     use_mct: bool,
     use_ht_block_coding: bool,
-    component_sample_info: &[EncodeComponentSampleInfo],
+    component_sample_info: &[SampleFormat],
     accelerator: &mut impl J2kEncodeStageAccelerator,
     max_host_bytes: usize,
 ) -> crate::EncodeResult<Vec<u8>> {
@@ -197,7 +198,7 @@ pub(in crate::j2c::encode) fn encode_precomputed_53_with_component_sample_info_f
     options: &EncodeOptions,
     use_mct: bool,
     use_ht_block_coding: bool,
-    component_sample_info: &[EncodeComponentSampleInfo],
+    component_sample_info: &[SampleFormat],
     session: &NativeEncodeSession<'_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
 ) -> NativeEncodePipelineResult<Vec<u8>> {
@@ -244,7 +245,7 @@ pub(in crate::j2c::encode) fn encode_precomputed_53_with_component_sample_info_f
     }
     validate_precomputed_dwt_geometry(image).map_err(NativeEncodePipelineError::invalid_input)?;
 
-    let num_levels = precomputed_level_count(&image.components)
+    let level_count = precomputed_level_count(&image.components)
         .map_err(NativeEncodePipelineError::invalid_input)?;
     let mut tracker = ConstructionTracker::new(session, 0);
     let precomputed_options = try_precomputed_options(
@@ -254,7 +255,7 @@ pub(in crate::j2c::encode) fn encode_precomputed_53_with_component_sample_info_f
             .iter()
             .map(|component| (component.x_rsiz, component.y_rsiz)),
         PrecomputedOptionMode {
-            num_levels,
+            num_levels: level_count,
             reversible: true,
             use_ht_block_coding,
             use_mct,

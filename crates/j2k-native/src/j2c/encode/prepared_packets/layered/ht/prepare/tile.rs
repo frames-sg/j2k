@@ -5,17 +5,18 @@
 use super::{
     accelerated_candidates_for_block, try_accelerated_candidate_outputs, CandidateOwnerBytes,
 };
-use crate::j2c::bitplane_encode::EncodedCodeBlock;
+use crate::j2c::bitplane_encode::EncodedBlock;
 use crate::j2c::encode::allocation::{checked_add_bytes, checked_element_bytes};
 use crate::j2c::encode::tier1_allocation::Tier1PhaseTracker;
 use crate::j2c::encode::{
-    ht_block_encode, BlockCodingMode, J2kEncodeStageAccelerator, NativeEncodePipelineError,
+    ht_block_encode, J2kEncodeStageAccelerator, NativeEncodePipelineError,
     NativeEncodePipelineResult, PreparedCodeBlockCoefficients, PreparedEncodeSubband,
     PreparedResolutionPacket, Vec,
 };
+use crate::measures::BlockCoder;
 
 struct TileCandidates {
-    blocks: Vec<EncodedCodeBlock>,
+    blocks: Vec<EncodedBlock>,
     ranges: Vec<ht_block_encode::HtCandidateRange>,
     block_structural_bytes: usize,
     range_bytes: usize,
@@ -28,7 +29,7 @@ pub(in crate::j2c::encode::prepared_packets::layered) fn try_select_tile_ht_cand
     source_bytes: usize,
     tracker: &mut Tier1PhaseTracker<'_, '_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
-) -> NativeEncodePipelineResult<Vec<EncodedCodeBlock>> {
+) -> NativeEncodePipelineResult<Vec<EncodedBlock>> {
     let (block_count, candidate_count) = tile_candidate_counts(packets)?;
     if block_count == 0 {
         return Ok(Vec::new());
@@ -50,7 +51,7 @@ pub(in crate::j2c::encode::prepared_packets::layered) fn try_select_tile_ht_cand
             inventory.range_bytes,
             inventory.payload_bytes,
             selector_workspace,
-            ht_block_encode::HtEncodeWorkspace::ALLOCATION_BYTES,
+            ht_block_encode::HtEncodeWorkspace::allocation_bytes()?,
         ],
         "whole-tile HT candidate selection",
     )?;
@@ -75,7 +76,7 @@ fn try_generate_tile_candidates(
     tracker: &mut Tier1PhaseTracker<'_, '_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
 ) -> NativeEncodePipelineResult<TileCandidates> {
-    let (mut candidates, candidate_structural_bytes) = tracker.try_vec::<EncodedCodeBlock>(
+    let (mut candidates, candidate_structural_bytes) = tracker.try_vec::<EncodedBlock>(
         candidate_count,
         [source_bytes],
         "whole-tile HT candidate owners",
@@ -85,7 +86,7 @@ fn try_generate_tile_candidates(
         [source_bytes, candidate_structural_bytes],
         "whole-tile HT candidate ranges",
     )?;
-    let mut workspace = ht_block_encode::HtEncodeWorkspace::try_new()?;
+    let mut workspace = ht_block_encode::HtEncodeWorkspace::new();
     let mut candidate_payload_bytes = 0usize;
 
     for packet in packets {
@@ -134,7 +135,7 @@ fn try_generate_tile_candidates(
                 for candidate in block_candidates {
                     candidate_payload_bytes = checked_add_bytes(
                         candidate_payload_bytes,
-                        candidate.data.capacity(),
+                        candidate.bytes.capacity(),
                         "whole-tile HT candidate payload",
                     )?;
                     candidates.push(candidate);
@@ -174,12 +175,12 @@ fn try_materialize_tile_selection(
     block_count: usize,
     source_bytes: usize,
     tracker: &mut Tier1PhaseTracker<'_, '_>,
-) -> NativeEncodePipelineResult<Vec<EncodedCodeBlock>> {
+) -> NativeEncodePipelineResult<Vec<EncodedBlock>> {
     let selection_bytes = checked_element_bytes::<ht_block_encode::HtCandidateSelection>(
         selections.capacity(),
         "whole-tile HT selections",
     )?;
-    let (mut selected, selected_structural_bytes) = tracker.try_vec::<EncodedCodeBlock>(
+    let (mut selected, selected_structural_bytes) = tracker.try_vec::<EncodedBlock>(
         block_count,
         [
             source_bytes,
@@ -199,11 +200,9 @@ fn try_materialize_tile_selection(
             continue;
         }
         selections.next();
-        if selection.num_coding_passes != 0 {
-            candidate = ht_block_encode::truncate_code_block_candidate(
-                candidate,
-                selection.num_coding_passes,
-            )?;
+        if selection.pass_count != 0 {
+            candidate =
+                ht_block_encode::truncate_code_block_candidate(candidate, selection.pass_count)?;
         }
         selected.push(candidate);
     }
@@ -215,7 +214,7 @@ fn try_materialize_tile_selection(
     tracker.check(
         [source_bytes, selected_structural_bytes]
             .into_iter()
-            .chain(selected.iter().map(|candidate| candidate.data.capacity())),
+            .chain(selected.iter().map(|candidate| candidate.bytes.capacity())),
         "whole-tile selected HT candidate owners",
     )?;
     selected.reverse();
@@ -223,7 +222,7 @@ fn try_materialize_tile_selection(
 }
 
 pub(super) fn eligible_subband(subband: &PreparedEncodeSubband) -> bool {
-    subband.block_coding_mode == BlockCodingMode::HighThroughput
+    subband.block_coding_mode == BlockCoder::HighThroughput
         && subband.preencoded_ht_code_blocks.is_none()
         && subband
             .code_blocks

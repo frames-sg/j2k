@@ -1,4 +1,7 @@
-//! Bit-level writer with JPEG 2000 byte-stuffing support.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Writes bits as packet headers have them: after a byte of 0xFF, the next one
+//! starts with a 0 (T.800 B.10.1).
 
 use alloc::vec::Vec;
 
@@ -8,169 +11,154 @@ use crate::j2c::encode::allocation::{
 use crate::{EncodeError, EncodeResult};
 
 /// Fallible bit sink used by checked packet-header encoders.
-pub(crate) trait FallibleBitWriter {
-    fn try_write_bit(&mut self, bit: u32) -> EncodeResult<()>;
-    fn try_write_bits(&mut self, value: u32, count: u8) -> EncodeResult<()>;
+pub(crate) trait FallibleBitSink {
+    fn try_put_bit(&mut self, bit: u32) -> EncodeResult<()>;
+    fn try_put_bits(&mut self, value: u32, count: u8) -> EncodeResult<()>;
 }
 
-#[derive(Debug, Clone, Default)]
-struct BitAccumulator {
-    /// Current partial byte being assembled.
-    buffer: u32,
-    /// Number of valid bits in `buffer` (MSB-first).
-    bits_in_buffer: u8,
-    /// Whether the last completed byte was 0xFF (triggers bit-stuffing).
-    last_byte_was_ff: bool,
+/// The byte under construction: bits go in most significant first, and the
+/// byte after a 0xFF byte starts with a stuffed zero (T.800 B.10.1).
+#[derive(Debug, Clone, Copy, Default)]
+struct PartialByte {
+    bits: u8,
+    /// Bits in the byte so far, a stuffed zero included. Always below 8.
+    filled: u32,
 }
 
-impl BitAccumulator {
+impl PartialByte {
+    /// Bits that still fit.
     #[inline]
-    fn write_bit(&mut self, bit: u32) -> Option<u8> {
-        self.buffer = (self.buffer << 1) | (bit & 1);
-        self.bits_in_buffer += 1;
-
-        let limit = if self.last_byte_was_ff { 7 } else { 8 };
-        (self.bits_in_buffer >= limit).then(|| self.take_full_byte(limit))
+    const fn room(self) -> u32 {
+        8 - self.filled
     }
 
+    /// Add the `count` low bits of `bits`, at most [`Self::room`]. Returns the
+    /// byte if that completes it.
+    #[inline]
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "the bit-buffer invariant limits the extracted value to one byte"
+        reason = "the byte has at most eight bits, and the masked bits fit in its room"
     )]
-    fn take_full_byte(&mut self, limit: u8) -> u8 {
-        let byte = (self.buffer >> (self.bits_in_buffer - limit)) as u8;
-        self.last_byte_was_ff = byte == 0xFF;
-        self.bits_in_buffer -= limit;
-        self.buffer &= (1 << self.bits_in_buffer) - 1;
-        byte
-    }
-
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "the bit-buffer invariant limits the shifted value to one byte"
-    )]
-    fn flush(&mut self) -> Option<u8> {
-        if self.bits_in_buffer == 0 {
-            if self.last_byte_was_ff {
-                self.last_byte_was_ff = false;
-                return Some(0);
-            }
+    fn add(&mut self, bits: u32, count: u32) -> Option<u8> {
+        debug_assert!(count <= self.room());
+        let byte = (u32::from(self.bits) << count | bits & ((1 << count) - 1)) as u8;
+        self.filled += count;
+        if self.filled < 8 {
+            self.bits = byte;
             return None;
         }
-        let limit = if self.last_byte_was_ff { 7 } else { 8 };
-        let shift = limit - self.bits_in_buffer;
-        let byte = (self.buffer << shift) as u8;
-        self.last_byte_was_ff = byte == 0xFF;
-        self.buffer = 0;
-        self.bits_in_buffer = 0;
+        *self = Self {
+            bits: 0,
+            filled: u32::from(byte == 0xFF),
+        };
         Some(byte)
     }
 
-    #[cfg(test)]
-    fn reset_marker_stuffing(&mut self) {
-        self.last_byte_was_ff = false;
+    /// The last byte, filled up with zeros. After a 0xFF byte that is a zero
+    /// byte, because a header must not end in 0xFF.
+    fn finish(&mut self) -> Option<u8> {
+        if self.filled == 0 {
+            return None;
+        }
+        self.add(0, self.room())
     }
 }
 
-/// A writer that outputs bits to a byte buffer, supporting JPEG 2000 byte-stuffing.
-///
-/// After writing a 0xFF byte, the next byte is restricted to 7 bits
-/// (a 0-bit is inserted before the first data bit), preventing false marker codes.
+/// Writes bits with the bit stuffing of B.10.1 into a growing buffer.
 #[derive(Debug)]
-pub(crate) struct BitWriter {
-    data: Vec<u8>,
-    bits: BitAccumulator,
+pub(crate) struct StuffedBitWriter {
+    bytes: Vec<u8>,
+    bits: PartialByte,
     byte_limit: Option<usize>,
     allocation_error: Option<EncodeError>,
 }
 
-impl BitWriter {
+impl StuffedBitWriter {
     #[cfg(test)]
     pub(crate) fn new() -> Self {
-        Self::try_with_capacity(0).expect("test bit-writer allocation")
+        Self::with_capacity(0).expect("test bit-writer allocation")
     }
 
-    pub(crate) fn try_with_capacity(capacity: usize) -> EncodeResult<Self> {
+    pub(crate) fn with_capacity(capacity: usize) -> EncodeResult<Self> {
         Ok(Self {
-            data: try_untracked_vec(capacity, "raw Tier-1 segment output")?,
-            bits: BitAccumulator::default(),
+            bytes: try_untracked_vec(capacity, "raw Tier-1 segment output")?,
+            bits: PartialByte::default(),
             byte_limit: None,
             allocation_error: None,
         })
     }
 
-    pub(crate) fn try_with_byte_limit(payload_bytes: usize) -> EncodeResult<Self> {
-        let mut writer = Self::try_with_capacity(payload_bytes.min(256))?;
+    pub(crate) fn with_byte_limit(payload_bytes: usize) -> EncodeResult<Self> {
+        let mut writer = Self::with_capacity(payload_bytes.min(256))?;
         writer.byte_limit = Some(payload_bytes);
         Ok(writer)
     }
 
-    /// Write a single bit (0 or 1).
+    /// Add the lowest bit of `bit`.
     #[inline]
-    pub(crate) fn write_bit(&mut self, bit: u32) {
+    pub(crate) fn push_bit(&mut self, bit: u32) {
         if self.allocation_error.is_some() {
             return;
         }
-        if let Some(byte) = self.bits.write_bit(bit) {
+        if let Some(byte) = self.bits.add(bit, 1) {
             self.try_push(byte);
         }
     }
 
-    /// Write `count` bits from `value` (MSB first).
+    /// Add the lowest `count` bits of `value`, the highest of them first.
     #[cfg(test)]
     #[inline]
-    pub(crate) fn write_bits(&mut self, value: u32, count: u8) {
-        for i in (0..count).rev() {
-            self.write_bit((value >> i) & 1);
+    pub(crate) fn push_bits(&mut self, value: u32, count: u8) {
+        for position in (0..count).rev() {
+            self.push_bit(value >> position);
         }
     }
 
-    /// Write a big-endian u16 directly to the output buffer.
-    /// Flushes any pending bits first.
+    /// Start a new byte if one is begun, and add `value`, high byte first.
     #[cfg(test)]
-    pub(crate) fn write_u16_raw(&mut self, value: u16) {
-        self.flush();
-        self.data.extend_from_slice(&value.to_be_bytes());
-        self.bits.reset_marker_stuffing();
+    pub(crate) fn push_u16(&mut self, value: u16) {
+        self.fill_last_byte();
+        self.bytes.extend_from_slice(&value.to_be_bytes());
+        self.bits = PartialByte::default();
     }
 
-    /// Write a JPEG 2000 marker (0xFF followed by the marker code).
+    /// Start a new byte if one is begun, and add 0xFF and `marker`.
     #[cfg(test)]
-    pub(crate) fn write_marker(&mut self, marker: u8) {
-        self.flush();
-        self.data.push(0xFF);
-        self.data.push(marker);
-        self.bits.reset_marker_stuffing();
+    pub(crate) fn push_marker(&mut self, marker: u8) {
+        self.fill_last_byte();
+        self.bytes.push(0xFF);
+        self.bytes.push(marker);
+        self.bits = PartialByte::default();
     }
 
-    /// Flush the partial byte, padding with zero bits.
-    pub(crate) fn flush(&mut self) {
+    /// Fill the byte that is begun with zeros.
+    pub(crate) fn fill_last_byte(&mut self) {
         if self.allocation_error.is_some() {
             return;
         }
-        if let Some(byte) = self.bits.flush() {
+        if let Some(byte) = self.bits.finish() {
             self.try_push(byte);
         }
     }
 
-    /// Flush and return the assembled byte buffer.
+    /// Fill the last byte with zeros and return all bytes.
     #[cfg(test)]
     pub(crate) fn finish(self) -> Vec<u8> {
         self.finish_checked().expect("legacy bit-writer output")
     }
 
     pub(crate) fn finish_checked(mut self) -> EncodeResult<Vec<u8>> {
-        self.flush();
+        self.fill_last_byte();
         if let Some(error) = self.allocation_error.take() {
             return Err(error);
         }
-        Ok(self.data)
+        Ok(self.bytes)
     }
 
     fn try_push(&mut self, byte: u8) {
         if self
             .byte_limit
-            .is_some_and(|limit| self.data.len() >= limit)
+            .is_some_and(|limit| self.bytes.len() >= limit)
         {
             self.allocation_error = Some(EncodeError::InternalInvariant {
                 what: "raw Tier-1 writer exceeded its checked payload plan",
@@ -179,7 +167,7 @@ impl BitWriter {
         }
         let byte_limit = self.byte_limit.unwrap_or(usize::MAX);
         if let Err(error) = try_reserve_untracked_bounded(
-            &mut self.data,
+            &mut self.bytes,
             1,
             byte_limit,
             "raw Tier-1 segment output",
@@ -187,33 +175,33 @@ impl BitWriter {
             self.allocation_error = Some(error);
             return;
         }
-        self.data.push(byte);
+        self.bytes.push(byte);
     }
 }
 
 #[cfg(test)]
-impl FallibleBitWriter for BitWriter {
+impl FallibleBitSink for StuffedBitWriter {
     #[inline]
-    fn try_write_bit(&mut self, bit: u32) -> EncodeResult<()> {
-        self.write_bit(bit);
+    fn try_put_bit(&mut self, bit: u32) -> EncodeResult<()> {
+        self.push_bit(bit);
         Ok(())
     }
 
     #[inline]
-    fn try_write_bits(&mut self, value: u32, count: u8) -> EncodeResult<()> {
-        self.write_bits(value, count);
+    fn try_put_bits(&mut self, value: u32, count: u8) -> EncodeResult<()> {
+        self.push_bits(value, count);
         Ok(())
     }
 }
 
 /// Packet-header writer backed by one preplanned, fallibly allocated buffer.
 ///
-/// Unlike [`BitWriter`], this type never grows its vector. Every write returns
+/// Unlike [`StuffedBitWriter`], this type never grows its vector. Every write returns
 /// a typed error if the packet header exceeds its checked plan.
 #[derive(Debug)]
 pub(crate) struct CheckedBitWriter<'a> {
     data: BudgetedVec<'a, u8>,
-    bits: BitAccumulator,
+    bits: PartialByte,
     planned_bytes: usize,
 }
 
@@ -226,14 +214,14 @@ impl<'a> CheckedBitWriter<'a> {
         let data = allocations.try_vec_with_capacity(planned_bytes, what)?;
         Ok(Self {
             data,
-            bits: BitAccumulator::default(),
+            bits: PartialByte::default(),
             planned_bytes,
         })
     }
 
     #[inline]
     pub(crate) fn try_write_bit(&mut self, bit: u32) -> EncodeResult<()> {
-        if let Some(byte) = self.bits.write_bit(bit) {
+        if let Some(byte) = self.bits.add(bit, 1) {
             self.try_push(byte)?;
         }
         Ok(())
@@ -241,14 +229,20 @@ impl<'a> CheckedBitWriter<'a> {
 
     #[inline]
     pub(crate) fn try_write_bits(&mut self, value: u32, count: u8) -> EncodeResult<()> {
-        for index in (0..count).rev() {
-            self.try_write_bit((value >> index) & 1)?;
+        let mut missing = u32::from(count);
+        while missing > 0 {
+            let step = missing.min(self.bits.room());
+            missing -= step;
+            // Bits above the 32 of `value` are zero.
+            if let Some(byte) = self.bits.add(value.checked_shr(missing).unwrap_or(0), step) {
+                self.try_push(byte)?;
+            }
         }
         Ok(())
     }
 
     pub(crate) fn try_finish(mut self) -> EncodeResult<BudgetedVec<'a, u8>> {
-        if let Some(byte) = self.bits.flush() {
+        if let Some(byte) = self.bits.finish() {
             self.try_push(byte)?;
         }
         Ok(self.data)
@@ -264,14 +258,14 @@ impl<'a> CheckedBitWriter<'a> {
     }
 }
 
-impl FallibleBitWriter for CheckedBitWriter<'_> {
+impl FallibleBitSink for CheckedBitWriter<'_> {
     #[inline]
-    fn try_write_bit(&mut self, bit: u32) -> EncodeResult<()> {
+    fn try_put_bit(&mut self, bit: u32) -> EncodeResult<()> {
         Self::try_write_bit(self, bit)
     }
 
     #[inline]
-    fn try_write_bits(&mut self, value: u32, count: u8) -> EncodeResult<()> {
+    fn try_put_bits(&mut self, value: u32, count: u8) -> EncodeResult<()> {
         Self::try_write_bits(self, value, count)
     }
 }
@@ -282,56 +276,41 @@ mod tests {
     use alloc::vec;
 
     #[test]
-    fn test_write_bits_basic() {
-        let mut w = BitWriter::new();
-        w.write_bits(0b1011_0011, 8);
-        let data = w.finish();
-        assert_eq!(data, vec![0b1011_0011]);
-    }
-
-    #[test]
-    fn test_write_bits_partial() {
-        let mut w = BitWriter::new();
-        w.write_bits(0b101, 3);
-        w.write_bits(0b11001, 5);
-        let data = w.finish();
-        assert_eq!(data, vec![0b1011_1001]);
-    }
-
-    #[test]
-    fn test_byte_stuffing() {
-        let mut w = BitWriter::new();
-        // Write 0xFF
-        w.write_bits(0xFF, 8);
-        // Next byte should be limited to 7 bits due to stuffing
-        w.write_bits(0b101_0101, 7);
-        let data = w.finish();
-        assert_eq!(data[0], 0xFF);
-        // After 0xFF, the 7 bits are written with a leading 0 (stuffed bit)
-        assert_eq!(data[1], 0b101_0101);
+    fn bits_fill_bytes_from_the_top() {
+        for (fields, bytes) in [
+            (&[(0b1011_0011, 8)][..], &[0b1011_0011][..]),
+            (&[(0b101, 3), (0b1_1001, 5)], &[0b1011_1001]),
+            (&[(1, 1), (0, 1), (0b11, 2)], &[0b1011_0000]),
+            // The byte after 0xFF starts with a stuffed 0.
+            (&[(0xFF, 8), (0b101_0101, 7)], &[0xFF, 0b0101_0101]),
+            (
+                &[(0x1FF, 9), (0, 6), (1, 1)],
+                &[0xFF, 0b0100_0000, 0b1000_0000],
+            ),
+        ] {
+            let mut writer = StuffedBitWriter::new();
+            for &(value, count) in fields {
+                writer.push_bits(value, count);
+            }
+            assert_eq!(writer.finish(), bytes, "{fields:?}");
+        }
     }
 
     #[test]
     fn test_trailing_ff_is_followed_by_stuffed_zero_byte() {
-        let mut w = BitWriter::new();
-        w.write_bits(0xFF, 8);
+        let mut w = StuffedBitWriter::new();
+        w.push_bits(0xFF, 8);
 
         assert_eq!(w.finish(), vec![0xFF, 0x00]);
     }
 
     #[test]
-    fn test_marker_write() {
-        let mut w = BitWriter::new();
-        w.write_marker(0x51); // SIZ marker
-        let data = w.finish();
-        assert_eq!(data, vec![0xFF, 0x51]);
-    }
-
-    #[test]
-    fn test_round_trip_u16() {
-        let mut w = BitWriter::new();
-        w.write_u16_raw(0x1234);
-        let data = w.finish();
-        assert_eq!(data, vec![0x12, 0x34]);
+    fn markers_and_words_start_a_new_byte() {
+        let mut writer = StuffedBitWriter::new();
+        writer.push_marker(0x51);
+        writer.push_u16(0x1234);
+        writer.push_bit(1);
+        writer.push_u16(0x5678);
+        assert_eq!(writer.finish(), [0xFF, 0x51, 0x12, 0x34, 0x80, 0x56, 0x78]);
     }
 }

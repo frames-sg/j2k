@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::super::super::{
-    BlockCodingMode, EncodeOptions, J2kResidentEncodeInput, NativeEncodeRetainedInput,
-    NativeEncodeSession, ResidentHtj2kEncodeError, Vec,
+    EncodeOptions, J2kResidentEncodeInput, NativeEncodeRetainedInput, NativeEncodeSession,
+    ResidentHtj2kEncodeError, Vec,
 };
 use super::super::accelerator::{encode_complete_resident_ht_tile, try_encode_complete_ht_tile};
 use super::super::ownership::single_tile_plan_retained_bytes;
 use super::super::plan::{
     build_single_tile_plan, validate_encode_request, SingleTilePlan, ValidatedEncodeRoute,
 };
+use crate::measures::BlockCoder;
 
 struct FakeWholeTileAccelerator {
     output: Option<Vec<u8>>,
@@ -75,7 +76,7 @@ fn whole_tile_fixture() -> (Vec<u8>, EncodeOptions, SingleTilePlan) {
         1,
         8,
         &options,
-        BlockCodingMode::HighThroughput,
+        BlockCoder::HighThroughput,
         &[],
         &session,
     )
@@ -91,7 +92,7 @@ fn whole_tile_fixture() -> (Vec<u8>, EncodeOptions, SingleTilePlan) {
         8,
         false,
         &options,
-        BlockCodingMode::HighThroughput,
+        BlockCoder::HighThroughput,
         &[],
         &[],
         &session,
@@ -104,7 +105,7 @@ fn whole_tile_fixture() -> (Vec<u8>, EncodeOptions, SingleTilePlan) {
 fn whole_tile_plan_carries_a_conservative_transform_bound() {
     let (_, _, plan) = whole_tile_fixture();
 
-    assert_eq!(plan.params.required_ht_magnitude_bound, Some(10));
+    assert_eq!(plan.params.ht_magnitude_bound, Some(10));
 }
 
 #[test]
@@ -197,7 +198,7 @@ fn whole_tile_accelerator_output_accepts_exact_cap_without_copying() {
     assert_eq!(tile_data.as_ptr(), output_ptr);
     assert_eq!(tile_data.capacity(), output_capacity);
     assert_eq!(tile_data, [1, 4, 9]);
-    assert_eq!(plan.params.required_ht_magnitude_bound, Some(8));
+    assert_eq!(plan.params.ht_magnitude_bound, Some(8));
 }
 
 #[test]

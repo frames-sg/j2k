@@ -12,8 +12,8 @@ use super::super::{
     max_total_bitplanes_for_components, quantize, requested_guard_bits,
     reversible_encode_needs_integers, reversible_guard_bits_for_marker_limit,
     validate_precinct_exponents_for_options, validate_roi_encode_options_nonallocating,
-    BlockCodingMode, EncodeComponentSampleInfo, EncodeOptions, EncodeParams, EncodeRoiRegion,
-    NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession, QuantStepSize,
+    CodestreamHeaderValues, ComputedStepSize, EncodeOptions, EncodeRoiRegion,
+    NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession,
 };
 use super::ownership::encode_options_retained_bytes;
 use j2k_types::encode_geometry::tiled_decomposition_levels;
@@ -24,6 +24,7 @@ use accounting::{
     step_graph_retained_bytes,
 };
 mod copy;
+use crate::measures::{BlockCoder, Dimensions, SampleFormat, SizeExponents};
 pub(in crate::j2c::encode) use copy::{
     try_clone_options, try_clone_options_with_component_sampling, try_copy_slice,
 };
@@ -38,15 +39,15 @@ pub(super) struct MultiTileLoopPlan {
 }
 
 pub(super) struct MultiTileFinalPlan {
-    pub(super) params: EncodeParams,
-    pub(super) quant_params: Vec<(u16, u16)>,
+    pub(super) params: CodestreamHeaderValues,
+    pub(super) step_sizes: Vec<(u16, u16)>,
 }
 
 struct FinalPlanOwners {
-    params: EncodeParams,
+    params: CodestreamHeaderValues,
     quant_params: Vec<(u16, u16)>,
-    step_sizes: Vec<QuantStepSize>,
-    component_step_sizes: Vec<Vec<QuantStepSize>>,
+    step_sizes: Vec<ComputedStepSize>,
+    component_step_sizes: Vec<Vec<ComputedStepSize>>,
 }
 
 pub(super) struct LoopPlanRequest<'a, 'input> {
@@ -58,8 +59,8 @@ pub(super) struct LoopPlanRequest<'a, 'input> {
     pub(super) bit_depth: u8,
     pub(super) options: &'a EncodeOptions,
     pub(super) roi_regions: &'a [EncodeRoiRegion],
-    pub(super) component_sample_info: &'a [EncodeComponentSampleInfo],
-    pub(super) block_coding_mode: BlockCodingMode,
+    pub(super) component_sample_info: &'a [SampleFormat],
+    pub(super) block_coding_mode: BlockCoder,
     pub(super) session: &'a NativeEncodeSession<'input>,
 }
 
@@ -73,8 +74,8 @@ pub(super) struct FinalPlanRequest<'a, 'input> {
     pub(super) signed: bool,
     pub(super) options: &'a EncodeOptions,
     pub(super) roi_regions: &'a [EncodeRoiRegion],
-    pub(super) component_sample_info: &'a [EncodeComponentSampleInfo],
-    pub(super) block_coding_mode: BlockCodingMode,
+    pub(super) component_sample_info: &'a [SampleFormat],
+    pub(super) block_coding_mode: BlockCoder,
     pub(super) tile_bodies: &'a Vec<EncodedTilePart>,
     pub(super) session: &'a NativeEncodeSession<'input>,
 }
@@ -92,12 +93,12 @@ fn loop_decomposition_levels(request: &LoopPlanRequest<'_, '_>) -> u8 {
 pub(super) fn build_loop_plan(
     request: &LoopPlanRequest<'_, '_>,
 ) -> NativeEncodePipelineResult<MultiTileLoopPlan> {
-    let num_levels = loop_decomposition_levels(request);
-    validate_precinct_exponents_for_options(request.options, num_levels)
+    let level_count = loop_decomposition_levels(request);
+    validate_precinct_exponents_for_options(request.options, level_count)
         .map_err(NativeEncodePipelineError::invalid_input)?;
     request
         .options
-        .validate_component_profile(usize::from(request.num_components), num_levels)
+        .validate_component_profile(usize::from(request.num_components), level_count)
         .map_err(NativeEncodePipelineError::invalid_input)?;
     let use_mct = request.options.use_mct && matches!(request.num_components, 3 | 4);
     let requested_guard_bits = requested_guard_bits(
@@ -111,14 +112,14 @@ pub(super) fn build_loop_plan(
         request.component_sample_info,
     );
     let guard_bits = if high_bit_exact {
-        reversible_guard_bits_for_marker_limit(request.bit_depth, num_levels, requested_guard_bits)
+        reversible_guard_bits_for_marker_limit(request.bit_depth, level_count, requested_guard_bits)
             .map_err(NativeEncodePipelineError::unsupported)?
     } else {
         requested_guard_bits
     };
     let guard_delta = guard_bits.saturating_sub(requested_guard_bits);
     let requested_step_bytes = requested_step_graph_bytes(
-        num_levels,
+        level_count,
         request
             .component_sample_info
             .len()
@@ -129,7 +130,7 @@ pub(super) fn build_loop_plan(
         .checked_phase(requested_step_bytes, "multi-tile validation step graph")?;
     let (mut step_sizes, mut component_step_sizes) = build_step_graph(
         request.bit_depth,
-        num_levels,
+        level_count,
         guard_bits,
         request.options,
         request.component_sample_info,
@@ -163,9 +164,8 @@ pub(super) fn build_loop_plan(
         .session
         .checked_phase(requested_options_bytes, "multi-tile child options")?;
     let mut child_options = try_clone_options(request.options)?;
-    child_options.use_ht_block_coding =
-        request.block_coding_mode == BlockCodingMode::HighThroughput;
-    child_options.num_decomposition_levels = num_levels;
+    child_options.use_ht_block_coding = request.block_coding_mode == BlockCoder::HighThroughput;
+    child_options.num_decomposition_levels = level_count;
     child_options.tile_size = None;
     child_options.write_tlm = false;
     child_options.write_plt = request.options.write_plt
@@ -182,7 +182,7 @@ pub(super) fn build_loop_plan(
         .session
         .checked_phase(retained_bytes, "multi-tile child options")?;
     Ok(MultiTileLoopPlan {
-        num_levels,
+        num_levels: level_count,
         use_mct,
         guard_bits,
         child_options,
@@ -277,21 +277,21 @@ impl MultiTileLoopPlan {
         drop(component_step_sizes);
         Ok(MultiTileFinalPlan {
             params,
-            quant_params,
+            step_sizes: quant_params,
         })
     }
 }
 
 fn build_final_plan_owners(
     request: &FinalPlanRequest<'_, '_>,
-    num_levels: u8,
+    level_count: u8,
     use_mct: bool,
     guard_bits: u8,
     guard_delta: u8,
 ) -> NativeEncodePipelineResult<FinalPlanOwners> {
     let (mut step_sizes, mut component_step_sizes) = build_step_graph(
         request.bit_depth,
-        num_levels,
+        level_count,
         guard_bits,
         request.options,
         request.component_sample_info,
@@ -304,55 +304,53 @@ fn build_final_plan_owners(
             .map_err(NativeEncodePipelineError::unsupported)?;
     }
     let quant_params = try_quantization(&step_sizes, "multi-tile quantization")?;
-    let params = EncodeParams {
-        width: request.width,
-        height: request.height,
-        tile_width: request.tile_width,
-        tile_height: request.tile_height,
-        num_components: request.num_components,
-        bit_depth: request.bit_depth,
-        signed: request.signed,
-        component_sample_info: try_copy_slice(
+    let header_values = CodestreamHeaderValues {
+        image_size: Dimensions {
+            width: request.width,
+            height: request.height,
+        },
+        tile_size: Dimensions {
+            width: request.tile_width,
+            height: request.tile_height,
+        },
+        component_count: request.num_components,
+        sample_format: SampleFormat {
+            bits: request.bit_depth,
+            signed: request.signed,
+        },
+        component_formats: try_copy_slice(
             request.component_sample_info,
             "multi-tile component metadata",
         )?,
-        component_quantization_step_sizes: try_component_quantization(&component_step_sizes)?,
-        num_decomposition_levels: num_levels,
+        step_sizes: try_component_quantization(&component_step_sizes)?,
+        decomposition_levels: level_count,
         reversible: request.options.reversible,
-        code_block_width_exp: request.options.code_block_width_exp,
-        code_block_height_exp: request.options.code_block_height_exp,
-        num_layers: request.options.num_layers,
-        use_mct,
+        block_exponent_offsets: SizeExponents {
+            width: request.options.code_block_width_exp,
+            height: request.options.code_block_height_exp,
+        },
+        layer_count: request.options.num_layers,
+        multiple_component_transformation: use_mct,
         guard_bits,
-        block_coding_mode: request.block_coding_mode,
-        required_ht_magnitude_bound: request
+        block_coder: request.block_coding_mode,
+        ht_magnitude_bound: request
             .tile_bodies
             .iter()
             .filter_map(|tile| tile.required_ht_magnitude_bound)
             .max(),
         progression_order: request.options.progression_order,
-        write_tlm: request.options.write_tlm,
-        write_plt: request.options.write_plt,
-        write_plm: request.options.write_plm,
-        write_ppm: request.options.write_ppm,
-        write_ppt: request.options.write_ppt,
-        write_sop: request.options.write_sop,
-        write_eph: request.options.write_eph,
-        terminate_coding_passes: request.block_coding_mode == BlockCodingMode::Classic
+        markers: request.options.optional_markers(),
+        terminate_every_pass: request.block_coding_mode == BlockCoder::Part1
             && request.options.num_layers > 1,
-        component_sampling: try_component_sampling(request.options, request.num_components)?,
-        roi_component_shifts: try_roi_shifts(
-            request.options,
-            request.roi_regions,
-            request.num_components,
-        )?,
+        sample_separations: try_component_sampling(request.options, request.num_components)?,
+        roi_shifts: try_roi_shifts(request.options, request.roi_regions, request.num_components)?,
         precinct_exponents: try_copy_slice(
             &request.options.precinct_exponents,
             "multi-tile precinct exponents",
         )?,
     };
     Ok(FinalPlanOwners {
-        params,
+        params: header_values,
         quant_params,
         step_sizes,
         component_step_sizes,
@@ -361,20 +359,20 @@ fn build_final_plan_owners(
 
 fn build_step_graph(
     bit_depth: u8,
-    num_levels: u8,
+    level_count: u8,
     guard_bits: u8,
     options: &EncodeOptions,
-    component_sample_info: &[EncodeComponentSampleInfo],
+    component_sample_info: &[SampleFormat],
     session: &NativeEncodeSession<'_>,
-) -> NativeEncodePipelineResult<(Vec<QuantStepSize>, Vec<Vec<QuantStepSize>>)> {
-    let step_sizes = try_step_sizes(bit_depth, num_levels, guard_bits, options, 0, session)?;
+) -> NativeEncodePipelineResult<(Vec<ComputedStepSize>, Vec<Vec<ComputedStepSize>>)> {
+    let step_sizes = try_step_sizes(bit_depth, level_count, guard_bits, options, 0, session)?;
     let count = if component_sample_info.is_empty() {
         options.custom_component_step_count()
     } else {
         component_sample_info.len()
     };
     let outer_bytes =
-        checked_element_bytes::<Vec<QuantStepSize>>(count, "multi-tile component step owners")?;
+        checked_element_bytes::<Vec<ComputedStepSize>>(count, "multi-tile component step owners")?;
     let mut component_steps = Vec::new();
     component_steps
         .try_reserve_exact(count)
@@ -383,8 +381,8 @@ fn build_step_graph(
         component_steps.push(try_step_sizes(
             component_sample_info
                 .get(component)
-                .map_or(bit_depth, |info| info.bit_depth),
-            num_levels,
+                .map_or(bit_depth, |info| info.bits),
+            level_count,
             guard_bits,
             options,
             component,
@@ -396,14 +394,14 @@ fn build_step_graph(
 
 fn try_step_sizes(
     bit_depth: u8,
-    num_levels: u8,
+    level_count: u8,
     guard_bits: u8,
     options: &EncodeOptions,
     component: usize,
     session: &NativeEncodeSession<'_>,
-) -> NativeEncodePipelineResult<Vec<QuantStepSize>> {
-    let count = usize::from(num_levels) * 3 + 1;
-    let bytes = checked_element_bytes::<QuantStepSize>(count, "multi-tile step sizes")?;
+) -> NativeEncodePipelineResult<Vec<ComputedStepSize>> {
+    let count = usize::from(level_count) * 3 + 1;
+    let bytes = checked_element_bytes::<ComputedStepSize>(count, "multi-tile step sizes")?;
     let mut steps = Vec::new();
     steps
         .try_reserve_exact(count)
@@ -417,13 +415,17 @@ fn try_step_sizes(
     }
     if let Some(qfactor) = session.openhtj2k_qfactor() {
         quantize::append_openhtj2k_qfactor_step_sizes(
-            &mut steps, bit_depth, num_levels, qfactor, component,
+            &mut steps,
+            bit_depth,
+            level_count,
+            qfactor,
+            component,
         )?;
     } else {
         quantize::append_step_sizes_with_irreversible_profile(
             &mut steps,
             bit_depth,
-            num_levels,
+            level_count,
             options.reversible,
             guard_bits,
             options.irreversible_quantization_scale,
@@ -443,7 +445,7 @@ fn try_step_sizes(
 }
 
 fn try_quantization(
-    steps: &[QuantStepSize],
+    steps: &[ComputedStepSize],
     what: &'static str,
 ) -> NativeEncodePipelineResult<Vec<(u16, u16)>> {
     let bytes = checked_element_bytes::<(u16, u16)>(steps.len(), what)?;
@@ -456,7 +458,7 @@ fn try_quantization(
 }
 
 fn try_component_quantization(
-    component_steps: &[Vec<QuantStepSize>],
+    component_steps: &[Vec<ComputedStepSize>],
 ) -> NativeEncodePipelineResult<Vec<Vec<(u16, u16)>>> {
     let outer_bytes = checked_element_bytes::<Vec<(u16, u16)>>(
         component_steps.len(),

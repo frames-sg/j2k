@@ -4,13 +4,13 @@ use j2k_types::encode_geometry::encode_dwt_level_dimensions_for_input;
 
 use super::super::code_block_metadata::{validate_ht_code_block, validate_ht_code_block_metadata};
 use super::{
-    validate_band_len, EncodedHtJ2kCodeBlock, J2kForwardDwt53Output, J2kForwardDwt97Output,
-    J2kSubBandType, PrecomputedHtj2k53Component, PrecomputedHtj2k53Image,
+    validate_band_len, ComputedStepSize, EncodedHtJ2kCodeBlock, J2kForwardDwt53Output,
+    J2kForwardDwt97Output, J2kSubBandType, PrecomputedHtj2k53Component, PrecomputedHtj2k53Image,
     PrecomputedHtj2k97Component, PrecomputedHtj2k97Image, PreencodedHtj2k97CompactCodeBlock,
     PreencodedHtj2k97CompactComponent, PreencodedHtj2k97CompactImage,
     PreencodedHtj2k97CompactResolution, PreencodedHtj2k97Component, PreencodedHtj2k97Image,
     PreencodedHtj2k97Resolution, PrequantizedHtj2k97Component, PrequantizedHtj2k97Image,
-    PrequantizedHtj2k97Resolution, QuantStepSize,
+    PrequantizedHtj2k97Resolution,
 };
 
 macro_rules! validate_precomputed_dwt_image {
@@ -223,7 +223,7 @@ pub(in crate::j2c::encode) fn preencoded_compact_97_level_count(
 pub(in crate::j2c::encode) fn validate_prequantized_htj2k97_image(
     image: &PrequantizedHtj2k97Image,
     guard_bits: u8,
-    step_sizes: &[QuantStepSize],
+    step_sizes: &[ComputedStepSize],
 ) -> Result<(), &'static str> {
     for component in &image.components {
         validate_resolution_levels(
@@ -241,7 +241,7 @@ pub(in crate::j2c::encode) fn validate_prequantized_htj2k97_image(
 pub(in crate::j2c::encode) fn validate_preencoded_htj2k97_image(
     image: &PreencodedHtj2k97Image,
     guard_bits: u8,
-    step_sizes: &[QuantStepSize],
+    step_sizes: &[ComputedStepSize],
 ) -> Result<(), &'static str> {
     for component in &image.components {
         validate_resolution_levels(
@@ -259,7 +259,7 @@ pub(in crate::j2c::encode) fn validate_preencoded_htj2k97_image(
 pub(in crate::j2c::encode) fn validate_preencoded_compact_htj2k97_image(
     image: &PreencodedHtj2k97CompactImage,
     guard_bits: u8,
-    step_sizes: &[QuantStepSize],
+    step_sizes: &[ComputedStepSize],
 ) -> Result<(), &'static str> {
     for component in &image.components {
         validate_resolution_levels(
@@ -282,9 +282,9 @@ pub(in crate::j2c::encode) fn validate_preencoded_compact_htj2k97_image(
 
 fn validate_resolution_levels<R>(
     resolutions: &[R],
-    steps: &[QuantStepSize],
+    steps: &[ComputedStepSize],
     empty: &'static str,
-    validate: impl Fn(&R, &[J2kSubBandType], &[QuantStepSize]) -> Result<(), &'static str>,
+    validate: impl Fn(&R, &[J2kSubBandType], &[ComputedStepSize]) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     let (low, detail) = resolutions.split_first().ok_or(empty)?;
     validate(low, &[J2kSubBandType::LowLow], &steps[..1])?;
@@ -304,7 +304,7 @@ pub(in crate::j2c::encode) fn validate_prequantized_resolution(
     resolution: &PrequantizedHtj2k97Resolution,
     expected_subbands: &[J2kSubBandType],
     guard_bits: u8,
-    step_sizes: &[QuantStepSize],
+    step_sizes: &[ComputedStepSize],
 ) -> Result<(), &'static str> {
     if resolution.subbands.len() != expected_subbands.len() {
         return Err("prequantized resolution subband count mismatch");
@@ -356,7 +356,7 @@ fn validate_preencoded_block_grid(
     count: usize,
     bitplanes: u8,
     guard_bits: u8,
-    step_size: QuantStepSize,
+    step_size: ComputedStepSize,
 ) -> Result<(), &'static str> {
     let expected_blocks = columns
         .checked_mul(rows)
@@ -385,7 +385,7 @@ pub(in crate::j2c::encode) fn validate_preencoded_resolution(
     resolution: &PreencodedHtj2k97Resolution,
     expected_subbands: &[J2kSubBandType],
     guard_bits: u8,
-    step_sizes: &[QuantStepSize],
+    step_sizes: &[ComputedStepSize],
 ) -> Result<(), &'static str> {
     validate_preencoded_subbands(
         &resolution.subbands,
@@ -400,7 +400,7 @@ pub(in crate::j2c::encode) fn validate_preencoded_compact_resolution(
     resolution: &PreencodedHtj2k97CompactResolution,
     expected_subbands: &[J2kSubBandType],
     guard_bits: u8,
-    step_sizes: &[QuantStepSize],
+    step_sizes: &[ComputedStepSize],
     payload_len: usize,
 ) -> Result<(), &'static str> {
     validate_preencoded_subbands(
@@ -491,7 +491,7 @@ fn validate_preencoded_subbands<S: PreencodedSubbandView>(
     subbands: &[S],
     expected: &[J2kSubBandType],
     guard_bits: u8,
-    step_sizes: &[QuantStepSize],
+    step_sizes: &[ComputedStepSize],
     payload_len: Option<usize>,
 ) -> Result<(), &'static str> {
     if subbands.len() != expected.len() {

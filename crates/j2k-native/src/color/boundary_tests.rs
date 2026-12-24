@@ -1,26 +1,30 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::packing::interleave_and_convert;
+use super::sycc_to_rgb;
 use super::*;
 use crate::error::DecodeError;
-use crate::math::{SimdBuffer, SIMD_WIDTH};
+use crate::math::{PaddedSamples, SIMD_WIDTH};
+use crate::measures::SampleFormat;
 use crate::DecodingError;
 use alloc::vec;
 
-fn component(values: &[f32], bit_depth: u8) -> ComponentData {
+fn component(values: &[f32], bit_depth: u8) -> DecodedComponentPlane {
     component_with_signed(values, bit_depth, false)
 }
 
-fn component_with_signed(values: &[f32], bit_depth: u8, signed: bool) -> ComponentData {
-    ComponentData {
-        container: SimdBuffer::<SIMD_WIDTH>::new(values.to_vec()),
-        integer_container: None,
-        bit_depth,
-        signed,
+fn component_with_signed(values: &[f32], bit_depth: u8, signed: bool) -> DecodedComponentPlane {
+    DecodedComponentPlane {
+        samples_f32: PaddedSamples::<SIMD_WIDTH>::new(values.to_vec()),
+        samples_i64: None,
+        sample_format: SampleFormat {
+            bits: bit_depth,
+            signed,
+        },
     }
 }
 
-fn components(specs: &[(Vec<f32>, u8, bool)]) -> Vec<ComponentData> {
+fn components(specs: &[(Vec<f32>, u8, bool)]) -> Vec<DecodedComponentPlane> {
     specs
         .iter()
         .map(|(values, bit_depth, signed)| component_with_signed(values, *bit_depth, *signed))
@@ -32,7 +36,7 @@ fn assert_region_matches_full_crop(
     dimensions: (usize, usize),
     roi: (u32, u32, u32, u32),
 ) {
-    let boxes = ImageBoxes::default();
+    let boxes = Jp2BoxContents::default();
     let mut full_components = components(specs);
     let mut full_image = DecodedImage {
         decoded_components: &mut full_components,
@@ -63,7 +67,7 @@ fn assert_region_matches_full_crop(
 
 #[test]
 fn interleaved_output_validation_rejects_empty_and_short_destinations() {
-    let boxes = ImageBoxes::default();
+    let boxes = Jp2BoxContents::default();
     let mut empty = Vec::new();
     let empty_image = DecodedImage {
         decoded_components: &mut empty,
@@ -88,7 +92,7 @@ fn interleaved_output_validation_rejects_empty_and_short_destinations() {
 
 #[test]
 fn interleaver_covers_two_channel_fast_path_and_mixed_depth_scaling() {
-    let boxes = ImageBoxes::default();
+    let boxes = Jp2BoxContents::default();
     let mut fast_components = vec![
         component(&[1.0, 2.0, 3.0], 8),
         component(&[251.0, 252.0, 253.0], 8),
@@ -125,7 +129,7 @@ fn rgb8_interleaving_preserves_rounding_clamping_and_tail() {
             (values, 8, false)
         })
         .collect::<Vec<_>>();
-    let boxes = ImageBoxes::default();
+    let boxes = Jp2BoxContents::default();
     let mut planes = components(&specs);
     let mut image = DecodedImage {
         decoded_components: &mut planes,
@@ -157,7 +161,7 @@ fn rgb8_interleaving_preserves_rounding_clamping_and_tail() {
 
 #[test]
 fn region_interleaver_matches_fast_and_slow_full_projection_crops() {
-    let boxes = ImageBoxes::default();
+    let boxes = Jp2BoxContents::default();
     let roi = (1, 0, 1, 2);
     let mut fast_components = vec![
         component(&[1.0, 2.0, 3.0, 4.0], 8),
@@ -253,7 +257,7 @@ fn full_and_region_sample_conversion_match_required_component_matrix() {
 
 #[test]
 fn full_and_region_interleavers_reject_short_output_buffers() {
-    let boxes = ImageBoxes::default();
+    let boxes = Jp2BoxContents::default();
     let mut full_components = vec![component(&[1.0, 2.0], 8)];
     let mut full_image = DecodedImage {
         decoded_components: &mut full_components,
@@ -308,7 +312,7 @@ fn public_color_and_component_metadata_accessors_preserve_owned_values() {
     );
 
     let plane = NativeComponentPlane {
-        data: vec![1, 2, 3, 4],
+        bytes: vec![1, 2, 3, 4],
         dimensions: (2, 1),
         bit_depth: 16,
         signed: true,
@@ -323,13 +327,33 @@ fn public_color_and_component_metadata_accessors_preserve_owned_values() {
     assert_eq!(plane.bytes_per_sample(), 2);
 
     let decoded = DecodedNativeComponents {
-        dimensions: (2, 1),
-        color_space: ColorSpace::Unknown { num_channels: 1 },
-        has_alpha: true,
+        image_size: (2, 1),
+        colour_space: ColorSpace::Unknown { num_channels: 1 },
+        alpha_present: true,
         planes: vec![plane],
     };
     assert_eq!(decoded.dimensions(), (2, 1));
     assert_eq!(decoded.color_space().num_channels(), 1);
     assert!(decoded.has_alpha());
     assert_eq!(decoded.planes().len(), 1);
+}
+
+#[test]
+fn sycc_conversion_discards_pretransform_integer_shadows() {
+    let component = |value: u8| DecodedComponentPlane {
+        samples_f32: PaddedSamples::<SIMD_WIDTH>::new(vec![f32::from(value); SIMD_WIDTH]),
+        samples_i64: Some(vec![i64::from(value); SIMD_WIDTH]),
+        sample_format: SampleFormat {
+            bits: 8,
+            signed: false,
+        },
+    };
+    let mut components = vec![component(128), component(128), component(128)];
+    sycc_to_rgb(&mut components, 8).expect("sYCC conversion");
+    assert!(
+        components
+            .iter()
+            .all(|component| component.samples_i64.is_none()),
+        "native packing must not reuse pre-transform exact samples"
+    );
 }

@@ -17,7 +17,7 @@ pub(super) use output::decoded_components;
 pub use output::{J2kDirectDecodedComponents, J2kDirectDecodedPlane};
 pub(super) use payload::payload_slice;
 
-use crate::error::{bail, DecodingError, Result};
+use crate::error::{DecodingError, Result};
 use crate::{HtCodeBlockPayloadRanges, J2kReferencedHtj2kPlan};
 
 use super::allocation::prepare_referenced_direct_scratch;
@@ -103,7 +103,7 @@ fn validate_ht_plan_payloads(
     payloads: &[HtCodeBlockPayloadRanges],
 ) -> Result<()> {
     if payloads.len() != plan.payloads().len() {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     validate_payload_ranges(input, payloads)?;
     for tile in plan.tiles() {

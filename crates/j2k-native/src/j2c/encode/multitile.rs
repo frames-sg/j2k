@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{
-    BlockCodingMode, EncodeComponentSampleInfo, EncodeOptions, EncodeRoiRegion, NativeEncodeSession,
-};
+use super::{EncodeOptions, EncodeRoiRegion, NativeEncodeSession};
 
 mod execute;
 mod finalize;
@@ -13,6 +11,8 @@ mod plan;
 mod tests;
 mod tile;
 
+use crate::measures::BlockCoder;
+use crate::measures::SampleFormat;
 pub(super) use execute::encode_multitile_impl;
 pub(super) use finalize::finalize_multitile_codestream;
 pub(super) use input::extract_component_plane_tile_for_session;
@@ -30,9 +30,9 @@ pub(super) struct MultiTileEncodeRequest<'request, 'input> {
     pub(super) bit_depth: u8,
     pub(super) signed: bool,
     pub(super) options: &'request EncodeOptions,
-    pub(super) block_coding_mode: BlockCodingMode,
+    pub(super) block_coding_mode: BlockCoder,
     pub(super) roi_regions: &'request [EncodeRoiRegion],
-    pub(super) component_sample_info: &'request [EncodeComponentSampleInfo],
+    pub(super) component_sample_info: &'request [SampleFormat],
     pub(super) session: &'request NativeEncodeSession<'input>,
     pub(super) tile_width: u32,
     pub(super) tile_height: u32,

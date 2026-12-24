@@ -5,11 +5,11 @@
 use alloc::vec::Vec;
 use core::ops::Deref;
 
-use super::Tile;
+use super::TileToDecode;
 
 #[derive(Debug)]
 pub(crate) struct ParsedTiles<'a> {
-    tiles: Vec<Tile<'a>>,
+    tiles: Vec<TileToDecode<'a>>,
     structural_workspace_bytes: usize,
     metadata_owner_bytes: usize,
     /// A partial codestream ended before its EOC marker.
@@ -21,7 +21,7 @@ impl<'a> ParsedTiles<'a> {
     #[cfg(feature = "std")]
     pub(crate) fn build_packet_directory(
         &self,
-        header: &super::Header<'_>,
+        header: &super::MainHeader<'_>,
         retained_live_bytes: usize,
         max_directory_bytes: usize,
     ) -> Option<super::super::segment::directory::PacketDirectory> {
@@ -46,12 +46,12 @@ impl<'a> ParsedTiles<'a> {
         directory: Option<alloc::sync::Arc<super::super::segment::directory::PacketDirectory>>,
     ) {
         if self.tiles.len() == 1 {
-            self.tiles[0].packet_directory = directory;
+            self.tiles[0].packet_index = directory;
         }
     }
 
     pub(super) fn new(
-        tiles: Vec<Tile<'a>>,
+        tiles: Vec<TileToDecode<'a>>,
         structural_workspace_bytes: usize,
         metadata_owner_bytes: usize,
         stream_truncated: bool,
@@ -78,9 +78,9 @@ impl<'a> ParsedTiles<'a> {
 }
 
 impl<'a> Deref for ParsedTiles<'a> {
-    type Target = [Tile<'a>];
+    type Target = [TileToDecode<'a>];
 
-    fn deref(&self) -> &Self::Target {
-        &self.tiles
+    fn deref(&self) -> &[TileToDecode<'a>] {
+        self.tiles.as_slice()
     }
 }

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::j2c::encode::NativeEncodeSession;
+use crate::measures::Dimensions;
 use crate::{EncodeError, NativeEncodeRetainedInput};
 
 fn vector_with_capacity<T>(capacity: usize) -> Vec<T> {
@@ -25,29 +26,35 @@ fn transform_graph_uses_actual_nested_capacities_at_exact_boundary() {
             + (components[0].capacity() + components[1].capacity()) * core::mem::size_of::<f32>()
     );
 
-    let mut levels = vector_with_capacity::<DwtLevel>(1);
-    levels.push(DwtLevel {
+    let mut levels = vector_with_capacity::<SeparateLevel>(1);
+    levels.push(SeparateLevel {
         hl: vector_with_capacity::<f32>(2),
         lh: vector_with_capacity::<f32>(3),
         hh: vector_with_capacity::<f32>(4),
-        low_width: 1,
-        low_height: 1,
-        high_width: 1,
-        high_height: 1,
+        low: Dimensions {
+            width: 1,
+            height: 1,
+        },
+        high: Dimensions {
+            width: 1,
+            height: 1,
+        },
     });
-    let decomposition = DwtDecomposition {
+    let decomposition = SeparateSubBands {
         ll: vector_with_capacity::<f32>(3),
-        ll_width: 1,
-        ll_height: 1,
+        ll_size: Dimensions {
+            width: 1,
+            height: 1,
+        },
         levels,
     };
-    let mut decompositions = vector_with_capacity::<DwtDecomposition>(1);
+    let mut decompositions = vector_with_capacity::<SeparateSubBands>(1);
     decompositions.push(decomposition);
     let dwt_bytes = dwt_decompositions_retained_bytes(&decompositions, decompositions.capacity())
         .expect("DWT bytes");
-    let expected_dwt_bytes = decompositions.capacity() * core::mem::size_of::<DwtDecomposition>()
+    let expected_dwt_bytes = decompositions.capacity() * core::mem::size_of::<SeparateSubBands>()
         + decompositions[0].ll.capacity() * core::mem::size_of::<f32>()
-        + decompositions[0].levels.capacity() * core::mem::size_of::<DwtLevel>()
+        + decompositions[0].levels.capacity() * core::mem::size_of::<SeparateLevel>()
         + (decompositions[0].levels[0].hl.capacity()
             + decompositions[0].levels[0].lh.capacity()
             + decompositions[0].levels[0].hh.capacity())
@@ -84,6 +91,6 @@ fn cpu_dwt_preflight_counts_packed_and_extracted_planes() {
     assert_eq!(
         cpu_dwt_transient_bytes(samples, levels).expect("DWT transient bytes"),
         samples * core::mem::size_of::<f32>() * 2
-            + usize::from(levels) * core::mem::size_of::<DwtLevel>()
+            + usize::from(levels) * core::mem::size_of::<SeparateLevel>()
     );
 }

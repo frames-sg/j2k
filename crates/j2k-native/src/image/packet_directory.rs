@@ -243,9 +243,9 @@ mod tests {
                     image.run_decode(&mut ctx, Some(roi), None, false, baseline)?;
                     Ok(ctx
                         .tile_decode_context
-                        .channel_data
+                        .component_planes
                         .iter()
-                        .flat_map(|p| p.container.truncated().iter().map(|v| v.to_bits()))
+                        .flat_map(|p| p.samples_f32.without_padding().iter().map(|v| v.to_bits()))
                         .collect())
                 }
             };

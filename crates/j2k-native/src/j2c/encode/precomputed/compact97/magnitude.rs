@@ -10,13 +10,13 @@ use crate::j2c::encode::magnitude::{
 
 pub(super) fn required_compact_magnitude_bound(
     image: &PreencodedHtj2k97CompactImage,
-    num_decomposition_levels: u8,
+    decomposition_levels: u8,
 ) -> NativeEncodePipelineResult<Option<u8>> {
     let mut required = None::<u8>;
     for component in &image.components {
         for (resolution, packet) in component.resolutions.iter().enumerate() {
             let decomposition_level =
-                decomposition_level_for_resolution(resolution, num_decomposition_levels)?;
+                decomposition_level_for_resolution(resolution, decomposition_levels)?;
             for subband in &packet.subbands {
                 for block in &subband.code_blocks {
                     let maximum = cleanup_magnitude_upper_bound(

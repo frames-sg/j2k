@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::error::{bail, DecodingError, Result};
+use crate::error::{DecodingError, Result};
 use crate::{
     HtCodeBlockPayloadRanges, J2kDirectGrayscaleStep, J2kReferencedClassicPlan,
     J2kReferencedHtj2kPlan,
@@ -32,7 +32,7 @@ pub fn execute_referenced_htj2k_entropy_job(
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
     let Some(J2kDirectGrayscaleStep::HtSubBand(sub_band)) = component_plan.steps.get(index.step)
     else {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     };
     let job = sub_band
         .jobs
@@ -41,7 +41,7 @@ pub fn execute_referenced_htj2k_entropy_job(
     if payload.cleanup.length != job.cleanup_length as usize
         || payload.refinement.map_or(0, |range| range.length) != job.refinement_length as usize
     {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     let data = contiguous_ht_payload(payload_arena, payload)?;
     let output = code_block_output(
@@ -83,14 +83,14 @@ pub fn execute_referenced_classic_entropy_job(
     let Some(J2kDirectGrayscaleStep::ClassicSubBand(sub_band)) =
         component_plan.steps.get(index.step)
     else {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     };
     let job = sub_band
         .jobs
         .get(index.code_block)
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
     if !job.data.is_empty() {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     let data = payload_slice(payload_arena, payload)?;
     let output = code_block_output(
@@ -166,7 +166,7 @@ fn contiguous_ht_payload(input: &[u8], payload: HtCodeBlockPayloadRanges) -> Res
         return payload_slice(input, payload.cleanup);
     };
     if payload.cleanup.end() != Some(refinement.offset) {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     let length = payload
         .cleanup

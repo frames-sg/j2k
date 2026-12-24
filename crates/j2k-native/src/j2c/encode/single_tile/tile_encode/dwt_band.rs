@@ -8,10 +8,11 @@ use crate::j2c::encode::allocation::{
     checked_add_bytes, checked_element_bytes, host_allocation_failed,
 };
 use crate::j2c::encode::{
-    prepare_subband_for_session, BlockCodingMode, ComponentRoiEncodeRegion,
+    prepare_subband_for_session, ComponentRoiEncodeRegion, ComputedStepSize,
     F32SubbandEncodeRequest, J2kEncodeStageAccelerator, NativeEncodePipelineResult,
-    NativeEncodeSession, PreparedEncodeSubband, QuantStepSize, SubBandType, SubbandSamples,
+    NativeEncodeSession, PreparedEncodeSubband, SubBandKind, SubbandSamples,
 };
+use crate::measures::BlockCoder;
 
 use super::super::coefficient_source::DwtBandView;
 use crate::j2c::fdwt::PackedSubbandView;
@@ -23,14 +24,14 @@ pub(super) struct DwtBandEncodeRequest<'a, 'input> {
 
 pub(super) struct DwtBandEncodeSettings<'a, 'input> {
     pub(super) origin: (u32, u32),
-    pub(super) step_size: &'a QuantStepSize,
+    pub(super) step_size: &'a ComputedStepSize,
     pub(super) bit_depth: u8,
     pub(super) guard_bits: u8,
     pub(super) reversible: bool,
-    pub(super) block_coding_mode: BlockCodingMode,
+    pub(super) block_coding_mode: BlockCoder,
     pub(super) cb_width: u32,
     pub(super) cb_height: u32,
-    pub(super) sub_band_type: SubBandType,
+    pub(super) sub_band_kind: SubBandKind,
     pub(super) roi_shift: u8,
     pub(super) roi_regions: &'a [ComponentRoiEncodeRegion],
     pub(super) roi_scale: u32,
@@ -63,7 +64,7 @@ impl<'a, 'input> DwtBandEncodeSettings<'a, 'input> {
             block_coding_mode: self.block_coding_mode,
             cb_width: self.cb_width,
             cb_height: self.cb_height,
-            sub_band_type: self.sub_band_type,
+            sub_band_kind: self.sub_band_kind,
             roi_shift: self.roi_shift,
             roi_regions: self.roi_regions,
             roi_scale: self.roi_scale,

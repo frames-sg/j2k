@@ -41,7 +41,7 @@ impl<'a> Image<'a> {
         &self,
         ctx: &mut DecoderContext<'a>,
         output_region: (u32, u32, u32, u32),
-        build: impl Fn(j2c::ReferencedPlanInput<'_, 'a>, &mut DecoderContext<'a>) -> Result<T>,
+        build: impl Fn(j2c::BlocksInFileRequest<'_, 'a>, &mut DecoderContext<'a>) -> Result<T>,
     ) -> Result<T> {
         self.with_packet_cache_retry(|| {
             let layout = self.referenced_layout()?;
@@ -50,12 +50,12 @@ impl<'a> Image<'a> {
                 .baseline(self.retained_planning_bytes()?)?;
             ctx.set_output_region(Some(output_region));
             let result = build(
-                j2c::ReferencedPlanInput {
-                    data: self.codestream,
-                    payload_owner: self.encoded_input,
-                    header: &self.header,
-                    retained_image_bytes,
-                    layout,
+                j2c::BlocksInFileRequest {
+                    codestream_bytes: self.tile_part_bytes,
+                    file_bytes: self.file_bytes,
+                    main_header: &self.main_header,
+                    memory_held: retained_image_bytes,
+                    plan_kind: layout,
                 },
                 ctx,
             );
@@ -67,13 +67,13 @@ impl<'a> Image<'a> {
 
 impl Image<'_> {
     fn referenced_layout(&self) -> Result<j2c::ReferencedLayout> {
-        match (&self.color_space, self.has_alpha) {
+        match (&self.colour_space, self.last_channel_alpha) {
             (ColorSpace::Gray, false) => return Ok(j2c::ReferencedLayout::Grayscale),
             (ColorSpace::RGB, false) => return Ok(j2c::ReferencedLayout::Rgb),
             (ColorSpace::RGB, true) => return Ok(j2c::ReferencedLayout::Rgba),
             _ => {}
         }
-        let reason = if self.has_alpha {
+        let reason = if self.last_channel_alpha {
             DirectPlanUnsupportedReason::RgbaRgbImageWithAlpha
         } else {
             DirectPlanUnsupportedReason::ColorRgbImageWithoutAlpha

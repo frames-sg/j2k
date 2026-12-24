@@ -13,17 +13,18 @@ use super::{
     encode_typed_component_planes_53_i64, fdwt, forward_dwt53_output_retained_bytes,
     host_allocation_failed, try_component_plane_to_f32_for_session,
     try_forward_dwt53_output_from_decomposition, validate_code_block_geometry,
-    CpuOnlyJ2kEncodeStageAccelerator, EncodeComponentSampleInfo, EncodeOptions,
-    EncodeTypedComponentPlane, J2kForwardDwt53Output, NativeEncodePipelineError,
-    NativeEncodePipelineResult, NativeEncodeSession, PrecomputedHtj2k53Component,
-    PrecomputedHtj2k53Image, MAX_J2K_SPEC_COMPONENTS, MAX_PART1_SAMPLE_BIT_DEPTH,
+    CpuOnlyJ2kEncodeStageAccelerator, EncodeOptions, EncodeTypedComponentPlane,
+    J2kForwardDwt53Output, NativeEncodePipelineError, NativeEncodePipelineResult,
+    NativeEncodeSession, PrecomputedHtj2k53Component, PrecomputedHtj2k53Image,
+    MAX_J2K_SPEC_COMPONENTS, MAX_PART1_SAMPLE_BIT_DEPTH,
 };
 use crate::j2c::reversible_coding_needs_integers;
+use crate::measures::SampleFormat;
 
 struct TypedComponentPlan {
     num_levels: u8,
     max_bit_depth: u8,
-    sample_info: Vec<EncodeComponentSampleInfo>,
+    sample_info: Vec<SampleFormat>,
     sample_info_bytes: usize,
 }
 
@@ -125,20 +126,18 @@ fn try_typed_component_plan(
                 "validated typed component set is unexpectedly empty",
             )
         })?;
-    let requested_bytes = checked_element_bytes::<EncodeComponentSampleInfo>(
-        planes.len(),
-        "typed component sample metadata",
-    )?;
+    let requested_bytes =
+        checked_element_bytes::<SampleFormat>(planes.len(), "typed component sample metadata")?;
     session.checked_phase(requested_bytes, "typed component sample metadata")?;
     let mut sample_info = Vec::new();
     sample_info
         .try_reserve_exact(planes.len())
         .map_err(|_| host_allocation_failed("typed component sample metadata", requested_bytes))?;
-    sample_info.extend(planes.iter().map(|plane| EncodeComponentSampleInfo {
-        bit_depth: plane.bit_depth,
+    sample_info.extend(planes.iter().map(|plane| SampleFormat {
+        bits: plane.bit_depth,
         signed: plane.signed,
     }));
-    let sample_info_bytes = checked_element_bytes::<EncodeComponentSampleInfo>(
+    let sample_info_bytes = checked_element_bytes::<SampleFormat>(
         sample_info.capacity(),
         "typed component sample metadata",
     )?;
@@ -155,7 +154,7 @@ fn try_prepare_components(
     planes: &[EncodeTypedComponentPlane<'_>],
     width: u32,
     height: u32,
-    num_levels: u8,
+    level_count: u8,
     sample_info_bytes: usize,
     session: &NativeEncodeSession<'_>,
 ) -> NativeEncodePipelineResult<Vec<PrecomputedHtj2k53Component>> {
@@ -199,7 +198,7 @@ fn try_prepare_components(
             plane,
             width,
             height,
-            num_levels,
+            level_count,
             retained_before_samples,
             session,
         )?;
@@ -224,7 +223,7 @@ fn try_prepare_component_dwt(
     plane: &EncodeTypedComponentPlane<'_>,
     image_width: u32,
     image_height: u32,
-    num_levels: u8,
+    level_count: u8,
     retained_before_samples: usize,
     session: &NativeEncodeSession<'_>,
 ) -> NativeEncodePipelineResult<J2kForwardDwt53Output> {
@@ -241,7 +240,7 @@ fn try_prepare_component_dwt(
     )?;
     let sample_bytes =
         checked_element_bytes::<f32>(samples.capacity(), "typed component floating-point samples")?;
-    let transient_bytes = cpu_dwt_transient_bytes(samples.len(), num_levels)?;
+    let transient_bytes = cpu_dwt_transient_bytes(samples.len(), level_count)?;
     session.checked_phase(
         checked_add_bytes(
             retained_before_samples,
@@ -258,7 +257,7 @@ fn try_prepare_component_dwt(
         &samples,
         component_width,
         component_height,
-        num_levels,
+        level_count,
         true,
     )?;
     let decomposition_bytes =

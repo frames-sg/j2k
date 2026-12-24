@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::super::super::BlockCodingMode;
 use super::*;
-use crate::j2c::packet_encode::{CodeBlockPacketData, SubbandPrecinct};
+use crate::j2c::packet_encode::{PacketCodeBlock, PacketSubBand};
+use crate::measures::{BlockCoder, HtSegmentLengths};
 use crate::{EncodeError, NativeEncodeRetainedInput};
 
 fn exact_vec<T>(capacity: usize) -> Vec<T> {
@@ -13,32 +13,36 @@ fn exact_vec<T>(capacity: usize) -> Vec<T> {
     values
 }
 
-fn packet_fixture() -> Vec<ResolutionPacket> {
+fn packet_fixture() -> Vec<PacketContents> {
     let mut data = exact_vec(3);
     data.extend([2, 7]);
     let mut code_blocks = exact_vec(1);
-    code_blocks.push(CodeBlockPacketData {
-        data,
-        ht_cleanup_length: 2,
-        ht_refinement_length: 0,
-        ht_sigprop_length: 0,
-        ht_magref_length: 0,
-        ht_distortion_deltas: [0.0; 3],
-        num_coding_passes: 1,
-        classic_segment_lengths: Vec::new(),
-        num_zero_bitplanes: 0,
-        previously_included: false,
-        l_block: 3,
-        block_coding_mode: BlockCodingMode::HighThroughput,
+    code_blocks.push(PacketCodeBlock {
+        bytes: data,
+        ht_lengths: HtSegmentLengths {
+            cleanup: 2,
+            refinement: 0,
+        },
+        sig_prop_length: 0,
+        mag_ref_length: 0,
+        error_reductions: [0.0; 3],
+        pass_count: 1,
+        segment_lengths: Vec::new(),
+        zero_bit_planes: 0,
+        included_before: false,
+        lblock: 3,
+        block_coder: BlockCoder::HighThroughput,
     });
     let mut subbands = exact_vec(1);
-    subbands.push(SubbandPrecinct {
+    subbands.push(PacketSubBand {
         code_blocks,
-        num_cbs_x: 1,
-        num_cbs_y: 1,
+        blocks_across: 1,
+        blocks_down: 1,
     });
     let mut packets = exact_vec(1);
-    packets.push(ResolutionPacket { subbands });
+    packets.push(PacketContents {
+        sub_bands: subbands,
+    });
     packets
 }
 

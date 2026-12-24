@@ -421,13 +421,13 @@ fn jph_file(codestream: &[u8], inspected: &J2kCodestreamHeaderMetadata) -> Vec<u
         .iter()
         .map(|component| (component.bit_depth - 1) | (u8::from(component.signed) << 7))
         .collect();
-    let mut header = Vec::new();
-    push_box(&mut header, *b"ihdr", &ihdr);
-    push_box(&mut header, *b"bpcc", &bpcc);
+    let mut main_header = Vec::new();
+    push_box(&mut main_header, *b"ihdr", &ihdr);
+    push_box(&mut main_header, *b"bpcc", &bpcc);
     let mut file = Vec::new();
     push_box(&mut file, *b"jP  ", &[0x0D, 0x0A, 0x87, 0x0A]);
     push_box(&mut file, *b"ftyp", b"jph \0\0\0\0jph ");
-    push_box(&mut file, *b"jp2h", &header);
+    push_box(&mut file, *b"jp2h", &main_header);
     push_box(&mut file, *b"jp2c", codestream);
     file
 }
@@ -630,9 +630,9 @@ fn inspection_rejects_component_precision_the_decoder_rejects() {
 #[test]
 fn inspection_reads_cod_fields_as_the_decoder_does() {
     // MCT values other than 1 are reserved; the decoder applies no MCT.
-    let header = inspect_j2k_codestream_header(&codestream(&[siz(), cod_with(4, 2), qcd()]))
+    let main_header = inspect_j2k_codestream_header(&codestream(&[siz(), cod_with(4, 2), qcd()]))
         .expect("MCT byte 2");
-    assert!(!header.has_mct);
+    assert!(!main_header.has_mct);
 
     for (index, value, what) in [
         (9, 2, "transform byte 2"),
@@ -724,8 +724,8 @@ fn a_main_header_without_qcd_stays_inspectable() {
     // are checked only when it is there.
     let bytes = codestream(&[siz(), cod()]);
     assert!(Image::new(&bytes, &DecodeSettings::default()).is_err());
-    let header = inspect_j2k_codestream_header(&bytes).expect("header without QCD");
-    assert_eq!(header.resolution_levels, 3);
+    let main_header = inspect_j2k_codestream_header(&bytes).expect("header without QCD");
+    assert_eq!(main_header.resolution_levels, 3);
 
     let bytes = codestream(&[siz(), cod_with(9, 2)]);
     assert!(inspect_j2k_codestream_header(&bytes).is_err());

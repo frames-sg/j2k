@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use crate::error::{bail, DecodingError, Result};
+use crate::error::{DecodingError, Result};
 use crate::j2c::idwt;
 use crate::math::{dispatch, Level};
 use crate::{

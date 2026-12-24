@@ -5,10 +5,10 @@
 use alloc::vec::Vec;
 
 use crate::j2c::encode::{
-    validate_roi_encode_options_nonallocating, BlockCodingMode, ComponentRoiEncodePlan,
-    ComponentRoiEncodeRegion, EncodeOptions, EncodeRoiRegion, NativeEncodePipelineError,
-    NativeEncodePipelineResult,
+    validate_roi_encode_options_nonallocating, ComponentRoiEncodePlan, ComponentRoiEncodeRegion,
+    EncodeOptions, EncodeRoiRegion, NativeEncodePipelineError, NativeEncodePipelineResult,
 };
+use crate::measures::BlockCoder;
 
 use super::PlanConstruction;
 
@@ -25,7 +25,7 @@ pub(in crate::j2c::encode::single_tile::plan) fn try_roi_plans(
     height: u32,
     component_sampling: &[(u8, u8)],
     base_bitplanes: u8,
-    block_coding_mode: BlockCodingMode,
+    block_coding_mode: BlockCoder,
 ) -> NativeEncodePipelineResult<Vec<ComponentRoiEncodePlan>> {
     validate_roi_encode_options_nonallocating(
         options,

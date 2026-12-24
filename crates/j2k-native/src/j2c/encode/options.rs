@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use j2k_types::encode_geometry::EncodeCodeBlockDimensions;
 
 use super::super::quantize;
+use crate::j2c::codestream_write::OptionalMarkers;
 use crate::IrreversibleQuantizationSubbandScales;
 
 /// Encoding options for JPEG 2000.
@@ -19,15 +20,16 @@ pub struct EncodeOptions {
     pub num_decomposition_levels: u8,
     /// Use reversible (lossless) transform (default: true).
     pub reversible: bool,
-    /// Code-block width exponent minus 2 (default: 4, meaning 2^6=64).
+    /// Code-blocks are `4 << code_block_width_exp` wide (64 by default).
     pub code_block_width_exp: u8,
-    /// Code-block height exponent minus 2 (default: 4, meaning 2^6=64).
+    /// Code-blocks are `4 << code_block_height_exp` high (64 by default).
     pub code_block_height_exp: u8,
-    /// Requested guard bits, at most 7 (default 1 for reversible, 2 for irreversible).
+    /// Requested guard bits, at most 7. The default is 1 with the 5/3 wavelet and
+    /// 2 with the 9/7 wavelet.
     /// A lossless multi-tile encode without ROI shifts can increase this count
     /// if a tile needs more bitplanes than the main header allows.
     pub guard_bits: u8,
-    /// Encode using HT block coding (HTJ2K / Part 15) instead of classic EBCOT.
+    /// Whether to use the block coder of HTJ2K (Part 15), not that of Part 1.
     pub use_ht_block_coding: bool,
     /// Packet progression order to write in COD and use for packetization.
     pub progression_order: EncodeProgressionOrder,
@@ -303,17 +305,30 @@ pub(super) fn validate_code_block_geometry(
 
 pub(super) fn validate_precinct_exponents_for_options(
     options: &EncodeOptions,
-    num_decomposition_levels: u8,
+    decomposition_levels: u8,
 ) -> Result<(), &'static str> {
     validate_code_block_geometry(options)?;
     crate::encode_rules::validate_precinct_exponents(
         &options.precinct_exponents,
-        num_decomposition_levels,
+        decomposition_levels,
         (options.code_block_width_exp, options.code_block_height_exp),
     )
 }
 
 impl EncodeOptions {
+    /// Which of the optional markers the caller wants.
+    pub(super) const fn optional_markers(&self) -> OptionalMarkers {
+        OptionalMarkers {
+            tlm: self.write_tlm,
+            plt: self.write_plt,
+            plm: self.write_plm,
+            ppm: self.write_ppm,
+            ppt: self.write_ppt,
+            sop: self.write_sop,
+            eph: self.write_eph,
+        }
+    }
+
     pub(super) fn custom_component_step_count(&self) -> usize {
         self.irreversible_quantization_profile
             .as_ref()

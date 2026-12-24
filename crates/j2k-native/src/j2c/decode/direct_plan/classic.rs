@@ -2,9 +2,9 @@
 
 //! Owned classic code-block payload assembly for direct and batched decode plans.
 
-use super::{bail, DecodeAllocationBudget, DecodingError, DecompositionStorage, Result};
+use super::{DecodeAllocationBudget, DecodingError, Result, TileRecords};
 use crate::error::ValidationError;
-use crate::j2c::build::{CodeBlock, Layer, Segment};
+use crate::j2c::build::{CodeBlockRecord, LayerRecord, SegmentShareRecord};
 use crate::j2c::codestream::CodeBlockStyle;
 use crate::{try_reserve_decode_elements, J2kCodeBlockSegment};
 use alloc::vec::Vec;
@@ -29,12 +29,12 @@ pub(crate) struct ClassicAllocationCounts {
     reason = "the stable codec boundary borrows shared Copy metadata used across nested calls"
 )]
 pub(crate) fn collect_classic_code_block_data(
-    code_block: &CodeBlock,
+    code_block: &CodeBlockRecord,
     style: &CodeBlockStyle,
-    storage: &DecompositionStorage<'_>,
+    records: &TileRecords<'_>,
     budget: &mut DecodeAllocationBudget,
 ) -> Result<(Vec<u8>, Vec<J2kCodeBlockSegment>)> {
-    let counts = classic_allocation_counts(code_block, *style, storage)?;
+    let counts = classic_allocation_counts(code_block, *style, records)?;
     budget.include_elements::<u8>(counts.data_bytes)?;
     budget.include_elements::<J2kCodeBlockSegment>(counts.segments)?;
 
@@ -51,15 +51,15 @@ pub(crate) fn collect_classic_code_block_data(
     let (data_bytes, _, coding_passes) = walk_classic_segments(
         code_block,
         *style,
-        (&storage.layers, &storage.segments),
+        (&records.layers, &records.segment_shares),
         |fragment| extend_reserved(&mut combined_data, fragment),
         |segment| push_reserved(&mut collected_segments, segment),
     )?;
-    if coding_passes != code_block.number_of_coding_passes
+    if coding_passes != code_block.passes_to_decode
         || data_bytes != counts.data_bytes
         || collected_segments.len() > counts.segments
     {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
 
     Ok((combined_data, collected_segments))
@@ -70,13 +70,13 @@ pub(crate) fn collect_classic_code_block_data(
     reason = "the stable codec boundary borrows shared Copy metadata used across nested calls"
 )]
 pub(crate) fn collect_referenced_classic_code_block_data(
-    code_block: &CodeBlock,
+    code_block: &CodeBlockRecord,
     style: &CodeBlockStyle,
-    storage: &DecompositionStorage<'_>,
+    records: &TileRecords<'_>,
     budget: &mut DecodeAllocationBudget,
     append_fragment: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<(usize, usize, Vec<J2kCodeBlockSegment>)> {
-    let counts = classic_allocation_counts(code_block, *style, storage)?;
+    let counts = classic_allocation_counts(code_block, *style, records)?;
     budget.include_elements::<J2kCodeBlockSegment>(counts.segments)?;
 
     let mut collected_segments = Vec::new();
@@ -89,16 +89,16 @@ pub(crate) fn collect_referenced_classic_code_block_data(
     let (data_bytes, fragment_count, coding_passes) = walk_classic_segments(
         code_block,
         *style,
-        (&storage.layers, &storage.segments),
+        (&records.layers, &records.segment_shares),
         append_fragment,
         |segment| push_reserved(&mut collected_segments, segment),
     )?;
-    if coding_passes != code_block.number_of_coding_passes
+    if coding_passes != code_block.passes_to_decode
         || data_bytes != counts.data_bytes
         || fragment_count != counts.fragments
         || collected_segments.len() > counts.segments
     {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
 
     Ok((fragment_count, data_bytes, collected_segments))
@@ -107,15 +107,15 @@ pub(crate) fn collect_referenced_classic_code_block_data(
 /// Payload bytes, segments, data fragments and coding passes of a classic
 /// block, rejecting segment indices that skip one, without allocating.
 pub(crate) fn classic_allocation_counts(
-    code_block: &CodeBlock,
+    code_block: &CodeBlockRecord,
     style: CodeBlockStyle,
-    storage: &DecompositionStorage<'_>,
+    records: &TileRecords<'_>,
 ) -> Result<ClassicAllocationCounts> {
     let mut segments = 0_usize;
     let (data_bytes, fragments, coding_passes) = walk_classic_segments(
         code_block,
         style,
-        (&storage.layers, &storage.segments),
+        (&records.layers, &records.segment_shares),
         |_| Ok(()),
         |_| {
             segments = segments
@@ -142,13 +142,13 @@ pub(crate) fn classic_allocation_counts(
 /// data fragments, and the coding passes, rejecting segment indices that
 /// skip one.
 pub(crate) fn walk_classic_segments(
-    code_block: &CodeBlock,
+    code_block: &CodeBlockRecord,
     style: CodeBlockStyle,
-    (layers, segments): (&[Layer], &[Segment<'_>]),
+    (layers, segments): (&[LayerRecord], &[SegmentShareRecord<'_>]),
     mut fragment: impl FnMut(&[u8]) -> Result<()>,
     mut segment: impl FnMut(J2kCodeBlockSegment) -> Result<()>,
 ) -> Result<(usize, usize, u8)> {
-    let single = style.single_codeword_segment();
+    let single = style.one_codeword_segment();
     let mut data_bytes = 0usize;
     let mut fragments = 0usize;
     let mut last_segment_idx = 0u8;
@@ -159,15 +159,15 @@ pub(crate) fn walk_classic_segments(
         .get(code_block.layers.clone())
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
     for layer in layers {
-        let Some(range) = layer.segments() else {
+        let Some(range) = layer.segment_shares() else {
             continue;
         };
         let records = segments
             .get(range)
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
         for record in records {
-            if record.idx != last_segment_idx {
-                validate_next_segment_index(last_segment_idx, record.idx)?;
+            if record.segment_index != last_segment_idx {
+                validate_next_segment_index(last_segment_idx, record.segment_index)?;
                 if !single
                     && (coding_passes > segment_start_coding_pass
                         || data_bytes > segment_start_offset)
@@ -182,18 +182,18 @@ pub(crate) fn walk_classic_segments(
                 }
                 segment_start_offset = data_bytes;
                 segment_start_coding_pass = coding_passes;
-                last_segment_idx = record.idx;
+                last_segment_idx = record.segment_index;
             }
-            if !record.data.is_empty() {
-                fragment(record.data)?;
+            if !record.bytes.is_empty() {
+                fragment(record.bytes)?;
                 fragments = fragments
                     .checked_add(1)
                     .ok_or(ValidationError::ImageTooLarge)?;
             }
             data_bytes = data_bytes
-                .checked_add(record.data.len())
+                .checked_add(record.bytes.len())
                 .ok_or(ValidationError::ImageTooLarge)?;
-            coding_passes = coding_passes.saturating_add(record.coding_pases);
+            coding_passes = coding_passes.saturating_add(record.pass_count);
         }
     }
     if single {
@@ -220,7 +220,7 @@ pub(crate) fn walk_classic_segments(
 /// Append `data` to `values` within the capacity reserved for it.
 pub(crate) fn extend_reserved(values: &mut Vec<u8>, data: &[u8]) -> Result<()> {
     if values.capacity() - values.len() < data.len() {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     values.extend_from_slice(data);
     Ok(())
@@ -229,7 +229,7 @@ pub(crate) fn extend_reserved(values: &mut Vec<u8>, data: &[u8]) -> Result<()> {
 /// Push `value` onto `values` within the capacity reserved for it.
 pub(crate) fn push_reserved<T>(values: &mut Vec<T>, value: T) -> Result<()> {
     if values.len() == values.capacity() {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     values.push(value);
     Ok(())
@@ -237,7 +237,7 @@ pub(crate) fn push_reserved<T>(values: &mut Vec<T>, value: T) -> Result<()> {
 
 fn validate_next_segment_index(previous: u8, current: u8) -> Result<()> {
     if previous.checked_add(1) != Some(current) {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     Ok(())
 }
@@ -257,9 +257,8 @@ fn classic_segment(
             .ok_or(DecodingError::CodeBlockDecodeFailure)?,
     )
     .map_err(|_| DecodingError::CodeBlockDecodeFailure)?;
-    let use_arithmetic = !style.selective_arithmetic_coding_bypass
-        || start_coding_pass <= 9
-        || start_coding_pass.is_multiple_of(3);
+    let use_arithmetic =
+        !style.bypass() || start_coding_pass <= 9 || start_coding_pass.is_multiple_of(3);
     Ok(J2kCodeBlockSegment {
         data_offset,
         data_length,

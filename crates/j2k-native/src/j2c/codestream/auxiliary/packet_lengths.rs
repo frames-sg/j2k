@@ -5,9 +5,9 @@
 use alloc::vec::Vec;
 use core::mem::size_of;
 
-use super::super::{PacketLengthMarker, SegmentFailure};
+use super::super::{PacketLengthSegment, SegmentFailure};
 use crate::error::{MarkerError, Result, ValidationError};
-use crate::reader::BitReader;
+use crate::reader::BitCursor;
 use crate::try_reserve_decode_elements;
 #[cfg(test)]
 use crate::DEFAULT_MAX_DECODE_BYTES;
@@ -25,14 +25,14 @@ pub(crate) struct PlmSegment<'a> {
 /// Read the PLM segment at `reader`, just after its marker. Its packet
 /// lengths are read with the other PLM segments', by
 /// [`count_plm_packet_lengths`].
-pub(crate) fn plm_segment<'a>(reader: &mut BitReader<'a>) -> Result<PlmSegment<'a>> {
-    let length_offset = reader.offset();
+pub(crate) fn plm_segment<'a>(reader: &mut BitCursor<'a>) -> Result<PlmSegment<'a>> {
+    let length_offset = reader.byte_position();
     let segment_len = reader
-        .read_u16()
+        .take_u16()
         .and_then(|length| length.checked_sub(2))
         .ok_or(MarkerError::ParseFailure("PLM"))? as usize;
     let segment = reader
-        .read_bytes(segment_len)
+        .take_bytes(segment_len)
         .ok_or(MarkerError::ParseFailure("PLM"))?;
     let (&sequence_idx, payload) = segment
         .split_first()
@@ -50,7 +50,7 @@ pub(crate) fn plm_segment<'a>(reader: &mut BitReader<'a>) -> Result<PlmSegment<'
 /// [`visit_plm_runs`]). On failure, the segment the reading stopped in.
 pub(crate) fn count_plm_packet_lengths(
     segments: &mut [PlmSegment<'_>],
-    tile_parts: &BitReader<'_>,
+    tile_parts: &BitCursor<'_>,
 ) -> core::result::Result<usize, SegmentFailure> {
     // Codestream offsets differ, so this order is the stable one by Zplm.
     segments.sort_unstable_by_key(|segment| (segment.sequence_idx, segment.length_offset));
@@ -161,12 +161,12 @@ fn legacy_plm_run(payload: &[u8]) -> Option<&[u8]> {
 /// path. Follow Psot offsets without reading packet bodies.
 fn standard_entries_match_tiles(
     segments: &[PlmSegment<'_>],
-    mut reader: BitReader<'_>,
+    mut reader: BitCursor<'_>,
 ) -> Result<bool> {
     use crate::j2c::codestream::markers;
     let mut payload = segments.iter().flat_map(|s| s.payload.iter());
     while let Some(&size) = payload.next() {
-        reader.check_cancelled()?;
+        reader.check_stop_flag()?;
         if size != 0 && payload.nth(usize::from(size) - 1).is_none() {
             return Ok(false);
         }
@@ -178,7 +178,7 @@ fn standard_entries_match_tiles(
             // An open-ended tile-part must be the last.
             return Ok(payload.next().is_none());
         }
-        if length < 14 || reader.skip_bytes(length).is_none() {
+        if length < 14 || reader.pass_over(length).is_none() {
             return Ok(false);
         }
     }
@@ -186,23 +186,23 @@ fn standard_entries_match_tiles(
 }
 
 pub(crate) fn plt_marker(
-    reader: &mut BitReader<'_>,
+    reader: &mut BitCursor<'_>,
     max_owned_bytes: usize,
-) -> Result<PacketLengthMarker> {
+) -> Result<PacketLengthSegment> {
     let segment_len = reader
-        .read_u16()
+        .take_u16()
         .and_then(|length| length.checked_sub(2))
         .ok_or(MarkerError::ParseFailure("PLT"))? as usize;
     let segment = reader
-        .read_bytes(segment_len)
+        .take_bytes(segment_len)
         .ok_or(MarkerError::ParseFailure("PLT"))?;
     let (&sequence_idx, payload) = segment
         .split_first()
         .ok_or(MarkerError::ParseFailure("PLT"))?;
     let packet_lengths = decode_packet_lengths_with_limit(payload, max_owned_bytes, "PLT")?;
 
-    Ok(PacketLengthMarker {
-        sequence_idx,
+    Ok(PacketLengthSegment {
+        index: sequence_idx,
         packet_lengths,
     })
 }
@@ -327,10 +327,10 @@ mod tests {
     /// The packet lengths the PLM segments in `data`, each from its marker
     /// on, list together.
     fn plm_lengths(data: &[u8]) -> Result<Vec<u32>> {
-        let mut reader = BitReader::new(data);
+        let mut reader = BitCursor::new(data);
         let mut segments = Vec::new();
         while reader.peek_marker() == Some(0x57) {
-            assert_eq!(reader.read_marker()?, 0x57, "fixture holds PLM segments");
+            assert_eq!(reader.take_marker()?, 0x57, "fixture holds PLM segments");
             segments.push(plm_segment(&mut reader)?);
         }
         count_plm_packet_lengths(&mut segments, &reader).map_err(|failure| failure.error)?;
@@ -348,10 +348,10 @@ mod tests {
         // Lplm=12, Zplm=3, then Nplm=4 with lengths 0, 127 and 128, and
         // Nplm=3 with the length 16384.
         let data = [0, 12, 3, 4, 0x00, 0x7f, 0x81, 0x00, 3, 0x81, 0x80, 0x00];
-        let mut reader = BitReader::new(&data);
+        let mut reader = BitCursor::new(&data);
         let segment = plm_segment(&mut reader).expect("PLM segment");
         assert_eq!(segment.sequence_idx, 3);
-        assert_eq!(reader.offset(), data.len());
+        assert_eq!(reader.byte_position(), data.len());
 
         let mut segments = [segment];
         assert_eq!(
@@ -494,12 +494,12 @@ mod tests {
     fn plt_output_limit_is_checked_before_reservation() {
         // Lplt=6: one sequence byte followed by three one-byte packet lengths.
         let data = [0, 6, 0, 1, 2, 3];
-        let mut reader = BitReader::new(&data);
+        let mut reader = BitCursor::new(&data);
 
         assert_eq!(
             plt_marker(&mut reader, 2 * size_of::<u32>()).unwrap_err(),
             DecodeError::Validation(ValidationError::ImageTooLarge)
         );
-        assert_eq!(reader.offset(), data.len());
+        assert_eq!(reader.byte_position(), data.len());
     }
 }

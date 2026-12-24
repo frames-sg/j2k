@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::super::super::{
-    bitplane_encode, classic_multilayer_code_block_style, BlockCodingMode,
-    NativeEncodeRetainedInput, NativeEncodeSession, PreparedCodeBlockCoefficients,
-    PreparedEncodeCodeBlock, PreparedEncodeSubband, PreparedResolutionPacket, SubBandType, Vec,
+    bitplane_encode, classic_multilayer_code_block_style, NativeEncodeRetainedInput,
+    NativeEncodeSession, PreparedCodeBlockCoefficients, PreparedEncodeCodeBlock,
+    PreparedEncodeSubband, PreparedResolutionPacket, SubBandKind, Vec,
 };
 use super::{
     encode_prepared_resolution_packets_layered_accounted,
     encode_prepared_resolution_packets_layered_for_session,
 };
+use crate::measures::BlockCoder;
 use crate::{CpuOnlyJ2kEncodeStageAccelerator, EncodeError};
 
 fn exact_vec<T>(capacity: usize) -> Vec<T> {
@@ -34,15 +35,15 @@ fn classic_packet_fixture() -> Vec<PreparedResolutionPacket> {
         code_blocks: blocks,
         preencoded_ht_code_blocks: None,
         preencoded_ht_maximum_cleanup_magnitude: None,
-        num_cbs_x: 1,
-        num_cbs_y: 1,
+        blocks_across: 1,
+        blocks_down: 1,
         code_block_width: 4,
         code_block_height: 4,
         width: 4,
         height: 4,
-        sub_band_type: SubBandType::LowLow,
+        sub_band_kind: SubBandKind::LL,
         total_bitplanes: 5,
-        block_coding_mode: BlockCodingMode::Classic,
+        block_coding_mode: BlockCoder::Part1,
         ht_target_coding_passes: 1,
     });
     let mut packets = exact_vec(1);
@@ -144,7 +145,7 @@ fn multilayer_contributions_preserve_classic_payload_bytes() {
         &coefficients,
         4,
         4,
-        SubBandType::LowLow,
+        SubBandKind::LL,
         5,
         classic_multilayer_code_block_style(),
     );
@@ -161,9 +162,9 @@ fn multilayer_contributions_preserve_classic_payload_bytes() {
     .expect("two-layer classic encode");
     let mut combined = Vec::new();
     for packet in &packets {
-        combined.extend_from_slice(&packet.subbands[0].code_blocks[0].data);
+        combined.extend_from_slice(&packet.sub_bands[0].code_blocks[0].bytes);
     }
-    assert_eq!(combined, reference.data);
+    assert_eq!(combined, reference.bytes);
     assert_eq!(
         descriptors
             .iter()

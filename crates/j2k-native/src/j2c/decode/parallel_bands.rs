@@ -53,16 +53,17 @@ use super::subband::{
 use super::workspace::{TaskScratch, TaskWorkspace};
 use super::{
     clips_to_idwt_windows, record_workspace, CpuDecodeParallelism, DecodeAllocationBudget,
-    DecodeProfileTimings, DecompositionStorage, Header, Result, Tile, TileDecodeContext,
+    DecodeProfileTimings, MainHeader, Result, TileRecords, TileToDecode, TileWorkspace,
 };
 use crate::error::{DecodeError, DecodingError, ValidationError};
-use crate::j2c::build::{self, CodeBlockCoding};
-use crate::j2c::codestream::WaveletTransform;
+use crate::j2c::build::{self};
+use crate::j2c::codestream::Transformation;
 use crate::j2c::idwt::{
     streamed_batch_rows, ComponentLines, LinePlan, LineReconstruction, SubBandRows,
 };
-use crate::j2c::rect::IntRect;
+use crate::measures::BlockCoder;
 use crate::profile;
+use crate::tiles::Rect;
 
 /// Sub-band rows of support on each side of the rows a level's lifting
 /// reads, in rows of that level, for ordering bands: a 9/7 lift reads two
@@ -79,26 +80,27 @@ const STRANDED_CHECK: std::time::Duration = std::time::Duration::from_millis(50)
 /// the tile route decodes its code-blocks. The serial bands of
 /// [`banded_tier1`] cover the other streamed tiles.
 pub(super) fn applies(
-    header: &Header<'_>,
-    tile: &Tile<'_>,
-    tile_ctx: &TileDecodeContext,
+    main_header: &MainHeader<'_>,
+    tile: &TileToDecode<'_>,
+    workspace: &TileWorkspace,
     hooked: bool,
     parallelism: CpuDecodeParallelism,
 ) -> bool {
-    let bands = tile_ctx.line_region_idwt
+    let bands = workspace.line_region_idwt
         && parallelism == CpuDecodeParallelism::Auto
         && rayon::current_num_threads() >= 2
-        && clips_to_idwt_windows(tile_ctx, hooked)
-        && tile.component_infos.iter().all(|component| {
-            component.num_decomposition_levels() > header.skipped_resolution_levels
-        })
+        && clips_to_idwt_windows(workspace, hooked)
+        && tile
+            .components
+            .iter()
+            .all(|component| component.decomposition_levels() > main_header.omitted_resolutions)
         && routes_tile(tile);
     #[cfg(test)]
-    let bands = bands && !tile_ctx.whole_window_tier1 && !tile_ctx.force_per_sub_band;
+    let bands = bands && !workspace.whole_window_tier1 && !workspace.force_per_sub_band;
     bands
 }
 
-/// Decode component `component_idx`: its bands on the pool while the
+/// Decode component `component_index`: its bands on the pool while the
 /// streamed IDWT reads them, then the bands it never read. Returns `false`
 /// when the route declines the component's bands; its sub-bands then hold
 /// whole windows again, for the whole-window path.
@@ -107,26 +109,33 @@ pub(super) fn applies(
     reason = "the banded stage shares decode_tile's state and profiling explicitly"
 )]
 pub(super) fn decode_component<'a>(
-    tile: &Tile<'a>,
-    component_idx: usize,
-    header: &Header<'_>,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'a>,
-    transform: WaveletTransform,
+    tile: &TileToDecode<'a>,
+    component_index: usize,
+    main_header: &MainHeader<'_>,
+    workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'a>,
+    transform: Transformation,
     profile_enabled: bool,
     profile_timings: &mut DecodeProfileTimings,
 ) -> Result<bool> {
     let stage_start = profile::profile_now(profile_enabled);
-    let routing = plan_band_route(tile, component_idx, tile_ctx, storage, header, false);
+    let routing = plan_band_route(
+        tile,
+        component_index,
+        workspace,
+        records,
+        main_header,
+        false,
+    );
     let route = match routing {
         // Planning can fail in a later band before earlier blocks decode.
         Err(error) => {
             return Err(banded_tier1::whole_window_error(
                 tile,
-                component_idx,
-                header,
-                tile_ctx,
-                storage,
+                component_index,
+                main_header,
+                workspace,
+                records,
                 error,
             ));
         }
@@ -135,10 +144,10 @@ pub(super) fn decode_component<'a>(
             // A ring's first slot holds a band, as the serial bands need.
             banded_tier1::decode_component(
                 tile,
-                component_idx,
-                header,
-                tile_ctx,
-                storage,
+                component_index,
+                main_header,
+                workspace,
+                records,
                 transform,
                 profile_enabled,
                 profile_timings,
@@ -146,25 +155,25 @@ pub(super) fn decode_component<'a>(
             return Ok(true);
         }
         Ok(BandRouting::WholeWindows) => {
-            build::lay_out_whole_region_coefficients(storage)?;
-            storage.stale_coefficients = true;
+            build::lay_out_whole_region_coefficients(records)?;
+            records.stale_coefficients = true;
             return Ok(false);
         }
     };
     let mut tier1_us = 0;
     let result = decode_route(
         &route,
-        component_idx,
-        header,
-        tile_ctx,
-        storage,
+        component_index,
+        main_header,
+        workspace,
+        records,
         transform,
         profile_enabled,
         &mut tier1_us,
     )
     .and_then(|completed| {
         if completed == Some(true) {
-            route.record(tile_ctx, storage)?;
+            route.record(workspace, records)?;
         }
         Ok(completed)
     });
@@ -175,7 +184,7 @@ pub(super) fn decode_component<'a>(
     profile_timings.idwt_us += elapsed.saturating_sub(tier1_us);
     match result {
         Ok(Some(true)) => {
-            tile_ctx.debug_counters.pool_band_components += 1;
+            workspace.debug_counters.pool_band_components += 1;
             Ok(true)
         }
         Ok(None) => {
@@ -183,10 +192,10 @@ pub(super) fn decode_component<'a>(
             // decoded; the serial bands need neither.
             banded_tier1::decode_component(
                 tile,
-                component_idx,
-                header,
-                tile_ctx,
-                storage,
+                component_index,
+                main_header,
+                workspace,
+                records,
                 transform,
                 profile_enabled,
                 profile_timings,
@@ -196,21 +205,21 @@ pub(super) fn decode_component<'a>(
         Ok(Some(false)) => {
             // A band was left running with no worker to finish it.
             #[cfg(test)]
-            let simulated = tile_ctx.strand_pool_band;
+            let simulated = workspace.strand_pool_band;
             #[cfg(not(test))]
             let simulated = false;
             debug_assert!(simulated, "a running band had no active worker");
-            tile_ctx.debug_counters.pool_band_fallbacks += 1;
-            build::lay_out_whole_region_coefficients(storage)?;
-            storage.stale_coefficients = true;
+            workspace.debug_counters.pool_band_fallbacks += 1;
+            build::lay_out_whole_region_coefficients(records)?;
+            records.stale_coefficients = true;
             Ok(false)
         }
         Err(parallel_error) => Err(banded_tier1::whole_window_error(
             tile,
-            component_idx,
-            header,
-            tile_ctx,
-            storage,
+            component_index,
+            main_header,
+            workspace,
+            records,
             parallel_error,
         )),
     }
@@ -227,31 +236,32 @@ pub(super) fn decode_component<'a>(
 )]
 fn decode_route(
     route: &BandRoute<'_>,
-    component_idx: usize,
-    header: &Header<'_>,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'_>,
-    transform: WaveletTransform,
+    component_index: usize,
+    main_header: &MainHeader<'_>,
+    tile_workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'_>,
+    transform: Transformation,
     profile_enabled: bool,
     tier1_us: &mut u128,
 ) -> Result<Option<bool>> {
     // The rings and bands live beside the route's plan and scratch while
     // the bands decode; planning them holds their row scales beside them.
     let mut budget = route.budget();
-    let (planned, scales) = ring_plan_bytes(route, storage, header, component_idx)?;
+    let (planned, scales) = ring_plan_bytes(route, records, main_header, component_index)?;
     let mut planning = budget;
     if declines(planning.include_bytes(planned + scales))?
         || declines(budget.include_bytes(planned))?
     {
         return Ok(None);
     }
-    let (rings, mut bands, active_levels) = plan_rings(route, storage, header, component_idx)?;
+    let (rings, mut bands, active_levels) =
+        plan_rings(route, records, main_header, component_index)?;
     #[cfg(test)]
-    count_ring_slots(tile_ctx, &rings);
-    if route.coding() == CodeBlockCoding::Classic {
+    count_ring_slots(tile_workspace, &rings);
+    if route.coding() == BlockCoder::Part1 {
         split_bands(
-            tile_ctx,
-            storage.shared_pool_band_rings,
+            tile_workspace,
+            records.shared_pool_band_rings,
             &rings,
             &mut bands,
             route.workers() + 1,
@@ -268,22 +278,20 @@ fn decode_route(
             Err(error) if super::reuse::is_capacity_error(&error) => return Ok(None),
             scratches => scratches?,
         };
-    tile_ctx.idwt_output.placement = crate::j2c::idwt::IdwtPlacement::Coefficients;
-    tile_ctx.idwt_output.coefficients = Vec::new();
-    tile_ctx.idwt_output.rect = IntRect::from_xywh(0, 0, 0, 0);
+    tile_workspace.reconstructed.forget_samples();
     let mut lines = ComponentLines::prepare(
-        storage,
-        tile_ctx,
-        component_idx,
+        records,
+        tile_workspace,
+        component_index,
         active_levels,
-        header,
+        main_header,
         transform,
         Some(budget),
     )?;
-    let strand = test_strand(tile_ctx);
-    let mut coefficients = core::mem::take(&mut storage.coefficients);
-    let slots = split_slots(&rings, &bands, storage, &mut coefficients);
-    let source = PayloadSource::new(storage);
+    let strand = test_strand(tile_workspace);
+    let mut coefficients = core::mem::take(&mut records.coefficients_f32);
+    let slots = split_slots(&rings, &bands, records, &mut coefficients);
+    let source = PayloadSource::new(records);
     let result = slots.and_then(|slots| {
         let run = |rows: &mut [&mut (dyn SubBandRows + Send)]| -> Result<()> {
             match (lines.as_mut(), rows.first_mut()) {
@@ -292,12 +300,12 @@ fn decode_route(
             }
         };
         match route.coding() {
-            CodeBlockCoding::Classic => run_bands(
+            BlockCoder::Part1 => run_bands(
                 (route.workers(), 1, false),
                 &rings,
                 &bands,
                 slots,
-                (&mut tile_ctx.classic_task_workspaces, &mut scratches),
+                (&mut tile_workspace.classic_task_workspaces, &mut scratches),
                 |index, output, workspace, scratch| {
                     route.decode_classic(index, output, workspace, (scratch, source))
                 },
@@ -306,12 +314,12 @@ fn decode_route(
                 tier1_us,
                 strand,
             ),
-            CodeBlockCoding::HighThroughput => run_bands(
+            BlockCoder::HighThroughput => run_bands(
                 (route.workers(), 1, false),
                 &rings,
                 &bands,
                 slots,
-                (&mut tile_ctx.ht_task_workspaces, &mut scratches),
+                (&mut tile_workspace.ht_task_workspaces, &mut scratches),
                 |index, output, workspace, scratch| {
                     route.decode_ht(index, output, workspace, (scratch, source))
                 },
@@ -322,22 +330,25 @@ fn decode_route(
             ),
         }
     });
-    storage.coefficients = coefficients;
+    records.coefficients_f32 = coefficients;
     // Each band zeroes its slot before it decodes, and the last bands leave
     // theirs written.
-    storage.stale_coefficients = true;
+    records.stale_coefficients = true;
     let Some(lines) = lines else {
         return result.map(Some);
     };
     match result {
-        Ok(true) => lines.finish(tile_ctx, Ok(())).map(|()| Some(true)),
+        Ok(true) => lines.finish(tile_workspace, Ok(())).map(|()| Some(true)),
         Ok(false) => {
             // Return the rings and plane; the whole-window path refills them.
-            match lines.finish(tile_ctx, Err(DecodingError::CodeBlockDecodeFailure.into())) {
+            let failed = Err(DecodingError::CodeBlockDecodeFailure.into());
+            match lines.finish(tile_workspace, failed) {
                 Ok(()) | Err(_) => Ok(Some(false)),
             }
         }
-        Err(error) => lines.finish(tile_ctx, Err(error)).map(|()| Some(true)),
+        Err(error) => lines
+            .finish(tile_workspace, Err(error))
+            .map(|()| Some(true)),
     }
 }
 
@@ -362,32 +373,32 @@ fn declines(result: Result<()>) -> Result<bool> {
     reason = "the streamed tile keeps its plans, executor, rings, and failure handling together"
 )]
 pub(super) fn decode_tile_rows<'a>(
-    tile: &Tile<'a>,
-    header: &Header<'_>,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'a>,
+    tile: &TileToDecode<'a>,
+    main_header: &MainHeader<'_>,
+    tile_workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'a>,
     target: RowTarget<'_, '_>,
     profile_enabled: bool,
     profile_timings: &mut DecodeProfileTimings,
 ) -> Result<bool> {
     let stage_start = profile::profile_now(profile_enabled);
-    let components = tile.component_infos.len();
+    let components = tile.components.len();
     // Every component's route stays live beside the others' while the
     // executor runs them all, so each is planned in the budget the last one
     // left, as one budget, which starts with the list of routes.
     // A budget too small for the pool leaves the tile to serial bands.
-    let mut live = DecodeAllocationBudget::for_storage(storage)?;
+    let mut live = DecodeAllocationBudget::for_storage(records)?;
     let mut routes = Vec::new();
     if declines(live.reserve_new(&mut routes, components))? {
         return Ok(false);
     }
-    for component_idx in 0..components {
+    for component_index in 0..components {
         match plan_band_route_beside(
             tile,
-            component_idx,
-            tile_ctx,
-            storage,
-            header,
+            component_index,
+            tile_workspace,
+            records,
+            main_header,
             Some(live),
             true,
         ) {
@@ -401,29 +412,33 @@ pub(super) fn decode_tile_rows<'a>(
                 // The whole-window rerun's budget leaves the plans out.
                 drop(routes);
                 return Err(banded_tier1::whole_window_tile_error(
-                    tile, header, tile_ctx, storage, error,
+                    tile,
+                    main_header,
+                    tile_workspace,
+                    records,
+                    error,
                 ));
             }
         }
     }
-    if !BandRoute::enough_shared_work(routes.iter().map(AsRef::as_ref), tile_ctx) {
+    if !BandRoute::enough_shared_work(routes.iter().map(AsRef::as_ref), tile_workspace) {
         return Ok(false);
     }
     for route in &mut routes {
-        if declines(route.prepare_workers(tile_ctx, storage, &mut live))? {
+        if declines(route.prepare_workers(tile_workspace, records, &mut live))? {
             return Ok(false);
         }
     }
     // Every component's rings and bands live beside the plans while the
     // bands decode; planning each holds its own rings, bands and row scales
     // beside them.
-    let (planned, planning) = tile_ring_plan_bytes(&routes, storage, header)?;
+    let (planned, planning) = tile_ring_plan_bytes(&routes, records, main_header)?;
     let mut peak = live;
     if declines(peak.include_bytes(planned + planning))? || declines(live.include_bytes(planned))? {
         return Ok(false);
     }
     let (rings, mut bands, strip_starts, active_levels) =
-        plan_tile_rings(&routes, storage, header)?;
+        plan_tile_rings(&routes, records, main_header)?;
     // So do the streamed IDWT's plans, its rings' lengths and its
     // reconstructions, one of each per component.
     let line_lists = components
@@ -436,25 +451,25 @@ pub(super) fn decode_tile_rows<'a>(
     }
     let line_plans = banded_tier1::plan_tile_lines(
         tile,
-        header,
-        tile_ctx,
-        storage,
+        main_header,
+        tile_workspace,
+        records,
         active_levels.iter().copied().map(Ok),
     )?;
-    let empty = IntRect::from_xywh(0, 0, 0, 0);
+    let empty = Rect::default();
     let (copy, region) = line_plans
         .first()
         .map_or((empty, empty), |plan| (plan.copy, plan.region));
     // Every route plans the tile's one block coding (see `routes_tile`).
     let coding = routes
         .first()
-        .map_or(CodeBlockCoding::Classic, |route| route.coding());
+        .map_or(BlockCoder::Part1, |route| route.coding());
     // Each component's reconstruction reads through its own view of the
     // bands, with a workspace of its own from the bank the routes prepared
     // for their workers and the calling thread.
     let bank = match coding {
-        CodeBlockCoding::Classic => tile_ctx.classic_task_workspaces.len(),
-        CodeBlockCoding::HighThroughput => tile_ctx.ht_task_workspaces.len(),
+        BlockCoder::Part1 => tile_workspace.classic_task_workspaces.len(),
+        BlockCoder::HighThroughput => tile_workspace.ht_task_workspaces.len(),
     };
     let route_workers = routes
         .iter()
@@ -469,11 +484,11 @@ pub(super) fn decode_tile_rows<'a>(
     };
     let workers = route_workers.min(bank.saturating_sub(readers));
     #[cfg(test)]
-    count_ring_slots(tile_ctx, &rings);
-    if coding == CodeBlockCoding::Classic {
+    count_ring_slots(tile_workspace, &rings);
+    if coding == BlockCoder::Part1 {
         split_bands(
-            tile_ctx,
-            storage.shared_pool_band_rings,
+            tile_workspace,
+            records.shared_pool_band_rings,
             &rings,
             &mut bands,
             workers + readers,
@@ -504,7 +519,7 @@ pub(super) fn decode_tile_rows<'a>(
     };
     #[cfg(test)]
     {
-        tile_ctx.debug_counters.thread_scratch_charged += live.live_bytes() - unscratched;
+        tile_workspace.debug_counters.thread_scratch_charged += live.live_bytes() - unscratched;
     }
     // A reader per component reconstructs its rows in batches, as many as
     // fit rows of the region's width but never more than the tile's width is
@@ -513,7 +528,7 @@ pub(super) fn decode_tile_rows<'a>(
     // tile's readers wait on Tier-1 instead, and hold one batch of half the
     // rows, with deep band rings when they read whole rows. One reader
     // finishes each row in the IDWT's ring, as serial bands do.
-    let pipelined = readers > 1 && coding == CodeBlockCoding::HighThroughput;
+    let pipelined = readers > 1 && coding == BlockCoder::HighThroughput;
     let batch_rows =
         |width: u32| streamed_batch_rows(width as usize, copy.height() as usize, !pipelined);
     let batch = if readers > 1 {
@@ -527,26 +542,26 @@ pub(super) fn decode_tile_rows<'a>(
         .and_then(|samples| samples.checked_mul(if pipelined { 2 } else { 1 }))
         .ok_or(ValidationError::ImageTooLarge)?;
     let (mut buffer, ring_lens) =
-        banded_tier1::take_line_buffer(tile_ctx, storage, &line_plans, scratch_len)?;
+        banded_tier1::take_line_buffer(tile_workspace, records, &line_plans, scratch_len)?;
     #[cfg(test)]
     {
         let held = ring_lens
             .iter()
             .fold(scratch_len, |held, len| held.saturating_add(*len));
-        let counters = &mut tile_ctx.debug_counters;
+        let counters = &mut tile_workspace.debug_counters;
         counters.pool_band_readers = counters.pool_band_readers.max(readers);
         counters.line_batch_samples = counters.line_batch_samples.max(scratch_len);
         counters.uncharged_line_samples = counters
             .uncharged_line_samples
-            .max(held.saturating_sub(storage.roi_idwt_charge_elements));
+            .max(held.saturating_sub(records.roi_idwt_charge_elements));
     }
-    let mut output = RowOutput::new(tile, target, tile_ctx, copy, region);
+    let mut output = RowOutput::new(tile, target, tile_workspace, copy, region);
     // One reader for every component of a classic tile leaves the pool's
     // threads to Tier-1, and decodes bands itself while it waits.
-    let helps = readers == 1 && coding == CodeBlockCoding::Classic;
-    let strand = test_strand(tile_ctx);
+    let helps = readers == 1 && coding == BlockCoder::Part1;
+    let strand = test_strand(tile_workspace);
     #[cfg(test)]
-    let fail_after = test_countdown(tile_ctx.fail_band_after);
+    let fail_after = test_countdown(tile_workspace.fail_band_after);
     #[cfg(test)]
     let failed_band = || test_countdown_ends(&fail_after);
     #[cfg(not(test))]
@@ -555,9 +570,9 @@ pub(super) fn decode_tile_rows<'a>(
     let mut output_samples = 0usize;
     #[cfg(test)]
     let mut switches = (0, 0, 0);
-    let mut coefficients = core::mem::take(&mut storage.coefficients);
-    let slots = split_slots(&rings, &bands, storage, &mut coefficients);
-    let source = PayloadSource::new(storage);
+    let mut coefficients = core::mem::take(&mut records.coefficients_f32);
+    let slots = split_slots(&rings, &bands, records, &mut coefficients);
+    let source = PayloadSource::new(records);
     let result = slots.and_then(|slots| {
         let rings_len = buffer.len() - scratch_len;
         let (line_rings, scratch) = buffer.split_at_mut(rings_len);
@@ -578,12 +593,12 @@ pub(super) fn decode_tile_rows<'a>(
             written
         };
         match coding {
-            CodeBlockCoding::Classic => run_bands(
+            BlockCoder::Part1 => run_bands(
                 (workers, readers, helps),
                 &rings,
                 &bands,
                 slots,
-                (&mut tile_ctx.classic_task_workspaces, &mut scratches),
+                (&mut tile_workspace.classic_task_workspaces, &mut scratches),
                 |strip, output, workspace, scratch| {
                     if failed_band() {
                         return Err(DecodingError::CodeBlockDecodeFailure.into());
@@ -596,12 +611,12 @@ pub(super) fn decode_tile_rows<'a>(
                 &mut tier1_us,
                 strand,
             ),
-            CodeBlockCoding::HighThroughput => run_bands(
+            BlockCoder::HighThroughput => run_bands(
                 (workers, readers, helps),
                 &rings,
                 &bands,
                 slots,
-                (&mut tile_ctx.ht_task_workspaces, &mut scratches),
+                (&mut tile_workspace.ht_task_workspaces, &mut scratches),
                 |strip, output, workspace, scratch| {
                     if failed_band() {
                         return Err(DecodingError::CodeBlockDecodeFailure.into());
@@ -616,15 +631,15 @@ pub(super) fn decode_tile_rows<'a>(
             ),
         }
     });
-    storage.coefficients = coefficients;
+    records.coefficients_f32 = coefficients;
     // Each band zeroes its slot before it decodes, and the last bands leave
     // theirs written.
-    storage.stale_coefficients = true;
-    tile_ctx.idwt_line_rings = buffer;
+    records.stale_coefficients = true;
+    tile_workspace.idwt_line_rings = buffer;
     #[cfg(test)]
     {
-        tile_ctx.fail_band_after = usize::try_from(fail_after.into_inner()).ok();
-        let counters = &mut tile_ctx.debug_counters;
+        tile_workspace.fail_band_after = usize::try_from(fail_after.into_inner()).ok();
+        let counters = &mut tile_workspace.debug_counters;
         counters.thread_scratch_held += BlockScratch::held_bytes(&scratches);
         counters.thread_block_samples = counters
             .thread_block_samples
@@ -633,8 +648,8 @@ pub(super) fn decode_tile_rows<'a>(
         counters.integer_rct_rows += output.integer_rct_rows;
     }
     let streamed = output.streamed;
-    tile_ctx.streamed_samples = tile_ctx.streamed_samples.saturating_add(streamed);
-    tile_ctx.debug_counters.idwt_output_samples = tile_ctx
+    tile_workspace.streamed_samples = tile_workspace.streamed_samples.saturating_add(streamed);
+    tile_workspace.debug_counters.idwt_output_samples = tile_workspace
         .debug_counters
         .idwt_output_samples
         .saturating_add(output_samples);
@@ -646,8 +661,8 @@ pub(super) fn decode_tile_rows<'a>(
             BandRoute::record_live(
                 routes.iter().map(|route| &**route),
                 threads,
-                tile_ctx,
-                storage,
+                tile_workspace,
+                records,
             )?;
         }
         Ok(completed)
@@ -667,18 +682,18 @@ pub(super) fn decode_tile_rows<'a>(
     ));
     match result {
         Ok(true) => {
-            tile_ctx.debug_counters.pool_band_components += components;
-            record_workspace(tile_ctx, storage, 0)?;
+            tile_workspace.debug_counters.pool_band_components += components;
+            record_workspace(tile_workspace, records, 0)?;
             Ok(true)
         }
         Ok(false) => {
             // A band was left running with no worker to finish it.
             #[cfg(test)]
-            let simulated = tile_ctx.strand_pool_band;
+            let simulated = tile_workspace.strand_pool_band;
             #[cfg(not(test))]
             let simulated = false;
             debug_assert!(simulated, "a running band had no active worker");
-            tile_ctx.debug_counters.pool_band_fallbacks += 1;
+            tile_workspace.debug_counters.pool_band_fallbacks += 1;
             // Rows the sink holds can't be taken back.
             if streamed > 0 {
                 return Err(DecodingError::CodeBlockDecodeFailure.into());
@@ -686,13 +701,17 @@ pub(super) fn decode_tile_rows<'a>(
             Ok(false)
         }
         Err(error) => Err(banded_tier1::whole_window_tile_error(
-            tile, header, tile_ctx, storage, error,
+            tile,
+            main_header,
+            tile_workspace,
+            records,
+            error,
         )),
     }
 }
 
 /// Whether a tile streaming its rows from pool bands may hold deeper band
-/// rings (see `DecompositionStorage::deep_band_rings`): a classic tile of
+/// rings (see `TileRecords::deep_band_rings`): a classic tile of
 /// several components on a pool of [`MIN_CLASSIC_SYNTHESIS_THREADS`] threads
 /// or more, which reconstructs each on its own reader (see
 /// [`parallel_synthesis`]). Its readers wait on classic Tier-1, which more
@@ -700,15 +719,15 @@ pub(super) fn decode_tile_rows<'a>(
 /// [`reads_whole_rows`]); it holds one batch of rows instead of two. HTJ2K
 /// bands keep up with the shallower rings, and its readers gain more from
 /// the second batch.
-pub(super) fn deep_rings(tile: &Tile<'_>) -> bool {
-    tile.component_infos.len() > 1
+pub(super) fn deep_rings(tile: &TileToDecode<'_>) -> bool {
+    tile.components.len() > 1
         && rayon::current_num_threads() >= MIN_CLASSIC_SYNTHESIS_THREADS
-        && tile.component_infos.iter().all(|component| {
+        && tile.components.iter().all(|component| {
             !component
-                .coding_style
+                .coding
                 .parameters
                 .code_block_style
-                .uses_high_throughput_block_coding()
+                .high_throughput()
         })
 }
 
@@ -716,27 +735,27 @@ pub(super) fn deep_rings(tile: &Tile<'_>) -> bool {
 /// skipped, and full-width windows (see [`reads_full_width`]). Only such
 /// tiles hold deep band rings: a reduced or narrower read decodes as fast
 /// without the extra band in every ring.
-pub(super) fn reads_whole_rows(header: &Header<'_>, storage: &DecompositionStorage<'_>) -> bool {
-    header.skipped_resolution_levels == 0 && reads_full_width(storage)
+pub(super) fn reads_whole_rows(main_header: &MainHeader<'_>, records: &TileRecords<'_>) -> bool {
+    main_header.omitted_resolutions == 0 && reads_full_width(records)
 }
 
 /// Whether every sub-band window a tile's IDWT reads spans its sub-band.
-fn reads_full_width(storage: &DecompositionStorage<'_>) -> bool {
-    storage.roi_plan.as_ref().is_some_and(|plan| {
-        storage
+fn reads_full_width(records: &TileRecords<'_>) -> bool {
+    records.region_plan.as_ref().is_some_and(|plan| {
+        records
             .sub_bands
             .iter()
             .enumerate()
             .all(|(index, sub_band)| {
                 plan.sub_band_window(index)
-                    .is_none_or(|window| window.width() == sub_band.rect.width())
+                    .is_none_or(|window| window.width() == sub_band.area.width())
             })
     })
 }
 
 /// Whether a tile streaming its rows from pool bands holds one band fewer in
 /// each ring of its finest level (see
-/// `DecompositionStorage::shallow_band_rings`): a classic tile of several
+/// `TileRecords::shallow_band_rings`): a classic tile of several
 /// components that reconstructs each on its own reader without deep band
 /// rings, as on 10 and 11 threads or at a reduced resolution, reading
 /// full-width windows, on a pool with more threads than the tile has
@@ -745,36 +764,33 @@ fn reads_full_width(storage: &DecompositionStorage<'_>) -> bool {
 /// bands split into parts (see [`plan_parts`]) that every thread takes, which
 /// keeps the pool as busy as a band more in every ring did. Narrower regions
 /// keep their rings.
-pub(super) fn shallow_rings(tile: &Tile<'_>, storage: &DecompositionStorage<'_>) -> bool {
-    let components = tile.component_infos.len();
-    storage.parallel_bands
-        && storage.lockstep_lines
-        && !storage.deep_band_rings
-        && !storage.one_synthesis_reader
+pub(super) fn shallow_rings(tile: &TileToDecode<'_>, records: &TileRecords<'_>) -> bool {
+    let components = tile.components.len();
+    records.parallel_bands
+        && records.lockstep_lines
+        && !records.deep_band_rings
+        && !records.one_synthesis_reader
         && components > 1
         && 3 * components < rayon::current_num_threads()
-        && tile.component_infos.iter().all(|component| {
+        && tile.components.iter().all(|component| {
             !component
-                .coding_style
+                .coding
                 .parameters
                 .code_block_style
-                .uses_high_throughput_block_coding()
+                .high_throughput()
         })
-        && reads_full_width(storage)
+        && reads_full_width(records)
 }
 
 /// Whether a tile streaming its rows from pool bands holds the shared rings
-/// (see `DecompositionStorage::shared_pool_band_rings`): its decode shares
-/// the pool with other images (see `TileDecodeContext::shared_pool`), on
+/// (see `TileRecords::shared_pool_band_rings`): its decode shares
+/// the pool with other images (see `TileWorkspace::shared_pool`), on
 /// fewer than [`MIN_CLASSIC_SYNTHESIS_THREADS`] threads. From there a lone
 /// classic tile holds deep rings, and two bands a ring left a batch filling
 /// an 18-thread pool 1-2% slower.
-pub(super) fn shared_rings(
-    tile_ctx: &TileDecodeContext,
-    storage: &DecompositionStorage<'_>,
-) -> bool {
-    storage.parallel_bands
-        && tile_ctx.shared_pool
+pub(super) fn shared_rings(workspace: &TileWorkspace, records: &TileRecords<'_>) -> bool {
+    records.parallel_bands
+        && workspace.shared_pool
         && rayon::current_num_threads() < MIN_CLASSIC_SYNTHESIS_THREADS
 }
 
@@ -784,23 +800,23 @@ pub(super) fn shared_rings(
 /// too few pool threads for its size to reconstruct each component on its
 /// own (see [`reader_per_component`]). The size is the largest final window
 /// of a component, which holds the rows [`parallel_synthesis`] counts.
-pub(super) fn one_reader(tile: &Tile<'_>, storage: &DecompositionStorage<'_>) -> bool {
-    let components = tile.component_infos.len();
-    let classic = tile.component_infos.iter().all(|component| {
+pub(super) fn one_reader(tile: &TileToDecode<'_>, records: &TileRecords<'_>) -> bool {
+    let components = tile.components.len();
+    let classic = tile.components.iter().all(|component| {
         !component
-            .coding_style
+            .coding
             .parameters
             .code_block_style
-            .uses_high_throughput_block_coding()
+            .high_throughput()
     });
     let coding = if classic {
-        CodeBlockCoding::Classic
+        BlockCoder::Part1
     } else {
-        CodeBlockCoding::HighThroughput
+        BlockCoder::HighThroughput
     };
-    let samples = storage.roi_plan.as_ref().map_or(usize::MAX, |plan| {
+    let samples = records.region_plan.as_ref().map_or(usize::MAX, |plan| {
         (0..components)
-            .filter_map(|component_idx| plan.final_window(component_idx))
+            .filter_map(|component_index| plan.final_window(component_index))
             .map(|window| (window.width() as usize).saturating_mul(window.height() as usize))
             .max()
             .unwrap_or(0)
@@ -841,7 +857,7 @@ const MIN_CLASSIC_READER_SAMPLES: usize = 1 << 14;
 /// for `route_workers` pool threads and `samples` reconstructed per component.
 fn parallel_synthesis(
     components: usize,
-    coding: CodeBlockCoding,
+    coding: BlockCoder,
     bank: usize,
     route_workers: usize,
     samples: usize,
@@ -860,12 +876,12 @@ fn parallel_synthesis(
 /// never runs several.
 fn reader_per_component(
     components: usize,
-    coding: CodeBlockCoding,
+    coding: BlockCoder,
     threads: usize,
     samples: usize,
 ) -> bool {
     components > 1
-        && (coding == CodeBlockCoding::HighThroughput
+        && (coding == BlockCoder::HighThroughput
             || threads >= MIN_CLASSIC_SYNTHESIS_THREADS
             || (threads >= MIN_CLASSIC_READER_THREADS && samples >= MIN_CLASSIC_READER_SAMPLES))
 }
@@ -894,14 +910,14 @@ type TileRings = (Vec<Ring>, Vec<Band>, Vec<usize>, Vec<usize>);
 
 fn plan_tile_rings(
     routes: &[Box<BandRoute<'_>>],
-    storage: &DecompositionStorage<'_>,
-    header: &Header<'_>,
+    records: &TileRecords<'_>,
+    main_header: &MainHeader<'_>,
 ) -> Result<TileRings> {
     let (mut rings, mut bands) = (Vec::new(), Vec::new());
     let (mut ring_count, mut band_count) = (0usize, 0usize);
     for (component_idx, route) in routes.iter().enumerate() {
         let (component_rings, component_bands) =
-            ring_counts(route, storage, header, component_idx)?;
+            ring_counts(route, records, main_header, component_idx)?;
         ring_count = ring_count.saturating_add(component_rings);
         band_count = band_count.saturating_add(component_bands);
     }
@@ -922,7 +938,7 @@ fn plan_tile_rings(
     let mut strips = 0usize;
     for (component_idx, route) in routes.iter().enumerate() {
         let (component_rings, component_bands, levels) =
-            plan_rings(route, storage, header, component_idx)?;
+            plan_rings(route, records, main_header, component_idx)?;
         let (ring_offset, band_offset) = (rings.len(), bands.len());
         if component_rings.len() > rings.capacity() - ring_offset
             || component_bands.len() > bands.capacity() - band_offset
@@ -1028,11 +1044,11 @@ const SENT_WORKER_BYTES: usize = 4 * size_of::<usize>();
 /// planned, and the rows' scales planning them holds beside them.
 fn ring_plan_bytes(
     route: &BandRoute<'_>,
-    storage: &DecompositionStorage<'_>,
-    header: &Header<'_>,
-    component_idx: usize,
+    records: &TileRecords<'_>,
+    main_header: &MainHeader<'_>,
+    component_index: usize,
 ) -> Result<(usize, usize)> {
-    let (rings, bands) = ring_counts(route, storage, header, component_idx)?;
+    let (rings, bands) = ring_counts(route, records, main_header, component_index)?;
     let planned = rings
         .checked_mul(size_of::<Ring>())
         .zip(bands.checked_mul(size_of::<Band>()))
@@ -1050,16 +1066,16 @@ fn ring_plan_bytes(
 /// rings, bands and row scales.
 fn tile_ring_plan_bytes(
     routes: &[Box<BandRoute<'_>>],
-    storage: &DecompositionStorage<'_>,
-    header: &Header<'_>,
+    records: &TileRecords<'_>,
+    main_header: &MainHeader<'_>,
 ) -> Result<(usize, usize)> {
     let mut planned = routes
         .len()
         .checked_mul(2 * size_of::<usize>())
         .ok_or(ValidationError::ImageTooLarge)?;
     let mut planning = 0usize;
-    for (component_idx, route) in routes.iter().enumerate() {
-        let (own, scales) = ring_plan_bytes(route, storage, header, component_idx)?;
+    for (component_index, route) in routes.iter().enumerate() {
+        let (own, scales) = ring_plan_bytes(route, records, main_header, component_index)?;
         planned = planned
             .checked_add(own)
             .ok_or(ValidationError::ImageTooLarge)?;
@@ -1072,11 +1088,11 @@ fn tile_ring_plan_bytes(
 /// one ring for each sub-band it reconstructs, one band for each strip.
 fn ring_counts(
     route: &BandRoute<'_>,
-    storage: &DecompositionStorage<'_>,
-    header: &Header<'_>,
-    component_idx: usize,
+    records: &TileRecords<'_>,
+    main_header: &MainHeader<'_>,
+    component_index: usize,
 ) -> Result<(usize, usize)> {
-    let levels = active_levels(storage, header, component_idx)?;
+    let levels = active_levels(records, main_header, component_index)?;
     let rings = levels
         .checked_mul(3)
         .and_then(|rings| rings.checked_add(1))
@@ -1087,17 +1103,17 @@ fn ring_counts(
 /// The levels the component reconstructs: its decompositions, but the
 /// resolution levels the decode skips.
 fn active_levels(
-    storage: &DecompositionStorage<'_>,
-    header: &Header<'_>,
-    component_idx: usize,
+    records: &TileRecords<'_>,
+    main_header: &MainHeader<'_>,
+    component_index: usize,
 ) -> Result<usize> {
-    storage
-        .tile_decompositions
-        .get(component_idx)
+    records
+        .tile_components
+        .get(component_index)
         .ok_or(DecodingError::CodeBlockDecodeFailure)?
-        .decompositions
+        .decomposition_levels
         .len()
-        .checked_sub(usize::from(header.skipped_resolution_levels))
+        .checked_sub(usize::from(main_header.omitted_resolutions))
         .filter(|levels| *levels > 0)
         .ok_or_else(|| DecodingError::CodeBlockDecodeFailure.into())
 }
@@ -1105,7 +1121,7 @@ fn active_levels(
 /// A sub-band's ring of band slots and its bands, in row order.
 struct Ring {
     sub_band: usize,
-    stored: IntRect,
+    stored: Rect,
     slots: usize,
     /// Whether the sub-band belongs to the finest level the IDWT reads.
     finest: bool,
@@ -1136,12 +1152,12 @@ struct Band {
 /// number of levels it reconstructs.
 fn plan_rings(
     route: &BandRoute<'_>,
-    storage: &DecompositionStorage<'_>,
-    header: &Header<'_>,
-    component_idx: usize,
+    records: &TileRecords<'_>,
+    main_header: &MainHeader<'_>,
+    component_index: usize,
 ) -> Result<(Vec<Ring>, Vec<Band>, usize)> {
-    let tile_decompositions = &storage.tile_decompositions[component_idx];
-    let active_levels = active_levels(storage, header, component_idx)?;
+    let tile_decompositions = &records.tile_components[component_index];
+    let active_levels = active_levels(records, main_header, component_index)?;
     let mut rings = Vec::new();
     rings
         .try_reserve_exact(1 + 3 * active_levels)
@@ -1159,9 +1175,9 @@ fn plan_rings(
         } else {
             active_levels + 1 - resolution
         };
-        for sub_band in tile_decompositions.sub_band_iter(level, &storage.decompositions) {
-            let stored = storage.sub_bands[sub_band].storage_rect;
-            let coefficients = storage.sub_bands[sub_band].coefficients.len();
+        for sub_band in tile_decompositions.sub_bands_added(level, &records.decomposition_levels) {
+            let stored = records.sub_bands[sub_band].stored_area;
+            let coefficients = records.sub_bands[sub_band].coefficients.len();
             let band_len = route
                 .strips()
                 .filter(|strip| strip.sub_band == sub_band)
@@ -1195,7 +1211,7 @@ fn plan_rings(
         {
             let first = u32::try_from(strip.first_row)
                 .ok()
-                .and_then(|row| ring.stored.y0.checked_add(row))
+                .and_then(|row| ring.stored.y.start().checked_add(row))
                 .ok_or(DecodingError::CodeBlockDecodeFailure)?;
             let last = u32::try_from(strip.rows)
                 .ok()
@@ -1230,8 +1246,8 @@ fn plan_rings(
 /// Count the deepest of `rings` that hold no whole window, at the finest
 /// level and at the others, in the decode's debug counters.
 #[cfg(test)]
-fn count_ring_slots(tile_ctx: &mut TileDecodeContext, rings: &[Ring]) {
-    let counters = &mut tile_ctx.debug_counters;
+fn count_ring_slots(workspace: &mut TileWorkspace, rings: &[Ring]) {
+    let counters = &mut workspace.debug_counters;
     for ring in rings.iter().filter(|ring| !ring.whole_window) {
         let deepest = if ring.finest {
             &mut counters.pool_band_finest_slots
@@ -1253,11 +1269,11 @@ const BAND_PARTS_PER_THREAD: usize = 2;
 
 /// Split a classic tile's bands into parts for `threads` threads (see
 /// [`plan_parts`]), and count the bands that split. A tile on the shared
-/// rings (see `DecompositionStorage::shared_pool_band_rings`) keeps its bands
+/// rings (see `TileRecords::shared_pool_band_rings`) keeps its bands
 /// whole: the other images' bands keep the pool's threads busy, and the parts
 /// left a batch filling a 10-thread pool 1% slower.
 fn split_bands(
-    tile_ctx: &mut TileDecodeContext,
+    workspace: &mut TileWorkspace,
     shared: bool,
     rings: &[Ring],
     bands: &mut [Band],
@@ -1265,14 +1281,14 @@ fn split_bands(
     split: impl Fn(&Band, usize) -> Result<usize>,
 ) -> Result<()> {
     #[cfg(test)]
-    let forced = tile_ctx.band_parts;
+    let forced = workspace.band_parts;
     #[cfg(not(test))]
     let forced = None;
     if shared && forced.is_none() {
         return Ok(());
     }
     plan_parts(rings, bands, threads, forced, split)?;
-    tile_ctx.debug_counters.pool_band_parts += bands.iter().filter(|band| band.parts > 1).count();
+    workspace.debug_counters.pool_band_parts += bands.iter().filter(|band| band.parts > 1).count();
     Ok(())
 }
 
@@ -1336,7 +1352,7 @@ type Slots<'c> = (Vec<Vec<&'c mut [f32]>>, Vec<Option<&'c mut [f32]>>);
 fn split_slots<'c>(
     rings: &[Ring],
     bands: &[Band],
-    storage: &DecompositionStorage<'_>,
+    records: &TileRecords<'_>,
     coefficients: &'c mut [f32],
 ) -> Result<Slots<'c>> {
     let mut slots = Vec::new();
@@ -1348,7 +1364,7 @@ fn split_slots<'c>(
     let mut rest = coefficients;
     let mut consumed = 0usize;
     for ring in rings {
-        let range = storage.sub_bands[ring.sub_band].coefficients.clone();
+        let range = records.sub_bands[ring.sub_band].coefficients.clone();
         let mut ring_slots = Vec::new();
         ring_slots
             .try_reserve_exact(ring.slots)
@@ -1373,7 +1389,7 @@ fn split_slots<'c>(
                 let mut offset = 0usize;
                 for index in ring.bands.clone() {
                     let rows = &bands[index].rows;
-                    let start = (rows.start - ring.stored.y0) as usize * width;
+                    let start = (rows.start - ring.stored.y.start()) as usize * width;
                     let len = (rows.end - rows.start) as usize * width;
                     let gap = start
                         .checked_sub(offset)
@@ -1774,17 +1790,17 @@ fn run_bands<W: TaskScratch>(
     error.map_or(Ok(true), Err)
 }
 
-/// The band task a test strands (see `TileDecodeContext::strand_pool_band`).
+/// The band task a test strands (see `TileWorkspace::strand_pool_band`).
 #[cfg(test)]
-fn test_strand(tile_ctx: &TileDecodeContext) -> Option<usize> {
-    tile_ctx
+fn test_strand(workspace: &TileWorkspace) -> Option<usize> {
+    workspace
         .strand_pool_band
-        .then_some(tile_ctx.strand_pool_band_after)
+        .then_some(workspace.strand_pool_band_after)
 }
 
 /// No band task is stranded outside tests.
 #[cfg(not(test))]
-const fn test_strand(_: &TileDecodeContext) -> Option<usize> {
+const fn test_strand(_: &TileWorkspace) -> Option<usize> {
     None
 }
 
@@ -2136,7 +2152,7 @@ where
         let ring = self.ring(sub_band)?;
         let ring_bands = self.shared.rings[ring].bands.clone();
         let stored = self.shared.rings[ring].stored;
-        if y < stored.y0 || y >= stored.y1 {
+        if y < stored.y.start() || y >= stored.y.end() {
             // Outside the stored rows the sub-band reads as zero.
             return Ok(());
         }
@@ -2164,9 +2180,9 @@ where
         }
     }
 
-    fn samples(&self, sub_band: usize) -> (&[f32], IntRect, u32) {
+    fn samples(&self, sub_band: usize) -> (&[f32], Rect, u32) {
         let Ok(ring) = self.ring(sub_band) else {
-            return (&[], IntRect::from_xywh(0, 0, 0, 0), 0);
+            return (&[], Rect::default(), 0);
         };
         let stored = self.shared.rings[ring].stored;
         match &self.current[ring] {
@@ -2174,11 +2190,11 @@ where
                 let rows = &self.shared.bands[*index].rows;
                 (
                     slot,
-                    IntRect::from_ltrb(stored.x0, rows.start, stored.x1, rows.end),
+                    Rect::spanning(stored.x.start()..stored.x.end(), rows.start..rows.end),
                     stored.width(),
                 )
             }
-            None => (&[], IntRect::from_xywh(0, 0, 0, 0), stored.width()),
+            None => (&[], Rect::default(), stored.width()),
         }
     }
 }
@@ -2188,7 +2204,7 @@ mod tests {
     use super::*;
     use crate::j2c::decode::{DecodeAllocationBudget, DecoderContext, WorkspacePeak};
     use crate::j2c::tile;
-    use crate::reader::BitReader;
+    use crate::reader::BitCursor;
     use crate::ComponentRowSink;
     use crate::{encode, DecodeSettings, EncodeOptions, Image, DEFAULT_MAX_DECODE_BYTES};
 
@@ -2257,12 +2273,15 @@ mod tests {
                     context.set_output_region(Some((0, 0, width, height)));
                     context.tile_decode_context.line_region_idwt = true;
                     context.tile_decode_context.stream_rows = components > 1;
-                    let tiles =
-                        tile::parse(&mut BitReader::new(image.codestream), &image.header, 0)
-                            .expect("parse tile");
+                    let tiles = tile::parse(
+                        &mut BitCursor::new(image.tile_part_bytes),
+                        &image.main_header,
+                        0,
+                    )
+                    .expect("parse tile");
                     let baseline = context
                         .reset(
-                            &image.header,
+                            &image.main_header,
                             &tiles[0],
                             tiles.structural_workspace_bytes(),
                             0,
@@ -2282,7 +2301,7 @@ mod tests {
                     };
                     super::super::decode_tile(
                         &tiles[0],
-                        &image.header,
+                        &image.main_header,
                         tile_ctx,
                         storage,
                         &mut None,
@@ -2306,7 +2325,7 @@ mod tests {
                                 component,
                                 tile_ctx,
                                 storage,
-                                &image.header,
+                                &image.main_header,
                                 live,
                                 components > 1,
                             )
@@ -2335,8 +2354,9 @@ mod tests {
                         .expect("record route owners");
                         let route_bytes =
                             tile_ctx.debug_counters.workspace_peak.bytes().tier1 - retained;
-                        let (rings, bands, _, _) = plan_tile_rings(&routes, storage, &image.header)
-                            .expect("plan control rings");
+                        let (rings, bands, _, _) =
+                            plan_tile_rings(&routes, storage, &image.main_header)
+                                .expect("plan control rings");
                         (
                             route_bytes,
                             executor_bytes(&rings, &bands, (threads - 1, 1))
@@ -2364,7 +2384,7 @@ mod tests {
                                 0,
                                 tile_ctx,
                                 storage,
-                                &image.header,
+                                &image.main_header,
                                 false,
                             ) {
                                 Ok(BandRouting::Route(route)) => Some(route),
@@ -2385,10 +2405,10 @@ mod tests {
                         let declined = decode_route(
                             &route,
                             0,
-                            &image.header,
+                            &image.main_header,
                             tile_ctx,
                             storage,
-                            tiles[0].component_infos[0].wavelet_transform(),
+                            tiles[0].components[0].transformation(),
                             false,
                             &mut 0,
                         );
@@ -2402,15 +2422,15 @@ mod tests {
                         let mut decode = |headroom: usize| {
                             storage.structural_workspace_bytes =
                                 structural + DEFAULT_MAX_DECODE_BYTES - baseline - headroom;
-                            tile_ctx.channel_data[0].container.fill(f32::NAN);
+                            tile_ctx.component_planes[0].samples_f32.fill(f32::NAN);
                             let pooled = tile_ctx.debug_counters.pool_band_components;
                             let decoded = decode_component(
                                 &tiles[0],
                                 0,
-                                &image.header,
+                                &image.main_header,
                                 tile_ctx,
                                 storage,
-                                tiles[0].component_infos[0].wavelet_transform(),
+                                tiles[0].components[0].transformation(),
                                 false,
                                 &mut DecodeProfileTimings::default(),
                             );
@@ -2418,8 +2438,8 @@ mod tests {
                                 matches!(decoded, Ok(true)),
                                 "the component decodes within {headroom}: {decoded:?}"
                             );
-                            let bits: Vec<u32> = tile_ctx.channel_data[0]
-                                .container
+                            let bits: Vec<u32> = tile_ctx.component_planes[0]
+                                .samples_f32
                                 .iter()
                                 .map(|sample| sample.to_bits())
                                 .collect();
@@ -2437,7 +2457,7 @@ mod tests {
                     } else {
                         decode_tile_rows(
                             &tiles[0],
-                            &image.header,
+                            &image.main_header,
                             tile_ctx,
                             storage,
                             RowTarget::Sink(&mut sink),
@@ -2545,11 +2565,15 @@ mod tests {
         context.set_output_region(Some((0, 0, width, height)));
         context.tile_decode_context.line_region_idwt = true;
         context.tile_decode_context.stream_rows = true;
-        let tiles = tile::parse(&mut BitReader::new(image.codestream), &image.header, 0)
-            .expect("parse tile");
+        let tiles = tile::parse(
+            &mut BitCursor::new(image.tile_part_bytes),
+            &image.main_header,
+            0,
+        )
+        .expect("parse tile");
         let baseline = context
             .reset(
-                &image.header,
+                &image.main_header,
                 &tiles[0],
                 tiles.structural_workspace_bytes(),
                 0,
@@ -2557,12 +2581,12 @@ mod tests {
                 None,
             )
             .expect("prepare output planes");
-        let (tile_ctx, storage) = (&mut context.tile_decode_context, &mut context.storage);
+        let (tile_workspace, storage) = (&mut context.tile_decode_context, &mut context.storage);
         let mut warm = Collected::new(width, height);
         super::super::decode_tile(
             &tiles[0],
-            &image.header,
-            tile_ctx,
+            &image.main_header,
+            tile_workspace,
             storage,
             &mut None,
             CpuDecodeParallelism::Auto,
@@ -2572,8 +2596,11 @@ mod tests {
             super::super::TileOutput::Sink(&mut warm),
         )
         .expect("decode with room to spare");
-        let components = tiles[0].component_infos.len();
-        assert_eq!(tile_ctx.debug_counters.pool_band_components, components);
+        let components = tiles[0].components.len();
+        assert_eq!(
+            tile_workspace.debug_counters.pool_band_components,
+            components
+        );
         assert!(warm.arrivals.iter().all(|&count| count == 1));
         let start = DecodeAllocationBudget::for_storage(storage)
             .expect("baseline")
@@ -2586,9 +2613,9 @@ mod tests {
             let BandRouting::Route(route) = plan_band_route_beside(
                 &tiles[0],
                 component,
-                tile_ctx,
+                tile_workspace,
                 storage,
-                &image.header,
+                &image.main_header,
                 Some(live),
                 true,
             )
@@ -2601,33 +2628,38 @@ mod tests {
         let plans = live.live_bytes() - start - routes_bytes;
         // With the bank warm, planning charges no workspace; it charges the
         // plans' tables, and a task per strip.
-        let recorded = tile_ctx.debug_counters.pool_band_plan_bytes;
-        BandRoute::record_live(routes.iter().map(|route| &**route), 0, tile_ctx, storage)
-            .expect("record plans");
-        let tables = tile_ctx.debug_counters.pool_band_plan_bytes - recorded;
+        let recorded = tile_workspace.debug_counters.pool_band_plan_bytes;
+        BandRoute::record_live(
+            routes.iter().map(|route| &**route),
+            0,
+            tile_workspace,
+            storage,
+        )
+        .expect("record plans");
+        let tables = tile_workspace.debug_counters.pool_band_plan_bytes - recorded;
         assert!(
             plans >= tables,
             "planning charged {plans} for {tables} of tables"
         );
         let (_, planning) =
-            tile_ring_plan_bytes(&routes, storage, &image.header).expect("planning bytes");
+            tile_ring_plan_bytes(&routes, storage, &image.main_header).expect("planning bytes");
         let (rings, mut bands, strip_starts, active_levels) =
-            plan_tile_rings(&routes, storage, &image.header).expect("plan rings");
+            plan_tile_rings(&routes, storage, &image.main_header).expect("plan rings");
         let ring_bytes = rings.capacity() * size_of::<Ring>()
             + bands.capacity() * size_of::<Band>()
             + (strip_starts.capacity() + active_levels.capacity()) * size_of::<usize>();
         // The threads the tile streamed on: the most workers its routes
         // planned that the bank holds beside its readers, which split its
         // bands.
-        let readers = tile_ctx.debug_counters.pool_band_readers;
+        let readers = tile_workspace.debug_counters.pool_band_readers;
         let route_workers = routes
             .iter()
             .map(|route| route.workers())
             .max()
             .unwrap_or(0);
-        let workers = route_workers.min(tile_ctx.classic_task_workspaces.len() - readers);
+        let workers = route_workers.min(tile_workspace.classic_task_workspaces.len() - readers);
         split_bands(
-            tile_ctx,
+            tile_workspace,
             storage.shared_pool_band_rings,
             &rings,
             &mut bands,
@@ -2648,7 +2680,7 @@ mod tests {
                     + size_of::<usize>()
                     + size_of::<LineReconstruction<'_>>()),
             executor: executor_records(&rings, &bands, workers, readers),
-            scratch: tile_ctx.debug_counters.thread_scratch_held,
+            scratch: tile_workspace.debug_counters.thread_scratch_held,
             readers,
         };
         drop((routes, rings, bands, strip_starts, active_levels));
@@ -2656,8 +2688,8 @@ mod tests {
         let mut sink = Collected::new(width, height);
         let pooled = decode_tile_rows(
             &tiles[0],
-            &image.header,
-            tile_ctx,
+            &image.main_header,
+            tile_workspace,
             storage,
             RowTarget::Sink(&mut sink),
             false,
@@ -2682,8 +2714,8 @@ mod tests {
         storage.banded_tier1 = true;
         let rows = banded_tier1::decode_tile_rows(
             &tiles[0],
-            &image.header,
-            tile_ctx,
+            &image.main_header,
+            tile_workspace,
             storage,
             RowTarget::Sink(&mut sink),
             false,
@@ -2862,7 +2894,7 @@ mod tests {
                 .zip(ring_readers)
                 .filter(|(_, reader)| **reader == first)
             {
-                for y in ring.stored.y0..ring.stored.y1 {
+                for y in ring.stored.y.start()..ring.stored.y.end() {
                     reader.prepare_row(ring.sub_band, y)?;
                 }
             }
@@ -2903,11 +2935,15 @@ mod tests {
         context.tile_decode_context.line_region_idwt = true;
         context.tile_decode_context.stream_rows = true;
         context.tile_decode_context.band_parts = parts;
-        let tiles = tile::parse(&mut BitReader::new(image.codestream), &image.header, 0)
-            .expect("parse tile");
+        let tiles = tile::parse(
+            &mut BitCursor::new(image.tile_part_bytes),
+            &image.main_header,
+            0,
+        )
+        .expect("parse tile");
         let baseline = context
             .reset(
-                &image.header,
+                &image.main_header,
                 &tiles[0],
                 tiles.structural_workspace_bytes(),
                 0,
@@ -2918,7 +2954,7 @@ mod tests {
         let (tile_ctx, storage) = (&mut context.tile_decode_context, &mut context.storage);
         super::super::decode_tile(
             &tiles[0],
-            &image.header,
+            &image.main_header,
             tile_ctx,
             storage,
             &mut None,
@@ -2929,7 +2965,7 @@ mod tests {
             super::super::TileOutput::Sink(&mut CountingSink(0)),
         )
         .expect("decode with room to spare");
-        let components = tiles[0].component_infos.len();
+        let components = tiles[0].components.len();
         assert_eq!(tile_ctx.debug_counters.pool_band_components, components);
         let mut routes = Vec::with_capacity(components);
         let mut live = DecodeAllocationBudget::for_storage(storage).expect("baseline");
@@ -2943,7 +2979,7 @@ mod tests {
                 component,
                 tile_ctx,
                 storage,
-                &image.header,
+                &image.main_header,
                 Some(live),
                 true,
             )
@@ -2959,30 +2995,28 @@ mod tests {
         );
         let routing_charge = live.live_bytes() - start;
         let planning_charge =
-            tile_ring_plan_bytes(&routes, storage, &image.header).expect("planning bytes");
+            tile_ring_plan_bytes(&routes, storage, &image.main_header).expect("planning bytes");
         let base = j2k_alloc_probe::live_bytes();
         j2k_alloc_probe::reset_peak();
         let (rings, mut bands, strip_starts, active_levels) =
-            plan_tile_rings(&routes, storage, &image.header).expect("plan rings");
+            plan_tile_rings(&routes, storage, &image.main_header).expect("plan rings");
         let planning = (
             j2k_alloc_probe::peak_bytes() - base,
             j2k_alloc_probe::live_bytes() - base,
         );
         let line_plans = banded_tier1::plan_tile_lines(
             &tiles[0],
-            &image.header,
+            &image.main_header,
             tile_ctx,
             storage,
             active_levels.iter().copied().map(Ok),
         )
         .expect("plan lines");
-        let copy = line_plans
-            .first()
-            .map_or(IntRect::from_xywh(0, 0, 0, 0), |plan| plan.copy);
+        let copy = line_plans.first().map_or(Rect::default(), |plan| plan.copy);
         let coding = routes[0].coding();
         let bank = match coding {
-            CodeBlockCoding::Classic => tile_ctx.classic_task_workspaces.len(),
-            CodeBlockCoding::HighThroughput => tile_ctx.ht_task_workspaces.len(),
+            BlockCoder::Part1 => tile_ctx.classic_task_workspaces.len(),
+            BlockCoder::HighThroughput => tile_ctx.ht_task_workspaces.len(),
         };
         let route_workers = routes
             .iter()
@@ -2996,7 +3030,7 @@ mod tests {
             1
         };
         let workers = route_workers.min(bank - readers);
-        if coding == CodeBlockCoding::Classic {
+        if coding == BlockCoder::Part1 {
             split_bands(
                 tile_ctx,
                 storage.shared_pool_band_rings,
@@ -3018,14 +3052,14 @@ mod tests {
             &mut DecodeAllocationBudget::for_storage(storage).expect("budget"),
         )
         .expect("thread scratch");
-        let helps = readers == 1 && coding == CodeBlockCoding::Classic;
-        let mut coefficients = core::mem::take(&mut storage.coefficients);
+        let helps = readers == 1 && coding == BlockCoder::Part1;
+        let mut coefficients = core::mem::take(&mut storage.coefficients_f32);
         // Each component's rings read through its own reader, when it has
         // one.
         let mut ring_readers = Vec::new();
         for (component_idx, route) in routes.iter().enumerate() {
             let (component_rings, _) =
-                ring_counts(route, storage, &image.header, component_idx).expect("rings");
+                ring_counts(route, storage, &image.main_header, component_idx).expect("rings");
             let reader = if readers == components {
                 component_idx
             } else {
@@ -3036,12 +3070,21 @@ mod tests {
         let read = |readers: &mut [&mut (dyn SubBandRows + Send)]| -> Result<()> {
             read_rings(&rings, &ring_readers, readers, 0)
         };
+        // A block decoder allocates when a block needs it, within the charge
+        // for the bank. Here it does that before, so that the measurement
+        // has only what the executor itself allocates.
+        for slot in &mut tile_ctx.ht_task_workspaces {
+            let (width, height) = (slot.prepared_width, slot.prepared_height);
+            slot.workspace
+                .allocate_decoder(width, height)
+                .expect("block decoder");
+        }
         let base = j2k_alloc_probe::live_bytes();
         j2k_alloc_probe::reset_peak();
         let slots = split_slots(&rings, &bands, storage, &mut coefficients).expect("slots");
         let source = PayloadSource::new(storage);
         let decoded = match coding {
-            CodeBlockCoding::Classic => run_bands(
+            BlockCoder::Part1 => run_bands(
                 (workers, readers, helps),
                 &rings,
                 &bands,
@@ -3056,7 +3099,7 @@ mod tests {
                 &mut 0,
                 None,
             ),
-            CodeBlockCoding::HighThroughput => run_bands(
+            BlockCoder::HighThroughput => run_bands(
                 (workers, readers, helps),
                 &rings,
                 &bands,
@@ -3074,7 +3117,7 @@ mod tests {
         };
         let running = j2k_alloc_probe::peak_bytes() - base;
         assert_eq!(decoded.ok(), Some(true), "the executor decodes every band");
-        storage.coefficients = coefficients;
+        storage.coefficients_f32 = coefficients;
         Measured {
             routing,
             routing_charge,
@@ -3159,11 +3202,15 @@ mod tests {
         let bytes = budget_fixture(203, 157, 1, 2);
         let image = Image::new(&bytes, &DecodeSettings::default()).expect("parse fixture");
         let mut context = DecoderContext::default();
-        let tiles = tile::parse(&mut BitReader::new(image.codestream), &image.header, 0)
-            .expect("parse tile");
+        let tiles = tile::parse(
+            &mut BitCursor::new(image.tile_part_bytes),
+            &image.main_header,
+            0,
+        )
+        .expect("parse tile");
         let baseline = context
             .reset(
-                &image.header,
+                &image.main_header,
                 &tiles[0],
                 tiles.structural_workspace_bytes(),
                 0,
@@ -3175,7 +3222,7 @@ mod tests {
         // Warm the bank on this thread, so the route reuses it.
         super::super::decode_tile(
             &tiles[0],
-            &image.header,
+            &image.main_header,
             tile_ctx,
             storage,
             &mut None,
@@ -3203,7 +3250,7 @@ mod tests {
                         0..1,
                         tile_ctx,
                         storage,
-                        &image.header,
+                        &image.main_header,
                         &mut None,
                         CpuDecodeParallelism::Auto,
                         false,

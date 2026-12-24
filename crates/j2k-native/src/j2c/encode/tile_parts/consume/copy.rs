@@ -9,7 +9,7 @@ use crate::j2c::encode::allocation::{checked_add_bytes, checked_element_bytes, E
 use crate::j2c::encode::{
     NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession,
 };
-use crate::j2c::packet_encode::PacketizedTileData;
+use crate::j2c::packet_encode::WrittenTilePackets;
 
 #[expect(
     clippy::too_many_arguments,
@@ -22,7 +22,7 @@ pub(super) fn try_copy_part(
     data_offset: usize,
     packet_lengths: &[u32],
     packet_offset: usize,
-    packetized: &PacketizedTileData,
+    packetized: &WrittenTilePackets,
     retained_base_bytes: usize,
     source_bytes: usize,
     prior_parts: &Vec<EncodedTilePart>,
@@ -41,11 +41,11 @@ pub(super) fn try_copy_part(
     let packet_end = packet_offset
         .checked_add(packet_lengths.len())
         .ok_or_else(|| NativeEncodePipelineError::arithmetic_overflow("tile-part packet range"))?;
-    let source_headers = if packetized.packet_headers.is_empty() {
+    let source_headers = if packetized.separate_headers.is_empty() {
         &[]
     } else {
         packetized
-            .packet_headers
+            .separate_headers
             .get(packet_offset..packet_end)
             .ok_or_else(|| {
                 NativeEncodePipelineError::internal_invariant(
@@ -66,7 +66,7 @@ pub(super) fn try_copy_part(
     )?;
 
     let data = tracker.try_copy_slice(
-        packetized.data.get(data_offset..data_end).ok_or_else(|| {
+        packetized.bytes.get(data_offset..data_end).ok_or_else(|| {
             NativeEncodePipelineError::internal_invariant(
                 "tile-part packet data range is out of bounds",
             )
@@ -80,7 +80,7 @@ pub(super) fn try_copy_part(
         tile_index,
         tile_part_index,
         num_tile_parts,
-        required_ht_magnitude_bound: packetized.required_ht_magnitude_bound,
+        required_ht_magnitude_bound: packetized.ht_magnitude_bound,
         data,
         packet_lengths,
         packet_headers,
@@ -106,8 +106,8 @@ fn requested_part_bytes(
         checked_element_bytes::<Vec<u8>>(headers.len(), "multi-tile split header owners")?,
         "multi-tile split part",
     )?;
-    for header in headers {
-        bytes = checked_add_bytes(bytes, header.len(), "multi-tile split headers")?;
+    for main_header in headers {
+        bytes = checked_add_bytes(bytes, main_header.len(), "multi-tile split headers")?;
     }
     Ok(bytes)
 }
@@ -117,8 +117,8 @@ fn try_copy_headers(
     tracker: &mut PartCopyTracker<'_, '_>,
 ) -> NativeEncodePipelineResult<Vec<Vec<u8>>> {
     let mut copies = tracker.try_vec::<Vec<u8>>(headers.len(), "multi-tile split header owners")?;
-    for header in headers {
-        copies.push(tracker.try_copy_slice(header, "multi-tile split packet header")?);
+    for main_header in headers {
+        copies.push(tracker.try_copy_slice(main_header, "multi-tile split packet header")?);
     }
     Ok(copies)
 }

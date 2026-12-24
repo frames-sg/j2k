@@ -58,12 +58,14 @@ inline void j2k_ht_sigprop_write_bit(
     writer.pos += 1u;
 }
 
+// Writes the last byte. A segment has at least one, and does not end with 0xFF
+// (T.814 7.1.1): then a byte of zeros follows.
 inline void j2k_ht_sigprop_finish(
     thread J2kHtSigPropWriter &writer,
     device uchar *out,
     bool write_output
 ) {
-    if (writer.used_bits == 0u) {
+    if (writer.used_bits == 0u && writer.pos != 0u && writer.previous_was_ff == 0u) {
         return;
     }
     if (writer.pos >= writer.capacity) {

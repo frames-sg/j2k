@@ -6,10 +6,11 @@ use crate::j2c::encode::{
     raw_pixel_bytes_per_sample, reversible_encode_needs_integers, validate_code_block_geometry,
     validate_common_encode_options, validate_component_sample_info,
     validate_irreversible_quantization_profile, validate_reversible_i64_encode_options,
-    BlockCodingMode, CodeBlockGeometry, EncodeComponentSampleInfo, EncodeOptions,
-    NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession,
-    MAX_J2K_SPEC_COMPONENTS, MAX_PART1_SAMPLE_BIT_DEPTH,
+    CodeBlockGeometry, EncodeOptions, NativeEncodePipelineError, NativeEncodePipelineResult,
+    NativeEncodeSession, MAX_J2K_SPEC_COMPONENTS, MAX_PART1_SAMPLE_BIT_DEPTH,
 };
+use crate::measures::BlockCoder;
+use crate::measures::SampleFormat;
 
 use super::construction::{try_component_sampling, validate_component_sampling};
 use super::{ValidatedEncodeRoute, ValidatedSingleTileInput};
@@ -25,8 +26,8 @@ pub(in crate::j2c::encode::single_tile) fn validate_encode_request(
     num_components: u16,
     bit_depth: u8,
     options: &EncodeOptions,
-    block_coding_mode: BlockCodingMode,
-    component_sample_info: &[EncodeComponentSampleInfo],
+    block_coding_mode: BlockCoder,
+    component_sample_info: &[SampleFormat],
     session: &NativeEncodeSession<'_>,
 ) -> NativeEncodePipelineResult<ValidatedEncodeRoute> {
     let (num_pixels, code_block_geometry) = validate_encode_request_header(
@@ -69,9 +70,8 @@ pub(in crate::j2c::encode::single_tile) struct NonPixelSingleTileRequest<'a, 'in
     pub(in crate::j2c::encode::single_tile) num_components: u16,
     pub(in crate::j2c::encode::single_tile) bit_depth: u8,
     pub(in crate::j2c::encode::single_tile) options: &'a EncodeOptions,
-    pub(in crate::j2c::encode::single_tile) block_coding_mode: BlockCodingMode,
-    pub(in crate::j2c::encode::single_tile) component_sample_info:
-        &'a [EncodeComponentSampleInfo],
+    pub(in crate::j2c::encode::single_tile) block_coding_mode: BlockCoder,
+    pub(in crate::j2c::encode::single_tile) component_sample_info: &'a [SampleFormat],
     pub(in crate::j2c::encode::single_tile) multi_tile_error: &'static str,
     pub(in crate::j2c::encode::single_tile) session: &'a NativeEncodeSession<'input>,
 }
@@ -112,7 +112,7 @@ fn validate_encode_request_header(
     num_components: u16,
     bit_depth: u8,
     options: &EncodeOptions,
-    component_sample_info: &[EncodeComponentSampleInfo],
+    component_sample_info: &[SampleFormat],
 ) -> NativeEncodePipelineResult<(usize, CodeBlockGeometry)> {
     if width == 0 || height == 0 {
         return Err(NativeEncodePipelineError::invalid_input(
@@ -185,8 +185,8 @@ fn finish_validate_encode_request(
     num_components: u16,
     bit_depth: u8,
     options: &EncodeOptions,
-    block_coding_mode: BlockCodingMode,
-    component_sample_info: &[EncodeComponentSampleInfo],
+    block_coding_mode: BlockCoder,
+    component_sample_info: &[SampleFormat],
     code_block_geometry: CodeBlockGeometry,
     session: &NativeEncodeSession<'_>,
 ) -> NativeEncodePipelineResult<ValidatedEncodeRoute> {

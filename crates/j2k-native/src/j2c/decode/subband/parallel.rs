@@ -5,12 +5,13 @@
 use super::pending::{PendingClassicBlock, PendingHtBlock};
 use super::{
     charge_actual_workspace, BlockPlacement, ClassicJobParameters, DecodeAllocationBudget,
-    DecompositionStorage, SubBand,
+    SubBandRecord, TileRecords,
 };
 use crate::error::{DecodingError, Result, ValidationError};
 use crate::j2c::bitplane::classic_decode_workspace_bytes;
 use crate::j2c::decode::workspace::{task_workspace_bytes, HtTaskWorkspace};
 use crate::j2c::ht_block_decode::ht_decode_workspace_bytes;
+use crate::measures::Dimensions;
 use crate::scalar::decode_ht_code_block_scalar_with_workspace_midpoint;
 use crate::{
     decode_ht_code_block_scalar_with_workspace, try_resize_decode_elements, HtCodeBlockDecodeJob,
@@ -38,11 +39,11 @@ impl PreparedTaskPlan {
     }
 }
 
-pub(crate) struct DecodedBlock<'a> {
+/// A code-block that a thread decoded, not yet copied to its sub-band.
+pub(crate) struct DecodedBlockToPlace<'a> {
     /// The samples of the block that its sub-band stores.
-    pub(crate) placement: BlockPlacement,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
+    pub(crate) destination: BlockPlacement,
+    pub(crate) size: Dimensions,
     pub(crate) coefficients: &'a mut [f32],
 }
 
@@ -58,13 +59,13 @@ pub(super) struct HtParallelParameters {
 
 pub(super) fn decode_classic_sub_band_blocks_parallel<'a>(
     pending_blocks: &[PendingClassicBlock],
-    sub_band: &SubBand,
+    sub_band: &SubBandRecord,
     parameters: ClassicJobParameters,
     coefficient_slab: &'a mut Vec<f32>,
     structural_workspace_bytes: &mut usize,
     #[cfg(test)] coefficient_stats: &mut super::super::ParallelCoefficientStats,
     budget: &mut DecodeAllocationBudget,
-) -> Result<Vec<DecodedBlock<'a>>> {
+) -> Result<Vec<DecodedBlockToPlace<'a>>> {
     let (mut decoded_blocks, total_coefficients) = prepare_block_outputs(
         pending_blocks
             .iter()
@@ -93,7 +94,7 @@ pub(super) fn decode_classic_sub_band_blocks_parallel<'a>(
             .iter()
             .map(|pending| (pending.placement, pending.width, pending.height)),
     )?;
-    let decode = |decoded: &mut DecodedBlock<'_>,
+    let decode = |decoded: &mut DecodedBlockToPlace<'_>,
                   pending: &PendingClassicBlock,
                   workspace: &mut J2kCodeBlockDecodeWorkspace|
      -> Result<()> {
@@ -104,7 +105,7 @@ pub(super) fn decode_classic_sub_band_blocks_parallel<'a>(
             pending.width,
             pending.height,
             pending.width as usize,
-            pending.missing_bit_planes,
+            pending.zero_bit_planes,
             pending.number_of_coding_passes,
         );
         parameters.decode(job, decoded.coefficients, workspace)
@@ -137,12 +138,12 @@ pub(super) fn decode_classic_sub_band_blocks_parallel<'a>(
 
 fn prepare_block_outputs<'a>(
     placements: impl ExactSizeIterator<Item = (BlockPlacement, u32, u32)>,
-    sub_band: &SubBand,
+    sub_band: &SubBandRecord,
     coefficient_slab: &mut Vec<f32>,
     structural_workspace_bytes: &mut usize,
     #[cfg(test)] coefficient_stats: &mut super::super::ParallelCoefficientStats,
     budget: &mut DecodeAllocationBudget,
-) -> Result<(Vec<DecodedBlock<'a>>, usize)> {
+) -> Result<(Vec<DecodedBlockToPlace<'a>>, usize)> {
     let count = placements.len();
     let total_coefficients = validate_pending_blocks(placements, sub_band)?;
     let decoded_blocks = reserve_decoded_block_descriptors(
@@ -255,7 +256,7 @@ fn try_preallocate_classic_workspaces(
 )]
 pub(super) fn decode_ht_sub_band_blocks_parallel<'a>(
     pending_blocks: &[PendingHtBlock],
-    sub_band: &SubBand,
+    sub_band: &SubBandRecord,
     parameters: HtParallelParameters,
     workspaces: &mut Vec<HtTaskWorkspace>,
     coefficient_slab: &'a mut Vec<f32>,
@@ -264,7 +265,7 @@ pub(super) fn decode_ht_sub_band_blocks_parallel<'a>(
     #[cfg(test)] workspace_growths: &mut usize,
     #[cfg(test)] coefficient_stats: &mut super::super::ParallelCoefficientStats,
     budget: &mut DecodeAllocationBudget,
-) -> Result<Vec<DecodedBlock<'a>>> {
+) -> Result<Vec<DecodedBlockToPlace<'a>>> {
     let (mut decoded_blocks, total_coefficients) = prepare_block_outputs(
         pending_blocks
             .iter()
@@ -322,13 +323,13 @@ pub(super) fn decode_ht_sub_band_blocks_parallel<'a>(
                 };
                 decode(
                     HtCodeBlockDecodeJob {
-                        data: &pending.combined.data,
-                        cleanup_length: pending.combined.cleanup_length,
-                        refinement_length: pending.combined.refinement_length,
+                        data: &pending.combined.bytes,
+                        cleanup_length: pending.combined.lengths.cleanup,
+                        refinement_length: pending.combined.lengths.refinement,
                         width: pending.width,
                         height: pending.height,
                         output_stride: pending.width as usize,
-                        missing_bit_planes: pending.missing_bit_planes,
+                        missing_bit_planes: pending.zero_bit_planes,
                         number_of_coding_passes: pending.number_of_coding_passes,
                         num_bitplanes: parameters.num_bitplanes,
                         roi_shift: parameters.roi_shift,
@@ -533,7 +534,7 @@ fn try_prepare_ht_task_workspaces(
             let planned = ht_decode_workspace_bytes(width, height)?;
             trial.include_bytes(planned)?;
             let mut workspace = HtCodeBlockDecodeWorkspace::default();
-            workspace.reserve(width, height)?;
+            workspace.prepare(width, height)?;
             charge_actual_workspace(&mut trial, planned, workspace.allocated_bytes()?)?;
             replacement.push(HtTaskWorkspace {
                 workspace,
@@ -611,7 +612,7 @@ fn try_prepare_ht_task_workspaces(
         let planned = ht_decode_workspace_bytes(width, height)?;
         trial.include_bytes(planned)?;
         let mut workspace = HtCodeBlockDecodeWorkspace::default();
-        workspace.reserve(width, height)?;
+        workspace.prepare(width, height)?;
         charge_actual_workspace(&mut trial, planned, workspace.allocated_bytes()?)?;
         if let Some(old) = workspaces.get(index) {
             #[cfg(test)]
@@ -676,14 +677,14 @@ fn ht_chunk_dimensions(chunk: &[PendingHtBlock]) -> (u32, u32) {
 
 fn validate_pending_blocks(
     mut blocks: impl Iterator<Item = (BlockPlacement, u32, u32)>,
-    sub_band: &SubBand,
+    sub_band: &SubBandRecord,
 ) -> Result<usize> {
     blocks.try_fold(0usize, |total, (placement, width, height)| {
         placement.validate(
             width,
             height,
-            sub_band.storage_rect.width(),
-            sub_band.storage_rect.height(),
+            sub_band.stored_area.width(),
+            sub_band.stored_area.height(),
         )?;
         total
             .checked_add(block_coefficient_count(width, height)?)
@@ -692,7 +693,7 @@ fn validate_pending_blocks(
 }
 
 fn install_decoded_blocks<'a>(
-    decoded_blocks: &mut Vec<DecodedBlock<'a>>,
+    decoded_blocks: &mut Vec<DecodedBlockToPlace<'a>>,
     coefficient_slab: &'a mut [f32],
     total_coefficients: usize,
     blocks: impl Iterator<Item = (BlockPlacement, u32, u32)>,
@@ -704,10 +705,9 @@ fn install_decoded_blocks<'a>(
         let coefficient_count = block_coefficient_count(width, height)?;
         let (coefficients, tail) = remaining.split_at_mut(coefficient_count);
         remaining = tail;
-        decoded_blocks.push(DecodedBlock {
-            placement,
-            width,
-            height,
+        decoded_blocks.push(DecodedBlockToPlace {
+            destination: placement,
+            size: Dimensions { width, height },
             coefficients,
         });
     }
@@ -769,7 +769,7 @@ fn reserve_decoded_block_descriptors<'a>(
     structural_workspace_bytes: &mut usize,
     #[cfg(test)] coefficient_stats: &mut super::super::ParallelCoefficientStats,
     budget: &mut DecodeAllocationBudget,
-) -> Result<Vec<DecodedBlock<'a>>> {
+) -> Result<Vec<DecodedBlockToPlace<'a>>> {
     let mut descriptors = Vec::new();
     let mut trial = *budget;
     match trial.reserve_new(&mut descriptors, count) {
@@ -831,54 +831,59 @@ fn block_coefficient_count(width: u32, height: u32) -> Result<usize> {
 }
 
 pub(crate) fn copy_decoded_classic_blocks_to_sub_band(
-    decoded_blocks: &[DecodedBlock<'_>],
-    sub_band: &SubBand,
-    storage: &mut DecompositionStorage<'_>,
+    decoded_blocks: &[DecodedBlockToPlace<'_>],
+    sub_band: &SubBandRecord,
+    records: &mut TileRecords<'_>,
     #[cfg(test)] coefficient_stats: &mut super::super::ParallelCoefficientStats,
 ) -> Result<()> {
     copy_decoded_blocks_to_sub_band(
         decoded_blocks,
         sub_band,
-        storage,
+        records,
         #[cfg(test)]
         coefficient_stats,
     )
 }
 
 pub(crate) fn copy_decoded_ht_blocks_to_sub_band(
-    decoded_blocks: &[DecodedBlock<'_>],
-    sub_band: &SubBand,
-    storage: &mut DecompositionStorage<'_>,
+    decoded_blocks: &[DecodedBlockToPlace<'_>],
+    sub_band: &SubBandRecord,
+    records: &mut TileRecords<'_>,
     #[cfg(test)] coefficient_stats: &mut super::super::ParallelCoefficientStats,
 ) -> Result<()> {
     copy_decoded_blocks_to_sub_band(
         decoded_blocks,
         sub_band,
-        storage,
+        records,
         #[cfg(test)]
         coefficient_stats,
     )
 }
 
 fn copy_decoded_blocks_to_sub_band(
-    decoded_blocks: &[DecodedBlock<'_>],
-    sub_band: &SubBand,
-    storage: &mut DecompositionStorage<'_>,
+    decoded_blocks: &[DecodedBlockToPlace<'_>],
+    sub_band: &SubBandRecord,
+    records: &mut TileRecords<'_>,
     #[cfg(test)] coefficient_stats: &mut super::super::ParallelCoefficientStats,
 ) -> Result<()> {
-    let sub_band_width = sub_band.storage_rect.width() as usize;
-    let base_store = &mut storage.coefficients[sub_band.coefficients.clone()];
+    let sub_band_width = sub_band.stored_area.width() as usize;
+    let base_store = &mut records.coefficients_f32[sub_band.coefficients.clone()];
     #[cfg(test)]
     let mut scattered_bytes = 0usize;
     for block in decoded_blocks {
-        let placement = block.placement;
+        let placement = block.destination;
         placement.validate(
-            block.width,
-            block.height,
-            sub_band.storage_rect.width(),
-            sub_band.storage_rect.height(),
+            block.size.width,
+            block.size.height,
+            sub_band.stored_area.width(),
+            sub_band.stored_area.height(),
         )?;
-        placement.copy_from_block(block.coefficients, block.width, base_store, sub_band_width)?;
+        placement.copy_from_block(
+            block.coefficients,
+            block.size.width,
+            base_store,
+            sub_band_width,
+        )?;
         #[cfg(test)]
         {
             scattered_bytes = scattered_bytes.saturating_add(

@@ -185,7 +185,8 @@ fn direct_plan_peak_counts_serial_and_parallel_banded_idwt_scratch() {
     reason = "one boundary regression covers dispatch and retained parallel owners together"
 )]
 fn referenced_parallel_peak_counts_ht_dispatch_and_retained_task_owners() {
-    const JOB_COUNT: u32 = 16;
+    // Enough for the dispatch to outweigh the workspace of a single block.
+    const JOB_COUNT: u32 = 1024;
     let job_count = usize::try_from(JOB_COUNT).expect("job count fits usize");
     let rect = J2kRect {
         x0: 0,

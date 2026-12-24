@@ -71,11 +71,11 @@ fn packet_accelerator_output_accepts_exact_cap_without_copying() {
             .expect("accelerator accepted packetization");
 
     assert_eq!(accelerator.calls, 1);
-    assert_eq!(packetized.data.as_ptr(), output_ptr);
-    assert_eq!(packetized.data.capacity(), output_capacity);
-    assert_eq!(packetized.data, [3, 5, 8]);
+    assert_eq!(packetized.bytes.as_ptr(), output_ptr);
+    assert_eq!(packetized.bytes.capacity(), output_capacity);
+    assert_eq!(packetized.bytes, [3, 5, 8]);
     assert_eq!(packetized.packet_lengths, [] as [u32; 0]);
-    assert_eq!(packetized.packet_headers, [] as [Vec<u8>; 0]);
+    assert_eq!(packetized.separate_headers, [] as [Vec<u8>; 0]);
 }
 
 #[test]
@@ -153,19 +153,19 @@ fn packet_accelerator_decline_and_failure_keep_distinct_categories() {
 fn packetized_accelerator_output_counts_nested_metadata_capacities() {
     let data = vector_with_capacity::<u8>(5);
     let packet_lengths = vector_with_capacity::<u32>(3);
-    let header = vector_with_capacity::<u8>(7);
-    let header_capacity = header.capacity();
+    let main_header = vector_with_capacity::<u8>(7);
+    let header_capacity = main_header.capacity();
     let mut packet_headers = vector_with_capacity::<Vec<u8>>(2);
-    packet_headers.push(header);
+    packet_headers.push(main_header);
     let expected = data.capacity()
         + packet_lengths.capacity() * core::mem::size_of::<u32>()
         + packet_headers.capacity() * core::mem::size_of::<Vec<u8>>()
         + header_capacity;
-    let packetized = packet_encode::PacketizedTileData {
-        data,
+    let packetized = packet_encode::WrittenTilePackets {
+        bytes: data,
         packet_lengths,
-        packet_headers,
-        required_ht_magnitude_bound: None,
+        separate_headers: packet_headers,
+        ht_magnitude_bound: None,
     };
 
     assert_eq!(

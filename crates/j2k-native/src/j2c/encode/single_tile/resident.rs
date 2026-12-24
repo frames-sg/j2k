@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::super::{
-    profile, BlockCodingMode, EncodeOptions, J2kEncodeStageAccelerator, J2kResidentEncodeInput,
+    profile, EncodeOptions, J2kEncodeStageAccelerator, J2kResidentEncodeInput,
     NativeEncodePipelineError, NativeEncodeRetainedInput, NativeEncodeSession,
     ResidentHtj2kEncodeError, Vec, MAX_F32_PLANE_PRECISION,
 };
@@ -11,14 +11,15 @@ use super::plan::{
     build_single_tile_plan, validate_non_pixel_single_tile_request, NonPixelSingleTileRequest,
 };
 use crate::j2c::encode::reversible_encode_needs_integers;
+use crate::measures::BlockCoder;
 
 pub(in crate::j2c::encode) fn encode_resident_impl(
     input: J2kResidentEncodeInput,
     options: &EncodeOptions,
-    block_coding_mode: BlockCodingMode,
+    block_coding_mode: BlockCoder,
     accelerator: &mut impl J2kEncodeStageAccelerator,
 ) -> Result<Vec<u8>, ResidentHtj2kEncodeError> {
-    if block_coding_mode != BlockCodingMode::HighThroughput {
+    if block_coding_mode != BlockCoder::HighThroughput {
         return Err(ResidentHtj2kEncodeError::Unsupported(
             "resident encode requires HTJ2K block coding",
         ));

@@ -1,165 +1,182 @@
-//! The tag tree, described in Section B.10.2.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Tag trees (T.800 B.10.2): the node order, and the decoder that packet
+//! headers fill in.
 //!
-//! Tag trees are quad trees where each leaf stores an integer value.
-//! Each intermediate node stores the smallest value of all of its children.
-//! For example, if a node stores the value 3, it means that all children
-//! have a value of 3 or higher. The root node therefore stores the smallest
-//! values across all children.
+//! A tag tree codes a two-dimensional array of numbers. Halving the array
+//! again and again, with each element the smallest of the up to four below
+//! it, ends in a single number. Reading a leaf starts there, and every bit
+//! read says something about all leaves below a node.
 
 use alloc::vec::Vec;
 
-use crate::math::ceil_log2_u32;
-use crate::reader::BitReader;
+use crate::tiles::header::HeaderBits;
 
-/// One node of a [`TagTree`].
-#[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
-pub(crate) struct TagNode {
-    /// The value read so far: the node's value once `initialized`, before
-    /// that a lower bound for it.
-    value: u32,
-    /// Whether the node's value is known. The tag tree is not stored in its
-    /// complete form, but each packet contributes the information it needs,
-    /// so a node is initialized when a read first crosses it completely.
-    initialized: bool,
+/// The leaf array's dimensions, and the node order that follows from them:
+/// level by level from the single top node down to the leaves, each level in
+/// raster order.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Shape {
+    pub(super) width: u32,
+    pub(super) height: u32,
 }
 
-/// A tag tree over a `width` x `height` grid of leaves, as consecutive
-/// nodes: one row-major grid per level, from the root down to the leaves.
-/// The node at level `l` above leaf (`x`, `y`) is (`x >> l`, `y >> l`) of a
-/// grid `ceil(width / 2^l)` wide, as in the quad tree of Section B.10.2.
-#[derive(Copy, Clone)]
+impl Shape {
+    /// How often the array is halved to reach a single node, at most 32.
+    const fn halvings(self) -> u32 {
+        // One halving for each significant bit of the largest coordinate.
+        (self.width.saturating_sub(1) | self.height.saturating_sub(1)).bit_width()
+    }
+
+    pub(super) const fn levels(self) -> u32 {
+        self.halvings() + 1
+    }
+
+    /// Width and height after `halvings` halvings, rounding up each time. A
+    /// side without leaves counts as one, so that every tree has a top node.
+    pub(super) const fn level_size(self, halvings: u32) -> (usize, usize) {
+        (
+            self.width.saturating_sub(1).unbounded_shr(halvings) as usize + 1,
+            self.height.saturating_sub(1).unbounded_shr(halvings) as usize + 1,
+        )
+    }
+
+    /// Nodes of all levels. An array without leaves keeps a lone top node.
+    /// `None` if the number doesn't fit.
+    pub(super) fn node_count(self) -> Option<usize> {
+        if self.width == 0 || self.height == 0 {
+            return Some(1);
+        }
+        (0..=self.halvings()).try_fold(0_usize, |nodes, halvings| {
+            let (width, height) = self.level_size(halvings);
+            nodes.checked_add(width.checked_mul(height)?)
+        })
+    }
+
+    /// Node indices from the top node to leaf (`x`, `y`), which must exist.
+    #[inline]
+    pub(super) fn path(self, x: u32, y: u32) -> impl Iterator<Item = usize> {
+        debug_assert!(x < self.width && y < self.height);
+        let mut level_start = 0;
+        (0..self.levels()).rev().map(move |halvings| {
+            let (width, height) = self.level_size(halvings);
+            let (column, row) = (x.unbounded_shr(halvings), y.unbounded_shr(halvings));
+            let index = level_start + row as usize * width + column as usize;
+            level_start += width * height;
+            index
+        })
+    }
+}
+
+/// What the bits seen so far say about one node.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TagTreeNode {
+    /// The node's value is not below this.
+    pub(super) current: u32,
+    /// Whether the node's 1 bit was seen, which makes `current` its value.
+    pub(super) fixed: bool,
+}
+
+/// A tag tree being decoded. Its nodes are a run of a node list that many
+/// trees share, so a tree itself is small and `Copy`.
+#[derive(Clone, Copy)]
 pub(crate) struct TagTree {
-    root: usize,
-    width: u32,
-    height: u32,
+    shape: Shape,
+    /// Where the tree's nodes start, once it has any.
+    start: Option<usize>,
 }
 
 impl TagTree {
-    pub(crate) fn new(width: u32, height: u32, nodes: &mut Vec<TagNode>) -> Self {
-        let count = node_count(width, height);
+    /// A tree of `width` by `height` leaves on nodes appended to `nodes`.
+    pub(crate) fn new(width: u32, height: u32, nodes: &mut Vec<TagTreeNode>) -> Self {
+        let shape = Shape { width, height };
+        let count = shape.node_count().unwrap_or(0);
         #[cfg(test)]
         tests::BUILD_VISITS.with(|visits| visits.set(visits.get() + count));
-        let root = nodes.len();
-        nodes.resize(root + count, TagNode::default());
+        let start = nodes.len();
+        nodes.resize(start + count, TagTreeNode::default());
         Self {
-            root,
-            width,
-            height,
+            shape,
+            start: Some(start),
         }
     }
 
-    /// A tree over a `width` x `height` grid that holds no nodes until
-    /// [`Self::place`] gives it some. Reads fail until then.
+    /// A tree that has no nodes until [`Self::place`] gives it some. It can't
+    /// be read before that.
     pub(crate) const fn unplaced(width: u32, height: u32) -> Self {
         Self {
-            root: UNPLACED,
-            width,
-            height,
+            shape: Shape { width, height },
+            start: None,
         }
     }
 
     pub(crate) const fn width(&self) -> u32 {
-        self.width
+        self.shape.width
     }
 
     pub(crate) const fn height(&self) -> u32 {
-        self.height
+        self.shape.height
     }
 
-    /// The nodes the tree takes.
+    /// Nodes the tree needs.
     pub(crate) fn node_count(&self) -> usize {
-        node_count(self.width, self.height)
+        self.shape.node_count().unwrap_or(usize::MAX)
     }
 
-    /// Start the tree afresh on the nodes from `root`, as [`Self::new`]
-    /// would build it there. `node_count` is [`Self::node_count`], which the
-    /// caller has at hand. Fails if they don't fit in `nodes`.
+    /// Put the tree on the `count` nodes from `start`, with nothing read yet.
+    /// `count` is [`Self::node_count`], which the caller has at hand. Fails if
+    /// `nodes` is too short.
     pub(crate) fn place(
         &mut self,
-        root: usize,
-        node_count: usize,
-        nodes: &mut [TagNode],
+        start: usize,
+        count: usize,
+        nodes: &mut [TagTreeNode],
     ) -> Option<()> {
-        let end = root.checked_add(node_count)?;
-        nodes.get_mut(root..end)?.fill(TagNode::default());
-        self.root = root;
+        let end = start.checked_add(count)?;
+        nodes.get_mut(start..end)?.fill(TagTreeNode::default());
+        self.start = Some(start);
         Some(())
     }
 
-    /// Give up the tree's nodes, keeping its grid.
+    /// Give up the nodes. The tree keeps its dimensions.
     pub(crate) fn unplace(&mut self) {
-        self.root = UNPLACED;
+        self.start = None;
     }
 
-    /// Read the value of leaf (`x`, `y`), or as much of it as shows whether
-    /// it is below `max_val`, walking the levels from the root.
+    /// Read just enough bits to tell whether the value of leaf (`x`, `y`) is
+    /// below `threshold`. Returns the value if it is, and otherwise a number
+    /// that isn't below `threshold`. `None` if the bits end.
+    ///
+    /// What the bits say about nodes is kept, so later reads for this and
+    /// other leaves only need the bits that are still missing.
     pub(crate) fn read(
         &mut self,
         x: u32,
         y: u32,
-        reader: &mut BitReader<'_>,
-        max_val: u32,
-        nodes: &mut [TagNode],
+        reader: &mut impl HeaderBits,
+        threshold: u32,
+        nodes: &mut [TagTreeNode],
     ) -> Option<u32> {
-        debug_assert!(x < self.width && y < self.height);
-        let mut level_start = self.root;
-        let mut parent_val = 0;
-        // The root's level; the leaves are level zero.
-        let top_level = ceil_log2_u32(self.width.max(self.height));
-        for level in (0..=top_level).rev() {
-            let width = level_len(self.width, level);
-            let index = (y >> level) as usize * width + (x >> level) as usize;
-            let node = nodes.get_mut(level_start.checked_add(index)?)?;
-
-            if !node.initialized {
-                let mut val = u32::max(parent_val, node.value);
-
-                while val < max_val {
-                    // "Each node has an associated current value, which is
-                    // initialized to zero (the minimum). A 0 bit in the tag tree
-                    // means that the minimum (or the value in the case of the
-                    // highest level) is larger than the current value and a 1 bit
-                    // means that the minimum (or the value in the case of the
-                    // highest level) is equal to the current value."
-                    if reader.read_bits_with_stuffing(1)? == 1 {
-                        node.initialized = true;
-                        break;
-                    }
-                    val += 1;
+        let nodes = nodes.get_mut(self.start?..)?;
+        let mut value = 0;
+        for index in self.shape.path(x, y) {
+            let node = nodes.get_mut(index)?;
+            // No node is smaller than the one above it.
+            node.current = node.current.max(value);
+            while !node.fixed && node.current < threshold {
+                if reader.bits(1)? == 1 {
+                    node.fixed = true;
+                } else {
+                    node.current += 1;
                 }
-
-                node.value = val;
             }
-
-            // Stop at the leaf, or when the minimum of all children is too large.
-            if node.value >= max_val || level == 0 {
-                return Some(node.value);
+            value = node.current;
+            if value >= threshold {
+                break;
             }
-            parent_val = node.value;
-            level_start += width * level_len(self.height, level);
         }
-        None
+        Some(value)
     }
-}
-
-/// The root of a tree that holds no nodes: no node index reaches it.
-const UNPLACED: usize = usize::MAX;
-
-/// Nodes in a tree over a `width` x `height` grid. An empty grid keeps a lone
-/// root, which no read reaches.
-fn node_count(width: u32, height: u32) -> usize {
-    if width == 0 || height == 0 {
-        return 1;
-    }
-    let top_level = ceil_log2_u32(width.max(height));
-    (0..=top_level)
-        .map(|level| level_len(width, level) * level_len(height, level))
-        .sum()
-}
-
-/// Nodes along one axis of `len` leaves at `level`: `ceil(len / 2^level)`.
-fn level_len(len: u32, level: u8) -> usize {
-    (len.saturating_sub(1) >> level) as usize + 1
 }
 
 #[cfg(test)]

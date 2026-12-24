@@ -5,7 +5,7 @@
 use alloc::vec::Vec;
 
 use super::{
-    EncodeComponentSampleInfo, EncodeParams, NativeEncodePipelineResult, NativeEncodeSession,
+    CodestreamHeaderValues, NativeEncodePipelineResult, NativeEncodeSession,
     PrecomputedHtj2k53Component, PrecomputedHtj2k53Image, PrecomputedHtj2k97Component,
     PrecomputedHtj2k97Image, PreencodedHtj2k97Component, PreencodedHtj2k97Image,
     PreencodedHtj2k97Resolution, PreencodedHtj2k97Subband, PrequantizedHtj2k97Component,
@@ -15,6 +15,7 @@ pub(in crate::j2c::encode) use crate::j2c::encode::allocation::checked_add_capac
 use crate::j2c::encode::allocation::{
     checked_add_bytes, checked_element_bytes, host_allocation_failed,
 };
+use crate::measures::SampleFormat;
 use crate::EncodeResult;
 
 pub(in crate::j2c::encode) struct ConstructionTracker<'session, 'input> {
@@ -214,10 +215,10 @@ packet_image_retained_bytes!(
 );
 
 pub(in crate::j2c::encode) fn encode_params_retained_bytes(
-    params: &EncodeParams,
+    header_values: &CodestreamHeaderValues,
 ) -> EncodeResult<usize> {
     encode_params_retained_bytes_with_labels(
-        params,
+        header_values,
         &EncodeParamsRetentionLabels {
             component_samples: "precomputed 9/7 component sample metadata",
             quantization_owners: "precomputed 9/7 component quantization owners",
@@ -239,31 +240,35 @@ pub(in crate::j2c::encode) struct EncodeParamsRetentionLabels {
 }
 
 pub(in crate::j2c::encode) fn encode_params_retained_bytes_with_labels(
-    params: &EncodeParams,
+    header_values: &CodestreamHeaderValues,
     labels: &EncodeParamsRetentionLabels,
 ) -> EncodeResult<usize> {
-    let mut bytes = add_capacity::<EncodeComponentSampleInfo>(
+    let mut bytes = add_capacity::<SampleFormat>(
         0,
-        params.component_sample_info.capacity(),
+        header_values.component_formats.capacity(),
         labels.component_samples,
     )?;
     bytes = add_capacity::<Vec<(u16, u16)>>(
         bytes,
-        params.component_quantization_step_sizes.capacity(),
+        header_values.step_sizes.capacity(),
         labels.quantization_owners,
     )?;
-    for steps in &params.component_quantization_step_sizes {
+    for steps in &header_values.step_sizes {
         bytes = add_capacity::<(u16, u16)>(bytes, steps.capacity(), labels.quantization_values)?;
     }
-    bytes = add_capacity::<(u8, u8)>(bytes, params.component_sampling.capacity(), labels.sampling)?;
+    bytes = add_capacity::<(u8, u8)>(
+        bytes,
+        header_values.sample_separations.capacity(),
+        labels.sampling,
+    )?;
     bytes = add_capacity::<u8>(
         bytes,
-        params.roi_component_shifts.capacity(),
+        header_values.roi_shifts.capacity(),
         labels.roi_shifts,
     )?;
     add_capacity::<(u8, u8)>(
         bytes,
-        params.precinct_exponents.capacity(),
+        header_values.precinct_exponents.capacity(),
         labels.precincts,
     )
 }

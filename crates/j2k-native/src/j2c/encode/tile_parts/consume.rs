@@ -11,14 +11,14 @@ use crate::j2c::encode::allocation::{
 use crate::j2c::encode::{
     NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession,
 };
-use crate::j2c::packet_encode::{self, PacketizedTileData};
+use crate::j2c::packet_encode::{self, WrittenTilePackets};
 
 mod copy;
 use copy::try_copy_part;
 
 pub(in crate::j2c::encode) fn consume_packetized_tile_into_tile_parts(
     tile_index: u16,
-    packetized: PacketizedTileData,
+    packetized: WrittenTilePackets,
     packet_limit: Option<u16>,
     retained_base_bytes: usize,
     session: &NativeEncodeSession<'_>,
@@ -107,7 +107,7 @@ pub(in crate::j2c::encode) fn consume_packetized_tile_into_tile_parts(
 
 fn consume_single_part(
     tile_index: u16,
-    packetized: PacketizedTileData,
+    packetized: WrittenTilePackets,
     retained_base_bytes: usize,
     session: &NativeEncodeSession<'_>,
 ) -> NativeEncodePipelineResult<Vec<EncodedTilePart>> {
@@ -136,10 +136,10 @@ fn consume_single_part(
         tile_index,
         tile_part_index: 0,
         num_tile_parts: 1,
-        required_ht_magnitude_bound: packetized.required_ht_magnitude_bound,
-        data: packetized.data,
+        required_ht_magnitude_bound: packetized.ht_magnitude_bound,
+        data: packetized.bytes,
         packet_lengths: packetized.packet_lengths,
-        packet_headers: packetized.packet_headers,
+        packet_headers: packetized.separate_headers,
     });
     check_retained_parts(session, retained_base_bytes, &parts)?;
     Ok(parts)
@@ -164,9 +164,9 @@ fn reconcile_source_and_outer(
     Ok(())
 }
 
-fn validate_packetized_tile(packetized: &PacketizedTileData) -> NativeEncodePipelineResult<()> {
-    if !packetized.packet_headers.is_empty()
-        && packetized.packet_headers.len() != packetized.packet_lengths.len()
+fn validate_packetized_tile(packetized: &WrittenTilePackets) -> NativeEncodePipelineResult<()> {
+    if !packetized.separate_headers.is_empty()
+        && packetized.separate_headers.len() != packetized.packet_lengths.len()
     {
         return Err(crate::EncodeError::InternalInvariant {
             what: "packet header count does not match packet length count",
@@ -187,7 +187,7 @@ fn validate_packetized_tile(packetized: &PacketizedTileData) -> NativeEncodePipe
                         what: "packet length sum",
                     })
             })?;
-        if expected_len != packetized.data.len() {
+        if expected_len != packetized.bytes.len() {
             return Err(crate::EncodeError::InternalInvariant {
                 what: "packet lengths do not match tile data length",
             }

@@ -212,7 +212,7 @@ fn exact_integer_region_uses_existing_pruning_and_fits_below_full_decode_budget(
                 if component_output {
                     image
                         .decode_native_region_components_with_context(roi, context)
-                        .map(|mut image| image.planes.remove(0).data)
+                        .map(|mut image| image.planes.remove(0).bytes)
                 } else {
                     image
                         .decode_native_region_with_context(roi, context)

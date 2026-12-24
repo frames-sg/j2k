@@ -12,19 +12,14 @@ pub use error::HtSegmentLengthError;
 #[must_use]
 #[inline]
 pub fn value_fits_in_bits(value: u32, bits: u32) -> bool {
-    bits >= u32::BITS || value < (1u32 << bits)
+    value.checked_shr(bits).unwrap_or(0) == 0
 }
 
-/// Calculate number of bits needed to encode a segment length.
+/// How many bits the length of a segment has in a packet header (T.800 B.10.7.1).
 #[must_use]
 #[inline]
-pub fn bits_for_length(l_block: u32, num_coding_passes: u8) -> u32 {
-    let log2_passes = if num_coding_passes <= 1 {
-        0
-    } else {
-        u32::from(num_coding_passes).ilog2()
-    };
-    l_block + log2_passes
+pub fn bits_for_length(l_block: u32, pass_count: u8) -> u32 {
+    l_block + u32::from(pass_count.max(1)).ilog2()
 }
 
 /// Number of bits needed to encode an HT cleanup segment length, folding
@@ -32,9 +27,9 @@ pub fn bits_for_length(l_block: u32, num_coding_passes: u8) -> u32 {
 #[must_use]
 #[inline]
 pub fn bits_for_ht_cleanup_length(l_block: u32, raw_num_passes: u8) -> u32 {
-    let placeholder_groups = u32::from(raw_num_passes.saturating_sub(1)) / 3;
-    let placeholder_passes = placeholder_groups * 3;
-    l_block + (placeholder_passes + 1).ilog2()
+    // Whole sets of three passes before the cleanup pass are placeholders.
+    let sets = u32::from(raw_num_passes.saturating_sub(1)) / 3;
+    l_block + (3 * sets + 1).ilog2()
 }
 
 /// Number of bits needed to encode an HT refinement-only packet
@@ -42,20 +37,20 @@ pub fn bits_for_ht_cleanup_length(l_block: u32, raw_num_passes: u8) -> u32 {
 /// earlier quality layer.
 #[must_use]
 #[inline]
-pub fn bits_for_ht_refinement_only_length(l_block: u32, num_coding_passes: u8) -> u32 {
-    l_block + u32::from(num_coding_passes > 1)
+pub fn bits_for_ht_refinement_only_length(l_block: u32, pass_count: u8) -> u32 {
+    l_block + u32::from(pass_count > 1)
 }
 
 /// Splits an HT code-block packet contribution into its
 /// `(cleanup, refinement)` segment lengths, validating them against the
 /// contribution payload length.
 pub fn ht_segment_lengths(
-    num_coding_passes: u8,
+    pass_count: u8,
     data_len: usize,
     ht_cleanup_length: u32,
     ht_refinement_length: u32,
 ) -> Result<(u32, u32), HtSegmentLengthError> {
-    if num_coding_passes == 0 {
+    if pass_count == 0 {
         if data_len == 0 && ht_cleanup_length == 0 && ht_refinement_length == 0 {
             return Ok((0, 0));
         }
@@ -79,7 +74,7 @@ pub fn ht_segment_lengths(
         return Ok((0, ht_refinement_length));
     }
 
-    if num_coding_passes == 1 {
+    if pass_count == 1 {
         if ht_refinement_length != 0 {
             return Err(HtSegmentLengthError::SinglePassHasRefinement {
                 refinement_length: ht_refinement_length,

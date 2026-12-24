@@ -9,8 +9,8 @@ use super::{convert_samples, try_clone_color_space, NativeOutputBudget};
 use crate::color::{
     ColorSpace, ComponentPlane, ComponentRowSink, DecodedNativeComponents, NativeComponentPlane,
 };
-use crate::error::{bail, DecodeError, DecodingError, Result, ValidationError};
-use crate::j2c::codestream::ComponentInfo;
+use crate::error::{DecodeError, DecodingError, Result, ValidationError};
+use crate::j2c::codestream::ComponentParameters;
 use crate::j2c::DecoderContext;
 use crate::math::{dispatch, Level, Simd};
 use crate::roi::validate_roi;
@@ -34,11 +34,11 @@ impl<'a> Image<'a> {
         if !self.permits_line_region_idwt() {
             return None;
         }
-        let precision = self.header.component_infos.first()?.size_info.precision;
-        let uniform = self.header.component_infos.iter().all(|component| {
-            component.size_info.precision == precision
-                && component.size_info.horizontal_resolution == 1
-                && component.size_info.vertical_resolution == 1
+        let precision = self.main_header.components.first()?.siz.depth.bits;
+        let uniform = self.main_header.components.iter().all(|component| {
+            component.siz.depth.bits == precision
+                && component.siz.separation_x.get() == 1
+                && component.siz.separation_y.get() == 1
         });
         (uniform && (1..=24).contains(&precision)).then_some(precision)
     }
@@ -77,11 +77,11 @@ impl<'a> Image<'a> {
         let mut sink = NativePlanesSink::new(self, dimensions);
         let result = self.decode_native_rows(roi, decoder_context, &mut sink);
         let planes = sink.finish_decode(result)?;
-        let color_space = try_clone_color_space(&self.color_space)?;
+        let color_space = try_clone_color_space(&self.colour_space)?;
         Ok(DecodedNativeComponents {
-            dimensions,
-            color_space,
-            has_alpha: self.has_alpha,
+            image_size: dimensions,
+            colour_space: color_space,
+            alpha_present: self.last_channel_alpha,
             planes,
         })
     }
@@ -96,9 +96,9 @@ impl<'a> Image<'a> {
     ) -> Result<()> {
         validate_roi((self.width(), self.height()), roi)?;
         if self.streamed_rows_native_precision().is_none() || !self.region_decode_streams_rows() {
-            bail!(DecodingError::UnsupportedFeature(
+            return Err(DecodingError::UnsupportedFeature(
                 "streamed native component planes need one to four unsubsampled components of one precision up to 24 bits, no image or tile offsets, and no palette, channel definition, sYCC or CIELab"
-            ));
+            ).into());
         }
         // The planes are allocated when the first rows arrive, but their
         // allowance is known now: an output that cannot exist fails before
@@ -113,7 +113,7 @@ impl<'a> Image<'a> {
 /// per decode. The first error, an allocation or a rectangle that does not
 /// fit the planes, stops every later write and fails the decode.
 struct NativePlanesSink<'i> {
-    components: &'i [ComponentInfo],
+    components: &'i [ComponentParameters],
     color_space: &'i ColorSpace,
     dimensions: (u32, u32),
     planes: Vec<NativeComponentPlane>,
@@ -160,9 +160,9 @@ impl<'i> NativePlanesSink<'i> {
     /// yet.
     fn new(image: &'i Image<'_>, dimensions: (u32, u32)) -> Self {
         Self {
-            components: &image.header.component_infos
-                [..image.header.component_infos.len() - image.ignored_components],
-            color_space: &image.color_space,
+            components: &image.main_header.components
+                [..image.main_header.components.len() - image.trailing_components_omitted],
+            color_space: &image.colour_space,
             dimensions,
             planes: Vec::new(),
             scratch: Vec::new(),
@@ -183,7 +183,7 @@ impl<'i> NativePlanesSink<'i> {
         let mut allowance = NativeOutputBudget::for_output();
         allowance.include_elements::<NativeComponentPlane>(self.components.len())?;
         for component in self.components {
-            let bytes_per_sample = native_bytes_per_sample(component.size_info.precision)?;
+            let bytes_per_sample = native_bytes_per_sample(component.siz.depth.bits)?;
             let bytes = checked_decode_byte_len2(samples, bytes_per_sample)?;
             allowance.include_elements::<u8>(bytes)?;
         }
@@ -206,17 +206,17 @@ impl<'i> NativePlanesSink<'i> {
             planes.capacity(),
         )?;
         for component in self.components {
-            let bit_depth = component.size_info.precision;
+            let bit_depth = component.siz.depth.bits;
             let bytes_per_sample = native_bytes_per_sample(bit_depth)?;
             let bytes = checked_decode_byte_len2(samples, bytes_per_sample)?;
             let mut data = Vec::new();
             try_resize_decode_elements(&mut data, bytes, 0)?;
             allowance.include_capacity_overage::<u8>(bytes, data.capacity())?;
             planes.push(NativeComponentPlane {
-                data,
+                bytes: data,
                 dimensions: self.dimensions,
                 bit_depth,
-                signed: component.size_info.signed,
+                signed: component.siz.depth.signed,
                 sampling: (1, 1),
                 bytes_per_sample: u8::try_from(bytes_per_sample)
                     .map_err(|_| ValidationError::ImageTooLarge)?,
@@ -238,7 +238,7 @@ impl<'i> NativePlanesSink<'i> {
         }
         result?;
         if self.planes.is_empty() {
-            bail!(DecodingError::CodeBlockDecodeFailure);
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
         Ok(self.planes)
     }
@@ -261,11 +261,11 @@ impl<'i> NativePlanesSink<'i> {
         sources: &[ComponentPlane<'_>],
     ) -> Result<()> {
         if sources.len() != self.planes.len() {
-            bail!(DecodingError::CodeBlockDecodeFailure);
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
         for (source, target) in sources.iter().zip(self.planes.iter_mut()) {
             if source.bit_depth != target.bit_depth || source.signed != target.signed {
-                bail!(DecodingError::CodeBlockDecodeFailure);
+                return Err(DecodingError::CodeBlockDecodeFailure.into());
             }
             let width = source.dimensions.0 as usize;
             let height = source.dimensions.1 as usize;
@@ -300,7 +300,7 @@ impl<'i> NativePlanesSink<'i> {
                     .checked_add(row_bytes)
                     .ok_or(DecodingError::CodeBlockDecodeFailure)?;
                 let destination = target
-                    .data
+                    .bytes
                     .get_mut(start..end)
                     .ok_or(DecodingError::CodeBlockDecodeFailure)?;
                 pack_native_samples_at(
@@ -540,7 +540,7 @@ mod tests {
                 .expect("planes route");
             assert_eq!(streamed.len(), expected.planes.len(), "{parallelism:?}");
             for (streamed, expected) in streamed.iter().zip(&expected.planes) {
-                assert!(streamed.data == expected.data, "{parallelism:?}");
+                assert!(streamed.bytes == expected.bytes, "{parallelism:?}");
             }
         }
     }

@@ -5,10 +5,11 @@
 use crate::j2c::encode::allocation::checked_element_bytes;
 use crate::j2c::encode::{
     ht_target_coding_passes_for_options, maximum_decomposition_levels, requested_guard_bits,
-    reversible_guard_bits_for_marker_limit, BlockCodingMode, CodeBlockGeometry,
-    EncodeComponentSampleInfo, EncodeOptions, EncodeRoiRegion, NativeEncodePipelineError,
-    NativeEncodePipelineResult, NativeEncodeSession,
+    reversible_guard_bits_for_marker_limit, CodeBlockGeometry, EncodeOptions, EncodeRoiRegion,
+    NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession,
 };
+use crate::measures::BlockCoder;
+use crate::measures::SampleFormat;
 
 use super::construction::PlanConstruction;
 use super::{SingleTilePlan, ValidatedSingleTileInput};
@@ -26,9 +27,9 @@ struct BuildRequest<'a> {
     bit_depth: u8,
     signed: bool,
     options: &'a EncodeOptions,
-    block_coding_mode: BlockCodingMode,
+    block_coding_mode: BlockCoder,
     roi_regions: &'a [EncodeRoiRegion],
-    component_sample_info: &'a [EncodeComponentSampleInfo],
+    component_sample_info: &'a [SampleFormat],
 }
 
 #[derive(Clone, Copy)]
@@ -54,9 +55,9 @@ pub(in crate::j2c::encode::single_tile) fn build_single_tile_plan(
     bit_depth: u8,
     signed: bool,
     options: &EncodeOptions,
-    block_coding_mode: BlockCodingMode,
+    block_coding_mode: BlockCoder,
     roi_regions: &[EncodeRoiRegion],
-    component_sample_info: &[EncodeComponentSampleInfo],
+    component_sample_info: &[SampleFormat],
     session: &NativeEncodeSession<'_>,
 ) -> NativeEncodePipelineResult<SingleTilePlan> {
     let request = BuildRequest {
@@ -91,7 +92,7 @@ pub(in crate::j2c::encode::single_tile) fn build_single_tile_plan(
         roi_component_shifts,
         params: param_owners,
     } = owners;
-    let params = build_encode_params(&request, geometry, param_owners);
+    let header_values = build_encode_params(&request, geometry, param_owners);
     let plan = SingleTilePlan {
         tile_origin: (0, 0),
         num_pixels,
@@ -108,7 +109,7 @@ pub(in crate::j2c::encode::single_tile) fn build_single_tile_plan(
         cb_width: geometry.cb_width,
         cb_height: geometry.cb_height,
         ht_target_coding_passes: geometry.ht_target_coding_passes,
-        params,
+        params: header_values,
     };
     let retained_bytes = super::super::ownership::single_tile_plan_retained_bytes(&plan)?;
     session.checked_phase(retained_bytes, "retained single-tile plan")?;
@@ -122,7 +123,7 @@ fn resolve_geometry(
     session: &NativeEncodeSession<'_>,
 ) -> NativeEncodePipelineResult<PlanGeometry> {
     let use_mct = request.options.use_mct && matches!(request.num_components, 3 | 4);
-    let num_levels = request
+    let level_count = request
         .options
         .num_decomposition_levels
         .min(maximum_decomposition_levels(request.width, request.height));
@@ -132,14 +133,14 @@ fn resolve_geometry(
         session.openhtj2k_qfactor().is_some(),
     );
     let guard_bits = if high_bit_exact && request.options.reversible {
-        reversible_guard_bits_for_marker_limit(request.bit_depth, num_levels, requested_guard_bits)
+        reversible_guard_bits_for_marker_limit(request.bit_depth, level_count, requested_guard_bits)
             .map_err(NativeEncodePipelineError::unsupported)?
     } else {
         requested_guard_bits
     };
     Ok(PlanGeometry {
         use_mct,
-        num_levels,
+        num_levels: level_count,
         guard_bits,
         guard_delta: guard_bits.saturating_sub(requested_guard_bits),
         cb_width: code_block_geometry.width,

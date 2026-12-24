@@ -1,222 +1,144 @@
-//! Tag tree encoder for JPEG 2000 packet headers.
-//!
-//! The tag tree is a hierarchical structure used to efficiently encode
-//! code-block inclusion information and zero bitplane counts in packet headers.
-//! See Annex B.10.2 of ITU-T T.800.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Tag tree encoder for packet headers (T.800 B.10.2).
 
 use super::encode::allocation::{BudgetedVec, EncodeAllocationLedger};
-use crate::writer::FallibleBitWriter;
+use super::tag_tree::{Shape, TagTreeNode};
+use crate::writer::FallibleBitSink;
 use crate::{EncodeError, EncodeResult};
 
-const MAX_TAG_TREE_LEVELS: usize = 33;
-
-/// A single node in the tag tree.
-#[derive(Debug, Clone)]
-struct TagNode {
+#[derive(Debug, Clone, Copy)]
+struct Node {
     value: u32,
-    current_value: u32,
-    known: bool,
+    /// What the decoder knows about `value` from the bits written so far.
+    sent: TagTreeNode,
 }
 
-/// Tag tree encoder.
-///
-/// Encodes values using a hierarchical min-tree structure where each parent
-/// node's value is the minimum of its children. This allows efficient encoding
-/// by skipping already-known ranges.
+/// Writes the values of a tag tree's leaves a threshold at a time.
 #[derive(Debug)]
 pub(crate) struct TagTreeEncoder<'a> {
-    nodes: BudgetedVec<'a, TagNode>,
-    width: u32,
-    height: u32,
-    num_levels: usize,
-    level_offsets: [usize; MAX_TAG_TREE_LEVELS],
+    shape: Shape,
+    nodes: BudgetedVec<'a, Node>,
 }
 
 impl<'a> TagTreeEncoder<'a> {
-    /// Create a new tag tree for a grid of `width × height` leaf values.
+    /// A tree of `width` by `height` leaves, all zero. A tree without leaves
+    /// is allowed.
     pub(crate) fn try_new(
         width: u32,
         height: u32,
         allocations: &'a EncodeAllocationLedger,
     ) -> EncodeResult<Self> {
-        if (width == 0) != (height == 0) {
-            return Err(EncodeError::InvalidInput {
-                what: "tag-tree dimensions must both be zero or both be nonzero",
-            });
-        }
-
-        let mut level_offsets = [0usize; MAX_TAG_TREE_LEVELS];
-        let mut total_nodes = 0usize;
-        let mut w = width;
-        let mut h = height;
-        let mut num_levels = 0usize;
-
-        loop {
-            if num_levels >= MAX_TAG_TREE_LEVELS {
-                return Err(EncodeError::InternalInvariant {
-                    what: "tag-tree depth exceeded the u32 geometry bound",
-                });
+        let shape = Shape { width, height };
+        let count = match (width, height) {
+            (0, 0) => 0,
+            (0, _) | (_, 0) => {
+                return Err(EncodeError::InvalidInput {
+                    what: "tag-tree dimensions must both be zero or both be nonzero",
+                })
             }
-            level_offsets[num_levels] = total_nodes;
-            let level_nodes_u32 = w.checked_mul(h).ok_or(EncodeError::ArithmeticOverflow {
-                what: "tag-tree level node count",
-            })?;
-            let level_nodes =
-                usize::try_from(level_nodes_u32).map_err(|_| EncodeError::ArithmeticOverflow {
-                    what: "tag-tree level node count",
-                })?;
-            total_nodes =
-                total_nodes
-                    .checked_add(level_nodes)
-                    .ok_or(EncodeError::ArithmeticOverflow {
-                        what: "tag-tree total node count",
-                    })?;
-            num_levels += 1;
-
-            if w <= 1 && h <= 1 {
-                break;
-            }
-
-            w = w.div_ceil(2);
-            h = h.div_ceil(2);
-        }
-
+            _ => shape.node_count().ok_or(EncodeError::ArithmeticOverflow {
+                what: "tag-tree node count",
+            })?,
+        };
         let mut nodes =
-            allocations.try_vec_with_capacity(total_nodes, "tag-tree node capacity exhausted")?;
-        for _ in 0..total_nodes {
-            nodes.try_push(TagNode {
+            allocations.try_vec_with_capacity(count, "tag-tree node capacity exhausted")?;
+        for _ in 0..count {
+            nodes.try_push(Node {
                 value: 0,
-                current_value: 0,
-                known: false,
+                sent: TagTreeNode::default(),
             })?;
         }
-
-        Ok(Self {
-            nodes,
-            width,
-            height,
-            num_levels,
-            level_offsets,
-        })
+        Ok(Self { shape, nodes })
     }
 
-    /// Set every leaf from `values` in row-major order, then each parent to
-    /// the minimum of its children, one level at a time.
+    /// Give the leaves their values, in raster order, and every node above
+    /// them the smallest value below it.
     pub(crate) fn set_leaves(
         &mut self,
         values: impl ExactSizeIterator<Item = u32>,
     ) -> EncodeResult<()> {
-        let (mut width, mut height) = (self.width as usize, self.height as usize);
-        let leaves = self
-            .nodes
-            .get_mut(..width * height)
-            .filter(|leaves| leaves.len() == values.len())
-            .ok_or(EncodeError::InvalidInput {
+        let nodes = self.nodes.as_mut_slice();
+        let leaves = self.shape.width as usize * self.shape.height as usize;
+        if values.len() != leaves {
+            return Err(EncodeError::InvalidInput {
                 what: "tag-tree leaf count differs from its grid",
-            })?;
-        for (leaf, value) in leaves.iter_mut().zip(values) {
+            });
+        }
+        // The leaves are the last level.
+        let mut level_start = nodes.len() - leaves;
+        for (leaf, value) in nodes[level_start..].iter_mut().zip(values) {
             leaf.value = value;
         }
-        for level in 1..self.num_levels {
-            let (lower, upper) = self.nodes.split_at_mut(self.level_offsets[level]);
-            let children = &lower[self.level_offsets[level - 1]..];
-            let parent_width = width.div_ceil(2);
-            for (index, parent) in upper[..parent_width * height.div_ceil(2)]
-                .iter_mut()
-                .enumerate()
-            {
-                let (x, y) = (2 * (index % parent_width), 2 * (index / parent_width));
-                parent.value = (y..height.min(y + 2))
-                    .flat_map(|row| &children[row * width + x..row * width + width.min(x + 2)])
-                    .map(|child| child.value)
-                    .fold(u32::MAX, u32::min);
+        if leaves == 0 {
+            return Ok(());
+        }
+        for halvings in 1..self.shape.levels() {
+            let child_width = self.shape.level_size(halvings - 1).0;
+            let (width, height) = self.shape.level_size(halvings);
+            let (above, children) = nodes.split_at_mut(level_start);
+            level_start -= width * height;
+            let parents = &mut above[level_start..];
+            for parent in &mut *parents {
+                parent.value = u32::MAX;
             }
-            (width, height) = (parent_width, height.div_ceil(2));
+            let child_rows = children.chunks(child_width);
+            let child_count = self.shape.level_size(halvings - 1).1;
+            for (y, row) in child_rows.take(child_count).enumerate() {
+                let parents = &mut parents[y / 2 * width..][..width];
+                for (parent, pair) in parents.iter_mut().zip(row.chunks(2)) {
+                    for child in pair {
+                        parent.value = parent.value.min(child.value);
+                    }
+                }
+            }
         }
         Ok(())
     }
 
-    /// Encode the value at leaf position (x, y) up to threshold `max_val`.
-    ///
-    /// Writes bits to `writer` following the tag tree coding procedure (B.10.2).
-    /// Returns the encoded value if it was below `max_val`, or None if >= `max_val`.
+    /// Write the bits a decoder needs to tell whether the value of leaf
+    /// (`x`, `y`) is below `threshold`, except those written before.
     pub(crate) fn encode(
         &mut self,
         x: u32,
         y: u32,
-        max_val: u32,
-        writer: &mut impl FallibleBitWriter,
+        threshold: u32,
+        writer: &mut impl FallibleBitSink,
     ) -> EncodeResult<()> {
-        if x >= self.width || y >= self.height {
+        if x >= self.shape.width || y >= self.shape.height {
             return Err(EncodeError::InvalidInput {
                 what: "tag-tree encode coordinate is out of range",
             });
         }
-        // Build path from root to leaf
-        let mut path = [0usize; MAX_TAG_TREE_LEVELS];
-        let mut cx = x;
-        let mut cy = y;
-        let mut cw = self.width;
-
-        for (level, path_entry) in path.iter_mut().enumerate().take(self.num_levels) {
-            *path_entry = checked_node_index(self.level_offsets[level], cw, cx, cy)?;
-            cx /= 2;
-            cy /= 2;
-            cw = cw.div_ceil(2);
-        }
-
-        // Encode from root to leaf
-        let mut parent_val = 0u32;
-        for &node_idx in path[..self.num_levels].iter().rev() {
-            let node = self
-                .nodes
-                .get_mut(node_idx)
-                .ok_or(EncodeError::InternalInvariant {
-                    what: "tag-tree encode path exceeded allocated nodes",
-                })?;
-            let start = node.current_value.max(parent_val);
-
-            if !node.known {
-                let target = node.value.min(max_val);
-                for _ in start..target {
-                    writer.try_write_bit(0)?; // Value is at least the next threshold.
+        let nodes = self.nodes.as_mut_slice();
+        let mut minimum = 0;
+        for index in self.shape.path(x, y) {
+            let Node { value, sent } = &mut nodes[index];
+            sent.current = sent.current.max(minimum);
+            while !sent.fixed && sent.current < threshold {
+                if *value > sent.current {
+                    writer.try_put_bit(0)?;
+                    sent.current += 1;
+                } else {
+                    writer.try_put_bit(1)?;
+                    sent.fixed = true;
                 }
-                if node.value < max_val {
-                    writer.try_write_bit(1)?; // Value is exactly this.
-                    node.known = true;
-                }
-                node.current_value = target;
             }
-
-            parent_val = node.current_value;
+            minimum = sent.current;
+            if minimum >= threshold {
+                break;
+            }
         }
         Ok(())
     }
-}
-
-fn checked_node_index(offset: usize, width: u32, x: u32, y: u32) -> EncodeResult<usize> {
-    let row_offset = y
-        .checked_mul(width)
-        .and_then(|row| row.checked_add(x))
-        .ok_or(EncodeError::ArithmeticOverflow {
-            what: "tag-tree node index",
-        })?;
-    let row_offset = usize::try_from(row_offset).map_err(|_| EncodeError::ArithmeticOverflow {
-        what: "tag-tree node index",
-    })?;
-    offset
-        .checked_add(row_offset)
-        .ok_or(EncodeError::ArithmeticOverflow {
-            what: "tag-tree node index",
-        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::j2c::encode::allocation::EncodeAllocationLedger;
-    use crate::j2c::tag_tree::{TagNode, TagTree};
-    use crate::reader::BitReader;
+    use crate::j2c::tag_tree::TagTree;
+    use crate::reader::BitCursor;
     use crate::writer::CheckedBitWriter;
     use alloc::vec::Vec;
 
@@ -234,7 +156,7 @@ mod tests {
         let mut writer = checked_writer(&allocations);
         tree.encode(0, 0, 4, &mut writer).expect("encode tree");
         let data = writer.try_finish().expect("finish tag-tree header");
-        // Should encode: 0, 0, 0, 1 (three zeros then one)
+        // A 0 for each value that is too low, then a 1.
         assert_eq!(data.as_slice(), &[0b0001_0000]);
     }
 
@@ -247,8 +169,8 @@ mod tests {
     fn test_new_tree_dimensions() {
         let allocations = EncodeAllocationLedger::new(0).expect("test allocation ledger");
         let tree = TagTreeEncoder::try_new(4, 4, &allocations).expect("valid tree");
-        // 4×4 → 2×2 → 1×1 = 3 levels
-        assert_eq!(tree.num_levels, 3);
+        // With 4, 2 and 1 nodes to a side.
+        assert_eq!(tree.shape.levels(), 3);
         // 16 + 4 + 1 = 21 nodes
         assert_eq!(tree.nodes.len(), 21);
     }
@@ -290,9 +212,9 @@ mod tests {
         }
         let bytes = writer.try_finish().expect("finish tag-tree header");
 
-        let mut nodes = Vec::<TagNode>::new();
+        let mut nodes = Vec::<TagTreeNode>::new();
         let mut decoder = TagTree::new(width, height, &mut nodes);
-        let mut reader = BitReader::new(&bytes);
+        let mut reader = BitCursor::new(&bytes);
         for (idx, expected) in values.iter().copied().enumerate() {
             let index = u32::try_from(idx).expect("test tag-tree index fits u32");
             let actual = decoder

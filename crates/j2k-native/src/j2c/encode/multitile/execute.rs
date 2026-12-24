@@ -65,11 +65,11 @@ pub(in crate::j2c::encode) fn encode_multitile_impl(
         tile_bodies: &tile_bodies,
         session: request.session,
     })?;
-    let final_planning_bytes = quantization_retained_bytes(&final_plan.quant_params)?;
+    let final_planning_bytes = quantization_retained_bytes(&final_plan.step_sizes)?;
     finalize_multitile_codestream(
         &final_plan.params,
         &tile_bodies,
-        &final_plan.quant_params,
+        &final_plan.step_sizes,
         final_planning_bytes,
         request.session,
     )

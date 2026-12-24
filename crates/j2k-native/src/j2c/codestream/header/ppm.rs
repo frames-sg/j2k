@@ -4,16 +4,16 @@
 
 use alloc::vec::Vec;
 
-use super::super::{PpmMarkerData, PpmPacket, SegmentFailure};
+use super::super::{PpmHeaderStretch, PpmPayload, SegmentFailure};
 use super::allocation::HeaderMarkerBudget;
 use crate::error::{MarkerError, Result, ValidationError};
 
 /// The packed packet headers of the main header's PPM segments, sorted by
 /// `Zppm`, in packet order.
 pub(super) fn try_flatten_ppm_packets<'a>(
-    mut markers: Vec<PpmMarkerData<'a>>,
+    mut markers: Vec<PpmPayload<'a>>,
     budget: &mut HeaderMarkerBudget,
-) -> Result<Vec<PpmPacket<'a>>> {
+) -> Result<Vec<PpmHeaderStretch<'a>>> {
     let marker_capacity = markers.capacity();
     let mut packets = Vec::new();
     visit_ppm_packets(&mut markers, |packet| {
@@ -23,14 +23,14 @@ pub(super) fn try_flatten_ppm_packets<'a>(
     })
     .map_err(|failure| failure.error)?;
     drop(markers);
-    budget.release_capacity::<PpmMarkerData<'_>>(marker_capacity)?;
+    budget.release_capacity::<PpmPayload<'_>>(marker_capacity)?;
     Ok(packets)
 }
 
 /// Check the main header's PPM segments as [`try_flatten_ppm_packets`] does,
 /// without building the packet index.
 pub(super) fn check_ppm_markers(
-    markers: &mut [PpmMarkerData<'_>],
+    markers: &mut [PpmPayload<'_>],
 ) -> core::result::Result<(), SegmentFailure> {
     visit_ppm_packets(markers, |_| Ok(()))
 }
@@ -40,13 +40,13 @@ pub(super) fn check_ppm_markers(
 /// `visit`: a 4-byte `Nppm`, then that many bytes, which may continue into
 /// the next segment.
 fn visit_ppm_packets<'a>(
-    markers: &mut [PpmMarkerData<'a>],
-    mut visit: impl FnMut(PpmPacket<'a>) -> Result<()>,
+    markers: &mut [PpmPayload<'a>],
+    mut visit: impl FnMut(PpmHeaderStretch<'a>) -> Result<()>,
 ) -> core::result::Result<(), SegmentFailure> {
     // A repeated index fails the check below whatever order it sorts in.
-    markers.sort_unstable_by_key(|marker| marker.sequence_idx);
+    markers.sort_unstable_by_key(|marker| marker.index);
     for (expected, marker) in markers.iter().enumerate() {
-        if u8::try_from(expected).ok() != Some(marker.sequence_idx) {
+        if u8::try_from(expected).ok() != Some(marker.index) {
             return Err(SegmentFailure {
                 length_offset: marker.length_offset,
                 error: MarkerError::ParseFailure("PPM").into(),
@@ -64,13 +64,13 @@ fn visit_ppm_packets<'a>(
 }
 
 struct PpmPayloadCursor<'markers, 'data> {
-    markers: &'markers [PpmMarkerData<'data>],
+    markers: &'markers [PpmPayload<'data>],
     marker: usize,
     offset: usize,
 }
 
 impl<'markers, 'data> PpmPayloadCursor<'markers, 'data> {
-    const fn new(markers: &'markers [PpmMarkerData<'data>]) -> Self {
+    const fn new(markers: &'markers [PpmPayload<'data>]) -> Self {
         Self {
             markers,
             marker: 0,
@@ -80,14 +80,14 @@ impl<'markers, 'data> PpmPayloadCursor<'markers, 'data> {
 
     fn visit_packets(
         &mut self,
-        visit: &mut impl FnMut(PpmPacket<'data>) -> Result<()>,
+        visit: &mut impl FnMut(PpmHeaderStretch<'data>) -> Result<()>,
     ) -> Result<()> {
         while let Some(packet_len) = self.read_u32()? {
             let mut remaining =
                 usize::try_from(packet_len).map_err(|_| ValidationError::ImageTooLarge)?;
             if remaining == 0 {
-                visit(PpmPacket {
-                    data: &[],
+                visit(PpmHeaderStretch {
+                    bytes: &[],
                     ends_tile_part: true,
                 })?;
                 continue;
@@ -97,8 +97,8 @@ impl<'markers, 'data> PpmPayloadCursor<'markers, 'data> {
                     .take_fragment(remaining)
                     .ok_or(MarkerError::ParseFailure("PPM"))?;
                 remaining -= data.len();
-                visit(PpmPacket {
-                    data,
+                visit(PpmHeaderStretch {
+                    bytes: data,
                     ends_tile_part: remaining == 0,
                 })?;
             }
@@ -128,7 +128,7 @@ impl<'markers, 'data> PpmPayloadCursor<'markers, 'data> {
 
     fn next_byte(&mut self) -> Option<u8> {
         loop {
-            let data = self.markers.get(self.marker)?.data;
+            let data = self.markers.get(self.marker)?.bytes;
             if let Some(byte) = data.get(self.offset).copied() {
                 self.offset += 1;
                 return Some(byte);
@@ -140,7 +140,7 @@ impl<'markers, 'data> PpmPayloadCursor<'markers, 'data> {
 
     fn take_fragment(&mut self, max_len: usize) -> Option<&'data [u8]> {
         loop {
-            let data = self.markers.get(self.marker)?.data;
+            let data = self.markers.get(self.marker)?.bytes;
             if self.offset == data.len() {
                 self.marker += 1;
                 self.offset = 0;

@@ -6,7 +6,7 @@ use crate::{
 };
 
 fn assert_planes_equal(a: &DecodedComponents<'_>, b: &DecodedComponents<'_>) {
-    assert_eq!(a.dimensions, b.dimensions);
+    assert_eq!(a.image_size, b.image_size);
     assert_eq!(a.planes.len(), b.planes.len());
     for (a, b) in a.planes.iter().zip(&b.planes) {
         assert_eq!(a.dimensions, b.dimensions);

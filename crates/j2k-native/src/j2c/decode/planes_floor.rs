@@ -4,7 +4,7 @@
 //! at least, planned from the codestream before anything is decoded.
 //!
 //! The planes decode charges, in order: the parsed tiles' structural bytes
-//! and every component's image-sized plane (`TileDecodeContext::reset`), then
+//! and every component's image-sized plane (`TileWorkspace::reset`), then
 //! for each tile its code-block records, the coefficients of its largest
 //! component and that component's IDWT workspace (`build`'s allocation plan,
 //! with the component coefficient layout). At full resolution each charge
@@ -25,13 +25,13 @@ use core::mem::size_of;
 
 use crate::checked_decode_sample_count;
 use crate::error::{Result, ValidationError};
-use crate::j2c::build::{global_code_block_count, IdwtWorkspaceTracker, RecordCounts, SubBandType};
-use crate::j2c::codestream::Header;
-use crate::j2c::rect::IntRect;
-use crate::j2c::tile::{self, ResolutionTile, Tile};
-use crate::j2c::ComponentData;
-use crate::math::{SimdBuffer, SIMD_WIDTH};
-use crate::reader::BitReader;
+use crate::j2c::build::{global_code_block_count, IdwtWorkspaceTracker, RecordCounts, SubBandKind};
+use crate::j2c::codestream::MainHeader;
+use crate::j2c::tile::{self, ResolutionLevelView, TileToDecode};
+use crate::j2c::DecodedComponentPlane;
+use crate::math::{PaddedSamples, SIMD_WIDTH};
+use crate::reader::BitCursor;
+use crate::tiles::Rect;
 
 /// The bytes a full-image decode of `data` into component planes charges at
 /// least, when its full-image region decode could stream its rows instead:
@@ -48,7 +48,7 @@ use crate::reader::BitReader;
 /// decode reports too.
 pub(crate) fn full_decode_planes_floor<'a>(
     data: &'a [u8],
-    header: &Header<'a>,
+    main_header: &MainHeader<'a>,
     retained_image_bytes: usize,
     budget: usize,
     planning_extra_bytes: usize,
@@ -56,36 +56,36 @@ pub(crate) fn full_decode_planes_floor<'a>(
     save: &mut Option<tile::ParsedTiles<'a>>,
 ) -> Result<Option<usize>> {
     control.check()?;
-    let planes = planes_bytes(header)?;
-    if header_estimate(header, planes).saturating_mul(2) <= budget {
+    let planes = planes_bytes(main_header)?;
+    if header_estimate(main_header, planes).saturating_mul(2) <= budget {
         return Ok(None);
     }
-    let mut reader = BitReader::with_cancellation(data, control.cancellation());
+    let mut reader = BitCursor::with_stop_flag(data, control.cancellation());
     let planning_bytes = retained_image_bytes
         .checked_add(planning_extra_bytes)
         .ok_or(ValidationError::ImageTooLarge)?;
     // Keep the parsed graph for the execution that immediately follows.
     // A standalone planning query drops the owner upon return.
-    let tiles = match header.planning_tiles.as_deref() {
+    let tiles = match main_header.parsed_tiles.as_deref() {
         Some(tiles) => tiles,
-        None => save.insert(tile::parse(&mut reader, header, planning_bytes)?),
+        None => save.insert(tile::parse(&mut reader, main_header, planning_bytes)?),
     };
     control.check()?;
     if tiles.is_empty() {
         return Ok(None);
     }
-    let skipped = header.skipped_resolution_levels;
+    let skipped = main_header.omitted_resolutions;
     let mut tile_floor = 0_usize;
     for tile in tiles.iter() {
         control.check()?;
-        if !tile_streams_rows(tile, header.component_infos.len()) {
+        if !tile_streams_rows(tile, main_header.components.len()) {
             return Ok(None);
         }
         tile_floor = tile_floor.max(tile_workspace_floor(tile, skipped));
     }
     Ok(Some(
         retained_image_bytes
-            .saturating_add(if header.planning_tiles.is_some() {
+            .saturating_add(if main_header.parsed_tiles.is_some() {
                 0
             } else {
                 tiles.metadata_owner_bytes()
@@ -96,46 +96,50 @@ pub(crate) fn full_decode_planes_floor<'a>(
 }
 
 /// What `reset` charges for every component's plane of the output image.
-fn planes_bytes(header: &Header<'_>) -> Result<usize> {
+fn planes_bytes(main_header: &MainHeader<'_>) -> Result<usize> {
     region_planes_bytes(
-        header,
-        header.size_data.image_width(),
-        header.size_data.image_height(),
+        main_header,
+        main_header.grid.output_size().width,
+        main_header.grid.output_size().height,
     )
 }
 
 /// What `reset` charges for every component's plane of a `width` x
 /// `height` output.
-pub(super) fn region_planes_bytes(header: &Header<'_>, width: u32, height: u32) -> Result<usize> {
+pub(super) fn region_planes_bytes(
+    main_header: &MainHeader<'_>,
+    width: u32,
+    height: u32,
+) -> Result<usize> {
     let samples = checked_decode_sample_count(width, height)?;
     let padded =
-        SimdBuffer::<SIMD_WIDTH>::padded_len(samples).ok_or(ValidationError::ImageTooLarge)?;
-    let components = header.component_infos.len();
+        PaddedSamples::<SIMD_WIDTH>::padded_len(samples).ok_or(ValidationError::ImageTooLarge)?;
+    let components = main_header.components.len();
     Ok(padded
         .saturating_mul(size_of::<f32>())
         .saturating_mul(components)
-        .saturating_add(components.saturating_mul(size_of::<ComponentData>())))
+        .saturating_add(components.saturating_mul(size_of::<DecodedComponentPlane>())))
 }
 
 /// The planes, plus the coefficients and twice the output-resolution
 /// samples of one SIZ tile in `f32`: about what the planes decode charges
 /// for its largest tile, the IDWT's output, next-level scratch and band
 /// scratch included, without records or metadata.
-fn header_estimate(header: &Header<'_>, planes: usize) -> usize {
-    let size = &header.size_data;
+fn header_estimate(main_header: &MainHeader<'_>, planes: usize) -> usize {
+    let size = &main_header.grid;
     let full = |tile: u32, extent: u32, offset: u32| tile.min(extent.saturating_sub(offset));
     let width = full(
-        size.tile_width,
-        size.reference_grid_width,
-        size.tile_x_offset,
+        size.tile_size.width,
+        size.reference_grid.width,
+        size.first_tile_offset.x,
     );
     let height = full(
-        size.tile_height,
-        size.reference_grid_height,
-        size.tile_y_offset,
+        size.tile_size.height,
+        size.reference_grid.height,
+        size.first_tile_offset.y,
     );
     let reduced = |length: u32| {
-        u32::try_from(u64::from(length) >> header.skipped_resolution_levels)
+        u32::try_from(u64::from(length) >> main_header.omitted_resolutions)
             .unwrap_or(u32::MAX)
             .saturating_add(2)
     };
@@ -150,66 +154,61 @@ fn header_estimate(header: &Header<'_>, planes: usize) -> usize {
 
 /// The tile-level conditions of `streams_rows` that `tile`'s header
 /// settles.
-fn tile_streams_rows(tile: &Tile<'_>, components: usize) -> bool {
-    let infos = &tile.component_infos;
+fn tile_streams_rows(tile: &TileToDecode<'_>, components: usize) -> bool {
+    let infos = &tile.components;
     infos.len() == components
         && infos.iter().all(|component| {
-            component.size_info.horizontal_resolution == 1
-                && component.size_info.vertical_resolution == 1
-                && !component.requires_exact_integer_decode()
+            component.siz.separation_x.get() == 1
+                && component.siz.separation_y.get() == 1
+                && !component.needs_integer_decoding()
         })
-        && (!tile.mct
+        && (!tile.multiple_component_transformation
             || (components >= 3
-                && infos[1..3].iter().all(|component| {
-                    component.wavelet_transform() == infos[0].wavelet_transform()
-                })))
+                && infos[1..3]
+                    .iter()
+                    .all(|component| component.transformation() == infos[0].transformation())))
 }
 
 /// What `build` charges for `tile` at least beside the planes: its records,
 /// its largest component's `f32` coefficients at full resolution (more than
 /// it stores at a reduction; see the module docs), and the largest
-/// component IDWT workspace at the output resolution.
-fn tile_workspace_floor(tile: &Tile<'_>, skipped: u8) -> usize {
+/// component IDWT workspace at the output resolution. A component that has no
+/// valid geometry adds nothing, because `build` refuses it.
+fn tile_workspace_floor(tile: &TileToDecode<'_>, skipped: u8) -> usize {
     let mut records = RecordCounts::default();
     let mut coefficients = 0_usize;
     let mut idwt = 0_usize;
-    for component_tile in tile.component_tiles() {
-        coefficients = coefficients.max(rect_samples(component_tile.rect));
+    for component_tile in tile.component_tiles().flatten() {
+        coefficients = coefficients.max(rect_samples(component_tile.area));
         records.tile_decompositions = records.tile_decompositions.saturating_add(1);
         let active = usize::from(
             component_tile
-                .component_info
-                .num_decomposition_levels()
+                .parameters
+                .decomposition_levels()
                 .saturating_sub(skipped),
         );
-        let mut idwt_tracker = IdwtWorkspaceTracker::new(
-            Some(active),
-            component_tile.component_info.wavelet_transform(),
-        );
-        let mut ll_rect = IntRect::from_xywh(0, 0, 0, 0);
+        let mut idwt_tracker =
+            IdwtWorkspaceTracker::new(Some(active), component_tile.parameters.transformation());
+        let mut ll_rect = Rect::default();
         for resolution_tile in component_tile.resolution_tiles() {
-            if resolution_tile.resolution == 0 {
-                ll_rect = resolution_tile.sub_band_rect(SubBandType::LowLow);
+            if resolution_tile.number == 0 {
+                ll_rect = resolution_tile.sub_band_area(SubBandKind::LL);
                 add_sub_band_records(
                     &mut records,
                     &resolution_tile,
-                    SubBandType::LowLow,
-                    tile.num_layers,
+                    SubBandKind::LL,
+                    tile.layer_count,
                 );
                 continue;
             }
             records.decompositions = records.decompositions.saturating_add(1);
-            idwt_tracker.observe(resolution_tile.rect);
-            for sub_band_type in [
-                SubBandType::HighLow,
-                SubBandType::LowHigh,
-                SubBandType::HighHigh,
-            ] {
+            idwt_tracker.observe(resolution_tile.area);
+            for sub_band_kind in [SubBandKind::HL, SubBandKind::LH, SubBandKind::HH] {
                 add_sub_band_records(
                     &mut records,
                     &resolution_tile,
-                    sub_band_type,
-                    tile.num_layers,
+                    sub_band_kind,
+                    tile.layer_count,
                 );
             }
         }
@@ -229,7 +228,7 @@ fn tile_workspace_floor(tile: &Tile<'_>, skipped: u8) -> usize {
     )
 }
 
-fn rect_samples(rect: IntRect) -> usize {
+fn rect_samples(rect: Rect) -> usize {
     (rect.width() as usize).saturating_mul(rect.height() as usize)
 }
 
@@ -238,14 +237,14 @@ fn rect_samples(rect: IntRect) -> usize {
 /// code-block.
 fn add_sub_band_records(
     records: &mut RecordCounts,
-    resolution_tile: &ResolutionTile<'_>,
-    sub_band_type: SubBandType,
+    resolution_tile: &ResolutionLevelView,
+    sub_band_kind: SubBandKind,
     layers: u8,
 ) {
-    let precincts = usize::try_from(resolution_tile.num_precincts()).unwrap_or(usize::MAX);
+    let precincts = usize::try_from(resolution_tile.precinct_count()).unwrap_or(usize::MAX);
     let code_blocks = global_code_block_count(
         resolution_tile,
-        resolution_tile.sub_band_rect(sub_band_type),
+        resolution_tile.sub_band_area(sub_band_kind),
     )
     .unwrap_or(usize::MAX);
     records.sub_bands = records.sub_bands.saturating_add(1);

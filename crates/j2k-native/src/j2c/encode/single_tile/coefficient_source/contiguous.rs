@@ -4,8 +4,8 @@
 
 use super::{DwtBandView, DwtComponentSource, DwtLevelView};
 use crate::j2c::encode::{
-    DwtDecomposition, NativeEncodePipelineResult, PrecomputedHtj2k53Component,
-    PrecomputedHtj2k97Component,
+    NativeEncodePipelineResult, PrecomputedHtj2k53Component, PrecomputedHtj2k97Component,
+    SeparateSubBands,
 };
 
 fn band(coefficients: &[f32], width: u32, height: u32) -> DwtBandView<'_> {
@@ -30,9 +30,9 @@ fn level_view<'a>(
     }
 }
 
-impl DwtComponentSource for DwtDecomposition {
+impl DwtComponentSource for SeparateSubBands {
     fn ll(&self) -> NativeEncodePipelineResult<DwtBandView<'_>> {
-        Ok(band(&self.ll, self.ll_width, self.ll_height))
+        Ok(band(&self.ll, self.ll_size.width, self.ll_size.height))
     }
 
     fn level_count(&self) -> usize {
@@ -45,8 +45,8 @@ impl DwtComponentSource for DwtDecomposition {
                 &level.hl,
                 &level.lh,
                 &level.hh,
-                (level.low_width, level.low_height),
-                (level.high_width, level.high_height),
+                (level.low.width, level.low.height),
+                (level.high.width, level.high.height),
             )
         }))
     }

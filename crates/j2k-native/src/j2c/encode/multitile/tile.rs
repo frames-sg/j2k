@@ -134,7 +134,7 @@ impl<'iteration, 'request, 'input> TileIteration<'iteration, 'request, 'input> {
         tile_bodies: &Vec<EncodedTilePart>,
         input: &PreparedTileInput,
         accelerator: &mut impl J2kEncodeStageAccelerator,
-    ) -> NativeEncodePipelineResult<packet_encode::PacketizedTileData> {
+    ) -> NativeEncodePipelineResult<packet_encode::WrittenTilePackets> {
         let packetized = {
             let child_phase_owners = (
                 self.loop_plan.child_options(),
@@ -180,7 +180,7 @@ impl<'iteration, 'request, 'input> TileIteration<'iteration, 'request, 'input> {
         self,
         tile_bodies: &mut Vec<EncodedTilePart>,
         input: PreparedTileInput,
-        packetized: packet_encode::PacketizedTileData,
+        packetized: packet_encode::WrittenTilePackets,
     ) -> NativeEncodePipelineResult<()> {
         drop(input.pixels);
         drop(input.roi_regions);

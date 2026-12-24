@@ -2,51 +2,50 @@
 
 use alloc::vec::Vec;
 
-use super::super::build::Decomposition;
-use super::super::codestream::WaveletTransform;
-use super::super::decode::DecompositionStorage;
-use super::super::rect::IntRect;
+use super::super::build::DecompositionLevelRecord;
+use super::super::codestream::Transformation;
+use super::super::decode::TileRecords;
 use super::banded::{
     filter_2d_banded, filter_2d_banded_from_bands, filter_2d_banded_lanes, packed_band_rects,
     use_banded,
 };
-use super::horizontal::{filter_horizontal, filter_horizontal_codestream};
 use super::integer;
-use super::interleave::{interleave_samples, interleave_samples_into};
-use super::model::{CoefficientSource, IDWTInput, IDWTTempOutput};
+use super::levels::{filter_window, synthesize};
+use super::model::{CoefficientSource, ReconstructedLevel, SubBandSamples};
 use super::roi::interleave_samples_roi;
-use super::vertical::{filter_vertical, filter_vertical_codestream};
-use crate::error::{bail, DecodingError};
+use crate::error::DecodingError;
+use crate::tiles::Rect;
 use crate::{
     checked_decode_usize_product2, try_resize_decode_elements, HtCodeBlockDecoder, J2kIdwtBand,
     J2kIdwtNormalization, J2kRect, J2kSingleDecompositionIdwtJob, J2kWaveletTransform, Result,
 };
+use j2k_codec_math::dwt;
 
 #[expect(
     clippy::too_many_arguments,
     reason = "the level driver keeps both IDWT buffers, the band scratch, backend hook, and optional fused output shift explicit"
 )]
 pub(super) fn apply_level(
-    input: IDWTInput<'_>,
+    input: SubBandSamples<'_>,
     target: &mut Vec<f32>,
     band_scratch: &mut Vec<f32>,
-    decomposition: &Decomposition,
-    transform: WaveletTransform,
-    storage: &DecompositionStorage<'_>,
+    decomposition: &DecompositionLevelRecord,
+    transform: Transformation,
+    records: &TileRecords<'_>,
     backend: &mut Option<&mut dyn HtCodeBlockDecoder>,
     parallel: bool,
     final_shift: crate::j2c::mct::SampleShift,
-) -> Result<(IDWTTempOutput, bool)> {
+) -> Result<(ReconstructedLevel, bool)> {
     let handled = if let Some(backend) = backend.as_deref_mut() {
         let required_len = checked_decode_usize_product2(
-            decomposition.rect.width() as usize,
-            decomposition.rect.height() as usize,
+            decomposition.combined_area.width() as usize,
+            decomposition.combined_area.height() as usize,
         )?;
         try_resize_decode_elements(target, required_len, 0.0)?;
-        let job = single_decomposition_job(input, decomposition, storage, transform);
+        let job = single_decomposition_job(input, decomposition, records, transform);
         let normalization = match transform {
-            WaveletTransform::Reversible53 => J2kIdwtNormalization::Standard,
-            WaveletTransform::Irreversible97 => J2kIdwtNormalization::OpenJpegCodestream,
+            Transformation::Reversible53 => J2kIdwtNormalization::Standard,
+            Transformation::Irreversible97 => J2kIdwtNormalization::OpenJpegCodestream,
         };
         backend
             .decode_single_decomposition_idwt_with_normalization(job, normalization, target)
@@ -57,14 +56,14 @@ pub(super) fn apply_level(
 
     if handled {
         Ok((
-            IDWTTempOutput {
-                rect: decomposition.rect,
+            ReconstructedLevel {
+                area: decomposition.combined_area,
             },
             false,
         ))
     } else if use_banded(
-        decomposition.rect.width() as usize,
-        decomposition.rect.height() as usize,
+        decomposition.combined_area.width() as usize,
+        decomposition.combined_area.height() as usize,
     ) {
         let output = filter_2d_banded(
             input,
@@ -72,7 +71,7 @@ pub(super) fn apply_level(
             target,
             band_scratch,
             transform,
-            storage,
+            records,
             parallel,
             final_shift,
         )?;
@@ -82,7 +81,7 @@ pub(super) fn apply_level(
         ))
     } else {
         Ok((
-            filter_2d(input, target, decomposition, transform, storage)?,
+            filter_2d(input, target, decomposition, transform, records)?,
             false,
         ))
     }
@@ -92,55 +91,55 @@ pub(super) fn apply_level(
 /// from its LL band `input`, which holds bits when `ll_bits` and decoded
 /// coefficients otherwise. The level is written as bits.
 pub(super) fn apply_level_lanes(
-    input: IDWTInput<'_>,
+    input: SubBandSamples<'_>,
     ll_bits: bool,
     target: &mut Vec<f32>,
     band_scratch: &mut Vec<f32>,
-    decomposition: &Decomposition,
-    storage: &DecompositionStorage<'_>,
+    decomposition: &DecompositionLevelRecord,
+    records: &TileRecords<'_>,
     parallel: bool,
-) -> Result<IDWTTempOutput> {
-    let rect = decomposition.rect;
+) -> Result<ReconstructedLevel> {
+    let rect = decomposition.combined_area;
     let (width, height) = (rect.width() as usize, rect.height() as usize);
     let len = checked_decode_usize_product2(width, height)?;
     super::try_grow_level_buffer(target, len)?;
     let band = |index: usize| {
-        &storage.coefficients[storage.sub_bands[decomposition.sub_bands[index]]
+        &records.coefficients_f32[records.sub_bands[decomposition.sub_bands[index]]
             .coefficients
             .clone()]
     };
-    let bands = [input.coefficients, band(0), band(1), band(2)];
+    let bands = [input.samples, band(0), band(1), band(2)];
     if use_banded(width, height) {
         filter_2d_banded_lanes(rect, bands, target, band_scratch, ll_bits, parallel)?;
     } else {
         integer::synthesize_level(rect, bands, ll_bits, &mut target[..len]);
     }
-    Ok(IDWTTempOutput { rect })
+    Ok(ReconstructedLevel { area: rect })
 }
 
 /// CPU reconstruction into a previous component's initialized dead prefix.
 /// Keep this separate from the ordinary vector and accelerator path.
 pub(super) fn apply_level_into(
-    input: IDWTInput<'_>,
+    input: SubBandSamples<'_>,
     target: &mut [f32],
     band_scratch: &mut Vec<f32>,
-    decomposition: &Decomposition,
-    transform: WaveletTransform,
-    storage: &DecompositionStorage<'_>,
+    decomposition: &DecompositionLevelRecord,
+    transform: Transformation,
+    records: &TileRecords<'_>,
     parallel: bool,
-) -> Result<IDWTTempOutput> {
-    let rect = decomposition.rect;
+) -> Result<ReconstructedLevel> {
+    let rect = decomposition.combined_area;
     let len = checked_decode_usize_product2(rect.width() as usize, rect.height() as usize)?;
     let target = &mut target[..len];
     if use_banded(rect.width() as usize, rect.height() as usize) {
         let band = |index: usize| {
-            &storage.coefficients[storage.sub_bands[decomposition.sub_bands[index]]
+            &records.coefficients_f32[records.sub_bands[decomposition.sub_bands[index]]
                 .coefficients
                 .clone()]
         };
         filter_2d_banded_from_bands(
             rect,
-            [input.coefficients, band(0), band(1), band(2)],
+            [input.samples, band(0), band(1), band(2)],
             target,
             band_scratch,
             transform,
@@ -148,13 +147,9 @@ pub(super) fn apply_level_into(
             parallel,
         )?;
     } else {
-        interleave_samples_into(input, decomposition, target, storage);
-        if rect.width() > 0 && rect.height() > 0 {
-            filter_horizontal_codestream(target, rect, transform);
-            filter_vertical_codestream(target, rect, transform);
-        }
+        synthesize_stored(input, decomposition, transform, records, target)?;
     }
-    Ok(IDWTTempOutput { rect })
+    Ok(ReconstructedLevel { area: rect })
 }
 
 pub(crate) fn apply_single_decomposition_idwt_job(
@@ -210,7 +205,7 @@ pub(crate) fn gray_pyramid_pair_scratch_elements(
     super::banded::planned_pair_band_scratch_elements(
         inner.try_into()?,
         outer.try_into()?,
-        WaveletTransform::Reversible53,
+        Transformation::Reversible53,
     )
 }
 
@@ -335,9 +330,9 @@ pub(super) fn reconstruct_pyramid(
 
 impl<'a> CodestreamPyramidLevel<'a> {
     #[cfg(feature = "parallel")]
-    fn packed_highs(self) -> Result<(IntRect, [&'a [f32]; 3])> {
+    fn packed_highs(self) -> Result<(Rect, [&'a [f32]; 3])> {
         Ok((
-            self.rect.try_into()?,
+            Rect::try_from(self.rect)?,
             self.high.map(|band| band.coefficients),
         ))
     }
@@ -345,7 +340,7 @@ impl<'a> CodestreamPyramidLevel<'a> {
     /// The paired kernel reads packed bands directly. A windowed band uses
     /// the single-level kernel, which maps samples through its own rectangle.
     fn has_packed_inputs(&self, ll: J2kRect) -> bool {
-        let Ok(rect) = IntRect::try_from(self.rect) else {
+        let Ok(rect) = Rect::try_from(self.rect) else {
             return false;
         };
         let [low, hl, lh, hh] = packed_band_rects(rect);
@@ -374,7 +369,7 @@ fn apply_pyramid_pair(
         [levels[0].packed_highs()?, levels[1].packed_highs()?],
         target,
         band_scratch,
-        WaveletTransform::Reversible53,
+        Transformation::Reversible53,
         crate::j2c::mct::SampleShift::Copy,
     )
 }
@@ -427,8 +422,8 @@ fn apply_single_decomposition_idwt_job_with_normalization(
     Ok(())
 }
 
-fn validated_job_rect(job: &J2kSingleDecompositionIdwtJob<'_>) -> Result<IntRect> {
-    let rect = IntRect::try_from(job.rect)?;
+fn validated_job_rect(job: &J2kSingleDecompositionIdwtJob<'_>) -> Result<Rect> {
+    let rect = Rect::try_from(job.rect)?;
     for band in [job.ll, job.hl, job.lh, job.hh] {
         validate_direct_band(band)?;
     }
@@ -437,13 +432,13 @@ fn validated_job_rect(job: &J2kSingleDecompositionIdwtJob<'_>) -> Result<IntRect
 
 fn apply_single_decomposition_idwt_job_with_scratch(
     job: J2kSingleDecompositionIdwtJob<'_>,
-    rect: IntRect,
+    rect: Rect,
     target: &mut [f32],
     band_scratch: &mut Vec<f32>,
     openjpeg_codestream: bool,
     parallel: bool,
 ) -> Result<()> {
-    let transform = WaveletTransform::from(job.transform);
+    let transform = Transformation::from(job.transform);
     if use_banded(rect.width() as usize, rect.height() as usize) {
         let bands = [job.ll, job.hl, job.lh, job.hh];
         let packed = packed_band_rects(rect);
@@ -479,33 +474,30 @@ fn apply_single_decomposition_idwt_job_with_scratch(
         target,
         rect,
     );
-    if rect.width() > 0 && rect.height() > 0 {
-        if openjpeg_codestream && transform == WaveletTransform::Irreversible97 {
-            filter_horizontal_codestream(target, rect, transform);
-            filter_vertical_codestream(target, rect, transform);
-        } else {
-            filter_horizontal(target, rect, transform);
-            filter_vertical(target, rect, transform);
-        }
-    }
+    let high_pass = if openjpeg_codestream {
+        super::OPENJPEG_NORMALIZED_HIGH_PASS_F32
+    } else {
+        dwt::DWT97_INV_KAPPA_F32
+    };
+    filter_window(target, rect, transform, high_pass);
     Ok(())
 }
 
 fn validate_direct_band(band: J2kIdwtBand<'_>) -> Result<()> {
-    let rect = IntRect::try_from(band.rect)?;
+    let rect = Rect::try_from(band.rect)?;
     let required_len = rect
         .width()
         .checked_mul(rect.height())
         .and_then(|len| usize::try_from(len).ok())
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
     if band.coefficients.len() < required_len {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     Ok(())
 }
 
 fn direct_coefficient_source(band: J2kIdwtBand<'_>) -> Result<CoefficientSource<'_>> {
-    let rect = IntRect::try_from(band.rect)?;
+    let rect = Rect::try_from(band.rect)?;
     Ok(CoefficientSource::new(
         band.coefficients,
         rect,
@@ -514,60 +506,74 @@ fn direct_coefficient_source(band: J2kIdwtBand<'_>) -> Result<CoefficientSource<
 }
 
 fn single_decomposition_job<'a>(
-    input: IDWTInput<'a>,
-    decomposition: &'a Decomposition,
-    storage: &'a DecompositionStorage<'a>,
-    transform: WaveletTransform,
+    input: SubBandSamples<'a>,
+    decomposition: &'a DecompositionLevelRecord,
+    records: &'a TileRecords<'a>,
+    transform: Transformation,
 ) -> J2kSingleDecompositionIdwtJob<'a> {
-    let hl = &storage.sub_bands[decomposition.sub_bands[0]];
-    let lh = &storage.sub_bands[decomposition.sub_bands[1]];
-    let hh = &storage.sub_bands[decomposition.sub_bands[2]];
+    let hl = &records.sub_bands[decomposition.sub_bands[0]];
+    let lh = &records.sub_bands[decomposition.sub_bands[1]];
+    let hh = &records.sub_bands[decomposition.sub_bands[2]];
     J2kSingleDecompositionIdwtJob {
-        rect: J2kRect::from(decomposition.rect),
+        rect: J2kRect::from(decomposition.combined_area),
         transform: J2kWaveletTransform::from(transform),
         ll: J2kIdwtBand {
-            rect: J2kRect::from(input.rect),
-            coefficients: input.coefficients,
+            rect: J2kRect::from(input.area),
+            coefficients: input.samples,
         },
         hl: J2kIdwtBand {
-            rect: J2kRect::from(hl.rect),
-            coefficients: &storage.coefficients[hl.coefficients.clone()],
+            rect: J2kRect::from(hl.area),
+            coefficients: &records.coefficients_f32[hl.coefficients.clone()],
         },
         lh: J2kIdwtBand {
-            rect: J2kRect::from(lh.rect),
-            coefficients: &storage.coefficients[lh.coefficients.clone()],
+            rect: J2kRect::from(lh.area),
+            coefficients: &records.coefficients_f32[lh.coefficients.clone()],
         },
         hh: J2kIdwtBand {
-            rect: J2kRect::from(hh.rect),
-            coefficients: &storage.coefficients[hh.coefficients.clone()],
+            rect: J2kRect::from(hh.area),
+            coefficients: &records.coefficients_f32[hh.coefficients.clone()],
         },
     }
 }
 
-/// The `2D_SR` procedure illustrated in Figure F.6.
+/// Reconstruct one level of the stored bands into the first samples of
+/// `coefficients`, which grows if it is too short.
 pub(super) fn filter_2d(
-    // The LL sub band of the given decomposition level.
-    input: IDWTInput<'_>,
+    input: SubBandSamples<'_>,
     coefficients: &mut Vec<f32>,
-    decomposition: &Decomposition,
-    transform: WaveletTransform,
-    storage: &DecompositionStorage<'_>,
-) -> Result<IDWTTempOutput> {
-    // First interleave all sub-bands into a single buffer.
-    interleave_samples(input, decomposition, coefficients, storage)?;
+    decomposition: &DecompositionLevelRecord,
+    transform: Transformation,
+    records: &TileRecords<'_>,
+) -> Result<ReconstructedLevel> {
+    let rect = decomposition.combined_area;
+    let len = checked_decode_usize_product2(rect.width() as usize, rect.height() as usize)?;
+    super::try_grow_level_buffer(coefficients, len)?;
+    synthesize_stored(
+        input,
+        decomposition,
+        transform,
+        records,
+        &mut coefficients[..len],
+    )?;
+    Ok(ReconstructedLevel { area: rect })
+}
 
-    if decomposition.rect.width() > 0 && decomposition.rect.height() > 0 {
-        // The buffer may hold more samples than this level; filter only its own.
-        let level_len = checked_decode_usize_product2(
-            decomposition.rect.width() as usize,
-            decomposition.rect.height() as usize,
-        )?;
-        let coefficients = &mut coefficients[..level_len];
-        filter_horizontal_codestream(coefficients, decomposition.rect, transform);
-        filter_vertical_codestream(coefficients, decomposition.rect, transform);
-    }
-
-    Ok(IDWTTempOutput {
-        rect: decomposition.rect,
-    })
+/// Reconstruct one level from `input`, its LL band, and the stored others.
+fn synthesize_stored(
+    input: SubBandSamples<'_>,
+    decomposition: &DecompositionLevelRecord,
+    transform: Transformation,
+    records: &TileRecords<'_>,
+    target: &mut [f32],
+) -> Result<()> {
+    let [hl, lh, hh] = decomposition
+        .sub_bands
+        .map(|index| &records.coefficients_f32[records.sub_bands[index].coefficients.clone()]);
+    synthesize(
+        decomposition.combined_area,
+        [input.samples, hl, lh, hh],
+        transform,
+        super::OPENJPEG_NORMALIZED_HIGH_PASS_F32,
+        target,
+    )
 }

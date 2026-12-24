@@ -15,61 +15,57 @@ pub enum ColorSpace {
     CMYK,
     /// An unknown color space.
     Unknown {
-        /// The number of channels of the color space.
+        /// Channels per pixel.
         num_channels: u16,
     },
-    /// An image based on an ICC profile.
+    /// Colours that an ICC profile describes.
     Icc {
-        /// The raw data of the ICC profile.
+        /// The profile as it is in the file.
         profile: Vec<u8>,
-        /// The number of channels used by the ICC profile.
+        /// Channels per pixel, as the profile's colour space has them.
         num_channels: u16,
     },
 }
 
 impl ColorSpace {
-    /// Return the number of expected channels for the color space.
+    /// How many channels a pixel has in this colour space.
     #[must_use]
     pub fn num_channels(&self) -> u16 {
-        match self {
+        match *self {
             Self::Gray => 1,
             Self::RGB => 3,
             Self::CMYK => 4,
-            Self::Unknown { num_channels } => *num_channels,
-            Self::Icc {
-                num_channels: num_components,
-                ..
-            } => *num_components,
+            Self::Unknown { num_channels } | Self::Icc { num_channels, .. } => num_channels,
         }
     }
 }
 
-/// A bitmap storing the decoded result of the image.
+/// A decoded image with 8 bits per sample.
 pub struct Bitmap {
     /// The color space of the image.
     pub color_space: ColorSpace,
     /// Interleaved 8-bit pixel data, with alpha last when present.
     pub data: Vec<u8>,
-    /// Whether the image has an alpha channel.
+    /// Whether the last channel is alpha.
     pub has_alpha: bool,
     /// The width of the image.
     pub width: u32,
     /// The height of the image.
     pub height: u32,
-    /// The original bit depth of the image.
+    /// Bits per sample in the file.
     pub original_bit_depth: u8,
 }
 
-/// Raw decoded pixel data at native bit depth without 8-bit scaling.
+/// A decoded image whose samples keep the bit depth of the file.
 ///
 /// Samples are interleaved. Samples above eight bits use little-endian packed
 /// storage with [`Self::bytes_per_sample`] bytes per sample.
 pub struct RawBitmap {
-    /// The raw pixel data at native bit depth.
+    /// Interleaved samples, row by row.
     pub data: Vec<u8>,
-    /// The width of the image in pixels.
+    /// Pixels per row.
     pub width: u32,
-    /// The height of the image in pixels.
+    /// Number of rows.
     pub height: u32,
     /// The original bit depth per sample.
     pub bit_depth: u8,

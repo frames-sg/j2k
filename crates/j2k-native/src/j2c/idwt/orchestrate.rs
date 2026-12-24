@@ -2,43 +2,67 @@
 
 use alloc::vec::Vec;
 
-use super::super::build::{Decomposition, SubBand};
-use super::super::codestream::WaveletTransform;
-use super::super::decode::{DecompositionStorage, TileDecodeContext};
+use super::super::build::{DecompositionLevelRecord, SubBandRecord};
+use super::super::codestream::Transformation;
+use super::super::decode::{TileRecords, TileWorkspace};
 #[cfg(feature = "parallel")]
 use super::banded::{filter_2d_banded_pair, filter_2d_banded_pair_lanes, pair_runs_on_pool};
 use super::banded::{planned_band_scratch_elements, planned_pair_band_scratch_elements};
 use super::direct::{apply_level, apply_level_into, apply_level_lanes};
-use super::interleave_i64::apply_level_i64;
+use super::levels::synthesize_i64;
 use super::model::{
-    idwt_buffer_size, IDWTInput, IDWTInputI64, IDWTTempOutput, IdwtPlacement, InputSource,
+    level_buffer_sizes, IdwtPlacement, IntegerSubBandSamples, ReconstructedLevel, SubBandSamples,
 };
 use super::roi::apply_roi;
-use crate::error::{bail, DecodingError, ValidationError};
-use crate::j2c::rect::IntRect;
-use crate::j2c::Header;
+use crate::error::{DecodingError, ValidationError};
+use crate::j2c::mct::SampleShift;
+use crate::j2c::MainHeader;
+use crate::tiles::Rect;
 use crate::{
-    checked_decode_usize_product2, try_reserve_decode_elements, HtCodeBlockDecoder, J2kIdwtBand,
-    J2kRect, Result,
+    checked_decode_usize_product2, try_reserve_decode_elements, try_resize_decode_elements,
+    HtCodeBlockDecoder, J2kIdwtBand, J2kRect, Result,
 };
 
-/// The levels [`apply`] reconstructs for component `component_idx`, and
+/// The levels [`apply`] reconstructs for component `component_index`, and
 /// the LL band they start from. A last level left to the RGB8 pack stays in
 /// its sub-bands, and a lower resolution skips the finest levels.
 fn active_levels<'s>(
-    storage: &'s DecompositionStorage<'_>,
-    tile_ctx: &TileDecodeContext,
-    component_idx: usize,
-    header: &Header<'_>,
-) -> (&'s [Decomposition], &'s SubBand) {
-    let tile_decompositions = &storage.tile_decompositions[component_idx];
-    let decompositions = &storage.decompositions[tile_decompositions.decompositions.clone()];
-    let skipped = header.skipped_resolution_levels as usize
-        + usize::from(tile_ctx.fused_last_level.is_some());
+    records: &'s TileRecords<'_>,
+    workspace: &TileWorkspace,
+    component_index: usize,
+    main_header: &MainHeader<'_>,
+) -> (&'s [DecompositionLevelRecord], &'s SubBandRecord) {
+    let tile_decompositions = &records.tile_components[component_index];
+    let decompositions =
+        &records.decomposition_levels[tile_decompositions.decomposition_levels.clone()];
+    let skipped = main_header.omitted_resolutions as usize
+        + usize::from(workspace.fused_last_level.is_some());
     (
         &decompositions[..decompositions.len().saturating_sub(skipped)],
-        &storage.sub_bands[tile_decompositions.first_ll_sub_band],
+        &records.sub_bands[tile_decompositions.ll_sub_band],
     )
+}
+
+/// Where [`apply`] writes a level.
+enum LevelTarget<'t> {
+    /// A buffer that grows to the size of the level.
+    Buffer(&'t mut Vec<f32>),
+    /// The plane of another component that has room for the level.
+    Plane(&'t mut [f32]),
+}
+
+/// Two buffers are enough for all levels, because a level reads only the one
+/// before it: they are written in turns. This says whether write `index` of
+/// `writes` goes to the scratch buffer, so that the last one doesn't.
+const fn writes_scratch(index: usize, writes: usize) -> bool {
+    (writes - index).is_multiple_of(2)
+}
+
+/// Adds the samples of a level over `rect` to `total`, and returns their number.
+fn count_level(total: &mut usize, rect: Rect) -> Result<usize> {
+    let samples = checked_decode_usize_product2(rect.width() as usize, rect.height() as usize)?;
+    *total = total.saturating_add(samples);
+    Ok(samples)
 }
 
 /// Give `buffer` room for the largest level it will hold, which covers `rect`.
@@ -46,8 +70,8 @@ fn active_levels<'s>(
 /// When fresh buffers come zeroed from the allocator, an empty one is
 /// allocated zeroed here, so that `try_grow_level_buffer` doesn't zero-fill it
 /// on this thread before parallel workers write it.
-fn prepare_level_buffer(buffer: &mut Vec<f32>, rect: IntRect) -> Result<()> {
-    let (s_min, s_max) = idwt_buffer_size(rect)?;
+fn prepare_level_buffer(buffer: &mut Vec<f32>, rect: Rect) -> Result<()> {
+    let (s_min, s_max) = level_buffer_sizes(rect)?;
     if buffer.len() >= s_min {
         return Ok(());
     }
@@ -58,128 +82,121 @@ fn prepare_level_buffer(buffer: &mut Vec<f32>, rect: IntRect) -> Result<()> {
     }
 }
 
-/// Whether [`apply`] reconstructs component `component_idx` in `i32` lanes
+/// Whether [`apply`] reconstructs component `component_index` in `i32` lanes
 /// when its caller allows them: a reversible whole-window transform with
 /// levels to lift, none of a single sample at an odd column or row (see
 /// [`super::integer::lifts_exactly`]), and neither a code-block decoder's
 /// IDWT hook nor a last level the RGB8 pack fuses, which read `f32` levels.
 /// The caller skips the data check only then.
 pub(crate) fn lifts_in_lanes(
-    storage: &DecompositionStorage<'_>,
-    tile_ctx: &TileDecodeContext,
-    component_idx: usize,
-    header: &Header<'_>,
-    (transform, has_backend): (WaveletTransform, bool),
+    records: &TileRecords<'_>,
+    workspace: &TileWorkspace,
+    component_index: usize,
+    main_header: &MainHeader<'_>,
+    (transform, has_backend): (Transformation, bool),
 ) -> bool {
-    if transform != WaveletTransform::Reversible53
+    if transform != Transformation::Reversible53
         || has_backend
-        || storage.roi_plan.is_some()
-        || storage.exact_integer_decode
-        || tile_ctx.fused_last_level.is_some()
+        || records.region_plan.is_some()
+        || records.decodes_integers
+        || workspace.fused_last_level.is_some()
     {
         return false;
     }
-    let (decompositions, _) = active_levels(storage, tile_ctx, component_idx, header);
+    let (decompositions, _) = active_levels(records, workspace, component_index, main_header);
     !decompositions.is_empty()
         && decompositions
             .iter()
-            .all(|decomposition| super::integer::lifts_exactly(decomposition.rect))
+            .all(|decomposition| super::integer::lifts_exactly(decomposition.combined_area))
 }
 
-/// Apply the inverse discrete wavelet transform (see Annex F). The output
-/// will be transformed samples covering the rectangle of the smallest
-/// decomposition level.
+/// Reconstruct a component from its sub-bands, up to the resolution that is
+/// needed (T.800 Annex F). The samples go to `workspace.reconstructed`.
 ///
 /// With `lanes`, given only where [`lifts_in_lanes`] holds, the component
 /// lifts in `i32` lanes (see [`super::integer`]) and its output holds the
-/// samples' bits, which [`IDWTOutput::bits`] records.
+/// samples' bits, which [`super::ReconstructedComponent::bits`] records.
 #[expect(
     clippy::too_many_lines,
     clippy::too_many_arguments,
     reason = "the level loop keeps both ping-pong buffers, band scratch, backend hook, arithmetic and optional fused output shift in one place"
 )]
 pub(crate) fn apply(
-    storage: &DecompositionStorage<'_>,
-    tile_ctx: &mut TileDecodeContext,
-    component_idx: usize,
-    header: &Header<'_>,
-    transform: WaveletTransform,
+    records: &TileRecords<'_>,
+    workspace: &mut TileWorkspace,
+    component_index: usize,
+    main_header: &MainHeader<'_>,
+    transform: Transformation,
     backend: &mut Option<&mut dyn HtCodeBlockDecoder>,
     parallel: bool,
     lanes: bool,
     final_shift: crate::j2c::mct::SampleShift,
 ) -> Result<()> {
-    tile_ctx.idwt_output.placement = IdwtPlacement::Coefficients;
-    tile_ctx.idwt_output.bits = false;
-    tile_ctx.idwt_output.shift_applied = false;
-    if storage.exact_integer_decode && transform != WaveletTransform::Reversible53 {
-        bail!(DecodingError::UnsupportedFeature(
+    workspace.reconstructed.placement = IdwtPlacement::Coefficients;
+    workspace.reconstructed.bits = false;
+    workspace.reconstructed.shift_applied = false;
+    if records.decodes_integers && transform != Transformation::Reversible53 {
+        return Err(DecodingError::UnsupportedFeature(
             "integer IDWT requires reversible 5/3 coding",
-        ));
+        )
+        .into());
     }
-    if storage.roi_plan.is_some() {
-        return apply_roi(storage, tile_ctx, component_idx, header, transform);
+    if records.region_plan.is_some() {
+        return apply_roi(records, workspace, component_index, main_header, transform);
     }
-    if storage.exact_integer_decode {
-        return apply_full_i64(storage, tile_ctx, component_idx, header);
+    if records.decodes_integers {
+        return apply_full_i64(records, workspace, component_index, main_header);
     }
 
-    // If we requested a lower resolution level, we can skip some decompositions.
-    // A last level left to the RGB8 pack stays in its sub-bands.
-    let (decompositions, ll_sub_band) = active_levels(storage, tile_ctx, component_idx, header);
+    // A last level left to the RGB8 pack stays in its sub-bands, like the levels
+    // above the resolution that is wanted.
+    let (decompositions, ll_sub_band) =
+        active_levels(records, workspace, component_index, main_header);
 
     if lanes {
         if !lifts_in_lanes(
-            storage,
-            tile_ctx,
-            component_idx,
-            header,
+            records,
+            workspace,
+            component_index,
+            main_header,
             (transform, backend.is_some()),
         ) {
             // The caller skipped the data check for the lanes.
-            bail!(DecodingError::CodeBlockDecodeFailure);
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
         return apply_lanes(
-            storage,
-            tile_ctx,
+            records,
+            workspace,
             (decompositions, ll_sub_band),
             parallel,
             final_shift,
         );
     }
 
-    // To explain a bit why we have this scratch buffer and another coefficient
-    // buffer: During IDWT, we need to continuously interleave the 4 sub-bands
-    // into a new buffer, which is then either returned or used as the input
-    // for the next decomposition, etc. It would be very inefficient if we
-    // kept allocating a new buffer at each level. The coordinator drops prior
-    // component/tile capacities before this call to keep the live-allocation
-    // baseline exact; within this component, two buffers are continuously
-    // swapped because one level's output feeds the next.
     let (scratch_buf, output, band_scratch) = (
-        &mut tile_ctx.idwt_scratch_buffer,
-        &mut tile_ctx.idwt_output,
-        &mut tile_ctx.idwt_band_scratch,
+        &mut workspace.wavelet_scratch,
+        &mut workspace.reconstructed,
+        &mut workspace.idwt_band_scratch,
     );
 
     // Earlier components have consumed every coefficient before their
     // finest high bands. Reconstruct into that dead prefix while preserving
     // component zero's LL in `output.coefficients` until the final pack.
-    let mut prefix = if tile_ctx.fused_last_level.is_some() && component_idx > 0 {
-        let rect = decompositions.last().unwrap().rect;
+    let mut prefix = if workspace.fused_last_level.is_some() && component_index > 0 {
+        let rect = decompositions.last().unwrap().combined_area;
         let len = checked_decode_usize_product2(rect.width() as usize, rect.height() as usize)?;
-        Some(&mut tile_ctx.channel_data[component_idx - 1].container[..len])
+        Some(&mut workspace.component_planes[component_index - 1].samples_f32[..len])
     } else {
         None
     };
 
     // All components leave the final level to the same row reconstruction and
     // packing code that handles retained plans.
-    if tile_ctx.fused_last_level.is_some()
-        && transform == WaveletTransform::Reversible53
+    if workspace.fused_last_level.is_some()
+        && transform == Transformation::Reversible53
         && !decompositions.is_empty()
     {
-        let operation_control = &tile_ctx.operation_control;
+        let operation_control = &workspace.operation_control;
         let mut levels = [super::CodestreamPyramidLevel::EMPTY; 32];
         let level_count = decompositions.len();
         let slots = levels
@@ -188,22 +205,22 @@ pub(crate) fn apply(
         for (slot, decomposition) in slots.iter_mut().zip(decompositions) {
             let [hl, lh, hh] = decomposition
                 .sub_bands
-                .map(|index| &storage.sub_bands[index]);
+                .map(|index| &records.sub_bands[index]);
             *slot = super::CodestreamPyramidLevel {
-                rect: J2kRect::from(decomposition.rect),
+                rect: J2kRect::from(decomposition.combined_area),
                 high: [hl, lh, hh].map(|band| J2kIdwtBand {
-                    rect: J2kRect::from(band.rect),
-                    coefficients: &storage.coefficients[band.coefficients.clone()],
+                    rect: J2kRect::from(band.area),
+                    coefficients: &records.coefficients_f32[band.coefficients.clone()],
                 }),
             };
         }
         let initial_ll = J2kIdwtBand {
-            rect: J2kRect::from(ll_sub_band.rect),
-            coefficients: &storage.coefficients[ll_sub_band.coefficients.clone()],
+            rect: J2kRect::from(ll_sub_band.area),
+            coefficients: &records.coefficients_f32[ll_sub_band.coefficients.clone()],
         };
         let target = match prefix.as_deref_mut() {
             Some(samples) => super::direct::PyramidTarget::Prefix(samples),
-            None => super::direct::PyramidTarget::Vector(&mut output.coefficients),
+            None => super::direct::PyramidTarget::Vector(&mut output.samples_f32),
         };
         let (rect, written) = super::direct::reconstruct_pyramid(
             initial_ll,
@@ -214,30 +231,26 @@ pub(crate) fn apply(
             parallel,
             || operation_control.check(),
         )?;
-        output.rect = IntRect::from_ltrb(rect.x0, rect.y0, rect.x1, rect.y1);
+        output.area = Rect::spanning(rect.x0..rect.x1, rect.y0..rect.y1);
         output.shift_applied = false;
-        tile_ctx.debug_counters.idwt_output_samples = tile_ctx
+        workspace.debug_counters.idwt_output_samples = workspace
             .debug_counters
             .idwt_output_samples
             .saturating_add(written);
         return Ok(());
     }
 
-    if decompositions.is_empty() {
-        // Single decomposition, just copy the coefficients from the sub-band.
-        let source = &storage.coefficients[ll_sub_band.coefficients.clone()];
-        try_reserve_decode_elements(&mut output.coefficients, source.len())?;
-        output.coefficients.clear();
-        output.coefficients.extend_from_slice(source);
-
-        output.rect = ll_sub_band.rect;
-        tile_ctx.debug_counters.idwt_output_samples = tile_ctx
-            .debug_counters
-            .idwt_output_samples
-            .saturating_add(output.coefficients.len());
-
+    let Some(finest) = decompositions.last() else {
+        // The LL sub-band is all there is.
+        let samples = &records.coefficients_f32[ll_sub_band.coefficients.clone()];
+        output.samples_f32.clear();
+        try_reserve_decode_elements(&mut output.samples_f32, samples.len())?;
+        output.samples_f32.extend_from_slice(samples);
+        output.area = ll_sub_band.area;
+        let total = &mut workspace.debug_counters.idwt_output_samples;
+        *total = total.saturating_add(samples.len());
         return Ok(());
-    }
+    };
 
     // The two finest levels may run as one pass on the pool, which writes
     // only the finer level.
@@ -246,199 +259,113 @@ pub(crate) fn apply(
         && backend.is_none()
         && decompositions.len() >= 2
         && pair_runs_on_pool(
-            decompositions[decompositions.len() - 2].rect,
-            decompositions[decompositions.len() - 1].rect,
+            decompositions[decompositions.len() - 2].combined_area,
+            decompositions[decompositions.len() - 1].combined_area,
             parallel,
         );
     #[cfg(not(feature = "parallel"))]
     let pair = false;
     let writes = decompositions.len() - usize::from(pair);
 
-    // The coefficient array will always be the one that holds the coefficients
-    // from the highest decomposition. Therefore, reserve as much.
     if prefix.is_none() {
-        prepare_level_buffer(
-            &mut output.coefficients,
-            decompositions.last().unwrap().rect,
-        )?;
+        prepare_level_buffer(&mut output.samples_f32, finest.combined_area)?;
     }
-
     if writes > 1 {
-        // Due to the above, the intermediate buffer will never need more than
-        // the level written before the last: the second-highest
-        // decomposition, or the third-highest below a paired pass.
-        prepare_level_buffer(scratch_buf, decompositions[writes - 2].rect)?;
+        // The largest level that isn't the last one written.
+        prepare_level_buffer(scratch_buf, decompositions[writes - 2].combined_area)?;
     }
 
-    // Determine which buffer we should use first, such that the `coefficients`
-    // array will always hold the final values.
-    let mut use_scratch = writes.is_multiple_of(2);
-    let mut current_source = InputSource::SubBand;
-    let mut current_rect = ll_sub_band.rect;
-    // Level buffers only grow, so the previous level's samples are the first
-    // `current_len` of whichever buffer holds them.
-    let mut current_len = 0;
-    let mut temp_output = IDWTTempOutput {
-        rect: ll_sub_band.rect,
-    };
-
-    for (index, decomposition) in decompositions.iter().enumerate() {
-        tile_ctx.operation_control.check()?;
+    // Level buffers only grow, so the level before is the first `len` samples
+    // of its buffer.
+    let (mut rect, mut len) = (ll_sub_band.area, 0);
+    for (index, decomposition) in decompositions.iter().enumerate().take(writes) {
+        workspace.operation_control.check()?;
+        let samples = &mut workspace.debug_counters.idwt_output_samples;
+        let to_scratch = writes_scratch(index, writes);
+        let (previous, target) = match (to_scratch, prefix.as_deref_mut()) {
+            (true, Some(prefix)) => (&*prefix, LevelTarget::Buffer(&mut *scratch_buf)),
+            (true, None) => (
+                &output.samples_f32[..],
+                LevelTarget::Buffer(&mut *scratch_buf),
+            ),
+            (false, Some(prefix)) => (&scratch_buf[..], LevelTarget::Plane(prefix)),
+            (false, None) => (
+                &scratch_buf[..],
+                LevelTarget::Buffer(&mut output.samples_f32),
+            ),
+        };
+        let input = if index == 0 {
+            SubBandSamples::from_sub_band(ll_sub_band, records)
+        } else {
+            SubBandSamples::from_output(&previous[..len], rect)
+        };
+        // Only the last write may shift, and only if it isn't to a plane that
+        // later levels still read.
+        let last = index + 1 == writes;
+        let shift = match target {
+            LevelTarget::Buffer(_) if last => final_shift,
+            _ => SampleShift::Copy,
+        };
         #[cfg(feature = "parallel")]
-        if pair && index + 2 == decompositions.len() {
-            let input = match current_source {
-                InputSource::SubBand => IDWTInput::from_sub_band(ll_sub_band, storage),
-                InputSource::Scratch => {
-                    IDWTInput::from_output(&scratch_buf[..current_len], current_rect)
+        if pair && last {
+            len = count_level(samples, decomposition.combined_area)
+                .and_then(|_| count_level(samples, finest.combined_area))?;
+            let target = match target {
+                LevelTarget::Plane(plane) => plane,
+                LevelTarget::Buffer(buffer) => {
+                    super::try_grow_level_buffer(buffer, len)?;
+                    &mut buffer[..]
                 }
-                InputSource::Output => unreachable!(),
             };
-            let outer = &decompositions[index + 1];
-            let outer_len = checked_decode_usize_product2(
-                outer.rect.width() as usize,
-                outer.rect.height() as usize,
-            )?;
-            let pair_shift = if prefix.is_none() {
-                final_shift
-            } else {
-                crate::j2c::mct::SampleShift::Copy
-            };
-            let target = if let Some(prefix) = prefix.as_deref_mut() {
-                prefix
-            } else {
-                super::try_grow_level_buffer(&mut output.coefficients, outer_len)?;
-                &mut output.coefficients[..]
-            };
-            temp_output = filter_2d_banded_pair(
+            rect = filter_2d_banded_pair(
                 input,
-                [decomposition, outer],
+                [decomposition, finest],
                 target,
                 band_scratch,
                 transform,
-                storage,
-                pair_shift,
-            )?;
-            output.shift_applied = !matches!(pair_shift, crate::j2c::mct::SampleShift::Copy);
-            let inner_len = checked_decode_usize_product2(
-                decomposition.rect.width() as usize,
-                decomposition.rect.height() as usize,
-            )?;
-            tile_ctx.debug_counters.idwt_output_samples = tile_ctx
-                .debug_counters
-                .idwt_output_samples
-                .saturating_add(inner_len)
-                .saturating_add(outer_len);
-            current_len = outer_len;
+                records,
+                shift,
+            )?
+            .area;
+            output.shift_applied = !matches!(shift, SampleShift::Copy);
             break;
         }
-        let is_final_output = index + 1 == decompositions.len() && !use_scratch && prefix.is_none();
-        let level_shift = if is_final_output {
-            final_shift
-        } else {
-            crate::j2c::mct::SampleShift::Copy
-        };
-        let (level_output, level_shift_applied) = match (current_source, use_scratch) {
-            (InputSource::SubBand, true) => apply_level(
-                IDWTInput::from_sub_band(ll_sub_band, storage),
-                scratch_buf,
+        let (level, shifted) = match target {
+            LevelTarget::Buffer(buffer) => apply_level(
+                input,
+                buffer,
                 band_scratch,
                 decomposition,
                 transform,
-                storage,
+                records,
                 backend,
                 parallel,
-                crate::j2c::mct::SampleShift::Copy,
+                shift,
             )?,
-            (InputSource::SubBand, false) if prefix.is_some() => (
+            LevelTarget::Plane(plane) => (
                 apply_level_into(
-                    IDWTInput::from_sub_band(ll_sub_band, storage),
-                    prefix.as_deref_mut().unwrap(),
+                    input,
+                    plane,
                     band_scratch,
                     decomposition,
                     transform,
-                    storage,
+                    records,
                     parallel,
                 )?,
                 false,
             ),
-            (InputSource::Scratch, false) if prefix.is_some() => (
-                apply_level_into(
-                    IDWTInput::from_output(&scratch_buf[..current_len], current_rect),
-                    prefix.as_deref_mut().unwrap(),
-                    band_scratch,
-                    decomposition,
-                    transform,
-                    storage,
-                    parallel,
-                )?,
-                false,
-            ),
-            (InputSource::SubBand, false) => apply_level(
-                IDWTInput::from_sub_band(ll_sub_band, storage),
-                &mut output.coefficients,
-                band_scratch,
-                decomposition,
-                transform,
-                storage,
-                backend,
-                parallel,
-                level_shift,
-            )?,
-            (InputSource::Scratch, false) => apply_level(
-                IDWTInput::from_output(&scratch_buf[..current_len], current_rect),
-                &mut output.coefficients,
-                band_scratch,
-                decomposition,
-                transform,
-                storage,
-                backend,
-                parallel,
-                level_shift,
-            )?,
-            (InputSource::Output, true) => apply_level(
-                IDWTInput::from_output(
-                    &prefix.as_deref().unwrap_or(&output.coefficients)[..current_len],
-                    current_rect,
-                ),
-                scratch_buf,
-                band_scratch,
-                decomposition,
-                transform,
-                storage,
-                backend,
-                parallel,
-                crate::j2c::mct::SampleShift::Copy,
-            )?,
-            (InputSource::Scratch, true) | (InputSource::Output, false) => unreachable!(),
         };
-        temp_output = level_output;
-        if is_final_output {
-            output.shift_applied = level_shift_applied;
-        }
-        current_source = if use_scratch {
-            InputSource::Scratch
-        } else {
-            InputSource::Output
-        };
-        current_rect = temp_output.rect;
-        let output_samples = checked_decode_usize_product2(
-            current_rect.width() as usize,
-            current_rect.height() as usize,
-        )?;
-        tile_ctx.debug_counters.idwt_output_samples = tile_ctx
-            .debug_counters
-            .idwt_output_samples
-            .saturating_add(output_samples);
-        current_len = output_samples;
-        use_scratch = !use_scratch;
+        output.shift_applied = shifted;
+        rect = level.area;
+        len = count_level(samples, rect)?;
     }
 
     // Keep the first fused LL intact when writing a prior plane. Otherwise
     // drop samples a larger earlier component left past this output rect.
     if prefix.is_none() {
-        output.coefficients.truncate(current_len);
+        output.samples_f32.truncate(len);
     }
-    output.rect = temp_output.rect;
+    output.area = rect;
     Ok(())
 }
 
@@ -453,13 +380,13 @@ pub(crate) fn apply(
 /// decoder hook keeps the level passes, so a component whose levels pair is
 /// planned for the larger of both.
 pub(crate) fn planned_workspace_elements(
-    highest: IntRect,
-    [second, third]: [Option<IntRect>; 2],
-    transform: WaveletTransform,
+    highest: Rect,
+    [second, third]: [Option<Rect>; 2],
+    transform: Transformation,
 ) -> Result<usize> {
-    let padded = |rect: Option<IntRect>| {
+    let padded = |rect: Option<Rect>| {
         rect.map_or(Ok(0), |rect| {
-            idwt_buffer_size(rect).map(|(_, maximum)| maximum)
+            level_buffer_sizes(rect).map(|(_, maximum)| maximum)
         })
     };
     let total = |elements: [usize; 3]| {
@@ -489,261 +416,163 @@ pub(crate) fn planned_workspace_elements(
 /// its samples as bits. The store turns the last level's into values as it
 /// copies them, with the level shift, unless the pool ran the two finest
 /// levels as one pass: its workers then do both with `final_shift`.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the level loop keeps both ping-pong buffers, band scratch and the pool's level pair in one place, as in `apply`"
-)]
 fn apply_lanes(
-    storage: &DecompositionStorage<'_>,
-    tile_ctx: &mut TileDecodeContext,
-    (decompositions, ll_sub_band): (&[Decomposition], &SubBand),
+    records: &TileRecords<'_>,
+    workspace: &mut TileWorkspace,
+    (decompositions, ll_sub_band): (&[DecompositionLevelRecord], &SubBandRecord),
     parallel: bool,
     final_shift: crate::j2c::mct::SampleShift,
 ) -> Result<()> {
     #[cfg(not(feature = "parallel"))]
     let _ = final_shift;
     let (scratch_buf, output, band_scratch) = (
-        &mut tile_ctx.idwt_scratch_buffer,
-        &mut tile_ctx.idwt_output,
-        &mut tile_ctx.idwt_band_scratch,
+        &mut workspace.wavelet_scratch,
+        &mut workspace.reconstructed,
+        &mut workspace.idwt_band_scratch,
     );
     // The two finest levels may run as one pass on the pool, as in `apply`.
     #[cfg(feature = "parallel")]
     let pair = parallel
         && decompositions.len() >= 2
         && pair_runs_on_pool(
-            decompositions[decompositions.len() - 2].rect,
-            decompositions[decompositions.len() - 1].rect,
+            decompositions[decompositions.len() - 2].combined_area,
+            decompositions[decompositions.len() - 1].combined_area,
             parallel,
         );
     #[cfg(not(feature = "parallel"))]
     let pair = false;
     let writes = decompositions.len() - usize::from(pair);
 
-    let last = decompositions
+    let finest = decompositions
         .last()
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-    prepare_level_buffer(&mut output.coefficients, last.rect)?;
+    prepare_level_buffer(&mut output.samples_f32, finest.combined_area)?;
     if writes > 1 {
-        prepare_level_buffer(scratch_buf, decompositions[writes - 2].rect)?;
+        prepare_level_buffer(scratch_buf, decompositions[writes - 2].combined_area)?;
     }
 
-    let mut use_scratch = writes.is_multiple_of(2);
-    let mut current_source = InputSource::SubBand;
-    let mut current_rect = ll_sub_band.rect;
-    let mut current_len = 0;
-    let mut temp_output = IDWTTempOutput {
-        rect: ll_sub_band.rect,
-    };
-    for index in 0..decompositions.len() {
-        let decomposition = &decompositions[index];
-        tile_ctx.operation_control.check()?;
+    let (mut rect, mut len) = (ll_sub_band.area, 0);
+    for (index, decomposition) in decompositions.iter().enumerate().take(writes) {
+        workspace.operation_control.check()?;
+        let samples = &mut workspace.debug_counters.idwt_output_samples;
+        let (previous, target) = if writes_scratch(index, writes) {
+            (&output.samples_f32, &mut *scratch_buf)
+        } else {
+            (&*scratch_buf, &mut output.samples_f32)
+        };
         // The LL sub-band holds decoded coefficients; a level's output, bits.
-        let ll_bits = !matches!(current_source, InputSource::SubBand);
+        let ll_bits = index > 0;
+        let input = if ll_bits {
+            SubBandSamples::from_output(&previous[..len], rect)
+        } else {
+            SubBandSamples::from_sub_band(ll_sub_band, records)
+        };
         #[cfg(feature = "parallel")]
-        if pair && index + 2 == decompositions.len() {
-            let input = match current_source {
-                InputSource::SubBand => IDWTInput::from_sub_band(ll_sub_band, storage),
-                InputSource::Scratch => {
-                    IDWTInput::from_output(&scratch_buf[..current_len], current_rect)
-                }
-                // The ping-pong order never leaves the pair's input there.
-                InputSource::Output => bail!(DecodingError::CodeBlockDecodeFailure),
-            };
-            let outer = &decompositions[index + 1];
-            let outer_len = checked_decode_usize_product2(
-                outer.rect.width() as usize,
-                outer.rect.height() as usize,
-            )?;
-            super::try_grow_level_buffer(&mut output.coefficients, outer_len)?;
-            temp_output = filter_2d_banded_pair_lanes(
+        if pair && index + 1 == writes {
+            len = count_level(samples, decomposition.combined_area)
+                .and_then(|_| count_level(samples, finest.combined_area))?;
+            super::try_grow_level_buffer(target, len)?;
+            rect = filter_2d_banded_pair_lanes(
                 input,
-                [decomposition, outer],
-                &mut output.coefficients[..],
+                [decomposition, finest],
+                &mut target[..],
                 band_scratch,
                 ll_bits,
-                storage,
+                records,
                 final_shift,
-            )?;
-            output.shift_applied = !matches!(final_shift, crate::j2c::mct::SampleShift::Copy);
-            let inner_len = checked_decode_usize_product2(
-                decomposition.rect.width() as usize,
-                decomposition.rect.height() as usize,
-            )?;
-            tile_ctx.debug_counters.idwt_output_samples = tile_ctx
-                .debug_counters
-                .idwt_output_samples
-                .saturating_add(inner_len)
-                .saturating_add(outer_len);
-            current_len = outer_len;
+            )?
+            .area;
+            output.shift_applied = !matches!(final_shift, SampleShift::Copy);
             break;
         }
-        temp_output = match (current_source, use_scratch) {
-            (InputSource::SubBand, true) => apply_level_lanes(
-                IDWTInput::from_sub_band(ll_sub_band, storage),
-                ll_bits,
-                scratch_buf,
-                band_scratch,
-                decomposition,
-                storage,
-                parallel,
-            )?,
-            (InputSource::SubBand, false) => apply_level_lanes(
-                IDWTInput::from_sub_band(ll_sub_band, storage),
-                ll_bits,
-                &mut output.coefficients,
-                band_scratch,
-                decomposition,
-                storage,
-                parallel,
-            )?,
-            (InputSource::Scratch, false) => apply_level_lanes(
-                IDWTInput::from_output(&scratch_buf[..current_len], current_rect),
-                ll_bits,
-                &mut output.coefficients,
-                band_scratch,
-                decomposition,
-                storage,
-                parallel,
-            )?,
-            (InputSource::Output, true) => apply_level_lanes(
-                IDWTInput::from_output(&output.coefficients[..current_len], current_rect),
-                ll_bits,
-                scratch_buf,
-                band_scratch,
-                decomposition,
-                storage,
-                parallel,
-            )?,
-            // The ping-pong order never reads and writes one buffer.
-            (InputSource::Scratch, true) | (InputSource::Output, false) => {
-                bail!(DecodingError::CodeBlockDecodeFailure)
-            }
-        };
-        current_source = if use_scratch {
-            InputSource::Scratch
-        } else {
-            InputSource::Output
-        };
-        current_rect = temp_output.rect;
-        let output_samples = checked_decode_usize_product2(
-            current_rect.width() as usize,
-            current_rect.height() as usize,
-        )?;
-        tile_ctx.debug_counters.idwt_output_samples = tile_ctx
-            .debug_counters
-            .idwt_output_samples
-            .saturating_add(output_samples);
-        current_len = output_samples;
-        use_scratch = !use_scratch;
+        rect = apply_level_lanes(
+            input,
+            ll_bits,
+            target,
+            band_scratch,
+            decomposition,
+            records,
+            parallel,
+        )?
+        .area;
+        len = count_level(samples, rect)?;
     }
-    output.coefficients.truncate(current_len);
-    output.rect = temp_output.rect;
+    output.samples_f32.truncate(len);
+    output.area = rect;
     output.bits = !pair;
     #[cfg(test)]
     {
-        tile_ctx.debug_counters.lane_idwt_components += 1;
+        workspace.debug_counters.lane_idwt_components += 1;
     }
     Ok(())
 }
 
+/// One 5/3 level on `i64` samples from `input`, its LL band, and the stored
+/// others into `target`.
+pub(super) fn apply_level_i64(
+    input: IntegerSubBandSamples<'_>,
+    target: &mut Vec<i64>,
+    decomposition: &DecompositionLevelRecord,
+    records: &TileRecords<'_>,
+) -> Result<ReconstructedLevel> {
+    let rect = decomposition.combined_area;
+    let len = checked_decode_usize_product2(rect.width() as usize, rect.height() as usize)?;
+    try_resize_decode_elements(target, len, 0)?;
+    let [hl, lh, hh] = decomposition
+        .sub_bands
+        .map(|index| &records.coefficients_i64[records.sub_bands[index].coefficients.clone()]);
+    synthesize_i64(rect, [input.samples, hl, lh, hh], target)?;
+    Ok(ReconstructedLevel { area: rect })
+}
+
 fn apply_full_i64(
-    storage: &DecompositionStorage<'_>,
-    tile_ctx: &mut TileDecodeContext,
-    component_idx: usize,
-    header: &Header<'_>,
+    records: &TileRecords<'_>,
+    workspace: &mut TileWorkspace,
+    component_index: usize,
+    main_header: &MainHeader<'_>,
 ) -> Result<()> {
-    debug_assert!(storage.roi_plan.is_none());
+    debug_assert!(records.region_plan.is_none() && workspace.fused_last_level.is_none());
+    let (levels, lowest) = active_levels(records, workspace, component_index, main_header);
+    let output = &mut workspace.reconstructed;
+    let scratch = &mut workspace.idwt_scratch_buffer_i64;
+    let samples = &mut workspace.debug_counters.idwt_output_samples;
 
-    let tile_decompositions = &storage.tile_decompositions[component_idx];
-    let mut decompositions = &storage.decompositions[tile_decompositions.decompositions.clone()];
-    decompositions = &decompositions[..decompositions
-        .len()
-        .saturating_sub(header.skipped_resolution_levels as usize)];
-    let ll_sub_band = &storage.sub_bands[tile_decompositions.first_ll_sub_band];
-    let (scratch_buf, output) = (
-        &mut tile_ctx.idwt_scratch_buffer_i64,
-        &mut tile_ctx.idwt_output,
-    );
-
-    if decompositions.is_empty() {
-        let source = &storage.coefficients_i64[ll_sub_band.coefficients.clone()];
-        try_reserve_decode_elements(&mut output.coefficients_i64, source.len())?;
-        output.coefficients_i64.clear();
-        output.coefficients_i64.extend_from_slice(source);
-        output.rect = ll_sub_band.rect;
-        tile_ctx.debug_counters.idwt_output_samples = tile_ctx
-            .debug_counters
-            .idwt_output_samples
-            .saturating_add(output.coefficients_i64.len());
-        return Ok(());
-    }
-
-    let (s_min, s_max) = idwt_buffer_size(decompositions.last().unwrap().rect)?;
-    if output.coefficients_i64.len() < s_min {
-        try_reserve_decode_elements(&mut output.coefficients_i64, s_max)?;
-    }
-
-    if decompositions.len() > 1 {
-        let (s_min, s_max) = idwt_buffer_size(decompositions[decompositions.len() - 2].rect)?;
-        if scratch_buf.len() < s_min {
-            try_reserve_decode_elements(scratch_buf, s_max)?;
+    let reserve = |buffer: &mut Vec<i64>, level: &DecompositionLevelRecord| {
+        let (needed, padded) = level_buffer_sizes(level.combined_area)?;
+        if buffer.len() < needed {
+            try_reserve_decode_elements(buffer, padded)?;
         }
-    }
-
-    let mut use_scratch = decompositions.len().is_multiple_of(2);
-    let mut current_source = InputSource::SubBand;
-    let mut current_rect = ll_sub_band.rect;
-    let mut temp_output = IDWTTempOutput {
-        rect: ll_sub_band.rect,
+        Ok::<_, crate::DecodeError>(())
     };
-
-    for decomposition in decompositions {
-        tile_ctx.operation_control.check()?;
-        temp_output = match (current_source, use_scratch) {
-            (InputSource::SubBand, true) => apply_level_i64(
-                IDWTInputI64::from_sub_band(ll_sub_band, storage),
-                scratch_buf,
-                decomposition,
-                storage,
-            )?,
-            (InputSource::SubBand, false) => apply_level_i64(
-                IDWTInputI64::from_sub_band(ll_sub_band, storage),
-                &mut output.coefficients_i64,
-                decomposition,
-                storage,
-            )?,
-            (InputSource::Scratch, false) => apply_level_i64(
-                IDWTInputI64::from_output(scratch_buf, current_rect),
-                &mut output.coefficients_i64,
-                decomposition,
-                storage,
-            )?,
-            (InputSource::Output, true) => apply_level_i64(
-                IDWTInputI64::from_output(&output.coefficients_i64, current_rect),
-                scratch_buf,
-                decomposition,
-                storage,
-            )?,
-            (InputSource::Scratch, true) | (InputSource::Output, false) => unreachable!(),
-        };
-        current_source = if use_scratch {
-            InputSource::Scratch
-        } else {
-            InputSource::Output
-        };
-        current_rect = temp_output.rect;
-        let output_samples = checked_decode_usize_product2(
-            current_rect.width() as usize,
-            current_rect.height() as usize,
-        )?;
-        tile_ctx.debug_counters.idwt_output_samples = tile_ctx
-            .debug_counters
-            .idwt_output_samples
-            .saturating_add(output_samples);
-        use_scratch = !use_scratch;
+    let Some(finest) = levels.last() else {
+        let coefficients = &records.coefficients_i64[lowest.coefficients.clone()];
+        output.samples_i64.clear();
+        try_reserve_decode_elements(&mut output.samples_i64, coefficients.len())?;
+        output.samples_i64.extend_from_slice(coefficients);
+        output.area = lowest.area;
+        *samples = samples.saturating_add(coefficients.len());
+        return Ok(());
+    };
+    reserve(&mut output.samples_i64, finest)?;
+    if let [.., second, _] = levels {
+        reserve(scratch, second)?;
     }
 
-    output.rect = temp_output.rect;
+    output.area = lowest.area;
+    for (index, level) in levels.iter().enumerate() {
+        workspace.operation_control.check()?;
+        let (previous, target) = if writes_scratch(index, levels.len()) {
+            (&output.samples_i64, &mut *scratch)
+        } else {
+            (&*scratch, &mut output.samples_i64)
+        };
+        let input = if index == 0 {
+            IntegerSubBandSamples::from_sub_band(lowest, records)
+        } else {
+            IntegerSubBandSamples::from_output(previous, output.area)
+        };
+        output.area = apply_level_i64(input, target, level, records)?.area;
+        count_level(samples, output.area)?;
+    }
     Ok(())
 }

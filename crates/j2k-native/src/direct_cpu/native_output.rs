@@ -8,9 +8,10 @@ use super::{
     component, referenced_native_gray, referenced_native_rgb, windowed, DirectWorkspaceBudget,
     J2kDirectCpuScratch, ReferencedNativeGray, ReferencedNativeRgb,
 };
-use crate::error::{bail, DecodingError, Result};
-use crate::image::NativeRgbFormat;
+use crate::error::{DecodingError, Result};
+use crate::image::IntegerRgbFormat;
 use crate::j2c::idwt::window::{WindowedImagePlan, WindowedTile, WindowedTileComponents};
+use crate::measures::SampleFormat;
 use crate::J2kReferencedTilePlan;
 
 pub(super) struct NativeOutputPlan<'a> {
@@ -62,7 +63,7 @@ impl<'a> NativeOutputPlan<'a> {
         } else {
             let span = view.tile(0)?.payload_records();
             if span.first_record != 0 {
-                bail!(DecodingError::CodeBlockDecodeFailure);
+                return Err(DecodingError::CodeBlockDecodeFailure.into());
             }
             span.record_count
         };
@@ -71,7 +72,7 @@ impl<'a> NativeOutputPlan<'a> {
             ReferencedPlanView::Htj2k(plan) => plan.payloads().len(),
         };
         if supplied != record_count {
-            bail!(DecodingError::CodeBlockDecodeFailure);
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
         Ok(Some(Self { shape, byte_len }))
     }
@@ -125,7 +126,7 @@ impl TileOutput<'_> {
         match self {
             Self::FullGray(gray) => {
                 let ([band], [plane]) = (bands, planes) else {
-                    bail!(DecodingError::CodeBlockDecodeFailure);
+                    return Err(DecodingError::CodeBlockDecodeFailure.into());
                 };
                 component::pack_native_gray_finish(
                     &gray.finish,
@@ -139,7 +140,7 @@ impl TileOutput<'_> {
             }
             Self::FullRgb(rgb) => {
                 let ([red, green, blue], [rw, gw, bw, pack]) = (bands, planes) else {
-                    bail!(DecodingError::CodeBlockDecodeFailure);
+                    return Err(DecodingError::CodeBlockDecodeFailure.into());
                 };
                 let [r, g, b] = &rgb.finishes;
                 let jobs = [
@@ -147,11 +148,13 @@ impl TileOutput<'_> {
                     component::reconstruct_native_finish(g, green, gw, parallel)?,
                     component::reconstruct_native_finish(b, blue, bw, parallel)?,
                 ];
-                let format = NativeRgbFormat {
-                    bit_depth: rgb.bit_depth,
-                    signed: rgb.signed,
-                    mct: rgb.color.mct,
-                    planar,
+                let format = IntegerRgbFormat {
+                    sample_format: SampleFormat {
+                        bits: rgb.bit_depth,
+                        signed: rgb.signed,
+                    },
+                    multiple_component_transformation: rgb.color.mct,
+                    separate_planes: planar,
                 };
                 crate::image::pack_direct_rgb_native(
                     &jobs,
@@ -164,23 +167,25 @@ impl TileOutput<'_> {
             Self::Window(tile) => match tile.components {
                 WindowedTileComponents::Gray(component) => {
                     let ([band], [plane]) = (bands, planes) else {
-                        bail!(DecodingError::CodeBlockDecodeFailure);
+                        return Err(DecodingError::CodeBlockDecodeFailure.into());
                     };
                     windowed::reconstruct_windowed_gray(component, band, plane, output, budget)
                 }
                 WindowedTileComponents::Rgb(components) => {
                     let ([red, green, blue], [rw, gw, bw]) = (bands, planes) else {
-                        bail!(DecodingError::CodeBlockDecodeFailure);
+                        return Err(DecodingError::CodeBlockDecodeFailure.into());
                     };
                     let color = tile
                         .tile
                         .color_geometry()
                         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-                    let format = NativeRgbFormat {
-                        bit_depth: components[0].bit_depth,
-                        signed: components[0].signed,
-                        mct: color.mct,
-                        planar,
+                    let format = IntegerRgbFormat {
+                        sample_format: SampleFormat {
+                            bits: components[0].bit_depth,
+                            signed: components[0].signed,
+                        },
+                        multiple_component_transformation: color.mct,
+                        separate_planes: planar,
                     };
                     windowed::reconstruct_windowed_rgb(
                         components,

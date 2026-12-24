@@ -83,8 +83,8 @@ fn prepare_i64_component(
             component: u16::try_from(component_index).map_err(|_| {
                 NativeEncodePipelineError::internal_invariant("component index exceeds u16")
             })?,
-            width: context.plan.params.width,
-            height: context.plan.params.height,
+            width: context.plan.params.image_size.width,
+            height: context.plan.params.image_size.height,
             num_levels: context.plan.num_levels,
             step_sizes: component_steps,
             subband_settings: I64SubbandEncodeSettings {
@@ -99,7 +99,7 @@ fn prepare_i64_component(
                     .unwrap_or(0),
                 roi_regions: &roi_plan.regions,
                 roi_scale: 1,
-                block_coding_mode: context.plan.params.block_coding_mode,
+                block_coding_mode: context.plan.params.block_coder,
                 ht_target_coding_passes: context.plan.ht_target_coding_passes,
             },
             retained_base_bytes: component_base,

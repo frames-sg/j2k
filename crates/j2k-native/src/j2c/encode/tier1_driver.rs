@@ -11,9 +11,9 @@ use super::tier1_allocation::{
 use super::NativeEncodeRetainedInput;
 use super::{
     bitplane_encode, default_public_code_block_style, ht_block_encode, internal_sub_band_type,
-    public_sub_band_type, BlockCodingMode, J2kEncodeStageAccelerator, J2kTier1CodeBlockEncodeJob,
-    NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession,
-    PreparedCodeBlockCoefficients, PreparedEncodeSubband, SubbandPrecinct, Vec,
+    public_sub_band_type, J2kEncodeStageAccelerator, J2kTier1CodeBlockEncodeJob,
+    NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession, PacketSubBand,
+    PreparedCodeBlockCoefficients, PreparedEncodeSubband, Vec,
 };
 
 mod cpu;
@@ -32,13 +32,14 @@ use output::{
 mod layout;
 use layout::{consistent_block_coding_mode, try_packet_shells};
 mod scratch;
+use crate::measures::BlockCoder;
 use scratch::{check_classic_wave, check_ht_wave};
 
 #[cfg(test)]
 pub(super) fn encode_prepared_subbands(
     prepared_subbands: Vec<PreparedEncodeSubband>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
-) -> crate::EncodeResult<Vec<SubbandPrecinct>> {
+) -> crate::EncodeResult<Vec<PacketSubBand>> {
     let session = NativeEncodeSession::try_new(NativeEncodeRetainedInput::none())?;
     encode_prepared_subbands_for_session(prepared_subbands, &session, 0, accelerator)
         .map_err(NativeEncodePipelineError::into_encode_error)
@@ -49,13 +50,13 @@ pub(super) fn encode_prepared_subbands_for_session(
     session: &NativeEncodeSession<'_>,
     retained_base_bytes: usize,
     accelerator: &mut impl J2kEncodeStageAccelerator,
-) -> NativeEncodePipelineResult<Vec<SubbandPrecinct>> {
+) -> NativeEncodePipelineResult<Vec<PacketSubBand>> {
     encode_prepared_subbands_accounted(prepared_subbands, session, retained_base_bytes, accelerator)
         .map(|outcome| outcome.precincts)
 }
 
 struct Tier1EncodeOutcome {
-    precincts: Vec<SubbandPrecinct>,
+    precincts: Vec<PacketSubBand>,
     #[cfg(test)]
     peak_phase_bytes: usize,
 }
@@ -101,7 +102,7 @@ fn encode_prepared_subbands_accounted(
         )?;
     } else {
         match block_coding_mode {
-            Some(BlockCodingMode::HighThroughput) => encode_ht_subbands(
+            Some(BlockCoder::HighThroughput) => encode_ht_subbands(
                 &prepared_subbands,
                 &mut precincts,
                 prepared_bytes,
@@ -109,7 +110,7 @@ fn encode_prepared_subbands_accounted(
                 &mut tracker,
                 accelerator,
             )?,
-            Some(BlockCodingMode::Classic) => encode_classic_subbands(
+            Some(BlockCoder::Part1) => encode_classic_subbands(
                 &prepared_subbands,
                 &mut precincts,
                 prepared_bytes,
@@ -133,7 +134,7 @@ fn encode_prepared_subbands_accounted(
 
 fn move_preencoded_ht_blocks(
     prepared_subbands: &mut [PreparedEncodeSubband],
-    precincts: &mut [SubbandPrecinct],
+    precincts: &mut [PacketSubBand],
     prepared_bytes: usize,
     packet_structural_bytes: usize,
     tracker: &mut Tier1PhaseTracker<'_, '_>,
@@ -160,7 +161,7 @@ fn move_preencoded_ht_blocks(
             push_packet_block(
                 precinct,
                 ht_encoded_code_block_from_accelerator(encoded),
-                BlockCodingMode::HighThroughput,
+                BlockCoder::HighThroughput,
             )?;
         }
     }
@@ -172,7 +173,7 @@ fn move_preencoded_ht_blocks(
 // coefficient owners, under the original packet's retained-memory budget.
 fn encode_mixed_ht_subbands(
     prepared_subbands: &mut [PreparedEncodeSubband],
-    precincts: &mut [SubbandPrecinct],
+    precincts: &mut [PacketSubBand],
     prepared_bytes: usize,
     packet_structural_bytes: usize,
     tracker: &mut Tier1PhaseTracker<'_, '_>,
@@ -207,7 +208,7 @@ fn encode_mixed_ht_subbands(
             for block in &precinct.code_blocks {
                 new_payload_bytes = checked_add_bytes(
                     new_payload_bytes,
-                    block.data.capacity(),
+                    block.bytes.capacity(),
                     "mixed HT packet payload",
                 )?;
             }
@@ -218,7 +219,7 @@ fn encode_mixed_ht_subbands(
 
 fn encode_ht_subbands(
     prepared_subbands: &[PreparedEncodeSubband],
-    precincts: &mut [SubbandPrecinct],
+    precincts: &mut [PacketSubBand],
     prepared_bytes: usize,
     packet_structural_bytes: usize,
     tracker: &mut Tier1PhaseTracker<'_, '_>,
@@ -266,7 +267,7 @@ fn encode_ht_subbands(
             }),
             prepared_subbands,
             precincts,
-            BlockCodingMode::HighThroughput,
+            BlockCoder::HighThroughput,
         )?;
         return Ok(());
     }
@@ -378,7 +379,7 @@ fn empty_ht_output(
 fn encode_ht_serial(
     jobs: &[crate::J2kHtCodeBlockEncodeJob<'_>],
     prepared_subbands: &[PreparedEncodeSubband],
-    precincts: &mut [SubbandPrecinct],
+    precincts: &mut [PacketSubBand],
     fixed: [usize; 4],
     tracker: &mut Tier1PhaseTracker<'_, '_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
@@ -415,7 +416,7 @@ struct SerialTier1Labels {
 fn encode_serial_jobs<J>(
     jobs: &[J],
     prepared_subbands: &[PreparedEncodeSubband],
-    precincts: &mut [SubbandPrecinct],
+    precincts: &mut [PacketSubBand],
     fixed: [usize; 4],
     tracker: &mut Tier1PhaseTracker<'_, '_>,
     mut encode: impl FnMut(
@@ -423,7 +424,7 @@ fn encode_serial_jobs<J>(
         &mut Tier1PhaseTracker<'_, '_>,
         [usize; 4],
         usize,
-    ) -> NativeEncodePipelineResult<bitplane_encode::EncodedCodeBlock>,
+    ) -> NativeEncodePipelineResult<bitplane_encode::EncodedBlock>,
     labels: SerialTier1Labels,
 ) -> NativeEncodePipelineResult<()> {
     let mut payload_bytes = 0usize;
@@ -435,7 +436,7 @@ fn encode_serial_jobs<J>(
                 .ok_or_else(|| NativeEncodePipelineError::internal_invariant(labels.mismatch))?;
             let encoded = encode(job, tracker, fixed, payload_bytes)?;
             payload_bytes =
-                checked_add_bytes(payload_bytes, encoded.data.capacity(), labels.payload)?;
+                checked_add_bytes(payload_bytes, encoded.bytes.capacity(), labels.payload)?;
             tracker.check(fixed.into_iter().chain([payload_bytes]), labels.output)?;
             push_packet_block(precinct, encoded, subband.block_coding_mode)?;
             job_index = job_index
@@ -453,7 +454,7 @@ fn encode_serial_jobs<J>(
 
 fn encode_classic_subbands(
     prepared_subbands: &[PreparedEncodeSubband],
-    precincts: &mut [SubbandPrecinct],
+    precincts: &mut [PacketSubBand],
     prepared_bytes: usize,
     packet_structural_bytes: usize,
     tracker: &mut Tier1PhaseTracker<'_, '_>,
@@ -518,7 +519,7 @@ fn encode_classic_subbands(
             }),
             prepared_subbands,
             precincts,
-            BlockCodingMode::Classic,
+            BlockCoder::Part1,
         )?;
         return Ok(());
     }
@@ -536,7 +537,7 @@ fn encode_classic_subbands(
 fn encode_classic_serial(
     jobs: &[J2kTier1CodeBlockEncodeJob<'_>],
     prepared_subbands: &[PreparedEncodeSubband],
-    precincts: &mut [SubbandPrecinct],
+    precincts: &mut [PacketSubBand],
     fixed: [usize; 4],
     tracker: &mut Tier1PhaseTracker<'_, '_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
@@ -683,7 +684,7 @@ fn try_classic_jobs<'a>(
     let style = default_public_code_block_style();
     let mut downcast_iter = downcast.iter();
     for subband in prepared_subbands {
-        let sub_band_type = public_sub_band_type(subband.sub_band_type);
+        let sub_band_kind = public_sub_band_type(subband.sub_band_kind);
         for block in &subband.code_blocks {
             let coefficients = job_coefficients(block, &mut downcast_iter)
                 .map_err(NativeEncodePipelineError::internal_invariant)?;
@@ -691,7 +692,7 @@ fn try_classic_jobs<'a>(
                 coefficients,
                 width: block.width,
                 height: block.height,
-                sub_band_type,
+                sub_band_type: sub_band_kind,
                 total_bitplanes: subband.total_bitplanes,
                 style,
             });
@@ -735,7 +736,7 @@ fn encode_ht_code_block_typed(
     job: &crate::J2kHtCodeBlockEncodeJob<'_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
     workspace: &mut Option<ht_block_encode::HtEncodeWorkspace>,
-) -> NativeEncodePipelineResult<bitplane_encode::EncodedCodeBlock> {
+) -> NativeEncodePipelineResult<bitplane_encode::EncodedBlock> {
     if job.total_bitplanes == 0 {
         return Ok(ht_encoded_code_block_from_accelerator(empty_ht_output(
             job,
@@ -750,7 +751,7 @@ fn encode_ht_code_block_typed(
         return validated_ht_output(encoded, job);
     }
     if workspace.is_none() {
-        *workspace = Some(ht_block_encode::HtEncodeWorkspace::try_new()?);
+        *workspace = Some(ht_block_encode::HtEncodeWorkspace::new());
     }
     let workspace = workspace
         .as_mut()
@@ -774,7 +775,7 @@ fn encode_tier1_code_block_accounted(
     tracker: &mut Tier1PhaseTracker<'_, '_>,
     fixed: [usize; 4],
     retained_packet_payload_bytes: usize,
-) -> NativeEncodePipelineResult<bitplane_encode::EncodedCodeBlock> {
+) -> NativeEncodePipelineResult<bitplane_encode::EncodedBlock> {
     if let Some(encoded) = accelerator
         .encode_tier1_code_block(*job)
         .map_err(|source| crate::EncodeError::Accelerator {

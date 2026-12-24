@@ -899,7 +899,7 @@ impl J2kEncodeStageAccelerator for MetalEncodeStageAccelerator {
         #[cfg(target_os = "macos")]
         {
             counted_dispatch(
-                compute::encode_ht_cleanup_code_block(job),
+                compute::encode_ht_code_block(job),
                 "HTJ2K code-block encode",
                 true,
                 &mut [&mut self.ht_code_block_dispatches],
@@ -928,7 +928,7 @@ impl J2kEncodeStageAccelerator for MetalEncodeStageAccelerator {
         #[cfg(target_os = "macos")]
         {
             counted_dispatch(
-                compute::encode_ht_cleanup_code_blocks(jobs),
+                compute::encode_ht_code_blocks(jobs),
                 "HTJ2K code-block batch encode",
                 !jobs.is_empty(),
                 &mut [&mut self.ht_code_block_dispatches],

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::direct_cpu::plan_view::ReferencedPlanView;
-use crate::error::{bail, DecodingError, Result};
+use crate::error::{DecodingError, Result};
 
 use super::super::{resize_and_zero, J2kDirectCpuScratch, StagedDirectRoute, StagedDirectState};
 use super::prepare::prepare_entropy_bands;
@@ -20,7 +20,7 @@ pub(super) fn begin_staged_image(
         || scratch.component_band_sets.len() < component_count
         || scratch.component_planes.len() < component_count
     {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     let dimensions = (output_rect.width(), output_rect.height());
     let plane_len = usize::try_from(dimensions.0)
@@ -55,7 +55,7 @@ pub(super) fn prepare_staged_tile(
     let components = plan.tile_components(tile_index)?;
     let route = plan.staged_route();
     let Some(state) = scratch.staged_state else {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     };
     if state.route != route
         || state.next_tile != tile_index
@@ -63,7 +63,7 @@ pub(super) fn prepare_staged_tile(
         || tile_index >= state.tile_count
     {
         scratch.staged_state = None;
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     if let Err(error) = prepare_entropy_bands(components, route, scratch) {
         scratch.staged_state = None;
@@ -96,7 +96,7 @@ pub(super) fn finish_staged_tile(
         bands.reset();
     }
     let Some(state) = scratch.staged_state.as_mut() else {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     };
     state.active_tile = None;
     state.next_tile = state
@@ -112,7 +112,7 @@ pub(super) fn finish_staged_image(
     tile_count: usize,
 ) -> Result<()> {
     let Some(state) = scratch.staged_state else {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     };
     if state.route != route
         || state.tile_count != tile_count
@@ -120,7 +120,7 @@ pub(super) fn finish_staged_image(
         || state.active_tile.is_some()
     {
         scratch.staged_state = None;
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     scratch.staged_state = None;
     Ok(())

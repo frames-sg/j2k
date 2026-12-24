@@ -14,7 +14,7 @@ use rayon::prelude::{
 };
 
 pub(in crate::j2c::encode::tier1_driver) type Tier1CpuSlot =
-    Option<crate::EncodeResult<bitplane_encode::EncodedCodeBlock>>;
+    Option<crate::EncodeResult<bitplane_encode::EncodedBlock>>;
 
 pub(in crate::j2c::encode::tier1_driver) fn encode_ht_cpu_results_accounted(
     jobs: &[crate::J2kHtCodeBlockEncodeJob<'_>],
@@ -57,7 +57,7 @@ pub(in crate::j2c::encode::tier1_driver) fn encode_ht_cpu_results_accounted(
         // independent of Rayon scheduling. If that frontier is too large, the
         // bounded worker-sized waves below remain available.
         if try_check_full_ht_wave(jobs, wave_size, tracker, &full_fixed)? {
-            try_fill_ht_workspaces(&mut workspaces, wave_size)?;
+            workspaces.resize_with(wave_size, ht_block_encode::HtEncodeWorkspace::new);
             encode_ht_parallel_with_workspaces(jobs, &mut encoded, &mut workspaces);
             retained_payload_bytes = checked_wave_payload_bytes(
                 retained_payload_bytes,
@@ -90,7 +90,7 @@ pub(in crate::j2c::encode::tier1_driver) fn encode_ht_cpu_results_accounted(
         check_ht_wave(job_wave, tracker, &wave_fixed, wave_size)?;
 
         if workspaces.is_empty() {
-            try_fill_ht_workspaces(&mut workspaces, wave_size)?;
+            workspaces.resize_with(wave_size, ht_block_encode::HtEncodeWorkspace::new);
         }
 
         #[cfg(feature = "parallel")]
@@ -290,19 +290,9 @@ fn longest_classic_wave(
     Ok(len)
 }
 
-fn try_fill_ht_workspaces(
-    workspaces: &mut Vec<ht_block_encode::HtEncodeWorkspace>,
-    count: usize,
-) -> NativeEncodePipelineResult<()> {
-    for _ in 0..count {
-        workspaces.push(ht_block_encode::HtEncodeWorkspace::try_new()?);
-    }
-    Ok(())
-}
-
 fn checked_ht_workspace_bytes(count: usize) -> NativeEncodePipelineResult<usize> {
     count
-        .checked_mul(ht_block_encode::HtEncodeWorkspace::ALLOCATION_BYTES)
+        .checked_mul(ht_block_encode::HtEncodeWorkspace::allocation_bytes()?)
         .ok_or(crate::EncodeError::ArithmeticOverflow {
             what: "HTJ2K CPU workspace bytes",
         })
@@ -383,7 +373,7 @@ fn checked_wave_payload_bytes(
         }
         match slot.as_ref() {
             Some(Ok(block)) => {
-                retained = checked_add_bytes(retained, block.data.capacity(), what)?;
+                retained = checked_add_bytes(retained, block.bytes.capacity(), what)?;
             }
             Some(Err(_)) => {
                 return Err(crate::EncodeError::InternalInvariant {
@@ -461,11 +451,11 @@ mod tests {
 
         for (slot, expected) in actual.into_iter().zip(expected) {
             let actual = slot.expect("worker slot").expect("reused-workspace encode");
-            assert_eq!(actual.data, expected.data);
-            assert_eq!(actual.num_coding_passes, expected.num_coding_passes);
-            assert_eq!(actual.num_zero_bitplanes, expected.num_zero_bitplanes);
-            assert_eq!(actual.ht_cleanup_length, expected.ht_cleanup_length);
-            assert_eq!(actual.ht_refinement_length, expected.ht_refinement_length);
+            assert_eq!(actual.bytes, expected.bytes);
+            assert_eq!(actual.pass_count, expected.pass_count);
+            assert_eq!(actual.zero_bit_planes, expected.zero_bit_planes);
+            assert_eq!(actual.ht_lengths.cleanup, expected.ht_lengths.cleanup);
+            assert_eq!(actual.ht_lengths.refinement, expected.ht_lengths.refinement);
         }
     }
 
@@ -540,9 +530,9 @@ mod tests {
 
         for (slot, expected) in actual.into_iter().zip(expected) {
             let actual = slot.expect("worker slot").expect("workspace encode");
-            assert_eq!(actual.data, expected.data);
-            assert_eq!(actual.num_coding_passes, expected.num_coding_passes);
-            assert_eq!(actual.num_zero_bitplanes, expected.num_zero_bitplanes);
+            assert_eq!(actual.bytes, expected.bytes);
+            assert_eq!(actual.pass_count, expected.pass_count);
+            assert_eq!(actual.zero_bit_planes, expected.zero_bit_planes);
         }
     }
 

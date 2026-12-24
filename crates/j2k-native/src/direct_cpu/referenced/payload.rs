@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::error::{bail, DecodingError, Result};
+use crate::error::{DecodingError, Result};
 use crate::{try_reserve_decode_elements, HtCodeBlockPayloadRanges};
 
 #[cfg(test)]
@@ -52,7 +52,7 @@ impl<'input> ReferencedPayloadCursor<'input> {
             .checked_add(1)
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
         if payload.cleanup.length != cleanup_length as usize {
-            bail!(DecodingError::CodeBlockDecodeFailure);
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
         let cleanup = payload_slice(self.encoded_input, payload.cleanup)?;
         let expected_refinement_len = refinement_length as usize;
@@ -62,7 +62,7 @@ impl<'input> ReferencedPayloadCursor<'input> {
             .transpose()?
             .unwrap_or(&[]);
         if first_refinement.len() > expected_refinement_len {
-            bail!(DecodingError::CodeBlockDecodeFailure);
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
         if first_refinement.len() == expected_refinement_len {
             let Some(refinement_range) = payload.refinement else {
@@ -101,7 +101,7 @@ impl<'input> ReferencedPayloadCursor<'input> {
                 .checked_add(1)
                 .ok_or(DecodingError::CodeBlockDecodeFailure)?;
             if continuation.cleanup.length != 0 {
-                bail!(DecodingError::CodeBlockDecodeFailure);
+                return Err(DecodingError::CodeBlockDecodeFailure.into());
             }
             payload_slice(self.encoded_input, continuation.cleanup)?;
             let refinement_range = continuation
@@ -109,13 +109,13 @@ impl<'input> ReferencedPayloadCursor<'input> {
                 .ok_or(DecodingError::CodeBlockDecodeFailure)?;
             let refinement = payload_slice(self.encoded_input, refinement_range)?;
             if refinement.is_empty() {
-                bail!(DecodingError::CodeBlockDecodeFailure);
+                return Err(DecodingError::CodeBlockDecodeFailure.into());
             }
             collected_refinement_len = collected_refinement_len
                 .checked_add(refinement.len())
                 .ok_or(DecodingError::CodeBlockDecodeFailure)?;
             if collected_refinement_len > expected_refinement_len {
-                bail!(DecodingError::CodeBlockDecodeFailure);
+                return Err(DecodingError::CodeBlockDecodeFailure.into());
             }
             combined.extend_from_slice(refinement);
         }

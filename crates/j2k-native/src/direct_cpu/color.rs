@@ -1,5 +1,5 @@
 use super::{
-    bail, dispatch, execute_owned_component, plans_have_fractional_samples, prepare_direct_scratch,
+    dispatch, execute_owned_component, plans_have_fractional_samples, prepare_direct_scratch,
     DecodingError, DirectComponentPlane, J2kDirectColorPlan, J2kDirectCpuScratch, J2kRect,
     J2kWaveletTransform, Level, Result,
 };
@@ -73,9 +73,10 @@ fn execute_direct_color_plan_u8_into(
     output: DirectColorU8Output,
 ) -> Result<()> {
     if plan.component_plans.len() != 3 {
-        bail!(DecodingError::UnsupportedFeature(
-            "direct CPU color plan requires three components"
-        ));
+        return Err(DecodingError::UnsupportedFeature(
+            "direct CPU color plan requires three components",
+        )
+        .into());
     }
     validate_output_region(plan, output_region, out.len(), stride, output)?;
 
@@ -94,7 +95,7 @@ fn execute_direct_color_plan_u8_into(
     }
 
     let [plane0, plane1, plane2, ..] = scratch.component_planes.as_mut_slice() else {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     };
     if plan.mct {
         apply_inverse_mct(
@@ -162,7 +163,7 @@ pub(super) fn apply_inverse_mct_region(
         || region.x1 > plane0.width
         || region.y1 > plane0.height
     {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
 
     let level_shifts =
@@ -201,7 +202,7 @@ fn write_rgb8_region(
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
     for plane in planes {
         if output_region.x1 > plane.width || output_region.y1 > plane.height {
-            bail!(DecodingError::CodeBlockDecodeFailure);
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
     }
 
@@ -239,7 +240,7 @@ fn validate_output_region(
         || output_region.x0 > output_region.x1
         || output_region.y0 > output_region.y1
     {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     let bytes_per_pixel = u32::try_from(output.bytes_per_pixel())
         .map_err(|_| DecodingError::CodeBlockDecodeFailure)?;
@@ -249,7 +250,7 @@ fn validate_output_region(
         .and_then(|len| usize::try_from(len).ok())
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
     if stride < row_bytes {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     let height = usize::try_from(output_region.height())
         .map_err(|_| DecodingError::CodeBlockDecodeFailure)?;
@@ -262,7 +263,7 @@ fn validate_output_region(
             .ok_or(DecodingError::CodeBlockDecodeFailure)?
     };
     if out_len < required {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     Ok(())
 }

@@ -927,18 +927,16 @@ inline void j2k_encode_ht_code_block_impl_with_max_and_assembly(
     const uint cleanup_len = ms_len + mel_len + vlc_len;
     uint sigprop_len = 0u;
     uint magref_len = 0u;
-    if (params.target_coding_passes == 2u) {
-        sigprop_len = 1u;
-    } else if (params.target_coding_passes == 3u) {
-        uint actual_sigprop_len = 0u;
+    if (params.target_coding_passes > 1u) {
         if (j2k_ht_write_sigprop_segment(
                 coefficients, params.width, params.width, params.height,
                 cleanup_threshold, refinement_mask, out + cleanup_len,
-                0xFFFFFFFFu, actual_sigprop_len, false) == 0u) {
+                0xFFFFFFFFu, sigprop_len, false) == 0u) {
             j2k_set_ht_encode_status(status, J2K_ENCODE_STATUS_UNSUPPORTED, 6u, 0u, 0u, 0u);
             return;
         }
-        sigprop_len = max(1u, actual_sigprop_len);
+    }
+    if (params.target_coding_passes == 3u) {
         uint actual_magref_len = 0u;
         if (j2k_ht_write_magref_segment(
                 coefficients, params.width, params.width, params.height,
@@ -973,7 +971,7 @@ inline void j2k_encode_ht_code_block_impl_with_max_and_assembly(
         for (uint idx = 0u; idx < sigprop_len + magref_len; ++idx) {
             out[cleanup_len + idx] = uchar(0u);
         }
-        if (params.target_coding_passes == 3u) {
+        if (params.target_coding_passes > 1u) {
             uint actual_sigprop_len = 0u;
             if (j2k_ht_write_sigprop_segment(
                     coefficients, params.width, params.width, params.height,
@@ -983,6 +981,8 @@ inline void j2k_encode_ht_code_block_impl_with_max_and_assembly(
                     status, J2K_ENCODE_STATUS_UNSUPPORTED, 6u, 0u, 0u, 0u);
                 return;
             }
+        }
+        if (params.target_coding_passes == 3u) {
             uint actual_magref_len = 0u;
             if (j2k_ht_write_magref_segment(
                     coefficients, params.width, params.width, params.height,

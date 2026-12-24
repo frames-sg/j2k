@@ -23,7 +23,8 @@ inline packet headers, and no POC or PLT markers. Other layouts parse packets
 on every request.
 
 The engine started as an import of dicom-toolkit-jpeg2000 0.5.0, which is
-derived from Hayro (see
+derived from Hayro. Its code has since been written anew from the ITU-T
+standards (see
 [`NOTICES.md`](https://github.com/frames-sg/j2k/blob/main/NOTICES.md)). It
 contains no unsafe code.
 

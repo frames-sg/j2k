@@ -7,17 +7,18 @@ use alloc::vec::Vec;
 use super::super::allocation::checked_add_bytes;
 use super::super::{
     adjust_component_step_sizes_for_guard_delta, adjust_reversible_step_sizes_for_guard_delta,
-    block_coding_mode, ht_target_coding_passes_for_options, max_total_bitplanes_for_components,
+    block_coder_for, ht_target_coding_passes_for_options, max_total_bitplanes_for_components,
     reversible_guard_bits_for_marker_limit, validate_code_block_geometry,
-    validate_roi_component_shifts, BlockCodingMode, EncodeComponentSampleInfo, EncodeOptions,
-    EncodeParams, EncodeTypedComponentPlane, I64SubbandEncodeSettings, NativeEncodePipelineError,
-    NativeEncodePipelineResult, NativeEncodeSession, QuantStepSize,
+    validate_roi_component_shifts, CodestreamHeaderValues, ComputedStepSize, EncodeOptions,
+    EncodeTypedComponentPlane, I64SubbandEncodeSettings, NativeEncodePipelineError,
+    NativeEncodePipelineResult, NativeEncodeSession,
 };
 
 mod accounting;
 mod construction;
 mod options;
 mod transition;
+use crate::measures::{BlockCoder, SampleFormat};
 pub(super) use construction::try_precinct_exponents;
 use construction::{
     try_component_quantization, try_component_sample_info, try_component_sampling,
@@ -29,20 +30,20 @@ pub(super) struct TypedI64HighBitPlan {
     num_levels: u8,
     max_bit_depth: u8,
     guard_bits: u8,
-    quant_params: Vec<(u16, u16)>,
-    component_step_sizes: Vec<Vec<QuantStepSize>>,
-    component_sample_info: Vec<EncodeComponentSampleInfo>,
+    step_sizes: Vec<(u16, u16)>,
+    component_step_sizes: Vec<Vec<ComputedStepSize>>,
+    component_sample_info: Vec<SampleFormat>,
     component_quantization_step_sizes: Vec<Vec<(u16, u16)>>,
     component_sampling: Vec<(u8, u8)>,
-    block_coding_mode: BlockCodingMode,
+    block_coding_mode: BlockCoder,
     cb_width: u32,
     cb_height: u32,
 }
 
 pub(super) struct TypedI64ExecutionPlan {
-    pub(super) params: EncodeParams,
-    pub(super) quant_params: Vec<(u16, u16)>,
-    pub(super) component_step_sizes: Vec<Vec<QuantStepSize>>,
+    pub(super) params: CodestreamHeaderValues,
+    pub(super) step_sizes: Vec<(u16, u16)>,
+    pub(super) component_step_sizes: Vec<Vec<ComputedStepSize>>,
     cb_width: u32,
     cb_height: u32,
 }
@@ -61,7 +62,7 @@ impl TypedI64HighBitPlan {
     pub(super) fn try_new(
         planes: &[EncodeTypedComponentPlane<'_>],
         options: &EncodeOptions,
-        num_levels: u8,
+        level_count: u8,
         retained_base_bytes: usize,
         session: &NativeEncodeSession<'_>,
     ) -> NativeEncodePipelineResult<Self> {
@@ -77,13 +78,13 @@ impl TypedI64HighBitPlan {
                 )
             })?;
         let guard_bits =
-            reversible_guard_bits_for_marker_limit(max_bit_depth, num_levels, options.guard_bits)
+            reversible_guard_bits_for_marker_limit(max_bit_depth, level_count, options.guard_bits)
                 .map_err(NativeEncodePipelineError::unsupported)?;
         let guard_delta = guard_bits.saturating_sub(options.guard_bits);
         let mut construction = PlanConstruction::new(session, retained_base_bytes);
         let mut step_sizes = try_step_sizes(
             max_bit_depth,
-            num_levels,
+            level_count,
             guard_bits,
             options,
             &mut construction,
@@ -91,7 +92,7 @@ impl TypedI64HighBitPlan {
         let component_sample_info = try_component_sample_info(planes, &mut construction)?;
         let mut component_step_sizes = try_component_step_sizes(
             &component_sample_info,
-            num_levels,
+            level_count,
             guard_bits,
             options,
             &mut construction,
@@ -123,22 +124,22 @@ impl TypedI64HighBitPlan {
                 )
             })?,
             max_base_bitplanes,
-            block_coding_mode(options),
+            block_coder_for(options),
         )?;
         let quant_params = try_quantization(&step_sizes, &mut construction)?;
         let component_quantization_step_sizes =
             try_component_quantization(&component_step_sizes, &mut construction)?;
         let component_sampling = try_component_sampling(planes, &mut construction)?;
         let plan = Self {
-            num_levels,
+            num_levels: level_count,
             max_bit_depth,
             guard_bits,
-            quant_params,
+            step_sizes: quant_params,
             component_step_sizes,
             component_sample_info,
             component_quantization_step_sizes,
             component_sampling,
-            block_coding_mode: block_coding_mode(options),
+            block_coding_mode: block_coder_for(options),
             cb_width: code_block_geometry.width,
             cb_height: code_block_geometry.height,
         };
@@ -167,17 +168,17 @@ impl TypedI64ExecutionPlan {
     ) -> I64SubbandEncodeSettings<'static> {
         subband_settings(
             self.params.guard_bits,
-            self.params.block_coding_mode,
+            self.params.block_coder,
             self.cb_width,
             self.cb_height,
             options,
         )
     }
 
-    pub(super) fn into_final_parts(self) -> (EncodeParams, Vec<(u16, u16)>) {
+    pub(super) fn into_final_parts(self) -> (CodestreamHeaderValues, Vec<(u16, u16)>) {
         let Self {
             params,
-            quant_params,
+            step_sizes: quant_params,
             component_step_sizes: _,
             cb_width: _,
             cb_height: _,
@@ -188,7 +189,7 @@ impl TypedI64ExecutionPlan {
 
 fn subband_settings(
     guard_bits: u8,
-    block_coding_mode: BlockCodingMode,
+    block_coding_mode: BlockCoder,
     cb_width: u32,
     cb_height: u32,
     options: &EncodeOptions,

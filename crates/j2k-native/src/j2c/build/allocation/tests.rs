@@ -4,14 +4,15 @@ use super::plan::{tag_tree_node_count, IdwtWorkspaceTracker};
 use super::reuse::{discard_stale_capacity, ReallocationBudget};
 use super::{
     charge_data_checked_integer_idwt, release_unused_roi_workspace, roi_workspace_bytes,
-    BuildWorkspace, DecompositionAllocationPlan, RecordCounts, Segment, DEFAULT_MAX_DECODE_BYTES,
+    BuildWorkspace, DecompositionAllocationPlan, RecordCounts, SegmentShareRecord,
+    DEFAULT_MAX_DECODE_BYTES,
 };
 use crate::error::{DecodeError, ValidationError};
-use crate::j2c::build::{Decomposition, SubBand, SubBandType};
-use crate::j2c::codestream::WaveletTransform;
-use crate::j2c::decode::{DecodeAllocationBudget, DecompositionStorage};
-use crate::j2c::rect::IntRect;
+use crate::j2c::build::{DecompositionLevelRecord, SubBandKind, SubBandRecord};
+use crate::j2c::codestream::Transformation;
+use crate::j2c::decode::{DecodeAllocationBudget, TileRecords};
 use crate::j2c::tag_tree::TagTree;
+use crate::tiles::Rect;
 use alloc::vec::Vec;
 use core::mem::size_of;
 
@@ -26,20 +27,20 @@ fn coefficient_plan(baseline: usize, coefficients: usize) -> DecompositionAlloca
 
 #[test]
 fn data_checked_integer_idwt_upgrades_the_planned_sample_width_once() {
-    let mut storage = DecompositionStorage {
+    let mut records = TileRecords {
         structural_workspace_bytes: 17,
         roi_idwt_charge_elements: 3,
-        ..DecompositionStorage::default()
+        ..TileRecords::default()
     };
-    charge_data_checked_integer_idwt(&mut storage).expect("add integer IDWT charge");
-    assert_eq!(storage.structural_workspace_bytes, 17 + 3 * 8);
-    charge_data_checked_integer_idwt(&mut storage).expect("already charged");
-    assert_eq!(storage.structural_workspace_bytes, 17 + 3 * 8);
+    charge_data_checked_integer_idwt(&mut records).expect("add integer IDWT charge");
+    assert_eq!(records.structural_workspace_bytes, 17 + 3 * 8);
+    charge_data_checked_integer_idwt(&mut records).expect("already charged");
+    assert_eq!(records.structural_workspace_bytes, 17 + 3 * 8);
 
-    storage.data_checked_integer_idwt_charged = false;
-    storage.structural_workspace_bytes = DEFAULT_MAX_DECODE_BYTES - 7;
-    storage.roi_idwt_charge_elements = 1;
-    let error = charge_data_checked_integer_idwt(&mut storage)
+    records.data_checked_integer_idwt_charged = false;
+    records.structural_workspace_bytes = DEFAULT_MAX_DECODE_BYTES - 7;
+    records.roi_idwt_charge_elements = 1;
+    let error = charge_data_checked_integer_idwt(&mut records)
         .expect_err("one integer workspace sample needs eight bytes");
     assert!(matches!(
         error,
@@ -49,26 +50,26 @@ fn data_checked_integer_idwt_upgrades_the_planned_sample_width_once() {
 
 #[test]
 fn logical_record_bytes_are_independent_of_the_decode_cap() {
-    let count = DEFAULT_MAX_DECODE_BYTES / size_of::<SubBand>() + 1;
+    let count = DEFAULT_MAX_DECODE_BYTES / size_of::<SubBandRecord>() + 1;
     let bytes = RecordCounts {
         sub_bands: count,
         ..RecordCounts::default()
     }
     .checked_bytes()
     .expect("record byte count fits usize");
-    assert_eq!(bytes, count * size_of::<SubBand>());
+    assert_eq!(bytes, count * size_of::<SubBandRecord>());
     assert!(bytes > DEFAULT_MAX_DECODE_BYTES);
 }
 
 #[test]
 fn metadata_plan_retains_logical_samples_without_allocating_pixel_storage() {
-    let mut storage = DecompositionStorage {
-        exact_integer_decode: true,
-        ..DecompositionStorage::default()
+    let mut records = TileRecords {
+        decodes_integers: true,
+        ..TileRecords::default()
     };
-    storage.coefficients.try_reserve_exact(8).unwrap();
-    storage.coefficients_i64.try_reserve_exact(8).unwrap();
-    let baseline = DEFAULT_MAX_DECODE_BYTES - size_of::<SubBand>();
+    records.coefficients_f32.try_reserve_exact(8).unwrap();
+    records.coefficients_i64.try_reserve_exact(8).unwrap();
+    let baseline = DEFAULT_MAX_DECODE_BYTES - size_of::<SubBandRecord>();
     let mut plan =
         DecompositionAllocationPlan::new(baseline, true, false, BuildWorkspace::MetadataOnly)
             .unwrap();
@@ -77,21 +78,21 @@ fn metadata_plan_retains_logical_samples_without_allocating_pixel_storage() {
     plan.add_component_coefficients(logical_samples).unwrap();
     plan.validate_minimum_live_workspace(0)
         .expect("metadata fits without pixel storage");
-    discard_stale_capacity(&mut storage, &plan);
-    super::reuse::reserve_decomposition_storage(&plan, &mut storage, baseline)
+    discard_stale_capacity(&mut records, &plan);
+    super::reuse::reserve_decomposition_storage(&plan, &mut records, baseline)
         .expect("only metadata is reserved");
-    plan.account_live_workspace(&storage, 0).unwrap();
+    plan.account_live_workspace(&records, 0).unwrap();
     assert_eq!(plan.coefficients, logical_samples);
     assert_eq!(plan.total_bytes, DEFAULT_MAX_DECODE_BYTES);
-    assert_eq!(storage.coefficients.capacity(), 0);
-    assert_eq!(storage.coefficients_i64.capacity(), 0);
-    assert_eq!(storage.sub_bands.capacity(), 1);
+    assert_eq!(records.coefficients_f32.capacity(), 0);
+    assert_eq!(records.coefficients_i64.capacity(), 0);
+    assert_eq!(records.sub_bands.capacity(), 1);
 }
 
 #[test]
 fn exact_region_coefficients_and_integer_windows_share_the_live_budget() {
     use crate::j2c::build::CoefficientLayout;
-    use crate::j2c::decode::OutputRegion;
+    use crate::j2c::decode::WantedOutput;
     use crate::{DecodeSettings, EncodeOptions, Image};
 
     let pixels: Vec<u8> = (0..128 * 128)
@@ -114,21 +115,21 @@ fn exact_region_coefficients_and_integer_windows_share_the_live_budget() {
     .unwrap();
     let image = Image::new(&bytes, &DecodeSettings::default()).unwrap();
     let tiles = crate::j2c::tile::parse(
-        &mut crate::reader::BitReader::new(image.codestream),
-        &image.header,
+        &mut crate::reader::BitCursor::new(image.tile_part_bytes),
+        &image.main_header,
         0,
     )
     .unwrap();
     let build = || {
-        let mut storage = DecompositionStorage {
-            exact_integer_decode: true,
-            ..DecompositionStorage::default()
+        let mut records = TileRecords {
+            decodes_integers: true,
+            ..TileRecords::default()
         };
         let selection = crate::j2c::build::select_region_precincts(
             &tiles[0],
-            &image.header,
-            &mut storage,
-            OutputRegion::from_tuple((59, 53, 7, 9)),
+            &image.main_header,
+            &mut records,
+            WantedOutput::from_tuple((59, 53, 7, 9)),
             0,
         )
         .unwrap();
@@ -137,7 +138,7 @@ fn exact_region_coefficients_and_integer_windows_share_the_live_budget() {
             .map_or(0, crate::j2c::build::PrecinctSelection::owned_bytes);
         crate::j2c::build::build(
             &tiles[0],
-            &mut storage,
+            &mut records,
             baseline,
             true,
             BuildWorkspace::DecodePixels {
@@ -147,12 +148,12 @@ fn exact_region_coefficients_and_integer_windows_share_the_live_budget() {
             selection.as_ref(),
         )
         .unwrap();
-        (storage, selection)
+        (records, selection)
     };
     let (mut storage, _selection) = build();
     assert_eq!(
         (
-            storage.coefficients.capacity(),
+            storage.coefficients_f32.capacity(),
             storage.coefficients_i64.capacity()
         ),
         (0, 0),
@@ -165,11 +166,11 @@ fn exact_region_coefficients_and_integer_windows_share_the_live_budget() {
         count > 0 && count < 128 * 128,
         "only ROI support windows are stored"
     );
-    assert_eq!(storage.coefficients.len(), count);
+    assert_eq!(storage.coefficients_f32.len(), count);
     let window_elements = crate::j2c::idwt::roi_idwt_peak_elements(&storage, 0).unwrap();
     assert!(window_elements > 0);
     let added = window_elements * size_of::<i64>()
-        + storage.coefficients.capacity() * size_of::<f32>()
+        + storage.coefficients_f32.capacity() * size_of::<f32>()
         + storage.coefficients_i64.capacity() * size_of::<i64>();
     assert_eq!(storage.structural_workspace_bytes - before, added);
     for extra in [0, 1] {
@@ -213,39 +214,39 @@ fn allocation_plan_tag_tree_count_matches_builder_for_edge_shapes() {
 
 #[test]
 fn same_size_second_tile_reuses_capacity_without_charging_a_second_owner() {
-    let mut storage = DecompositionStorage::default();
-    storage
-        .coefficients
+    let mut records = TileRecords::default();
+    records
+        .coefficients_f32
         .try_reserve_exact(2)
         .expect("small test capacity");
-    let target = storage.coefficients.capacity();
+    let target = records.coefficients_f32.capacity();
     let coefficient_bytes = target * size_of::<f32>();
     let baseline = DEFAULT_MAX_DECODE_BYTES - coefficient_bytes;
     let mut plan = coefficient_plan(baseline, target);
 
-    discard_stale_capacity(&mut storage, &plan);
-    assert_eq!(storage.coefficients.capacity(), target);
-    plan.account_live_workspace(&storage, 0)
+    discard_stale_capacity(&mut records, &plan);
+    assert_eq!(records.coefficients_f32.capacity(), target);
+    plan.account_live_workspace(&records, 0)
         .expect("same-size reuse fits exactly");
     assert_eq!(plan.total_bytes, DEFAULT_MAX_DECODE_BYTES);
 
     let mut reallocation =
-        ReallocationBudget::for_storage(&storage, baseline).expect("live baseline");
+        ReallocationBudget::for_storage(&records, baseline).expect("live baseline");
     reallocation
-        .reserve(&mut storage.coefficients, target)
+        .reserve(&mut records.coefficients_f32, target)
         .expect("same target is allocation-free");
-    assert_eq!(storage.coefficients.capacity(), target);
+    assert_eq!(records.coefficients_f32.capacity(), target);
 }
 
 #[test]
 fn stale_capacity_is_released_even_when_only_a_later_phase_would_need_the_space() {
-    let mut storage = DecompositionStorage::default();
-    storage
-        .coefficients
+    let mut records = TileRecords::default();
+    records
+        .coefficients_f32
         .try_reserve_exact(4)
         .expect("small test capacity");
-    storage
-        .segments
+    records
+        .segment_shares
         .try_reserve_exact(2)
         .expect("small segment capacity");
     let baseline = DEFAULT_MAX_DECODE_BYTES - 2 * size_of::<f32>();
@@ -253,29 +254,29 @@ fn stale_capacity_is_released_even_when_only_a_later_phase_would_need_the_space(
 
     // The logical build has room without consulting a failure fallback, but
     // keeping either stale owner would steal capacity from packet/decode work.
-    discard_stale_capacity(&mut storage, &plan);
-    assert_eq!(storage.coefficients.capacity(), 0);
-    assert_eq!(storage.segments.capacity(), 0);
-    plan.account_live_workspace(&storage, 0)
+    discard_stale_capacity(&mut records, &plan);
+    assert_eq!(records.coefficients_f32.capacity(), 0);
+    assert_eq!(records.segment_shares.capacity(), 0);
+    plan.account_live_workspace(&records, 0)
         .expect("logical request remains admissible");
 }
 
 #[test]
 fn retained_segment_capacity_is_added_once_outside_the_structural_total() {
-    let mut storage = DecompositionStorage::default();
-    storage
-        .segments
+    let mut records = TileRecords::default();
+    records
+        .segment_shares
         .try_reserve_exact(2)
         .expect("small test capacity");
-    let segment_bytes = storage.segments.capacity() * size_of::<Segment<'_>>();
+    let segment_bytes = records.segment_shares.capacity() * size_of::<SegmentShareRecord<'_>>();
     let baseline = DEFAULT_MAX_DECODE_BYTES - segment_bytes;
     let mut plan = coefficient_plan(baseline, 0);
 
-    plan.account_live_workspace(&storage, 0)
+    plan.account_live_workspace(&records, 0)
         .expect("segment capacity fits once");
     assert_eq!(plan.total_bytes, baseline);
-    storage.structural_workspace_bytes = plan.total_bytes;
-    DecodeAllocationBudget::for_storage(&storage)
+    records.structural_workspace_bytes = plan.total_bytes;
+    DecodeAllocationBudget::for_storage(&records)
         .expect("downstream adds the separate segment owner once");
 }
 
@@ -285,30 +286,30 @@ fn roi_release_restores_the_exact_reserved_boundary() {
     let decompositions = 3;
     let components = 2;
     let bytes = roi_workspace_bytes(sub_bands, decompositions, components).expect("ROI bytes");
-    let mut storage = DecompositionStorage::default();
-    let empty = IntRect::from_xywh(0, 0, 0, 0);
+    let mut records = TileRecords::default();
+    let empty = Rect::default();
     for _ in 0..sub_bands {
-        storage.sub_bands.push(SubBand {
-            sub_band_type: SubBandType::LowLow,
-            rect: empty,
+        records.sub_bands.push(SubBandRecord {
+            kind: SubBandKind::LL,
+            area: empty,
             precincts: 0..0,
             coefficients: 0..0,
-            storage_rect: empty,
+            stored_area: empty,
         });
     }
     for _ in 0..decompositions {
-        storage.decompositions.push(Decomposition {
+        records.decomposition_levels.push(DecompositionLevelRecord {
             sub_bands: [0; 3],
-            rect: empty,
+            combined_area: empty,
         });
     }
-    storage.structural_workspace_bytes = DEFAULT_MAX_DECODE_BYTES;
-    release_unused_roi_workspace(&mut storage, components).expect("planned ROI bytes were present");
+    records.structural_workspace_bytes = DEFAULT_MAX_DECODE_BYTES;
+    release_unused_roi_workspace(&mut records, components).expect("planned ROI bytes were present");
     assert_eq!(
-        storage.structural_workspace_bytes,
+        records.structural_workspace_bytes,
         DEFAULT_MAX_DECODE_BYTES - bytes
     );
-    let mut budget = DecodeAllocationBudget::from_live_bytes(storage.structural_workspace_bytes)
+    let mut budget = DecodeAllocationBudget::from_live_bytes(records.structural_workspace_bytes)
         .expect("released baseline");
     budget
         .include_elements::<u8>(bytes)
@@ -318,26 +319,26 @@ fn roi_release_restores_the_exact_reserved_boundary() {
 
 #[test]
 fn skipped_resolution_idwt_workspace_uses_padded_active_high_water() {
-    let ll = IntRect::from_xywh(0, 0, 2, 2);
+    let ll = Rect::with_size(0, 0, 2, 2);
     let rects = [
-        IntRect::from_xywh(0, 0, 4, 3),
-        IntRect::from_xywh(0, 0, 8, 5),
-        IntRect::from_xywh(0, 0, 16, 9),
+        Rect::with_size(0, 0, 4, 3),
+        Rect::with_size(0, 0, 8, 5),
+        Rect::with_size(0, 0, 16, 9),
     ];
 
-    let mut skipped_one = IdwtWorkspaceTracker::new(Some(2), WaveletTransform::Irreversible97);
+    let mut skipped_one = IdwtWorkspaceTracker::new(Some(2), Transformation::Irreversible97);
     for rect in rects {
         skipped_one.observe(rect);
     }
     assert_eq!(skipped_one.finish(ll).unwrap(), Some(54 + 20));
 
-    let mut full = IdwtWorkspaceTracker::new(Some(3), WaveletTransform::Irreversible97);
+    let mut full = IdwtWorkspaceTracker::new(Some(3), Transformation::Irreversible97);
     for rect in rects {
         full.observe(rect);
     }
     assert_eq!(full.finish(ll).unwrap(), Some(170 + 54));
 
-    let mut ll_only = IdwtWorkspaceTracker::new(Some(0), WaveletTransform::Irreversible97);
+    let mut ll_only = IdwtWorkspaceTracker::new(Some(0), Transformation::Irreversible97);
     for rect in rects {
         ll_only.observe(rect);
     }
@@ -384,7 +385,7 @@ const PAIRED_IDWT_IMAGES: [(u32, u32, u8, bool); 4] = [
 #[test]
 fn paired_idwt_levels_hold_no_more_than_the_plan_charges() {
     use crate::j2c::build::CoefficientLayout;
-    use crate::j2c::idwt::idwt_buffer_size;
+    use crate::j2c::idwt::level_buffer_sizes;
     use crate::{CpuDecodeParallelism, DecodeSettings, DecoderContext, Image};
 
     for (width, height, levels, reversible) in PAIRED_IDWT_IMAGES {
@@ -404,8 +405,8 @@ fn paired_idwt_levels_hold_no_more_than_the_plan_charges() {
                 .expect("pool");
             pool.install(|| {
                 let tiles = crate::j2c::tile::parse(
-                    &mut crate::reader::BitReader::new(image.codestream),
-                    &image.header,
+                    &mut crate::reader::BitCursor::new(image.tile_part_bytes),
+                    &image.main_header,
                     0,
                 )
                 .expect("parse tile");
@@ -422,12 +423,13 @@ fn paired_idwt_levels_hold_no_more_than_the_plan_charges() {
                     None,
                 )
                 .expect("plan");
-                let level_rects: Vec<IntRect> = tiles[0]
+                let level_rects: Vec<Rect> = tiles[0]
                     .component_tiles()
                     .next()
                     .expect("component tile")
+                    .expect("valid component")
                     .resolution_tiles()
-                    .map(|resolution| resolution.rect)
+                    .map(|resolution| resolution.area)
                     .collect();
                 let mut context = DecoderContext::default();
                 let paired = image
@@ -435,8 +437,8 @@ fn paired_idwt_levels_hold_no_more_than_the_plan_charges() {
                     .expect("paired decode")
                     .data;
                 assert_eq!(paired, serial, "{label}");
-                let tile_ctx = &context.tile_decode_context;
-                let held = tile_ctx.idwt_capacity_bytes().expect("IDWT bytes");
+                let workspace = &context.tile_decode_context;
+                let held = workspace.idwt_capacity_bytes().expect("IDWT bytes");
                 assert!(
                     held <= charged * size_of::<f32>(),
                     "{label}: the IDWT holds {held} bytes, the plan charged {}",
@@ -447,9 +449,9 @@ fn paired_idwt_levels_hold_no_more_than_the_plan_charges() {
                 let below_pair = usize::from(levels)
                     .checked_sub(2)
                     .filter(|&index| index > 0)
-                    .map_or(0, |index| idwt_buffer_size(level_rects[index]).unwrap().1);
+                    .map_or(0, |index| level_buffer_sizes(level_rects[index]).unwrap().1);
                 assert_eq!(
-                    tile_ctx.idwt_scratch_buffer.capacity(),
+                    workspace.wavelet_scratch.capacity(),
                     below_pair,
                     "{label}: ping-pong buffer"
                 );
@@ -471,8 +473,8 @@ fn paired_idwt_tile_fits_exactly_the_budget_it_is_charged() {
     let bytes = gray_noise_codestream(1024, 768, 4, false);
     let image = Image::new(&bytes, &DecodeSettings::default()).expect("parse fixture");
     let tiles = crate::j2c::tile::parse(
-        &mut crate::reader::BitReader::new(image.codestream),
-        &image.header,
+        &mut crate::reader::BitCursor::new(image.tile_part_bytes),
+        &image.main_header,
         0,
     )
     .expect("parse tile");
@@ -481,10 +483,10 @@ fn paired_idwt_tile_fits_exactly_the_budget_it_is_charged() {
         coefficient_layout: CoefficientLayout::Component,
     };
     let build = |baseline: usize, workspace| {
-        let mut storage = DecompositionStorage::default();
+        let mut records = TileRecords::default();
         let result =
-            crate::j2c::build::build(&tiles[0], &mut storage, baseline, false, workspace, None);
-        (result, storage)
+            crate::j2c::build::build(&tiles[0], &mut records, baseline, false, workspace, None);
+        (result, records)
     };
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(4)
@@ -506,7 +508,7 @@ fn paired_idwt_tile_fits_exactly_the_budget_it_is_charged() {
         );
         assert_eq!(
             (
-                storage.coefficients.capacity(),
+                storage.coefficients_f32.capacity(),
                 storage.code_blocks.capacity()
             ),
             (0, 0),
@@ -533,7 +535,7 @@ fn paired_idwt_tile_fits_exactly_the_budget_it_is_charged() {
 #[test]
 fn impossible_metadata_count_rejects_at_the_logical_preflight() {
     let mut plan = coefficient_plan(0, 0);
-    plan.layers = DEFAULT_MAX_DECODE_BYTES / size_of::<super::Layer>() + 1;
+    plan.layers = DEFAULT_MAX_DECODE_BYTES / size_of::<super::LayerRecord>() + 1;
     assert_eq!(
         plan.validate_minimum_live_workspace(0),
         Err(DecodeError::Validation(ValidationError::ImageTooLarge))
@@ -542,99 +544,99 @@ fn impossible_metadata_count_rejects_at_the_logical_preflight() {
 
 #[test]
 fn reusable_growth_drops_the_empty_old_buffer_at_the_transient_boundary() {
-    let mut storage = DecompositionStorage::default();
-    storage
-        .coefficients
+    let mut records = TileRecords::default();
+    records
+        .coefficients_f32
         .try_reserve_exact(1)
         .expect("small test capacity");
-    let target = storage.coefficients.capacity() + 1;
+    let target = records.coefficients_f32.capacity() + 1;
     let baseline = DEFAULT_MAX_DECODE_BYTES - target * size_of::<f32>();
     let mut reallocation =
-        ReallocationBudget::for_storage(&storage, baseline).expect("live baseline");
+        ReallocationBudget::for_storage(&records, baseline).expect("live baseline");
 
     reallocation
-        .reserve(&mut storage.coefficients, target)
+        .reserve(&mut records.coefficients_f32, target)
         .expect("dropping the empty old buffer makes the exact final target fit");
-    assert!(storage.coefficients.capacity() >= target);
+    assert!(records.coefficients_f32.capacity() >= target);
 }
 
 #[test]
 fn reusable_capacity_growth_rejects_a_logical_target_over_the_aggregate_cap() {
-    let mut storage = DecompositionStorage::default();
-    storage
-        .coefficients
+    let mut records = TileRecords::default();
+    records
+        .coefficients_f32
         .try_reserve_exact(1)
         .expect("small test capacity");
-    let coefficient_bytes = storage.coefficients.capacity() * size_of::<f32>();
+    let coefficient_bytes = records.coefficients_f32.capacity() * size_of::<f32>();
     let baseline = DEFAULT_MAX_DECODE_BYTES - coefficient_bytes;
     let mut reallocation =
-        ReallocationBudget::for_storage(&storage, baseline).expect("live baseline");
-    let target = storage.coefficients.capacity() + 1;
+        ReallocationBudget::for_storage(&records, baseline).expect("live baseline");
+    let target = records.coefficients_f32.capacity() + 1;
 
     assert_eq!(
-        reallocation.reserve(&mut storage.coefficients, target),
+        reallocation.reserve(&mut records.coefficients_f32, target),
         Err(DecodeError::Validation(ValidationError::ImageTooLarge))
     );
 }
 
 #[test]
 fn zeroed_growth_releases_the_old_buffer_before_taking_the_new_one() {
-    let mut storage = DecompositionStorage::default();
-    storage.coefficients.push(9.0);
-    let old_bytes = storage.coefficients.capacity() * size_of::<f32>();
-    let target = storage.coefficients.capacity() + 1;
+    let mut records = TileRecords::default();
+    records.coefficients_f32.push(9.0);
+    let old_bytes = records.coefficients_f32.capacity() * size_of::<f32>();
+    let target = records.coefficients_f32.capacity() + 1;
     // Room for the new buffer only once the old one is gone.
     let baseline = DEFAULT_MAX_DECODE_BYTES - target * size_of::<f32>();
     let mut reallocation =
-        ReallocationBudget::for_storage(&storage, baseline).expect("live baseline");
+        ReallocationBudget::for_storage(&records, baseline).expect("live baseline");
     assert_eq!(reallocation.live_bytes(), baseline + old_bytes);
 
     reallocation
-        .reserve_zeroed(&mut storage.coefficients, target)
+        .reserve_zeroed(&mut records.coefficients_f32, target)
         .expect("the old buffer is released first");
-    assert_eq!(storage.coefficients, vec![0.0; target]);
+    assert_eq!(records.coefficients_f32, vec![0.0; target]);
     assert_eq!(
         reallocation.live_bytes(),
-        baseline + storage.coefficients.capacity() * size_of::<f32>()
+        baseline + records.coefficients_f32.capacity() * size_of::<f32>()
     );
 }
 
 #[test]
 fn zeroed_reuse_keeps_the_allocation_and_none_of_its_samples() {
-    let mut storage = DecompositionStorage::default();
-    storage.coefficients.extend([5.0_f32; 8]);
-    let capacity = storage.coefficients.capacity();
+    let mut records = TileRecords::default();
+    records.coefficients_f32.extend([5.0_f32; 8]);
+    let capacity = records.coefficients_f32.capacity();
     let baseline = DEFAULT_MAX_DECODE_BYTES - capacity * size_of::<f32>();
     let mut reallocation =
-        ReallocationBudget::for_storage(&storage, baseline).expect("live baseline");
+        ReallocationBudget::for_storage(&records, baseline).expect("live baseline");
 
     reallocation
-        .reserve_zeroed(&mut storage.coefficients, 6)
+        .reserve_zeroed(&mut records.coefficients_f32, 6)
         .expect("the retained allocation has room");
-    crate::try_zero_fill_decode_elements(&mut storage.coefficients, 6).expect("zero fill");
-    assert_eq!(storage.coefficients.capacity(), capacity);
-    assert_eq!(storage.coefficients, vec![0.0; 6]);
+    crate::try_zero_fill_decode_elements(&mut records.coefficients_f32, 6).expect("zero fill");
+    assert_eq!(records.coefficients_f32.capacity(), capacity);
+    assert_eq!(records.coefficients_f32, vec![0.0; 6]);
     assert_eq!(reallocation.live_bytes(), DEFAULT_MAX_DECODE_BYTES);
 }
 
 #[test]
 fn zeroed_growth_rejects_a_target_over_the_aggregate_cap() {
-    let mut storage = DecompositionStorage::default();
-    storage
-        .coefficients
+    let mut records = TileRecords::default();
+    records
+        .coefficients_f32
         .try_reserve_exact(1)
         .expect("small test capacity");
-    let coefficient_bytes = storage.coefficients.capacity() * size_of::<f32>();
+    let coefficient_bytes = records.coefficients_f32.capacity() * size_of::<f32>();
     let baseline = DEFAULT_MAX_DECODE_BYTES - coefficient_bytes;
     let mut reallocation =
-        ReallocationBudget::for_storage(&storage, baseline).expect("live baseline");
-    let target = storage.coefficients.capacity() + 1;
+        ReallocationBudget::for_storage(&records, baseline).expect("live baseline");
+    let target = records.coefficients_f32.capacity() + 1;
 
     assert_eq!(
-        reallocation.reserve_zeroed(&mut storage.coefficients, target),
+        reallocation.reserve_zeroed(&mut records.coefficients_f32, target),
         Err(DecodeError::Validation(ValidationError::ImageTooLarge))
     );
-    assert_eq!(storage.coefficients.capacity(), 0);
+    assert_eq!(records.coefficients_f32.capacity(), 0);
 }
 
 #[test]
@@ -691,25 +693,30 @@ fn region_decode_scratch_preserves_the_allocation_boundary() {
         .windows(2)
         .position(|w| w == [0xff, 0x52])
         .expect("COD");
+    // Position-major orders also keep a place in every component and
+    // resolution. Give the RLCP control the same remaining budget.
+    let order_bytes = |order| {
+        let mut bytes = control.clone();
+        bytes[cod + 5] = order;
+        let image = Image::new(&bytes, &DecodeSettings::default()).expect("parse fixture");
+        let tiles = crate::j2c::tile::parse(
+            &mut crate::reader::BitCursor::new(image.tile_part_bytes),
+            &image.main_header,
+            0,
+        )
+        .expect("parse tile");
+        crate::j2c::progression::PacketPlan::new(&tiles[0], 0)
+            .expect("packet order")
+            .owned_bytes()
+    };
     for order in [2, 3, 4] {
         let mut bytes = control.clone();
         // Every packet is empty, so the payload is valid in all orders.
         bytes[cod + 5] = order;
-        // Position-major orders also retain their sorted precinct positions
-        // while parsing. Give the RLCP control the same remaining budget.
-        let image = Image::new(&bytes, &DecodeSettings::default()).expect("parse fixture");
-        let tiles = crate::j2c::tile::parse(
-            &mut crate::reader::BitReader::new(image.codestream),
-            &image.header,
-            0,
-        )
-        .expect("parse tile");
-        let iterator_bytes = crate::j2c::progression::progression_iterator(&tiles[0], 0)
-            .expect("position iterator")
-            .owned_bytes();
+        let extra_bytes = order_bytes(order) - order_bytes(control[cod + 5]);
         for baseline in [accepted - 1, accepted, rejected] {
             assert_eq!(
-                decode(&bytes, baseline - iterator_bytes),
+                decode(&bytes, baseline - extra_bytes),
                 decode(&control, baseline),
                 "order={order}, baseline={baseline}"
             );
@@ -722,21 +729,21 @@ fn region_decode_scratch_preserves_the_allocation_boundary() {
 /// range it can't hold rather than truncating it.
 #[test]
 fn layer_records_keep_their_segment_ranges() {
-    use crate::j2c::build::Layer;
+    use crate::j2c::build::LayerRecord;
 
-    assert_eq!(size_of::<Layer>(), 8);
-    assert_eq!(Layer::UNREAD.segments(), None);
+    assert_eq!(size_of::<LayerRecord>(), 8);
+    assert_eq!(LayerRecord::UNREAD.segment_shares(), None);
     for range in [0..0, 0..3, 7..7, 41..48] {
-        let layer = Layer::with_segments(range.clone()).expect("range fits");
-        assert_eq!(layer.segments(), Some(range));
+        let layer = LayerRecord::with_segments(range.clone()).expect("range fits");
+        assert_eq!(layer.segment_shares(), Some(range));
     }
     let last = u32::MAX as usize;
     assert_eq!(
-        Layer::with_segments(last - 2..last - 1).and_then(Layer::segments),
+        LayerRecord::with_segments(last - 2..last - 1).and_then(LayerRecord::segment_shares),
         Some(last - 2..last - 1)
     );
-    assert!(Layer::with_segments(last..last + 1).is_none());
-    assert!(Layer::with_segments(0..last).is_none());
+    assert!(LayerRecord::with_segments(last..last + 1).is_none());
+    assert!(LayerRecord::with_segments(0..last).is_none());
     let start = core::hint::black_box(5);
-    assert!(Layer::with_segments(start..start - 2).is_none());
+    assert!(LayerRecord::with_segments(start..start - 2).is_none());
 }

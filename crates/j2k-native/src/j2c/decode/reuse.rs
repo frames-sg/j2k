@@ -5,9 +5,10 @@
 use alloc::vec::Vec;
 use core::mem::size_of;
 
-use super::{ComponentData, DecoderContext, Header, Tile, TileDecodeContext};
+use super::{DecodedComponentPlane, DecoderContext, MainHeader, TileToDecode, TileWorkspace};
 use crate::error::{DecodeError, DecodingError, Result, ValidationError};
-use crate::math::{SimdBuffer, SIMD_WIDTH};
+use crate::math::{PaddedSamples, SIMD_WIDTH};
+use crate::measures::SampleFormat;
 use crate::{
     checked_decode_sample_count, try_reserve_decode_elements, try_resize_decode_elements,
     DEFAULT_MAX_DECODE_BYTES,
@@ -182,15 +183,15 @@ impl DecoderContext<'_> {
 
     pub(super) fn reset(
         &mut self,
-        header: &Header<'_>,
-        initial_tile: &Tile<'_>,
+        main_header: &MainHeader<'_>,
+        initial_tile: &TileToDecode<'_>,
         retained_baseline_bytes: usize,
         retained_channel_bytes: usize,
         store_backend: bool,
         last_idwt_level_padding: Option<(u32, u32)>,
     ) -> Result<usize> {
         let retained_decode_baseline = self.tile_decode_context.reset(
-            header,
+            main_header,
             initial_tile,
             retained_baseline_bytes,
             retained_channel_bytes,
@@ -209,7 +210,7 @@ impl DecoderContext<'_> {
     }
 }
 
-impl TileDecodeContext {
+impl TileWorkspace {
     /// The decode budget the component planes are charged against.
     pub(super) fn planes_budget(&self) -> usize {
         #[cfg(test)]
@@ -222,11 +223,11 @@ impl TileDecodeContext {
     }
 
     pub(crate) fn retained_channel_bytes(&self) -> Result<usize> {
-        retained_channel_bytes_with_cap(&self.channel_data, DEFAULT_MAX_DECODE_BYTES)
+        retained_channel_bytes_with_cap(&self.component_planes, DEFAULT_MAX_DECODE_BYTES)
     }
 
     pub(super) fn release_channel_allocations(&mut self) {
-        self.channel_data = Vec::new();
+        self.component_planes = Vec::new();
     }
 
     /// Planes reset without zeroing must have been written in full by
@@ -245,8 +246,8 @@ impl TileDecodeContext {
     /// straight into the plane.
     fn reset(
         &mut self,
-        header: &Header<'_>,
-        initial_tile: &Tile<'_>,
+        main_header: &MainHeader<'_>,
+        initial_tile: &TileToDecode<'_>,
         retained_baseline_bytes: usize,
         retained_channel_bytes: usize,
         store_backend: bool,
@@ -255,12 +256,12 @@ impl TileDecodeContext {
         self.debug_counters = super::DecodeDebugCounters::default();
         self.last_idwt_level_padding = last_idwt_level_padding;
 
-        let (output_width, output_height) = self.output_region.map_or(
+        let (output_width, output_height) = self.wanted_output.map_or(
             (
-                header.size_data.image_width(),
-                header.size_data.image_height(),
+                main_header.grid.output_size().width,
+                main_header.grid.output_size().height,
             ),
-            super::OutputRegion::dimensions,
+            super::WantedOutput::dimensions,
         );
         // A decode that streams its rows to a sink keeps no planes.
         let sample_count = if self.stream_rows {
@@ -273,18 +274,18 @@ impl TileDecodeContext {
             None => sample_count,
         };
         let exact_integer_decode = initial_tile
-            .component_infos
+            .components
             .iter()
-            .any(super::ComponentInfo::requires_exact_integer_decode);
+            .any(super::ComponentParameters::needs_integer_decoding);
         let store_overwrites_planes = store_overwrites_every_plane_sample(
-            header,
-            self.output_region.is_none(),
+            main_header,
+            self.wanted_output.is_none(),
             exact_integer_decode,
             store_backend,
         );
         self.unzeroed_plane_samples = if store_overwrites_planes {
             sample_count
-                .checked_mul(initial_tile.component_infos.len())
+                .checked_mul(initial_tile.components.len())
                 .ok_or(ValidationError::ImageTooLarge)?
         } else {
             0
@@ -295,12 +296,14 @@ impl TileDecodeContext {
         // now would only be freed unused: leave it to that move, or to
         // `prepare_deferred_plane`.
         let defer_last_plane = store_overwrites_planes
-            && header.size_data.num_x_tiles() == 1
-            && header.size_data.num_y_tiles() == 1
-            && ((self.defer_mct && initial_tile.mct && initial_tile.component_infos.len() == 3)
+            && main_header.grid.tiles_across() == 1
+            && main_header.grid.tiles_down() == 1
+            && ((self.defer_mct
+                && initial_tile.multiple_component_transformation
+                && initial_tile.components.len() == 3)
                 || (self.defer_native_last_level
-                    && !initial_tile.mct
-                    && initial_tile.component_infos.len() == 1));
+                    && !initial_tile.multiple_component_transformation
+                    && initial_tile.components.len() == 1));
 
         let actual_retained = self.retained_channel_bytes()?;
         if actual_retained != retained_channel_bytes {
@@ -312,8 +315,8 @@ impl TileDecodeContext {
         let cap = self.planes_budget();
         let mut budget = ContextCapacityBudget::with_cap(retained_baseline_bytes, cap)?;
         let reused = reset_channel_data(
-            &mut self.channel_data,
-            &initial_tile.component_infos,
+            &mut self.component_planes,
+            &initial_tile.components,
             (sample_count, capacity_samples),
             exact_integer_decode,
             (store_overwrites_planes, defer_last_plane),
@@ -325,8 +328,8 @@ impl TileDecodeContext {
                 self.release_channel_allocations();
                 let mut fresh_budget = ContextCapacityBudget::with_cap(fresh_baseline, cap)?;
                 let deferred = reset_channel_data(
-                    &mut self.channel_data,
-                    &initial_tile.component_infos,
+                    &mut self.component_planes,
+                    &initial_tile.components,
                     (sample_count, capacity_samples),
                     exact_integer_decode,
                     (store_overwrites_planes, defer_last_plane),
@@ -347,10 +350,10 @@ impl TileDecodeContext {
             return Ok(());
         };
         let component = self
-            .channel_data
+            .component_planes
             .last_mut()
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-        component.container = SimdBuffer::try_zeros_with_capacity(samples, samples)
+        component.samples_f32 = PaddedSamples::try_zeros_with_capacity(samples, samples)
             .map_err(|_| DecodingError::HostAllocationFailed)?;
         Ok(())
     }
@@ -364,7 +367,7 @@ impl TileDecodeContext {
 /// reduction with odd image offsets and mixed subsampling leave edge samples
 /// unwritten, so those keep the zero initialization.
 fn store_overwrites_every_plane_sample(
-    header: &Header<'_>,
+    main_header: &MainHeader<'_>,
     full_image: bool,
     exact_integer_decode: bool,
     store_backend: bool,
@@ -372,12 +375,12 @@ fn store_overwrites_every_plane_sample(
     full_image
         && !exact_integer_decode
         && !store_backend
-        && header.skipped_resolution_levels == 0
-        && header
-            .size_data
-            .component_sizes
+        && main_header.omitted_resolutions == 0
+        && main_header
+            .grid
+            .components
             .iter()
-            .all(|size| size.horizontal_resolution == 1 && size.vertical_resolution == 1)
+            .all(|size| size.separation_x.get() == 1 && size.separation_y.get() == 1)
 }
 
 /// Prepare one plane of `sample_count` samples per component, whose
@@ -385,23 +388,24 @@ fn store_overwrites_every_plane_sample(
 /// unless `store_overwrites_planes`. With `defer_last_plane`, a last plane
 /// that needs a fresh allocation is only charged; returns whether it was.
 fn reset_channel_data(
-    components: &mut Vec<ComponentData>,
-    component_infos: &[super::ComponentInfo],
+    components: &mut Vec<DecodedComponentPlane>,
+    component_list: &[super::ComponentParameters],
     (sample_count, capacity_samples): (usize, usize),
     exact_integer_decode: bool,
     (store_overwrites_planes, defer_last_plane): (bool, bool),
     budget: &mut ContextCapacityBudget,
 ) -> Result<bool> {
-    let component_count = component_infos.len();
+    let component_count = component_list.len();
     if components.capacity() < component_count {
         let released = retained_channel_bytes_with_cap(components, DEFAULT_MAX_DECODE_BYTES)?;
         *components = Vec::new();
         budget.release_bytes(released)?;
-        budget.include_elements::<ComponentData>(component_count)?;
+        budget.include_elements::<DecodedComponentPlane>(component_count)?;
         try_reserve_decode_elements(components, component_count)?;
-        if let Err(error) =
-            budget.include_capacity_overage::<ComponentData>(component_count, components.capacity())
-        {
+        if let Err(error) = budget.include_capacity_overage::<DecodedComponentPlane>(
+            component_count,
+            components.capacity(),
+        ) {
             *components = Vec::new();
             return Err(error);
         }
@@ -413,12 +417,14 @@ fn reset_channel_data(
     }
 
     while components.len() < component_count {
-        let info = &component_infos[components.len()];
-        components.push(ComponentData {
-            container: SimdBuffer::empty(),
-            integer_container: None,
-            bit_depth: info.size_info.precision,
-            signed: info.size_info.signed,
+        let info = &component_list[components.len()];
+        components.push(DecodedComponentPlane {
+            samples_f32: PaddedSamples::empty(),
+            samples_i64: None,
+            sample_format: SampleFormat {
+                bits: info.siz.depth.bits,
+                signed: info.siz.depth.signed,
+            },
         });
     }
 
@@ -428,7 +434,7 @@ fn reset_channel_data(
         // image should not discard otherwise reusable component allocations
         // merely because soon-to-be-released i64 capacity occupied the cap.
         for component in components.iter_mut() {
-            if let Some(values) = component.integer_container.take() {
+            if let Some(values) = component.samples_i64.take() {
                 budget.release_elements::<i64>(values.capacity())?;
             }
         }
@@ -436,7 +442,7 @@ fn reset_channel_data(
 
     let mut deferred = false;
     let last = component_count.saturating_sub(1);
-    for (idx, (component, info)) in components.iter_mut().zip(component_infos).enumerate() {
+    for (idx, (component, info)) in components.iter_mut().zip(component_list).enumerate() {
         deferred |= reset_simd_samples(
             component,
             sample_count,
@@ -448,8 +454,8 @@ fn reset_channel_data(
         if exact_integer_decode {
             reset_integer_samples(component, sample_count, budget)?;
         }
-        component.bit_depth = info.size_info.precision;
-        component.signed = info.size_info.signed;
+        component.sample_format.bits = info.siz.depth.bits;
+        component.sample_format.signed = info.siz.depth.signed;
     }
     Ok(deferred)
 }
@@ -459,45 +465,46 @@ fn reset_channel_data(
 /// `defer`, a plane that needs a fresh allocation is charged but left empty;
 /// returns whether it was.
 fn reset_simd_samples(
-    component: &mut ComponentData,
+    component: &mut DecodedComponentPlane,
     sample_count: usize,
     capacity_samples: usize,
     store_overwrites_planes: bool,
     defer: bool,
     budget: &mut ContextCapacityBudget,
 ) -> Result<bool> {
-    let planned_capacity = SimdBuffer::<SIMD_WIDTH>::padded_len(capacity_samples.max(sample_count))
-        .ok_or(ValidationError::ImageTooLarge)?;
-    if component.container.capacity() >= planned_capacity {
+    let planned_capacity =
+        PaddedSamples::<SIMD_WIDTH>::padded_len(capacity_samples.max(sample_count))
+            .ok_or(ValidationError::ImageTooLarge)?;
+    if component.samples_f32.capacity() >= planned_capacity {
         let reset = if store_overwrites_planes {
-            component.container.try_reset_for_overwrite(sample_count)
+            component.samples_f32.try_reset_for_overwrite(sample_count)
         } else {
-            component.container.try_reset_zeros(sample_count)
+            component.samples_f32.try_reset_zeros(sample_count)
         };
         reset.map_err(|_| DecodingError::HostAllocationFailed)?;
         return Ok(false);
     }
 
-    let released_capacity = component.container.capacity();
-    component.container = SimdBuffer::empty();
+    let released_capacity = component.samples_f32.capacity();
+    component.samples_f32 = PaddedSamples::empty();
     budget.release_elements::<f32>(released_capacity)?;
     budget.include_elements::<f32>(planned_capacity)?;
     if defer {
         return Ok(true);
     }
-    let prepared = SimdBuffer::try_zeros_with_capacity(sample_count, capacity_samples)
+    let prepared = PaddedSamples::try_zeros_with_capacity(sample_count, capacity_samples)
         .map_err(|_| DecodingError::HostAllocationFailed)?;
     budget.include_capacity_overage::<f32>(planned_capacity, prepared.capacity())?;
-    component.container = prepared;
+    component.samples_f32 = prepared;
     Ok(false)
 }
 
 fn reset_integer_samples(
-    component: &mut ComponentData,
+    component: &mut DecodedComponentPlane,
     sample_count: usize,
     budget: &mut ContextCapacityBudget,
 ) -> Result<()> {
-    if let Some(values) = component.integer_container.as_mut() {
+    if let Some(values) = component.samples_i64.as_mut() {
         if values.capacity() >= sample_count {
             try_resize_decode_elements(values, sample_count, 0_i64)?;
             values.fill(0);
@@ -505,41 +512,41 @@ fn reset_integer_samples(
         }
     }
 
-    if let Some(values) = component.integer_container.take() {
+    if let Some(values) = component.samples_i64.take() {
         budget.release_elements::<i64>(values.capacity())?;
     }
     budget.include_elements::<i64>(sample_count)?;
     let mut values = Vec::new();
     try_resize_decode_elements(&mut values, sample_count, 0_i64)?;
     budget.include_capacity_overage::<i64>(sample_count, values.capacity())?;
-    component.integer_container = Some(values);
+    component.samples_i64 = Some(values);
     Ok(())
 }
 
-fn retained_channel_bytes_with_cap(components: &Vec<ComponentData>, cap: usize) -> Result<usize> {
+fn retained_channel_bytes_with_cap(
+    components: &Vec<DecodedComponentPlane>,
+    cap: usize,
+) -> Result<usize> {
     let mut budget = ContextCapacityBudget::with_cap(0, cap)?;
-    budget.include_elements::<ComponentData>(components.capacity())?;
+    budget.include_elements::<DecodedComponentPlane>(components.capacity())?;
     for component in components {
         budget.include_bytes(component_nested_bytes(component)?)?;
     }
     Ok(budget.bytes())
 }
 
-fn component_nested_bytes(component: &ComponentData) -> Result<usize> {
+fn component_nested_bytes(component: &DecodedComponentPlane) -> Result<usize> {
     let float_bytes = component
-        .container
+        .samples_f32
         .capacity()
         .checked_mul(size_of::<f32>())
         .ok_or_else(allocation_overflow)?;
-    let integer_bytes = component
-        .integer_container
-        .as_ref()
-        .map_or(Ok(0), |values| {
-            values
-                .capacity()
-                .checked_mul(size_of::<i64>())
-                .ok_or_else(allocation_overflow)
-        })?;
+    let integer_bytes = component.samples_i64.as_ref().map_or(Ok(0), |values| {
+        values
+            .capacity()
+            .checked_mul(size_of::<i64>())
+            .ok_or_else(allocation_overflow)
+    })?;
     float_bytes
         .checked_add(integer_bytes)
         .ok_or_else(allocation_overflow)
@@ -651,17 +658,18 @@ mod ownership_tests;
 mod tests {
     use super::{
         checked_combined_context_bytes, reset_integer_samples, reset_simd_samples,
-        ContextCapacityBudget, TileDecodeContext,
+        ContextCapacityBudget, TileWorkspace,
     };
     use crate::error::{DecodeError, DecodingError};
-    use crate::j2c::ComponentData;
-    use crate::math::{SimdBuffer, SIMD_WIDTH};
+    use crate::j2c::DecodedComponentPlane;
+    use crate::math::{PaddedSamples, SIMD_WIDTH};
+    use crate::measures::SampleFormat;
     use alloc::{vec, vec::Vec};
     use core::mem::size_of;
 
     #[test]
     fn planes_left_unzeroed_must_be_stored_in_full() {
-        let mut context = TileDecodeContext::default();
+        let mut context = TileWorkspace::default();
         context
             .ensure_unzeroed_planes_overwritten()
             .expect("zeroed planes need no full store");
@@ -704,7 +712,7 @@ mod tests {
         let mut context = super::DecoderContext::default();
         context
             .tile_decode_context
-            .idwt_scratch_buffer
+            .wavelet_scratch
             .try_reserve_exact(8)
             .expect("reserve deterministic retained scratch");
         let scratch_bytes = context
@@ -786,7 +794,7 @@ mod tests {
         let mut context = super::DecoderContext::default();
         context
             .tile_decode_context
-            .idwt_scratch_buffer
+            .wavelet_scratch
             .try_reserve_exact(8)
             .expect("reserve deterministic retained scratch");
         let scratch_bytes = context
@@ -826,16 +834,18 @@ mod tests {
     fn reused_sample_owners_keep_addresses_and_clear_stale_values() {
         let mut integers = Vec::with_capacity(24);
         integers.resize(17, 19_i64);
-        let mut component = ComponentData {
-            container: SimdBuffer::<SIMD_WIDTH>::new(vec![7.0; 17]),
-            integer_container: Some(integers),
-            bit_depth: 29,
-            signed: false,
+        let mut component = DecodedComponentPlane {
+            samples_f32: PaddedSamples::<SIMD_WIDTH>::new(vec![7.0; 17]),
+            samples_i64: Some(integers),
+            sample_format: SampleFormat {
+                bits: 29,
+                signed: false,
+            },
         };
-        let sample_ptr = component.container.as_ptr();
-        let sample_capacity = component.container.capacity();
+        let sample_ptr = component.samples_f32.as_ptr();
+        let sample_capacity = component.samples_f32.capacity();
         let (integer_ptr, integer_capacity) = component
-            .integer_container
+            .samples_i64
             .as_ref()
             .map(|values| (values.as_ptr(), values.capacity()))
             .expect("integer owner");
@@ -847,18 +857,18 @@ mod tests {
             .expect("reuse SIMD owner");
         reset_integer_samples(&mut component, 3, &mut budget).expect("reuse integer owner");
 
-        assert_eq!(component.container.as_ptr(), sample_ptr);
-        assert_eq!(component.container.capacity(), sample_capacity);
-        assert_eq!(component.container.truncated(), [0.0; 3]);
-        let integers = component.integer_container.as_ref().expect("integer owner");
+        assert_eq!(component.samples_f32.as_ptr(), sample_ptr);
+        assert_eq!(component.samples_f32.capacity(), sample_capacity);
+        assert_eq!(component.samples_f32.without_padding(), [0.0; 3]);
+        let integers = component.samples_i64.as_ref().expect("integer owner");
         assert_eq!(integers.as_ptr(), integer_ptr);
         assert_eq!(integers.capacity(), integer_capacity);
         assert_eq!(integers, &[0_i64; 3]);
         assert_eq!(budget.bytes(), owner_bytes);
 
-        component.container.fill(23.0);
+        component.samples_f32.fill(23.0);
         component
-            .integer_container
+            .samples_i64
             .as_mut()
             .expect("integer owner")
             .fill(29);
@@ -866,9 +876,9 @@ mod tests {
             .expect("regrow SIMD owner");
         reset_integer_samples(&mut component, 17, &mut budget).expect("regrow integer owner");
 
-        assert_eq!(component.container.as_ptr(), sample_ptr);
-        assert!(component.container.iter().all(|sample| *sample == 0.0));
-        let integers = component.integer_container.as_ref().expect("integer owner");
+        assert_eq!(component.samples_f32.as_ptr(), sample_ptr);
+        assert!(component.samples_f32.iter().all(|sample| *sample == 0.0));
+        let integers = component.samples_i64.as_ref().expect("integer owner");
         assert_eq!(integers.as_ptr(), integer_ptr);
         assert_eq!(integers, &[0_i64; 17]);
         assert_eq!(budget.bytes(), owner_bytes);

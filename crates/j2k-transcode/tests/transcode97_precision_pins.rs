@@ -16,7 +16,8 @@
 //! output of `c25a226b`. The integer forward DCT re-encoded the other seven
 //! synthetic fixtures; their `F64` pins come from the same binary64 path on
 //! the new bytes. The two-layer pins at both settings were redone when
-//! the HT encoder's refinement passes were fixed.
+//! the HT encoder's refinement passes were fixed, and five of them again when
+//! refinement data stopped ending with 0xFF.
 
 use j2k_transcode::{
     jpeg_to_htj2k, jpeg_to_htj2k_batch, JpegTileBatchInput, JpegToHtj2kError, TranscodePrecision,
@@ -73,23 +74,23 @@ const PINS: [Pin; 60] = [
     pin("conformance_grayscale_8x8", "default", (143, 0xc6d6_a1d5_ce6f_650f), (143, 0xc6d6_a1d5_ce6f_650f)),
     pin("conformance_grayscale_8x8", "levels3_cb32x16", (153, 0x3b3d_99b5_2c69_1b49), (153, 0x3b3d_99b5_2c69_1b49)),
     pin("conformance_grayscale_8x8", "levels5_scale1", (157, 0x5cd2_7a5e_4483_0984), (157, 0x5cd2_7a5e_4483_0984)),
-    pin("conformance_grayscale_8x8", "levels2_layers2", (149, 0xb491_78a6_ad8c_35a8), (149, 0xb491_78a6_ad8c_35a8)),
+    pin("conformance_grayscale_8x8", "levels2_layers2", (150, 0xab63_e211_7fd4_fc60), (150, 0xab63_e211_7fd4_fc60)),
     pin("conformance_444_8x8", "default", (254, 0x3e14_98f5_3e6a_277b), (254, 0x3e14_98f5_3e6a_277b)),
     pin("conformance_444_8x8", "levels3_cb32x16", (316, 0xa9d8_bc23_3f41_ec8d), (316, 0xa9d8_bc23_3f41_ec8d)),
     pin("conformance_444_8x8", "levels5_scale1", (344, 0x4b86_dda3_b93b_3e45), (344, 0x4b86_dda3_b93b_3e45)),
-    pin("conformance_444_8x8", "levels2_layers2", (283, 0xa42d_03c1_a500_c1df), (283, 0xa42d_03c1_a500_c1df)),
+    pin("conformance_444_8x8", "levels2_layers2", (285, 0x1866_885b_58b4_8f46), (285, 0x1866_885b_58b4_8f46)),
     pin("conformance_422_16x8", "default", (283, 0x6550_9d3a_d9ae_bfdf), (283, 0x6550_9d3a_d9ae_bfdf)),
     pin("conformance_422_16x8", "levels3_cb32x16", (337, 0x2232_7423_0b6d_40e1), (337, 0x2232_7423_0b6d_40e1)),
     pin("conformance_422_16x8", "levels5_scale1", (371, 0xf184_6665_f2ae_9afb), (371, 0xf184_6665_f2ae_9afb)),
-    pin("conformance_422_16x8", "levels2_layers2", (295, 0x7d59_a180_4374_a22b), (295, 0x7d59_a180_4374_a22b)),
+    pin("conformance_422_16x8", "levels2_layers2", (297, 0xf969_c4e9_da8e_e67f), (297, 0xf969_c4e9_da8e_e67f)),
     pin("conformance_420_16x16", "default", (315, 0x9194_c8a3_063e_0ccf), (315, 0x9194_c8a3_063e_0ccf)),
     pin("conformance_420_16x16", "levels3_cb32x16", (340, 0x160b_be94_be59_970c), (340, 0x160b_be94_be59_970c)),
     pin("conformance_420_16x16", "levels5_scale1", (391, 0x2ddc_3bc7_5f2b_2e79), (391, 0x2ddc_3bc7_5f2b_2e79)),
-    pin("conformance_420_16x16", "levels2_layers2", (316, 0xe4e8_142c_b197_0be7), (316, 0xe4e8_142c_b197_0be7)),
+    pin("conformance_420_16x16", "levels2_layers2", (317, 0xe27d_6b0c_75b0_9fe4), (317, 0xe27d_6b0c_75b0_9fe4)),
     pin("conformance_420_restart_32x16", "default", (449, 0x007e_dcc5_917a_69df), (449, 0x007e_dcc5_917a_69df)),
     pin("conformance_420_restart_32x16", "levels3_cb32x16", (412, 0xa6fb_7b99_3d09_9718), (412, 0xa6fb_7b99_3d09_9718)),
     pin("conformance_420_restart_32x16", "levels5_scale1", (506, 0x500e_05ad_5955_badb), (506, 0x500e_05ad_5955_badb)),
-    pin("conformance_420_restart_32x16", "levels2_layers2", (372, 0xc2a1_d2ff_5a5d_eb42), (372, 0xc2a1_d2ff_5a5d_eb42)),
+    pin("conformance_420_restart_32x16", "levels2_layers2", (373, 0x6dd4_5652_b7da_230b), (373, 0x6dd4_5652_b7da_230b)),
     pin("conformance_444_restart_67x45", "default", (5399, 0xd3a8_0072_a4e2_c06b), (5399, 0xd3a8_0072_a4e2_c06b)),
     pin("conformance_444_restart_67x45", "levels3_cb32x16", (5144, 0x1ae4_ef2c_ac2b_2059), (5144, 0x1ae4_ef2c_ac2b_2059)),
     pin("conformance_444_restart_67x45", "levels5_scale1", (6266, 0xa175_b356_c54f_19b6), (6266, 0xa175_b356_c54f_19b6)),

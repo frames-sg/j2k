@@ -1,51 +1,54 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    checked_combined_context_bytes, is_capacity_error, ComponentData, DecoderContext, SimdBuffer,
-    TileDecodeContext, CONTEXT_ALLOCATION_WHAT, DEFAULT_MAX_DECODE_BYTES, SIMD_WIDTH,
+    checked_combined_context_bytes, is_capacity_error, DecodedComponentPlane, DecoderContext,
+    PaddedSamples, TileWorkspace, CONTEXT_ALLOCATION_WHAT, DEFAULT_MAX_DECODE_BYTES, SIMD_WIDTH,
 };
 use crate::error::{DecodeError, ValidationError};
-use crate::j2c::decode::{DecodeDebugCounters, OutputRegion};
+use crate::j2c::decode::{DecodeDebugCounters, WantedOutput};
+use crate::measures::SampleFormat;
 use alloc::{vec, vec::Vec};
 use core::mem::size_of;
 
-fn retained_channels() -> (Vec<ComponentData>, usize) {
+fn retained_channels() -> (Vec<DecodedComponentPlane>, usize) {
     let mut samples = Vec::with_capacity(16);
     samples.resize(9, 3.0);
     let mut integers = Vec::with_capacity(12);
     integers.resize(5, 7_i64);
-    let component = ComponentData {
-        container: SimdBuffer::<SIMD_WIDTH>::new(samples),
-        integer_container: Some(integers),
-        bit_depth: 29,
-        signed: true,
+    let component = DecodedComponentPlane {
+        samples_f32: PaddedSamples::<SIMD_WIDTH>::new(samples),
+        samples_i64: Some(integers),
+        sample_format: SampleFormat {
+            bits: 29,
+            signed: true,
+        },
     };
-    let nested_bytes = component.container.capacity() * size_of::<f32>()
+    let nested_bytes = component.samples_f32.capacity() * size_of::<f32>()
         + component
-            .integer_container
+            .samples_i64
             .as_ref()
             .map_or(0, |values| values.capacity() * size_of::<i64>());
     let mut channels = Vec::with_capacity(3);
     channels.push(component);
-    let retained_bytes = channels.capacity() * size_of::<ComponentData>() + nested_bytes;
+    let retained_bytes = channels.capacity() * size_of::<DecodedComponentPlane>() + nested_bytes;
     (channels, retained_bytes)
 }
 
 #[test]
 fn channel_release_drops_actual_capacity_without_mutating_other_tile_state() {
     let (channels, expected_retained_bytes) = retained_channels();
-    let mut context = TileDecodeContext {
-        channel_data: channels,
-        output_region: Some(OutputRegion::from_tuple((2, 3, 5, 7))),
+    let mut context = TileWorkspace {
+        component_planes: channels,
+        wanted_output: Some(WantedOutput::from_tuple((2, 3, 5, 7))),
         debug_counters: DecodeDebugCounters {
             decoded_code_blocks: 11,
             ..DecodeDebugCounters::default()
         },
-        idwt_scratch_buffer: vec![13.0; 4],
-        ..TileDecodeContext::default()
+        wavelet_scratch: vec![13.0; 4],
+        ..TileWorkspace::default()
     };
-    let scratch_ptr = context.idwt_scratch_buffer.as_ptr();
-    let scratch_capacity = context.idwt_scratch_buffer.capacity();
+    let scratch_ptr = context.wavelet_scratch.as_ptr();
+    let scratch_capacity = context.wavelet_scratch.capacity();
 
     assert_eq!(
         context
@@ -56,19 +59,19 @@ fn channel_release_drops_actual_capacity_without_mutating_other_tile_state() {
 
     context.release_channel_allocations();
 
-    assert!(context.channel_data.is_empty());
-    assert_eq!(context.channel_data.capacity(), 0);
+    assert!(context.component_planes.is_empty());
+    assert_eq!(context.component_planes.capacity(), 0);
     assert_eq!(
         context
             .retained_channel_bytes()
             .expect("released owner accounting"),
         0
     );
-    assert_eq!(context.idwt_scratch_buffer.as_ptr(), scratch_ptr);
-    assert_eq!(context.idwt_scratch_buffer.capacity(), scratch_capacity);
+    assert_eq!(context.wavelet_scratch.as_ptr(), scratch_ptr);
+    assert_eq!(context.wavelet_scratch.capacity(), scratch_capacity);
     assert_eq!(
-        context.output_region,
-        Some(OutputRegion::from_tuple((2, 3, 5, 7)))
+        context.wanted_output,
+        Some(WantedOutput::from_tuple((2, 3, 5, 7)))
     );
     assert_eq!(context.debug_counters.decoded_code_blocks, 11);
 }
@@ -77,10 +80,10 @@ fn channel_release_drops_actual_capacity_without_mutating_other_tile_state() {
 fn decoder_discard_releases_only_the_reused_channel_owner() {
     let (channels, expected_retained_bytes) = retained_channels();
     let mut context = DecoderContext::default();
-    context.tile_decode_context.channel_data = channels;
-    context.tile_decode_context.idwt_scratch_buffer = vec![17.0; 6];
-    let scratch_ptr = context.tile_decode_context.idwt_scratch_buffer.as_ptr();
-    let scratch_capacity = context.tile_decode_context.idwt_scratch_buffer.capacity();
+    context.tile_decode_context.component_planes = channels;
+    context.tile_decode_context.wavelet_scratch = vec![17.0; 6];
+    let scratch_ptr = context.tile_decode_context.wavelet_scratch.as_ptr();
+    let scratch_capacity = context.tile_decode_context.wavelet_scratch.capacity();
     assert_eq!(
         context
             .tile_decode_context
@@ -91,14 +94,14 @@ fn decoder_discard_releases_only_the_reused_channel_owner() {
 
     context.discard_reused_channels();
 
-    assert!(context.tile_decode_context.channel_data.is_empty());
-    assert_eq!(context.tile_decode_context.channel_data.capacity(), 0);
+    assert!(context.tile_decode_context.component_planes.is_empty());
+    assert_eq!(context.tile_decode_context.component_planes.capacity(), 0);
     assert_eq!(
-        context.tile_decode_context.idwt_scratch_buffer.as_ptr(),
+        context.tile_decode_context.wavelet_scratch.as_ptr(),
         scratch_ptr
     );
     assert_eq!(
-        context.tile_decode_context.idwt_scratch_buffer.capacity(),
+        context.tile_decode_context.wavelet_scratch.capacity(),
         scratch_capacity
     );
 }

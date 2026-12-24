@@ -4,21 +4,22 @@
 
 mod header;
 
-use crate::error::{bail, FormatError, Result};
+use crate::error::{FormatError, Result};
+use crate::headers::boxes::{check_signature, FileFormat};
 use crate::image::{ImageProperties, ImageSource};
-use crate::reader::BitReader;
+use crate::reader::BitCursor;
 use crate::{resolve_alpha_and_color_space, DecodeSettings, Image};
 
 #[cfg(test)]
 pub(super) use self::header::parse_jp2_header_box;
 use self::header::parse_jp2_header_box_tracked;
 use super::allocation;
-use super::cmap::{ComponentMappingBox, ComponentMappingEntry, ComponentMappingType};
+use super::cmap::{ChannelMapping, ComponentMappingTable, MappingKind};
 use super::metadata::{
-    public_image_header, public_metadata_from_boxes, ImageBoxes, Jp2FileMetadata,
+    public_image_header, public_metadata_from_boxes, Jp2BoxContents, Jp2FileMetadata,
     Jp2ImageHeaderMetadata,
 };
-use super::r#box::{self, FILE_TYPE, JP2_SIGNATURE};
+use super::r#box::{self, BoxType};
 use super::validation::{
     validate_codestream_file_kind, validate_component_precision_metadata,
     validate_image_header_matches_codestream,
@@ -52,10 +53,9 @@ struct ParsedJp2Container<'a> {
     file_kind: Jp2FileKind,
     codestream_offset: usize,
     codestream: &'a [u8],
-    boxes: ImageBoxes,
+    boxes: Jp2BoxContents,
     used_lenient_metadata_recovery: bool,
 }
-const JP2_SIGNATURE_PAYLOAD: [u8; 4] = [0x0D, 0x0A, 0x87, 0x0A];
 /// `LBox` and `TBox`, the shortest box header.
 const BOX_HEADER_BYTES: usize = 8;
 
@@ -138,33 +138,35 @@ fn public_container(parsed: ParsedJp2Container<'_>) -> Result<Jp2Container<'_>> 
 /// Returns an error when required JP2/JPH boxes are missing or malformed.
 pub fn extract_jp2_codestream_payload(data: &[u8]) -> Result<(Jp2FileKind, usize, &[u8])> {
     if data.len() < 12 {
-        bail!(FormatError::TooShort {
+        return Err(FormatError::TooShort {
             need: 12,
             have: data.len(),
-        });
+        }
+        .into());
     }
 
-    let mut reader = BitReader::new(data);
+    let mut reader = BitCursor::new(data);
     let signature_box = r#box::read_checked(&mut reader)?;
-    if signature_box.box_type != JP2_SIGNATURE || signature_box.data != JP2_SIGNATURE_PAYLOAD {
-        bail!(FormatError::InvalidSignature);
+    if signature_box.kind != BoxType::SIGNATURE {
+        return Err(FormatError::InvalidSignature.into());
     }
+    check_signature(signature_box.contents)?;
 
     let file_type_box = r#box::read_checked(&mut reader)?;
-    if file_type_box.box_type != FILE_TYPE {
-        bail!(FormatError::InvalidFileType);
+    if file_type_box.kind != BoxType::FILE_TYPE {
+        return Err(FormatError::InvalidFileType.into());
     }
-    let file_kind = classify_file_type(file_type_box.data)?;
+    let file_kind = classify_file_type(file_type_box.contents)?;
 
-    while !reader.at_end() {
+    while !reader.all_read() {
         let current_box = r#box::read_checked(&mut reader)?;
-        if current_box.box_type == r#box::CONTIGUOUS_CODESTREAM {
-            let codestream_offset = current_box.data.as_ptr() as usize - data.as_ptr() as usize;
-            return Ok((file_kind, codestream_offset, current_box.data));
+        if current_box.kind == BoxType::CODESTREAM {
+            let codestream_offset = current_box.contents_offset;
+            return Ok((file_kind, codestream_offset, current_box.contents));
         }
     }
 
-    bail!(FormatError::MissingCodestream);
+    Err(FormatError::MissingCodestream.into())
 }
 
 pub(crate) fn parse(
@@ -219,7 +221,7 @@ pub(crate) fn parse_with_control<'a>(
     )?;
     let mut codestream_settings = settings;
     codestream_settings.strict = true;
-    let parsed_codestream = crate::j2c::parse_raw_with_control(
+    let parsed_codestream = crate::j2c::open_codestream_with_control(
         container.codestream,
         &codestream_settings,
         retained_box_bytes,
@@ -227,20 +229,20 @@ pub(crate) fn parse_with_control<'a>(
         control,
     )?;
     image_boxes.file_kind = Some(container.file_kind);
-    validate_codestream_file_kind(container.file_kind, &parsed_codestream.header)?;
-    validate_image_header_matches_codestream(&image_boxes, &parsed_codestream.header)?;
-    validate_component_precision_metadata(&image_boxes, &parsed_codestream.header)?;
+    validate_codestream_file_kind(container.file_kind, &parsed_codestream.main_header)?;
+    validate_image_header_matches_codestream(&image_boxes, &parsed_codestream.main_header)?;
+    validate_component_precision_metadata(&image_boxes, &parsed_codestream.main_header)?;
 
     let implicit_mapping_count = image_boxes
         .palette
         .as_ref()
         .filter(|_| image_boxes.component_mapping.is_none())
-        .map_or(0, |palette| palette.columns.len());
+        .map_or(0, |palette| palette.column_depths.len());
     if implicit_mapping_count != 0 {
         // In theory, CMAP is required when PCLR is present. Some files omit it,
         // so map every palette column from codestream component zero.
         let retained_container_bytes = crate::image::retained_container_metadata_bytes(
-            &parsed_codestream.header,
+            &parsed_codestream.main_header,
             &image_boxes,
         )?;
         let mut budget =
@@ -249,18 +251,19 @@ pub(crate) fn parse_with_control<'a>(
             budget.try_vec(implicit_mapping_count, "implicit JP2 component mappings")?;
         for index in 0..implicit_mapping_count {
             let column = u8::try_from(index).map_err(|_| FormatError::InvalidBox)?;
-            mappings.push(ComponentMappingEntry {
-                component_index: 0,
-                mapping_type: ComponentMappingType::Palette { column },
+            mappings.push(ChannelMapping {
+                component: 0,
+                kind: MappingKind::Palette,
+                palette_column: column,
             });
         }
-        image_boxes.component_mapping = Some(ComponentMappingBox { entries: mappings });
-        image_boxes.implicit_mapping = true;
+        image_boxes.component_mapping = Some(ComponentMappingTable { mappings });
+        image_boxes.mapping_implied = true;
     }
 
     let mut color = resolve_alpha_and_color_space(
         &image_boxes,
-        &parsed_codestream.header,
+        &parsed_codestream.main_header,
         &settings,
         retained_baseline_bytes,
         true,
@@ -269,14 +272,14 @@ pub(crate) fn parse_with_control<'a>(
     let properties = ImageProperties::new(image_boxes, settings, color);
     if retained_baseline_bytes == 0 {
         Image::from_parsed_parts(
-            ImageSource::new(data, parsed_codestream.data),
-            parsed_codestream.header,
+            ImageSource::new(data, parsed_codestream.tile_part_bytes),
+            parsed_codestream.main_header,
             properties,
         )
     } else {
         Image::from_parsed_parts_with_retained_baseline(
-            ImageSource::new(data, parsed_codestream.data),
-            parsed_codestream.header,
+            ImageSource::new(data, parsed_codestream.tile_part_bytes),
+            parsed_codestream.main_header,
             properties,
             retained_baseline_bytes,
         )
@@ -325,22 +328,23 @@ fn parse_jp2_container_with_strict_and_retained_baseline<'a>(
     control: &crate::DecodeOperationControl,
 ) -> Result<ParsedJp2Container<'a>> {
     let strict = policy.strict;
-    let mut reader = BitReader::with_cancellation(data, control.cancellation());
+    let mut reader = BitCursor::with_stop_flag(data, control.cancellation());
     let signature_box = r#box::read_checked(&mut reader)?;
-    if signature_box.box_type != JP2_SIGNATURE || signature_box.data != JP2_SIGNATURE_PAYLOAD {
-        bail!(FormatError::InvalidSignature);
+    if signature_box.kind != BoxType::SIGNATURE {
+        return Err(FormatError::InvalidSignature.into());
     }
+    check_signature(signature_box.contents)?;
 
     let file_type_box = r#box::read_checked(&mut reader)?;
-    if file_type_box.box_type != FILE_TYPE {
-        bail!(FormatError::InvalidFileType);
+    if file_type_box.kind != BoxType::FILE_TYPE {
+        return Err(FormatError::InvalidFileType.into());
     }
-    let file_kind = classify_file_type(file_type_box.data)?;
+    let file_kind = classify_file_type(file_type_box.contents)?;
 
     let mut image_boxes = None;
     let mut codestream = None;
     let mut used_lenient_metadata_recovery = false;
-    while !reader.at_end() {
+    while !reader.all_read() {
         if codestream.is_some() && ends_in_padding(&reader) {
             break;
         }
@@ -352,10 +356,10 @@ fn parse_jp2_container_with_strict_and_retained_baseline<'a>(
             }
             if let Some(partial_box) = r#box::read_partial_codestream(&mut reader)? {
                 if image_boxes.is_none() {
-                    bail!(FormatError::InvalidBox);
+                    return Err(FormatError::InvalidBox.into());
                 }
-                let codestream_offset = partial_box.data.as_ptr() as usize - data.as_ptr() as usize;
-                codestream = Some((codestream_offset, partial_box.data));
+                let codestream_offset = partial_box.contents_offset;
+                codestream = Some((codestream_offset, partial_box.contents));
                 continue;
             }
         }
@@ -368,13 +372,13 @@ fn parse_jp2_container_with_strict_and_retained_baseline<'a>(
             break;
         };
 
-        match current_box.box_type {
-            r#box::JP2_HEADER => {
+        match current_box.kind {
+            BoxType::JP2_HEADER => {
                 if image_boxes.is_some() || codestream.is_some() {
-                    bail!(FormatError::InvalidBox);
+                    return Err(FormatError::InvalidBox.into());
                 }
                 let parsed_header = parse_jp2_header_box_tracked(
-                    current_box.data,
+                    current_box.contents,
                     strict,
                     retained_baseline_bytes,
                     file_kind,
@@ -383,23 +387,24 @@ fn parse_jp2_container_with_strict_and_retained_baseline<'a>(
                 used_lenient_metadata_recovery |= parsed_header.used_lenient_metadata_recovery;
                 image_boxes = Some(parsed_header.boxes);
             }
-            r#box::CONTIGUOUS_CODESTREAM => {
+            BoxType::CODESTREAM => {
                 if image_boxes.is_none() || codestream.is_some() {
-                    bail!(FormatError::InvalidBox);
+                    return Err(FormatError::InvalidBox.into());
                 }
-                let codestream_offset = current_box.data.as_ptr() as usize - data.as_ptr() as usize;
-                codestream = Some((codestream_offset, current_box.data));
+                let codestream_offset = current_box.contents_offset;
+                codestream = Some((codestream_offset, current_box.contents));
             }
             _ => {}
         }
     }
 
-    if policy.partial && codestream.is_none() && reader.at_end() {
+    if policy.partial && codestream.is_none() && reader.all_read() {
         // The file is cut off before its codestream box.
-        bail!(FormatError::TruncatedAt {
-            offset: reader.offset(),
+        return Err(FormatError::TruncatedAt {
+            offset: reader.byte_position(),
             segment: "codestream box",
-        });
+        }
+        .into());
     }
     let boxes = image_boxes.ok_or(FormatError::MissingRequiredBox("jp2h"))?;
     let (codestream_offset, codestream) = codestream.ok_or(FormatError::MissingCodestream)?;
@@ -415,18 +420,18 @@ fn parse_jp2_container_with_strict_and_retained_baseline<'a>(
 /// Whether only zero bytes too few for a box header are left. DICOM pads each
 /// encapsulated frame to an even length, so a JP2 file of odd length stored in
 /// one gains a zero byte after its last box.
-fn ends_in_padding(reader: &BitReader<'_>) -> bool {
+fn ends_in_padding(reader: &BitCursor<'_>) -> bool {
     reader
-        .tail()
+        .remaining_bytes()
         .is_some_and(|tail| tail.len() < BOX_HEADER_BYTES && tail.iter().all(|&byte| byte == 0))
 }
 
 fn read_recoverable_metadata_box<'a>(
-    reader: &mut BitReader<'a>,
+    reader: &mut BitCursor<'a>,
     strict: bool,
     used_lenient_metadata_recovery: &mut bool,
 ) -> Result<Option<r#box::Jp2Box<'a>>> {
-    reader.check_cancelled()?;
+    reader.check_stop_flag()?;
     match r#box::read_checked(reader) {
         Ok(parsed) => Ok(Some(parsed)),
         Err(error) if strict => Err(error),
@@ -437,15 +442,9 @@ fn read_recoverable_metadata_box<'a>(
     }
 }
 
-fn classify_file_type(payload: &[u8]) -> Result<Jp2FileKind> {
-    if payload.len() < 8 {
-        bail!(FormatError::InvalidFileType);
-    }
-    if payload[..4] == *b"jph " {
-        return Ok(Jp2FileKind::Jph);
-    }
-    if payload[8..].as_chunks::<4>().0.contains(b"jph ") {
-        return Ok(Jp2FileKind::Jph);
-    }
-    Ok(Jp2FileKind::Jp2)
+fn classify_file_type(contents: &[u8]) -> Result<Jp2FileKind> {
+    Ok(match FileFormat::parse(contents)? {
+        FileFormat::Jp2 => Jp2FileKind::Jp2,
+        FileFormat::Jph => Jp2FileKind::Jph,
+    })
 }

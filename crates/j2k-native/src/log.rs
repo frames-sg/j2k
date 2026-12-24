@@ -1,28 +1,12 @@
-//! Logging macros that optionally forward to the `log` crate.
+//! Messages for the `log` crate, which a build has only with the feature
+//! `logging`.
 
-macro_rules! ldebug {
-    ($fmt:literal $(, $($arg:expr),* $(,)?)?) => {
+macro_rules! log_message {
+    ($level:ident: $($message:tt)+) => {{
         #[cfg(feature = "logging")]
-        ::log::debug!($fmt $(, $($arg),*)?);
+        ::log::$level!($($message)+);
+        // Without it the message must still be valid and use its arguments.
         #[cfg(not(feature = "logging"))]
-        { $($(let _ = &$arg;)*)? }
-    };
-}
-
-macro_rules! ltrace {
-    ($fmt:literal $(, $($arg:expr),* $(,)?)?) => {
-        #[cfg(feature = "logging")]
-        ::log::trace!($fmt $(, $($arg),*)?);
-        #[cfg(not(feature = "logging"))]
-        { $($(let _ = &$arg;)*)? }
-    };
-}
-
-macro_rules! lwarn {
-    ($fmt:literal $(, $($arg:expr),* $(,)?)?) => {
-        #[cfg(feature = "logging")]
-        ::log::warn!($fmt $(, $($arg),*)?);
-        #[cfg(not(feature = "logging"))]
-        { $($(let _ = &$arg;)*)? }
-    };
+        let _ = ::core::format_args!($($message)+);
+    }};
 }

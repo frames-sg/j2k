@@ -7,7 +7,7 @@ use crate::j2c::coefficient_view::CoefficientBlockView;
 pub(super) fn pass_distortion_deltas(
     coefficients: CoefficientBlockView<'_, i32>,
     cleanup_bitplane: u8,
-    num_coding_passes: u8,
+    pass_count: u8,
 ) -> [f64; 3] {
     let cleanup_mask = !((1u64 << cleanup_bitplane) - 1);
     let refinement_mask = cleanup_bitplane
@@ -29,14 +29,14 @@ pub(super) fn pass_distortion_deltas(
             cleanup | (magnitude & refinement_mask)
         };
         deltas[0] += squared_error(magnitude, 0) - squared_error(magnitude, cleanup);
-        if num_coding_passes > 1 {
+        if pass_count > 1 {
             deltas[1] += squared_error(magnitude, cleanup) - squared_error(magnitude, sigprop);
         }
-        if num_coding_passes > 2 {
+        if pass_count > 2 {
             deltas[2] += squared_error(magnitude, sigprop) - squared_error(magnitude, magref);
         }
     }
-    for delta in deltas.iter_mut().take(usize::from(num_coding_passes)) {
+    for delta in deltas.iter_mut().take(usize::from(pass_count)) {
         *delta = delta.max(f64::EPSILON);
     }
     deltas

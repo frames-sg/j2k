@@ -3,19 +3,19 @@
 //! Reversible transform guard-bit and marker-exponent reconciliation.
 
 use super::super::{
-    QuantStepSize, Vec, MAX_CLASSIC_REVERSIBLE_MARKER_BITPLANES, MAX_REVERSIBLE_NO_QUANT_EXPONENT,
-    MAX_REVERSIBLE_NO_QUANT_GUARD_BITS,
+    ComputedStepSize, Vec, MAX_CLASSIC_REVERSIBLE_MARKER_BITPLANES,
+    MAX_REVERSIBLE_NO_QUANT_EXPONENT, MAX_REVERSIBLE_NO_QUANT_GUARD_BITS,
 };
 
 pub(in crate::j2c::encode) fn reversible_guard_bits_for_marker_limit(
     bit_depth: u8,
-    num_levels: u8,
+    level_count: u8,
     requested_guard_bits: u8,
 ) -> Result<u8, &'static str> {
     if requested_guard_bits > MAX_REVERSIBLE_NO_QUANT_GUARD_BITS {
         return Err("reversible guard bits exceed the Part 1 marker field");
     }
-    let max_reversible_gain = if num_levels == 0 { 0 } else { 2 };
+    let max_reversible_gain = if level_count == 0 { 0 } else { 2 };
     let requested_bitplanes = u16::from(requested_guard_bits)
         .checked_add(u16::from(bit_depth))
         .and_then(|value| value.checked_add(max_reversible_gain))
@@ -34,7 +34,7 @@ pub(in crate::j2c::encode) fn reversible_guard_bits_for_marker_limit(
 }
 
 pub(in crate::j2c::encode) fn adjust_component_step_sizes_for_guard_delta(
-    component_step_sizes: &mut [Vec<QuantStepSize>],
+    component_step_sizes: &mut [Vec<ComputedStepSize>],
     guard_delta: u8,
 ) -> Result<(), &'static str> {
     for step_sizes in component_step_sizes {
@@ -44,7 +44,7 @@ pub(in crate::j2c::encode) fn adjust_component_step_sizes_for_guard_delta(
 }
 
 pub(in crate::j2c::encode) fn adjust_reversible_step_sizes_for_guard_delta(
-    step_sizes: &mut [QuantStepSize],
+    step_sizes: &mut [ComputedStepSize],
     guard_delta: u8,
 ) -> Result<(), &'static str> {
     let guard_delta = u16::from(guard_delta);

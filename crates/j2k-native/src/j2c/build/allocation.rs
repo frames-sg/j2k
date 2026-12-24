@@ -2,23 +2,26 @@
 
 //! Aggregate planning and reusable-capacity policy for decomposition storage.
 
-use super::{CodeBlock, Decomposition, Layer, Precinct, Segment, SubBand, SCRATCH_PRECINCTS};
+use super::{
+    CodeBlockRecord, DecompositionLevelRecord, LayerRecord, PrecinctRecord, SegmentShareRecord,
+    SubBandRecord, SCRATCH_PRECINCTS,
+};
 use crate::error::{DecodingError, Result, ValidationError};
-use crate::j2c::decode::{DecompositionStorage, TileDecompositions};
-use crate::j2c::rect::IntRect;
-use crate::j2c::tag_tree::TagNode;
-use crate::j2c::tile::Tile;
+use crate::j2c::decode::{TileComponentRecord, TileRecords};
+use crate::j2c::tag_tree::TagTreeNode;
+use crate::j2c::tile::TileToDecode;
+use crate::tiles::Rect;
 use crate::DEFAULT_MAX_DECODE_BYTES;
 use core::mem::size_of;
 
 mod plan;
 mod reuse;
 
-pub(super) use plan::{code_block_grid, tag_tree_node_count};
+pub(super) use plan::tag_tree_node_count;
 pub(in crate::j2c) use plan::{global_code_block_count, IdwtWorkspaceTracker};
 pub(super) use reuse::push_preallocated;
 
-/// How sub-band coefficient ranges share [`DecompositionStorage::coefficients`].
+/// How sub-band coefficient ranges share [`TileRecords::coefficients_f32`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum CoefficientLayout {
     /// Every component has its own ranges, and all are live together.
@@ -86,13 +89,13 @@ impl RecordCounts {
                 .ok_or(ValidationError::ImageTooLarge)?;
             Ok(())
         };
-        include(size_of::<TileDecompositions>(), self.tile_decompositions)?;
-        include(size_of::<Decomposition>(), self.decompositions)?;
-        include(size_of::<SubBand>(), self.sub_bands)?;
-        include(size_of::<Precinct>(), self.precincts)?;
-        include(size_of::<CodeBlock>(), self.code_blocks)?;
-        include(size_of::<Layer>(), self.layers)?;
-        include(size_of::<TagNode>(), self.tag_tree_nodes)?;
+        include(size_of::<TileComponentRecord>(), self.tile_decompositions)?;
+        include(size_of::<DecompositionLevelRecord>(), self.decompositions)?;
+        include(size_of::<SubBandRecord>(), self.sub_bands)?;
+        include(size_of::<PrecinctRecord>(), self.precincts)?;
+        include(size_of::<CodeBlockRecord>(), self.code_blocks)?;
+        include(size_of::<LayerRecord>(), self.layers)?;
+        include(size_of::<TagTreeNode>(), self.tag_tree_nodes)?;
         Ok(total)
     }
 }
@@ -179,7 +182,7 @@ impl DecompositionAllocationPlan {
 
     /// Coefficient capacity reserved for `storage.coefficients`. In the
     /// component layout, rounding up to `SIMD_WIDTH` (at most 7 floats) lets
-    /// `PaddedVec::adopt_samples` / `swap_samples` adopt the coefficient buffer
+    /// `PaddedSamples::adopt_samples` / `swap_samples` adopt the coefficient buffer
     /// zero-copy even when `width * height` is not a multiple of `SIMD_WIDTH`.
     pub(super) fn coefficient_storage_capacity(&self) -> usize {
         let len = self.coefficient_storage_len();
@@ -230,21 +233,21 @@ impl DecompositionAllocationPlan {
 
     /// Charge the unbuilt precincts' records and tag-tree roots.
     fn include_unbuilt_precincts(&self, total_bytes: &mut usize) -> Result<()> {
-        checked_include_elements::<Precinct>(total_bytes, self.unbuilt_precincts)?;
+        checked_include_elements::<PrecinctRecord>(total_bytes, self.unbuilt_precincts)?;
         let roots = self
             .unbuilt_precincts
             .checked_mul(2)
             .ok_or(ValidationError::ImageTooLarge)?;
-        checked_include_elements::<TagNode>(total_bytes, roots)
+        checked_include_elements::<TagTreeNode>(total_bytes, roots)
     }
 
     /// Reject a logically impossible request before walking every precinct.
     fn validate_minimum_live_workspace(&self, idwt_workspace_elements: usize) -> Result<()> {
         let mut total_bytes = self.retained_baseline_bytes;
         checked_include_elements::<u8>(&mut total_bytes, self.record_counts().checked_bytes()?)?;
-        checked_include_elements::<Layer>(&mut total_bytes, self.parse_only_layers)?;
-        checked_include_elements::<CodeBlock>(&mut total_bytes, self.parse_only_code_blocks)?;
-        checked_include_elements::<TagNode>(&mut total_bytes, self.parse_only_tag_tree_nodes)?;
+        checked_include_elements::<LayerRecord>(&mut total_bytes, self.parse_only_layers)?;
+        checked_include_elements::<CodeBlockRecord>(&mut total_bytes, self.parse_only_code_blocks)?;
+        checked_include_elements::<TagTreeNode>(&mut total_bytes, self.parse_only_tag_tree_nodes)?;
         self.include_unbuilt_precincts(&mut total_bytes)?;
         checked_include_elements::<f32>(&mut total_bytes, self.coefficient_storage_capacity())?;
         if self.exact_integer_decode {
@@ -252,12 +255,9 @@ impl DecompositionAllocationPlan {
         }
 
         if self.include_roi_workspace {
-            checked_include_elements::<Option<IntRect>>(&mut total_bytes, self.sub_bands)?;
-            checked_include_elements::<Option<IntRect>>(&mut total_bytes, self.decompositions)?;
-            checked_include_elements::<Option<IntRect>>(
-                &mut total_bytes,
-                self.tile_decompositions,
-            )?;
+            checked_include_elements::<Option<Rect>>(&mut total_bytes, self.sub_bands)?;
+            checked_include_elements::<Option<Rect>>(&mut total_bytes, self.decompositions)?;
+            checked_include_elements::<Option<Rect>>(&mut total_bytes, self.tile_decompositions)?;
         }
 
         if self.plans_idwt_workspace() {
@@ -272,70 +272,70 @@ impl DecompositionAllocationPlan {
 
     fn account_live_workspace(
         &mut self,
-        storage: &DecompositionStorage<'_>,
+        records: &TileRecords<'_>,
         idwt_workspace_elements: usize,
     ) -> Result<()> {
         let mut total_bytes = self.retained_baseline_bytes;
-        checked_include_reusable_elements::<TileDecompositions>(
+        checked_include_reusable_elements::<TileComponentRecord>(
             &mut total_bytes,
-            storage.tile_decompositions.capacity(),
+            records.tile_components.capacity(),
             self.tile_decompositions,
         )?;
-        checked_include_reusable_elements::<Decomposition>(
+        checked_include_reusable_elements::<DecompositionLevelRecord>(
             &mut total_bytes,
-            storage.decompositions.capacity(),
+            records.decomposition_levels.capacity(),
             self.decompositions,
         )?;
-        checked_include_reusable_elements::<SubBand>(
+        checked_include_reusable_elements::<SubBandRecord>(
             &mut total_bytes,
-            storage.sub_bands.capacity(),
+            records.sub_bands.capacity(),
             self.sub_bands,
         )?;
-        checked_include_reusable_elements::<Precinct>(
+        checked_include_reusable_elements::<PrecinctRecord>(
             &mut total_bytes,
-            storage.precincts.capacity(),
+            records.precincts.capacity(),
             self.precincts,
         )?;
-        checked_include_reusable_elements::<CodeBlock>(
+        checked_include_reusable_elements::<CodeBlockRecord>(
             &mut total_bytes,
-            storage.code_blocks.capacity(),
+            records.code_blocks.capacity(),
             self.code_blocks,
         )?;
-        checked_include_reusable_elements::<Layer>(
+        checked_include_reusable_elements::<LayerRecord>(
             &mut total_bytes,
-            storage.layers.capacity(),
+            records.layers.capacity(),
             self.layers,
         )?;
-        checked_include_elements::<Layer>(&mut total_bytes, self.parse_only_layers)?;
-        checked_include_reusable_elements::<TagNode>(
+        checked_include_elements::<LayerRecord>(&mut total_bytes, self.parse_only_layers)?;
+        checked_include_reusable_elements::<TagTreeNode>(
             &mut total_bytes,
-            storage.tag_tree_nodes.capacity(),
+            records.tag_tree_nodes.capacity(),
             self.tag_tree_nodes,
         )?;
-        checked_include_elements::<CodeBlock>(&mut total_bytes, self.parse_only_code_blocks)?;
-        checked_include_elements::<TagNode>(&mut total_bytes, self.parse_only_tag_tree_nodes)?;
+        checked_include_elements::<CodeBlockRecord>(&mut total_bytes, self.parse_only_code_blocks)?;
+        checked_include_elements::<TagTreeNode>(&mut total_bytes, self.parse_only_tag_tree_nodes)?;
         self.include_unbuilt_precincts(&mut total_bytes)?;
         checked_include_reusable_elements::<f32>(
             &mut total_bytes,
-            storage.coefficients.capacity(),
+            records.coefficients_f32.capacity(),
             self.coefficient_storage_capacity(),
         )?;
         checked_include_reusable_elements::<i64>(
             &mut total_bytes,
-            storage.coefficients_i64.capacity(),
+            records.coefficients_i64.capacity(),
             usize::from(self.exact_integer_decode) * self.coefficient_storage_len(),
         )?;
 
         if self.include_roi_workspace {
-            if let Some(roi_plan) = storage.roi_plan.as_ref() {
+            if let Some(roi_plan) = records.region_plan.as_ref() {
                 total_bytes = total_bytes
                     .checked_add(roi_plan.owned_bytes()?)
                     .filter(|bytes| *bytes <= DEFAULT_MAX_DECODE_BYTES)
                     .ok_or(ValidationError::ImageTooLarge)?;
             } else {
-                checked_include_elements::<Option<IntRect>>(&mut total_bytes, self.sub_bands)?;
-                checked_include_elements::<Option<IntRect>>(&mut total_bytes, self.decompositions)?;
-                checked_include_elements::<Option<IntRect>>(
+                checked_include_elements::<Option<Rect>>(&mut total_bytes, self.sub_bands)?;
+                checked_include_elements::<Option<Rect>>(&mut total_bytes, self.decompositions)?;
+                checked_include_elements::<Option<Rect>>(
                     &mut total_bytes,
                     self.tile_decompositions,
                 )?;
@@ -354,9 +354,9 @@ impl DecompositionAllocationPlan {
         // Validate retained capacity once, but keep it outside the structural
         // total so downstream phases add this owner exactly once.
         let mut total_with_segments = total_bytes;
-        checked_include_elements::<Segment<'_>>(
+        checked_include_elements::<SegmentShareRecord<'_>>(
             &mut total_with_segments,
-            storage.segments.capacity(),
+            records.segment_shares.capacity(),
         )?;
         self.total_bytes = total_bytes;
         Ok(())
@@ -364,8 +364,8 @@ impl DecompositionAllocationPlan {
 }
 
 pub(super) fn prepare_decomposition_storage(
-    tile: &Tile<'_>,
-    storage: &mut DecompositionStorage<'_>,
+    tile: &TileToDecode<'_>,
+    records: &mut TileRecords<'_>,
     retained_baseline_bytes: usize,
     include_roi_workspace: bool,
     workspace: BuildWorkspace,
@@ -374,24 +374,24 @@ pub(super) fn prepare_decomposition_storage(
     let (mut plan, idwt_workspace_elements) = plan::build_allocation_plan(
         tile,
         retained_baseline_bytes,
-        storage.exact_integer_decode,
+        records.decodes_integers,
         include_roi_workspace,
         workspace,
         selection,
         // A selection always comes with the ROI plan it was made from.
-        selection.and(storage.roi_plan.as_ref()),
+        selection.and(records.region_plan.as_ref()),
     )?;
 
     // Capacity retention must never make a smaller valid tile fail in a later
     // phase. Keep exact/current-size buffers, discard stale excess, and start
     // packet metadata empty because its target is not known until parsing.
-    reuse::discard_stale_capacity(storage, &plan);
-    plan.account_live_workspace(storage, idwt_workspace_elements)?;
-    reuse::reserve_decomposition_storage(&plan, storage, retained_baseline_bytes)?;
-    plan.account_live_workspace(storage, idwt_workspace_elements)?;
-    storage.deferred_idwt_workspace_elements =
+    reuse::discard_stale_capacity(records, &plan);
+    plan.account_live_workspace(records, idwt_workspace_elements)?;
+    reuse::reserve_decomposition_storage(&plan, records, retained_baseline_bytes)?;
+    plan.account_live_workspace(records, idwt_workspace_elements)?;
+    records.deferred_idwt_workspace_elements =
         plan.defer_coefficients.then_some(idwt_workspace_elements);
-    storage.roi_idwt_charge_elements = idwt_workspace_elements;
+    records.roi_idwt_charge_elements = idwt_workspace_elements;
     Ok(plan)
 }
 
@@ -399,23 +399,21 @@ pub(super) fn prepare_decomposition_storage(
 /// float path switches to exact reconstruction after inspecting its
 /// coefficients. The planned `f32` workspace stays live: after the integer
 /// reconstruction, its output is rounded into the float output beside it.
-pub(crate) fn charge_data_checked_integer_idwt(
-    storage: &mut DecompositionStorage<'_>,
-) -> Result<()> {
-    if storage.data_checked_integer_idwt_charged {
+pub(crate) fn charge_data_checked_integer_idwt(records: &mut TileRecords<'_>) -> Result<()> {
+    if records.data_checked_integer_idwt_charged {
         return Ok(());
     }
-    let additional = storage
+    let additional = records
         .roi_idwt_charge_elements
         .checked_mul(size_of::<i64>())
         .ok_or(ValidationError::ImageTooLarge)?;
-    let mut budget = super::super::decode::DecodeAllocationBudget::for_storage(storage)?;
+    let mut budget = super::super::decode::DecodeAllocationBudget::for_storage(records)?;
     budget.include_bytes(additional)?;
-    storage.structural_workspace_bytes = storage
+    records.structural_workspace_bytes = records
         .structural_workspace_bytes
         .checked_add(additional)
         .ok_or(ValidationError::ImageTooLarge)?;
-    storage.data_checked_integer_idwt_charged = true;
+    records.data_checked_integer_idwt_charged = true;
     Ok(())
 }
 
@@ -424,7 +422,7 @@ pub(crate) fn charge_data_checked_integer_idwt(
 ///
 /// With a plan, each sub-band stores only the union of the code-blocks the
 /// plan requires; every other code-block would be left zero anyway, and
-/// [`super::SubBand::storage_rect`] readers treat samples outside the stored
+/// [`super::SubBandRecord::stored_area`] readers treat samples outside the stored
 /// rectangle as zero. With `clip_to_idwt_windows`, that union is further
 /// clipped to the window the IDWT reads, so code-blocks on the window's edge
 /// keep only the samples inside it. A code-block decoder hook writes whole
@@ -437,15 +435,15 @@ pub(crate) fn charge_data_checked_integer_idwt(
 /// `structural_workspace_bytes` for the rest of the tile, so packet parsing
 /// and Tier-1 budget against it before any IDWT buffer exists.
 pub(crate) fn allocate_deferred_coefficients(
-    storage: &mut DecompositionStorage<'_>,
+    records: &mut TileRecords<'_>,
     skipped_resolution_levels: u8,
     clip_to_idwt_windows: bool,
 ) -> Result<()> {
-    let Some(idwt_workspace_elements) = storage.deferred_idwt_workspace_elements.take() else {
+    let Some(idwt_workspace_elements) = records.deferred_idwt_workspace_elements.take() else {
         return Ok(());
     };
-    let mut live_bytes = storage.structural_workspace_bytes;
-    let idwt_sample_bytes = if storage.exact_integer_decode {
+    let mut live_bytes = records.structural_workspace_bytes;
+    let idwt_sample_bytes = if records.decodes_integers {
         size_of::<i64>()
     } else {
         size_of::<f32>()
@@ -455,15 +453,15 @@ pub(crate) fn allocate_deferred_coefficients(
             .checked_mul(idwt_sample_bytes)
             .ok_or(ValidationError::ImageTooLarge)
     };
-    let coefficient_count = if storage.roi_plan.is_some() {
+    let coefficient_count = if records.region_plan.is_some() {
         let idwt_elements =
-            crate::j2c::idwt::roi_idwt_peak_elements(storage, skipped_resolution_levels)?;
-        storage.roi_idwt_charge_elements = idwt_elements;
+            crate::j2c::idwt::roi_idwt_peak_elements(records, skipped_resolution_levels)?;
+        records.roi_idwt_charge_elements = idwt_elements;
         checked_include_elements::<u8>(&mut live_bytes, idwt_bytes(idwt_elements)?)?;
-        lay_out_region_coefficients(storage, clip_to_idwt_windows, skipped_resolution_levels)?
+        lay_out_region_coefficients(records, clip_to_idwt_windows, skipped_resolution_levels)?
     } else {
         checked_include_elements::<u8>(&mut live_bytes, idwt_bytes(idwt_workspace_elements)?)?;
-        storage
+        records
             .sub_bands
             .iter()
             .map(|sub_band| sub_band.coefficients.end)
@@ -471,13 +469,13 @@ pub(crate) fn allocate_deferred_coefficients(
             .unwrap_or(0)
     };
     let mut budget = reuse::ReallocationBudget::from_live_bytes(live_bytes)?;
-    budget.reserve_zeroed(&mut storage.coefficients, coefficient_count)?;
-    crate::try_zero_fill_decode_elements(&mut storage.coefficients, coefficient_count)?;
-    if storage.exact_integer_decode {
-        budget.reserve_zeroed(&mut storage.coefficients_i64, coefficient_count)?;
-        crate::try_zero_fill_decode_elements(&mut storage.coefficients_i64, coefficient_count)?;
+    budget.reserve_zeroed(&mut records.coefficients_f32, coefficient_count)?;
+    crate::try_zero_fill_decode_elements(&mut records.coefficients_f32, coefficient_count)?;
+    if records.decodes_integers {
+        budget.reserve_zeroed(&mut records.coefficients_i64, coefficient_count)?;
+        crate::try_zero_fill_decode_elements(&mut records.coefficients_i64, coefficient_count)?;
     }
-    storage.structural_workspace_bytes = budget.live_bytes();
+    records.structural_workspace_bytes = budget.live_bytes();
     Ok(())
 }
 
@@ -503,13 +501,13 @@ const SHALLOW_FINEST_LEVEL_BAND_SLOTS: u32 = 2;
 /// finest level holds the shallow rings (and no ring the deep rings' extra
 /// band, which needs a larger pool): pool threads that find no band of the
 /// image to start take another image's bands instead of bands further ahead.
-fn pool_band_slots(storage: &DecompositionStorage<'_>) -> (u32, u32) {
-    let finest = if storage.shallow_band_rings || storage.shared_pool_band_rings {
+fn pool_band_slots(records: &TileRecords<'_>) -> (u32, u32) {
+    let finest = if records.shallow_band_rings || records.shared_pool_band_rings {
         SHALLOW_FINEST_LEVEL_BAND_SLOTS
     } else {
         FINEST_LEVEL_BAND_SLOTS
     };
-    let extra = if storage.deep_band_rings {
+    let extra = if records.deep_band_rings {
         DEEP_RING_EXTRA_SLOTS
     } else {
         0
@@ -523,34 +521,34 @@ fn pool_band_slots(storage: &DecompositionStorage<'_>) -> (u32, u32) {
 /// one band of the rectangle's rows, and with parallel bands as many bands as
 /// the sub-band has slots. Returns the coefficients the ranges need.
 fn lay_out_region_coefficients(
-    storage: &mut DecompositionStorage<'_>,
+    records: &mut TileRecords<'_>,
     clip_to_idwt_windows: bool,
     skipped_resolution_levels: u8,
 ) -> Result<usize> {
-    let Some(roi_plan) = storage.roi_plan.as_ref() else {
+    let Some(roi_plan) = records.region_plan.as_ref() else {
         return Err(DecodingError::CodeBlockDecodeFailure.into());
     };
     let mut coefficient_count = 0usize;
-    let (finest_slots, other_slots) = pool_band_slots(storage);
+    let (finest_slots, other_slots) = pool_band_slots(records);
     // Build stores each component's sub-bands together, starting with its
     // LL band, so a component starts where its LL band does.
-    let per_component = storage.coefficient_layout == CoefficientLayout::Component;
-    let mut component_starts = storage
-        .tile_decompositions
+    let per_component = records.coefficient_layout == CoefficientLayout::Component;
+    let mut component_starts = records
+        .tile_components
         .iter()
-        .map(|component| component.first_ll_sub_band)
+        .map(|component| component.ll_sub_band)
         .peekable();
     let mut next_offset = 0usize;
-    for (sub_band_idx, sub_band) in storage.sub_bands.iter_mut().enumerate() {
+    for (sub_band_idx, sub_band) in records.sub_bands.iter_mut().enumerate() {
         if component_starts.next_if_eq(&sub_band_idx).is_some() && per_component {
             next_offset = 0;
         }
-        let mut stored: Option<IntRect> = None;
-        for precinct in &storage.precincts[sub_band.precincts.clone()] {
-            for code_block in &storage.code_blocks[precinct.code_blocks.clone()] {
-                if roi_plan.code_block_required(sub_band_idx, code_block.rect) {
+        let mut stored: Option<Rect> = None;
+        for precinct in &records.precincts[sub_band.precincts.clone()] {
+            for code_block in &records.code_blocks[precinct.code_blocks.clone()] {
+                if roi_plan.code_block_required(sub_band_idx, code_block.area) {
                     stored =
-                        Some(stored.map_or(code_block.rect, |rect| rect.union(code_block.rect)));
+                        Some(stored.map_or(code_block.area, |rect| rect.union(code_block.area)));
                 }
             }
         }
@@ -564,18 +562,21 @@ fn lay_out_region_coefficients(
                     .filter(|window| window.intersects(stored))
                     .map(|window| window.intersect(stored))
             })
-            .unwrap_or_else(|| IntRect::from_xywh(sub_band.rect.x0, sub_band.rect.y0, 0, 0));
+            .unwrap_or_else(|| {
+                Rect::with_size(sub_band.area.x.start(), sub_band.area.y.start(), 0, 0)
+            });
         // Banded Tier-1 holds one band of code-block rows at a time: as
         // many rows as any band shares with the stored rectangle. Parallel
         // bands hold a ring of such bands.
-        let slots = if storage.parallel_bands {
-            let finest = storage.tile_decompositions.iter().any(|component| {
+        let slots = if records.parallel_bands {
+            let finest = records.tile_components.iter().any(|component| {
                 let active = component
-                    .decompositions
+                    .decomposition_levels
                     .len()
                     .saturating_sub(usize::from(skipped_resolution_levels));
                 active > 0
-                    && storage.decompositions[component.decompositions.start + active - 1]
+                    && records.decomposition_levels
+                        [component.decomposition_levels.start + active - 1]
                         .sub_bands
                         .contains(&sub_band_idx)
             });
@@ -587,16 +588,17 @@ fn lay_out_region_coefficients(
         } else {
             1
         };
-        let rows = if storage.banded_tier1 || storage.parallel_bands {
-            let band_rows = storage.precincts[sub_band.precincts.clone()]
+        let rows = if records.banded_tier1 || records.parallel_bands {
+            let band_rows = records.precincts[sub_band.precincts.clone()]
                 .iter()
-                .flat_map(|precinct| &storage.code_blocks[precinct.code_blocks.clone()])
+                .flat_map(|precinct| &records.code_blocks[precinct.code_blocks.clone()])
                 .map(|code_block| {
                     code_block
-                        .rect
-                        .y1
-                        .min(stored.y1)
-                        .saturating_sub(code_block.rect.y0.max(stored.y0))
+                        .area
+                        .y
+                        .end()
+                        .min(stored.y.end())
+                        .saturating_sub(code_block.area.y.start().max(stored.y.start()))
                 })
                 .max()
                 .unwrap_or(0);
@@ -615,7 +617,7 @@ fn lay_out_region_coefficients(
             .checked_add(count)
             .ok_or(ValidationError::ImageTooLarge)?;
         sub_band.coefficients = next_offset..end;
-        sub_band.storage_rect = stored;
+        sub_band.stored_area = stored;
         next_offset = end;
         coefficient_count = coefficient_count.max(end);
     }
@@ -625,20 +627,18 @@ fn lay_out_region_coefficients(
 /// After a banded Tier-1 failed, or parallel bands declined, store every
 /// sub-band's whole rectangle again, within the cap, so Tier-1 can run the
 /// old way.
-pub(crate) fn lay_out_whole_region_coefficients(
-    storage: &mut DecompositionStorage<'_>,
-) -> Result<()> {
-    storage.banded_tier1 = false;
-    storage.parallel_bands = false;
-    storage.deep_band_rings = false;
-    storage.shallow_band_rings = false;
-    storage.shared_pool_band_rings = false;
-    let coefficient_count = lay_out_region_coefficients(storage, true, 0)?;
+pub(crate) fn lay_out_whole_region_coefficients(records: &mut TileRecords<'_>) -> Result<()> {
+    records.banded_tier1 = false;
+    records.parallel_bands = false;
+    records.deep_band_rings = false;
+    records.shallow_band_rings = false;
+    records.shared_pool_band_rings = false;
+    let coefficient_count = lay_out_region_coefficients(records, true, 0)?;
     let mut budget =
-        reuse::ReallocationBudget::from_live_bytes(storage.structural_workspace_bytes)?;
-    budget.reserve_zeroed(&mut storage.coefficients, coefficient_count)?;
-    crate::try_zero_fill_decode_elements(&mut storage.coefficients, coefficient_count)?;
-    storage.structural_workspace_bytes = budget.live_bytes();
+        reuse::ReallocationBudget::from_live_bytes(records.structural_workspace_bytes)?;
+    budget.reserve_zeroed(&mut records.coefficients_f32, coefficient_count)?;
+    crate::try_zero_fill_decode_elements(&mut records.coefficients_f32, coefficient_count)?;
+    records.structural_workspace_bytes = budget.live_bytes();
     Ok(())
 }
 
@@ -646,35 +646,33 @@ pub(crate) fn lay_out_whole_region_coefficients(
 /// cap, for a component whose decoded coefficients need the exact
 /// reversible transforms (see `decode::reversible_exact`). The integer
 /// storage stays for the rest of the tile; the next tile's build releases it.
-pub(crate) fn convert_coefficients_to_integers(
-    storage: &mut DecompositionStorage<'_>,
-) -> Result<()> {
-    let length = storage.coefficients.len();
+pub(crate) fn convert_coefficients_to_integers(records: &mut TileRecords<'_>) -> Result<()> {
+    let length = records.coefficients_f32.len();
     let mut budget =
-        reuse::ReallocationBudget::from_live_bytes(storage.structural_workspace_bytes)?;
-    budget.reserve_zeroed(&mut storage.coefficients_i64, length)?;
-    storage.structural_workspace_bytes = budget.live_bytes();
-    storage.coefficients_i64.clear();
+        reuse::ReallocationBudget::from_live_bytes(records.structural_workspace_bytes)?;
+    budget.reserve_zeroed(&mut records.coefficients_i64, length)?;
+    records.structural_workspace_bytes = budget.live_bytes();
+    records.coefficients_i64.clear();
     #[expect(
         clippy::cast_possible_truncation,
         reason = "reversible coefficients are integers below 2^24, which convert exactly"
     )]
-    storage
+    records
         .coefficients_i64
-        .extend(storage.coefficients.iter().map(|&value| value as i64));
+        .extend(records.coefficients_f32.iter().map(|&value| value as i64));
     Ok(())
 }
 
 pub(crate) fn release_unused_roi_workspace(
-    storage: &mut DecompositionStorage<'_>,
+    records: &mut TileRecords<'_>,
     component_count: usize,
 ) -> Result<()> {
     let roi_bytes = roi_workspace_bytes(
-        storage.sub_bands.len(),
-        storage.decompositions.len(),
+        records.sub_bands.len(),
+        records.decomposition_levels.len(),
         component_count,
     )?;
-    release_roi_workspace_bytes(&mut storage.structural_workspace_bytes, roi_bytes)
+    release_roi_workspace_bytes(&mut records.structural_workspace_bytes, roi_bytes)
 }
 
 fn roi_workspace_bytes(
@@ -683,9 +681,9 @@ fn roi_workspace_bytes(
     component_count: usize,
 ) -> Result<usize> {
     let mut roi_bytes = 0usize;
-    checked_include_elements::<Option<IntRect>>(&mut roi_bytes, sub_band_count)?;
-    checked_include_elements::<Option<IntRect>>(&mut roi_bytes, decomposition_count)?;
-    checked_include_elements::<Option<IntRect>>(&mut roi_bytes, component_count)?;
+    checked_include_elements::<Option<Rect>>(&mut roi_bytes, sub_band_count)?;
+    checked_include_elements::<Option<Rect>>(&mut roi_bytes, decomposition_count)?;
+    checked_include_elements::<Option<Rect>>(&mut roi_bytes, component_count)?;
     Ok(roi_bytes)
 }
 

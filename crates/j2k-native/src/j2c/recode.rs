@@ -2,17 +2,16 @@
 
 use alloc::vec::Vec;
 
-use super::build::{self, Decomposition, SubBand};
-use super::codestream::{ComponentInfo, Header, QuantizationStyle, WaveletTransform};
+use super::build::{self, DecompositionLevelRecord, SubBandRecord};
+use super::codestream::{ComponentParameters, MainHeader, QuantizationStyle, Transformation};
 use super::decode::{
-    decode_component_tile_bit_planes_budgeted, DecodeAllocationBudget, DecoderContext,
-    DecompositionStorage,
+    decode_component_tile_bit_planes_budgeted, DecodeAllocationBudget, DecoderContext, TileRecords,
 };
 use super::encode::allocation::{checked_add_bytes, checked_element_bytes};
 use super::segment;
-use super::tile::{self, Tile};
-use crate::error::{bail, DecodingError, Result, TileError, ValidationError};
-use crate::reader::BitReader;
+use super::tile::{self, TileToDecode};
+use crate::error::{DecodingError, Result, TileError, ValidationError};
+use crate::reader::BitCursor;
 use crate::{
     try_reserve_decode_elements, EncodeOptions, EncodeResult, J2kForwardDwt53Level,
     J2kForwardDwt53Output, PrecomputedHtj2k53Component, PrecomputedHtj2k53Image,
@@ -97,36 +96,38 @@ impl Reversible53CoefficientImage {
 
 pub(crate) fn extract_reversible_53_coefficients<'a>(
     data: &'a [u8],
-    header: &Header<'a>,
+    main_header: &MainHeader<'a>,
     retained_image_bytes: usize,
     ctx: &mut DecoderContext<'a>,
 ) -> Result<Reversible53CoefficientImage> {
     ctx.release_reusable_allocations();
-    let result = extract_reversible_53_coefficients_inner(data, header, retained_image_bytes, ctx);
+    let result =
+        extract_reversible_53_coefficients_inner(data, main_header, retained_image_bytes, ctx);
     ctx.release_reusable_allocations();
     result
 }
 
 fn extract_reversible_53_coefficients_inner<'a>(
     data: &'a [u8],
-    header: &Header<'a>,
+    main_header: &MainHeader<'a>,
     retained_image_bytes: usize,
     ctx: &mut DecoderContext<'a>,
 ) -> Result<Reversible53CoefficientImage> {
-    validate_header_for_reversible_53_recode(header)?;
+    validate_header_for_reversible_53_recode(main_header)?;
 
-    let mut reader = BitReader::new(data);
-    let tiles = tile::parse(&mut reader, header, retained_image_bytes)?;
+    let mut reader = BitCursor::new(data);
+    let tiles = tile::parse(&mut reader, main_header, retained_image_bytes)?;
     if tiles.len() != 1 {
-        bail!(DecodingError::UnsupportedFeature(
-            "coefficient-domain 5/3 recode currently supports single-tile codestreams"
-        ));
+        return Err(DecodingError::UnsupportedFeature(
+            "coefficient-domain 5/3 recode currently supports single-tile codestreams",
+        )
+        .into());
     }
 
     let tile = &tiles[0];
     validate_tile_for_reversible_53_recode(tile)?;
 
-    ctx.tile_decode_context.channel_data.clear();
+    ctx.tile_decode_context.component_planes.clear();
     ctx.storage.reset_for_next_tile();
 
     build::build(
@@ -137,16 +138,16 @@ fn extract_reversible_53_coefficients_inner<'a>(
         build::BuildWorkspace::CoefficientsOnly,
         None,
     )?;
-    segment::parse(tile, header, &mut ctx.storage)?;
+    segment::parse(tile, main_header, &mut ctx.storage)?;
 
     let mut no_ht_decoder = None;
     let cpu_decode_parallelism = ctx.cpu_decode_parallelism();
     decode_component_tile_bit_planes_budgeted(
         tile,
-        0..tile.component_infos.len(),
+        0..tile.components.len(),
         &mut ctx.tile_decode_context,
         &mut ctx.storage,
-        header,
+        main_header,
         &mut no_ht_decoder,
         cpu_decode_parallelism,
         false,
@@ -156,15 +157,15 @@ fn extract_reversible_53_coefficients_inner<'a>(
     let mut budget = DecodeAllocationBudget::for_storage(&ctx.storage)?;
     output_plan.include_in(&mut budget)?;
     let image =
-        precomputed_image_from_storage(header, tile, &ctx.storage, &output_plan, &mut budget)?;
-    let first = tile.component_infos.first().ok_or(TileError::Invalid)?;
-    let params = &first.coding_style.parameters;
+        precomputed_image_from_storage(main_header, tile, &ctx.storage, &output_plan, &mut budget)?;
+    let first = tile.components.first().ok_or(TileError::Invalid)?;
+    let header_values = &first.coding.parameters;
     Ok(Reversible53CoefficientImage {
         image,
-        use_mct: tile.mct,
-        code_block_width_exp: params.code_block_width.saturating_sub(2),
-        code_block_height_exp: params.code_block_height.saturating_sub(2),
-        guard_bits: first.quantization_info.guard_bits,
+        use_mct: tile.multiple_component_transformation,
+        code_block_width_exp: header_values.code_block_exponents.width.saturating_sub(2),
+        code_block_height_exp: header_values.code_block_exponents.height.saturating_sub(2),
+        guard_bits: first.quantization.guard_bits,
     })
 }
 
@@ -175,20 +176,20 @@ struct RecodeOutputPlan {
 }
 
 impl RecodeOutputPlan {
-    fn for_storage(tile: &Tile<'_>, storage: &DecompositionStorage<'_>) -> Result<Self> {
+    fn for_storage(tile: &TileToDecode<'_>, records: &TileRecords<'_>) -> Result<Self> {
         let level_count =
-            storage
-                .tile_decompositions
+            records
+                .tile_components
                 .iter()
                 .try_fold(0usize, |count, decomposition| {
                     count
-                        .checked_add(decomposition.decompositions.len())
+                        .checked_add(decomposition.decomposition_levels.len())
                         .ok_or(ValidationError::ImageTooLarge)
                 })?;
         Ok(Self {
-            components: tile.component_infos.len(),
+            components: tile.components.len(),
             levels: level_count,
-            coefficients: storage.coefficients.len(),
+            coefficients: records.coefficients_f32.len(),
         })
     }
 
@@ -199,105 +200,116 @@ impl RecodeOutputPlan {
     }
 }
 
-fn validate_header_for_reversible_53_recode(header: &Header<'_>) -> Result<()> {
-    if header.skipped_resolution_levels != 0 {
-        bail!(DecodingError::UnsupportedFeature(
-            "coefficient-domain 5/3 recode requires full-resolution decode settings"
-        ));
+fn validate_header_for_reversible_53_recode(main_header: &MainHeader<'_>) -> Result<()> {
+    if main_header.omitted_resolutions != 0 {
+        return Err(DecodingError::UnsupportedFeature(
+            "coefficient-domain 5/3 recode requires full-resolution decode settings",
+        )
+        .into());
     }
-    if header.size_data.num_tiles() != 1 {
-        bail!(DecodingError::UnsupportedFeature(
-            "coefficient-domain 5/3 recode currently supports single-tile codestreams"
-        ));
+    if main_header.grid.tile_count() != 1 {
+        return Err(DecodingError::UnsupportedFeature(
+            "coefficient-domain 5/3 recode currently supports single-tile codestreams",
+        )
+        .into());
     }
-    if header.size_data.image_area_x_offset != 0
-        || header.size_data.image_area_y_offset != 0
-        || header.size_data.tile_x_offset != 0
-        || header.size_data.tile_y_offset != 0
+    if main_header.grid.image_offset.x != 0
+        || main_header.grid.image_offset.y != 0
+        || main_header.grid.first_tile_offset.x != 0
+        || main_header.grid.first_tile_offset.y != 0
     {
-        bail!(DecodingError::UnsupportedFeature(
-            "coefficient-domain 5/3 recode currently requires zero image and tile origins"
-        ));
+        return Err(DecodingError::UnsupportedFeature(
+            "coefficient-domain 5/3 recode currently requires zero image and tile origins",
+        )
+        .into());
     }
     Ok(())
 }
 
-fn validate_tile_for_reversible_53_recode(tile: &Tile<'_>) -> Result<()> {
-    if !matches!(tile.component_infos.len(), 1 | 3) {
-        bail!(DecodingError::UnsupportedFeature(
-            "coefficient-domain 5/3 recode supports only grayscale or RGB codestreams"
-        ));
+fn validate_tile_for_reversible_53_recode(tile: &TileToDecode<'_>) -> Result<()> {
+    if !matches!(tile.components.len(), 1 | 3) {
+        return Err(DecodingError::UnsupportedFeature(
+            "coefficient-domain 5/3 recode supports only grayscale or RGB codestreams",
+        )
+        .into());
     }
-    if tile.mct && tile.component_infos.len() != 3 {
-        bail!(DecodingError::UnsupportedFeature(
-            "reversible color transform requires three components"
-        ));
+    if tile.multiple_component_transformation && tile.components.len() != 3 {
+        return Err(DecodingError::UnsupportedFeature(
+            "reversible color transform requires three components",
+        )
+        .into());
     }
 
-    let first = tile.component_infos.first().ok_or(TileError::Invalid)?;
-    let first_params = &first.coding_style.parameters;
-    let first_bit_depth = first.size_info.precision;
-    let first_guard_bits = first.quantization_info.guard_bits;
+    let first = tile.components.first().ok_or(TileError::Invalid)?;
+    let first_params = &first.coding.parameters;
+    let first_bit_depth = first.siz.depth.bits;
+    let first_guard_bits = first.quantization.guard_bits;
 
-    for component in &tile.component_infos {
+    for component in &tile.components {
         validate_component_for_reversible_53_recode(component)?;
-        if component.size_info.precision != first_bit_depth {
-            bail!(DecodingError::UnsupportedFeature(
-                "coefficient-domain 5/3 recode requires equal component bit depths"
-            ));
+        if component.siz.depth.bits != first_bit_depth {
+            return Err(DecodingError::UnsupportedFeature(
+                "coefficient-domain 5/3 recode requires equal component bit depths",
+            )
+            .into());
         }
-        if component.quantization_info.guard_bits != first_guard_bits {
-            bail!(DecodingError::UnsupportedFeature(
-                "coefficient-domain 5/3 recode requires equal component guard bits"
-            ));
+        if component.quantization.guard_bits != first_guard_bits {
+            return Err(DecodingError::UnsupportedFeature(
+                "coefficient-domain 5/3 recode requires equal component guard bits",
+            )
+            .into());
         }
-        let params = &component.coding_style.parameters;
-        if params.num_decomposition_levels != first_params.num_decomposition_levels
-            || params.code_block_width != first_params.code_block_width
-            || params.code_block_height != first_params.code_block_height
+        let header_values = &component.coding.parameters;
+        if header_values.decomposition_levels != first_params.decomposition_levels
+            || header_values.code_block_exponents.width != first_params.code_block_exponents.width
+            || header_values.code_block_exponents.height != first_params.code_block_exponents.height
         {
-            bail!(DecodingError::UnsupportedFeature(
-                "coefficient-domain 5/3 recode requires matching component coding geometry"
-            ));
+            return Err(DecodingError::UnsupportedFeature(
+                "coefficient-domain 5/3 recode requires matching component coding geometry",
+            )
+            .into());
         }
     }
 
     Ok(())
 }
 
-fn validate_component_for_reversible_53_recode(component: &ComponentInfo) -> Result<()> {
-    if component.wavelet_transform() != WaveletTransform::Reversible53 {
-        bail!(DecodingError::UnsupportedFeature(
-            "coefficient-domain lossless recode currently supports only reversible 5/3 sources"
-        ));
+fn validate_component_for_reversible_53_recode(component: &ComponentParameters) -> Result<()> {
+    if component.transformation() != Transformation::Reversible53 {
+        return Err(DecodingError::UnsupportedFeature(
+            "coefficient-domain lossless recode currently supports only reversible 5/3 sources",
+        )
+        .into());
     }
-    if component.num_decomposition_levels() == 0 {
-        bail!(DecodingError::UnsupportedFeature(
-            "coefficient-domain 5/3 recode requires at least one decomposition level"
-        ));
+    if component.decomposition_levels() == 0 {
+        return Err(DecodingError::UnsupportedFeature(
+            "coefficient-domain 5/3 recode requires at least one decomposition level",
+        )
+        .into());
     }
-    if component.quantization_info.quantization_style != QuantizationStyle::NoQuantization {
-        bail!(DecodingError::UnsupportedFeature(
-            "coefficient-domain 5/3 recode requires no-quantization QCD/QCC"
-        ));
+    if component.quantization.style != QuantizationStyle::None {
+        return Err(DecodingError::UnsupportedFeature(
+            "coefficient-domain 5/3 recode requires no-quantization QCD/QCC",
+        )
+        .into());
     }
     if component
-        .coding_style
+        .coding
         .parameters
         .code_block_style
-        .uses_high_throughput_block_coding()
+        .high_throughput()
     {
-        bail!(DecodingError::UnsupportedFeature(
-            "source already uses HT block coding"
-        ));
+        return Err(
+            DecodingError::UnsupportedFeature("source already uses HT block coding").into(),
+        );
     }
     Ok(())
 }
 
 fn precomputed_image_from_storage(
-    header: &Header<'_>,
-    tile: &Tile<'_>,
-    storage: &DecompositionStorage<'_>,
+    main_header: &MainHeader<'_>,
+    tile: &TileToDecode<'_>,
+    records: &TileRecords<'_>,
     output_plan: &RecodeOutputPlan,
     budget: &mut DecodeAllocationBudget,
 ) -> Result<PrecomputedHtj2k53Image> {
@@ -307,92 +319,95 @@ fn precomputed_image_from_storage(
         output_plan.components,
         components.capacity(),
     )?;
-    for (component_index, component_info) in tile.component_infos.iter().enumerate() {
-        let tile_decomposition = storage
-            .tile_decompositions
+    for (component_index, component_parameters) in tile.components.iter().enumerate() {
+        let tile_decomposition = records
+            .tile_components
             .get(component_index)
             .ok_or(TileError::Invalid)?;
         components.push(PrecomputedHtj2k53Component {
-            x_rsiz: component_info.size_info.horizontal_resolution,
-            y_rsiz: component_info.size_info.vertical_resolution,
-            dwt: component_dwt_from_storage(tile_decomposition, storage, budget)?,
+            x_rsiz: component_parameters.siz.separation_x.get(),
+            y_rsiz: component_parameters.siz.separation_y.get(),
+            dwt: component_dwt_from_storage(tile_decomposition, records, budget)?,
         });
     }
 
-    let first = tile.component_infos.first().ok_or(TileError::Invalid)?;
+    let first = tile.components.first().ok_or(TileError::Invalid)?;
     Ok(PrecomputedHtj2k53Image {
-        width: header.size_data.image_width(),
-        height: header.size_data.image_height(),
-        bit_depth: first.size_info.precision,
+        width: main_header.grid.output_size().width,
+        height: main_header.grid.output_size().height,
+        bit_depth: first.siz.depth.bits,
         signed: false,
         components,
     })
 }
 
 fn component_dwt_from_storage(
-    tile_decomposition: &super::decode::TileDecompositions,
-    storage: &DecompositionStorage<'_>,
+    tile_decomposition: &super::decode::TileComponentRecord,
+    records: &TileRecords<'_>,
     budget: &mut DecodeAllocationBudget,
 ) -> Result<J2kForwardDwt53Output> {
-    let ll = storage
+    let ll = records
         .sub_bands
-        .get(tile_decomposition.first_ll_sub_band)
+        .get(tile_decomposition.ll_sub_band)
         .ok_or(TileError::Invalid)?;
 
-    let level_count = tile_decomposition.decompositions.len();
+    let level_count = tile_decomposition.decomposition_levels.len();
     let mut levels = Vec::new();
     try_reserve_decode_elements(&mut levels, level_count)?;
     budget.include_capacity_overage::<J2kForwardDwt53Level>(level_count, levels.capacity())?;
-    for idx in tile_decomposition.decompositions.clone() {
-        let decomposition = storage.decompositions.get(idx).ok_or(TileError::Invalid)?;
-        levels.push(level_from_decomposition(decomposition, storage, budget)?);
+    for idx in tile_decomposition.decomposition_levels.clone() {
+        let decomposition = records
+            .decomposition_levels
+            .get(idx)
+            .ok_or(TileError::Invalid)?;
+        levels.push(level_from_decomposition(decomposition, records, budget)?);
     }
 
     Ok(J2kForwardDwt53Output {
-        ll: subband_coefficients(ll, storage, budget)?,
-        ll_width: ll.rect.width(),
-        ll_height: ll.rect.height(),
+        ll: subband_coefficients(ll, records, budget)?,
+        ll_width: ll.area.width(),
+        ll_height: ll.area.height(),
         levels,
     })
 }
 
 fn level_from_decomposition(
-    decomposition: &Decomposition,
-    storage: &DecompositionStorage<'_>,
+    decomposition: &DecompositionLevelRecord,
+    records: &TileRecords<'_>,
     budget: &mut DecodeAllocationBudget,
 ) -> Result<J2kForwardDwt53Level> {
-    let hl = storage
+    let hl = records
         .sub_bands
         .get(decomposition.sub_bands[0])
         .ok_or(TileError::Invalid)?;
-    let lh = storage
+    let lh = records
         .sub_bands
         .get(decomposition.sub_bands[1])
         .ok_or(TileError::Invalid)?;
-    let hh = storage
+    let hh = records
         .sub_bands
         .get(decomposition.sub_bands[2])
         .ok_or(TileError::Invalid)?;
     Ok(J2kForwardDwt53Level {
-        hl: subband_coefficients(hl, storage, budget)?,
-        lh: subband_coefficients(lh, storage, budget)?,
-        hh: subband_coefficients(hh, storage, budget)?,
-        width: decomposition.rect.width(),
-        height: decomposition.rect.height(),
-        low_width: lh.rect.width(),
-        low_height: hl.rect.height(),
-        high_width: hl.rect.width(),
-        high_height: lh.rect.height(),
+        hl: subband_coefficients(hl, records, budget)?,
+        lh: subband_coefficients(lh, records, budget)?,
+        hh: subband_coefficients(hh, records, budget)?,
+        width: decomposition.combined_area.width(),
+        height: decomposition.combined_area.height(),
+        low_width: lh.area.width(),
+        low_height: hl.area.height(),
+        high_width: hl.area.width(),
+        high_height: lh.area.height(),
     })
 }
 
 fn subband_coefficients(
-    subband: &SubBand,
-    storage: &DecompositionStorage<'_>,
+    subband: &SubBandRecord,
+    records: &TileRecords<'_>,
     budget: &mut DecodeAllocationBudget,
 ) -> Result<Vec<f32>> {
-    let coefficients = storage
-        .coefficients
+    let coefficients = records
+        .coefficients_f32
         .get(subband.coefficients.clone())
         .ok_or(TileError::Invalid)?;
     let mut copied = Vec::new();

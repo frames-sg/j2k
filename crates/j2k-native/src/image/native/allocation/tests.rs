@@ -2,8 +2,9 @@
 
 use super::NativeOutputBudget;
 use crate::error::DecodeError;
-use crate::j2c::{ComponentData, DecoderContext};
-use crate::math::{SimdBuffer, SIMD_WIDTH};
+use crate::j2c::{DecodedComponentPlane, DecoderContext};
+use crate::math::{PaddedSamples, SIMD_WIDTH};
+use crate::measures::SampleFormat;
 use crate::DEFAULT_MAX_DECODE_BYTES;
 use crate::{
     encode, ColorSpace, ComponentPlane, CpuDecodeParallelism, DecodeErrorClass, DecodeSettings,
@@ -29,58 +30,60 @@ fn borrowed_handoff_counts_actual_backing_and_metadata_capacities() {
     let mut integer_container = Vec::with_capacity(5);
     integer_container.push(7_i64);
     let mut components = Vec::with_capacity(3);
-    components.push(ComponentData {
-        container: SimdBuffer::<SIMD_WIDTH>::new(vec![1.0]),
-        integer_container: Some(integer_container),
-        bit_depth: 16,
-        signed: false,
+    components.push(DecodedComponentPlane {
+        samples_f32: PaddedSamples::<SIMD_WIDTH>::new(vec![1.0]),
+        samples_i64: Some(integer_container),
+        sample_format: SampleFormat {
+            bits: 16,
+            signed: false,
+        },
     });
 
     let mut profile = Vec::with_capacity(7);
     profile.push(1);
     let mut planes = Vec::with_capacity(4);
     planes.push(ComponentPlane {
-        samples: components[0].container.truncated(),
+        samples: components[0].samples_f32.without_padding(),
         dimensions: (1, 1),
         bit_depth: 16,
         signed: false,
         sampling: (1, 1),
     });
     let mut packed = DecodedComponents {
-        dimensions: (1, 1),
-        color_space: ColorSpace::Icc {
+        image_size: (1, 1),
+        colour_space: ColorSpace::Icc {
             profile,
             num_channels: 1,
         },
-        has_alpha: false,
+        alpha_present: false,
         planes,
-        live_bytes: 0,
+        memory_in_use: 0,
     };
 
-    packed.live_bytes =
+    packed.memory_in_use =
         NativeOutputBudget::validate_borrowed_pack(0, &components, components.capacity(), &packed)
             .expect("small retained handoff fits");
 
-    let expected = components.capacity() * size_of::<ComponentData>()
-        + components[0].container.capacity() * size_of::<f32>()
+    let expected = components.capacity() * size_of::<DecodedComponentPlane>()
+        + components[0].samples_f32.capacity() * size_of::<f32>()
         + components[0]
-            .integer_container
+            .samples_i64
             .as_ref()
             .expect("integer shadow")
             .capacity()
             * size_of::<i64>()
         + packed.planes.capacity() * size_of::<ComponentPlane<'_>>()
-        + match &packed.color_space {
+        + match &packed.colour_space {
             ColorSpace::Icc { profile, .. } => profile.capacity(),
             _ => 0,
         };
     assert_eq!(packed.live_bytes(), expected);
-    assert!(components[0].container.capacity() > packed.planes[0].samples.len());
+    assert!(components[0].samples_f32.capacity() > packed.planes[0].samples.len());
 }
 
 #[test]
 fn retained_image_metadata_shares_the_output_cap() {
-    let components = Vec::<ComponentData>::new();
+    let components = Vec::<DecodedComponentPlane>::new();
     let error = NativeOutputBudget::for_decoded_channels(
         DEFAULT_MAX_DECODE_BYTES,
         &components,
@@ -159,7 +162,7 @@ fn native_component_planes_are_output_beside_the_decode_budget() {
                 decoded
                     .planes
                     .into_iter()
-                    .map(|plane| (plane.data, plane.bit_depth, plane.bytes_per_sample))
+                    .map(|plane| (plane.bytes, plane.bit_depth, plane.bytes_per_sample))
                     .collect::<Vec<_>>()
             })
     };

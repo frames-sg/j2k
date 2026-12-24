@@ -8,13 +8,15 @@ use super::ownership::borrowed_scalar_retained_bytes;
 #[cfg(test)]
 use super::ownership::owned_packet_retained_bytes;
 use super::state::{build_packet_states, PacketState};
-use super::view::{CodeBlockView, DescriptorView, ResolutionView, SubbandView};
-use super::{PacketDescriptor, PacketMarkerOptions, PacketizedTileData, ResolutionPacket};
+use super::view::{
+    PacketCodeBlockAccess, PacketContentsAccess, PacketIdentityAccess, PacketSubBandAccess,
+};
+use super::{PacketContents, PacketFraming, PacketIdentity, WrittenTilePackets};
 use crate::j2c::codestream::markers;
-use crate::j2c::codestream_write::BlockCodingMode;
 use crate::j2c::encode::allocation::{
     checked_add_bytes, BudgetedVec, EncodeAllocationClaim, EncodeAllocationLedger,
 };
+use crate::measures::BlockCoder;
 use crate::{
     EncodeError, EncodeResult, J2kPacketizationEncodeJob, J2kPacketizationPacketDescriptor,
     J2kPacketizationProgressionOrder, J2kPacketizationResolution, DEFAULT_MAX_CODEC_BYTES,
@@ -49,8 +51,8 @@ impl<'a> BudgetedHeaderStore<'a> {
     }
 
     fn try_push(&mut self, header: BudgetedVec<'a, u8>) -> EncodeResult<()> {
-        let header = header.transfer_to(&mut self.payload_claim)?;
-        self.headers.try_push(header)
+        let main_header = header.transfer_to(&mut self.payload_claim)?;
+        self.headers.try_push(main_header)
     }
 
     fn get(&self, index: usize) -> EncodeResult<&[u8]> {
@@ -86,9 +88,9 @@ struct PacketAssemblyPlan<'a> {
 }
 
 #[cfg(test)]
-pub(crate) fn form_packet(resolution: &mut ResolutionPacket) -> EncodeResult<Vec<u8>> {
-    let descriptor = [PacketDescriptor {
-        packet_index: 0,
+pub(crate) fn form_packet(resolution: &mut PacketContents) -> EncodeResult<Vec<u8>> {
+    let descriptor = [PacketIdentity {
+        output_index: 0,
         state_index: 0,
         layer: 0,
         resolution: 0,
@@ -100,21 +102,21 @@ pub(crate) fn form_packet(resolution: &mut ResolutionPacket) -> EncodeResult<Vec
     Ok(form_with_retained_baseline(
         core::slice::from_ref(resolution),
         &descriptor,
-        PacketMarkerOptions::default(),
+        PacketFraming::default(),
         retained,
     )?
-    .data)
+    .bytes)
 }
 
 #[cfg(test)]
 pub(crate) fn form_tile_bitstream(
-    resolution_packets: &mut [ResolutionPacket],
-    num_layers: u8,
+    resolution_packets: &mut [PacketContents],
+    layer_count: u8,
     num_components: u16,
 ) -> EncodeResult<Vec<u8>> {
     form_tile_bitstream_for_progression(
         resolution_packets,
-        num_layers,
+        layer_count,
         num_components,
         J2kPacketizationProgressionOrder::Lrcp,
     )
@@ -122,12 +124,12 @@ pub(crate) fn form_tile_bitstream(
 
 #[cfg(test)]
 pub(crate) fn form_tile_bitstream_for_progression(
-    resolution_packets: &mut [ResolutionPacket],
-    num_layers: u8,
+    resolution_packets: &mut [PacketContents],
+    layer_count: u8,
     num_components: u16,
     _progression_order: J2kPacketizationProgressionOrder,
 ) -> EncodeResult<Vec<u8>> {
-    if num_layers != 1 || num_components != 1 {
+    if layer_count != 1 || num_components != 1 {
         return Err(EncodeError::InvalidInput {
             what: "implicit packet progression requires exactly one layer and one component; use explicit packet descriptors for multidimensional packetization",
         });
@@ -143,8 +145,8 @@ pub(crate) fn form_tile_bitstream_for_progression(
             u32::try_from(packet_index).map_err(|_| EncodeError::InvalidInput {
                 what: "implicit packet descriptor index exceeds u32",
             })?;
-        descriptors.try_push(PacketDescriptor {
-            packet_index: packet_index_u32,
+        descriptors.try_push(PacketIdentity {
+            output_index: packet_index_u32,
             state_index: packet_index_u32,
             layer: 0,
             resolution: packet_index_u32,
@@ -155,39 +157,39 @@ pub(crate) fn form_tile_bitstream_for_progression(
     let tracked = form_tracked(
         resolution_packets,
         descriptors.as_slice(),
-        PacketMarkerOptions::default(),
+        PacketFraming::default(),
         &allocations,
     )?;
     drop(descriptors);
-    Ok(finish_tracked(tracked, &allocations)?.data)
+    Ok(finish_tracked(tracked, &allocations)?.bytes)
 }
 
 #[cfg(test)]
 pub(crate) fn form_tile_bitstream_with_descriptors(
-    resolution_packets: &mut [ResolutionPacket],
-    descriptors: &[PacketDescriptor],
+    resolution_packets: &mut [PacketContents],
+    descriptors: &[PacketIdentity],
 ) -> EncodeResult<Vec<u8>> {
-    Ok(form_tile_bitstream_with_descriptors_and_lengths(resolution_packets, descriptors)?.data)
+    Ok(form_tile_bitstream_with_descriptors_and_lengths(resolution_packets, descriptors)?.bytes)
 }
 
 #[cfg(test)]
 pub(crate) fn form_tile_bitstream_with_descriptors_and_lengths(
-    resolution_packets: &mut [ResolutionPacket],
-    descriptors: &[PacketDescriptor],
-) -> EncodeResult<PacketizedTileData> {
+    resolution_packets: &mut [PacketContents],
+    descriptors: &[PacketIdentity],
+) -> EncodeResult<WrittenTilePackets> {
     form_tile_bitstream_with_descriptors_lengths_and_markers(
         resolution_packets,
         descriptors,
-        PacketMarkerOptions::default(),
+        PacketFraming::default(),
     )
 }
 
 #[cfg(test)]
 pub(crate) fn form_tile_bitstream_with_descriptors_lengths_and_markers(
-    resolution_packets: &mut [ResolutionPacket],
-    descriptors: &[PacketDescriptor],
-    marker_options: PacketMarkerOptions,
-) -> EncodeResult<PacketizedTileData> {
+    resolution_packets: &mut [PacketContents],
+    descriptors: &[PacketIdentity],
+    marker_options: PacketFraming,
+) -> EncodeResult<WrittenTilePackets> {
     validate_ht_segment_lengths(resolution_packets)?;
     let retained = owned_packet_retained_bytes(
         resolution_packets,
@@ -199,12 +201,12 @@ pub(crate) fn form_tile_bitstream_with_descriptors_lengths_and_markers(
 }
 
 pub(crate) fn form_tile_bitstream_with_public_descriptors_and_retained_baseline(
-    resolution_packets: &[ResolutionPacket],
+    resolution_packets: &[PacketContents],
     descriptors: &[J2kPacketizationPacketDescriptor],
-    marker_options: PacketMarkerOptions,
+    marker_options: PacketFraming,
     retained_baseline_bytes: usize,
     cap: usize,
-) -> EncodeResult<PacketizedTileData> {
+) -> EncodeResult<WrittenTilePackets> {
     validate_ht_segment_lengths(resolution_packets)?;
     form_with_retained_baseline_and_cap(
         resolution_packets,
@@ -264,20 +266,20 @@ pub(crate) fn form_borrowed_packetization_scalar(
     Ok(form_with_retained_baseline(
         job.resolutions,
         job.packet_descriptors,
-        PacketMarkerOptions::default(),
+        PacketFraming::default(),
         retained,
     )?
-    .data)
+    .bytes)
 }
 
 fn form_borrowed_implicit(
     resolutions: &[J2kPacketizationResolution<'_>],
-    num_layers: u8,
+    layer_count: u8,
     num_components: u16,
     _progression_order: J2kPacketizationProgressionOrder,
     retained: usize,
 ) -> EncodeResult<Vec<u8>> {
-    if num_layers != 1 || num_components != 1 {
+    if layer_count != 1 || num_components != 1 {
         return Err(EncodeError::InvalidInput {
             what: "implicit packet progression requires exactly one layer and one component; use explicit packet descriptors for multidimensional packetization",
         });
@@ -292,8 +294,8 @@ fn form_borrowed_implicit(
             u32::try_from(packet_index).map_err(|_| EncodeError::InvalidInput {
                 what: "implicit packet descriptor index exceeds u32",
             })?;
-        descriptors.try_push(PacketDescriptor {
-            packet_index: packet_index_u32,
+        descriptors.try_push(PacketIdentity {
+            output_index: packet_index_u32,
             state_index: packet_index_u32,
             layer: 0,
             resolution: packet_index_u32,
@@ -304,22 +306,22 @@ fn form_borrowed_implicit(
     let tracked = form_tracked(
         resolutions,
         descriptors.as_slice(),
-        PacketMarkerOptions::default(),
+        PacketFraming::default(),
         &allocations,
     )?;
     drop(descriptors);
-    Ok(finish_tracked(tracked, &allocations)?.data)
+    Ok(finish_tracked(tracked, &allocations)?.bytes)
 }
 
 fn form_with_retained_baseline<R, D>(
     packets: &[R],
     descriptors: &[D],
-    marker_options: PacketMarkerOptions,
+    marker_options: PacketFraming,
     retained_baseline_bytes: usize,
-) -> EncodeResult<PacketizedTileData>
+) -> EncodeResult<WrittenTilePackets>
 where
-    R: ResolutionView,
-    D: DescriptorView,
+    R: PacketContentsAccess,
+    D: PacketIdentityAccess,
 {
     form_with_retained_baseline_and_cap(
         packets,
@@ -333,13 +335,13 @@ where
 fn form_with_retained_baseline_and_cap<R, D>(
     packets: &[R],
     descriptors: &[D],
-    marker_options: PacketMarkerOptions,
+    marker_options: PacketFraming,
     retained_baseline_bytes: usize,
     cap: usize,
-) -> EncodeResult<PacketizedTileData>
+) -> EncodeResult<WrittenTilePackets>
 where
-    R: ResolutionView,
-    D: DescriptorView,
+    R: PacketContentsAccess,
+    D: PacketIdentityAccess,
 {
     let allocations = EncodeAllocationLedger::with_phase_cap(
         retained_baseline_bytes,
@@ -353,19 +355,19 @@ where
 fn form_tracked<'a, R, D>(
     packets: &[R],
     descriptors: &[D],
-    marker_options: PacketMarkerOptions,
+    marker_options: PacketFraming,
     allocations: &'a EncodeAllocationLedger,
 ) -> EncodeResult<TrackedPacketizedTile<'a>>
 where
-    R: ResolutionView,
-    D: DescriptorView,
+    R: PacketContentsAccess,
+    D: PacketIdentityAccess,
 {
     #[cfg(feature = "parallel")]
     let pool = descriptors.len() > 1
         && rayon::current_num_threads() > 1
         && packets
             .iter()
-            .flat_map(ResolutionView::subbands)
+            .flat_map(PacketContentsAccess::sub_bands)
             .map(|subband| subband.code_blocks().len())
             .sum::<usize>()
             >= MIN_POOL_CODE_BLOCKS;
@@ -395,7 +397,7 @@ where
         packet_lengths,
         tile_len: _,
     } = plan;
-    let packet_headers = if marker_options.separate_packet_headers {
+    let packet_headers = if marker_options.headers_apart {
         Some(headers)
     } else {
         drop(headers);
@@ -412,13 +414,13 @@ fn plan_packet_assembly<'a, R, D>(
     packets: &[R],
     descriptors: &[D],
     states: &mut BudgetedVec<'a, PacketState<'a>>,
-    marker_options: PacketMarkerOptions,
+    marker_options: PacketFraming,
     allocations: &'a EncodeAllocationLedger,
     pool: bool,
 ) -> EncodeResult<PacketAssemblyPlan<'a>>
 where
-    R: ResolutionView,
-    D: DescriptorView,
+    R: PacketContentsAccess,
+    D: PacketIdentityAccess,
 {
     let mut headers = BudgetedHeaderStore::try_new(allocations, descriptors.len())?;
     let mut packet_lengths =
@@ -438,7 +440,7 @@ where
 
     for (sequence, descriptor) in descriptors.iter().enumerate() {
         let packet_index =
-            usize::try_from(descriptor.packet_index()).map_err(|_| EncodeError::InvalidInput {
+            usize::try_from(descriptor.output_index()).map_err(|_| EncodeError::InvalidInput {
                 what: "packet descriptor packet index out of range",
             })?;
         let packet = packets.get(packet_index).ok_or(EncodeError::InvalidInput {
@@ -456,7 +458,7 @@ where
         let formed_header = formed
             .as_mut()
             .and_then(|headers| headers.get_mut(sequence)?.take());
-        let header = match formed_header {
+        let main_header = match formed_header {
             Some(header) => header,
             None => form_packet_header(
                 packet,
@@ -466,13 +468,17 @@ where
                 allocations,
             )?,
         };
-        let sop_bytes = usize::from(marker_options.write_sop) * SOP_BYTES;
+        let sop_bytes = usize::from(marker_options.sop) * SOP_BYTES;
         let tile_packet_len =
-            checked_add_bytes(sop_bytes, header.body_len, "packet tile-data length")?;
-        let signalled_packet_len = if marker_options.separate_packet_headers {
+            checked_add_bytes(sop_bytes, main_header.body_len, "packet tile-data length")?;
+        let signalled_packet_len = if marker_options.headers_apart {
             tile_packet_len
         } else {
-            checked_add_bytes(tile_packet_len, header.bytes.len(), "inline packet length")?
+            checked_add_bytes(
+                tile_packet_len,
+                main_header.bytes.len(),
+                "inline packet length",
+            )?
         };
         packet_lengths.try_push(u32::try_from(signalled_packet_len).map_err(|_| {
             EncodeError::InvalidInput {
@@ -481,14 +487,14 @@ where
         })?)?;
         tile_len = checked_add_bytes(
             tile_len,
-            if marker_options.separate_packet_headers {
+            if marker_options.headers_apart {
                 tile_packet_len
             } else {
                 signalled_packet_len
             },
             "packetized tile-data length",
         )?;
-        headers.try_push(header.bytes)?;
+        headers.try_push(main_header.bytes)?;
     }
     Ok(PacketAssemblyPlan {
         headers,
@@ -506,12 +512,12 @@ fn form_headers_on_pool<'a, R, D>(
     packets: &[R],
     descriptors: &[D],
     states: &mut [PacketState<'a>],
-    marker_options: PacketMarkerOptions,
+    marker_options: PacketFraming,
     allocations: &'a EncodeAllocationLedger,
 ) -> EncodeResult<Option<BudgetedVec<'a, Option<FormedHeader<'a>>>>>
 where
-    R: ResolutionView,
-    D: DescriptorView,
+    R: PacketContentsAccess,
+    D: PacketIdentityAccess,
 {
     use rayon::prelude::*;
 
@@ -523,7 +529,7 @@ where
     let mut jobs = allocations
         .try_vec_with_capacity(descriptors.len(), "packet header job capacity exhausted")?;
     for descriptor in descriptors {
-        let packet = usize::try_from(descriptor.packet_index())
+        let packet = usize::try_from(descriptor.output_index())
             .ok()
             .and_then(|index| packets.get(index));
         let state = usize::try_from(descriptor.state_index())
@@ -560,13 +566,13 @@ fn assemble_tile_data<'a, R, D>(
     packets: &[R],
     descriptors: &[D],
     plan: &PacketAssemblyPlan<'_>,
-    marker_options: PacketMarkerOptions,
+    marker_options: PacketFraming,
     allocations: &'a EncodeAllocationLedger,
     pool: bool,
 ) -> EncodeResult<BudgetedVec<'a, u8>>
 where
-    R: ResolutionView,
-    D: DescriptorView,
+    R: PacketContentsAccess,
+    D: PacketIdentityAccess,
 {
     // On the pool, subband bodies are deferred and copied in parallel once all
     // of their offsets are known. When fresh OS pages come zeroed, allocate via
@@ -574,7 +580,7 @@ where
     // whole tile buffer before workers overwrite it.
     #[cfg(feature = "parallel")]
     let mut deferred = if pool && plan.tile_len >= MIN_POOL_COPY_BYTES {
-        let count = packets.iter().map(|packet| packet.subbands().len()).sum();
+        let count = packets.iter().map(|packet| packet.sub_bands().len()).sum();
         Some(allocations.try_vec_with_capacity(count, "deferred body capacity exhausted")?)
     } else {
         None
@@ -601,14 +607,14 @@ where
         .try_vec_with_capacity(plan.tile_len, "packetized tile-data capacity exhausted")?;
     for (packet_sequence, descriptor) in descriptors.iter().enumerate() {
         let start_len = data.len();
-        if marker_options.write_sop {
+        if marker_options.sop {
             append_sop(&mut data, packet_sequence)?;
         }
-        if !marker_options.separate_packet_headers {
+        if !marker_options.headers_apart {
             data.try_extend_from_slice(plan.headers.get(packet_sequence)?)?;
         }
         let packet_index =
-            usize::try_from(descriptor.packet_index()).map_err(|_| EncodeError::InvalidInput {
+            usize::try_from(descriptor.output_index()).map_err(|_| EncodeError::InvalidInput {
                 what: "packet descriptor packet index out of range",
             })?;
         let packet = packets.get(packet_index).ok_or(EncodeError::InvalidInput {
@@ -652,20 +658,20 @@ fn assemble_tile_data_zeroed<'a, 'p, R, D>(
     packets: &'p [R],
     descriptors: &[D],
     plan: &PacketAssemblyPlan<'_>,
-    marker_options: PacketMarkerOptions,
+    marker_options: PacketFraming,
     allocations: &'a EncodeAllocationLedger,
-    deferred: &mut BudgetedVec<'a, (Range<usize>, &'p R::Subband)>,
+    deferred: &mut BudgetedVec<'a, (Range<usize>, &'p R::SubBand)>,
 ) -> EncodeResult<BudgetedVec<'a, u8>>
 where
-    R: ResolutionView,
-    D: DescriptorView,
+    R: PacketContentsAccess,
+    D: PacketIdentityAccess,
 {
     let mut data =
         allocations.try_zeroed_bytes(plan.tile_len, "packetized tile-data capacity exhausted")?;
     let mut cursor = 0usize;
     for (packet_sequence, descriptor) in descriptors.iter().enumerate() {
         let start_len = cursor;
-        if marker_options.write_sop {
+        if marker_options.sop {
             let sop = sop_bytes(packet_sequence)?;
             let end = checked_add_bytes(cursor, sop.len(), "packetized SOP end")?;
             data.get_mut(cursor..end)
@@ -675,27 +681,27 @@ where
                 .copy_from_slice(&sop);
             cursor = end;
         }
-        if !marker_options.separate_packet_headers {
-            let header = plan.headers.get(packet_sequence)?;
-            let end = checked_add_bytes(cursor, header.len(), "packetized header end")?;
+        if !marker_options.headers_apart {
+            let main_header = plan.headers.get(packet_sequence)?;
+            let end = checked_add_bytes(cursor, main_header.len(), "packetized header end")?;
             data.get_mut(cursor..end)
                 .ok_or(EncodeError::InternalInvariant {
                     what: "packetized tile-data length exceeded checked plan",
                 })?
-                .copy_from_slice(header);
+                .copy_from_slice(main_header);
             cursor = end;
         }
         let packet_index =
-            usize::try_from(descriptor.packet_index()).map_err(|_| EncodeError::InvalidInput {
+            usize::try_from(descriptor.output_index()).map_err(|_| EncodeError::InvalidInput {
                 what: "packet descriptor packet index out of range",
             })?;
         let packet = packets.get(packet_index).ok_or(EncodeError::InvalidInput {
             what: "packet descriptor packet index out of range",
         })?;
-        for subband in packet.subbands() {
+        for subband in packet.sub_bands() {
             let body_start = cursor;
             let body_end = subband_body(subband).try_fold(body_start, |end, block| {
-                checked_add_bytes(end, block.data().len(), "deferred packet body end")
+                checked_add_bytes(end, block.bytes().len(), "deferred packet body end")
             })?;
             if body_end > plan.tile_len {
                 return Err(EncodeError::InternalInvariant {
@@ -732,15 +738,15 @@ where
 
 /// Zero-fill `packet`'s subband bodies in `data` and record their ranges for
 /// [`copy_bodies_on_pool`].
-fn defer_packet_body<'p, R: ResolutionView>(
+fn defer_packet_body<'p, R: PacketContentsAccess>(
     data: &mut BudgetedVec<'_, u8>,
     packet: &'p R,
-    deferred: &mut BudgetedVec<'_, (Range<usize>, &'p R::Subband)>,
+    deferred: &mut BudgetedVec<'_, (Range<usize>, &'p R::SubBand)>,
 ) -> EncodeResult<()> {
-    for subband in packet.subbands() {
+    for subband in packet.sub_bands() {
         let body_start = data.len();
         let body_end = subband_body(subband).try_fold(body_start, |end, block| {
-            checked_add_bytes(end, block.data().len(), "deferred packet body end")
+            checked_add_bytes(end, block.bytes().len(), "deferred packet body end")
         })?;
         data.try_resize(body_end, 0)?;
         deferred.try_push((body_start..body_end, subband))?;
@@ -751,7 +757,7 @@ fn defer_packet_body<'p, R: ResolutionView>(
 /// Copy each deferred subband's code blocks into its range of `data`, a
 /// subband per task.
 #[cfg(feature = "parallel")]
-fn copy_bodies_on_pool<S: SubbandView>(
+fn copy_bodies_on_pool<S: PacketSubBandAccess>(
     data: &mut [u8],
     deferred: &[(Range<usize>, &S)],
     allocations: &EncodeAllocationLedger,
@@ -781,25 +787,25 @@ fn copy_bodies_on_pool<S: SubbandView>(
         .for_each(|(body, subband)| {
             let mut offset = 0;
             for block in subband_body(*subband) {
-                body[offset..][..block.data().len()].copy_from_slice(block.data());
-                offset += block.data().len();
+                body[offset..][..block.bytes().len()].copy_from_slice(block.bytes());
+                offset += block.bytes().len();
             }
         });
     Ok(())
 }
 
 /// The code blocks of `subband` that contribute to its packet body.
-fn subband_body<S: SubbandView>(subband: &S) -> impl Iterator<Item = &S::CodeBlock> {
+fn subband_body<S: PacketSubBandAccess>(subband: &S) -> impl Iterator<Item = &S::CodeBlock> {
     subband
         .code_blocks()
         .iter()
-        .filter(|block| block.num_coding_passes() > 0)
+        .filter(|block| block.pass_count() > 0)
 }
 
 fn finish_tracked(
     tracked: TrackedPacketizedTile<'_>,
     allocations: &EncodeAllocationLedger,
-) -> EncodeResult<PacketizedTileData> {
+) -> EncodeResult<WrittenTilePackets> {
     allocations.seal()?;
     let TrackedPacketizedTile {
         data,
@@ -813,11 +819,11 @@ fn finish_tracked(
         None => Vec::new(),
     };
     allocations.finalize()?;
-    Ok(PacketizedTileData {
-        data,
+    Ok(WrittenTilePackets {
+        bytes: data,
         packet_lengths,
-        packet_headers,
-        required_ht_magnitude_bound: None,
+        separate_headers: packet_headers,
+        ht_magnitude_bound: None,
     })
 }
 
@@ -843,25 +849,25 @@ fn append_sop(data: &mut BudgetedVec<'_, u8>, packet_sequence: usize) -> EncodeR
     data.try_extend_from_slice(&bytes)
 }
 
-fn append_packet_body<R: ResolutionView>(
+fn append_packet_body<R: PacketContentsAccess>(
     data: &mut BudgetedVec<'_, u8>,
     packet: &R,
 ) -> EncodeResult<()> {
-    for subband in packet.subbands() {
+    for subband in packet.sub_bands() {
         for code_block in subband_body(subband) {
-            data.try_extend_from_slice(code_block.data())?;
+            data.try_extend_from_slice(code_block.bytes())?;
         }
     }
     Ok(())
 }
 
 pub(crate) fn validate_ht_segment_lengths(
-    resolution_packets: &[ResolutionPacket],
+    resolution_packets: &[PacketContents],
 ) -> EncodeResult<()> {
     for resolution in resolution_packets {
-        for subband in &resolution.subbands {
+        for subband in &resolution.sub_bands {
             for code_block in &subband.code_blocks {
-                if code_block.block_coding_mode == BlockCodingMode::HighThroughput {
+                if code_block.block_coder == BlockCoder::HighThroughput {
                     ht_segment_lengths(code_block)?;
                 }
             }

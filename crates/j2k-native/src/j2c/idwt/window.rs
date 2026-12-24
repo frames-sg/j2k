@@ -5,14 +5,14 @@
 use alloc::vec::Vec;
 use core::mem::size_of;
 
-use super::super::codestream::WaveletTransform;
-use super::super::rect::IntRect;
+use super::super::codestream::Transformation;
 use super::super::reversible_range::HeaderLevels;
 use super::lines::{
     checked_row_samples, level_ring_samples, reconstruction_metadata_bytes, ring_samples,
     synthesis_scratch_samples, LineReconstruction,
 };
 use crate::error::{DecodingError, ValidationError};
+use crate::tiles::Rect;
 use crate::{
     J2kDirectBandId, J2kDirectGrayscalePlan, J2kDirectGrayscaleStep, J2kDirectStoreStep,
     J2kReferencedImageGeometry, J2kReferencedTilePlan, J2kWaveletTransform, Result,
@@ -327,11 +327,11 @@ pub(crate) struct WindowScratchSize {
 /// first LL slot is read only by the coarsest level, and each later level uses
 /// the previous level's reconstructed output as its LL input.
 pub(crate) struct WindowedLinePlan {
-    windows: Vec<IntRect>,
+    windows: Vec<Rect>,
     sub_bands: Vec<[usize; 3]>,
     ll_sub_band: usize,
-    transform: WaveletTransform,
-    copy: IntRect,
+    transform: Transformation,
+    copy: Rect,
     /// With the data check (see `decode::reversible_exact`), the levels the
     /// header proves exact, and the decomposition of the first window.
     checked: Option<(HeaderLevels, usize)>,
@@ -347,11 +347,11 @@ impl WindowedLinePlan {
     /// levels run the data check, or lift in `i32` lanes, as `(checked,
     /// lanes)` say; never both.
     pub(crate) fn new(
-        windows: Vec<IntRect>,
+        windows: Vec<Rect>,
         sub_bands: Vec<[usize; 3]>,
         ll_sub_band: usize,
-        transform: WaveletTransform,
-        copy: IntRect,
+        transform: Transformation,
+        copy: Rect,
         (checked, lanes): (Option<(&HeaderLevels, usize)>, bool),
     ) -> Result<Self> {
         Self::validate(
@@ -412,7 +412,7 @@ impl WindowedLinePlan {
             let first = band_ids.len();
             band_ids.extend([idwt.hl_band_id, idwt.lh_band_id, idwt.hh_band_id]);
             sub_bands.push([first, first + 1, first + 2]);
-            windows.push(IntRect::try_from(idwt.rect)?);
+            windows.push(Rect::try_from(idwt.rect)?);
         }
         let mut windowed = Self::new(
             windows,
@@ -439,7 +439,7 @@ impl WindowedLinePlan {
             let J2kDirectGrayscaleStep::Idwt(idwt) = step else {
                 continue;
             };
-            let window = IntRect::try_from(idwt.rect)?;
+            let window = Rect::try_from(idwt.rect)?;
             widest = widest.max(window.width() as usize);
             workspace_elements = workspace_elements
                 .checked_add(level_ring_samples(window, summary.transform)?)
@@ -476,7 +476,7 @@ impl WindowedLinePlan {
     pub(crate) fn metadata_bytes(&self) -> Result<usize> {
         self.windows
             .capacity()
-            .checked_mul(size_of::<IntRect>())
+            .checked_mul(size_of::<Rect>())
             .and_then(|bytes| {
                 self.sub_bands
                     .capacity()
@@ -527,32 +527,35 @@ impl WindowedLinePlan {
         self.checked.is_some()
     }
 
-    pub(crate) fn output_window(&self) -> IntRect {
+    pub(crate) fn output_window(&self) -> Rect {
         self.windows[self.windows.len() - 1]
     }
 
     /// Absolute source rectangle whose rows reconstruction returns.
-    pub(crate) const fn copy_rect(&self) -> IntRect {
+    pub(crate) const fn copy_rect(&self) -> Rect {
         self.copy
     }
 
     fn validate(
-        windows: &[IntRect],
+        windows: &[Rect],
         sub_bands: &[[usize; 3]],
-        transform: WaveletTransform,
-        copy: IntRect,
+        transform: Transformation,
+        copy: Rect,
         (checked, lanes): (bool, bool),
     ) -> Result<()> {
         if windows.is_empty()
             || windows.len() != sub_bands.len()
-            || windows.iter().any(IntRect::is_empty)
-            || ((checked || lanes) && transform != WaveletTransform::Reversible53)
+            || windows.iter().any(|window| window.is_empty())
+            || ((checked || lanes) && transform != Transformation::Reversible53)
             || (checked && lanes)
         {
             return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
         let output = windows[windows.len() - 1];
-        if copy.x0 < output.x0 || copy.y0 < output.y0 || copy.x1 > output.x1 || copy.y1 > output.y1
+        if copy.x.start() < output.x.start()
+            || copy.y.start() < output.y.start()
+            || copy.x.end() > output.x.end()
+            || copy.y.end() > output.y.end()
         {
             return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
@@ -567,7 +570,7 @@ fn requested_direct_metadata_bytes(level_count: usize) -> Result<usize> {
         .ok_or(ValidationError::ImageTooLarge)?;
     let reconstruction = reconstruction_metadata_bytes(level_count)?;
     level_count
-        .checked_mul(size_of::<IntRect>())
+        .checked_mul(size_of::<Rect>())
         .and_then(|bytes| {
             level_count
                 .checked_mul(size_of::<[usize; 3]>())
@@ -584,9 +587,9 @@ fn requested_direct_metadata_bytes(level_count: usize) -> Result<usize> {
 
 struct DirectSummary {
     level_count: usize,
-    transform: WaveletTransform,
+    transform: Transformation,
     store: J2kDirectStoreStep,
-    copy: IntRect,
+    copy: Rect,
 }
 
 fn direct_summary(plan: &J2kDirectGrayscalePlan) -> Result<Option<DirectSummary>> {
@@ -625,7 +628,7 @@ fn direct_summary(plan: &J2kDirectGrayscalePlan) -> Result<Option<DirectSummary>
         }
         transform = Some(current_transform);
         previous_output = Some(idwt.output_band_id);
-        last_window = Some(IntRect::try_from(idwt.rect)?);
+        last_window = Some(Rect::try_from(idwt.rect)?);
         level_count = level_count
             .checked_add(1)
             .ok_or(ValidationError::ImageTooLarge)?;
@@ -639,7 +642,7 @@ fn direct_summary(plan: &J2kDirectGrayscalePlan) -> Result<Option<DirectSummary>
     if Some(store.input_band_id) != previous_output {
         return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
-    let input = IntRect::try_from(store.input_rect)?;
+    let input = Rect::try_from(store.input_rect)?;
     if last_window != Some(input)
         || plan.dimensions != (store.output_width, store.output_height)
         || store
@@ -654,22 +657,24 @@ fn direct_summary(plan: &J2kDirectGrayscalePlan) -> Result<Option<DirectSummary>
         return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     let x0 = input
-        .x0
+        .x
+        .start()
         .checked_add(store.source_x)
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
     let y0 = input
-        .y0
+        .y
+        .start()
         .checked_add(store.source_y)
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-    let copy = IntRect::from_ltrb(
-        x0,
-        y0,
-        x0.checked_add(store.copy_width)
+    let copy = Rect::spanning(
+        x0..x0
+            .checked_add(store.copy_width)
             .ok_or(DecodingError::CodeBlockDecodeFailure)?,
-        y0.checked_add(store.copy_height)
+        y0..y0
+            .checked_add(store.copy_height)
             .ok_or(DecodingError::CodeBlockDecodeFailure)?,
     );
-    if copy.x1 > input.x1 || copy.y1 > input.y1 {
+    if copy.x.end() > input.x.end() || copy.y.end() > input.y.end() {
         return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     Ok(Some(DirectSummary {
@@ -680,10 +685,10 @@ fn direct_summary(plan: &J2kDirectGrayscalePlan) -> Result<Option<DirectSummary>
     }))
 }
 
-fn wavelet_transform(transform: J2kWaveletTransform) -> WaveletTransform {
+fn wavelet_transform(transform: J2kWaveletTransform) -> Transformation {
     match transform {
-        J2kWaveletTransform::Reversible53 => WaveletTransform::Reversible53,
-        J2kWaveletTransform::Irreversible97 => WaveletTransform::Irreversible97,
+        J2kWaveletTransform::Reversible53 => Transformation::Reversible53,
+        J2kWaveletTransform::Irreversible97 => Transformation::Irreversible97,
     }
 }
 
@@ -821,8 +826,8 @@ mod tests {
             Some(&[10, 11, 12, 13, 21, 22, 23][..])
         );
         assert_eq!(store.input_band_id, 30);
-        assert_eq!(plan.output_window(), IntRect::from_ltrb(4, 6, 11, 11));
-        assert_eq!(plan.copy_rect(), IntRect::from_ltrb(5, 7, 10, 10));
+        assert_eq!(plan.output_window(), Rect::spanning(4..11, 6..11));
+        assert_eq!(plan.copy_rect(), Rect::spanning(5..10, 7..10));
         assert!(plan.metadata_bytes().expect("metadata bytes") > 0);
         let elements = plan.workspace_elements().expect("workspace elements");
         let actual_plan_metadata = plan.metadata_bytes().expect("metadata bytes");

@@ -9,11 +9,11 @@ use crate::j2c::encode::allocation::{
 };
 use crate::j2c::encode::magnitude::code_block_maximum;
 use crate::j2c::encode::{
-    profile, roi_subband_scale, EncodeComponentSampleInfo, EncodeOptions,
-    J2kEncodeStageAccelerator, NativeEncodePipelineError, NativeEncodePipelineResult,
-    NativeEncodeSession, PreparedEncodeSubband, PreparedResolutionPacket, SubBandType,
-    MAX_REVERSIBLE_NO_QUANT_EXPONENT,
+    profile, roi_subband_scale, EncodeOptions, J2kEncodeStageAccelerator,
+    NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession,
+    PreparedEncodeSubband, PreparedResolutionPacket, SubBandKind, MAX_REVERSIBLE_NO_QUANT_EXPONENT,
 };
+use crate::measures::SampleFormat;
 use crate::EncodeError;
 
 use super::super::coefficient_source::{DwtBandView, DwtComponentSource};
@@ -30,7 +30,7 @@ pub(super) struct ComponentPacketRequest<'a, 'input> {
     pub(super) num_components: u16,
     pub(super) bit_depth: u8,
     pub(super) options: &'a EncodeOptions,
-    pub(super) component_sample_info: &'a [EncodeComponentSampleInfo],
+    pub(super) component_sample_info: &'a [SampleFormat],
     pub(super) retained_base_bytes: usize,
     pub(super) profile_enabled: bool,
     pub(super) session: &'a NativeEncodeSession<'input>,
@@ -38,9 +38,9 @@ pub(super) struct ComponentPacketRequest<'a, 'input> {
 
 struct BandSettingsInput<'a> {
     origin: (u32, u32),
-    step_size: crate::j2c::quantize::QuantStepSize,
+    step_size: crate::j2c::quantize::ComputedStepSize,
     bit_depth: u8,
-    sub_band_type: SubBandType,
+    sub_band_kind: SubBandKind,
     roi_shift: u8,
     roi_regions: &'a [crate::j2c::encode::ComponentRoiEncodeRegion],
     roi_scale: u32,
@@ -49,7 +49,7 @@ struct BandSettingsInput<'a> {
 
 #[derive(Clone, Copy)]
 struct SubbandSlot {
-    component_idx: usize,
+    component_index: usize,
     step_idx: usize,
     resolution: usize,
     subband_pos: usize,
@@ -123,7 +123,7 @@ pub(super) fn prepare_component_packets<S: DwtComponentSource>(
 }
 
 fn prepare_one_component<S: DwtComponentSource>(
-    component_idx: usize,
+    component_index: usize,
     decomposition: &S,
     request: &ComponentPacketRequest<'_, '_>,
     plan: &mut SingleTilePlan,
@@ -135,19 +135,19 @@ fn prepare_one_component<S: DwtComponentSource>(
             "DWT source level count does not match encode plan",
         ));
     }
-    let component = u16::try_from(component_idx).map_err(|_| {
+    let component = u16::try_from(component_index).map_err(|_| {
         NativeEncodePipelineError::internal_invariant("component index exceeds u16")
     })?;
     let component_bit_depth = request
         .component_sample_info
-        .get(component_idx)
-        .map_or(request.bit_depth, |info| info.bit_depth);
+        .get(component_index)
+        .map_or(request.bit_depth, |info| info.bits);
     let roi_shift = plan
         .roi_component_shifts
-        .get(component_idx)
+        .get(component_index)
         .copied()
         .unwrap_or(0);
-    if plan.roi_plans.get(component_idx).is_none() {
+    if plan.roi_plans.get(component_index).is_none() {
         return Err(NativeEncodePipelineError::internal_invariant(
             "ROI plan count does not match component count",
         ));
@@ -176,7 +176,7 @@ fn prepare_one_component<S: DwtComponentSource>(
 
     prepare_ll_packet(
         component,
-        component_idx,
+        component_index,
         component_bit_depth,
         roi_shift,
         decomposition,
@@ -188,7 +188,7 @@ fn prepare_one_component<S: DwtComponentSource>(
     )?;
     prepare_detail_packets(
         component,
-        component_idx,
+        component_index,
         component_bit_depth,
         roi_shift,
         decomposition,
@@ -217,7 +217,7 @@ fn prepare_one_component<S: DwtComponentSource>(
 )]
 fn prepare_ll_packet<S: DwtComponentSource>(
     component: u16,
-    component_idx: usize,
+    component_index: usize,
     bit_depth: u8,
     roi_shift: u8,
     decomposition: &S,
@@ -229,16 +229,16 @@ fn prepare_ll_packet<S: DwtComponentSource>(
 ) -> NativeEncodePipelineResult<()> {
     let ll = decomposition.ll()?;
     let origin = super::super::super::tile_grid::subband_origin(
-        plan.component_origin(component_idx),
+        plan.component_origin(component_index),
         plan.num_levels,
-        SubBandType::LowLow,
+        SubBandKind::LL,
     )?;
     let roi_scale = roi_subband_scale(plan.num_levels, None)
         .map_err(NativeEncodePipelineError::internal_invariant)?;
     let retained_base_bytes =
         subband_prepare_retained_bytes(request.retained_base_bytes, completed, packets, &[])?;
     let slot = SubbandSlot {
-        component_idx,
+        component_index,
         step_idx: 0,
         resolution: 0,
         subband_pos: 0,
@@ -248,7 +248,7 @@ fn prepare_ll_packet<S: DwtComponentSource>(
         slot,
         origin,
         bit_depth,
-        SubBandType::LowLow,
+        SubBandKind::LL,
         roi_shift,
         roi_scale,
         retained_base_bytes,
@@ -279,7 +279,7 @@ fn prepare_ll_packet<S: DwtComponentSource>(
 )]
 fn prepare_detail_packets<S: DwtComponentSource>(
     component: u16,
-    component_idx: usize,
+    component_index: usize,
     bit_depth: u8,
     roi_shift: u8,
     decomposition: &S,
@@ -307,12 +307,12 @@ fn prepare_detail_packets<S: DwtComponentSource>(
         let roi_scale = roi_subband_scale(plan.num_levels, Some(level_idx))
             .map_err(NativeEncodePipelineError::internal_invariant)?;
         let resolution = level_idx + 1;
-        let comp_origin = plan.component_origin(component_idx);
+        let comp_origin = plan.component_origin(component_index);
 
         let hl = prepare_detail_band(
             level.hl,
             SubbandSlot {
-                component_idx,
+                component_index,
                 step_idx: step_base,
                 resolution,
                 subband_pos: 0,
@@ -320,7 +320,7 @@ fn prepare_detail_packets<S: DwtComponentSource>(
             comp_origin,
             depth,
             bit_depth,
-            SubBandType::HighLow,
+            SubBandKind::HL,
             roi_shift,
             roi_scale,
             &[],
@@ -333,7 +333,7 @@ fn prepare_detail_packets<S: DwtComponentSource>(
         let lh = prepare_detail_band(
             level.lh,
             SubbandSlot {
-                component_idx,
+                component_index,
                 step_idx: step_base + 1,
                 resolution,
                 subband_pos: 1,
@@ -341,7 +341,7 @@ fn prepare_detail_packets<S: DwtComponentSource>(
             comp_origin,
             depth,
             bit_depth,
-            SubBandType::LowHigh,
+            SubBandKind::LH,
             roi_shift,
             roi_scale,
             &[&hl],
@@ -354,7 +354,7 @@ fn prepare_detail_packets<S: DwtComponentSource>(
         let hh = prepare_detail_band(
             level.hh,
             SubbandSlot {
-                component_idx,
+                component_index,
                 step_idx: step_base + 2,
                 resolution,
                 subband_pos: 2,
@@ -362,7 +362,7 @@ fn prepare_detail_packets<S: DwtComponentSource>(
             comp_origin,
             depth,
             bit_depth,
-            SubBandType::HighHigh,
+            SubBandKind::HH,
             roi_shift,
             roi_scale,
             &[&hl, &lh],
@@ -401,7 +401,7 @@ fn prepare_detail_band(
     comp_origin: (u32, u32),
     depth: u8,
     bit_depth: u8,
-    sub_band_type: SubBandType,
+    sub_band_kind: SubBandKind,
     roi_shift: u8,
     roi_scale: u32,
     prior_bands: &[&PreparedEncodeSubband],
@@ -411,7 +411,7 @@ fn prepare_detail_band(
     packets: &Vec<PreparedResolutionPacket>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
 ) -> NativeEncodePipelineResult<PreparedEncodeSubband> {
-    let origin = super::super::super::tile_grid::subband_origin(comp_origin, depth, sub_band_type)?;
+    let origin = super::super::super::tile_grid::subband_origin(comp_origin, depth, sub_band_kind)?;
     let retained_base_bytes = subband_prepare_retained_bytes(
         request.retained_base_bytes,
         completed,
@@ -423,7 +423,7 @@ fn prepare_detail_band(
         slot,
         origin,
         bit_depth,
-        sub_band_type,
+        sub_band_kind,
         roi_shift,
         roi_scale,
         retained_base_bytes,
@@ -446,7 +446,7 @@ fn prepare_band_with_reversible_exponent(
     slot: SubbandSlot,
     origin: (u32, u32),
     bit_depth: u8,
-    sub_band_type: SubBandType,
+    sub_band_kind: SubBandKind,
     roi_shift: u8,
     roi_scale: u32,
     retained_base_bytes: usize,
@@ -461,9 +461,9 @@ fn prepare_band_with_reversible_exponent(
             origin,
             step_size,
             bit_depth,
-            sub_band_type,
+            sub_band_kind,
             roi_shift,
-            roi_regions: &plan.roi_plans[slot.component_idx].regions,
+            roi_regions: &plan.roi_plans[slot.component_index].regions,
             roi_scale,
             retained_base_bytes,
         };
@@ -496,9 +496,9 @@ fn prepare_band_with_reversible_exponent(
                 origin,
                 step_size: bumped_step,
                 bit_depth,
-                sub_band_type,
+                sub_band_kind,
                 roi_shift,
-                roi_regions: &plan.roi_plans[slot.component_idx].regions,
+                roi_regions: &plan.roi_plans[slot.component_index].regions,
                 roi_scale,
                 retained_base_bytes,
             };
@@ -528,9 +528,9 @@ fn prepare_band_with_reversible_exponent(
 fn current_step_size(
     plan: &SingleTilePlan,
     slot: SubbandSlot,
-) -> crate::j2c::quantize::QuantStepSize {
+) -> crate::j2c::quantize::ComputedStepSize {
     plan.component_step_sizes
-        .get(slot.component_idx)
+        .get(slot.component_index)
         .map_or(plan.step_sizes.as_slice(), Vec::as_slice)[slot.step_idx]
 }
 
@@ -595,7 +595,7 @@ fn bump_reversible_subband_exponent(
     completed: &mut [Vec<PreparedResolutionPacket>],
 ) -> NativeEncodePipelineResult<()> {
     let delta_u16 = u16::from(delta);
-    if let Some(comp_steps) = plan.component_step_sizes.get_mut(slot.component_idx) {
+    if let Some(comp_steps) = plan.component_step_sizes.get_mut(slot.component_index) {
         let next = comp_steps[slot.step_idx]
             .exponent
             .checked_add(delta_u16)
@@ -606,11 +606,7 @@ fn bump_reversible_subband_exponent(
                 )
             })?;
         comp_steps[slot.step_idx].exponent = next;
-        if let Some(params_steps) = plan
-            .params
-            .component_quantization_step_sizes
-            .get_mut(slot.component_idx)
-        {
+        if let Some(params_steps) = plan.params.step_sizes.get_mut(slot.component_index) {
             params_steps[slot.step_idx].0 = next;
         }
         return Ok(());
@@ -626,7 +622,7 @@ fn bump_reversible_subband_exponent(
         })?;
     plan.step_sizes[slot.step_idx].exponent = next;
     plan.quant_params[slot.step_idx].0 = next;
-    for prior_component in completed.iter_mut().take(slot.component_idx) {
+    for prior_component in completed.iter_mut().take(slot.component_index) {
         if let Some(packet) = prior_component.get_mut(slot.resolution) {
             if let Some(subband) = packet.subbands.get_mut(slot.subband_pos) {
                 subband.total_bitplanes =
@@ -662,15 +658,15 @@ fn band_settings<'a, 'input>(
         bit_depth: input.bit_depth,
         guard_bits: plan.guard_bits,
         reversible: request.options.reversible,
-        block_coding_mode: plan.params.block_coding_mode,
+        block_coding_mode: plan.params.block_coder,
         cb_width: plan.cb_width,
         cb_height: plan.cb_height,
-        sub_band_type: input.sub_band_type,
+        sub_band_kind: input.sub_band_kind,
         roi_shift: input.roi_shift,
         roi_regions: input.roi_regions,
         roi_scale: input.roi_scale,
         ht_target_coding_passes: plan.ht_target_coding_passes,
-        single_layer: plan.params.num_layers == 1,
+        single_layer: plan.params.layer_count == 1,
         session: request.session,
         retained_base_bytes: input.retained_base_bytes,
     }

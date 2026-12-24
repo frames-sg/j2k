@@ -2,8 +2,8 @@
 
 use super::super::allocation::checked_add_bytes;
 use super::super::{
-    encode_component_resolution_packets, packet_encode, EncodeComponentSampleInfo, EncodeOptions,
-    J2kEncodeStageAccelerator, NativeEncodePipelineResult, NativeEncodeSession, TilePacketRequest,
+    encode_component_resolution_packets, packet_encode, EncodeOptions, J2kEncodeStageAccelerator,
+    NativeEncodePipelineResult, NativeEncodeSession, TilePacketRequest,
 };
 use super::coefficient_source::DwtComponentSource;
 use super::ownership::single_tile_plan_retained_bytes;
@@ -11,10 +11,11 @@ use super::plan::SingleTilePlan;
 
 mod components;
 mod dwt_band;
+use crate::measures::SampleFormat;
 use components::{prepare_component_packets, ComponentPacketRequest};
 
 pub(super) struct EncodedTilePackets {
-    pub(super) packetized_tile: packet_encode::PacketizedTileData,
+    pub(super) packetized_tile: packet_encode::WrittenTilePackets,
     pub(super) subband_prepare_us: u128,
     pub(super) block_encode_us: u128,
     pub(super) packetize_us: u128,
@@ -30,7 +31,7 @@ pub(super) fn encode_tile_packets<S: DwtComponentSource>(
     num_components: u16,
     bit_depth: u8,
     options: &EncodeOptions,
-    component_sample_info: &[EncodeComponentSampleInfo],
+    component_sample_info: &[SampleFormat],
     plan: &mut SingleTilePlan,
     decompositions: impl ExactSizeIterator<Item = S>,
     source_retained_bytes: usize,

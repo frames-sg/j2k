@@ -2,7 +2,6 @@
 
 use alloc::vec::Vec;
 
-use crate::error::bail;
 use crate::{
     add_roi_shift_to_bitplanes, checked_decode_byte_len3, j2c, profile, DecodingError,
     EncodedHtJ2kCodeBlock, EncodedJ2kCodeBlock, HtCleanupEncodeDistribution, HtCodeBlockDecodeJob,
@@ -13,7 +12,7 @@ use crate::{
 };
 
 mod classic_decode;
-use self::classic_decode::{checked_code_block_output_layout, CodeBlockOutputLayout};
+use self::classic_decode::checked_code_block_output_layout;
 pub use self::classic_decode::{
     decode_j2k_code_block_scalar, decode_j2k_code_block_scalar_profiled,
     decode_j2k_code_block_scalar_with_workspace,
@@ -33,8 +32,8 @@ pub use self::encode::{
 };
 mod ht_decode;
 mod research_transforms;
-#[cfg(all(feature = "simd", feature = "parallel"))]
-pub(crate) use self::ht_decode::try_decode_ht_code_block_to_f32;
+#[cfg(feature = "parallel")]
+pub(crate) use self::ht_decode::decode_ht_code_block_to_f32;
 pub use self::ht_decode::{
     decode_ht_code_block_scalar, decode_ht_code_block_scalar_until_phase,
     decode_ht_code_block_scalar_with_workspace,
@@ -45,25 +44,27 @@ pub use self::ht_decode::{
 };
 pub use research_transforms::{inverse_dwt97_reference, inverse_ict_reference};
 
-fn internal_j2k_sub_band_type(sub_band_type: J2kSubBandType) -> j2c::build::SubBandType {
-    match sub_band_type {
-        J2kSubBandType::LowLow => j2c::build::SubBandType::LowLow,
-        J2kSubBandType::HighLow => j2c::build::SubBandType::HighLow,
-        J2kSubBandType::LowHigh => j2c::build::SubBandType::LowHigh,
-        J2kSubBandType::HighHigh => j2c::build::SubBandType::HighHigh,
+fn internal_j2k_sub_band_type(sub_band_kind: J2kSubBandType) -> j2c::build::SubBandKind {
+    match sub_band_kind {
+        J2kSubBandType::LowLow => j2c::build::SubBandKind::LL,
+        J2kSubBandType::HighLow => j2c::build::SubBandKind::HL,
+        J2kSubBandType::LowHigh => j2c::build::SubBandKind::LH,
+        J2kSubBandType::HighHigh => j2c::build::SubBandKind::HH,
     }
 }
 
 pub(crate) fn internal_j2k_code_block_style(
     style: J2kCodeBlockStyle,
 ) -> j2c::codestream::CodeBlockStyle {
-    j2c::codestream::CodeBlockStyle {
-        selective_arithmetic_coding_bypass: style.selective_arithmetic_coding_bypass,
-        reset_context_probabilities: style.reset_context_probabilities,
-        termination_on_each_pass: style.termination_on_each_pass,
-        vertically_causal_context: style.vertically_causal_context,
-        segmentation_symbols: style.segmentation_symbols,
-        high_throughput_block_coding: false,
-        mixed_block_coding: false,
-    }
+    use j2c::codestream::CodeBlockStyle as Flags;
+    [
+        (Flags::BYPASS, style.selective_arithmetic_coding_bypass),
+        (Flags::RESET, style.reset_context_probabilities),
+        (Flags::TERMINATE_EACH_PASS, style.termination_on_each_pass),
+        (Flags::VERTICALLY_CAUSAL, style.vertically_causal_context),
+        (Flags::SEGMENTATION_SYMBOLS, style.segmentation_symbols),
+    ]
+    .into_iter()
+    .filter(|&(_, wanted)| wanted)
+    .fold(Flags::default(), |flags, (flag, _)| flags | flag)
 }

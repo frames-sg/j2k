@@ -5,10 +5,11 @@
 use super::super::single_tile::{OwnedDwtComponent, PackedF32DwtComponent};
 use super::super::{
     allocation::{checked_add_bytes, checked_element_bytes, host_allocation_failed},
-    fdwt, DwtDecomposition, J2kEncodeStageAccelerator, J2kForwardDwt53Job, J2kForwardDwt53Level,
+    fdwt, J2kEncodeStageAccelerator, J2kForwardDwt53Job, J2kForwardDwt53Level,
     J2kForwardDwt53Output, J2kForwardDwt97Job, J2kForwardDwt97Level, J2kForwardDwt97Output,
-    NativeEncodePipelineResult, NativeEncodeSession, Vec,
+    NativeEncodePipelineResult, NativeEncodeSession, SeparateSubBands, Vec,
 };
+use crate::measures::Dimensions;
 
 pub(in crate::j2c::encode) struct ForwardDwtRequest<'a, 'input> {
     pub(in crate::j2c::encode) origin: (u32, u32),
@@ -118,7 +119,7 @@ macro_rules! convert_forward_dwt_output {
             session: &NativeEncodeSession<'_>,
             retained_base_bytes: usize,
             operation: &'static str,
-        ) -> NativeEncodePipelineResult<DwtDecomposition> {
+        ) -> NativeEncodePipelineResult<SeparateSubBands> {
             convert_accelerated_dwt_output(
                 output.ll,
                 output.ll_width,
@@ -138,7 +139,7 @@ convert_forward_dwt_output!(convert_forward_dwt97_output, J2kForwardDwt97Output)
 trait AcceleratedDwtLevel: Sized {
     fn validate(&self) -> Result<(), &'static str>;
     fn band_capacities(&self) -> [usize; 3];
-    fn into_internal(self) -> fdwt::DwtLevel;
+    fn into_internal(self) -> fdwt::SeparateLevel;
 }
 
 macro_rules! impl_accelerated_dwt_level {
@@ -152,15 +153,19 @@ macro_rules! impl_accelerated_dwt_level {
                 [self.hl.capacity(), self.lh.capacity(), self.hh.capacity()]
             }
 
-            fn into_internal(self) -> fdwt::DwtLevel {
-                fdwt::DwtLevel {
+            fn into_internal(self) -> fdwt::SeparateLevel {
+                fdwt::SeparateLevel {
                     hl: self.hl,
                     lh: self.lh,
                     hh: self.hh,
-                    low_width: self.low_width,
-                    low_height: self.low_height,
-                    high_width: self.high_width,
-                    high_height: self.high_height,
+                    low: Dimensions {
+                        width: self.low_width,
+                        height: self.low_height,
+                    },
+                    high: Dimensions {
+                        width: self.high_width,
+                        height: self.high_height,
+                    },
                 }
             }
         }
@@ -178,7 +183,7 @@ fn convert_accelerated_dwt_output<L: AcceleratedDwtLevel>(
     session: &NativeEncodeSession<'_>,
     retained_base_bytes: usize,
     operation: &'static str,
-) -> NativeEncodePipelineResult<DwtDecomposition> {
+) -> NativeEncodePipelineResult<SeparateSubBands> {
     validate_band_len(ll.len(), ll_width, ll_height).map_err(|detail| {
         crate::EncodeError::Accelerator {
             operation,
@@ -203,7 +208,7 @@ fn convert_accelerated_dwt_output<L: AcceleratedDwtLevel>(
         )?,
         "accelerator DWT source output",
     )?;
-    let requested_owner_bytes = checked_element_bytes::<fdwt::DwtLevel>(
+    let requested_owner_bytes = checked_element_bytes::<fdwt::SeparateLevel>(
         source_levels.len(),
         "accelerator DWT destination level owners",
     )?;
@@ -226,7 +231,7 @@ fn convert_accelerated_dwt_output<L: AcceleratedDwtLevel>(
             requested_owner_bytes,
         )
     })?;
-    let actual_owner_bytes = checked_element_bytes::<fdwt::DwtLevel>(
+    let actual_owner_bytes = checked_element_bytes::<fdwt::SeparateLevel>(
         levels.capacity(),
         "accelerator DWT destination level owners",
     )?;
@@ -247,10 +252,12 @@ fn convert_accelerated_dwt_output<L: AcceleratedDwtLevel>(
             .into_iter()
             .map(AcceleratedDwtLevel::into_internal),
     );
-    Ok(DwtDecomposition {
+    Ok(SeparateSubBands {
         ll,
-        ll_width,
-        ll_height,
+        ll_size: Dimensions {
+            width: ll_width,
+            height: ll_height,
+        },
         levels,
     })
 }

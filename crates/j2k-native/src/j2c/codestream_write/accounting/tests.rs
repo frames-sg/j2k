@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::j2c::codestream::markers;
+use crate::j2c::codestream_write::OptionalMarkers;
 use crate::j2c::codestream_write::{
-    write_codestream_tiles_accounted_with_peak_check, EncodeParams, TilePartData,
+    write_codestream_tiles_accounted_with_peak_check, CodestreamHeaderValues, TilePartData,
 };
+use crate::measures::{Dimensions, SampleFormat};
 use crate::EncodeError;
 use alloc::{vec, vec::Vec};
 
@@ -15,22 +17,32 @@ fn marker_offsets(codestream: &[u8], marker: u8) -> Vec<usize> {
         .collect()
 }
 
-fn marker_params() -> EncodeParams {
-    EncodeParams {
-        width: 4,
-        height: 2,
-        tile_width: 2,
-        tile_height: 2,
-        num_components: 1,
-        bit_depth: 8,
-        num_decomposition_levels: 0,
+fn marker_params() -> CodestreamHeaderValues {
+    CodestreamHeaderValues {
+        image_size: Dimensions {
+            width: 4,
+            height: 2,
+        },
+        tile_size: Dimensions {
+            width: 2,
+            height: 2,
+        },
+        component_count: 1,
+        sample_format: SampleFormat {
+            bits: 8,
+            signed: false,
+        },
+        decomposition_levels: 0,
         reversible: true,
-        num_layers: 1,
-        write_tlm: true,
-        write_plt: true,
-        write_plm: true,
-        write_ppm: true,
-        ..EncodeParams::default()
+        layer_count: 1,
+        markers: OptionalMarkers {
+            tlm: true,
+            plt: true,
+            plm: true,
+            ppm: true,
+            ..OptionalMarkers::default()
+        },
+        ..CodestreamHeaderValues::default()
     }
 }
 
@@ -85,10 +97,10 @@ fn marker_multitile_writer_accepts_exact_peak_and_rejects_cap_minus_one() {
             packet_headers: &second_headers,
         },
     ];
-    let params = marker_params();
+    let header_values = marker_params();
     let quantization = [(8, 0)];
     let discovery = write_codestream_tiles_accounted_with_peak_check(
-        &params,
+        &header_values,
         &tiles,
         &quantization,
         |_| Ok(()),
@@ -99,7 +111,7 @@ fn marker_multitile_writer_accepts_exact_peak_and_rejects_cap_minus_one() {
 
     let exact_cap = discovery.writer_peak_bytes;
     let exact = write_codestream_tiles_accounted_with_peak_check(
-        &params,
+        &header_values,
         &tiles,
         &quantization,
         |writer_peak| {
@@ -118,7 +130,7 @@ fn marker_multitile_writer_accepts_exact_peak_and_rejects_cap_minus_one() {
 
     let cap = exact_cap - 1;
     let error = write_codestream_tiles_accounted_with_peak_check(
-        &params,
+        &header_values,
         &tiles,
         &quantization,
         |writer_peak| {

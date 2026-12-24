@@ -2,7 +2,6 @@
 
 //! Direct device-plan construction without host component materialization.
 
-use crate::error::bail;
 use crate::j2c;
 use crate::{
     ColorSpace, DecoderContext, DecodingError, DirectPlanUnsupportedReason, J2kDirectColorPlan,
@@ -27,11 +26,9 @@ impl Image<'_> {
     /// layout refusal.
     fn refuse_plan_layout<T>(&self, reason: DirectPlanUnsupportedReason) -> Result<T> {
         if self.reversible_transforms_fit_f32().is_ok_and(|fits| !fits) {
-            bail!(DecodingError::UnsupportedFeature(
-                j2c::PLAN_TRANSFORMS_NOT_EXACT
-            ));
+            return Err(DecodingError::UnsupportedFeature(j2c::PLAN_TRANSFORMS_NOT_EXACT).into());
         }
-        bail!(DecodingError::DirectPlanUnsupported(reason));
+        Err(DecodingError::DirectPlanUnsupported(reason).into())
     }
 }
 
@@ -45,9 +42,9 @@ impl<'a> Image<'a> {
     ) -> Result<T> {
         self.with_packet_cache_retry(|| {
             let valid_layout = match layout {
-                DirectPlanLayout::Gray => matches!(self.color_space, ColorSpace::Gray),
-                DirectPlanLayout::Color => matches!(self.color_space, ColorSpace::RGB),
-            } && !self.has_alpha;
+                DirectPlanLayout::Gray => matches!(self.colour_space, ColorSpace::Gray),
+                DirectPlanLayout::Color => matches!(self.colour_space, ColorSpace::RGB),
+            } && !self.last_channel_alpha;
             if !valid_layout {
                 let reason = match layout {
                     DirectPlanLayout::Gray => {
@@ -96,8 +93,8 @@ impl<'a> Image<'a> {
             None,
             |decoder_context, retained| {
                 j2c::build_component_grid_color_plan(
-                    self.codestream,
-                    &self.header,
+                    self.tile_part_bytes,
+                    &self.main_header,
                     retained,
                     decoder_context,
                 )
@@ -117,8 +114,8 @@ impl<'a> Image<'a> {
             None,
             |decoder_context, retained| {
                 j2c::build_direct_grayscale_plan(
-                    self.codestream,
-                    &self.header,
+                    self.tile_part_bytes,
+                    &self.main_header,
                     retained,
                     decoder_context,
                 )
@@ -139,8 +136,8 @@ impl<'a> Image<'a> {
             Some(output_region),
             |decoder_context, retained| {
                 j2c::build_direct_grayscale_plan(
-                    self.codestream,
-                    &self.header,
+                    self.tile_part_bytes,
+                    &self.main_header,
                     retained,
                     decoder_context,
                 )
@@ -160,8 +157,8 @@ impl<'a> Image<'a> {
             None,
             |decoder_context, retained| {
                 j2c::build_direct_color_plan(
-                    self.codestream,
-                    &self.header,
+                    self.tile_part_bytes,
+                    &self.main_header,
                     retained,
                     decoder_context,
                 )
@@ -182,8 +179,8 @@ impl<'a> Image<'a> {
             Some(output_region),
             |decoder_context, retained| {
                 j2c::build_direct_color_plan(
-                    self.codestream,
-                    &self.header,
+                    self.tile_part_bytes,
+                    &self.main_header,
                     retained,
                     decoder_context,
                 )

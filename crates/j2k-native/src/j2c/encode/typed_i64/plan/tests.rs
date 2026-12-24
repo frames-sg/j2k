@@ -24,12 +24,12 @@ fn build_plan_with_cap(cap: usize) -> NativeEncodePipelineResult<TypedI64HighBit
 fn plan_construction_accepts_exact_live_peak_and_rejects_one_byte_less() {
     let plan = build_plan_with_cap(crate::DEFAULT_MAX_CODEC_BYTES)
         .expect("discover typed i64 plan capacity");
-    let mut transient_steps = Vec::<QuantStepSize>::new();
+    let mut transient_steps = Vec::<ComputedStepSize>::new();
     transient_steps
         .try_reserve_exact(4)
         .expect("small typed i64 step fixture");
     let exact_cap = plan.retained_bytes().expect("retained typed i64 plan")
-        + transient_steps.capacity() * core::mem::size_of::<QuantStepSize>();
+        + transient_steps.capacity() * core::mem::size_of::<ComputedStepSize>();
     build_plan_with_cap(exact_cap).expect("exact typed i64 construction peak");
     let error = build_plan_with_cap(exact_cap - 1)
         .err()

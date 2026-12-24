@@ -77,10 +77,9 @@ pub struct CudaHtj2kEncodeCodeBlockJob {
     pub height: u32,
     /// Total coded bitplanes for this code block's sub-band.
     pub total_bitplanes: u8,
-    /// Requested HT coding passes. `1` emits cleanup-only output; `2` emits a
-    /// zero `SigProp` segment for exactly representable blocks; `3` emits
-    /// `SigProp` bits for newly significant magnitude-3 samples plus `MagRef`
-    /// bits for cleanup-significant samples.
+    /// Requested HT coding passes. `1` codes all bit-planes in the cleanup pass;
+    /// `2` leaves bit-plane 0 to `SigProp`; `3` leaves bit-plane 1 to `SigProp`
+    /// and `MagRef` and does not code bit-plane 0.
     pub target_coding_passes: u8,
 }
 
@@ -98,10 +97,9 @@ pub struct CudaHtj2kEncodeCodeBlockRegionJob {
     pub height: u32,
     /// Total coded bitplanes for this code block's sub-band.
     pub total_bitplanes: u8,
-    /// Requested HT coding passes. `1` emits cleanup-only output; `2` emits a
-    /// zero `SigProp` segment for exactly representable blocks; `3` emits
-    /// `SigProp` bits for newly significant magnitude-3 samples plus `MagRef`
-    /// bits for cleanup-significant samples.
+    /// Requested HT coding passes. `1` codes all bit-planes in the cleanup pass;
+    /// `2` leaves bit-plane 0 to `SigProp`; `3` leaves bit-plane 1 to `SigProp`
+    /// and `MagRef` and does not code bit-plane 0.
     pub target_coding_passes: u8,
 }
 

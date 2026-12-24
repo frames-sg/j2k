@@ -4,10 +4,10 @@
 
 use alloc::vec::Vec;
 
-use super::codestream::Header;
+use super::codestream::MainHeader;
 use super::tile;
 use crate::error::{Result, ValidationError};
-use crate::reader::BitReader;
+use crate::reader::BitCursor;
 
 /// How much of a partial codestream is present, by resolution level.
 ///
@@ -59,10 +59,14 @@ impl CodestreamCompleteness {
 /// only packets that are present.
 pub(crate) fn codestream_completeness(
     data: &[u8],
-    header: &Header<'_>,
+    main_header: &MainHeader<'_>,
     retained_baseline_bytes: usize,
 ) -> Result<CodestreamCompleteness> {
-    let tiles = tile::parse(&mut BitReader::new(data), header, retained_baseline_bytes)?;
+    let tiles = tile::parse(
+        &mut BitCursor::new(data),
+        main_header,
+        retained_baseline_bytes,
+    )?;
     let live_bytes = retained_baseline_bytes
         .checked_add(tiles.structural_workspace_bytes())
         .ok_or(ValidationError::ImageTooLarge)?;
@@ -72,11 +76,11 @@ pub(crate) fn codestream_completeness(
     // The shallowest reduction every component of every tile can take.
     let mut deepest_supported = u8::MAX;
     for tile in tiles.iter() {
-        let levels = super::segment::complete_resolution_levels(tile, header, live_bytes)?;
+        let levels = super::segment::complete_resolution_levels(tile, main_header, live_bytes)?;
         let mut tile_reduction = Some(0_u8);
-        for (component, &complete_levels) in tile.component_infos.iter().zip(&levels) {
-            let total = component.num_resolution_levels();
-            deepest_supported = deepest_supported.min(component.num_decomposition_levels());
+        for (component, &complete_levels) in tile.components.iter().zip(&levels) {
+            let total = component.resolution_levels();
+            deepest_supported = deepest_supported.min(component.decomposition_levels());
             complete &= complete_levels >= total;
             // Reduction r keeps resolutions 0..total - r, which must all be
             // complete: r >= total - complete_levels, with at least the

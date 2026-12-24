@@ -1676,12 +1676,12 @@ fn operation_working_limit_includes_borrowed_plane_metadata_handoff() {
     let mut image = Image::new(bytes, &DecodeSettings::default()).unwrap();
     // Native component output carries this metadata without applying a CMS.
     // Its contents do not affect the copy's allocation size.
-    image.color_space = crate::ColorSpace::Icc {
-        profile: alloc::vec![0; 64 * 1024],
+    image.colour_space = crate::ColorSpace::Icc {
+        profile: alloc::vec![0; 1024 * 1024],
         num_channels: 3,
     };
     let mut context = DecoderContext::default();
-    let control = crate::DecodeOperationControl::new(Some(96 * 1024), None);
+    let control = crate::DecodeOperationControl::new(Some(1536 * 1024), None);
     let result = context.with_operation_control(control, |context| {
         image
             .decode_region_components_for_integer_output_with_context((0, 0, 1, 1), context)
@@ -1710,7 +1710,7 @@ fn decode_native_region_bytes<'a>(
                 decoded
                     .planes
                     .into_iter()
-                    .flat_map(|plane| plane.data)
+                    .flat_map(|plane| plane.bytes)
                     .collect()
             })
     } else {
@@ -1806,13 +1806,13 @@ fn high_precision_sampled_regions_decode_without_the_full_output() {
             let full = image
                 .decode_native_components_with_context(&mut context)
                 .unwrap();
-            assert_eq!(full.planes[0].data, pixels);
-            assert_eq!(full.planes[1].data, expanded);
+            assert_eq!(full.planes[0].bytes, pixels);
+            assert_eq!(full.planes[1].bytes, expanded);
             full.planes.capacity() * core::mem::size_of::<crate::NativeComponentPlane>()
                 + full
                     .planes
                     .iter()
-                    .map(|plane| plane.data.capacity())
+                    .map(|plane| plane.bytes.capacity())
                     .sum::<usize>()
         } else {
             let full = image.decode_native_with_context(&mut context).unwrap();
@@ -1866,7 +1866,7 @@ fn high_precision_sampled_regions_decode_without_the_full_output() {
                     .unwrap()
                     .planes
                     .into_iter()
-                    .flat_map(|plane| plane.data)
+                    .flat_map(|plane| plane.bytes)
                     .collect::<Vec<_>>()
             } else {
                 image

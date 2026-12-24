@@ -2,7 +2,7 @@
 
 //! Parse-free CPU execution for referenced classic JPEG 2000 plans.
 
-use crate::error::{bail, DecodingError, Result};
+use crate::error::{DecodingError, Result};
 use crate::{
     try_reserve_decode_elements, J2kCodeBlockDecodeWorkspace, J2kOwnedSubBandPlan,
     J2kReferencedClassicPlan,
@@ -54,7 +54,7 @@ pub fn execute_referenced_classic_plan_from_payloads<'scratch>(
     scratch: &'scratch mut J2kDirectCpuScratch,
 ) -> Result<J2kDirectDecodedComponents<'scratch>> {
     if payloads.len() != plan.payloads().len() {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     validate_payload_ranges(payload_arena, payloads, ranges)?;
     let budget = prepare_referenced_classic_scratch(plan, scratch)?;
@@ -137,7 +137,7 @@ fn decode_classic_sub_band_jobs(
 ) -> Result<()> {
     for job in &plan.jobs {
         if !job.data.is_empty() {
-            bail!(DecodingError::CodeBlockDecodeFailure);
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
         let output_range = checked_sub_band_job_output_range(&SubBandJobOutputRange {
             output_x: job.output_x,
@@ -239,7 +239,7 @@ pub(super) fn validate_payload_ranges(
     let mut next_range = 0usize;
     for payload in payloads {
         if payload.first_range != next_range {
-            bail!(DecodingError::CodeBlockDecodeFailure);
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
         let end_range = payload
             .end_range()
@@ -255,12 +255,12 @@ pub(super) fn validate_payload_ranges(
                 .ok_or(DecodingError::CodeBlockDecodeFailure)?;
         }
         if combined_length != payload.combined_length {
-            bail!(DecodingError::CodeBlockDecodeFailure);
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
         next_range = end_range;
     }
     if next_range != ranges.len() {
-        bail!(DecodingError::CodeBlockDecodeFailure);
+        return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     Ok(())
 }
@@ -287,7 +287,7 @@ impl<'plan> ClassicFragments<'plan> {
     {
         if let [range] = self.ranges {
             if range.length != self.combined_length {
-                bail!(DecodingError::CodeBlockDecodeFailure);
+                return Err(DecodingError::CodeBlockDecodeFailure.into());
             }
             return payload_slice(encoded_input, *range);
         }
@@ -298,7 +298,7 @@ impl<'plan> ClassicFragments<'plan> {
             combined.extend_from_slice(payload_slice(encoded_input, *range)?);
         }
         if combined.len() != self.combined_length {
-            bail!(DecodingError::CodeBlockDecodeFailure);
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
         Ok(combined)
     }
@@ -377,7 +377,7 @@ impl<'plan> super::referenced::rows::RowPayloads for ClassicPayloadCursor<'plan>
 
     fn validate_job(job: &Self::Job) -> Result<()> {
         if !job.data.is_empty() {
-            bail!(DecodingError::CodeBlockDecodeFailure);
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
         Ok(())
     }

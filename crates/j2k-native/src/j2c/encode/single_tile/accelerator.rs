@@ -4,12 +4,11 @@
 use super::super::allocation::{checked_add_bytes, checked_element_bytes, host_allocation_failed};
 use super::super::{
     encode_forward_dwt, forward_mct, profile, try_deinterleave_to_f32, try_encode_forward_ict,
-    try_encode_forward_rct, validate_deinterleaved_components, BlockCodingMode,
-    EncodeComponentSampleInfo, EncodeOptions, EncodeRoiRegion, ForwardDwtRequest,
-    J2kDeinterleaveMctToF32Job, J2kDeinterleaveToF32Job, J2kEncodeStageAccelerator,
-    J2kHtj2kTileEncodeJob, J2kResidentEncodeInput, J2kResidentHtj2kTileEncodeJob,
-    NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession,
-    ResidentHtj2kEncodeError, Vec,
+    try_encode_forward_rct, validate_deinterleaved_components, EncodeOptions, EncodeRoiRegion,
+    ForwardDwtRequest, J2kDeinterleaveMctToF32Job, J2kDeinterleaveToF32Job,
+    J2kEncodeStageAccelerator, J2kHtj2kTileEncodeJob, J2kResidentEncodeInput,
+    J2kResidentHtj2kTileEncodeJob, NativeEncodePipelineError, NativeEncodePipelineResult,
+    NativeEncodeSession, ResidentHtj2kEncodeError, Vec,
 };
 use super::coefficient_source::{
     validate_component_sampling_dwt_geometry, OwnedDwtComponent, PackedF32DwtComponent,
@@ -20,6 +19,8 @@ use super::ownership::{
 };
 use super::plan::SingleTilePlan;
 use super::resident::resident_error_from_encode_error;
+use crate::measures::BlockCoder;
+use crate::measures::SampleFormat;
 
 pub(super) struct PreparedComponentTransforms {
     pub(super) decompositions: Vec<OwnedDwtComponent>,
@@ -53,7 +54,7 @@ pub(super) fn try_encode_complete_ht_tile(
     bit_depth: u8,
     signed: bool,
     options: &EncodeOptions,
-    component_sample_info: &[EncodeComponentSampleInfo],
+    component_sample_info: &[SampleFormat],
     roi_regions: &[EncodeRoiRegion],
     plan: &mut SingleTilePlan,
     profile_enabled: bool,
@@ -64,8 +65,8 @@ pub(super) fn try_encode_complete_ht_tile(
     if complete_ht_tile_supported(options, plan)
         // Built-in fused host encoders emit one implicit precinct per resolution.
         // Wider host tiles use the staged path, which partitions all precincts.
-        && plan.params.width <= (1 << 15)
-        && plan.params.height <= (1 << 15)
+        && plan.params.image_size.width <= (1 << 15)
+        && plan.params.image_size.height <= (1 << 15)
         && component_sample_info.is_empty()
         && plan.roi_component_shifts.iter().all(|shift| *shift == 0)
         && roi_regions.is_empty()
@@ -103,7 +104,7 @@ pub(super) fn try_encode_complete_ht_tile(
         {
             phase.reconcile_accelerator_vec(&tile_data, "accelerator whole-tile HTJ2K output")?;
             if let Some(bound) = accelerator.ht_tile_required_magnitude_bound() {
-                plan.params.required_ht_magnitude_bound = Some(bound);
+                plan.params.ht_magnitude_bound = Some(bound);
             }
             return Ok(Some((tile_data, profile::elapsed_us(stage_start))));
         }
@@ -148,7 +149,7 @@ pub(super) fn encode_complete_resident_ht_tile(
                 )
                 .map_err(resident_error_from_encode_error)?;
             if let Some(bound) = accelerator.ht_tile_required_magnitude_bound() {
-                plan.params.required_ht_magnitude_bound = Some(bound);
+                plan.params.ht_magnitude_bound = Some(bound);
             }
             Ok((tile_data, profile::elapsed_us(stage_start)))
         }
@@ -160,8 +161,8 @@ fn complete_ht_tile_supported(options: &EncodeOptions, plan: &SingleTilePlan) ->
     // Preserve the fused route wherever its zero-origin partition is equivalent.
     // Other tiles use the staged GPU transforms and code-block encoders.
     zero_origin_equivalent(plan)
-        && plan.params.block_coding_mode == BlockCodingMode::HighThroughput
-        && plan.params.num_layers == 1
+        && plan.params.block_coder == BlockCoder::HighThroughput
+        && plan.params.layer_count == 1
         // Whole-tile jobs have no precinct partition metadata.
         && options.precinct_exponents.is_empty()
         // Whole-tile jobs carry one quantization table; the staged route
@@ -169,27 +170,31 @@ fn complete_ht_tile_supported(options: &EncodeOptions, plan: &SingleTilePlan) ->
         && options.irreversible_quantization_profile.is_none()
         // Whole-tile jobs do not carry byte targets or a pass-allocation contract.
         && options.quality_layer_byte_targets.is_empty()
-        && !(plan.params.write_plt
-            || plan.params.write_plm
-            || plan.params.write_ppm
-            || plan.params.write_ppt
-            || plan.params.write_sop
-            || plan.params.write_eph
+        && !(plan.params.markers.plt
+            || plan.params.markers.plm
+            || plan.params.markers.ppm
+            || plan.params.markers.ppt
+            || plan.params.markers.sop
+            || plan.params.markers.eph
             || options.tile_part_packet_limit.is_some())
 }
 
 fn zero_origin_equivalent(plan: &SingleTilePlan) -> bool {
-    let Some(x1) = plan.tile_origin.0.checked_add(plan.params.width) else {
+    let Some(x1) = plan.tile_origin.0.checked_add(plan.params.image_size.width) else {
         return false;
     };
-    let Some(y1) = plan.tile_origin.1.checked_add(plan.params.height) else {
+    let Some(y1) = plan
+        .tile_origin
+        .1
+        .checked_add(plan.params.image_size.height)
+    else {
         return false;
     };
     super::super::tile_grid::component_tile_axis_is_aligned(
         plan.tile_origin.0,
         x1,
         plan.num_levels,
-        plan.params.code_block_width_exp + 2,
+        plan.params.block_exponent_offsets.width + 2,
         |r| {
             plan.params
                 .precinct_exponents
@@ -200,7 +205,7 @@ fn zero_origin_equivalent(plan: &SingleTilePlan) -> bool {
         plan.tile_origin.1,
         y1,
         plan.num_levels,
-        plan.params.code_block_height_exp + 2,
+        plan.params.block_exponent_offsets.height + 2,
         |r| {
             plan.params
                 .precinct_exponents
@@ -224,7 +229,7 @@ fn resident_htj2k_tile_job<'a>(
         code_block_width: plan.cb_width,
         code_block_height: plan.cb_height,
         progression_order: options.progression_order.packetization_order(),
-        component_sampling: &plan.params.component_sampling,
+        component_sampling: &plan.params.sample_separations,
         quantization_steps: &plan.quant_params,
     }
 }
@@ -354,7 +359,7 @@ fn try_prepare_rgb8_dwt_components(
         &decompositions,
         request.width,
         request.height,
-        &request.plan.params.component_sampling,
+        &request.plan.params.sample_separations,
     )?;
     Ok(Some(PreparedComponentTransforms {
         decompositions,
@@ -457,7 +462,7 @@ fn try_prepare_gray_dwt_component(
         &decompositions,
         request.width,
         request.height,
-        &request.plan.params.component_sampling,
+        &request.plan.params.sample_separations,
     )?;
     Ok(Some(PreparedComponentTransforms {
         decompositions,
@@ -715,7 +720,7 @@ fn prepare_dwt_components(
         &workspace.decompositions,
         request.width,
         request.height,
-        &request.plan.params.component_sampling,
+        &request.plan.params.sample_separations,
     )?;
     Ok((workspace.decompositions, profile::elapsed_us(stage_start)))
 }

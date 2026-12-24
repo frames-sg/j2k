@@ -42,24 +42,15 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   below bitplane 0 now decodes its cleanup pass alone. Debug builds used to
   panic on it.
 
-- Lossless 12- and 16-bit HTJ2K grayscale images, such as CT and radiograph
-  series, decode faster on the CPU. When the header shows that every value of
-  the inverse wavelet transform fits a 32-bit integer, it runs in integers,
-  and 8- and 16-bit gray output takes the samples without a conversion. On an
-  Apple M5 Max, 512×512 12-bit slices decode 4% faster on one thread and 11%
-  faster with 18, and 16-bit images 4-5% and 2-7%. Decoded pixels are
-  unchanged.
+- The JPEG 2000 and HTJ2K engine has been written anew from the ITU-T
+  standards. Decoded pixels are unchanged, except that some damaged HTJ2K
+  blocks now give the samples the standard's procedure gives. On an Apple M5
+  Max, JPEG 2000 images take 25-33% less time to decode on one thread and
+  18-26% less with 18, and HTJ2K images 17-23% and 3-15% less.
 
-- Lossless 8-bit RGB HTJ2K images decode 9-13% faster on an Apple M5 Max, and
-  a single 8-megapixel image spread over 18 threads 6% faster.
-  Code blocks of 8-bit images decode their samples in 16-bit SIMD lanes. When
-  one thread decodes an image, as each image of a batch is, its last wavelet
-  level, colour transform and RGB8 output also run in 16-bit integers.
-  Decoded pixels are unchanged.
-
-- On x86-64, HTJ2K code blocks of 8-bit images decode all their codewords
-  before their samples, and images that decode on one thread each zero only
-  the wavelet coefficients no code block covers. Decoded pixels are unchanged.
+- When the header of a lossless grayscale HTJ2K image shows that every value of
+  the inverse wavelet transform fits a 32-bit integer, the transform runs in
+  integers. 8- and 16-bit gray output takes the samples without a conversion.
 
 - Full-image decoding can reuse the tile headers read to choose its output
   path. Metal can also share the headers across adjacent tile groups. The
@@ -221,9 +212,6 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 - JPEG images with 4:1:1 chroma subsampling decode faster on x86-64 and
   Apple Silicon. Decoded pixels are unchanged.
 
-- Classic JPEG 2000 images decode faster on Apple Silicon by using the
-  packed neighbor flags directly to look up coefficient sign contexts.
-
 - JPEG 2000 and HTJ2K images with up to 255 quality layers now open. The limit
   was 32, which rejected DICOM frames written by JJ2000 with 33 layers.
 
@@ -257,6 +245,15 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   on one thread too. It was already an error on several threads and on GPUs.
 
 ### Encoding
+
+- JPEG 2000 and HTJ2K encoding on the CPU is faster. On an Apple M5 Max, JPEG
+  2000 takes 39-43% less time on one thread and 27-32% less with 18, and HTJ2K
+  24-29% and 4-16% less.
+
+- PPT segments now always end with a whole packet header. When a tile's packet
+  headers needed more than one segment, the encoder used to cut one in half and
+  write a file that would not decode. A single packet header longer than a
+  segment (65,532 bytes) is now an error.
 
 - JPEG-to-HTJ2K transcoding reuses admitted headers during extraction.
   Batch memory estimates include retained headers, restart indexes and
@@ -293,6 +290,15 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   2 to 4 dB at 2 bits per pixel in our three-layer tests. The CPU, Metal and
   CUDA encoders all had this. Re-encode affected images from the originals;
   single-layer and lossless files are fine.
+
+- In HTJ2K files with two or more quality layers, no encoder ends a code
+  block's data with a byte of `0xFF` any more, which the standard does not allow.
+  A zero byte now follows it.
+
+- The Metal and CUDA encoders write the same bytes as the CPU for lossy HTJ2K
+  files with two or more quality layers. Without a size for each layer, Metal
+  returned an error and CUDA left out part of the image data: 55.7 dB instead of
+  73.1 dB in our three-layer test. CUDA files were also larger than needed.
 
 - JPEG-to-HTJ2K transcoding rejects decreasing layer byte targets, invalid
   precincts, and invalid reversible code-block sizes before transforming the

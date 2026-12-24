@@ -5,9 +5,9 @@
 use super::super::{
     allocation::{checked_add_bytes, checked_element_bytes, host_allocation_failed},
     raw_pixel_bytes_per_sample, read_le_sample_value, sign_extend_sample,
-    EncodeComponentSampleInfo, NativeEncodePipelineResult, NativeEncodeSession, Vec,
-    MAX_F32_PLANE_PRECISION,
+    NativeEncodePipelineResult, NativeEncodeSession, Vec, MAX_F32_PLANE_PRECISION,
 };
+use crate::measures::SampleFormat;
 
 pub(in crate::j2c::encode) fn validate_deinterleaved_components(
     components: Vec<Vec<f32>>,
@@ -107,7 +107,7 @@ pub(in crate::j2c::encode) fn try_component_plane_to_f32_for_session(
 }
 
 pub(in crate::j2c::encode) fn validate_component_sample_info(
-    component_sample_info: &[EncodeComponentSampleInfo],
+    component_sample_info: &[SampleFormat],
     num_components: usize,
 ) -> Result<(), &'static str> {
     if component_sample_info.is_empty() {
@@ -118,7 +118,7 @@ pub(in crate::j2c::encode) fn validate_component_sample_info(
     }
     if component_sample_info
         .iter()
-        .any(|info| info.bit_depth == 0 || info.bit_depth > MAX_F32_PLANE_PRECISION)
+        .any(|info| info.bits == 0 || info.bits > MAX_F32_PLANE_PRECISION)
     {
         return Err("unsupported bit depth");
     }

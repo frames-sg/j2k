@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::state::Coefficient;
+use super::coefficient::{Coefficient, SignMagnitude};
 #[cfg(target_arch = "x86_64")]
 use crate::math::{dispatch, Level};
 use j2k_codec_math::classic::irreversible_midpoint_bit;
@@ -159,9 +159,8 @@ impl MidpointReconstructor {
         let half_step = step * 0.5;
         let refine = u32::from(final_sigprop);
         for (sample, &coefficient) in output.iter_mut().zip(coefficients) {
-            let bits = coefficient.to_bits();
-            let magnitude = bits as u32;
-            let negative = (bits >> 63) as u32;
+            let magnitude = coefficient as u32;
+            let negative = (coefficient >> 63) as u32;
             let bit = lowest + (refine & !(magnitude >> lowest) & 1);
             let value = ((magnitude << 1) | (1 << bit)) as f32 * half_step;
             let value = f32::from_bits(value.to_bits() ^ (negative << 31));
@@ -196,9 +195,8 @@ impl MidpointReconstructor {
         step: f32,
     ) {
         for (sample, &coefficient) in output.iter_mut().zip(coefficients) {
-            let bits = coefficient.to_bits();
-            let magnitude = bits as u32;
-            let negative = (bits >> 63) as u32;
+            let magnitude = coefficient as u32;
+            let negative = (coefficient >> 63) as u32;
             let value = f32::from_bits((magnitude as f32 * step).to_bits() ^ (negative << 31));
             *sample = if magnitude == 0 { 0.0 } else { value };
         }

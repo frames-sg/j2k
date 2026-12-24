@@ -9,7 +9,8 @@ use crate::j2c::encode::tile_parts::consume_packetized_tile_into_tile_parts;
 use crate::j2c::encode::{
     NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeRetainedInput,
 };
-use crate::reader::BitReader;
+use crate::measures::BlockCoder;
+use crate::reader::BitCursor;
 use crate::{CpuOnlyJ2kEncodeStageAccelerator, DecodeSettings, EncodeError};
 
 fn pixels(width: u32, height: u32) -> Vec<u8> {
@@ -41,7 +42,7 @@ fn isolated_child_returns_direct_packet_owners_with_separated_headers() {
         8,
         false,
         &options,
-        BlockCodingMode::Classic,
+        BlockCoder::Part1,
         &[],
         &[],
         &session,
@@ -52,7 +53,7 @@ fn isolated_child_returns_direct_packet_owners_with_separated_headers() {
 
     assert_ne!(packetized.packet_lengths, [] as [u32; 0]);
     assert_eq!(
-        packetized.packet_headers.len(),
+        packetized.separate_headers.len(),
         packetized.packet_lengths.len()
     );
     let packet_bytes = packetized
@@ -60,17 +61,17 @@ fn isolated_child_returns_direct_packet_owners_with_separated_headers() {
         .iter()
         .map(|&length| usize::try_from(length).expect("packet length fits usize"))
         .sum::<usize>();
-    assert_eq!(packet_bytes, packetized.data.len());
-    assert_ne!(packetized.data.get(..2), Some(&[0xff, 0x4f][..]));
+    assert_eq!(packet_bytes, packetized.bytes.len());
+    assert_ne!(packetized.bytes.get(..2), Some(&[0xff, 0x4f][..]));
     assert_ne!(
         packetized
-            .data
-            .get(packetized.data.len().saturating_sub(2)..),
+            .bytes
+            .get(packetized.bytes.len().saturating_sub(2)..),
         Some(&[0xff, 0xd9][..])
     );
 
-    let data_ptr = packetized.data.as_ptr();
-    let first_header_ptr = packetized.packet_headers[0].as_ptr();
+    let data_ptr = packetized.bytes.as_ptr();
+    let first_header_ptr = packetized.separate_headers[0].as_ptr();
     let parts = consume_packetized_tile_into_tile_parts(7, packetized, None, 0, &session)
         .expect("move direct packet owners into one parent tile-part");
     assert_eq!(parts.len(), 1);
@@ -102,7 +103,7 @@ fn direct_packet_owners_match_single_tile_marker_serialization() {
         8,
         false,
         &options,
-        BlockCodingMode::Classic,
+        BlockCoder::Part1,
         &[],
         &[],
         &direct_session,
@@ -114,7 +115,7 @@ fn direct_packet_owners_match_single_tile_marker_serialization() {
     let serialized_session = NativeEncodeSession::try_new(NativeEncodeRetainedInput::none())
         .expect("single-tile serialization session");
     let mut serialized_accelerator = CpuOnlyJ2kEncodeStageAccelerator;
-    let codestream = crate::j2c::encode::single_tile::encode_impl(
+    let codestream = crate::j2c::encode::single_tile::encode_as_one_tile(
         &pixels,
         WIDTH,
         HEIGHT,
@@ -122,7 +123,7 @@ fn direct_packet_owners_match_single_tile_marker_serialization() {
         8,
         false,
         &options,
-        BlockCodingMode::Classic,
+        BlockCoder::Part1,
         &[],
         &[],
         &serialized_session,
@@ -130,17 +131,21 @@ fn direct_packet_owners_match_single_tile_marker_serialization() {
     )
     .expect("single-tile marker serialization oracle");
 
-    let mut reader = BitReader::new(&codestream);
-    assert_eq!(reader.read_marker().expect("SOC marker"), markers::SOC);
-    let header = read_header(&mut reader, &DecodeSettings::default(), 0, None)
+    let mut reader = BitCursor::new(&codestream);
+    assert_eq!(reader.take_marker().expect("SOC marker"), markers::SOC);
+    let main_header = read_header(&mut reader, &DecodeSettings::default(), 0, None)
         .expect("serialized single-tile header");
-    assert_eq!(header.plm_packet_lengths, packetized.packet_lengths);
-    assert_eq!(header.ppm_packets.len(), 1);
-    assert!(header.ppm_packets[0].ends_tile_part);
-    assert!(header.ppm_packets[0].data.iter().copied().eq(packetized
-        .packet_headers
+    assert_eq!(main_header.packet_lengths, packetized.packet_lengths);
+    assert_eq!(main_header.ppm_headers.len(), 1);
+    assert!(main_header.ppm_headers[0].ends_tile_part);
+    assert!(main_header.ppm_headers[0]
+        .bytes
         .iter()
-        .flat_map(|header| header.iter().copied())));
+        .copied()
+        .eq(packetized
+            .separate_headers
+            .iter()
+            .flat_map(|main_header| main_header.iter().copied())));
 
     let sod = codestream
         .windows(2)
@@ -150,7 +155,7 @@ fn direct_packet_owners_match_single_tile_marker_serialization() {
         .windows(2)
         .rposition(|marker| marker == [0xff, markers::EOC])
         .expect("serialized tile EOC");
-    assert_eq!(&codestream[sod + 2..eoc], packetized.data);
+    assert_eq!(&codestream[sod + 2..eoc], packetized.bytes);
 }
 
 fn encode_two_tiles_with_cap(cap: usize) -> NativeEncodePipelineResult<Vec<u8>> {
@@ -176,7 +181,7 @@ fn encode_two_tiles_with_cap(cap: usize) -> NativeEncodePipelineResult<Vec<u8>> 
             bit_depth: 8,
             signed: false,
             options: &options,
-            block_coding_mode: BlockCodingMode::Classic,
+            block_coding_mode: BlockCoder::Part1,
             roi_regions: &[],
             component_sample_info: &[],
             session: &session,
@@ -306,11 +311,12 @@ fn multi_tile_lossless_encode_accounts_for_high_contrast_in_any_tile() {
                 .unwrap_or_else(|error| panic!("{label}: {error}"));
             // Some readers ignore tile quantization overrides. The shared
             // main header must cover even the last tile.
-            let mut reader = BitReader::new(&tiled);
-            assert_eq!(reader.read_marker().unwrap(), markers::SOC);
-            let header = read_header(&mut reader, &DecodeSettings::default(), 0, None).unwrap();
+            let mut reader = BitCursor::new(&tiled);
+            assert_eq!(reader.take_marker().unwrap(), markers::SOC);
+            let main_header =
+                read_header(&mut reader, &DecodeSettings::default(), 0, None).unwrap();
             assert_eq!(
-                header.component_infos[0].quantization_info.guard_bits, 2,
+                main_header.components[0].quantization.guard_bits, 2,
                 "{label}"
             );
             let decoded = crate::Image::new(&tiled, &DecodeSettings::default())

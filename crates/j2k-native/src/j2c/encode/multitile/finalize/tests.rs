@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
+use crate::j2c::codestream_write::OptionalMarkers;
+use crate::measures::Dimensions;
 use crate::{EncodeError, NativeEncodeRetainedInput};
 
 fn part(tile_index: u16, payload: &[u8], header: &[u8]) -> EncodedTilePart {
@@ -36,21 +38,26 @@ fn part(tile_index: u16, payload: &[u8], header: &[u8]) -> EncodedTilePart {
 
 #[test]
 fn marker_multitile_finalizer_counts_exact_writer_peak() {
-    let params = codestream_write::EncodeParams {
-        width: 4,
-        height: 2,
-        tile_width: 2,
-        tile_height: 2,
-        num_components: 1,
-        bit_depth: 8,
-        num_decomposition_levels: 0,
+    let header_values = codestream_write::CodestreamHeaderValues {
+        image_size: Dimensions {
+            width: 4,
+            height: 2,
+        },
+        tile_size: Dimensions {
+            width: 2,
+            height: 2,
+        },
+        decomposition_levels: 0,
         reversible: true,
-        num_layers: 1,
-        write_tlm: true,
-        write_plt: true,
-        write_plm: true,
-        write_ppm: true,
-        ..codestream_write::EncodeParams::default()
+        layer_count: 1,
+        markers: OptionalMarkers {
+            tlm: true,
+            plt: true,
+            plm: true,
+            ppm: true,
+            ..OptionalMarkers::default()
+        },
+        ..codestream_write::CodestreamHeaderValues::default()
     };
     let mut tile_bodies = Vec::new();
     tile_bodies
@@ -66,7 +73,7 @@ fn marker_multitile_finalizer_counts_exact_writer_peak() {
     )
     .expect("discovery session");
     let output = finalize_multitile_codestream(
-        &params,
+        &header_values,
         &tile_bodies,
         &quantization,
         planning_bytes,
@@ -76,7 +83,7 @@ fn marker_multitile_finalizer_counts_exact_writer_peak() {
 
     let base_bytes = encoded_tile_parts_retained_bytes(&tile_bodies, tile_bodies.capacity())
         .expect("tile bytes")
-        + encode_params_retained_bytes(&params).expect("parameter bytes")
+        + encode_params_retained_bytes(&header_values).expect("parameter bytes")
         + planning_bytes;
     let mut header_views = Vec::<&[Vec<u8>]>::new();
     header_views
@@ -95,16 +102,26 @@ fn marker_multitile_finalizer_counts_exact_writer_peak() {
 
     let exact = NativeEncodeSession::try_with_cap(NativeEncodeRetainedInput::none(), exact_cap)
         .expect("exact session");
-    let exact_output =
-        finalize_multitile_codestream(&params, &tile_bodies, &quantization, planning_bytes, &exact)
-            .expect("multi-tile finalizer at exact cap");
+    let exact_output = finalize_multitile_codestream(
+        &header_values,
+        &tile_bodies,
+        &quantization,
+        planning_bytes,
+        &exact,
+    )
+    .expect("multi-tile finalizer at exact cap");
     assert_eq!(exact_output, output);
 
     let over = NativeEncodeSession::try_with_cap(NativeEncodeRetainedInput::none(), exact_cap - 1)
         .expect("baseline below cap");
-    let error =
-        finalize_multitile_codestream(&params, &tile_bodies, &quantization, planning_bytes, &over)
-            .expect_err("multi-tile finalizer is one byte over cap");
+    let error = finalize_multitile_codestream(
+        &header_values,
+        &tile_bodies,
+        &quantization,
+        planning_bytes,
+        &over,
+    )
+    .expect_err("multi-tile finalizer is one byte over cap");
     let expected_what = if metadata_peak >= writer_peak {
         "multi-tile packet-header views"
     } else {

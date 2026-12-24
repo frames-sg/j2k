@@ -1,484 +1,294 @@
-//! EBCOT Tier-1 encoder for JPEG 2000 (ITU-T T.800 Annex D).
-//!
-//! Encodes quantized wavelet coefficients into code-block bitstreams using:
-//! - MQ arithmetic coding
-//! - Context-dependent coding with the same 19 contexts as the decoder
-//! - Three passes per bitplane: significance propagation, magnitude refinement, cleanup
-//! - Column-stripe scanning order (4-row stripes)
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Encoding of classic (Part 1) code-blocks for the codec: the checks and
+//! memory plan of a block, and the segment list and distortions that rate
+//! control works with. The coding passes themselves are in [`super::block`].
 
 use alloc::vec::Vec;
 
-use super::arithmetic_encoder::{ArithmeticEncoder, ArithmeticEncoderContext};
-use super::build::SubBandType;
+use super::block::{Block, BlockEncoder, Encoded, Error, Orientation, Style};
+use super::build::SubBandKind;
 use super::codestream::CodeBlockStyle;
 use super::coefficient_view::{CoefficientBlockView, SignedCoefficient};
-use super::encode::allocation::try_untracked_vec_filled;
-use crate::math::bit_width_u64;
-use crate::EncodeResult;
+use super::encode::allocation::try_untracked_vec;
+#[cfg(target_arch = "x86_64")]
+use crate::math::{dispatch, Level};
+use crate::measures::HtSegmentLengths;
+use crate::{EncodeError, EncodeResult};
 
 mod allocation;
 mod distortion;
-mod flag_passes;
-mod passes;
-mod preparation;
-mod segments;
 mod tokens;
 
 pub(crate) use self::allocation::classic_worker_allocation;
-use self::allocation::ClassicWorkerAllocation;
-pub(crate) use self::flag_passes::ClassicEncodeWorkspace;
-use self::passes::{
-    cleanup_pass, clear_coded_in_current_pass, magnitude_refinement_pass,
-    significance_propagation_pass,
-};
-use self::preparation::try_prepare_padded_coefficients_from_view;
-use self::segments::{encode_segmentation_symbols, reset_contexts};
+use self::distortion::segment_distortion_delta_view;
 pub(crate) use self::tokens::try_pack_classic_selective_bypass_tier1_tokens;
 #[cfg(test)]
 pub(crate) use self::tokens::{
     pack_classic_selective_bypass_tier1_tokens, ClassicTier1TokenSegment,
 };
 
-/// Result of encoding a single code-block.
+/// An encoded code-block.
 #[derive(Debug)]
-pub(crate) struct EncodedCodeBlock {
+pub(crate) struct EncodedBlock {
     /// The compressed bitstream data.
-    pub(crate) data: Vec<u8>,
+    pub(crate) bytes: Vec<u8>,
     /// Number of coding passes actually generated.
-    pub(crate) num_coding_passes: u8,
-    /// Number of leading zero bitplanes (missing MSBs).
-    pub(crate) num_zero_bitplanes: u8,
-    /// HTJ2K cleanup segment length in bytes when this block uses HT coding.
-    pub(crate) ht_cleanup_length: u32,
-    /// HTJ2K refinement segment length in bytes when this block uses HT coding.
-    pub(crate) ht_refinement_length: u32,
+    pub(crate) pass_count: u8,
+    /// Bit-planes above the highest one that has a 1.
+    pub(crate) zero_bit_planes: u8,
+    pub(crate) ht_lengths: HtSegmentLengths,
     /// Significance-propagation prefix length within the HT refinement segment.
-    pub(crate) ht_sigprop_length: u32,
+    pub(crate) sig_prop_length: u32,
     /// Magnitude-refinement suffix length within the HT refinement segment.
-    pub(crate) ht_magref_length: u32,
+    pub(crate) mag_ref_length: u32,
     /// Per-pass squared-error reductions used by HT post-compression rate control.
-    pub(crate) ht_distortion_deltas: [f64; 3],
+    pub(crate) error_reductions: [f64; 3],
 }
 
+/// One codeword segment of [`EncodedPart1Block`].
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct EncodedCodeBlockSegment {
-    pub(crate) data_offset: u32,
-    pub(crate) data_length: u32,
-    pub(crate) start_coding_pass: u8,
-    pub(crate) end_coding_pass: u8,
-    pub(crate) distortion_delta: f64,
-    pub(crate) use_arithmetic: bool,
+pub(crate) struct EncodedPart1Segment {
+    /// Of its first byte in the block's bytes.
+    pub(crate) byte_offset: u32,
+    pub(crate) byte_count: u32,
+    pub(crate) first_pass: u8,
+    /// The pass after its last one.
+    pub(crate) end_pass: u8,
+    /// By how much it lowers the squared error.
+    pub(crate) error_reduction: f64,
+    /// False for raw bits (selective arithmetic coding bypass).
+    pub(crate) arithmetic_coded: bool,
 }
 
+/// An encoded Part 1 code-block with its codeword segments.
 #[derive(Debug)]
-pub(crate) struct EncodedCodeBlockWithSegments {
-    pub(crate) data: Vec<u8>,
-    pub(crate) segments: Vec<EncodedCodeBlockSegment>,
-    pub(crate) num_coding_passes: u8,
-    pub(crate) num_zero_bitplanes: u8,
+pub(crate) struct EncodedPart1Block {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) segments: Vec<EncodedPart1Segment>,
+    pub(crate) pass_count: u8,
+    pub(crate) zero_bit_planes: u8,
 }
 
-/// Encode a single code-block's quantized coefficients.
-///
-/// `coefficients` are quantized i32 values in row-major order.
-/// `width`, `height` are the code-block dimensions.
-/// `sub_band_type` determines which zero-coding context table to use.
-/// `total_bitplanes` is the JPEG 2000 `Mb` value for this subband/code-block.
-pub(crate) fn try_encode_code_block(
-    coefficients: &[i32],
-    width: u32,
-    height: u32,
-    sub_band_type: SubBandType,
+/// What a worker keeps from block to block.
+#[derive(Default)]
+pub(crate) struct ClassicEncodeWorkspace {
+    encoder: BlockEncoder,
+}
+
+fn block_style(style: CodeBlockStyle) -> Style {
+    Style {
+        bypass: style.bypass(),
+        reset_contexts: style.reset(),
+        terminate_each_pass: style.terminate_each_pass(),
+        vertically_causal: style.vertically_causal(),
+        predictable_termination: false,
+        segmentation_symbols: style.segmentation_symbols(),
+    }
+}
+
+/// Encode every coding pass of a block that has at most `total_bitplanes`
+/// magnitude bit-planes.
+fn encode<'w, T: SignedCoefficient>(
+    coefficients: CoefficientBlockView<'_, T>,
+    sub_band_kind: SubBandKind,
     total_bitplanes: u8,
-) -> EncodeResult<EncodedCodeBlock> {
-    let coefficients =
-        CoefficientBlockView::try_contiguous(coefficients, width as usize, height as usize)?;
-    try_encode_code_block_view(coefficients, sub_band_type, total_bitplanes)
+    style: Style,
+    workspace: &'w mut ClassicEncodeWorkspace,
+) -> EncodeResult<Encoded<'w>> {
+    let plan =
+        classic_worker_allocation(coefficients.width(), coefficients.height(), total_bitplanes)?;
+    let block = Block {
+        width: coefficients.width(),
+        height: coefficients.height(),
+        orientation: match sub_band_kind {
+            SubBandKind::LL => Orientation::LL,
+            SubBandKind::HL => Orientation::HL,
+            SubBandKind::LH => Orientation::LH,
+            SubBandKind::HH => Orientation::HH,
+        },
+        style,
+    };
+    let (samples, stride) = coefficients.strided();
+    let coder = &mut workspace.encoder;
+    // As for the decoder, x86-64 needs LZCNT and BMI2 for speed.
+    #[cfg(target_arch = "x86_64")]
+    let encoded = dispatch!(Level::new(), simd => {
+        let _ = simd;
+        coder.encode(&block, samples, stride, None)
+    });
+    #[cfg(not(target_arch = "x86_64"))]
+    let encoded = coder.encode(&block, samples, stride, None);
+    let encoded = encoded.map_err(|error| match error {
+        Error::OutOfMemory => EncodeError::HostAllocationFailed {
+            what: "classic Tier-1 encoder workspace",
+            bytes: plan.scratch_bytes,
+        },
+        _ => EncodeError::InternalInvariant {
+            what: "classic Tier-1 encoder rejected a checked code-block",
+        },
+    })?;
+    if encoded.bitplanes() > total_bitplanes {
+        return Err(EncodeError::InvalidInput {
+            what: "classic code-block magnitude exceeds configured bitplane count",
+        });
+    }
+    if encoded.data().len() > plan.payload_bytes {
+        return Err(EncodeError::InternalInvariant {
+            what: "classic Tier-1 payload exceeded its checked bound",
+        });
+    }
+    Ok(encoded)
 }
 
-pub(crate) fn try_encode_code_block_i64(
-    coefficients: &[i64],
-    width: u32,
-    height: u32,
-    sub_band_type: SubBandType,
-    total_bitplanes: u8,
-) -> EncodeResult<EncodedCodeBlock> {
-    let coefficients =
-        CoefficientBlockView::try_contiguous(coefficients, width as usize, height as usize)?;
-    try_encode_code_block_view(coefficients, sub_band_type, total_bitplanes)
+fn copy_payload(data: &[u8]) -> EncodeResult<Vec<u8>> {
+    let mut copy = try_untracked_vec(data.len(), "classic Tier-1 payload")?;
+    copy.extend_from_slice(data);
+    Ok(copy)
 }
 
+/// Encode one block in the default style, as one codeword segment.
+/// `total_bitplanes` is `Mb` of its sub-band (T.800 E.1).
 pub(crate) fn try_encode_code_block_view<T: SignedCoefficient>(
     coefficients: CoefficientBlockView<'_, T>,
-    sub_band_type: SubBandType,
+    sub_band_kind: SubBandKind,
     total_bitplanes: u8,
-) -> EncodeResult<EncodedCodeBlock> {
-    try_encode_code_block_with_style_view(
+    workspace: &mut ClassicEncodeWorkspace,
+) -> EncodeResult<EncodedBlock> {
+    let encoded = encode(
         coefficients,
-        sub_band_type,
+        sub_band_kind,
         total_bitplanes,
-        &CodeBlockStyle::default(),
-    )
+        Style::default(),
+        workspace,
+    )?;
+    Ok(EncodedBlock {
+        bytes: copy_payload(encoded.data())?,
+        pass_count: encoded.passes(),
+        zero_bit_planes: total_bitplanes - encoded.bitplanes(),
+        ht_lengths: HtSegmentLengths {
+            cleanup: 0,
+            refinement: 0,
+        },
+        sig_prop_length: 0,
+        mag_ref_length: 0,
+        error_reductions: [0.0; 3],
+    })
 }
 
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "the stable Tier-1 entrypoint borrows the caller's code-block style"
-)]
-pub(crate) fn try_encode_code_block_with_style_view<T: SignedCoefficient>(
-    coefficients: CoefficientBlockView<'_, T>,
-    sub_band_type: SubBandType,
+/// [`try_encode_code_block_view`] for `width * height` coefficients without
+/// gaps, for a worker that codes many blocks with one `workspace`.
+pub(crate) fn try_encode_code_block_in_workspace<T: SignedCoefficient>(
+    coefficients: &[T],
+    width: u32,
+    height: u32,
+    sub_band_kind: SubBandKind,
     total_bitplanes: u8,
-    style: &CodeBlockStyle,
-) -> EncodeResult<EncodedCodeBlock> {
-    try_encode_code_block_with_style_in_workspace(
+    workspace: &mut ClassicEncodeWorkspace,
+) -> EncodeResult<EncodedBlock> {
+    let coefficients =
+        CoefficientBlockView::try_contiguous(coefficients, width as usize, height as usize)?;
+    try_encode_code_block_view(coefficients, sub_band_kind, total_bitplanes, workspace)
+}
+
+/// [`try_encode_code_block_in_workspace`] for a single block.
+pub(crate) fn try_encode_code_block<T: SignedCoefficient>(
+    coefficients: &[T],
+    width: u32,
+    height: u32,
+    sub_band_kind: SubBandKind,
+    total_bitplanes: u8,
+) -> EncodeResult<EncodedBlock> {
+    try_encode_code_block_in_workspace(
         coefficients,
-        sub_band_type,
+        width,
+        height,
+        sub_band_kind,
         total_bitplanes,
-        style,
         &mut ClassicEncodeWorkspace::default(),
     )
 }
 
-/// Encode one block of a worker that codes many, reusing its `workspace`.
-pub(crate) fn try_encode_code_block_in_workspace(
-    coefficients: &[i32],
+/// Encode one block in any `style`, with the list of its codeword segments
+/// and how much each one reduces the distortion.
+pub(crate) fn try_encode_code_block_segments<T: SignedCoefficient>(
+    coefficients: &[T],
     width: u32,
     height: u32,
-    sub_band_type: SubBandType,
+    sub_band_kind: SubBandKind,
     total_bitplanes: u8,
-    workspace: &mut ClassicEncodeWorkspace,
-) -> EncodeResult<EncodedCodeBlock> {
+    style: CodeBlockStyle,
+) -> EncodeResult<EncodedPart1Block> {
     let coefficients =
         CoefficientBlockView::try_contiguous(coefficients, width as usize, height as usize)?;
-    try_encode_code_block_with_style_in_workspace(
+    // The segment of a block that is never terminated early has always been
+    // weighted by the sub-band's bit-planes, others by the block's own.
+    let weigh_by_sub_band = style.one_codeword_segment();
+    let style = block_style(style);
+    let mut workspace = ClassicEncodeWorkspace::default();
+    let encoded = encode(
         coefficients,
-        sub_band_type,
+        sub_band_kind,
         total_bitplanes,
-        &CodeBlockStyle::default(),
-        workspace,
-    )
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "the stable Tier-1 entrypoint borrows the caller's code-block style"
-)]
-fn try_encode_code_block_with_style_in_workspace<T: SignedCoefficient>(
-    coefficients: CoefficientBlockView<'_, T>,
-    sub_band_type: SubBandType,
-    total_bitplanes: u8,
-    style: &CodeBlockStyle,
-    workspace: &mut ClassicEncodeWorkspace,
-) -> EncodeResult<EncodedCodeBlock> {
-    let allocation =
-        classic_worker_allocation(coefficients.width(), coefficients.height(), total_bitplanes)?;
-    // Empty blocks and invalid magnitudes need no pass scratch.
-    let (data, num_coding_passes, num_zero_bitplanes) =
-        match coded_bitplanes(coefficients, total_bitplanes)? {
-            None => (Vec::new(), 0, total_bitplanes),
-            Some(num_bitplanes) => {
-                let block = if !style.vertically_causal_context
-                    && total_bitplanes <= flag_passes::MAX_BITPLANES
-                {
-                    flag_passes::try_encode_column_passes(
-                        coefficients,
-                        sub_band_type,
-                        num_bitplanes,
-                        style,
-                        allocation.payload_bytes,
-                        workspace,
-                    )?
-                } else {
-                    try_encode_neighbor_byte_passes(
-                        coefficients,
-                        sub_band_type,
-                        num_bitplanes,
-                        style,
-                        allocation,
-                    )?
-                };
-                (
-                    block.data,
-                    block.num_coding_passes,
-                    total_bitplanes - num_bitplanes,
-                )
-            }
-        };
-    Ok(EncodedCodeBlock {
-        data,
-        num_coding_passes,
-        num_zero_bitplanes,
-        ht_cleanup_length: 0,
-        ht_refinement_length: 0,
-        ht_sigprop_length: 0,
-        ht_magref_length: 0,
-        ht_distortion_deltas: [0.0; 3],
-    })
-}
-
-/// The MQ payload of one block's coding passes.
-struct CodedBlock {
-    data: Vec<u8>,
-    num_coding_passes: u8,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum CodingPass {
-    SignificancePropagation,
-    MagnitudeRefinement,
-    Cleanup,
-}
-
-/// The coded bitplane count of a block, or `None` when every coefficient is
-/// zero.
-fn coded_bitplanes<T: SignedCoefficient>(
-    coefficients: CoefficientBlockView<'_, T>,
-    total_bitplanes: u8,
-) -> EncodeResult<Option<u8>> {
-    let any = coefficients
-        .rows()
-        .flatten()
-        .fold(0, |any, coefficient| any | coefficient.unsigned_magnitude());
-    if any == 0 {
-        return Ok(None);
-    }
-    let num_bitplanes = bit_width_u64(any);
-    if num_bitplanes > total_bitplanes {
-        return Err(crate::EncodeError::InvalidInput {
-            what: "classic code-block magnitude exceeds configured bitplane count",
-        });
-    }
-    Ok(Some(num_bitplanes))
-}
-
-/// Run `code` for every coding pass of `num_bitplanes` in T.800 D.3 order,
-/// from the most significant bitplane, with the style's segmentation symbols
-/// and context resets at the pass boundaries, and finish the MQ codeword.
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "shared style borrow")]
-fn code_passes(
-    num_bitplanes: u8,
-    style: &CodeBlockStyle,
-    payload_bytes: usize,
-    mut code: impl FnMut(CodingPass, u32, &mut ArithmeticEncoder, &mut [ArithmeticEncoderContext; 19]),
-) -> EncodeResult<CodedBlock> {
-    let mut encoder = ArithmeticEncoder::try_with_byte_limit(payload_bytes)?;
-    let mut contexts = [ArithmeticEncoderContext::default(); 19];
-    reset_contexts(&mut contexts);
-    let mut num_coding_passes = 0u8;
-    for bitplane in (0..u32::from(num_bitplanes)).rev() {
-        // The most significant bitplane has only a cleanup pass.
-        let passes: &[CodingPass] = if bitplane + 1 == u32::from(num_bitplanes) {
-            &[CodingPass::Cleanup]
-        } else {
-            &[
-                CodingPass::SignificancePropagation,
-                CodingPass::MagnitudeRefinement,
-                CodingPass::Cleanup,
-            ]
-        };
-        for &pass in passes {
-            code(pass, bitplane, &mut encoder, &mut contexts);
-            if matches!(pass, CodingPass::Cleanup) && style.segmentation_symbols {
-                encode_segmentation_symbols(&mut encoder, &mut contexts);
-            }
-            num_coding_passes += 1;
-            if style.reset_context_probabilities {
-                reset_contexts(&mut contexts);
-            }
-        }
-    }
-    Ok(CodedBlock {
-        data: encoder.finish_checked()?,
-        num_coding_passes,
-    })
-}
-
-/// Code every pass of a block's `num_bitplanes` with one state and one
-/// neighbor byte per padded sample, for vertically causal blocks and blocks
-/// with more bitplanes than the column words hold.
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "shared style borrow")]
-fn try_encode_neighbor_byte_passes<T: SignedCoefficient>(
-    coefficients: CoefficientBlockView<'_, T>,
-    sub_band_type: SubBandType,
-    num_bitplanes: u8,
-    style: &CodeBlockStyle,
-    allocation: ClassicWorkerAllocation,
-) -> EncodeResult<CodedBlock> {
-    let w = coefficients.width();
-    let h = coefficients.height();
-
-    // Build padded coefficient magnitude and state arrays.
-    let pw = w
-        .checked_add(2)
-        .ok_or(crate::EncodeError::ArithmeticOverflow {
-            what: "classic Tier-1 padded width",
-        })?;
-    let (magnitudes, mut states) = try_prepare_padded_coefficients_from_view(coefficients, pw)?;
-    let mut neighbors = try_untracked_vec_filled(
-        allocation.padded_coefficients,
-        0_u8,
-        "classic Tier-1 neighbor states",
-    )?;
-    code_passes(
-        num_bitplanes,
         style,
-        allocation.payload_bytes,
-        |pass, bitplane, encoder, contexts| {
-            let bit_mask = 1u64 << bitplane;
-            match pass {
-                CodingPass::SignificancePropagation => significance_propagation_pass(
-                    &magnitudes,
-                    &mut states,
-                    &mut neighbors,
-                    encoder,
-                    contexts,
-                    w,
-                    h,
-                    pw,
-                    bit_mask,
-                    sub_band_type,
-                    style,
-                ),
-                CodingPass::MagnitudeRefinement => magnitude_refinement_pass(
-                    &magnitudes,
-                    &mut states,
-                    &mut neighbors,
-                    encoder,
-                    contexts,
-                    w,
-                    h,
-                    pw,
-                    bit_mask,
-                    style,
-                ),
-                CodingPass::Cleanup => {
-                    cleanup_pass(
-                        &magnitudes,
-                        &mut states,
-                        &mut neighbors,
-                        encoder,
-                        contexts,
-                        w,
-                        h,
-                        pw,
-                        bit_mask,
-                        sub_band_type,
-                        style,
-                    );
-                    clear_coded_in_current_pass(&mut states);
-                }
-            }
-        },
-    )
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "the stable segmented Tier-1 entrypoint borrows the caller's code-block style"
-)]
-pub(crate) fn try_encode_code_block_segments_with_style(
-    coefficients: &[i32],
-    width: u32,
-    height: u32,
-    sub_band_type: SubBandType,
-    total_bitplanes: u8,
-    style: &CodeBlockStyle,
-) -> EncodeResult<EncodedCodeBlockWithSegments> {
-    let coefficients =
-        CoefficientBlockView::try_contiguous(coefficients, width as usize, height as usize)?;
-    segments::try_encode_segmented_code_block(coefficients, sub_band_type, total_bitplanes, style)
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "the stable segmented Tier-1 entrypoint borrows the caller's code-block style"
-)]
-pub(crate) fn try_encode_code_block_segments_with_style_i64(
-    coefficients: &[i64],
-    width: u32,
-    height: u32,
-    sub_band_type: SubBandType,
-    total_bitplanes: u8,
-    style: &CodeBlockStyle,
-) -> EncodeResult<EncodedCodeBlockWithSegments> {
-    let coefficients =
-        CoefficientBlockView::try_contiguous(coefficients, width as usize, height as usize)?;
-    segments::try_encode_segmented_code_block(coefficients, sub_band_type, total_bitplanes, style)
+        &mut workspace,
+    )?;
+    let weighted_bitplanes = if weigh_by_sub_band {
+        total_bitplanes
+    } else {
+        encoded.bitplanes()
+    };
+    let mut segments =
+        try_untracked_vec(encoded.segments().len(), "classic Tier-1 segment metadata")?;
+    let (mut data_offset, mut start_coding_pass) = (0, 0);
+    for segment in encoded.segments() {
+        let end_coding_pass = start_coding_pass + segment.passes;
+        let data_length =
+            u32::try_from(segment.data.len()).map_err(|_| EncodeError::InternalInvariant {
+                what: "classic Tier-1 segment length exceeds u32",
+            })?;
+        segments.push(EncodedPart1Segment {
+            byte_offset: data_offset,
+            byte_count: data_length,
+            first_pass: start_coding_pass,
+            end_pass: end_coding_pass,
+            error_reduction: segment_distortion_delta_view(
+                coefficients,
+                start_coding_pass,
+                end_coding_pass,
+                weighted_bitplanes,
+            ),
+            arithmetic_coded: !style.is_raw(start_coding_pass.into()),
+        });
+        data_offset += data_length;
+        start_coding_pass = end_coding_pass;
+    }
+    Ok(EncodedPart1Block {
+        bytes: copy_payload(encoded.data())?,
+        segments,
+        pass_count: encoded.passes(),
+        zero_bit_planes: total_bitplanes - encoded.bitplanes(),
+    })
 }
 
 #[cfg(test)]
-pub(crate) fn encode_code_block(
-    coefficients: &[i32],
+pub(crate) fn encode_code_block_segments_with_style<T: SignedCoefficient>(
+    coefficients: &[T],
     width: u32,
     height: u32,
-    sub_band_type: SubBandType,
-    total_bitplanes: u8,
-) -> EncodedCodeBlock {
-    try_encode_code_block(coefficients, width, height, sub_band_type, total_bitplanes)
-        .expect("test classic i32 encode")
-}
-
-#[cfg(test)]
-pub(crate) fn encode_code_block_i64(
-    coefficients: &[i64],
-    width: u32,
-    height: u32,
-    sub_band_type: SubBandType,
-    total_bitplanes: u8,
-) -> EncodedCodeBlock {
-    try_encode_code_block_i64(coefficients, width, height, sub_band_type, total_bitplanes)
-        .expect("test classic i64 encode")
-}
-
-#[cfg(test)]
-pub(crate) fn encode_code_block_view<T: SignedCoefficient>(
-    coefficients: CoefficientBlockView<'_, T>,
-    sub_band_type: SubBandType,
-    total_bitplanes: u8,
-) -> EncodedCodeBlock {
-    try_encode_code_block_view(coefficients, sub_band_type, total_bitplanes)
-        .expect("test classic strided encode")
-}
-
-#[cfg(test)]
-pub(crate) fn encode_code_block_segments_with_style(
-    coefficients: &[i32],
-    width: u32,
-    height: u32,
-    sub_band_type: SubBandType,
+    sub_band_kind: SubBandKind,
     total_bitplanes: u8,
     style: CodeBlockStyle,
-) -> EncodedCodeBlockWithSegments {
-    try_encode_code_block_segments_with_style(
+) -> EncodedPart1Block {
+    try_encode_code_block_segments(
         coefficients,
         width,
         height,
-        sub_band_type,
+        sub_band_kind,
         total_bitplanes,
-        &style,
+        style,
     )
-    .expect("test classic segmented i32 encode")
-}
-
-#[cfg(test)]
-pub(crate) fn encode_code_block_segments_with_style_i64(
-    coefficients: &[i64],
-    width: u32,
-    height: u32,
-    sub_band_type: SubBandType,
-    total_bitplanes: u8,
-    style: CodeBlockStyle,
-) -> EncodedCodeBlockWithSegments {
-    try_encode_code_block_segments_with_style_i64(
-        coefficients,
-        width,
-        height,
-        sub_band_type,
-        total_bitplanes,
-        &style,
-    )
-    .expect("test classic segmented i64 encode")
+    .expect("test classic segmented encode")
 }
 
 #[cfg(test)]

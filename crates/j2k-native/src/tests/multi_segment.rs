@@ -424,44 +424,41 @@ std::thread_local! {
 /// tile's records once the tile route on a pool has decoded them.
 fn segments(image: &Image<'_>) -> Segments {
     let style = image
-        .header
-        .global_coding_style
-        .component_parameters
+        .main_header
+        .coding_defaults
+        .component_coding
         .parameters
         .code_block_style;
     pool(4).install(|| {
         STYLE.with(|cell| {
-            cell.set((
-                style.selective_arithmetic_coding_bypass,
-                style.single_codeword_segment(),
-            ));
+            cell.set((style.bypass(), style.one_codeword_segment()));
         });
         let mut context = context(CpuDecodeParallelism::Auto);
-        context.tile_decode_context.tile_route_post_decode = Some(|storage| {
+        context.tile_decode_context.tile_route_post_decode = Some(|records| {
             // Past the first ten passes, the passes but the cleanup ones
             // are raw. A block of one segment numbers its layers'
             // contributions instead.
             let (bypass, single) = STYLE.with(Cell::get);
             let raw = |pass: u8| bypass && pass >= 10 && !pass.is_multiple_of(3);
             let mut found = Segments::default();
-            for block in &storage.code_blocks {
+            for block in &records.code_blocks {
                 // Each segment's first pass, passes and bytes.
                 let mut segments: Vec<(u8, u8, usize)> = Vec::new();
                 let (mut index, mut passes) = (None, 0_u8);
-                for layer in &storage.layers[block.layers.clone()] {
-                    let Some(range) = layer.segments() else {
+                for layer in &records.layers[block.layers.clone()] {
+                    let Some(range) = layer.segment_shares() else {
                         continue;
                     };
-                    for record in &storage.segments[range] {
-                        if index != Some(record.idx) && !(single && index.is_some()) {
-                            index = Some(record.idx);
+                    for record in &records.segment_shares[range] {
+                        if index != Some(record.segment_index) && !(single && index.is_some()) {
+                            index = Some(record.segment_index);
                             segments.push((passes, 0, 0));
                         }
                         if let Some(segment) = segments.last_mut() {
-                            segment.1 += record.coding_pases;
-                            segment.2 += record.data.len();
+                            segment.1 += record.pass_count;
+                            segment.2 += record.bytes.len();
                         }
-                        passes += record.coding_pases;
+                        passes += record.pass_count;
                     }
                 }
                 found.segmented += usize::from(segments.len() > 1);
@@ -497,18 +494,18 @@ fn fixtures_hold_every_kind_of_codeword_segment() {
     for (label, bytes) in FIXTURES {
         let image = Image::new(bytes, &DecodeSettings::default()).expect("parse fixture");
         let style = image
-            .header
-            .global_coding_style
-            .component_parameters
+            .main_header
+            .coding_defaults
+            .component_coding
             .parameters
             .code_block_style;
         let found = segments(&image);
         assert_eq!(
             found.segmented > 0,
-            !style.single_codeword_segment(),
+            !style.one_codeword_segment(),
             "{label}: {found:?}"
         );
-        if style.selective_arithmetic_coding_bypass {
+        if style.bypass() {
             assert!(
                 found.raw > 0 && found.raw_then_arithmetic > 0,
                 "{label}: {found:?}"

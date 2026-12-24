@@ -1,249 +1,212 @@
-//! Combined byte and bit reader utilities.
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::error::{bail, MarkerError, Result};
+//! Cursor over codestream bytes that also reads the bits of packet headers.
+
+use crate::error::{MarkerError, Result};
 use alloc::sync::Arc;
 use core::fmt::Debug;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+/// Reads whole bytes of the codestream, and between them the bits of
+/// packet headers with bit stuffing (B.10.1).
 #[derive(Debug, Clone)]
-pub(crate) struct BitReader<'a> {
-    data: &'a [u8],
-    cur_pos: usize,
-    cancellation: Option<Arc<AtomicBool>>,
+pub(crate) struct BitCursor<'a> {
+    bytes: &'a [u8],
+    /// How many of them were read.
+    taken: usize,
+    /// The byte that bits are being read from.
+    held: u8,
+    /// Bits of `held` still unread.
+    left: u32,
+    stop_flag: Option<Arc<AtomicBool>>,
 }
 
-impl<'a> BitReader<'a> {
+impl<'a> BitCursor<'a> {
     #[inline]
-    pub(crate) fn new(data: &'a [u8]) -> Self {
-        Self::with_cancellation(data, None)
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
+        Self::with_stop_flag(bytes, None)
     }
 
-    pub(crate) fn with_cancellation(data: &'a [u8], cancellation: Option<Arc<AtomicBool>>) -> Self {
+    pub(crate) fn with_stop_flag(bytes: &'a [u8], stop_flag: Option<Arc<AtomicBool>>) -> Self {
         Self {
-            data,
-            cur_pos: 0,
-            cancellation,
+            bytes,
+            taken: 0,
+            held: 0,
+            left: 0,
+            stop_flag,
         }
     }
 
-    pub(crate) fn child(&self, data: &'a [u8]) -> Self {
-        Self::with_cancellation(data, self.cancellation.clone())
+    /// A reader over other bytes that stops with this one.
+    pub(crate) fn over_other_bytes(&self, bytes: &'a [u8]) -> Self {
+        Self::with_stop_flag(bytes, self.stop_flag.clone())
     }
 
-    pub(crate) fn check_cancelled(&self) -> Result<()> {
-        if self
-            .cancellation
-            .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::Relaxed))
-        {
-            return Err(crate::DecodingError::Cancelled.into());
-        }
-        Ok(())
-    }
-
-    #[inline]
-    pub(crate) fn align(&mut self) {
-        let bit_pos = self.bit_pos();
-
-        if !bit_pos.is_multiple_of(8) {
-            self.cur_pos += 8 - bit_pos;
+    /// Fails if the stop flag is set.
+    pub(crate) fn check_stop_flag(&self) -> Result<()> {
+        match &self.stop_flag {
+            Some(cancelled) if cancelled.load(Ordering::Relaxed) => {
+                Err(crate::DecodingError::Cancelled.into())
+            }
+            _ => Ok(()),
         }
     }
 
+    /// Leave a byte whose bits were read in part. After a 0xFF byte that is
+    /// the byte with the stuffed bit, so a packet header ends behind it.
     #[inline]
-    pub(crate) fn at_end(&self) -> bool {
-        self.byte_pos() >= self.data.len()
+    pub(crate) fn leave_partial_byte(&mut self) {
+        self.left = 0;
+    }
+
+    /// The byte the cursor stands on, counted from the start of the data.
+    #[inline]
+    pub(crate) fn byte_position(&self) -> usize {
+        self.taken - usize::from(self.left != 0)
     }
 
     #[inline]
-    pub(crate) fn jump_to_end(&mut self) {
-        self.cur_pos = self.data.len() * 8;
+    pub(crate) fn all_read(&self) -> bool {
+        self.byte_position() == self.bytes.len()
     }
 
+    /// Everything from the cursor on.
     #[inline]
-    pub(crate) fn tail(&self) -> Option<&'a [u8]> {
-        self.data.get(self.byte_pos()..)
+    pub(crate) fn remaining_bytes(&self) -> Option<&'a [u8]> {
+        self.bytes.get(self.byte_position()..)
     }
 
+    /// The next `count` bytes without taking them.
     #[inline]
-    pub(crate) fn offset(&self) -> usize {
-        self.byte_pos()
+    pub(crate) fn peek_bytes(&self, count: usize) -> Option<&'a [u8]> {
+        self.remaining_bytes()?.get(..count)
     }
 
+    /// The next `count` bytes. `None`, taking nothing, if there are fewer.
     #[inline]
-    pub(crate) fn read_bytes(&mut self, len: usize) -> Option<&'a [u8]> {
-        debug_assert_eq!(self.bit_pos(), 0);
-
-        let bytes = self.peek_bytes(len)?;
-        self.cur_pos += len * 8;
-
+    pub(crate) fn take_bytes(&mut self, count: usize) -> Option<&'a [u8]> {
+        debug_assert_eq!(self.left, 0, "byte read inside a byte");
+        let bytes = self.peek_bytes(count)?;
+        self.taken += count;
         Some(bytes)
     }
 
     #[inline]
-    pub(crate) fn read_byte(&mut self) -> Option<u8> {
-        debug_assert_eq!(self.bit_pos(), 0);
-
-        let byte = self.peek_byte()?;
-        self.cur_pos += 8;
-
-        Some(byte)
-    }
-
-    #[inline]
-    pub(crate) fn skip_bytes(&mut self, len: usize) -> Option<()> {
-        self.read_bytes(len).map(|_| ())
-    }
-
-    #[inline]
-    pub(crate) fn peek_bytes(&self, len: usize) -> Option<&'a [u8]> {
-        let start = self.byte_pos();
-        let end = start.checked_add(len)?;
-        self.data.get(start..end)
-    }
-
-    #[inline]
-    pub(crate) fn peek_byte(&self) -> Option<u8> {
-        self.data.get(self.byte_pos()).copied()
-    }
-
-    #[inline]
-    pub(crate) fn read_u16(&mut self) -> Option<u16> {
-        let bytes = self.read_bytes(2)?;
-
-        Some(u16::from_be_bytes([bytes[0], bytes[1]]))
-    }
-
-    #[inline]
-    pub(crate) fn read_u32(&mut self) -> Option<u32> {
-        let bytes = self.read_bytes(4)?;
-
-        Some(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-    }
-
-    #[inline]
-    pub(crate) fn read_u64(&mut self) -> Option<u64> {
-        let bytes = self.read_bytes(8)?;
-
-        Some(u64::from_be_bytes([
-            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-        ]))
-    }
-
-    #[inline]
-    pub(crate) fn read_bit(&mut self) -> Option<u32> {
-        let byte_pos = self.byte_pos();
-        let byte = u32::from(*self.data.get(byte_pos)?);
-        let shift = 7 - self.bit_pos();
-        self.cur_pos += 1;
-        Some((byte >> shift) & 1)
-    }
-
-    #[inline]
-    pub(crate) fn byte_pos(&self) -> usize {
-        self.cur_pos / 8
-    }
-
-    #[inline]
-    pub(crate) fn bit_pos(&self) -> usize {
-        self.cur_pos % 8
-    }
-
-    /// Like the normal `read_bits` method, but accounts for stuffing bits
-    /// in addition.
-    #[inline]
-    pub(crate) fn read_bits_with_stuffing(&mut self, bit_size: u8) -> Option<u32> {
-        // Whole runs of a byte's remaining bits at once. Reading the last bit
-        // of a 0xFF byte also reads the stuff bit that starts the next byte,
-        // which must be zero, as bit by bit reads do (B.10.1). Values keep
-        // their low 32 bits, as shifting one bit at a time keeps them.
-        let mut value = 0_u32;
-        let mut remaining = usize::from(bit_size);
-        while remaining > 0 {
-            let byte = *self.data.get(self.byte_pos())?;
-            let available = 8 - self.bit_pos();
-            let take = available.min(remaining);
-            let bits = (u32::from(byte) >> (available - take)) & ((1_u32 << take) - 1);
-            value = (value << take) | bits;
-            self.cur_pos += take;
-            remaining -= take;
-            if take == available && byte == 0xff {
-                self.read_stuff_bit()?;
-            }
-        }
-
-        Some(value)
-    }
-
-    /// Whether the next bit read ends a 0xFF byte, so a stuff bit follows:
-    /// the one-bit-at-a-time rule `read_bits_with_stuffing` applies to runs.
-    #[cfg(test)]
-    pub(crate) fn needs_to_read_stuff_bit(&mut self) -> bool {
-        // B.10.1: "If the value of the byte is 0xFF, the next byte includes an extra zero bit
-        // stuffed into the MSB."
-        self.bit_pos() == 7 && self.data.get(self.byte_pos()) == Some(&0xff)
-    }
-
-    #[inline]
-    pub(crate) fn read_stuff_bit(&mut self) -> Option<()> {
-        let stuff_bit = self.read_bit()?;
-
-        if stuff_bit != 0 {
-            return None;
-        }
-
+    pub(crate) fn pass_over(&mut self, count: usize) -> Option<()> {
+        self.take_bytes(count)?;
         Some(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn peak_bits_with_stuffing(&mut self, bit_size: u8) -> Option<u32> {
-        self.clone().read_bits_with_stuffing(bit_size)
+    #[inline]
+    fn read_array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        self.take_bytes(N)?.try_into().ok()
     }
 
     #[inline]
-    pub(crate) fn read_marker(&mut self) -> Result<u8> {
-        self.check_cancelled()?;
-        if self.peek_byte().ok_or(MarkerError::Invalid)? != 0xFF {
-            bail!(MarkerError::Invalid);
+    pub(crate) fn take_u16(&mut self) -> Option<u16> {
+        self.read_array().map(u16::from_be_bytes)
+    }
+
+    /// The code of the marker at the cursor, which moves behind it.
+    #[inline]
+    pub(crate) fn take_marker(&mut self) -> Result<u8> {
+        self.check_stop_flag()?;
+        let Some(&[0xFF, code]) = self.peek_bytes(2) else {
+            return Err(MarkerError::Invalid.into());
+        };
+        self.taken += 2;
+        Ok(code)
+    }
+
+    /// The code of the marker that comes next, if one does.
+    #[inline]
+    pub(crate) fn peek_marker(&self) -> Option<u8> {
+        match self.peek_bytes(2) {
+            Some(&[0xFF, code]) => Some(code),
+            _ => None,
         }
+    }
 
-        let _marker_prefix = self.read_byte().ok_or(MarkerError::Invalid)?;
-        Ok(self.read_byte().ok_or(MarkerError::Invalid)?)
+    /// Read `count` packet-header bits as a number, of which the low 32 bits
+    /// are kept. `None` if the data ends or a stuffed bit is not zero.
+    ///
+    /// The zero bit stuffed after a 0xFF byte is taken together with that
+    /// byte's last bit, so a header that ends there has consumed it.
+    #[inline]
+    pub(crate) fn take_header_bits(&mut self, count: u8) -> Option<u32> {
+        let mut value = 0_u32;
+        let mut missing = u32::from(count);
+        while missing > 0 {
+            if self.left == 0 {
+                self.held = self.next_byte()?;
+                self.left = 8;
+            }
+            let step = missing.min(self.left);
+            missing -= step;
+            self.left -= step;
+            let bits = (u32::from(self.held) >> self.left) & ((1 << step) - 1);
+            value = (value << step) | bits;
+            if self.left == 0 && self.held == 0xFF {
+                self.held = self.next_byte().filter(|&byte| byte <= 0x7F)?;
+                self.left = 7;
+            }
+        }
+        Some(value)
     }
 
     #[inline]
-    pub(crate) fn peek_marker(&mut self) -> Option<u8> {
-        self.clone().read_marker().ok()
+    fn next_byte(&mut self) -> Option<u8> {
+        let byte = *self.bytes.get(self.taken)?;
+        self.taken += 1;
+        Some(byte)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn peek_header_bits(&self, count: u8) -> Option<u32> {
+        self.clone().take_header_bits(count)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::BitReader;
+    use super::BitCursor;
     use crate::{DecodeError, MarkerError};
 
     #[test]
     fn stuffing_check_at_eof_returns_none_instead_of_panicking() {
-        let mut reader = BitReader {
-            data: &[],
-            cur_pos: 7,
-            cancellation: None,
-        };
+        assert_eq!(BitCursor::new(&[]).take_header_bits(1), None);
 
-        assert_eq!(reader.read_bits_with_stuffing(1), None);
+        let mut reader = BitCursor::new(&[0xff]);
+        assert_eq!(reader.take_header_bits(7), Some(0x7f));
+        assert_eq!(reader.take_header_bits(1), None);
+        assert_eq!(reader.take_header_bits(1), None);
     }
 
-    /// The one-bit-at-a-time reference for `read_bits_with_stuffing`.
-    fn read_bits_one_at_a_time(reader: &mut BitReader<'_>, bit_size: u8) -> Option<u32> {
-        let mut bit = 0_u32;
-        for _ in 0..bit_size {
-            let needs_stuff_bit = reader.needs_to_read_stuff_bit();
-            bit = (bit << 1) | reader.read_bit()?;
-            if needs_stuff_bit {
-                reader.read_stuff_bit()?;
-            }
+    /// Packet-header bits one at a time, straight from B.10.1.
+    struct OneBitAtATime<'a> {
+        data: &'a [u8],
+        position: usize,
+    }
+
+    impl OneBitAtATime<'_> {
+        fn raw_bit(&mut self) -> Option<u32> {
+            let byte = *self.data.get(self.position / 8)?;
+            let bit = byte >> (7 - self.position % 8) & 1;
+            self.position += 1;
+            Some(u32::from(bit))
         }
-        Some(bit)
+
+        fn read(&mut self, count: u8) -> Option<u32> {
+            let mut value = 0_u32;
+            for _ in 0..count {
+                let ends_ff = self.position % 8 == 7 && self.data[self.position / 8] == 0xff;
+                value = value << 1 | self.raw_bit()?;
+                if ends_ff && self.raw_bit()? != 0 {
+                    return None;
+                }
+            }
+            Some(value)
+        }
     }
 
     #[test]
@@ -264,29 +227,30 @@ mod tests {
                     _ => u8::try_from(next() >> 56).expect("top byte"),
                 })
                 .collect();
-            let mut fast = BitReader::new(&data);
-            let mut reference = BitReader::new(&data);
+            let mut fast = BitCursor::new(&data);
+            let mut reference = OneBitAtATime {
+                data: &data,
+                position: 0,
+            };
             loop {
                 let bits = u8::try_from(next() % 40).expect("small width");
-                let (a, b) = (
-                    fast.read_bits_with_stuffing(bits),
-                    read_bits_one_at_a_time(&mut reference, bits),
-                );
+                let (a, b) = (fast.take_header_bits(bits), reference.read(bits));
                 assert_eq!(a, b, "{data:02x?} width {bits}");
                 if a.is_none() {
                     break;
                 }
-                assert_eq!(fast.cur_pos, reference.cur_pos);
+                assert_eq!(fast.byte_position(), reference.position / 8);
+                assert_eq!((8 - fast.left as usize) % 8, reference.position % 8);
             }
         }
     }
 
     #[test]
     fn truncated_marker_returns_error_instead_of_panicking() {
-        let mut reader = BitReader::new(&[0xff]);
+        let mut reader = BitCursor::new(&[0xff]);
 
         assert_eq!(
-            reader.read_marker(),
+            reader.take_marker(),
             Err(DecodeError::Marker(MarkerError::Invalid))
         );
     }

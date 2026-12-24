@@ -4,14 +4,14 @@
 
 use super::subband::{code_block_required_by_index, stored_placement};
 use super::{
-    CodeBlock, DecodeAllocationBudget, DecompositionStorage, Header, Result, SubBand, Tile,
-    TileDecodeContext,
+    CodeBlockRecord, DecodeAllocationBudget, MainHeader, Result, SubBandRecord, TileRecords,
+    TileToDecode, TileWorkspace,
 };
 use crate::error::{DecodingError, ValidationError};
 use crate::j2c::allocation::include_elements;
 use crate::j2c::bitplane::classic_decode_workspace_bytes;
-use crate::j2c::build::CodeBlockCoding;
 use crate::j2c::ht_block_decode::ht_decode_workspace_bytes;
+use crate::measures::BlockCoder;
 use crate::try_resize_decode_elements;
 use core::ops::Range;
 
@@ -36,30 +36,30 @@ struct Tier1Requirements {
 impl Tier1Requirements {
     fn observe_classic(
         &mut self,
-        code_block: &CodeBlock,
-        storage: &DecompositionStorage<'_>,
+        code_block: &CodeBlockRecord,
+        records: &TileRecords<'_>,
     ) -> Result<()> {
         self.has_classic = true;
-        self.classic_width = self.classic_width.max(code_block.rect.width());
-        self.classic_height = self.classic_height.max(code_block.rect.height());
+        self.classic_width = self.classic_width.max(code_block.area.width());
+        self.classic_height = self.classic_height.max(code_block.area.height());
 
         let mut data_bytes = 0usize;
         let mut segment_count = 0usize;
-        let layers = storage
+        let layers = records
             .layers
             .get(code_block.layers.clone())
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
         for layer in layers {
-            let Some(segment_range) = layer.segments() else {
+            let Some(segment_range) = layer.segment_shares() else {
                 continue;
             };
-            let segments = storage
-                .segments
+            let segments = records
+                .segment_shares
                 .get(segment_range)
                 .ok_or(DecodingError::CodeBlockDecodeFailure)?;
             for segment in segments {
                 data_bytes = data_bytes
-                    .checked_add(segment.data.len())
+                    .checked_add(segment.bytes.len())
                     .ok_or(ValidationError::ImageTooLarge)?;
                 segment_count = segment_count
                     .checked_add(1)
@@ -76,29 +76,26 @@ impl Tier1Requirements {
 
     fn observe_ht(
         &mut self,
-        code_block: &CodeBlock,
-        sub_band: &SubBand,
-        storage: &DecompositionStorage<'_>,
+        code_block: &CodeBlockRecord,
+        sub_band: &SubBandRecord,
+        records: &TileRecords<'_>,
     ) -> Result<()> {
         self.has_ht = true;
-        let (width, height) = (code_block.rect.width(), code_block.rect.height());
+        let (width, height) = (code_block.area.width(), code_block.area.height());
         self.ht_width = self.ht_width.max(width);
         self.ht_height = self.ht_height.max(height);
         // A block decoding straight to samples writes all of them, so one
         // the sub-band stores only part of needs scratch.
-        if cfg!(feature = "simd")
-            && code_block.number_of_coding_passes != 0
-            && !stored_placement(code_block, sub_band).is_whole(width, height)
-        {
+        if !stored_placement(code_block, sub_band).is_whole(width, height) {
             let samples = (width as usize)
                 .checked_mul(height as usize)
                 .ok_or(ValidationError::ImageTooLarge)?;
             self.ht_clipped_samples = self.ht_clipped_samples.max(samples);
         }
-        if code_block.number_of_coding_passes != 0 {
+        if code_block.passes_to_decode != 0 {
             let (cleanup_bytes, refinement_bytes) =
                 crate::j2c::ht_block_decode::selected_code_block_segment_lengths(
-                    code_block, storage,
+                    code_block, records,
                 )?;
             self.ht_data_bytes = self.ht_data_bytes.max(
                 cleanup_bytes
@@ -134,48 +131,48 @@ impl Tier1Requirements {
 }
 
 pub(super) fn prepare_tier1_workspace(
-    tile: &Tile<'_>,
+    tile: &TileToDecode<'_>,
     components: Range<usize>,
-    header: &Header<'_>,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'_>,
+    main_header: &MainHeader<'_>,
+    workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'_>,
 ) -> Result<Tier1WorkspaceAccounting> {
-    let requirements = collect_requirements(tile, components, header, storage)?;
+    let requirements = collect_requirements(tile, components, main_header, records)?;
     let planned_bytes = requirements.logical_bytes()?;
-    let retained_bytes = tile_ctx.serial_tier1_capacity_bytes()?;
-    let mut budget = DecodeAllocationBudget::for_storage(storage)?;
+    let retained_bytes = workspace.serial_tier1_capacity_bytes()?;
+    let mut budget = DecodeAllocationBudget::for_storage(records)?;
     budget.include_bytes(planned_bytes)?;
 
     let prepared = (|| {
         if requirements.has_classic {
-            tile_ctx
-                .bit_plane_decode_context
+            workspace
+                .classic_block
                 .prepare(requirements.classic_width, requirements.classic_height)?;
-            tile_ctx.bit_plane_decode_buffers.prepare(
+            workspace.classic_segments.prepare(
                 requirements.classic_data_bytes,
                 requirements.classic_boundaries,
             )?;
         }
         if requirements.has_ht {
-            tile_ctx.ht_block_decode_context.prepare(
+            workspace.ht_block_decode_context.prepare(
                 requirements.ht_width,
                 requirements.ht_height,
                 requirements.ht_data_bytes,
             )?;
             // Sized now, so a band decoding after rows went out never grows
             // it past the budget.
-            let clipped = &mut tile_ctx.ht_clipped_block_scratch;
+            let clipped = &mut workspace.ht_clipped_block_scratch;
             if clipped.len() < requirements.ht_clipped_samples {
                 clipped.clear();
                 try_resize_decode_elements(clipped, requirements.ht_clipped_samples, 0.0)?;
             }
         }
 
-        let actual_bytes = tile_ctx.serial_tier1_capacity_bytes()?;
+        let actual_bytes = workspace.serial_tier1_capacity_bytes()?;
         if actual_bytes > planned_bytes {
             budget.include_bytes(actual_bytes - planned_bytes)?;
         }
-        storage.structural_workspace_bytes = storage
+        records.structural_workspace_bytes = records
             .structural_workspace_bytes
             .checked_add(actual_bytes)
             .ok_or(ValidationError::ImageTooLarge)?;
@@ -183,20 +180,20 @@ pub(super) fn prepare_tier1_workspace(
     })();
 
     if prepared.is_err() {
-        tile_ctx.release_tier1_allocations();
+        workspace.release_tier1_allocations();
     }
     prepared
 }
 
 pub(super) fn release_tier1_workspace(
-    _tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'_>,
+    _tile_ctx: &mut TileWorkspace,
+    records: &mut TileRecords<'_>,
     accounting: &Tier1WorkspaceAccounting,
 ) -> Result<()> {
     // The active structural baseline already included retained serial and
     // parallel Tier-1 owners. Preparation charged only the complete new serial
     // owner, so remove only its now-duplicated retained capacity.
-    storage.structural_workspace_bytes = storage
+    records.structural_workspace_bytes = records
         .structural_workspace_bytes
         .checked_sub(accounting.retained_bytes)
         .ok_or(ValidationError::ImageTooLarge)?;
@@ -204,35 +201,31 @@ pub(super) fn release_tier1_workspace(
 }
 
 fn collect_requirements(
-    tile: &Tile<'_>,
+    tile: &TileToDecode<'_>,
     components: Range<usize>,
-    header: &Header<'_>,
-    storage: &DecompositionStorage<'_>,
+    main_header: &MainHeader<'_>,
+    records: &TileRecords<'_>,
 ) -> Result<Tier1Requirements> {
     let mut requirements = Tier1Requirements::default();
-    if components.end > tile.component_infos.len() {
+    if components.end > tile.components.len() {
         return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
-    for component_idx in components {
-        let tile_decompositions = storage
-            .tile_decompositions
-            .get(component_idx)
+    for component_index in components {
+        let tile_decompositions = records
+            .tile_components
+            .get(component_index)
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-        let decompositions = storage
-            .decompositions
-            .get(tile_decompositions.decompositions.clone())
+        let decompositions = records
+            .decomposition_levels
+            .get(tile_decompositions.decomposition_levels.clone())
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
         let active_decompositions = decompositions
             .len()
-            .saturating_sub(header.skipped_resolution_levels as usize);
-        observe_sub_band(
-            tile_decompositions.first_ll_sub_band,
-            storage,
-            &mut requirements,
-        )?;
+            .saturating_sub(main_header.omitted_resolutions as usize);
+        observe_sub_band(tile_decompositions.ll_sub_band, records, &mut requirements)?;
         for decomposition in decompositions.iter().take(active_decompositions) {
             for &sub_band_idx in &decomposition.sub_bands {
-                observe_sub_band(sub_band_idx, storage, &mut requirements)?;
+                observe_sub_band(sub_band_idx, records, &mut requirements)?;
             }
         }
     }
@@ -240,35 +233,35 @@ fn collect_requirements(
 }
 
 fn observe_sub_band(
-    sub_band_idx: usize,
-    storage: &DecompositionStorage<'_>,
+    sub_band_index: usize,
+    records: &TileRecords<'_>,
     requirements: &mut Tier1Requirements,
 ) -> Result<()> {
-    let sub_band = storage
+    let sub_band = records
         .sub_bands
-        .get(sub_band_idx)
+        .get(sub_band_index)
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-    let precincts = storage
+    let precincts = records
         .precincts
         .get(sub_band.precincts.clone())
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
     for precinct in precincts {
-        let code_blocks = storage
+        let code_blocks = records
             .code_blocks
             .get(precinct.code_blocks.clone())
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
         for code_block in code_blocks {
-            if !code_block_required_by_index(storage, sub_band_idx, code_block) {
+            if !code_block_required_by_index(records, sub_band_index, code_block) {
                 continue;
             }
-            match code_block.coding {
-                Some(CodeBlockCoding::Classic) => {
-                    requirements.observe_classic(code_block, storage)?;
+            match code_block.block_coder {
+                Some(BlockCoder::Part1) => {
+                    requirements.observe_classic(code_block, records)?;
                 }
-                Some(CodeBlockCoding::HighThroughput) => {
-                    requirements.observe_ht(code_block, sub_band, storage)?;
+                Some(BlockCoder::HighThroughput) => {
+                    requirements.observe_ht(code_block, sub_band, records)?;
                 }
-                None if code_block.number_of_coding_passes == 0 => {}
+                None if code_block.passes_to_decode == 0 => {}
                 None => return Err(DecodingError::CodeBlockDecodeFailure.into()),
             }
         }

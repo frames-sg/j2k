@@ -252,7 +252,7 @@ fn cuda_htj2k_refinement_decodes_like_scalar_across_column_groups_when_runtime_r
         let cpu =
             j2k_native::encode_ht_code_block_scalar_with_passes(&coefficients, width, height, 5, 3)
                 .expect("scalar refinement encode");
-        // CUDA pads its SigProp segment, so compare samples instead of bytes.
+        assert_eq!(gpu[0].data, cpu.data, "{width}x{height}");
         assert_eq!(
             decode(
                 &gpu[0].data,
@@ -269,6 +269,44 @@ fn cuda_htj2k_refinement_decodes_like_scalar_across_column_groups_when_runtime_r
             "{width}x{height}"
         );
     }
+}
+
+#[cfg(feature = "cuda-runtime")]
+#[test]
+fn cuda_ht_code_blocks_match_cpu_bytes_with_one_to_three_passes_when_runtime_required() {
+    if !j2k_test_support::cuda_runtime_gate(module_path!()) {
+        return;
+    }
+    j2k_test_support::ht_parity::assert_ht_blocks_match_cpu(|jobs| {
+        let mut accelerator = CudaEncodeStageAccelerator::default();
+        let batch = accelerator
+            .encode_ht_code_blocks(jobs)
+            .expect("CUDA HT batch encode")
+            .expect("CUDA HT batch output");
+        // A batch of one, for some of them.
+        for (job, expected) in jobs.iter().zip(&batch).step_by(7) {
+            let single = accelerator
+                .encode_ht_code_block(*job)
+                .expect("CUDA HT encode")
+                .expect("CUDA HT output");
+            assert_eq!(single.data, expected.data);
+            assert_eq!(single.refinement_length, expected.refinement_length);
+            assert_eq!(single.num_zero_bitplanes, expected.num_zero_bitplanes);
+        }
+        batch
+    });
+}
+
+#[cfg(feature = "cuda-runtime")]
+#[test]
+fn cuda_layered_htj2k_files_match_cpu_bytes_when_runtime_required() {
+    if !j2k_test_support::cuda_runtime_gate(module_path!()) {
+        return;
+    }
+    j2k_test_support::ht_parity::assert_layered_files_match_cpu(
+        CudaEncodeStageAccelerator::default,
+        |accelerator| accelerator.ht_code_block_dispatches() > 0,
+    );
 }
 
 #[cfg(feature = "cuda-runtime")]

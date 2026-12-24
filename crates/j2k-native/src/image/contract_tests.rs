@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
-use crate::jp2::cdef::ChannelDefinitionBox;
-use crate::jp2::colr::{CieLab, ColorSpace as NativeColorSpace};
-use crate::jp2::pclr::{PaletteBox, PaletteColumn};
+use crate::headers::BitDepth;
+use crate::jp2::cdef::ChannelDefinitionTable;
+use crate::jp2::colr::{CieLab, ColourSpace as NativeColorSpace};
+use crate::jp2::pclr::PaletteTable;
 use crate::{encode, encode_htj2k, EncodeOptions};
 use alloc::vec;
 
@@ -257,39 +258,40 @@ fn direct_device_plane_reuse_rejects_each_host_postprocess_requirement() {
     let mut image = Image::new(&encoded, &DecodeSettings::strict()).expect("fixture parses");
     assert!(image.supports_direct_device_plane_reuse());
 
-    image.boxes.channel_definition = Some(ChannelDefinitionBox {
-        channel_definitions: Vec::new(),
+    image.box_contents.channel_definitions = Some(ChannelDefinitionTable {
+        definitions: Vec::new(),
     });
     assert!(!image.supports_direct_device_plane_reuse());
-    image.boxes.channel_definition = None;
+    image.box_contents.channel_definitions = None;
 
-    image.boxes.palette = Some(PaletteBox {
+    image.box_contents.palette = Some(PaletteTable {
         entries: vec![vec![0]],
-        columns: vec![PaletteColumn {
-            bit_depth: 8,
+        column_depths: vec![BitDepth {
+            bits: 8,
             signed: false,
         }],
     });
     assert!(!image.supports_direct_device_plane_reuse());
-    image.settings.resolve_palette_indices = false;
+    image.caller_settings.resolve_palette_indices = false;
     assert!(image.supports_direct_device_plane_reuse());
-    image.boxes.palette = None;
+    image.box_contents.palette = None;
 
-    image.boxes.color_specifications[0].color_space =
-        NativeColorSpace::Enumerated(EnumeratedColorspace::Sycc);
+    image.box_contents.colour_specifications[0].colour_space =
+        NativeColorSpace::Enumerated(EnumeratedColour::Sycc);
     assert!(!image.supports_direct_device_plane_reuse());
-    image.boxes.color_specifications[0].color_space =
-        NativeColorSpace::Enumerated(EnumeratedColorspace::CieLab(CieLab {
-            rl: None,
-            ol: None,
-            ra: None,
-            oa: None,
-            rb: None,
-            ob: None,
+    image.box_contents.colour_specifications[0].colour_space =
+        NativeColorSpace::Enumerated(EnumeratedColour::CieLab(CieLab {
+            range_l: None,
+            offset_l: None,
+            range_a: None,
+            offset_a: None,
+            range_b: None,
+            offset_b: None,
+            illuminant: None,
         }));
     assert!(!image.supports_direct_device_plane_reuse());
-    image.boxes.color_specifications[0].color_space =
-        NativeColorSpace::Enumerated(EnumeratedColorspace::Greyscale);
+    image.box_contents.colour_specifications[0].colour_space =
+        NativeColorSpace::Enumerated(EnumeratedColour::Greyscale);
     assert!(image.supports_direct_device_plane_reuse());
 }
 

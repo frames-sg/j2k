@@ -114,9 +114,9 @@ pub(in crate::j2c::encode) fn append_encoded_tile_parts(
 }
 
 pub(in crate::j2c::encode) fn quantization_retained_bytes(
-    quant_params: &Vec<(u16, u16)>,
+    step_sizes: &Vec<(u16, u16)>,
 ) -> EncodeResult<usize> {
-    checked_element_bytes::<(u16, u16)>(quant_params.capacity(), "multi-tile quantization")
+    checked_element_bytes::<(u16, u16)>(step_sizes.capacity(), "multi-tile quantization")
 }
 
 pub(in crate::j2c::encode) fn encode_options_retained_bytes(

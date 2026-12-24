@@ -392,39 +392,39 @@ fn textured_samples(count: usize, mask: u32) -> Vec<u32> {
 
 /// Final byte of every non-empty code-block contribution, per packet.
 fn contribution_final_bytes(codestream: &[u8]) -> Vec<u8> {
-    use crate::j2c::{build, decode::DecompositionStorage, segment, tile};
+    use crate::j2c::{build, decode::TileRecords, segment, tile};
 
-    let parsed = crate::j2c::parse_raw(codestream, &crate::DecodeSettings::default())
+    let parsed = crate::j2c::open_codestream(codestream, &crate::DecodeSettings::default())
         .expect("parse encoded codestream");
     let tiles = tile::parse(
-        &mut crate::reader::BitReader::new(parsed.data),
-        &parsed.header,
+        &mut crate::reader::BitCursor::new(parsed.tile_part_bytes),
+        &parsed.main_header,
         0,
     )
     .expect("parse encoded tiles");
-    let mut storage = DecompositionStorage::default();
+    let mut records = TileRecords::default();
     let mut final_bytes = Vec::new();
     for tile in tiles.iter() {
-        storage.reset_for_next_tile();
+        records.reset_for_next_tile();
         build::build(
             tile,
-            &mut storage,
+            &mut records,
             tiles.structural_workspace_bytes(),
             false,
             build::BuildWorkspace::MetadataOnly,
             None,
         )
         .expect("plan encoded code-blocks");
-        segment::parse(tile, &parsed.header, &mut storage).expect("parse encoded packets");
-        for code_block in &storage.code_blocks {
-            for layer in &storage.layers[code_block.layers.clone()] {
-                let Some(segments) = layer.segments() else {
+        segment::parse(tile, &parsed.main_header, &mut records).expect("parse encoded packets");
+        for code_block in &records.code_blocks {
+            for layer in &records.layers[code_block.layers.clone()] {
+                let Some(segments) = layer.segment_shares() else {
                     continue;
                 };
-                if let Some(&last) = storage.segments[segments]
+                if let Some(&last) = records.segment_shares[segments]
                     .iter()
                     .rev()
-                    .find_map(|segment| segment.data.last())
+                    .find_map(|segment| segment.bytes.last())
                 {
                     final_bytes.push(last);
                 }
@@ -533,6 +533,7 @@ fn classic_code_block_contributions_never_end_in_ff() {
 }
 
 use super::coefficient_source::{DwtBandView, DwtComponentSource, DwtLevelView, OwnedDwtComponent};
+use crate::measures::BlockCoder;
 use core::cell::Cell;
 
 /// Checks at its component's first read that every earlier one is dropped.
@@ -583,12 +584,12 @@ fn staged_encodes_drop_each_component_source_once_its_code_blocks_are_prepared()
         .into_iter()
         .map(|sample| u8::try_from(sample).expect("masked sample fits u8"))
         .collect::<Vec<_>>();
-    for mode in [BlockCodingMode::Classic, BlockCodingMode::HighThroughput] {
+    for mode in [BlockCoder::Part1, BlockCoder::HighThroughput] {
         let options = EncodeOptions {
             num_decomposition_levels: 2,
             reversible: true,
             use_mct: true,
-            use_ht_block_coding: mode == BlockCodingMode::HighThroughput,
+            use_ht_block_coding: mode == BlockCoder::HighThroughput,
             ..EncodeOptions::default()
         };
         let session = NativeEncodeSession::try_new(NativeEncodeRetainedInput::none())
@@ -842,7 +843,7 @@ fn reversible_53_high_contrast_bumps_subband_exponents_losslessly() {
             for i in 0..(width * height) as usize {
                 for plane in &decoded.planes {
                     let start = i * bps;
-                    roundtrip.extend_from_slice(&plane.data[start..start + bps]);
+                    roundtrip.extend_from_slice(&plane.bytes[start..start + bps]);
                 }
             }
             assert_eq!(roundtrip, pixels, "lossless mismatch ({label})");
@@ -910,7 +911,7 @@ fn reversible_53_high_contrast_planes_of_mixed_depth_raise_their_own_exponents()
                 .expect("decode");
             assert_eq!(decoded.planes.len(), checkerboard.len());
             for (decoded_plane, source) in decoded.planes.iter().zip(&checkerboard) {
-                assert_eq!(decoded_plane.data, *source, "lossless mismatch ({label})");
+                assert_eq!(decoded_plane.bytes, *source, "lossless mismatch ({label})");
             }
         }
     }

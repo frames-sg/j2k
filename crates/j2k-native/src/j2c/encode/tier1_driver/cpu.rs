@@ -4,6 +4,8 @@
 
 #[cfg(test)]
 use super::super::{bitplane_encode, ht_block_encode, Vec};
+#[cfg(test)]
+use crate::j2c::coefficient_view::legacy_coefficient_view_error;
 
 #[cfg(all(feature = "parallel", test))]
 use rayon::prelude::IntoParallelRefMutIterator;
@@ -24,20 +26,23 @@ pub(super) use waves::{encode_classic_cpu_results_accounted, encode_ht_cpu_resul
 #[cfg(test)]
 pub(in crate::j2c::encode) fn encode_all_ht_code_blocks_serial_cpu(
     jobs: &[crate::J2kHtCodeBlockEncodeJob<'_>],
-) -> Result<Vec<bitplane_encode::EncodedCodeBlock>, &'static str> {
+) -> Result<Vec<bitplane_encode::EncodedBlock>, &'static str> {
     validate_ht_cpu_jobs(jobs)?;
     let mut encoded = Vec::new();
     encoded
         .try_reserve_exact(jobs.len())
         .map_err(|_| "HT Tier-1 result owner allocation failed")?;
     for job in jobs {
-        encoded.push(ht_block_encode::encode_code_block_with_passes(
-            job.coefficients,
-            job.width,
-            job.height,
-            job.total_bitplanes,
-            job.target_coding_passes,
-        )?);
+        encoded.push(
+            ht_block_encode::try_encode_code_block_with_passes(
+                job.coefficients,
+                job.width,
+                job.height,
+                job.total_bitplanes,
+                job.target_coding_passes,
+            )
+            .map_err(legacy_coefficient_view_error)?,
+        );
     }
     Ok(encoded)
 }
@@ -45,7 +50,7 @@ pub(in crate::j2c::encode) fn encode_all_ht_code_blocks_serial_cpu(
 #[cfg(all(feature = "parallel", test))]
 pub(in crate::j2c::encode) fn encode_all_ht_code_blocks_parallel(
     jobs: &[crate::J2kHtCodeBlockEncodeJob<'_>],
-) -> Result<Vec<bitplane_encode::EncodedCodeBlock>, &'static str> {
+) -> Result<Vec<bitplane_encode::EncodedBlock>, &'static str> {
     validate_ht_cpu_jobs(jobs)?;
     let mut slots = Vec::new();
     slots
@@ -56,13 +61,16 @@ pub(in crate::j2c::encode) fn encode_all_ht_code_blocks_parallel(
         .par_iter_mut()
         .zip(jobs.par_iter())
         .for_each(|(slot, job)| {
-            *slot = Some(ht_block_encode::encode_code_block_with_passes(
-                job.coefficients,
-                job.width,
-                job.height,
-                job.total_bitplanes,
-                job.target_coding_passes,
-            ));
+            *slot = Some(
+                ht_block_encode::try_encode_code_block_with_passes(
+                    job.coefficients,
+                    job.width,
+                    job.height,
+                    job.total_bitplanes,
+                    job.target_coding_passes,
+                )
+                .map_err(legacy_coefficient_view_error),
+            );
         });
     collect_parallel_slots(slots, "parallel HT Tier-1 result is missing")
 }
@@ -70,7 +78,7 @@ pub(in crate::j2c::encode) fn encode_all_ht_code_blocks_parallel(
 #[cfg(all(not(feature = "parallel"), test))]
 pub(in crate::j2c::encode) fn encode_all_ht_code_blocks_parallel(
     jobs: &[crate::J2kHtCodeBlockEncodeJob<'_>],
-) -> Result<Vec<bitplane_encode::EncodedCodeBlock>, &'static str> {
+) -> Result<Vec<bitplane_encode::EncodedBlock>, &'static str> {
     encode_all_ht_code_blocks_serial_cpu(jobs)
 }
 

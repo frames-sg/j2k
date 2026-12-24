@@ -4,13 +4,14 @@
 
 use super::{
     add_roi_shift_to_bitplanes, code_block_required_by_index, direct_sub_band_job_capacity,
-    encoded_input_range, ht_block_decode, ht_code_block_has_decodable_passes, ComponentInfo,
-    DecodeAllocationBudget, DecompositionStorage, Header, HtCodeBlockPayloadRanges,
-    HtOwnedCodeBlockBatchJob, HtOwnedSubBandPlan, J2kCodestreamRange, J2kDirectBandId,
-    J2kDirectGrayscaleStep, J2kRect, PayloadRangeOwner, Result, SubBand, Vec,
+    encoded_input_range, ht_block_decode, ht_code_block_has_decodable_passes, ComponentParameters,
+    DecodeAllocationBudget, HtCodeBlockPayloadRanges, HtOwnedCodeBlockBatchJob, HtOwnedSubBandPlan,
+    J2kCodestreamRange, J2kDirectBandId, J2kDirectGrayscaleStep, J2kRect, MainHeader,
+    PayloadRangeOwner, Result, SubBandRecord, TileRecords, Vec,
 };
 use crate::error::DecodingError;
-use crate::j2c::build::CodeBlockCoding;
+use crate::j2c::decode::state::code_blocks_of;
+use crate::measures::BlockCoder;
 
 #[expect(
     clippy::too_many_arguments,
@@ -18,97 +19,90 @@ use crate::j2c::build::CodeBlockCoding;
 )]
 pub(super) fn build_ht_sub_band_step(
     payload_range_owner: PayloadRangeOwner<'_>,
-    sub_band: &SubBand,
-    sub_band_idx: usize,
+    sub_band: &SubBandRecord,
+    sub_band_index: usize,
     band_id: J2kDirectBandId,
-    component_info: &ComponentInfo,
-    storage: &DecompositionStorage<'_>,
-    header: &Header<'_>,
+    component: &ComponentParameters,
+    records: &TileRecords<'_>,
+    main_header: &MainHeader<'_>,
     budget: &mut DecodeAllocationBudget,
     mut ht_payloads: Option<&mut Vec<HtCodeBlockPayloadRanges>>,
     dequantization_step: f32,
     irreversible_midpoint: bool,
     num_bitplanes: u8,
 ) -> Result<J2kDirectGrayscaleStep> {
-    let coded_bitplanes = add_roi_shift_to_bitplanes(num_bitplanes, component_info.roi_shift, 31)?;
-    let stripe_causal = component_info
-        .coding_style
+    let coded_bitplanes = add_roi_shift_to_bitplanes(num_bitplanes, component.roi_shift, 31)?;
+    let stripe_causal = component
+        .coding
         .parameters
         .code_block_style
-        .vertically_causal_context;
-    let job_capacity = direct_sub_band_job_capacity(sub_band, storage)?;
+        .vertically_causal();
+    let job_capacity = direct_sub_band_job_capacity(sub_band, records)?;
     let mut jobs = Vec::new();
     budget.reserve_new(&mut jobs, job_capacity)?;
 
-    for precinct in sub_band
-        .precincts
-        .clone()
-        .map(|idx| &storage.precincts[idx])
-    {
-        for code_block in precinct
-            .code_blocks
-            .clone()
-            .map(|idx| &storage.code_blocks[idx])
+    for code_block in code_blocks_of(&records.precincts, &records.code_blocks, sub_band) {
+        if code_block.block_coder != Some(BlockCoder::HighThroughput)
+            || !code_block_required_by_index(records, sub_band_index, code_block)
+            || !ht_code_block_has_decodable_passes(
+                code_block,
+                coded_bitplanes,
+                main_header.damage_is_error,
+            )?
         {
-            if code_block.coding != Some(CodeBlockCoding::HighThroughput)
-                || !code_block_required_by_index(storage, sub_band_idx, code_block)
-                || !ht_code_block_has_decodable_passes(code_block, coded_bitplanes, header.strict)?
-            {
-                continue;
-            }
-
-            let (data, cleanup_length, refinement_length) = if let Some(payloads) =
-                ht_payloads.as_deref_mut()
-            {
-                append_referenced_payload_records(
-                    payloads,
-                    payload_range_owner,
-                    code_block,
-                    storage,
-                    budget,
-                )?;
-                // Referenced jobs read through payload ranges and carry no owned copy.
-                let (cleanup, refinement) =
-                    ht_block_decode::selected_code_block_segment_lengths(code_block, storage)?;
-                (
-                    Vec::new(),
-                    u32::try_from(cleanup).map_err(|_| DecodingError::CodeBlockDecodeFailure)?,
-                    u32::try_from(refinement).map_err(|_| DecodingError::CodeBlockDecodeFailure)?,
-                )
-            } else {
-                let combined =
-                    ht_block_decode::collect_code_block_data(code_block, storage, budget)?;
-                (
-                    combined.data,
-                    combined.cleanup_length,
-                    combined.refinement_length,
-                )
-            };
-            jobs.push(HtOwnedCodeBlockBatchJob {
-                output_x: code_block.rect.x0 - sub_band.rect.x0,
-                output_y: code_block.rect.y0 - sub_band.rect.y0,
-                data,
-                cleanup_length,
-                refinement_length,
-                width: code_block.rect.width(),
-                height: code_block.rect.height(),
-                output_stride: sub_band.rect.width() as usize,
-                missing_bit_planes: code_block.missing_bit_planes,
-                number_of_coding_passes: code_block.number_of_coding_passes,
-                num_bitplanes,
-                roi_shift: component_info.roi_shift,
-                stripe_causal,
-                strict: header.strict,
-                dequantization_step,
-            });
+            continue;
         }
+
+        let (data, cleanup_length, refinement_length) = if let Some(payloads) =
+            ht_payloads.as_deref_mut()
+        {
+            append_referenced_payload_records(
+                payloads,
+                payload_range_owner,
+                code_block,
+                records,
+                budget,
+            )?;
+            // Referenced jobs read through payload ranges and carry no owned copy.
+            let (cleanup, refinement) =
+                ht_block_decode::selected_code_block_segment_lengths(code_block, records)?;
+            (
+                Vec::new(),
+                u32::try_from(cleanup).map_err(|_| DecodingError::CodeBlockDecodeFailure)?,
+                u32::try_from(refinement).map_err(|_| DecodingError::CodeBlockDecodeFailure)?,
+            )
+        } else {
+            let combined = ht_block_decode::collect_code_block_data(code_block, records, budget)?;
+            (
+                combined.bytes,
+                combined.lengths.cleanup,
+                combined.lengths.refinement,
+            )
+        };
+        jobs.push(HtOwnedCodeBlockBatchJob {
+            output_x: code_block.area.x.start() - sub_band.area.x.start(),
+            output_y: code_block.area.y.start() - sub_band.area.y.start(),
+            data,
+            cleanup_length,
+            refinement_length,
+            width: code_block.area.width(),
+            height: code_block.area.height(),
+            output_stride: sub_band.area.width() as usize,
+            missing_bit_planes: code_block.zero_bit_planes,
+            number_of_coding_passes: code_block.passes_to_decode,
+            num_bitplanes,
+            roi_shift: component.roi_shift,
+            stripe_causal,
+            strict: main_header.damage_is_error,
+            dequantization_step,
+        });
     }
 
     Ok(J2kDirectGrayscaleStep::HtSubBand(HtOwnedSubBandPlan {
         band_id,
-        rect: J2kRect::from(sub_band.rect),
-        width: sub_band.rect.width(),
-        height: sub_band.rect.height(),
+        rect: J2kRect::from(sub_band.area),
+        width: sub_band.area.width(),
+        height: sub_band.area.height(),
         irreversible_midpoint,
         jobs,
     }))
@@ -117,12 +111,12 @@ pub(super) fn build_ht_sub_band_step(
 fn append_referenced_payload_records(
     payloads: &mut Vec<HtCodeBlockPayloadRanges>,
     payload_range_owner: PayloadRangeOwner<'_>,
-    code_block: &crate::j2c::build::CodeBlock,
-    storage: &DecompositionStorage<'_>,
+    code_block: &crate::j2c::build::CodeBlockRecord,
+    records: &TileRecords<'_>,
     budget: &mut DecodeAllocationBudget,
 ) -> Result<()> {
     let first_record = payloads.len();
-    ht_block_decode::visit_code_block_segments(code_block, storage, |kind, data| {
+    ht_block_decode::visit_code_block_segments(code_block, records, |kind, data| {
         let range = encoded_input_range(payload_range_owner, data)?;
         match kind {
             ht_block_decode::HtCodeBlockSegmentKind::Cleanup => {

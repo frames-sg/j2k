@@ -2,9 +2,9 @@
 
 use super::multitile::{encode_multitile_impl, MultiTileEncodeRequest};
 use super::{
-    packet_encode, profile, write_single_tile_packetized_codestream_for_session, BlockCodingMode,
-    EncodeComponentSampleInfo, EncodeOptions, EncodeRoiRegion, J2kEncodeContext,
-    J2kEncodeStageAccelerator, NativeEncodePipelineResult, NativeEncodeSession, Vec,
+    packet_encode, profile, write_single_tile_packetized_codestream_for_session, EncodeOptions,
+    EncodeRoiRegion, J2kEncodeContext, J2kEncodeStageAccelerator, NativeEncodePipelineResult,
+    NativeEncodeSession, Vec,
 };
 
 mod accelerator;
@@ -22,6 +22,8 @@ mod tile_encode;
 
 pub(super) use coefficient_source::{OwnedDwtComponent, PackedF32DwtComponent};
 
+use crate::measures::BlockCoder;
+use crate::measures::SampleFormat;
 use accelerator::{
     prepare_accelerated_components, try_encode_complete_ht_tile, AcceleratedComponentRequest,
     PreparedComponentTransforms,
@@ -54,11 +56,11 @@ enum TilePlacement {
 
 enum PreparedSingleTile {
     ReversibleI64 {
-        packetized_tile: packet_encode::PacketizedTileData,
+        packetized_tile: packet_encode::WrittenTilePackets,
         final_plan: CodestreamFinalPlan,
     },
     Accelerated {
-        packetized_tile: packet_encode::PacketizedTileData,
+        packetized_tile: packet_encode::WrittenTilePackets,
         final_plan: CodestreamFinalPlan,
         tile_body_us: u128,
     },
@@ -70,7 +72,7 @@ enum PreparedSingleTile {
 }
 
 impl PreparedSingleTile {
-    fn into_packetized_tile(self) -> packet_encode::PacketizedTileData {
+    fn into_packetized_tile(self) -> packet_encode::WrittenTilePackets {
         match self {
             Self::ReversibleI64 {
                 packetized_tile, ..
@@ -87,7 +89,7 @@ impl PreparedSingleTile {
     clippy::too_many_arguments,
     reason = "this codec boundary keeps geometry, state buffers, and validated options explicit without allocation or indirection"
 )]
-pub(super) fn encode_impl(
+pub(super) fn encode_as_one_tile(
     pixels: &[u8],
     width: u32,
     height: u32,
@@ -95,9 +97,9 @@ pub(super) fn encode_impl(
     bit_depth: u8,
     signed: bool,
     options: &EncodeOptions,
-    block_coding_mode: BlockCodingMode,
+    block_coding_mode: BlockCoder,
     roi_regions: &[EncodeRoiRegion],
-    component_sample_info: &[EncodeComponentSampleInfo],
+    component_sample_info: &[SampleFormat],
     session: &NativeEncodeSession<'_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
 ) -> NativeEncodePipelineResult<Vec<u8>> {
@@ -176,13 +178,13 @@ pub(in crate::j2c::encode) fn encode_single_tile_packets_impl(
     bit_depth: u8,
     signed: bool,
     options: &EncodeOptions,
-    block_coding_mode: BlockCodingMode,
+    block_coding_mode: BlockCoder,
     roi_regions: &[EncodeRoiRegion],
-    component_sample_info: &[EncodeComponentSampleInfo],
+    component_sample_info: &[SampleFormat],
     session: &NativeEncodeSession<'_>,
     accelerator: &mut impl J2kEncodeStageAccelerator,
     tile_origin: (u32, u32),
-) -> NativeEncodePipelineResult<packet_encode::PacketizedTileData> {
+) -> NativeEncodePipelineResult<packet_encode::WrittenTilePackets> {
     let validated = validate_encode_request(
         pixels.len(),
         width,
@@ -235,9 +237,9 @@ fn prepare_validated_single_tile(
     bit_depth: u8,
     signed: bool,
     options: &EncodeOptions,
-    block_coding_mode: BlockCodingMode,
+    block_coding_mode: BlockCoder,
     roi_regions: &[EncodeRoiRegion],
-    component_sample_info: &[EncodeComponentSampleInfo],
+    component_sample_info: &[SampleFormat],
     session: &NativeEncodeSession<'_>,
     profile_enabled: bool,
     accelerator: &mut impl J2kEncodeStageAccelerator,
@@ -307,11 +309,11 @@ fn prepare_validated_single_tile(
         accelerator,
     )? {
         return Ok(PreparedSingleTile::Accelerated {
-            packetized_tile: packet_encode::PacketizedTileData {
-                data: tile_data,
+            packetized_tile: packet_encode::WrittenTilePackets {
+                bytes: tile_data,
                 packet_lengths: Vec::new(),
-                packet_headers: Vec::new(),
-                required_ht_magnitude_bound: plan.params.required_ht_magnitude_bound,
+                separate_headers: Vec::new(),
+                ht_magnitude_bound: plan.params.ht_magnitude_bound,
             },
             final_plan: plan.into_codestream_final_plan(),
             tile_body_us,
@@ -351,7 +353,7 @@ struct StagedSingleTileRequest<'a, 'input> {
     bit_depth: u8,
     signed: bool,
     options: &'a EncodeOptions,
-    component_sample_info: &'a [EncodeComponentSampleInfo],
+    component_sample_info: &'a [SampleFormat],
     profile_enabled: bool,
     session: &'a NativeEncodeSession<'input>,
 }
@@ -456,7 +458,7 @@ fn finish_staged_preparation(
     mut plan: SingleTilePlan,
     transform_timings: TransformStageTimings,
 ) -> PreparedSingleTile {
-    plan.params.required_ht_magnitude_bound = encoded.packetized_tile.required_ht_magnitude_bound;
+    plan.params.ht_magnitude_bound = encoded.packetized_tile.ht_magnitude_bound;
     PreparedSingleTile::Staged {
         encoded,
         final_plan: plan.into_codestream_final_plan(),
@@ -503,7 +505,7 @@ fn finalize_prepared_single_tile(
             write_single_tile_packetized_codestream_for_session(
                 &final_plan.params,
                 &packetized_tile,
-                &final_plan.quant_params,
+                &final_plan.step_sizes,
                 options.tile_part_packet_limit,
                 final_plan_bytes,
                 session,
@@ -515,7 +517,7 @@ fn finalize_prepared_single_tile(
             tile_body_us,
         } => finalize_accelerated_codestream(
             &final_plan,
-            &packetized_tile.data,
+            &packetized_tile.bytes,
             tile_body_us,
             profile_enabled,
             total_start,

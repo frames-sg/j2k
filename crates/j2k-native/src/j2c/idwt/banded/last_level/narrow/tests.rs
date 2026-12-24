@@ -6,14 +6,14 @@ use alloc::vec::Vec;
 use super::super::super::super::OPENJPEG_NORMALIZED_HIGH_PASS_F32;
 use super::super::super::{filter_2d_banded_from_bands, packed_band_rects, Level2d};
 use super::{pack_narrow, pack_narrow_at_level, ADDEND_LIMIT, INPUT_LIMIT};
-use crate::j2c::codestream::WaveletTransform;
+use crate::j2c::codestream::Transformation;
 use crate::j2c::mct::DeferredMct;
-use crate::j2c::rect::IntRect;
+use crate::tiles::Rect;
 
 const SHIFTS: [i16; 3] = [128, 128, 128];
 
 /// The coefficients of each band of a level: `fill(band, index)`.
-fn bands(rect: IntRect, fill: impl Fn(usize, usize) -> f32) -> [Vec<f32>; 4] {
+fn bands(rect: Rect, fill: impl Fn(usize, usize) -> f32) -> [Vec<f32>; 4] {
     let rects = packed_band_rects(rect);
     core::array::from_fn(|band| {
         let len = rects[band].width() as usize * rects[band].height() as usize;
@@ -23,7 +23,7 @@ fn bands(rect: IntRect, fill: impl Fn(usize, usize) -> f32) -> [Vec<f32>; 4] {
 
 /// The `f32` path: the level reconstructed as planes, then the inverse RCT
 /// and the standard RGB8 pack, with the level shifts `shifts`.
-fn reference(rect: IntRect, components: &[[Vec<f32>; 4]; 3], shifts: [i16; 3]) -> Vec<u8> {
+fn reference(rect: Rect, components: &[[Vec<f32>; 4]; 3], shifts: [i16; 3]) -> Vec<u8> {
     let samples = rect.width() as usize * rect.height() as usize;
     let mut planes = components.each_ref().map(|bands| {
         let mut plane = vec![0.0; samples];
@@ -32,7 +32,7 @@ fn reference(rect: IntRect, components: &[[Vec<f32>; 4]; 3], shifts: [i16; 3]) -
             bands.each_ref().map(Vec::as_slice),
             &mut plane,
             &mut Vec::new(),
-            WaveletTransform::Reversible53,
+            Transformation::Reversible53,
             OPENJPEG_NORMALIZED_HIGH_PASS_F32,
             false,
         )
@@ -40,8 +40,11 @@ fn reference(rect: IntRect, components: &[[Vec<f32>; 4]; 3], shifts: [i16; 3]) -
         plane
     });
     let [r, g, b] = &mut planes;
-    DeferredMct::new(WaveletTransform::Reversible53, shifts.map(f32::from), false)
-        .transform_chunk((r.as_mut_slice(), g.as_mut_slice(), b.as_mut_slice()));
+    DeferredMct::new(Transformation::Reversible53, shifts.map(f32::from), false).transform_chunk((
+        r.as_mut_slice(),
+        g.as_mut_slice(),
+        b.as_mut_slice(),
+    ));
     let mut output = vec![0; 3 * samples];
     crate::color::pack_rgb8(planes.each_ref().map(Vec::as_slice), &mut output);
     output
@@ -49,12 +52,12 @@ fn reference(rect: IntRect, components: &[[Vec<f32>; 4]; 3], shifts: [i16; 3]) -
 
 /// The narrow pack's output at every SIMD level, which must agree, or
 /// `None` where it declines the level.
-fn narrow(rect: IntRect, components: &[[Vec<f32>; 4]; 3], shifts: [i16; 3]) -> Option<Vec<u8>> {
+fn narrow(rect: Rect, components: &[[Vec<f32>; 4]; 3], shifts: [i16; 3]) -> Option<Vec<u8>> {
     let levels = components.each_ref().map(|bands| {
         Level2d::new(
             rect,
             bands.each_ref().map(Vec::as_slice),
-            WaveletTransform::Reversible53,
+            Transformation::Reversible53,
             OPENJPEG_NORMALIZED_HIGH_PASS_F32,
         )
     });
@@ -113,7 +116,7 @@ fn narrow_last_level_matches_the_f32_level_rct_and_pack() {
         }),
     ];
     for (width, height) in [(64, 64), (97, 65), (96, 75), (65, 64), (127, 33), (256, 17)] {
-        let rect = IntRect::from_xywh(0, 0, width, height);
+        let rect = Rect::with_size(0, 0, width, height);
         for seed in 1..=3 {
             let components =
                 [0, 1, 2].map(|component| bands(rect, noise(seed * 7 + component, INPUT_LIMIT)));
@@ -154,7 +157,7 @@ fn narrow_last_level_matches_the_f32_level_rct_and_pack() {
 /// take, leaves the level to the `f32` path.
 #[test]
 fn narrow_last_level_declines_large_coefficients_and_other_levels() {
-    let rect = IntRect::from_xywh(0, 0, 96, 75);
+    let rect = Rect::with_size(0, 0, 96, 75);
     for band in 0..4 {
         for (component, value) in [(0, INPUT_LIMIT + 1), (2, -INPUT_LIMIT - 1), (1, i16::MAX)] {
             let mut components = [0, 1, 2].map(|component| bands(rect, noise(5 + component, 100)));
@@ -173,10 +176,7 @@ fn narrow_last_level_declines_large_coefficients_and_other_levels() {
     assert_eq!(narrow(rect, &components, SHIFTS), None);
     // Odd origins and large level shifts.
     let components = [0, 1, 2].map(|component| bands(rect, noise(5 + component, 100)));
-    for odd in [
-        IntRect::from_xywh(1, 0, 96, 75),
-        IntRect::from_xywh(0, 1, 96, 75),
-    ] {
+    for odd in [Rect::with_size(1, 0, 96, 75), Rect::with_size(0, 1, 96, 75)] {
         let components = [0, 1, 2].map(|component| bands(odd, noise(5 + component, 100)));
         assert_eq!(narrow(odd, &components, SHIFTS), None);
     }

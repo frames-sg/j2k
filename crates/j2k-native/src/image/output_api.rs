@@ -8,8 +8,8 @@ use crate::color::{
     ComponentPlane, ComponentRowSink, DecodedComponents, DecodedNativeComponents,
     IntegerComponentRows, RawBitmap,
 };
-use crate::error::{bail, DecodingError, Result, ValidationError};
-use crate::j2c::{self, ComponentData, DecoderContext, Reversible53CoefficientImage};
+use crate::error::{DecodingError, Result, ValidationError};
+use crate::j2c::{self, DecodedComponentPlane, DecoderContext, Reversible53CoefficientImage};
 use crate::jp2::DecodedImage;
 use crate::CpuDecodeParallelism;
 use crate::{
@@ -65,7 +65,7 @@ impl<'a> Image<'a> {
             )
             .into());
         }
-        let mut image = if data.starts_with(super::JP2_MAGIC) {
+        let mut image = if data.starts_with(super::JP2_FILE_START) {
             crate::jp2::parse_with_control(
                 data,
                 *settings,
@@ -96,8 +96,8 @@ impl<'a> Image<'a> {
     ) -> Result<crate::WaveletImage> {
         self.with_packet_cache_retry(|| {
             j2c::wavelets::extract(
-                self.codestream,
-                &self.header,
+                self.tile_part_bytes,
+                &self.main_header,
                 self.retained_metadata_bytes()?,
                 context,
                 selection,
@@ -105,14 +105,11 @@ impl<'a> Image<'a> {
         })
     }
 
-    /// Decode the image at native bit depth without scaling to 8-bit.
+    /// Decode without scaling the samples to 8 bits, so that images of 12 or 16
+    /// bits, as in DICOM, keep their full range.
     ///
-    /// For images with bit depth ≤ 8, returns pixel data as `Vec<u8>`.
-    /// For images with bit depth > 8 (e.g., 12-bit or 16-bit), returns
-    /// pixel data as little-endian `u16` values packed into `Vec<u8>`.
-    ///
-    /// This is essential for medical imaging (DICOM) where 12-bit and 16-bit
-    /// images must preserve their full dynamic range.
+    /// A sample has one byte up to a bit depth of 8, and two bytes above it,
+    /// the lower one first.
     ///
     /// # Errors
     ///
@@ -168,8 +165,8 @@ impl<'a> Image<'a> {
     ) -> Result<Reversible53CoefficientImage> {
         self.with_packet_cache_retry(|| {
             j2c::recode::extract_reversible_53_coefficients(
-                self.codestream,
-                &self.header,
+                self.tile_part_bytes,
+                &self.main_header,
                 self.retained_metadata_bytes()?,
                 decoder_context,
             )
@@ -198,8 +195,8 @@ impl<'a> Image<'a> {
         self.decode_native_region_components_with_context(roi, &mut DecoderContext::default())
     }
 
-    /// Decode the image at native bit depth using a caller-provided decoder
-    /// context so allocations can be reused across repeated decodes.
+    /// [`Image::decode_native`] with the buffers of `decoder_context`, which a
+    /// later image can use again.
     ///
     /// # Errors
     ///
@@ -243,10 +240,10 @@ impl<'a> Image<'a> {
             let parallel = decoder_context.cpu_decode_parallelism() == CpuDecodeParallelism::Auto;
             let retained_baseline_bytes =
                 self.run_decode(decoder_context, None, None, true, retained_baseline_bytes)?;
-            self.drop_ignored_components(&mut decoder_context.tile_decode_context.channel_data);
+            self.drop_ignored_components(&mut decoder_context.tile_decode_context.component_planes);
 
             Self::pack_native_components(
-                &decoder_context.tile_decode_context.channel_data,
+                &decoder_context.tile_decode_context.component_planes,
                 retained_baseline_bytes,
                 (self.width(), self.height()),
                 bit_depth,
@@ -275,10 +272,12 @@ impl<'a> Image<'a> {
                     decoder_context.cpu_decode_parallelism() == CpuDecodeParallelism::Auto;
                 let retained_image_bytes =
                     self.run_decode(decoder_context, Some(roi), None, true, retained_image_bytes)?;
-                self.drop_ignored_components(&mut decoder_context.tile_decode_context.channel_data);
+                self.drop_ignored_components(
+                    &mut decoder_context.tile_decode_context.component_planes,
+                );
 
                 Self::pack_native_components(
-                    &decoder_context.tile_decode_context.channel_data,
+                    &decoder_context.tile_decode_context.component_planes,
                     retained_image_bytes,
                     (roi.2, roi.3),
                     bit_depth,
@@ -289,7 +288,7 @@ impl<'a> Image<'a> {
     }
 
     fn pack_native_components(
-        components: &Vec<ComponentData>,
+        components: &Vec<DecodedComponentPlane>,
         retained_bytes: usize,
         dimensions: (u32, u32),
         bit_depth: u8,
@@ -330,7 +329,7 @@ impl<'a> Image<'a> {
             );
         }
         if data.len() != capacity {
-            bail!(DecodingError::CodeBlockDecodeFailure);
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         }
         let bitmap = RawBitmap {
             data,
@@ -347,31 +346,35 @@ impl<'a> Image<'a> {
         Ok(bitmap)
     }
 
-    fn try_component_signedness(components: &[ComponentData]) -> Result<Vec<bool>> {
+    fn try_component_signedness(components: &[DecodedComponentPlane]) -> Result<Vec<bool>> {
         let mut signedness = Vec::new();
         try_reserve_decode_elements(&mut signedness, components.len())?;
-        signedness.extend(components.iter().map(|component| component.signed));
+        signedness.extend(
+            components
+                .iter()
+                .map(|component| component.sample_format.signed),
+        );
         Ok(signedness)
     }
 
-    pub(super) fn component_plane_sampling_at(&self, component_idx: usize) -> (u8, u8) {
-        if self.settings.resolve_palette_indices && self.boxes.palette.is_some() {
+    pub(super) fn component_plane_sampling_at(&self, component_index: usize) -> (u8, u8) {
+        if self.caller_settings.resolve_palette_indices && self.box_contents.palette.is_some() {
             return (1, 1);
         }
-        self.header
-            .component_infos
-            .get(component_idx)
+        self.main_header
+            .components
+            .get(component_index)
             .map_or((1, 1), |component| {
                 (
-                    component.size_info.horizontal_resolution,
-                    component.size_info.vertical_resolution,
+                    component.siz.separation_x.get(),
+                    component.siz.separation_y.get(),
                 )
             })
     }
 
     pub(super) fn try_borrow_component_planes_with_retained_baseline<'ctx>(
         &self,
-        components: &'ctx [ComponentData],
+        components: &'ctx [DecodedComponentPlane],
         component_owner_capacity: usize,
         dimensions: (u32, u32),
         retained_image_bytes: usize,
@@ -388,9 +391,9 @@ impl<'a> Image<'a> {
                 component_owner_capacity,
             )?;
             budget.include_elements::<ComponentPlane<'_>>(components.len())?;
-            budget.include_color_space_clone(&self.color_space)?;
-            let color_space = try_clone_color_space(&self.color_space)?;
-            budget.include_color_space_clone_overage(&self.color_space, &color_space)?;
+            budget.include_color_space_clone(&self.colour_space)?;
+            let color_space = try_clone_color_space(&self.colour_space)?;
+            budget.include_color_space_clone_overage(&self.colour_space, &color_space)?;
             let mut planes = Vec::new();
             try_reserve_decode_elements(&mut planes, components.len())?;
             budget.include_capacity_overage::<ComponentPlane<'_>>(
@@ -399,22 +402,22 @@ impl<'a> Image<'a> {
             )?;
             for (component_idx, component) in components.iter().enumerate() {
                 planes.push(ComponentPlane {
-                    samples: component.container.truncated(),
+                    samples: component.samples_f32.without_padding(),
                     dimensions,
-                    bit_depth: component.bit_depth,
-                    signed: component.signed,
+                    bit_depth: component.sample_format.bits,
+                    signed: component.sample_format.signed,
                     sampling: self.component_plane_sampling_at(component_idx),
                 });
             }
 
             let mut packed = DecodedComponents {
-                dimensions,
-                color_space,
-                has_alpha: self.has_alpha,
+                image_size: dimensions,
+                colour_space: color_space,
+                alpha_present: self.last_channel_alpha,
                 planes,
-                live_bytes: 0,
+                memory_in_use: 0,
             };
-            packed.live_bytes = NativeOutputBudget::validate_borrowed_pack(
+            packed.memory_in_use = NativeOutputBudget::validate_borrowed_pack(
                 retained_image_bytes,
                 components,
                 component_owner_capacity,
@@ -425,37 +428,39 @@ impl<'a> Image<'a> {
     }
 
     fn uniform_header_bit_depth(&self) -> Result<u8> {
-        let Some(first) = self.header.component_infos.first() else {
-            bail!(DecodingError::CodeBlockDecodeFailure);
+        let Some(first) = self.main_header.components.first() else {
+            return Err(DecodingError::CodeBlockDecodeFailure.into());
         };
         if self
-            .header
-            .component_infos
+            .main_header
+            .components
             .iter()
-            .any(|component| component.size_info.precision != first.size_info.precision)
+            .any(|component| component.siz.depth.bits != first.siz.depth.bits)
         {
-            bail!(DecodingError::UnsupportedFeature(
+            return Err(DecodingError::UnsupportedFeature(
                 "decode_native requires uniform component bit depths; use decode_components for mixed-depth images"
-            ));
+            ).into());
         }
-        if first.size_info.precision > j2k_types::MAX_JPEG2000_PART1_SAMPLE_BIT_DEPTH {
-            bail!(DecodingError::UnsupportedFeature(
-                "decode_native supports JPEG 2000 Part 1 component precision up to 38 bits"
-            ));
+        if first.siz.depth.bits > j2k_types::MAX_JPEG2000_PART1_SAMPLE_BIT_DEPTH {
+            return Err(DecodingError::UnsupportedFeature(
+                "decode_native supports JPEG 2000 Part 1 component precision up to 38 bits",
+            )
+            .into());
         }
-        Ok(first.size_info.precision)
+        Ok(first.siz.depth.bits)
     }
 
     pub(super) fn validate_component_plane_precision(&self) -> Result<()> {
         if self
-            .header
-            .component_infos
+            .main_header
+            .components
             .iter()
-            .any(|component| component.size_info.precision > crate::j2c::MAX_F32_PLANE_PRECISION)
+            .any(|component| component.siz.depth.bits > crate::j2c::MAX_F32_PLANE_PRECISION)
         {
-            bail!(DecodingError::UnsupportedFeature(
-                "decode_components currently supports component planes up to 24 bits per component"
-            ));
+            return Err(DecodingError::UnsupportedFeature(
+                "decode_components currently supports component planes up to 24 bits per component",
+            )
+            .into());
         }
         Ok(())
     }
@@ -570,7 +575,7 @@ impl<'a> Image<'a> {
             .ok_or(ValidationError::ImageTooLarge)?;
         let mut kept_sink = KeptComponentsSink {
             sink: &mut *sink,
-            ignored_components: self.ignored_components,
+            ignored_components: self.trailing_components_omitted,
         };
         let charged_image_bytes = self.run_decode_rows(
             decoder_context,
@@ -593,7 +598,7 @@ impl<'a> Image<'a> {
             decoded_components,
             boxes: _,
         } = self.finish_decoded_image(
-            &mut decoder_context.tile_decode_context.channel_data,
+            &mut decoder_context.tile_decode_context.component_planes,
             charged_image_bytes,
             decoder_context.tile_decode_context.straight_alpha_output,
         )?;
@@ -633,32 +638,31 @@ impl<'a> Image<'a> {
     #[doc(hidden)]
     #[must_use]
     pub fn region_rows_blocker(&self) -> Option<RegionRowsBlocker> {
-        if self.boxes.palette.is_some() {
+        if self.box_contents.palette.is_some() {
             return Some(RegionRowsBlocker::Palette);
         }
-        if self.boxes.channel_definition.is_some() {
+        if self.box_contents.channel_definitions.is_some() {
             return Some(RegionRowsBlocker::ChannelDefinitions);
         }
         if !self.permits_line_region_idwt() {
             return Some(RegionRowsBlocker::ColorConversion);
         }
-        let components = &self.header.component_infos;
+        let components = &self.main_header.components;
         if components
             .iter()
-            .any(|component| component.size_info.precision > crate::j2c::MAX_F32_PLANE_PRECISION)
+            .any(|component| component.siz.depth.bits > crate::j2c::MAX_F32_PLANE_PRECISION)
         {
             return Some(RegionRowsBlocker::PrecisionAbove24Bits);
         }
         if components.iter().any(|component| {
-            component.size_info.horizontal_resolution != 1
-                || component.size_info.vertical_resolution != 1
+            component.siz.separation_x.get() != 1 || component.siz.separation_y.get() != 1
         }) {
             return Some(RegionRowsBlocker::SubsampledComponents);
         }
         if !(1..=4).contains(&components.len()) {
             return Some(RegionRowsBlocker::ComponentCount);
         }
-        if !j2c::image_streams_rows(&self.header) {
+        if !j2c::image_streams_rows(&self.main_header) {
             return Some(RegionRowsBlocker::GridOffset);
         }
         None
@@ -731,8 +735,8 @@ impl<'a> Image<'a> {
             .checked_sub(image_bytes)
             .ok_or(ValidationError::ImageTooLarge)?;
         j2c::full_decode_planes_floor(
-            self.codestream,
-            &self.header,
+            self.tile_part_bytes,
+            &self.main_header,
             image_bytes,
             budget,
             planning_extra,
@@ -777,8 +781,8 @@ impl<'a> Image<'a> {
     pub fn reversible_transforms_fit_f32(&self) -> Result<bool> {
         let control = crate::DecodeOperationControl::default();
         j2c::reversible_transforms_fit_f32(
-            self.codestream,
-            &self.header,
+            self.tile_part_bytes,
+            &self.main_header,
             control.baseline(self.retained_planning_bytes()?)?,
             &control,
         )
@@ -794,8 +798,8 @@ impl<'a> Image<'a> {
         control: &crate::DecodeOperationControl,
     ) -> Result<u8> {
         j2c::max_reduction_levels_with_control(
-            self.codestream,
-            &self.header,
+            self.tile_part_bytes,
+            &self.main_header,
             control.baseline(self.retained_planning_bytes()?)?,
             control,
         )
@@ -841,8 +845,8 @@ impl<'a> Image<'a> {
             return Ok(false);
         }
         j2c::region_rows_plan(
-            self.codestream,
-            &self.header,
+            self.tile_part_bytes,
+            &self.main_header,
             control.baseline(super::allocation::combine_retained_bytes(
                 self.retained_planning_bytes()?,
                 retained_capacity,
@@ -863,20 +867,19 @@ impl<'a> Image<'a> {
     /// Returns an error when the header's sampling factors are invalid.
     #[doc(hidden)]
     pub fn output_tile_rects(&self) -> Result<Vec<(u32, u32, u32, u32)>> {
-        let size = &self.header.size_data;
-        let (x_shrink, y_shrink) = (
-            size.checked_x_shrink_factor()?,
-            size.checked_y_shrink_factor()?,
-        );
+        let size = &self.main_header.grid;
+        let (x_shrink, y_shrink) = (size.output_divisor()?.columns, size.output_divisor()?.rows);
         let (x_origin, y_origin) = j2c::output_grid_offset(size);
         let mut rects = Vec::new();
-        for ty in 0..size.num_y_tiles() {
-            for tx in 0..size.num_x_tiles() {
-                let rect = j2c::tile_rect(size, tx, ty);
-                let x = rect.x0.div_ceil(x_shrink).saturating_sub(x_origin);
-                let y = rect.y0.div_ceil(y_shrink).saturating_sub(y_origin);
-                let x1 = rect.x1.div_ceil(x_shrink).saturating_sub(x_origin);
-                let y1 = rect.y1.div_ceil(y_shrink).saturating_sub(y_origin);
+        for ty in 0..size.tiles_down() {
+            for tx in 0..size.tiles_across() {
+                let rect = size
+                    .tile_area(tx, ty)
+                    .ok_or(crate::TileError::InvalidIndex)?;
+                let x = rect.x.start().div_ceil(x_shrink).saturating_sub(x_origin);
+                let y = rect.y.start().div_ceil(y_shrink).saturating_sub(y_origin);
+                let x1 = rect.x.end().div_ceil(x_shrink).saturating_sub(x_origin);
+                let y1 = rect.y.end().div_ceil(y_shrink).saturating_sub(y_origin);
                 let width = x1.saturating_sub(x);
                 let height = y1.saturating_sub(y);
                 if width > 0 && height > 0 {

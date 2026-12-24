@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
-use crate::j2c::codestream_write::BlockCodingMode;
 use crate::j2c::encode::tier1_allocation::prepared_packets_ownership;
 use crate::j2c::encode::{
     NativeEncodePipelineError, NativeEncodeRetainedInput, NativeEncodeSession,
     PreparedCodeBlockCoefficients,
 };
+use crate::measures::{BlockCoder, Dimensions};
 use crate::EncodeError;
 
 const RETAINED_BASE: usize = 11;
@@ -21,7 +21,7 @@ fn samples() -> Vec<i64> {
 }
 
 fn prepare_with_steps_and_cap(
-    step_sizes: &[QuantStepSize],
+    step_sizes: &[ComputedStepSize],
     cap: usize,
 ) -> NativeEncodePipelineResult<Vec<PreparedResolutionPacket>> {
     let session = NativeEncodeSession::try_with_cap(NativeEncodeRetainedInput::none(), cap)
@@ -42,7 +42,7 @@ fn prepare_with_steps_and_cap(
                 roi_shift: 0,
                 roi_regions: &[],
                 roi_scale: 1,
-                block_coding_mode: BlockCodingMode::Classic,
+                block_coding_mode: BlockCoder::Part1,
                 ht_target_coding_passes: 1,
             },
             retained_base_bytes: RETAINED_BASE,
@@ -52,7 +52,7 @@ fn prepare_with_steps_and_cap(
 }
 
 fn prepare_with_cap(cap: usize) -> NativeEncodePipelineResult<Vec<PreparedResolutionPacket>> {
-    let steps = [QuantStepSize {
+    let steps = [ComputedStepSize {
         exponent: 25,
         mantissa: 0,
     }; 4];
@@ -118,15 +118,17 @@ fn excessive_roi_bitplanes_remain_an_unsupported_capability() {
     let coefficients = [1_i64];
     let view = PackedSubbandView::try_new(
         &coefficients,
-        PackedSubbandRect {
+        BufferRectangle {
             offset: 0,
-            width: 1,
-            height: 1,
-            row_stride: 1,
+            size: Dimensions {
+                width: 1,
+                height: 1,
+            },
+            row_distance: 1,
         },
     )
     .expect("one-sample packed subband");
-    let step_size = QuantStepSize {
+    let step_size = ComputedStepSize {
         exponent: 1,
         mantissa: 0,
     };
@@ -139,7 +141,7 @@ fn excessive_roi_bitplanes_remain_an_unsupported_capability() {
         origin: (0, 0),
         view,
         step_size: &step_size,
-        sub_band_type: SubBandType::LowLow,
+        sub_band_kind: SubBandKind::LL,
         settings: I64SubbandEncodeSettings {
             guard_bits: u8::MAX,
             cb_width: 1,
@@ -147,7 +149,7 @@ fn excessive_roi_bitplanes_remain_an_unsupported_capability() {
             roi_shift: 2,
             roi_regions: &[],
             roi_scale: 1,
-            block_coding_mode: BlockCodingMode::Classic,
+            block_coding_mode: BlockCoder::Part1,
             ht_target_coding_passes: 1,
         },
         retained_base_bytes: 0,

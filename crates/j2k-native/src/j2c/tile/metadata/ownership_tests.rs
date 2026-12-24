@@ -1,64 +1,61 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    try_clone_coding_parameters, try_clone_quantization_info, CodingStyleParameters,
-    QuantizationInfo, StepSize, TileMetadataBudget,
+    try_clone_coding_parameters, try_clone_quantization_info, ComponentQuantization, StepSize,
+    TileMetadataBudget, WaveletAndBlockParameters,
 };
 use crate::error::{DecodeError, ValidationError};
-use crate::j2c::codestream::{CodeBlockStyle, QuantizationStyle, WaveletTransform};
+use crate::j2c::codestream::{CodeBlockStyle, QuantizationStyle, Transformation};
+use crate::measures::SizeExponents;
 use alloc::vec::Vec;
 use core::mem::size_of;
 
-fn coding_parameters(capacity: usize, precincts: &[(u8, u8)]) -> CodingStyleParameters {
+fn coding_parameters(capacity: usize, precincts: &[(u8, u8)]) -> WaveletAndBlockParameters {
     let mut precinct_exponents = Vec::with_capacity(capacity);
     precinct_exponents.extend_from_slice(precincts);
-    CodingStyleParameters {
-        num_decomposition_levels: 2,
-        num_resolution_levels: 3,
-        code_block_width: 5,
-        code_block_height: 6,
-        code_block_style: CodeBlockStyle {
-            selective_arithmetic_coding_bypass: true,
-            reset_context_probabilities: false,
-            termination_on_each_pass: true,
-            vertically_causal_context: false,
-            segmentation_symbols: true,
-            high_throughput_block_coding: false,
-            mixed_block_coding: false,
+    WaveletAndBlockParameters {
+        decomposition_levels: 2,
+        code_block_exponents: SizeExponents {
+            width: 5,
+            height: 6,
         },
-        transformation: WaveletTransform::Irreversible97,
+        code_block_style: CodeBlockStyle::BYPASS
+            | CodeBlockStyle::TERMINATE_EACH_PASS
+            | CodeBlockStyle::SEGMENTATION_SYMBOLS,
+        transformation: Transformation::Irreversible97,
         precinct_exponents,
     }
 }
 
-fn quantization(capacity: usize, steps: &[(u16, u16)]) -> QuantizationInfo {
+fn quantization(capacity: usize, steps: &[(u16, u8)]) -> ComponentQuantization {
     let mut step_sizes = Vec::with_capacity(capacity);
     step_sizes.extend(
         steps
             .iter()
-            .map(|&(mantissa, exponent)| StepSize { mantissa, exponent }),
+            .map(|&(mantissa, exponent)| StepSize { exponent, mantissa }),
     );
-    QuantizationInfo {
-        quantization_style: QuantizationStyle::ScalarExpounded,
+    ComponentQuantization {
+        style: QuantizationStyle::Expounded,
         guard_bits: 3,
         step_sizes,
     }
 }
 
-fn assert_coding_semantics(actual: &CodingStyleParameters, expected: &CodingStyleParameters) {
+fn assert_coding_semantics(
+    actual: &WaveletAndBlockParameters,
+    expected: &WaveletAndBlockParameters,
+) {
     assert_eq!(
         (
-            actual.num_decomposition_levels,
-            actual.num_resolution_levels,
-            actual.code_block_width,
-            actual.code_block_height,
+            actual.decomposition_levels,
+            actual.code_block_exponents.width,
+            actual.code_block_exponents.height,
             actual.transformation,
         ),
         (
-            expected.num_decomposition_levels,
-            expected.num_resolution_levels,
-            expected.code_block_width,
-            expected.code_block_height,
+            expected.decomposition_levels,
+            expected.code_block_exponents.width,
+            expected.code_block_exponents.height,
             expected.transformation,
         )
     );
@@ -66,27 +63,27 @@ fn assert_coding_semantics(actual: &CodingStyleParameters, expected: &CodingStyl
     let expected_style = &expected.code_block_style;
     assert_eq!(
         [
-            actual_style.selective_arithmetic_coding_bypass,
-            actual_style.reset_context_probabilities,
-            actual_style.termination_on_each_pass,
-            actual_style.vertically_causal_context,
-            actual_style.segmentation_symbols,
-            actual_style.high_throughput_block_coding,
+            actual_style.bypass(),
+            actual_style.reset(),
+            actual_style.terminate_each_pass(),
+            actual_style.vertically_causal(),
+            actual_style.segmentation_symbols(),
+            actual_style.high_throughput(),
         ],
         [
-            expected_style.selective_arithmetic_coding_bypass,
-            expected_style.reset_context_probabilities,
-            expected_style.termination_on_each_pass,
-            expected_style.vertically_causal_context,
-            expected_style.segmentation_symbols,
-            expected_style.high_throughput_block_coding,
+            expected_style.bypass(),
+            expected_style.reset(),
+            expected_style.terminate_each_pass(),
+            expected_style.vertically_causal(),
+            expected_style.segmentation_symbols(),
+            expected_style.high_throughput(),
         ]
     );
     assert_eq!(actual.precinct_exponents, expected.precinct_exponents);
 }
 
-fn assert_quantization_semantics(actual: &QuantizationInfo, expected: &QuantizationInfo) {
-    assert_eq!(actual.quantization_style, expected.quantization_style);
+fn assert_quantization_semantics(actual: &ComponentQuantization, expected: &ComponentQuantization) {
+    assert_eq!(actual.style, expected.style);
     assert_eq!(actual.guard_bits, expected.guard_bits);
     assert_eq!(actual.step_sizes.len(), expected.step_sizes.len());
     for (actual, expected) in actual.step_sizes.iter().zip(&expected.step_sizes) {

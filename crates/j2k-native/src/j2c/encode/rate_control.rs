@@ -20,10 +20,7 @@ pub(super) use contributions::{
 };
 
 pub(super) fn classic_multilayer_code_block_style() -> CodeBlockStyle {
-    CodeBlockStyle {
-        termination_on_each_pass: true,
-        ..CodeBlockStyle::default()
-    }
+    CodeBlockStyle::TERMINATE_EACH_PASS
 }
 
 pub(super) struct LayeredPreparedPacket {
@@ -34,18 +31,18 @@ pub(super) struct LayeredPreparedPacket {
 }
 
 pub(super) struct LayeredPreparedSubband {
-    pub(super) num_cbs_x: u32,
-    pub(super) num_cbs_y: u32,
+    pub(super) blocks_across: u32,
+    pub(super) blocks_down: u32,
     pub(super) blocks: Vec<LayeredPreparedBlock>,
 }
 
 pub(super) enum LayeredPreparedBlock {
     Classic {
-        encoded: bitplane_encode::EncodedCodeBlockWithSegments,
+        encoded: bitplane_encode::EncodedPart1Block,
         segment_layers: Vec<usize>,
     },
     HighThroughput {
-        encoded: bitplane_encode::EncodedCodeBlock,
+        encoded: bitplane_encode::EncodedBlock,
         segment_layers: Vec<usize>,
     },
 }

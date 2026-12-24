@@ -81,7 +81,7 @@ pub fn inverse_ict_reference(mut planes: Vec<Vec<f32>>) -> Result<Vec<Vec<f32>>>
         unreachable!()
     };
     j2c::mct::apply_inner(
-        j2c::codestream::WaveletTransform::Irreversible97,
+        j2c::codestream::Transformation::Irreversible97,
         y,
         cb,
         cr,

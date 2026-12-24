@@ -38,7 +38,7 @@ fn nonterminal_external_test_modules_do_not_truncate_production_files() {
             analyzed: "crates/j2k-native/src/j2c/encode/single_tile.rs",
             tests: "crates/j2k-native/src/j2c/encode/single_tile/tests.rs",
             production_marker: "enum PreparedSingleTile {",
-            later_function: Some("encode_impl"),
+            later_function: Some("encode_as_one_tile"),
         },
     ];
 

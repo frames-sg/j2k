@@ -5,6 +5,7 @@
 use alloc::vec::Vec;
 use core::mem::size_of;
 
+use crate::headers::View;
 use crate::{DecodeError, Result, DEFAULT_MAX_DECODE_BYTES};
 
 #[derive(Clone, Copy, Debug)]
@@ -44,6 +45,17 @@ impl Jp2AllocationBudget {
         self.ensure_additional(actual_bytes, what)?;
         self.live_bytes += actual_bytes;
         Ok(values)
+    }
+
+    /// The items of `view`, copied out of the file.
+    pub(super) fn try_copy_view<V: View>(
+        &mut self,
+        view: V,
+        what: &'static str,
+    ) -> Result<Vec<V::Item>> {
+        let mut copy = self.try_vec(view.len(), what)?;
+        copy.extend(view.iter());
+        Ok(copy)
     }
 
     pub(super) fn try_copy_bytes(&mut self, source: &[u8], what: &'static str) -> Result<Vec<u8>> {

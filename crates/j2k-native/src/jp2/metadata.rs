@@ -5,40 +5,43 @@
 use alloc::vec::Vec;
 
 use crate::error::Result;
-use crate::j2c::ComponentData;
+use crate::headers::boxes::ImageHeader;
+use crate::headers::BitDepth;
+use crate::j2c::DecodedComponentPlane;
 
 use super::allocation;
-use super::cdef::{ChannelAssociation, ChannelDefinitionBox, ChannelType};
-use super::cmap::{ComponentMappingBox, ComponentMappingEntry, ComponentMappingType};
-use super::colr::{ColorSpace as NativeColorSpace, ColorSpecificationBox};
-use super::pclr::PaletteBox;
+use super::cdef::{Association, ChannelDefinition, ChannelDefinitionTable, ChannelKind};
+use super::cmap::{ChannelMapping, ComponentMappingTable, MappingKind};
+use super::colr::{ColourSpace as NativeColorSpace, KeptColourSpecification};
+use super::pclr::PaletteTable;
 
+/// All that the boxes of a file say.
 #[derive(Debug, Default)]
-pub(crate) struct ImageBoxes {
+pub(crate) struct Jp2BoxContents {
     /// Original file type for an opened container. A raw image has synthetic boxes.
     pub(crate) file_kind: Option<super::Jp2FileKind>,
-    pub(crate) image_header: Option<ImageHeaderBox>,
-    pub(crate) bits_per_component: Vec<ComponentDescriptor>,
-    pub(crate) color_specifications: Vec<ColorSpecificationBox>,
-    pub(crate) channel_definition: Option<ChannelDefinitionBox>,
-    pub(crate) palette: Option<PaletteBox>,
-    pub(crate) component_mapping: Option<ComponentMappingBox>,
+    pub(crate) image_header: Option<ImageHeader>,
+    pub(crate) bits_per_component: Vec<BitDepth>,
+    pub(crate) colour_specifications: Vec<KeptColourSpecification>,
+    pub(crate) channel_definitions: Option<ChannelDefinitionTable>,
+    pub(crate) palette: Option<PaletteTable>,
+    pub(crate) component_mapping: Option<ComponentMappingTable>,
     /// The decoder synthesized this mapping for a palette without a CMAP box.
-    pub(crate) implicit_mapping: bool,
+    pub(crate) mapping_implied: bool,
 }
 
 /// Borrowed box fields needed to classify a decoder's output layout.
 #[doc(hidden)]
-pub struct Jp2OutputMetadata<'a>(&'a ImageBoxes);
+pub struct Jp2OutputMetadata<'a>(&'a Jp2BoxContents);
 
 impl crate::Image<'_> {
     /// File brand and layout metadata, excluding a raw image's synthetic boxes.
     #[doc(hidden)]
     #[must_use]
     pub fn jp2_output_metadata(&self) -> Option<(super::Jp2FileKind, Jp2OutputMetadata<'_>)> {
-        self.boxes
+        self.box_contents
             .file_kind
-            .map(|kind| (kind, Jp2OutputMetadata(&self.boxes)))
+            .map(|kind| (kind, Jp2OutputMetadata(&self.box_contents)))
     }
 }
 
@@ -46,9 +49,9 @@ impl Jp2OutputMetadata<'_> {
     /// Each COLR box in file order, with its value if it uses an enumeration.
     pub fn color_specifications(&self) -> impl Iterator<Item = Option<u32>> + '_ {
         self.0
-            .color_specifications
+            .colour_specifications
             .iter()
-            .map(|spec| spec.enumerated_value)
+            .map(|spec| spec.enumerated_space)
     }
 
     /// Whether output needs palette, component mapping or ICC handling.
@@ -58,9 +61,9 @@ impl Jp2OutputMetadata<'_> {
             || self.0.component_mapping.is_some()
             || self
                 .0
-                .color_specifications
+                .colour_specifications
                 .iter()
-                .any(|spec| matches!(spec.color_space, NativeColorSpace::Icc(_)))
+                .any(|spec| matches!(spec.colour_space, NativeColorSpace::Icc(_)))
     }
 
     /// Channel definitions in file order, without copying the CDEF box.
@@ -68,18 +71,18 @@ impl Jp2OutputMetadata<'_> {
         &self,
     ) -> impl ExactSizeIterator<Item = Jp2ChannelDefinition> + DoubleEndedIterator + '_ {
         self.0
-            .channel_definition
+            .channel_definitions
             .as_ref()
-            .map_or(&[][..], |c| c.channel_definitions.as_slice())
+            .map_or(&[][..], |c| c.definitions.as_slice())
             .iter()
             .map(public_channel_definition)
     }
 }
 
-impl ImageBoxes {
+impl Jp2BoxContents {
     pub(crate) fn try_with_synthetic_color_specification(
-        header: &crate::j2c::Header<'_>,
-        color_specification: ColorSpecificationBox,
+        header: &crate::j2c::MainHeader<'_>,
+        color_specification: KeptColourSpecification,
         retained_baseline_bytes: usize,
     ) -> Result<Self> {
         let mut retained_header_bytes =
@@ -94,40 +97,38 @@ impl ImageBoxes {
             budget.try_vec(1, "synthetic raw-codestream color specification")?;
         color_specifications.push(color_specification);
         Ok(Self {
-            color_specifications,
+            colour_specifications: color_specifications,
             ..Self::default()
         })
     }
 
-    pub(crate) fn primary_color_specification(&self) -> Option<&ColorSpecificationBox> {
-        self.color_specifications.first()
+    pub(crate) fn primary_color_specification(&self) -> Option<&KeptColourSpecification> {
+        self.colour_specifications.first()
     }
 
     pub(crate) fn allocated_bytes(&self) -> Result<usize> {
         use allocation::{capacity_bytes, checked_add_bytes};
 
-        let mut bytes = capacity_bytes::<ComponentDescriptor>(
-            self.bits_per_component.capacity(),
-            "JP2 BPCC metadata",
-        )?;
+        let mut bytes =
+            capacity_bytes::<BitDepth>(self.bits_per_component.capacity(), "JP2 BPCC metadata")?;
         checked_add_bytes(
             &mut bytes,
-            capacity_bytes::<ColorSpecificationBox>(
-                self.color_specifications.capacity(),
+            capacity_bytes::<KeptColourSpecification>(
+                self.colour_specifications.capacity(),
                 "JP2 COLR metadata",
             )?,
             "JP2 metadata",
         )?;
-        for color_spec in &self.color_specifications {
-            if let NativeColorSpace::Icc(profile) = &color_spec.color_space {
+        for color_spec in &self.colour_specifications {
+            if let NativeColorSpace::Icc(profile) = &color_spec.colour_space {
                 checked_add_bytes(&mut bytes, profile.capacity(), "JP2 ICC metadata")?;
             }
         }
         if let Some(palette) = &self.palette {
             checked_add_bytes(
                 &mut bytes,
-                capacity_bytes::<crate::jp2::pclr::PaletteColumn>(
-                    palette.columns.capacity(),
+                capacity_bytes::<BitDepth>(
+                    palette.column_depths.capacity(),
                     "JP2 palette columns",
                 )?,
                 "JP2 metadata",
@@ -148,18 +149,18 @@ impl ImageBoxes {
         if let Some(mapping) = &self.component_mapping {
             checked_add_bytes(
                 &mut bytes,
-                capacity_bytes::<ComponentMappingEntry>(
-                    mapping.entries.capacity(),
+                capacity_bytes::<ChannelMapping>(
+                    mapping.mappings.capacity(),
                     "JP2 component mappings",
                 )?,
                 "JP2 metadata",
             )?;
         }
-        if let Some(definition) = &self.channel_definition {
+        if let Some(definition) = &self.channel_definitions {
             checked_add_bytes(
                 &mut bytes,
-                capacity_bytes::<crate::jp2::cdef::ChannelDefinition>(
-                    definition.channel_definitions.capacity(),
+                capacity_bytes::<ChannelDefinition>(
+                    definition.definitions.capacity(),
                     "JP2 channel definitions",
                 )?,
                 "JP2 metadata",
@@ -169,19 +170,6 @@ impl ImageBoxes {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ImageHeaderBox {
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) components: u16,
-    pub(crate) bits_per_component: Option<ComponentDescriptor>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ComponentDescriptor {
-    pub(crate) bit_depth: u8,
-    pub(crate) signed: bool,
-}
 /// Parsed JP2/JPH image header metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Jp2ImageHeaderMetadata {
@@ -360,10 +348,10 @@ pub enum Jp2ChannelAssociation {
 
 pub(crate) struct DecodedImage<'components, 'boxes> {
     /// The raw decoded JPEG2000 codestream components.
-    pub(crate) decoded_components: &'components mut Vec<ComponentData>,
-    /// The JP2 boxes of the image. In the case of a raw codestream, we
-    /// will synthesize the necessary boxes.
-    pub(crate) boxes: &'boxes ImageBoxes,
+    pub(crate) decoded_components: &'components mut Vec<DecodedComponentPlane>,
+    /// What the boxes of the file say, or what stands in for them if there is
+    /// only a codestream.
+    pub(crate) boxes: &'boxes Jp2BoxContents,
 }
 
 impl crate::Image<'_> {
@@ -379,18 +367,18 @@ impl crate::Image<'_> {
         control: &crate::DecodeOperationControl,
     ) -> Result<Option<(super::Jp2FileKind, Jp2FileMetadata)>> {
         control.check()?;
-        let Some(kind) = self.boxes.file_kind else {
+        let Some(kind) = self.box_contents.file_kind else {
             return Ok(None);
         };
         let live = control.baseline(self.retained_planning_bytes()?)?;
         let mut budget = allocation::Jp2AllocationBudget::from_live_bytes(live)?;
-        let metadata = self.boxes.copy_file_metadata(control, &mut budget)?;
+        let metadata = self.box_contents.copy_file_metadata(control, &mut budget)?;
         control.check()?;
         Ok(Some((kind, metadata)))
     }
 }
 
-impl ImageBoxes {
+impl Jp2BoxContents {
     fn copy_file_metadata(
         &self,
         control: &crate::DecodeOperationControl,
@@ -406,12 +394,12 @@ impl ImageBoxes {
         );
 
         let mut color_specs =
-            budget.try_vec(self.color_specifications.len(), "public JP2 COLR metadata")?;
-        for spec in &self.color_specifications {
+            budget.try_vec(self.colour_specifications.len(), "public JP2 COLR metadata")?;
+        for spec in &self.colour_specifications {
             control.check()?;
-            color_specs.push(match &spec.color_space {
+            color_specs.push(match &spec.colour_space {
                 NativeColorSpace::Enumerated(_) => Jp2ColorSpec::Enumerated {
-                    value: spec.enumerated_value.unwrap_or(0),
+                    value: spec.enumerated_space.unwrap_or(0),
                 },
                 NativeColorSpace::Icc(profile) => Jp2ColorSpec::IccProfile {
                     profile: budget.try_copy_bytes(profile, "public JP2 ICC profile")?,
@@ -423,9 +411,10 @@ impl ImageBoxes {
         }
 
         let palette = if let Some(source) = &self.palette {
-            let mut columns = budget.try_vec(source.columns.len(), "public JP2 palette columns")?;
-            columns.extend(source.columns.iter().map(|column| Jp2PaletteColumn {
-                bit_depth: column.bit_depth,
+            let mut columns =
+                budget.try_vec(source.column_depths.len(), "public JP2 palette columns")?;
+            columns.extend(source.column_depths.iter().map(|column| Jp2PaletteColumn {
+                bit_depth: column.bits,
                 signed: column.signed,
             }));
             let mut entries = budget.try_vec(source.entries.len(), "public JP2 palette rows")?;
@@ -445,16 +434,22 @@ impl ImageBoxes {
         let mapping = self
             .component_mapping
             .as_ref()
-            .filter(|_| !self.implicit_mapping);
+            .filter(|_| !self.mapping_implied);
         let mut component_mappings = Vec::new();
         if let Some(mapping) = mapping {
             component_mappings =
-                budget.try_vec(mapping.entries.len(), "public JP2 component mappings")?;
-            component_mappings.extend(mapping.entries.iter().map(public_component_mapping));
+                budget.try_vec(mapping.mappings.len(), "public JP2 component mappings")?;
+            component_mappings.extend(
+                mapping
+                    .mappings
+                    .iter()
+                    .copied()
+                    .map(public_component_mapping),
+            );
         }
         let mut channel_definitions = Vec::new();
-        if let Some(definition) = &self.channel_definition {
-            let channels = &definition.channel_definitions;
+        if let Some(definition) = &self.channel_definitions {
+            let channels = &definition.definitions;
             channel_definitions =
                 budget.try_vec(channels.len(), "public JP2 channel definitions")?;
             channel_definitions.extend(channels.iter().map(public_channel_definition));
@@ -467,34 +462,34 @@ impl ImageBoxes {
             channel_definitions,
             has_palette: self.palette.is_some(),
             has_component_mapping: mapping.is_some(),
-            has_channel_definition: self.channel_definition.is_some(),
+            has_channel_definition: self.channel_definitions.is_some(),
         })
     }
 }
 
-pub(super) fn public_image_header(header: ImageHeaderBox) -> Jp2ImageHeaderMetadata {
+pub(super) fn public_image_header(header: ImageHeader) -> Jp2ImageHeaderMetadata {
     Jp2ImageHeaderMetadata {
         width: header.width,
         height: header.height,
-        components: header.components,
-        bits_per_component: header.bits_per_component.map(public_component_metadata),
+        components: header.component_count,
+        bits_per_component: header.depth.map(public_component_metadata),
     }
 }
 
-pub(super) fn public_metadata_from_boxes(boxes: ImageBoxes) -> Result<Jp2FileMetadata> {
+pub(super) fn public_metadata_from_boxes(boxes: Jp2BoxContents) -> Result<Jp2FileMetadata> {
     let mut budget = allocation::Jp2AllocationBudget::from_live_bytes(boxes.allocated_bytes()?)?;
     let has_palette = boxes.palette.is_some();
     let has_component_mapping = boxes.component_mapping.is_some();
-    let has_channel_definition = boxes.channel_definition.is_some();
-    let ImageBoxes {
+    let has_channel_definition = boxes.channel_definitions.is_some();
+    let Jp2BoxContents {
         image_header: _,
         file_kind: _,
         bits_per_component,
-        color_specifications,
-        channel_definition,
+        colour_specifications: color_specifications,
+        channel_definitions: channel_definition,
         palette,
         component_mapping,
-        implicit_mapping: _,
+        mapping_implied: _,
     } = boxes;
 
     Ok(Jp2FileMetadata {
@@ -509,15 +504,15 @@ pub(super) fn public_metadata_from_boxes(boxes: ImageBoxes) -> Result<Jp2FileMet
     })
 }
 
-fn public_component_metadata(component: ComponentDescriptor) -> Jp2ComponentMetadata {
+fn public_component_metadata(component: BitDepth) -> Jp2ComponentMetadata {
     Jp2ComponentMetadata {
-        bit_depth: component.bit_depth,
+        bit_depth: component.bits,
         signed: component.signed,
     }
 }
 
 fn public_component_metadata_list(
-    components: Vec<ComponentDescriptor>,
+    components: Vec<BitDepth>,
     budget: &mut allocation::Jp2AllocationBudget,
 ) -> Result<Vec<Jp2ComponentMetadata>> {
     let source_capacity = components.capacity();
@@ -525,12 +520,12 @@ fn public_component_metadata_list(
     for component in components {
         public.push(public_component_metadata(component));
     }
-    budget.release_capacity::<ComponentDescriptor>(source_capacity)?;
+    budget.release_capacity::<BitDepth>(source_capacity)?;
     Ok(public)
 }
 
 fn public_color_specs(
-    color_specs: Vec<ColorSpecificationBox>,
+    color_specs: Vec<KeptColourSpecification>,
     budget: &mut allocation::Jp2AllocationBudget,
 ) -> Result<Vec<Jp2ColorSpec>> {
     let source_capacity = color_specs.capacity();
@@ -538,14 +533,14 @@ fn public_color_specs(
     for color_spec in color_specs {
         public.push(public_color_spec(color_spec));
     }
-    budget.release_capacity::<ColorSpecificationBox>(source_capacity)?;
+    budget.release_capacity::<KeptColourSpecification>(source_capacity)?;
     Ok(public)
 }
 
-fn public_color_spec(color_spec: ColorSpecificationBox) -> Jp2ColorSpec {
-    match color_spec.color_space {
+fn public_color_spec(color_spec: KeptColourSpecification) -> Jp2ColorSpec {
+    match color_spec.colour_space {
         NativeColorSpace::Enumerated(_) => Jp2ColorSpec::Enumerated {
-            value: color_spec.enumerated_value.unwrap_or(0),
+            value: color_spec.enumerated_space.unwrap_or(0),
         },
         NativeColorSpace::Icc(profile) => Jp2ColorSpec::IccProfile { profile },
         NativeColorSpace::Unknown => Jp2ColorSpec::Unknown {
@@ -555,21 +550,25 @@ fn public_color_spec(color_spec: ColorSpecificationBox) -> Jp2ColorSpec {
 }
 
 fn public_palette_metadata(
-    palette: Option<PaletteBox>,
+    palette: Option<PaletteTable>,
     budget: &mut allocation::Jp2AllocationBudget,
 ) -> Result<Option<Jp2PaletteMetadata>> {
-    let Some(PaletteBox { entries, columns }) = palette else {
+    let Some(PaletteTable {
+        entries,
+        column_depths: columns,
+    }) = palette
+    else {
         return Ok(None);
     };
     let source_capacity = columns.capacity();
     let mut public_columns = budget.try_vec(columns.len(), "public JP2 palette columns")?;
     for column in columns {
         public_columns.push(Jp2PaletteColumn {
-            bit_depth: column.bit_depth,
+            bit_depth: column.bits,
             signed: column.signed,
         });
     }
-    budget.release_capacity::<crate::jp2::pclr::PaletteColumn>(source_capacity)?;
+    budget.release_capacity::<BitDepth>(source_capacity)?;
     Ok(Some(Jp2PaletteMetadata {
         columns: public_columns,
         entries,
@@ -577,69 +576,66 @@ fn public_palette_metadata(
 }
 
 fn public_component_mappings(
-    mapping: Option<ComponentMappingBox>,
+    mapping: Option<ComponentMappingTable>,
     budget: &mut allocation::Jp2AllocationBudget,
 ) -> Result<Vec<Jp2ComponentMapping>> {
     let Some(mapping) = mapping else {
         return Ok(Vec::new());
     };
-    let source_capacity = mapping.entries.capacity();
-    let mut public = budget.try_vec(mapping.entries.len(), "public JP2 component mappings")?;
-    for entry in mapping.entries {
-        public.push(public_component_mapping(&entry));
+    let source_capacity = mapping.mappings.capacity();
+    let mut public = budget.try_vec(mapping.mappings.len(), "public JP2 component mappings")?;
+    for entry in mapping.mappings {
+        public.push(public_component_mapping(entry));
     }
-    budget.release_capacity::<ComponentMappingEntry>(source_capacity)?;
+    budget.release_capacity::<ChannelMapping>(source_capacity)?;
     Ok(public)
 }
 
-fn public_component_mapping(mapping: &ComponentMappingEntry) -> Jp2ComponentMapping {
+fn public_component_mapping(mapping: ChannelMapping) -> Jp2ComponentMapping {
+    let column = mapping.palette_column;
     Jp2ComponentMapping {
-        component_index: mapping.component_index,
-        mapping_type: match mapping.mapping_type {
-            ComponentMappingType::Direct => Jp2ComponentMappingType::Direct,
-            ComponentMappingType::Palette { column } => Jp2ComponentMappingType::Palette { column },
-            ComponentMappingType::Unknown { value, column } => {
-                Jp2ComponentMappingType::Unknown { value, column }
-            }
+        component_index: mapping.component,
+        mapping_type: match mapping.kind {
+            MappingKind::Direct => Jp2ComponentMappingType::Direct,
+            MappingKind::Palette => Jp2ComponentMappingType::Palette { column },
+            MappingKind::Unknown(value) => Jp2ComponentMappingType::Unknown { value, column },
         },
     }
 }
 
 fn public_channel_definitions(
-    definition: Option<ChannelDefinitionBox>,
+    definition: Option<ChannelDefinitionTable>,
     budget: &mut allocation::Jp2AllocationBudget,
 ) -> Result<Vec<Jp2ChannelDefinition>> {
     let Some(definition) = definition else {
         return Ok(Vec::new());
     };
-    let source_capacity = definition.channel_definitions.capacity();
+    let source_capacity = definition.definitions.capacity();
     let mut public = budget.try_vec(
-        definition.channel_definitions.len(),
+        definition.definitions.len(),
         "public JP2 channel definitions",
     )?;
-    for definition in definition.channel_definitions {
+    for definition in definition.definitions {
         public.push(public_channel_definition(&definition));
     }
-    budget.release_capacity::<crate::jp2::cdef::ChannelDefinition>(source_capacity)?;
+    budget.release_capacity::<ChannelDefinition>(source_capacity)?;
     Ok(public)
 }
 
-fn public_channel_definition(
-    definition: &crate::jp2::cdef::ChannelDefinition,
-) -> Jp2ChannelDefinition {
+fn public_channel_definition(definition: &ChannelDefinition) -> Jp2ChannelDefinition {
     Jp2ChannelDefinition {
-        channel_index: definition.channel_index,
-        channel_type: match definition.channel_type {
-            ChannelType::Colour => Jp2ChannelType::Color,
-            ChannelType::Opacity => Jp2ChannelType::Opacity,
-            ChannelType::PremultipliedOpacity => Jp2ChannelType::PremultipliedOpacity,
-            ChannelType::Unspecified => Jp2ChannelType::Unspecified,
-            ChannelType::Unknown(value) => Jp2ChannelType::Unknown { value },
+        channel_index: definition.channel,
+        channel_type: match definition.kind {
+            ChannelKind::Colour => Jp2ChannelType::Color,
+            ChannelKind::Opacity => Jp2ChannelType::Opacity,
+            ChannelKind::PremultipliedOpacity => Jp2ChannelType::PremultipliedOpacity,
+            ChannelKind::Unspecified => Jp2ChannelType::Unspecified,
+            ChannelKind::Unknown(value) => Jp2ChannelType::Unknown { value },
         },
         association: match definition.association {
-            ChannelAssociation::WholeImage => Jp2ChannelAssociation::WholeImage,
-            ChannelAssociation::Colour(index) => Jp2ChannelAssociation::Color { index },
-            ChannelAssociation::Unspecified => Jp2ChannelAssociation::Unspecified,
+            Association::WholeImage => Jp2ChannelAssociation::WholeImage,
+            Association::Colour(index) => Jp2ChannelAssociation::Color { index: index.get() },
+            Association::Unspecified => Jp2ChannelAssociation::Unspecified,
         },
     }
 }

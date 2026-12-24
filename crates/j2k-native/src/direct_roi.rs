@@ -1,3 +1,5 @@
+use crate::error::{DecodeError, DecodingError, Result};
+use crate::tiles::Rect;
 use crate::{idwt_band_index, J2kDirectIdwtStep, J2kRect, J2kWaveletTransform};
 
 /// Required region of one direct-plan coefficient band.
@@ -93,6 +95,29 @@ impl J2kRequiredBandRegion {
             x1: self.x1,
             y1: self.y1,
         }
+    }
+}
+
+impl From<Rect> for J2kRect {
+    fn from(rect: Rect) -> Self {
+        Self {
+            x0: rect.x.start(),
+            y0: rect.y.start(),
+            x1: rect.x.end(),
+            y1: rect.y.end(),
+        }
+    }
+}
+
+impl TryFrom<J2kRect> for Rect {
+    type Error = DecodeError;
+
+    /// # Errors
+    ///
+    /// `CodeBlockDecodeFailure` if a side of `rect` runs backwards.
+    fn try_from(rect: J2kRect) -> Result<Self> {
+        Self::new(rect.x0, rect.y0, rect.x1, rect.y1)
+            .ok_or_else(|| DecodingError::CodeBlockDecodeFailure.into())
     }
 }
 

@@ -5,8 +5,7 @@
 use super::super::super::allocation::{checked_add_bytes, checked_element_bytes};
 use super::super::super::tier1_allocation::{segmented_block_ownership, Tier1PhaseTracker};
 use super::super::super::{
-    bitplane_encode, CodeBlockPacketData, NativeEncodePipelineError, NativeEncodePipelineResult,
-    Vec,
+    bitplane_encode, NativeEncodePipelineError, NativeEncodePipelineResult, PacketCodeBlock, Vec,
 };
 use super::{layer_pass_count, previous_layer_pass_count};
 
@@ -14,8 +13,8 @@ mod build;
 use build::{build_classic_layer_contribution, ClassicContributionOwners};
 
 pub(in crate::j2c::encode) fn classic_unbudgeted_segment_layers_accounted(
-    encoded: &bitplane_encode::EncodedCodeBlockWithSegments,
-    num_layers: u8,
+    encoded: &bitplane_encode::EncodedPart1Block,
+    layer_count: u8,
     tracker: &mut Tier1PhaseTracker<'_, '_>,
     retained_live_bytes: usize,
 ) -> NativeEncodePipelineResult<Vec<usize>> {
@@ -27,17 +26,15 @@ pub(in crate::j2c::encode) fn classic_unbudgeted_segment_layers_accounted(
     )?;
     for segment in &encoded.segments {
         let mut assigned = None;
-        for layer_idx in 0..usize::from(num_layers) {
+        for layer_idx in 0..usize::from(layer_count) {
             let previous_pass =
-                previous_layer_pass_count(encoded.num_coding_passes, layer_idx, num_layers)?;
-            let cumulative_passes = if layer_idx + 1 == usize::from(num_layers) {
-                encoded.num_coding_passes
+                previous_layer_pass_count(encoded.pass_count, layer_idx, layer_count)?;
+            let cumulative_passes = if layer_idx + 1 == usize::from(layer_count) {
+                encoded.pass_count
             } else {
-                layer_pass_count(encoded.num_coding_passes, layer_idx + 1, num_layers)?
+                layer_pass_count(encoded.pass_count, layer_idx + 1, layer_count)?
             };
-            if segment.start_coding_pass >= previous_pass
-                && segment.end_coding_pass <= cumulative_passes
-            {
+            if segment.first_pass >= previous_pass && segment.end_pass <= cumulative_passes {
                 assigned = Some(layer_idx);
                 break;
             }
@@ -52,13 +49,13 @@ pub(in crate::j2c::encode) fn classic_unbudgeted_segment_layers_accounted(
 }
 
 pub(in crate::j2c::encode) fn classic_layer_contributions_accounted(
-    encoded: &bitplane_encode::EncodedCodeBlockWithSegments,
+    encoded: &bitplane_encode::EncodedPart1Block,
     num_layers: u8,
     segment_layers: &[usize],
     segment_layer_capacity: usize,
     tracker: &mut Tier1PhaseTracker<'_, '_>,
     retained_live_bytes: usize,
-) -> NativeEncodePipelineResult<Vec<CodeBlockPacketData>> {
+) -> NativeEncodePipelineResult<Vec<PacketCodeBlock>> {
     let layer_count = usize::from(num_layers);
     if segment_layers.len() != encoded.segments.len() {
         return Err(NativeEncodePipelineError::internal_invariant(
@@ -78,7 +75,7 @@ pub(in crate::j2c::encode) fn classic_layer_contributions_accounted(
     let encoded_bytes = segmented_block_ownership(encoded)?;
     let layer_metadata_bytes =
         checked_element_bytes::<usize>(segment_layer_capacity, "classic segment-layer metadata")?;
-    let (mut contributions, contribution_owner_bytes) = tracker.try_vec::<CodeBlockPacketData>(
+    let (mut contributions, contribution_owner_bytes) = tracker.try_vec::<PacketCodeBlock>(
         layer_count,
         [retained_live_bytes, encoded_bytes, layer_metadata_bytes],
         "classic layer contribution owners",

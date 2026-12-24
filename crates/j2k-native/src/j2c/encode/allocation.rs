@@ -533,37 +533,6 @@ pub(crate) fn try_untracked_vec<T>(count: usize, what: &'static str) -> EncodeRe
     Ok(values)
 }
 
-pub(crate) fn try_untracked_vec_filled<T: Clone>(
-    count: usize,
-    value: T,
-    what: &'static str,
-) -> EncodeResult<Vec<T>> {
-    let mut values = try_untracked_vec(count, what)?;
-    values.resize(count, value);
-    Ok(values)
-}
-
-pub(crate) fn try_reserve_untracked<T>(
-    values: &mut Vec<T>,
-    additional: usize,
-    what: &'static str,
-) -> EncodeResult<()> {
-    if additional == 0 {
-        return Ok(());
-    }
-    let requested_capacity = values
-        .len()
-        .checked_add(additional)
-        .ok_or(EncodeError::ArithmeticOverflow { what })?;
-    if requested_capacity <= values.capacity() {
-        return Ok(());
-    }
-    let requested = checked_element_bytes::<T>(requested_capacity, what)?;
-    values
-        .try_reserve_exact(additional)
-        .map_err(|_| host_allocation_failed(what, requested))
-}
-
 /// Grow an already-accounted vector geometrically without exceeding its
 /// checked element limit. Byte-emitting hot paths use this instead of an exact
 /// one-element reserve on every output byte.

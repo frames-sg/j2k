@@ -5,12 +5,12 @@
 use super::super::super::allocation::{checked_add_bytes, checked_element_bytes};
 use super::super::super::tier1_allocation::Tier1PhaseTracker;
 use super::super::super::{
-    bitplane_encode, BlockCodingMode, CodeBlockPacketData, NativeEncodePipelineError,
-    NativeEncodePipelineResult, Vec,
+    bitplane_encode, NativeEncodePipelineError, NativeEncodePipelineResult, PacketCodeBlock, Vec,
 };
 use super::{ht_segment_count, ht_target_layer};
 
 mod layout;
+use crate::measures::{BlockCoder, HtSegmentLengths};
 use layout::{ht_contribution_layout, HtContributionLayout};
 
 #[derive(Clone, Copy)]
@@ -23,7 +23,7 @@ struct HtLayerSelection {
 }
 
 fn ht_layer_selection(
-    encoded: &bitplane_encode::EncodedCodeBlock,
+    encoded: &bitplane_encode::EncodedBlock,
     layout: HtContributionLayout,
     segment_layers: &[usize],
     layer_idx: usize,
@@ -33,7 +33,7 @@ fn ht_layer_selection(
     // decoders while different code-blocks can still enter different layers.
     let set_layer = segment_layers.last().copied();
     let has_cleanup = set_layer == Some(layer_idx);
-    let has_sigprop = encoded.num_coding_passes > 1 && set_layer == Some(layer_idx);
+    let has_sigprop = encoded.pass_count > 1 && set_layer == Some(layer_idx);
     let has_magref = layout.split_refinement && set_layer == Some(layer_idx);
     let refinement_len = usize::from(has_sigprop)
         .checked_mul(layout.sigprop_len)
@@ -59,14 +59,14 @@ fn ht_layer_selection(
 }
 
 fn append_ht_layer_payload(
-    encoded: &bitplane_encode::EncodedCodeBlock,
+    encoded: &bitplane_encode::EncodedBlock,
     layout: HtContributionLayout,
     selection: HtLayerSelection,
     data: &mut Vec<u8>,
 ) -> NativeEncodePipelineResult<u8> {
     let mut passes = 0u8;
     if selection.has_cleanup {
-        data.extend_from_slice(encoded.data.get(..layout.cleanup_len).ok_or_else(|| {
+        data.extend_from_slice(encoded.bytes.get(..layout.cleanup_len).ok_or_else(|| {
             NativeEncodePipelineError::internal_invariant("HTJ2K cleanup segment range invalid")
         })?);
         passes = 1;
@@ -74,7 +74,7 @@ fn append_ht_layer_payload(
     if selection.has_sigprop {
         data.extend_from_slice(
             encoded
-                .data
+                .bytes
                 .get(layout.cleanup_len..layout.sigprop_end)
                 .ok_or_else(|| {
                     NativeEncodePipelineError::internal_invariant(
@@ -86,7 +86,7 @@ fn append_ht_layer_payload(
             .checked_add(if layout.split_refinement {
                 1
             } else {
-                encoded.num_coding_passes - 1
+                encoded.pass_count - 1
             })
             .ok_or_else(|| {
                 NativeEncodePipelineError::arithmetic_overflow(
@@ -97,7 +97,7 @@ fn append_ht_layer_payload(
     if selection.has_magref {
         data.extend_from_slice(
             encoded
-                .data
+                .bytes
                 .get(layout.sigprop_end..layout.refinement_end)
                 .ok_or_else(|| {
                     NativeEncodePipelineError::internal_invariant("HTJ2K MagRef pass range invalid")
@@ -113,40 +113,44 @@ fn append_ht_layer_payload(
 }
 
 fn ht_packet_contribution(
-    encoded: &bitplane_encode::EncodedCodeBlock,
+    encoded: &bitplane_encode::EncodedBlock,
     selection: HtLayerSelection,
     data: Vec<u8>,
-    num_coding_passes: u8,
-) -> NativeEncodePipelineResult<CodeBlockPacketData> {
-    Ok(CodeBlockPacketData {
-        data,
-        ht_cleanup_length: if selection.has_cleanup {
-            encoded.ht_cleanup_length
-        } else {
-            0
+    pass_count: u8,
+) -> NativeEncodePipelineResult<PacketCodeBlock> {
+    Ok(PacketCodeBlock {
+        bytes: data,
+        ht_lengths: HtSegmentLengths {
+            cleanup: if selection.has_cleanup {
+                encoded.ht_lengths.cleanup
+            } else {
+                0
+            },
+            refinement: u32::try_from(selection.refinement_len).map_err(|_| {
+                NativeEncodePipelineError::arithmetic_overflow(
+                    "HTJ2K layer refinement length overflow",
+                )
+            })?,
         },
-        ht_refinement_length: u32::try_from(selection.refinement_len).map_err(|_| {
-            NativeEncodePipelineError::arithmetic_overflow("HTJ2K layer refinement length overflow")
-        })?,
-        ht_sigprop_length: 0,
-        ht_magref_length: 0,
-        ht_distortion_deltas: [0.0; 3],
-        num_coding_passes,
-        classic_segment_lengths: Vec::new(),
-        num_zero_bitplanes: encoded.num_zero_bitplanes,
-        previously_included: false,
-        l_block: 3,
-        block_coding_mode: BlockCodingMode::HighThroughput,
+        sig_prop_length: 0,
+        mag_ref_length: 0,
+        error_reductions: [0.0; 3],
+        pass_count,
+        segment_lengths: Vec::new(),
+        zero_bit_planes: encoded.zero_bit_planes,
+        included_before: false,
+        lblock: 3,
+        block_coder: BlockCoder::HighThroughput,
     })
 }
 
 #[cfg(test)]
 pub(in crate::j2c::encode) fn ht_layer_contributions(
-    encoded: &bitplane_encode::EncodedCodeBlock,
-    num_layers: u8,
+    encoded: &bitplane_encode::EncodedBlock,
+    layer_count: u8,
     segment_layers: &[usize],
-) -> NativeEncodePipelineResult<Vec<CodeBlockPacketData>> {
-    let layout = ht_contribution_layout(encoded, num_layers, segment_layers)?;
+) -> NativeEncodePipelineResult<Vec<PacketCodeBlock>> {
+    let layout = ht_contribution_layout(encoded, layer_count, segment_layers)?;
     let mut contributions = Vec::new();
     contributions
         .try_reserve_exact(layout.layer_count)
@@ -154,7 +158,7 @@ pub(in crate::j2c::encode) fn ht_layer_contributions(
             what: "HTJ2K layer contribution owners",
             bytes: layout
                 .layer_count
-                .saturating_mul(core::mem::size_of::<CodeBlockPacketData>()),
+                .saturating_mul(core::mem::size_of::<PacketCodeBlock>()),
         })?;
     for layer_idx in 0..layout.layer_count {
         let selection = ht_layer_selection(encoded, layout, segment_layers, layer_idx)?;
@@ -172,7 +176,7 @@ pub(in crate::j2c::encode) fn ht_layer_contributions(
 }
 
 pub(in crate::j2c::encode) fn ht_unbudgeted_segment_layers_accounted(
-    encoded: &bitplane_encode::EncodedCodeBlock,
+    encoded: &bitplane_encode::EncodedBlock,
     num_layers: u8,
     block_idx: usize,
     block_count: usize,
@@ -180,7 +184,7 @@ pub(in crate::j2c::encode) fn ht_unbudgeted_segment_layers_accounted(
     retained_live_bytes: usize,
 ) -> NativeEncodePipelineResult<Vec<usize>> {
     let segment_count = ht_segment_count(encoded);
-    let encoded_bytes = encoded.data.capacity();
+    let encoded_bytes = encoded.bytes.capacity();
     let (mut segment_layers, _) = tracker.try_vec::<usize>(
         segment_count,
         [retained_live_bytes, encoded_bytes],
@@ -203,24 +207,24 @@ pub(in crate::j2c::encode) fn ht_unbudgeted_segment_layers_accounted(
 }
 
 pub(in crate::j2c::encode) fn ht_layer_contributions_accounted(
-    encoded: &bitplane_encode::EncodedCodeBlock,
-    num_layers: u8,
+    encoded: &bitplane_encode::EncodedBlock,
+    layer_count: u8,
     segment_layers: &[usize],
     segment_layer_capacity: usize,
     tracker: &mut Tier1PhaseTracker<'_, '_>,
     retained_live_bytes: usize,
-) -> NativeEncodePipelineResult<Vec<CodeBlockPacketData>> {
+) -> NativeEncodePipelineResult<Vec<PacketCodeBlock>> {
     if segment_layer_capacity < segment_layers.len() {
         return Err(crate::EncodeError::InternalInvariant {
             what: "HT segment-layer capacity is smaller than its length",
         }
         .into());
     }
-    let layout = ht_contribution_layout(encoded, num_layers, segment_layers)?;
-    let encoded_bytes = encoded.data.capacity();
+    let layout = ht_contribution_layout(encoded, layer_count, segment_layers)?;
+    let encoded_bytes = encoded.bytes.capacity();
     let layer_metadata_bytes =
         checked_element_bytes::<usize>(segment_layer_capacity, "HT segment-layer metadata")?;
-    let (mut contributions, contribution_owner_bytes) = tracker.try_vec::<CodeBlockPacketData>(
+    let (mut contributions, contribution_owner_bytes) = tracker.try_vec::<PacketCodeBlock>(
         layout.layer_count,
         [retained_live_bytes, encoded_bytes, layer_metadata_bytes],
         "HT layer contribution owners",

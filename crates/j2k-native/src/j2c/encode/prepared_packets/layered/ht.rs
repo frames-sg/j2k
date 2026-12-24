@@ -14,6 +14,7 @@ use super::ownership::{checked_sum, layered_block_build_owner_bytes};
 use super::state::LayeredRateControlState;
 
 mod prepare;
+use crate::measures::HtSegmentLengths;
 use prepare::try_encode_layered_ht_output;
 pub(super) use prepare::try_select_tile_ht_candidates;
 
@@ -21,7 +22,7 @@ pub(super) use prepare::try_select_tile_ht_candidates;
 pub(super) struct LayeredHtContext<'a, 'session> {
     pub(super) packet_idx: usize,
     pub(super) subband_idx: usize,
-    pub(super) num_layers: u8,
+    pub(super) layer_count: u8,
     pub(super) quality_layer_byte_targets: &'a [u64],
     pub(super) source_bytes: usize,
     pub(super) layered_packets: &'a [LayeredPreparedPacket],
@@ -38,7 +39,7 @@ struct HtSegmentContext {
     block_idx: usize,
     block_count: usize,
     layered_block_idx: usize,
-    num_layers: u8,
+    layer_count: u8,
     budgeted: bool,
     layered_owners: usize,
     complete_ht_output_bytes: usize,
@@ -63,17 +64,19 @@ pub(super) fn encode_layered_ht_subband(
     )?;
     let block_count = output.blocks.len();
     for (block_idx, block) in output.blocks.drain(..).enumerate() {
-        let encoded = bitplane_encode::EncodedCodeBlock {
-            data: block.data,
-            num_coding_passes: block.num_coding_passes,
-            num_zero_bitplanes: block.num_zero_bitplanes,
-            ht_cleanup_length: block.ht_cleanup_length,
-            ht_refinement_length: block.ht_refinement_length,
-            ht_sigprop_length: block.ht_sigprop_length,
-            ht_magref_length: block.ht_magref_length,
-            ht_distortion_deltas: block.ht_distortion_deltas,
+        let encoded = bitplane_encode::EncodedBlock {
+            bytes: block.bytes,
+            pass_count: block.pass_count,
+            zero_bit_planes: block.zero_bit_planes,
+            ht_lengths: HtSegmentLengths {
+                cleanup: block.ht_lengths.cleanup,
+                refinement: block.ht_lengths.refinement,
+            },
+            sig_prop_length: block.sig_prop_length,
+            mag_ref_length: block.mag_ref_length,
+            error_reductions: block.error_reductions,
         };
-        let current_payload_bytes = encoded.data.capacity();
+        let current_payload_bytes = encoded.bytes.capacity();
         let other_ht_payload_bytes = output
             .remaining_payload_bytes
             .checked_sub(current_payload_bytes)
@@ -114,7 +117,7 @@ pub(super) fn encode_layered_ht_subband(
                 block_idx,
                 block_count,
                 layered_block_idx: layered_subband.blocks.len(),
-                num_layers: context.num_layers,
+                layer_count: context.layer_count,
                 budgeted: !context.quality_layer_byte_targets.is_empty(),
                 layered_owners,
                 complete_ht_output_bytes,
@@ -139,7 +142,7 @@ pub(super) fn encode_layered_ht_subband(
 }
 
 fn ht_segment_layers(
-    encoded: &bitplane_encode::EncodedCodeBlock,
+    encoded: &bitplane_encode::EncodedBlock,
     rate_control: &mut LayeredRateControlState,
     context: HtSegmentContext,
     tracker: &mut Tier1PhaseTracker<'_, '_>,
@@ -147,7 +150,7 @@ fn ht_segment_layers(
     if !context.budgeted {
         return ht_unbudgeted_segment_layers_accounted(
             encoded,
-            context.num_layers,
+            context.layer_count,
             context.block_idx,
             context.block_count,
             tracker,
@@ -196,7 +199,7 @@ fn ht_segment_layers(
             block_index: rate_control.ht_block_index,
             segment_index: segment_idx,
             rate: ht_segment_rate(encoded, segment_idx)?,
-            distortion_delta: encoded.ht_distortion_deltas[segment_idx],
+            distortion_delta: encoded.error_reductions[segment_idx],
         });
         rate_control.ht_locations.push(SegmentLocation {
             packet_idx: context.packet_idx,
@@ -204,7 +207,7 @@ fn ht_segment_layers(
             block_idx: context.layered_block_idx,
             segment_idx,
         });
-        layers.push(usize::from(context.num_layers).saturating_sub(1));
+        layers.push(usize::from(context.layer_count).saturating_sub(1));
     }
     Ok(layers)
 }

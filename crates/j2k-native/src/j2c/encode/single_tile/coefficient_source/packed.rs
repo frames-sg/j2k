@@ -6,11 +6,11 @@ use alloc::vec::Vec;
 
 use super::super::ownership::dwt_component_sources_retained_bytes;
 use super::{DwtBandView, DwtComponentSource, DwtLevelView};
-use crate::j2c::encode::{DwtDecomposition, NativeEncodePipelineResult};
+use crate::j2c::encode::{NativeEncodePipelineResult, SeparateSubBands};
 use crate::j2c::fdwt::{PackedDwtGeometry, PackedSubbandView};
 
 pub(in crate::j2c::encode) enum OwnedDwtComponent {
-    Decomposed(DwtDecomposition),
+    Decomposed(SeparateSubBands),
     Packed(PackedF32DwtComponent),
 }
 

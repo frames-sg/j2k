@@ -1,17 +1,14 @@
-//! Performing the inverse discrete wavelet transform, as specified in Annex F.
+//! The inverse wavelet transform of the decoder (T.800 Annex F).
 
 use alloc::vec::Vec;
 
-pub(crate) use super::rect::IntRect;
+pub(crate) use crate::tiles::Rect;
 use crate::{try_zero_fill_decode_elements, Result};
 
 mod banded;
 mod direct;
-mod filter_common;
-mod horizontal;
 mod integer;
-mod interleave;
-mod interleave_i64;
+mod levels;
 mod lines;
 mod lines_exact;
 mod model;
@@ -28,20 +25,17 @@ pub(crate) use banded::{
     pack_single_decomposition_gray, retained_rgb_pack_scratch, GrayRowEmitter, LastLevel,
     RgbOutputLevel,
 };
-pub(in crate::j2c) use banded::{lift_rows, scale_samples};
 pub(crate) use direct::{
     apply_codestream_pyramid, apply_codestream_single_decomposition_idwt_job,
     apply_single_decomposition_idwt_job, gray_pyramid_pair_scratch_elements,
     CodestreamPyramidLevel,
 };
-#[cfg(test)]
-pub(crate) use horizontal::test_irreversible_filter_97i;
 pub(crate) use integer::{copy_values_from_bits, values_from_bits};
 pub(crate) use lines::{LineReconstruction, StreamedRow, SubBandRows};
 pub(crate) use lines_exact::{largest_integer_magnitude, largest_magnitude, past_f32};
 #[cfg(all(test, feature = "parallel"))]
-pub(crate) use model::idwt_buffer_size;
-pub(crate) use model::{IDWTOutput, IdwtPlacement};
+pub(crate) use model::level_buffer_sizes;
+pub(crate) use model::{IdwtPlacement, ReconstructedComponent};
 pub(crate) use orchestrate::{apply, lifts_in_lanes, planned_workspace_elements};
 #[cfg(feature = "parallel")]
 pub(crate) use roi::streamed_batch_rows;

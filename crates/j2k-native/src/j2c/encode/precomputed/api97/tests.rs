@@ -85,7 +85,7 @@ fn prequantized_image(options: &EncodeOptions) -> PrequantizedHtj2k97Image {
 
 fn preencoded_image(options: &EncodeOptions) -> PreencodedHtj2k97Image {
     let total_bitplanes = total_bitplanes(options);
-    let block = ht_block_encode::encode_code_block(&[1], 1, 1, total_bitplanes)
+    let block = ht_block_encode::try_encode_code_block(&[1], 1, 1, total_bitplanes)
         .expect("test HT code-block encode");
     PreencodedHtj2k97Image {
         width: 1,
@@ -105,11 +105,11 @@ fn preencoded_image(options: &EncodeOptions) -> PreencodedHtj2k97Image {
                         width: 1,
                         height: 1,
                         encoded: EncodedHtJ2kCodeBlock {
-                            data: block.data,
-                            cleanup_length: block.ht_cleanup_length,
-                            refinement_length: block.ht_refinement_length,
-                            num_coding_passes: block.num_coding_passes,
-                            num_zero_bitplanes: block.num_zero_bitplanes,
+                            data: block.bytes,
+                            cleanup_length: block.ht_lengths.cleanup,
+                            refinement_length: block.ht_lengths.refinement,
+                            num_coding_passes: block.pass_count,
+                            num_zero_bitplanes: block.zero_bit_planes,
                         },
                     }],
                 }],
@@ -120,13 +120,13 @@ fn preencoded_image(options: &EncodeOptions) -> PreencodedHtj2k97Image {
 
 fn compact_preencoded_image(options: &EncodeOptions) -> PreencodedHtj2k97CompactImage {
     let total_bitplanes = total_bitplanes(options);
-    let block = ht_block_encode::encode_code_block(&[1], 1, 1, total_bitplanes)
+    let block = ht_block_encode::try_encode_code_block(&[1], 1, 1, total_bitplanes)
         .expect("test compact HT code-block encode");
-    let cleanup_length = block.ht_cleanup_length;
-    let refinement_length = block.ht_refinement_length;
-    let num_coding_passes = block.num_coding_passes;
-    let num_zero_bitplanes = block.num_zero_bitplanes;
-    let payload = block.data;
+    let cleanup_length = block.ht_lengths.cleanup;
+    let refinement_length = block.ht_lengths.refinement;
+    let pass_count = block.pass_count;
+    let zero_bit_planes = block.zero_bit_planes;
+    let payload = block.bytes;
     let payload_len = payload.len();
 
     PreencodedHtj2k97CompactImage {
@@ -150,8 +150,8 @@ fn compact_preencoded_image(options: &EncodeOptions) -> PreencodedHtj2k97Compact
                         payload_range: 0..payload_len,
                         cleanup_length,
                         refinement_length,
-                        num_coding_passes,
-                        num_zero_bitplanes,
+                        num_coding_passes: pass_count,
+                        num_zero_bitplanes: zero_bit_planes,
                     }],
                 }],
             }],

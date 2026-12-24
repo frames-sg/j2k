@@ -1,18 +1,15 @@
-//! Forward Discrete Wavelet Transform for JPEG 2000 encoding.
+//! The forward wavelet transform of the encoder, the reverse of `idwt`: 5/3 for
+//! lossless and 9/7 for lossy images.
 //!
-//! Counterpart of the inverse DWT in `idwt.rs`.
-//! Supports both 5-3 reversible (lossless) and 9-7 irreversible (lossy) transforms.
-//!
-//! The forward DWT decomposes spatial-domain samples into wavelet coefficients
-//! organized in subbands (LL, HL, LH, HH) at each decomposition level.
+//! A level splits its samples into the sub-bands LL, HL, LH and HH, and the next
+//! level splits LL again.
 
 #[cfg(test)]
 use alloc::vec;
 use alloc::vec::Vec;
 use core::mem::size_of;
 
-#[cfg(test)]
-use crate::math::{floor_f32, floor_half_sum_f32, mul_add};
+use crate::measures::Dimensions;
 use crate::{EncodeError, EncodeResult};
 use j2k_codec_math::dwt;
 
@@ -21,11 +18,11 @@ mod packed;
 pub(crate) use lifting::{packed_dwt_scratch_len, packed_rgb8_dwt_scratch_len};
 pub(crate) use packed::{
     try_forward_dwt_packed_f32, try_forward_dwt_packed_f32_from_gray,
-    try_forward_dwt_packed_f32_from_rgb8, try_forward_dwt_packed_i64, PackedDwtGeometry,
-    PackedSubbandRect, PackedSubbandView,
+    try_forward_dwt_packed_f32_from_rgb8, try_forward_dwt_packed_i64, BufferRectangle,
+    PackedDwtGeometry, PackedSubbandView,
 };
 
-/// 9-7 filter lifting coefficients (Table F.4 in ITU-T T.800).
+/// Lifting steps of the 9/7 wavelet (T.800 Table F.4).
 const ALPHA: f32 = dwt::DWT97_ALPHA_F32;
 const BETA: f32 = dwt::DWT97_BETA_F32;
 const GAMMA: f32 = dwt::DWT97_GAMMA_F32;
@@ -35,7 +32,7 @@ const INV_KAPPA: f32 = dwt::DWT97_INV_KAPPA_F32;
 
 fn try_extract_rect<T: Copy>(
     buffer: &[T],
-    rect: PackedSubbandRect,
+    rect: BufferRectangle,
     what: &'static str,
 ) -> EncodeResult<Vec<T>> {
     let view = PackedSubbandView::try_new(buffer, rect)?;
@@ -70,42 +67,38 @@ fn try_extract_rect<T: Copy>(
     Ok(values)
 }
 
-/// Result of the forward DWT: wavelet coefficients organized by subbands.
+/// The sub-bands of a forward transformation in separate buffers.
 #[derive(Debug)]
-pub(crate) struct DwtDecomposition {
-    /// LL subband coefficients (from the lowest decomposition level).
+pub(crate) struct SeparateSubBands {
+    /// What the last level left as its LL sub-band.
     pub(crate) ll: Vec<f32>,
-    pub(crate) ll_width: u32,
-    pub(crate) ll_height: u32,
-    /// Each level contains (HL, LH, HH) subbands.
-    pub(crate) levels: Vec<DwtLevel>,
+    pub(crate) ll_size: Dimensions,
+    /// The other three sub-bands of each level.
+    pub(crate) levels: Vec<SeparateLevel>,
 }
 
+/// One decomposition level of [`SeparateSubBands`].
 #[derive(Debug)]
-pub(crate) struct DwtLevel {
+pub(crate) struct SeparateLevel {
     pub(crate) hl: Vec<f32>,
     pub(crate) lh: Vec<f32>,
     pub(crate) hh: Vec<f32>,
-    /// Dimensions of the low-pass subband at this level.
-    pub(crate) low_width: u32,
-    pub(crate) low_height: u32,
-    /// Dimensions of the high-pass subband at this level.
-    pub(crate) high_width: u32,
-    pub(crate) high_height: u32,
+    /// Columns and rows of the low-pass part.
+    pub(crate) low: Dimensions,
+    /// Columns and rows of the high-pass part.
+    pub(crate) high: Dimensions,
 }
 
-/// Perform multi-level forward DWT on the given image samples.
-///
-/// `samples` are in row-major order, `width × height`.
-/// `num_levels` is the number of decomposition levels (typically 5).
-/// `reversible` selects 5-3 (true) or 9-7 (false) filter.
+/// Transform a component of `width` x `height` samples, stored row by row, with
+/// `num_levels` levels of the 5/3 wavelet if `reversible`, and else of the 9/7
+/// wavelet.
 pub(crate) fn try_forward_dwt(
     samples: &[f32],
     width: u32,
     height: u32,
     num_levels: u8,
     reversible: bool,
-) -> EncodeResult<DwtDecomposition> {
+) -> EncodeResult<SeparateSubBands> {
     packed::validate_packed_dwt_plane(samples.len(), width, height)?;
 
     // Legacy decomposed output uses the same packed transform core as the
@@ -154,12 +147,11 @@ pub(crate) fn try_forward_dwt(
     drop(line_buf);
 
     let level_count = usize::from(geometry.num_levels());
-    let level_bytes =
-        level_count
-            .checked_mul(size_of::<DwtLevel>())
-            .ok_or(EncodeError::ArithmeticOverflow {
-                what: "forward DWT level owner bytes",
-            })?;
+    let level_bytes = level_count.checked_mul(size_of::<SeparateLevel>()).ok_or(
+        EncodeError::ArithmeticOverflow {
+            what: "forward DWT level owner bytes",
+        },
+    )?;
     let mut levels = Vec::new();
     levels
         .try_reserve_exact(level_count)
@@ -169,23 +161,29 @@ pub(crate) fn try_forward_dwt(
         })?;
     for resolution_index in 0..geometry.num_levels() {
         let rects = geometry.level(resolution_index)?;
-        levels.push(DwtLevel {
+        levels.push(SeparateLevel {
             hl: try_extract_rect(&buffer, rects.hl, "forward DWT HL coefficients")?,
             lh: try_extract_rect(&buffer, rects.lh, "forward DWT LH coefficients")?,
             hh: try_extract_rect(&buffer, rects.hh, "forward DWT HH coefficients")?,
-            low_width: rects.low_width,
-            low_height: rects.low_height,
-            high_width: rects.high_width,
-            high_height: rects.high_height,
+            low: Dimensions {
+                width: rects.low.width,
+                height: rects.low.height,
+            },
+            high: Dimensions {
+                width: rects.high.width,
+                height: rects.high.height,
+            },
         });
     }
 
     let ll = geometry.ll()?;
 
-    Ok(DwtDecomposition {
+    Ok(SeparateSubBands {
         ll: try_extract_rect(&buffer, ll, "forward DWT LL coefficients")?,
-        ll_width: shape.ll_width,
-        ll_height: shape.ll_height,
+        ll_size: Dimensions {
+            width: shape.ll_size.width,
+            height: shape.ll_size.height,
+        },
         levels,
     })
 }
@@ -195,286 +193,94 @@ pub(crate) fn forward_dwt(
     samples: &[f32],
     width: u32,
     height: u32,
-    num_levels: u8,
+    level_count: u8,
     reversible: bool,
-) -> DwtDecomposition {
-    try_forward_dwt(samples, width, height, num_levels, reversible)
+) -> SeparateSubBands {
+    try_forward_dwt(samples, width, height, level_count, reversible)
         .expect("test forward DWT geometry and allocation")
 }
 
-/// Forward 5-3 reversible lifting, computed on `f32` samples.
-///
-/// Equations F-2 and F-3 from ITU-T T.800:
-///   d(n) = x(2n+1) - floor((x(2n) + x(2n+2)) / 2)
-///   s(n) = x(2n)   + floor((d(n-1) + d(n)) / 4 + 0.5)
-///
-/// Applied in-place: even indices are low-pass, odd indices are high-pass.
+/// The forward filters of T.800 F.4.8 one sample at a time, as the reference
+/// for the packed transform. `odd_origin` says that the first sample is at an
+/// odd coordinate, which makes it high-pass.
 #[cfg(test)]
-fn forward_lift_53_phase(data: &mut [f32], odd_origin: bool) {
-    if !odd_origin {
-        forward_lift_53(data);
-        return;
-    }
-    if data.len() == 1 {
-        // T.800 F.4.6: a singleton at an odd absolute coordinate is high-pass.
-        data[0] *= 2.0;
-        return;
-    }
-    // T.800 F-9/F-10 with symmetric extension (F.4.7). At an odd origin,
-    // local even indices are high-pass and local odd indices are low-pass.
-    for i in (0..data.len()).step_by(2) {
-        let (left, right) = lifting_neighbors(data, i);
-        data[i] -= floor_half_sum_f32(left, right);
-    }
-    for i in (1..data.len()).step_by(2) {
-        let (left, right) = lifting_neighbors(data, i);
-        data[i] += floor_f32((left + right) * 0.25 + 0.5);
-    }
-}
+mod reference {
+    use super::{ALPHA, BETA, DELTA, GAMMA, INV_KAPPA, KAPPA};
+    use crate::math::{floor_f32, mul_add};
 
-fn forward_lift_53_i64_phase(data: &mut [i64], odd_origin: bool) {
-    if !odd_origin {
-        forward_lift_53_i64(data);
-        return;
-    }
-    if data.len() == 1 {
-        data[0] *= 2;
-        return;
-    }
-    for i in (0..data.len()).step_by(2) {
-        let (left, right) = lifting_neighbors(data, i);
-        data[i] -= (left + right).div_euclid(2);
-    }
-    for i in (1..data.len()).step_by(2) {
-        let (left, right) = lifting_neighbors(data, i);
-        data[i] += (left + right + 2).div_euclid(4);
-    }
-}
-
-#[cfg(test)]
-fn forward_lift_97_phase(data: &mut [f32], odd_origin: bool) {
-    if !odd_origin {
-        forward_lift_97(data);
-        return;
-    }
-    if data.len() == 1 {
-        data[0] *= 2.0;
-        return;
-    }
-    // T.800 F-11: four lifting steps, followed by high/low normalization.
-    for (first, coefficient) in [(0, ALPHA), (1, BETA), (0, GAMMA), (1, DELTA)] {
-        for i in (first..data.len()).step_by(2) {
-            let (left, right) = lifting_neighbors(data, i);
-            data[i] = mul_add(coefficient, left + right, data[i]);
+    /// Change every second sample, starting with `first`, by what its two
+    /// neighbors give; the line is mirrored at its ends (F.4.7).
+    fn lift(line: &mut [f32], first: usize, change: impl Fn(f32, f32) -> f32) {
+        let last = line.len() - 1;
+        for at in (first..=last).step_by(2) {
+            let before = if at == 0 { 1 } else { at - 1 };
+            let after = if at == last { last - 1 } else { at + 1 };
+            line[at] = change(line[at], line[before] + line[after]);
         }
     }
-    for (i, value) in data.iter_mut().enumerate() {
-        *value *= if i % 2 == 0 { KAPPA } else { INV_KAPPA };
-    }
-}
 
-fn lifting_neighbors<T: Copy>(data: &[T], index: usize) -> (T, T) {
-    (
-        data[if index == 0 { 1 } else { index - 1 }],
-        data[if index + 1 == data.len() {
-            index - 1
-        } else {
-            index + 1
-        }],
-    )
-}
-
-#[cfg(test)]
-fn forward_lift_53(data: &mut [f32]) {
-    let n = data.len();
-    if n < 2 {
-        return;
+    pub(super) fn forward_53(line: &mut [f32], odd_origin: bool) {
+        if line.len() < 2 {
+            line.iter_mut()
+                .filter(|_| odd_origin)
+                .for_each(|x| *x *= 2.0);
+            return;
+        }
+        let high = usize::from(!odd_origin);
+        lift(line, high, |x, sum| x - floor_f32(sum * 0.5));
+        lift(line, 1 - high, |x, sum| x + floor_f32(sum * 0.25 + 0.5));
     }
 
-    if n.is_multiple_of(2) {
-        forward_lift_53_even(data);
-        return;
-    }
-
-    // Step 1: Predict (high-pass) — update odd samples
-    // d(i) = x(2i+1) - floor((x(2i) + x(2i+2)) / 2)
-    let last_even = if n.is_multiple_of(2) { n - 2 } else { n - 1 };
-    for i in (1..n).step_by(2) {
-        let left = data[i - 1];
-        let right = if i + 1 < n {
-            data[i + 1]
-        } else {
-            data[last_even]
-        };
-        data[i] -= floor_half_sum_f32(left, right);
-    }
-
-    // Step 2: Update (low-pass) — update even samples
-    // s(i) = x(2i) + floor((d(i-1) + d(i)) / 4 + 0.5)
-    for i in (0..n).step_by(2) {
-        let left = if i > 0 { data[i - 1] } else { data[1] };
-        let right = if i + 1 < n { data[i + 1] } else { left };
-        data[i] += floor_f32((left + right) * 0.25 + 0.5);
-    }
-}
-
-fn forward_lift_53_i64(data: &mut [i64]) {
-    let n = data.len();
-    if n < 2 {
-        return;
-    }
-
-    if n.is_multiple_of(2) {
-        forward_lift_53_even_i64(data);
-        return;
-    }
-
-    let last_even = if n.is_multiple_of(2) { n - 2 } else { n - 1 };
-    for i in (1..n).step_by(2) {
-        let left = data[i - 1];
-        let right = if i + 1 < n {
-            data[i + 1]
-        } else {
-            data[last_even]
-        };
-        data[i] -= floor_div2_i64(left + right);
-    }
-
-    for i in (0..n).step_by(2) {
-        let left = if i > 0 { data[i - 1] } else { data[1] };
-        let right = if i + 1 < n { data[i + 1] } else { left };
-        data[i] += floor_div4_plus_half_i64(left + right);
-    }
-}
-
-#[cfg(test)]
-fn forward_lift_53_even(data: &mut [f32]) {
-    let n = data.len();
-    debug_assert!(n >= 2);
-    debug_assert!(n.is_multiple_of(2));
-
-    for i in (1..n - 1).step_by(2) {
-        data[i] -= floor_half_sum_f32(data[i - 1], data[i + 1]);
-    }
-    data[n - 1] -= floor_f32(data[n - 2]);
-
-    data[0] += floor_f32(data[1] * 0.5 + 0.5);
-    for i in (2..n).step_by(2) {
-        data[i] += floor_f32((data[i - 1] + data[i + 1]) * 0.25 + 0.5);
-    }
-}
-
-fn forward_lift_53_even_i64(data: &mut [i64]) {
-    let n = data.len();
-    debug_assert!(n >= 2);
-    debug_assert!(n.is_multiple_of(2));
-
-    for i in (1..n - 1).step_by(2) {
-        data[i] -= floor_div2_i64(data[i - 1] + data[i + 1]);
-    }
-    data[n - 1] -= data[n - 2];
-
-    data[0] += floor_div2_plus_half_i64(data[1]);
-    for i in (2..n).step_by(2) {
-        data[i] += floor_div4_plus_half_i64(data[i - 1] + data[i + 1]);
-    }
-}
-
-fn floor_div2_i64(value: i64) -> i64 {
-    value.div_euclid(2)
-}
-
-fn floor_div2_plus_half_i64(value: i64) -> i64 {
-    (value + 1).div_euclid(2)
-}
-
-fn floor_div4_plus_half_i64(value: i64) -> i64 {
-    (value + 2).div_euclid(4)
-}
-
-/// Forward 9-7 irreversible lifting (floating-point).
-///
-/// The forward transform applies the lifting steps in the order that is
-/// the reverse of the inverse DWT in idwt.rs.
-///
-/// Forward lifting steps:
-///   1. d(n) += α * (s(n) + s(n+1))     (predict high from low neighbors)
-///   2. s(n) += β * (d(n-1) + d(n))     (update low from high neighbors)
-///   3. d(n) += γ * (s(n) + s(n+1))     (second predict)
-///   4. s(n) += δ * (d(n-1) + d(n))     (second update)
-///   5. s(n) *= 1/κ                       (scale low-pass)
-///   6. d(n) *= κ                         (scale high-pass)
-#[cfg(test)]
-fn forward_lift_97(data: &mut [f32]) {
-    let n = data.len();
-    if n < 2 {
-        return;
-    }
-
-    let last_even = if n.is_multiple_of(2) { n - 2 } else { n - 1 };
-
-    // Step 1: α predict on odd (high-pass) samples
-    for i in (1..n).step_by(2) {
-        let left = data[i - 1];
-        let right = if i + 1 < n {
-            data[i + 1]
-        } else {
-            data[last_even]
-        };
-        data[i] = mul_add(ALPHA, left + right, data[i]);
-    }
-
-    // Step 2: β update on even (low-pass) samples
-    for i in (0..n).step_by(2) {
-        let left = if i > 0 { data[i - 1] } else { data[1] };
-        let right = if i + 1 < n { data[i + 1] } else { left };
-        data[i] = mul_add(BETA, left + right, data[i]);
-    }
-
-    // Step 3: γ predict on odd samples
-    for i in (1..n).step_by(2) {
-        let left = data[i - 1];
-        let right = if i + 1 < n {
-            data[i + 1]
-        } else {
-            data[last_even]
-        };
-        data[i] = mul_add(GAMMA, left + right, data[i]);
-    }
-
-    // Step 4: δ update on even samples
-    for i in (0..n).step_by(2) {
-        let left = if i > 0 { data[i - 1] } else { data[1] };
-        let right = if i + 1 < n { data[i + 1] } else { left };
-        data[i] = mul_add(DELTA, left + right, data[i]);
-    }
-
-    // Step 5 & 6: Scale
-    for i in (0..n).step_by(2) {
-        data[i] *= INV_KAPPA;
-    }
-    for i in (1..n).step_by(2) {
-        data[i] *= KAPPA;
+    pub(super) fn forward_97(line: &mut [f32], odd_origin: bool) {
+        if line.len() < 2 {
+            line.iter_mut()
+                .filter(|_| odd_origin)
+                .for_each(|x| *x *= 2.0);
+            return;
+        }
+        let high = usize::from(!odd_origin);
+        for (first, factor) in [
+            (high, ALPHA),
+            (1 - high, BETA),
+            (high, GAMMA),
+            (1 - high, DELTA),
+        ] {
+            lift(line, first, |x, sum| mul_add(factor, sum, x));
+        }
+        for (at, x) in line.iter_mut().enumerate() {
+            *x *= if at % 2 == high { KAPPA } else { INV_KAPPA };
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::reference::{forward_53, forward_97};
     use super::*;
+    use crate::j2c::transform::{forward_line_53, inverse_line_53, inverse_line_97, Parity};
+    use crate::math::{dispatch, Level};
 
-    fn approx_eq_slice(a: &[f32], b: &[f32], eps: f32) -> bool {
-        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < eps)
+    fn assert_close(samples: &[f32], expected: &[f32], tolerance: f32, what: &str) {
+        assert_eq!(samples.len(), expected.len(), "{what}");
+        for (index, (sample, expected)) in samples.iter().zip(expected).enumerate() {
+            let difference = (sample - expected).abs();
+            assert!(
+                difference < tolerance,
+                "{what}: {sample} at {index}, not {expected}"
+            );
+        }
     }
 
     #[test]
-    fn test_forward_53_basic() {
-        // Simple 4-element signal
-        let mut data = vec![10.0, 20.0, 30.0, 40.0];
-        forward_lift_53(&mut data);
-
-        // After forward transform, reconstruct with inverse and check
-        inverse_lift_53(&mut data);
-        assert!(approx_eq_slice(&data, &[10.0, 20.0, 30.0, 40.0], 0.001));
+    fn inverse_line_53_undoes_the_forward_line() {
+        let samples = [10.0, 20.0, 30.0, 40.0, -7.0, 255.0, 0.0];
+        for len in 2..=samples.len() {
+            let mut line = samples[..len].to_vec();
+            forward_53(&mut line, false);
+            assert_ne!(line, samples[..len]);
+            dispatch!(Level::new(), simd => inverse_line_53(simd, Parity::Even, &mut line));
+            assert_eq!(line, samples[..len]);
+        }
     }
 
     #[test]
@@ -490,8 +296,10 @@ mod tests {
         ];
         let mut data = original.clone();
 
-        forward_lift_53_i64(&mut data);
-        inverse_lift_53_i64(&mut data);
+        dispatch!(Level::new(), simd => {
+            forward_line_53(simd, Parity::Even, &mut data);
+            inverse_line_53(simd, Parity::Even, &mut data);
+        });
 
         assert_eq!(data, original);
     }
@@ -542,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn forward_53_even_fast_path_matches_reference_for_common_tile_widths() {
+    fn forward_53_kernel_matches_reference_for_common_tile_widths() {
         for len in [2usize, 4, 8, 64, 512] {
             let mut expected = (0..len)
                 .map(|idx| {
@@ -554,8 +362,10 @@ mod tests {
                 .collect::<Vec<_>>();
             let mut actual = expected.clone();
 
-            forward_lift_53_reference(&mut expected);
-            forward_lift_53_even(&mut actual);
+            forward_53(&mut expected, false);
+            dispatch!(Level::new(), simd => {
+                forward_line_53(simd, Parity::Even, &mut actual);
+            });
 
             assert_eq!(actual, expected, "len={len}");
         }
@@ -574,12 +384,16 @@ mod tests {
                 .collect();
             let mut data = original.clone();
 
-            forward_lift_97(&mut data);
-            crate::j2c::idwt::test_irreversible_filter_97i(&mut data, len, 0);
+            forward_97(&mut data, false);
+            dispatch!(Level::new(), simd => {
+                inverse_line_97(simd, Parity::Even, &mut data, INV_KAPPA);
+            });
 
-            assert!(
-                approx_eq_slice(&data, &original, 0.01),
-                "len={len} data={data:?} original={original:?}"
+            assert_close(
+                &data,
+                &original,
+                0.01,
+                &format!("length {}", original.len()),
             );
         }
     }
@@ -589,7 +403,7 @@ mod tests {
         for len in [2usize, 3, 8, 9, 64, 65] {
             let mut data = vec![50.0; len];
 
-            forward_lift_97(&mut data);
+            forward_97(&mut data, false);
 
             for &low in data.iter().step_by(2) {
                 assert!((low - 50.0).abs() < 0.001, "len={len} data={data:?}");
@@ -604,7 +418,7 @@ mod tests {
     fn forward_lift_97_uses_target_independent_fused_rounding() {
         let mut data = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
 
-        forward_lift_97(&mut data);
+        forward_97(&mut data, false);
 
         assert_eq!(
             data.iter().map(|value| value.to_bits()).collect::<Vec<_>>(),
@@ -622,109 +436,30 @@ mod tests {
     }
 
     #[test]
-    fn test_forward_dwt_53_single_level() {
-        // 4×4 image
-        let samples: Vec<f32> = (0..16)
-            .map(|x| f32::from(u8::try_from(x).expect("test sample fits u8")))
-            .collect();
-        let decomp = forward_dwt(&samples, 4, 4, 1, true);
-        assert_eq!(decomp.ll_width, 2);
-        assert_eq!(decomp.ll_height, 2);
-        assert_eq!(decomp.levels.len(), 1);
-    }
-
-    #[test]
-    fn test_forward_dwt_97_multi_level() {
-        let samples: Vec<f32> = (0..64)
-            .map(|x| f32::from(u8::try_from(x).expect("test sample fits u8")))
-            .collect();
-        let decomp = forward_dwt(&samples, 8, 8, 3, false);
-        assert_eq!(decomp.levels.len(), 3);
-        // After 3 levels of 8×8: 4×4 → 2×2 → 1×1
-        assert_eq!(decomp.ll_width, 1);
-        assert_eq!(decomp.ll_height, 1);
-    }
-
-    #[test]
-    fn test_odd_dimensions() {
-        let samples: Vec<f32> = (0..15)
-            .map(|x| f32::from(u8::try_from(x).expect("test sample fits u8")))
-            .collect();
-        let decomp = forward_dwt(&samples, 5, 3, 1, true);
-        assert_eq!(decomp.ll_width, 3);
-        assert_eq!(decomp.ll_height, 2);
-        assert_eq!(decomp.levels[0].high_width, 2);
-        assert_eq!(decomp.levels[0].high_height, 1);
-    }
-
-    // Inverse lifting functions for round-trip testing
-    fn inverse_lift_53(data: &mut [f32]) {
-        let n = data.len();
-        if n < 2 {
-            return;
-        }
-        // Undo update
-        for i in (0..n).step_by(2) {
-            let left = if i > 0 { data[i - 1] } else { data[1] };
-            let right = if i + 1 < n { data[i + 1] } else { left };
-            data[i] -= ((left + right) * 0.25 + 0.5).floor();
-        }
-        // Undo predict
-        let last_even = if n.is_multiple_of(2) { n - 2 } else { n - 1 };
-        for i in (1..n).step_by(2) {
-            let left = data[i - 1];
-            let right = if i + 1 < n {
-                data[i + 1]
-            } else {
-                data[last_even]
-            };
-            data[i] += f32::midpoint(left, right).floor();
-        }
-    }
-
-    fn inverse_lift_53_i64(data: &mut [i64]) {
-        let n = data.len();
-        if n < 2 {
-            return;
-        }
-        for i in (0..n).step_by(2) {
-            let left = if i > 0 { data[i - 1] } else { data[1] };
-            let right = if i + 1 < n { data[i + 1] } else { left };
-            data[i] -= floor_div4_plus_half_i64(left + right);
-        }
-        let last_even = if n.is_multiple_of(2) { n - 2 } else { n - 1 };
-        for i in (1..n).step_by(2) {
-            let left = data[i - 1];
-            let right = if i + 1 < n {
-                data[i + 1]
-            } else {
-                data[last_even]
-            };
-            data[i] += floor_div2_i64(left + right);
-        }
-    }
-
-    fn forward_lift_53_reference(data: &mut [f32]) {
-        let n = data.len();
-        if n < 2 {
-            return;
-        }
-
-        let last_even = if n.is_multiple_of(2) { n - 2 } else { n - 1 };
-        for i in (1..n).step_by(2) {
-            let left = data[i - 1];
-            let right = if i + 1 < n {
-                data[i + 1]
-            } else {
-                data[last_even]
-            };
-            data[i] -= f32::midpoint(left, right).floor();
-        }
-
-        for i in (0..n).step_by(2) {
-            let left = if i > 0 { data[i - 1] } else { data[1] };
-            let right = if i + 1 < n { data[i + 1] } else { left };
-            data[i] += ((left + right) * 0.25 + 0.5).floor();
+    fn each_level_halves_the_low_pass_and_rounds_up() {
+        for (width, height, levels, reversible) in [
+            (4, 4, 1, true),
+            (8, 8, 3, false),
+            (5, 3, 1, true),
+            (13, 6, 3, true),
+            (1, 9, 2, false),
+        ] {
+            let samples: Vec<f32> = (0..width * height)
+                .map(|x| f32::from(u8::try_from(x).expect("few samples")))
+                .collect();
+            let result = forward_dwt(&samples, width, height, levels, reversible);
+            assert_eq!(result.levels.len(), usize::from(levels));
+            let (mut low, mut len) = ((width, height), samples.len());
+            // The finest level is the last one.
+            for level in result.levels.iter().rev() {
+                let high = (low.0 / 2, low.1 / 2);
+                low = (low.0.div_ceil(2), low.1.div_ceil(2));
+                assert_eq!((level.low.width, level.low.height), low);
+                assert_eq!((level.high.width, level.high.height), high);
+                len -= level.hl.len() + level.lh.len() + level.hh.len();
+            }
+            assert_eq!((result.ll_size.width, result.ll_size.height), low);
+            assert_eq!(result.ll.len(), len, "the sub-bands have all samples");
         }
     }
 }

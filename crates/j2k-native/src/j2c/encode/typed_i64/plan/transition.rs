@@ -8,7 +8,8 @@ use super::{TypedI64ExecutionPlan, TypedI64ExecutionRequest, TypedI64HighBitPlan
 use crate::j2c::encode::allocation::{
     checked_add_bytes, checked_element_bytes, host_allocation_failed,
 };
-use crate::j2c::encode::{BlockCodingMode, EncodeParams, NativeEncodePipelineResult};
+use crate::j2c::encode::{CodestreamHeaderValues, NativeEncodePipelineResult};
+use crate::measures::{BlockCoder, Dimensions, SampleFormat, SizeExponents};
 
 impl TypedI64HighBitPlan {
     pub(in crate::j2c::encode::typed_i64) fn try_into_execution(
@@ -55,7 +56,7 @@ impl TypedI64HighBitPlan {
             num_levels,
             max_bit_depth,
             guard_bits,
-            quant_params,
+            step_sizes: quant_params,
             component_step_sizes,
             component_sample_info,
             component_quantization_step_sizes,
@@ -64,42 +65,43 @@ impl TypedI64HighBitPlan {
             cb_width,
             cb_height,
         } = self;
-        let params = EncodeParams {
-            width: dimensions.0,
-            height: dimensions.1,
-            tile_width: tile_dimensions.0,
-            tile_height: tile_dimensions.1,
-            num_components,
-            bit_depth: max_bit_depth,
-            signed: component_sample_info.iter().all(|info| info.signed),
-            component_sample_info,
-            component_quantization_step_sizes,
-            num_decomposition_levels: num_levels,
+        let header_values = CodestreamHeaderValues {
+            image_size: Dimensions {
+                width: dimensions.0,
+                height: dimensions.1,
+            },
+            tile_size: Dimensions {
+                width: tile_dimensions.0,
+                height: tile_dimensions.1,
+            },
+            component_count: num_components,
+            sample_format: SampleFormat {
+                bits: max_bit_depth,
+                signed: component_sample_info.iter().all(|info| info.signed),
+            },
+            component_formats: component_sample_info,
+            step_sizes: component_quantization_step_sizes,
+            decomposition_levels: num_levels,
             reversible: true,
-            code_block_width_exp: options.code_block_width_exp,
-            code_block_height_exp: options.code_block_height_exp,
-            num_layers: options.num_layers,
-            use_mct: false,
+            block_exponent_offsets: SizeExponents {
+                width: options.code_block_width_exp,
+                height: options.code_block_height_exp,
+            },
+            layer_count: options.num_layers,
+            multiple_component_transformation: false,
             guard_bits,
-            block_coding_mode,
-            required_ht_magnitude_bound: None,
+            block_coder: block_coding_mode,
+            ht_magnitude_bound: None,
             progression_order: options.progression_order,
-            write_tlm: options.write_tlm,
-            write_plt: options.write_plt,
-            write_plm: options.write_plm,
-            write_ppm: options.write_ppm,
-            write_ppt: options.write_ppt,
-            write_sop: options.write_sop,
-            write_eph: options.write_eph,
-            terminate_coding_passes: block_coding_mode == BlockCodingMode::Classic
-                && options.num_layers > 1,
-            component_sampling,
-            roi_component_shifts,
+            markers: options.optional_markers(),
+            terminate_every_pass: block_coding_mode == BlockCoder::Part1 && options.num_layers > 1,
+            sample_separations: component_sampling,
+            roi_shifts: roi_component_shifts,
             precinct_exponents,
         };
         let execution = TypedI64ExecutionPlan {
-            params,
-            quant_params,
+            params: header_values,
+            step_sizes: quant_params,
             component_step_sizes,
             cb_width,
             cb_height,

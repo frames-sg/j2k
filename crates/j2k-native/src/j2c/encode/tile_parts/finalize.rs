@@ -22,9 +22,9 @@ struct BorrowedTilePartRange {
 /// Finalize one packetized tile without cloning its payload, packet lengths,
 /// or separated headers into temporary owned tile parts.
 pub(in crate::j2c::encode) fn write_single_tile_packetized_codestream_for_session(
-    params: &codestream_write::EncodeParams,
-    packetized_tile: &packet_encode::PacketizedTileData,
-    quant_params: &[(u16, u16)],
+    params: &codestream_write::CodestreamHeaderValues,
+    packetized_tile: &packet_encode::WrittenTilePackets,
+    step_sizes: &[(u16, u16)],
     tile_part_packet_limit: Option<u16>,
     retained_phase_bytes: usize,
     session: &NativeEncodeSession<'_>,
@@ -37,12 +37,12 @@ pub(in crate::j2c::encode) fn write_single_tile_packetized_codestream_for_sessio
         "single-tile codestream retained owners",
     )?;
     if tile_part_packet_limit.is_none()
-        && !(params.write_plt || params.write_plm || params.write_ppm || params.write_ppt)
+        && !(params.markers.plt || params.markers.plm || params.markers.ppm || params.markers.ppt)
     {
         let accounted = codestream_write::write_codestream_accounted_with_peak_check(
             params,
-            &packetized_tile.data,
-            quant_params,
+            &packetized_tile.bytes,
+            step_sizes,
             |writer_peak_bytes| {
                 session
                     .checked_phase(
@@ -66,7 +66,7 @@ pub(in crate::j2c::encode) fn write_single_tile_packetized_codestream_for_sessio
     write_split_tile_codestream(
         params,
         packetized_tile,
-        quant_params,
+        step_sizes,
         tile_part_packet_limit,
         base_bytes,
         session,
@@ -74,17 +74,17 @@ pub(in crate::j2c::encode) fn write_single_tile_packetized_codestream_for_sessio
 }
 
 fn write_split_tile_codestream(
-    params: &codestream_write::EncodeParams,
-    packetized_tile: &packet_encode::PacketizedTileData,
-    quant_params: &[(u16, u16)],
+    params: &codestream_write::CodestreamHeaderValues,
+    packetized_tile: &packet_encode::WrittenTilePackets,
+    step_sizes: &[(u16, u16)],
     tile_part_packet_limit: Option<u16>,
     base_bytes: usize,
     session: &NativeEncodeSession<'_>,
 ) -> NativeEncodePipelineResult<Vec<u8>> {
     let ranges = borrowed_tile_part_ranges(
-        packetized_tile.data.len(),
+        packetized_tile.bytes.len(),
         &packetized_tile.packet_lengths,
-        packetized_tile.packet_headers.len(),
+        packetized_tile.separate_headers.len(),
         tile_part_packet_limit,
         base_bytes,
         session,
@@ -108,7 +108,7 @@ fn write_split_tile_codestream(
     let accounted = codestream_write::write_codestream_tiles_accounted_with_peak_check(
         params,
         &tile_parts,
-        quant_params,
+        step_sizes,
         |writer_peak_bytes| {
             session
                 .checked_phase(
@@ -131,7 +131,7 @@ fn write_split_tile_codestream(
 }
 
 fn build_tile_part_views<'a>(
-    packetized_tile: &'a packet_encode::PacketizedTileData,
+    packetized_tile: &'a packet_encode::WrittenTilePackets,
     ranges: &[BorrowedTilePartRange],
     base_with_ranges: usize,
     session: &NativeEncodeSession<'_>,
@@ -153,16 +153,16 @@ fn build_tile_part_views<'a>(
         host_allocation_failed("single-tile codestream part views", requested_bytes)
     })?;
     for range in ranges {
-        let packet_headers = if packetized_tile.packet_headers.is_empty() {
+        let packet_headers = if packetized_tile.separate_headers.is_empty() {
             &[]
         } else {
-            &packetized_tile.packet_headers[range.packets.clone()]
+            &packetized_tile.separate_headers[range.packets.clone()]
         };
         tile_parts.push(codestream_write::TilePartData {
             tile_index: 0,
             tile_part_index: range.tile_part_index,
             num_tile_parts: range.num_tile_parts,
-            data: &packetized_tile.data[range.data.clone()],
+            data: &packetized_tile.bytes[range.data.clone()],
             packet_lengths: &packetized_tile.packet_lengths[range.packets.clone()],
             packet_headers,
         });

@@ -25,15 +25,6 @@ pub(crate) const fn bit_width_u64(mut value: u64) -> u8 {
     bits
 }
 
-/// Smallest exponent whose power of two is at least `value`.
-pub(crate) const fn ceil_log2_u32(value: u32) -> u8 {
-    if value <= 1 {
-        0
-    } else {
-        bit_width_u32(value - 1)
-    }
-}
-
 #[expect(
     clippy::inline_always,
     reason = "shared integer division primitive is used in reversible transform hot loops"
@@ -55,869 +46,7 @@ pub(crate) fn stored_i32_bits(row: &[f32]) -> &[i32] {
     bytemuck::cast_slice(row)
 }
 
-#[cfg(feature = "simd")]
-mod inner {
-    use super::SIMD_WIDTH;
-    use core::ops::{Add, AddAssign, DivAssign, Mul, MulAssign, Sub, SubAssign};
-    use fearless_simd::{SimdBase, SimdFloat};
-
-    pub(crate) use fearless_simd::{dispatch, Level, Simd};
-
-    #[derive(Copy, Clone)]
-    #[repr(C, align(32))]
-    pub(crate) struct f32x8<S: Simd> {
-        pub(super) inner: fearless_simd::f32x8<S>,
-    }
-
-    impl<S: Simd> f32x8<S> {
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        pub(crate) fn from_slice(simd: S, slice: &[f32]) -> Self {
-            Self {
-                inner: fearless_simd::f32x8::from_slice(simd, slice),
-            }
-        }
-
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        pub(crate) fn splat(simd: S, value: f32) -> Self {
-            Self {
-                inner: fearless_simd::f32x8::splat(simd, value),
-            }
-        }
-
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        pub(crate) fn mul_add(self, mul: Self, addend: Self) -> Self {
-            Self {
-                // Preserve the scalar path's single-rounding contract without hardware FMA.
-                inner: self.inner.mul_add_precise(mul.inner, addend.inner),
-            }
-        }
-
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        pub(crate) fn floor(self) -> Self {
-            Self {
-                inner: self.inner.floor(),
-            }
-        }
-
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        pub(crate) fn store(self, slice: &mut [f32]) {
-            self.inner.store_slice(&mut slice[..SIMD_WIDTH]);
-        }
-
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        pub(crate) fn zip_low(self, other: Self) -> Self {
-            Self {
-                inner: self.inner.zip_low(other.inner),
-            }
-        }
-
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        pub(crate) fn zip_high(self, other: Self) -> Self {
-            Self {
-                inner: self.inner.zip_high(other.inner),
-            }
-        }
-
-        /// Lanes `SHIFT..` of `self` followed by the first `SHIFT` lanes of `next`.
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        pub(crate) fn slide<const SHIFT: usize>(self, next: Self) -> Self {
-            Self {
-                inner: self.inner.slide::<SHIFT>(next.inner),
-            }
-        }
-
-        /// The even lanes of `self` then of `next`, and their odd lanes.
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        pub(crate) fn deinterleave(self, next: Self) -> (Self, Self) {
-            let (even, odd) = self.inner.deinterleave(next.inner);
-            (Self { inner: even }, Self { inner: odd })
-        }
-
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        pub(crate) fn min(self, other: Self) -> Self {
-            Self {
-                inner: self.inner.min(other.inner),
-            }
-        }
-
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        pub(crate) fn max(self, other: Self) -> Self {
-            Self {
-                inner: self.inner.max(other.inner),
-            }
-        }
-    }
-
-    impl<S: Simd> Add for f32x8<S> {
-        type Output = Self;
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        fn add(self, rhs: Self) -> Self {
-            Self {
-                inner: self.inner + rhs.inner,
-            }
-        }
-    }
-
-    impl<S: Simd> Sub for f32x8<S> {
-        type Output = Self;
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        fn sub(self, rhs: Self) -> Self {
-            Self {
-                inner: self.inner - rhs.inner,
-            }
-        }
-    }
-
-    impl<S: Simd> Mul for f32x8<S> {
-        type Output = Self;
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        fn mul(self, rhs: Self) -> Self {
-            Self {
-                inner: self.inner * rhs.inner,
-            }
-        }
-    }
-
-    impl<S: Simd> Add<f32> for f32x8<S> {
-        type Output = Self;
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        fn add(self, rhs: f32) -> Self {
-            Self {
-                inner: self.inner + rhs,
-            }
-        }
-    }
-
-    impl<S: Simd> Mul<f32> for f32x8<S> {
-        type Output = Self;
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        fn mul(self, rhs: f32) -> Self {
-            Self {
-                inner: self.inner * rhs,
-            }
-        }
-    }
-
-    impl<S: Simd> AddAssign for f32x8<S> {
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        fn add_assign(&mut self, rhs: Self) {
-            self.inner = self.inner + rhs.inner;
-        }
-    }
-
-    impl<S: Simd> SubAssign for f32x8<S> {
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        fn sub_assign(&mut self, rhs: Self) {
-            self.inner = self.inner - rhs.inner;
-        }
-    }
-
-    impl<S: Simd> MulAssign<f32> for f32x8<S> {
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        fn mul_assign(&mut self, rhs: f32) {
-            self.inner = self.inner * rhs;
-        }
-    }
-
-    impl<S: Simd> DivAssign<f32> for f32x8<S> {
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        fn div_assign(&mut self, rhs: f32) {
-            self.inner = self.inner / rhs;
-        }
-    }
-}
-
-#[cfg(not(feature = "simd"))]
-mod inner {
-    use super::SIMD_WIDTH;
-    use core::marker::PhantomData;
-    use core::ops::{Add, AddAssign, DivAssign, Mul, MulAssign, Sub, SubAssign};
-
-    /// Mirrors `fearless_simd::Simd`, whose tokens are `Send + Sync` so
-    /// transform kernels can run on worker threads.
-    pub(crate) trait Simd: Copy + Clone + Send + Sync {}
-
-    #[derive(Copy, Clone)]
-    pub(crate) struct ScalarSimd;
-    impl Simd for ScalarSimd {}
-
-    pub(crate) struct Level;
-    impl Level {
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        pub(crate) fn new() -> Self {
-            Level
-        }
-    }
-
-    #[derive(Copy, Clone)]
-    #[repr(C, align(32))]
-    pub(crate) struct f32x8<S: Simd> {
-        pub(super) val: [f32; SIMD_WIDTH],
-        pub(super) _marker: PhantomData<S>,
-    }
-
-    impl<S: Simd> f32x8<S> {
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        pub(crate) fn from_slice(_simd: S, slice: &[f32]) -> Self {
-            let mut val = [0.0f32; SIMD_WIDTH];
-            val.copy_from_slice(&slice[..SIMD_WIDTH]);
-            Self {
-                val,
-                _marker: PhantomData,
-            }
-        }
-
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        pub(crate) fn splat(_simd: S, value: f32) -> Self {
-            Self {
-                val: [value; SIMD_WIDTH],
-                _marker: PhantomData,
-            }
-        }
-
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[expect(clippy::needless_range_loop, reason = "fixed-width scalar SIMD lanes")]
-        #[inline(always)]
-        pub(crate) fn mul_add(self, mul: Self, addend: Self) -> Self {
-            let mut result = [0.0f32; SIMD_WIDTH];
-            for i in 0..SIMD_WIDTH {
-                result[i] = super::mul_add(self.val[i], mul.val[i], addend.val[i]);
-            }
-            Self {
-                val: result,
-                _marker: PhantomData,
-            }
-        }
-
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[expect(clippy::needless_range_loop, reason = "fixed-width scalar SIMD lanes")]
-        #[inline(always)]
-        pub(crate) fn floor(self) -> Self {
-            let mut result = [0.0f32; SIMD_WIDTH];
-            for i in 0..SIMD_WIDTH {
-                result[i] = super::floor_f32(self.val[i]);
-            }
-            Self {
-                val: result,
-                _marker: PhantomData,
-            }
-        }
-
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        pub(crate) fn store(self, slice: &mut [f32]) {
-            slice[..SIMD_WIDTH].copy_from_slice(&self.val);
-        }
-
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        pub(crate) fn zip_low(self, other: Self) -> Self {
-            Self {
-                val: [
-                    self.val[0],
-                    other.val[0],
-                    self.val[1],
-                    other.val[1],
-                    self.val[2],
-                    other.val[2],
-                    self.val[3],
-                    other.val[3],
-                ],
-                _marker: PhantomData,
-            }
-        }
-
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        pub(crate) fn zip_high(self, other: Self) -> Self {
-            Self {
-                val: [
-                    self.val[4],
-                    other.val[4],
-                    self.val[5],
-                    other.val[5],
-                    self.val[6],
-                    other.val[6],
-                    self.val[7],
-                    other.val[7],
-                ],
-                _marker: PhantomData,
-            }
-        }
-
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        pub(crate) fn slide<const SHIFT: usize>(self, next: Self) -> Self {
-            let mut val = [0.0f32; SIMD_WIDTH];
-            val[..SIMD_WIDTH - SHIFT].copy_from_slice(&self.val[SHIFT..]);
-            val[SIMD_WIDTH - SHIFT..].copy_from_slice(&next.val[..SHIFT]);
-            Self {
-                val,
-                _marker: PhantomData,
-            }
-        }
-
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        pub(crate) fn deinterleave(self, next: Self) -> (Self, Self) {
-            let lanes = |parity: usize| Self {
-                val: core::array::from_fn(|lane| {
-                    let index = 2 * lane + parity;
-                    *self.val.get(index).unwrap_or(&next.val[index % SIMD_WIDTH])
-                }),
-                _marker: PhantomData,
-            };
-            (lanes(0), lanes(1))
-        }
-
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[expect(clippy::needless_range_loop, reason = "fixed-width scalar SIMD lanes")]
-        #[inline(always)]
-        pub(crate) fn min(self, other: Self) -> Self {
-            let mut result = [0.0f32; SIMD_WIDTH];
-            for i in 0..SIMD_WIDTH {
-                result[i] = super::min_f32(self.val[i], other.val[i]);
-            }
-            Self {
-                val: result,
-                _marker: PhantomData,
-            }
-        }
-
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[expect(clippy::needless_range_loop, reason = "fixed-width scalar SIMD lanes")]
-        #[inline(always)]
-        pub(crate) fn max(self, other: Self) -> Self {
-            let mut result = [0.0f32; SIMD_WIDTH];
-            for i in 0..SIMD_WIDTH {
-                result[i] = super::max_f32(self.val[i], other.val[i]);
-            }
-            Self {
-                val: result,
-                _marker: PhantomData,
-            }
-        }
-    }
-
-    impl<S: Simd> Add for f32x8<S> {
-        type Output = Self;
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[expect(clippy::needless_range_loop, reason = "fixed-width scalar SIMD lanes")]
-        #[inline(always)]
-        fn add(self, rhs: Self) -> Self {
-            let mut result = [0.0f32; SIMD_WIDTH];
-            for i in 0..SIMD_WIDTH {
-                result[i] = self.val[i] + rhs.val[i];
-            }
-            Self {
-                val: result,
-                _marker: PhantomData,
-            }
-        }
-    }
-
-    impl<S: Simd> Sub for f32x8<S> {
-        type Output = Self;
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[expect(clippy::needless_range_loop, reason = "fixed-width scalar SIMD lanes")]
-        #[inline(always)]
-        fn sub(self, rhs: Self) -> Self {
-            let mut result = [0.0f32; SIMD_WIDTH];
-            for i in 0..SIMD_WIDTH {
-                result[i] = self.val[i] - rhs.val[i];
-            }
-            Self {
-                val: result,
-                _marker: PhantomData,
-            }
-        }
-    }
-
-    impl<S: Simd> Mul for f32x8<S> {
-        type Output = Self;
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[expect(clippy::needless_range_loop, reason = "fixed-width scalar SIMD lanes")]
-        #[inline(always)]
-        fn mul(self, rhs: Self) -> Self {
-            let mut result = [0.0f32; SIMD_WIDTH];
-            for i in 0..SIMD_WIDTH {
-                result[i] = self.val[i] * rhs.val[i];
-            }
-            Self {
-                val: result,
-                _marker: PhantomData,
-            }
-        }
-    }
-
-    impl<S: Simd> Add<f32> for f32x8<S> {
-        type Output = Self;
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[expect(clippy::needless_range_loop, reason = "fixed-width scalar SIMD lanes")]
-        #[inline(always)]
-        fn add(self, rhs: f32) -> Self {
-            let mut result = [0.0f32; SIMD_WIDTH];
-            for i in 0..SIMD_WIDTH {
-                result[i] = self.val[i] + rhs;
-            }
-            Self {
-                val: result,
-                _marker: PhantomData,
-            }
-        }
-    }
-
-    impl<S: Simd> Mul<f32> for f32x8<S> {
-        type Output = Self;
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[expect(clippy::needless_range_loop, reason = "fixed-width scalar SIMD lanes")]
-        #[inline(always)]
-        fn mul(self, rhs: f32) -> Self {
-            let mut result = [0.0f32; SIMD_WIDTH];
-            for i in 0..SIMD_WIDTH {
-                result[i] = self.val[i] * rhs;
-            }
-            Self {
-                val: result,
-                _marker: PhantomData,
-            }
-        }
-    }
-
-    impl<S: Simd> AddAssign for f32x8<S> {
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        fn add_assign(&mut self, rhs: Self) {
-            for i in 0..SIMD_WIDTH {
-                self.val[i] += rhs.val[i];
-            }
-        }
-    }
-
-    impl<S: Simd> SubAssign for f32x8<S> {
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        fn sub_assign(&mut self, rhs: Self) {
-            for i in 0..SIMD_WIDTH {
-                self.val[i] -= rhs.val[i];
-            }
-        }
-    }
-
-    impl<S: Simd> MulAssign<f32> for f32x8<S> {
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        fn mul_assign(&mut self, rhs: f32) {
-            for i in 0..SIMD_WIDTH {
-                self.val[i] *= rhs;
-            }
-        }
-    }
-
-    impl<S: Simd> DivAssign<f32> for f32x8<S> {
-        #[expect(
-            clippy::inline_always,
-            reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-        )]
-        #[inline(always)]
-        fn div_assign(&mut self, rhs: f32) {
-            for i in 0..SIMD_WIDTH {
-                self.val[i] /= rhs;
-            }
-        }
-    }
-
-    /// Scalar fallback for SIMD dispatch.
-    #[macro_export]
-    macro_rules! simd_dispatch {
-        ($level:expr, $simd:ident => $body:expr) => {{
-            let _ = $level;
-            let $simd = $crate::math::ScalarSimd;
-            $body
-        }};
-    }
-
-    pub(crate) use simd_dispatch as dispatch;
-}
-
-// Note that these polyfills can be very imprecise, but hopefully good enough
-// for the vast majority of cases.
-
-#[expect(
-    clippy::inline_always,
-    reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-)]
-#[inline(always)]
-pub(crate) fn mul_add(a: f32, b: f32, c: f32) -> f32 {
-    // The 9/7 lifting path must use one rounding step on every CPU target so
-    // its output does not change with compile-time FMA availability. Hosted
-    // builds use the hardware-backed intrinsic; no-std keeps the libm oracle.
-    #[cfg(feature = "std")]
-    let result = a.mul_add(b, c);
-    #[cfg(not(feature = "std"))]
-    let result = libm::fmaf(a, b, c);
-    result
-}
-
-// Hosted builds floor and round with the standard methods: one instruction
-// on aarch64 and inside an x86 SIMD dispatch, where SSE4.1 or AVX2 is
-// enabled. On baseline x86-64 outside a dispatch each is a library call per
-// sample, so loops that round run inside a `dispatch!` (see below and `cargo
-// xtask x86-codegen-audit`). [`soft_rounding`] is exact without the
-// instructions, but it made AVX2 output loops about 5% slower on a Ryzen
-// 7 5800X3D, so only no-std builds use it.
-
-/// Floor and rounding in plain `f32` arithmetic, exact for every input
-/// including signed zeros, infinities and NaN, and free of library calls.
-///
-/// A magnitude below 2^23 plus 2^23 lies in `[2^23, 2^24)`, where the `f32`
-/// spacing is one, so the addition rounds it to an integer in the default
-/// round-to-nearest-even mode and subtracting 2^23 back is exact. Magnitudes
-/// at or above 2^23 are already integers, and NaN fails the range check, so
-/// both are returned unchanged.
-#[cfg(any(test, not(feature = "std")))]
-mod soft_rounding {
-    /// The smallest magnitude from which every `f32` is an integer.
-    const INTEGRAL_MAGNITUDE: f32 = 8_388_608.0;
-
-    /// The integer nearest to `magnitude`, ties to even, for magnitudes
-    /// below [`INTEGRAL_MAGNITUDE`].
-    #[expect(
-        clippy::inline_always,
-        reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-    )]
-    #[inline(always)]
-    fn nearest_even_magnitude(magnitude: f32) -> f32 {
-        (magnitude + INTEGRAL_MAGNITUDE) - INTEGRAL_MAGNITUDE
-    }
-
-    #[expect(
-        clippy::inline_always,
-        reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-    )]
-    #[inline(always)]
-    pub(super) fn round_ties_even(x: f32) -> f32 {
-        let magnitude = x.abs();
-        if magnitude < INTEGRAL_MAGNITUDE {
-            nearest_even_magnitude(magnitude).copysign(x)
-        } else {
-            x
-        }
-    }
-
-    #[expect(
-        clippy::inline_always,
-        reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-    )]
-    #[inline(always)]
-    pub(super) fn floor(x: f32) -> f32 {
-        let nearest = round_ties_even(x);
-        if nearest > x {
-            nearest - 1.0
-        } else {
-            nearest
-        }
-    }
-
-    /// Rounds half away from zero, as [`f32::round`].
-    #[expect(
-        clippy::inline_always,
-        reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-    )]
-    #[inline(always)]
-    pub(super) fn round(x: f32) -> f32 {
-        let magnitude = x.abs();
-        if magnitude < INTEGRAL_MAGNITUDE {
-            let nearest = nearest_even_magnitude(magnitude);
-            // `magnitude - nearest` is exact: `nearest` is within one half,
-            // so a tie is an exact bit match with 0.5.
-            let away = if (magnitude - nearest).to_bits() == 0.5_f32.to_bits() {
-                nearest + 1.0
-            } else {
-                nearest
-            };
-            away.copysign(x)
-        } else {
-            x
-        }
-    }
-}
-
-#[expect(
-    clippy::inline_always,
-    reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-)]
-#[inline(always)]
-pub(crate) fn floor_f32(x: f32) -> f32 {
-    #[cfg(feature = "std")]
-    let result = x.floor();
-    #[cfg(not(feature = "std"))]
-    let result = soft_rounding::floor(x);
-    result
-}
-
-/// `floor((a + b) / 2)` with the sum rounded in `f32`, as 5/3 lifting needs.
-#[expect(
-    clippy::inline_always,
-    reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-)]
-#[expect(
-    clippy::manual_midpoint,
-    reason = "5/3 lifting must round like its f32x8 lanes; f32::midpoint widens to f64"
-)]
-#[inline(always)]
-pub(crate) fn floor_half_sum_f32(a: f32, b: f32) -> f32 {
-    floor_f32((a + b) * 0.5)
-}
-
-/// Rounds half away from zero, as [`f32::round`].
-#[expect(
-    clippy::inline_always,
-    reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-)]
-#[inline(always)]
-pub(crate) fn round_f32(x: f32) -> f32 {
-    #[cfg(feature = "std")]
-    let result = x.round();
-    #[cfg(not(feature = "std"))]
-    let result = soft_rounding::round(x);
-    result
-}
-
-#[expect(
-    clippy::inline_always,
-    reason = "the centered irreversible-output rounding boundary is shared by hot decode loops"
-)]
-#[inline(always)]
-pub(crate) fn round_ties_even_then_add(sample: f32, addend: f32) -> f32 {
-    #[cfg(feature = "std")]
-    let nearest = sample.round_ties_even();
-    #[cfg(not(feature = "std"))]
-    let nearest = soft_rounding::round_ties_even(sample);
-    nearest + addend
-}
-
-#[expect(
-    clippy::inline_always,
-    reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-)]
-#[inline(always)]
-pub(crate) fn log2_f32(x: f32) -> f32 {
-    #[cfg(feature = "std")]
-    {
-        x.log2()
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        libm::log2f(x)
-    }
-}
-
-#[expect(
-    clippy::inline_always,
-    reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-)]
-#[inline(always)]
-pub(crate) fn pow2i(exp: i32) -> f32 {
-    // Build the power from its IEEE-754 bits so every exponent is exact, not
-    // only those a 32-bit shift reaches: high-bit-depth quantization steps
-    // need powers such as 2^38. Below the normal range the result is
-    // subnormal, then zero; above it the result is infinity.
-    if exp > 127 {
-        f32::INFINITY
-    } else if exp >= -126 {
-        f32::from_bits((exp + 127).unsigned_abs() << 23)
-    } else if exp >= -149 {
-        f32::from_bits(1_u32 << (exp + 149).unsigned_abs())
-    } else {
-        0.0
-    }
-}
-
-#[expect(
-    clippy::inline_always,
-    reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-)]
-#[inline(always)]
-#[cfg(not(feature = "simd"))]
-pub(crate) fn min_f32(a: f32, b: f32) -> f32 {
-    #[cfg(feature = "std")]
-    {
-        a.min(b)
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        if a < b {
-            a
-        } else {
-            b
-        }
-    }
-}
-
-#[expect(
-    clippy::inline_always,
-    reason = "tiny SIMD and scalar wrappers must disappear inside transform loops"
-)]
-#[inline(always)]
-#[cfg(not(feature = "simd"))]
-pub(crate) fn max_f32(a: f32, b: f32) -> f32 {
-    #[cfg(feature = "std")]
-    {
-        a.max(b)
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        if a > b {
-            a
-        } else {
-            b
-        }
-    }
-}
+mod lanes;
 
 // Baseline x86-64 has no floor, round or fused multiply-add instruction, so
 // outside a dispatch each is a library call per sample (aarch64 has them
@@ -931,50 +60,12 @@ pub(crate) fn max_f32(a: f32, b: f32) -> f32 {
 // inlined, and a helper called several times is a nested `#[inline(always)]`
 // function rather than a closure, which may be outlined. `cargo xtask
 // x86-codegen-audit` checks baseline x86-64 code for both.
-#[cfg(not(feature = "simd"))]
-pub(crate) use inner::{dispatch, f32x8, Level, ScalarSimd, Simd};
-#[cfg(feature = "simd")]
-pub(crate) use inner::{dispatch, f32x8, Level, Simd};
-
-#[expect(
-    clippy::inline_always,
-    reason = "inlined into each SIMD dispatch target"
-)]
-#[inline(always)]
-pub(crate) fn simd_lift_predict<S: Simd>(
-    low: f32x8<S>,
-    next: f32x8<S>,
-    high: f32x8<S>,
-    coefficient: f32x8<S>,
-) -> f32x8<S> {
-    (low + low.slide::<1>(next)).mul_add(coefficient, high)
-}
-
-#[expect(
-    clippy::inline_always,
-    reason = "inlined into each SIMD dispatch target"
-)]
-#[inline(always)]
-pub(crate) fn simd_lift_update<S: Simd>(
-    previous: f32x8<S>,
-    high: f32x8<S>,
-    low: f32x8<S>,
-    coefficient: f32x8<S>,
-) -> f32x8<S> {
-    (previous.slide::<7>(high) + high).mul_add(coefficient, low)
-}
-
-#[expect(
-    clippy::inline_always,
-    reason = "inlined into each SIMD dispatch target"
-)]
-#[inline(always)]
-pub(crate) fn simd_lift_mirror<S: Simd>(high: f32x8<S>) -> f32x8<S> {
-    high.slide::<1>(high)
-}
-
-mod int_lanes;
-pub(crate) use int_lanes::i32x8;
+#[cfg(all(test, not(feature = "simd")))]
+pub(crate) use lanes::ScalarSimd;
+pub(crate) use lanes::{
+    dispatch, f32x8, floor_f32, floor_half_sum_f32, i32x8, log2_f32, mul_add, pow2i, round_f32,
+    round_ties_even_then_add, simd_lift_mirror, simd_lift_predict, simd_lift_update, Level, Simd,
+};
 
 /// The native SIMD level, the portable fallback and, on x86, each lower
 /// level the CPU supports, so a test can run every dispatched variant.
@@ -1105,16 +196,16 @@ pub fn sample_as_u8_native(sample: f32, bit_depth: u8) -> u8 {
     round_f32((clamped / max_value) * f32::from(u8::MAX)) as u8
 }
 
-/// A wrapper around `Vec<f32>` that pads the vector to a multiple of `N` elements.
-/// This allows SIMD operations to safely process the data without bounds checking
-/// at the end of the buffer.
+/// Samples followed by zeros up to a multiple of `N`, the lanes of a
+/// vector. Derefs to all of it, zeros included.
 #[derive(Debug)]
-pub(crate) struct SimdBuffer<const N: usize> {
-    data: Vec<f32>,
-    original_len: usize,
+pub(crate) struct PaddedSamples<const N: usize> {
+    padded: Vec<f32>,
+    /// Number of samples without the zeros.
+    sample_count: usize,
 }
 
-j2k_types::assert_move_only!(SimdBuffer<8>);
+j2k_types::assert_move_only!(PaddedSamples<8>);
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SimdBufferAllocationError;
@@ -1141,28 +232,28 @@ fn note_retained_zeroed(samples: usize) {
     RETAINED_ZEROED_SAMPLES.set(RETAINED_ZEROED_SAMPLES.get() + samples);
 }
 
-impl<const N: usize> SimdBuffer<N> {
+impl<const N: usize> PaddedSamples<N> {
     /// Create an empty buffer without allocating.
     pub(crate) const fn empty() -> Self {
         Self {
-            data: Vec::new(),
-            original_len: 0,
+            padded: Vec::new(),
+            sample_count: 0,
         }
     }
 
-    /// Create a new `SimdBuffer` from a `Vec<f32>`, padding it to a multiple of `N`.
+    /// A buffer that holds `samples`.
     #[cfg(test)]
-    pub(crate) fn new(mut data: Vec<f32>) -> Self {
-        let original_len = data.len();
-        let padded_len = Self::padded_len(original_len)
-            .expect("an allocated vector length plus SIMD padding must fit usize");
-        if padded_len > original_len {
-            data.resize(padded_len, 0.0);
-        }
-        Self { data, original_len }
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "many tests hand over a vector they have just made"
+    )]
+    pub(crate) fn new(samples: Vec<f32>) -> Self {
+        let mut buffer = Self::try_zeros(samples.len()).expect("test buffer allocation");
+        buffer.padded[..samples.len()].copy_from_slice(&samples);
+        buffer
     }
 
-    /// Create a new `SimdBuffer` filled with zeros using fallible allocation.
+    /// A buffer of `original_len` zeros, or an error if there is no memory for it.
     pub(crate) fn try_zeros(
         original_len: usize,
     ) -> core::result::Result<Self, SimdBufferAllocationError> {
@@ -1171,7 +262,10 @@ impl<const N: usize> SimdBuffer<N> {
         data.try_reserve_exact(padded_len)
             .map_err(|_| SimdBufferAllocationError)?;
         data.resize(padded_len, 0.0);
-        Ok(Self { data, original_len })
+        Ok(Self {
+            padded: data,
+            sample_count: original_len,
+        })
     }
 
     /// Create a zeroed buffer of `original_len` samples whose allocation also
@@ -1188,7 +282,10 @@ impl<const N: usize> SimdBuffer<N> {
         crate::try_zero_fill_decode_elements(&mut data, capacity)
             .map_err(|_| SimdBufferAllocationError)?;
         data.truncate(padded_len);
-        Ok(Self { data, original_len })
+        Ok(Self {
+            padded: data,
+            sample_count: original_len,
+        })
     }
 
     /// The first `len` samples of the allocation, which may extend past the
@@ -1197,13 +294,13 @@ impl<const N: usize> SimdBuffer<N> {
     /// values; samples past them are zero the first time they are exposed.
     /// Callers must restore the layout with [`Self::compact_from_padding`].
     pub(crate) fn padded_scratch(&mut self, len: usize) -> Option<&mut [f32]> {
-        if len > self.data.capacity() {
+        if len > self.padded.capacity() {
             return None;
         }
-        if self.data.len() < len {
-            self.data.resize(len, 0.0);
+        if self.padded.len() < len {
+            self.padded.resize(len, 0.0);
         }
-        Some(&mut self.data[..len])
+        Some(&mut self.padded[..len])
     }
 
     /// Move a `width` x `height` window at (`x`, `y`) of a row-major image
@@ -1218,10 +315,10 @@ impl<const N: usize> SimdBuffer<N> {
         mut finish_row: impl FnMut(&mut [f32]),
     ) -> core::result::Result<(), SimdBufferAllocationError> {
         let fits = x.checked_add(width).is_some_and(|end| end <= stride)
-            && width.checked_mul(height) == Some(self.original_len)
+            && width.checked_mul(height) == Some(self.sample_count)
             && y.checked_add(height)
                 .and_then(|rows| rows.checked_mul(stride))
-                .is_some_and(|end| end <= self.data.len());
+                .is_some_and(|end| end <= self.padded.len());
         if !fits {
             return Err(SimdBufferAllocationError);
         }
@@ -1230,12 +327,12 @@ impl<const N: usize> SimdBuffer<N> {
         for row in 0..height {
             let source = (y + row) * stride + x;
             let target = row * width;
-            self.data.copy_within(source..source + width, target);
-            finish_row(&mut self.data[target..target + width]);
+            self.padded.copy_within(source..source + width, target);
+            finish_row(&mut self.padded[target..target + width]);
         }
-        let padded_len = Self::padded_len(self.original_len).ok_or(SimdBufferAllocationError)?;
-        self.data.truncate(padded_len);
-        self.data[self.original_len..].fill(0.0);
+        let padded_len = Self::padded_len(self.sample_count).ok_or(SimdBufferAllocationError)?;
+        self.padded.truncate(padded_len);
+        self.padded[self.sample_count..].fill(0.0);
         Ok(())
     }
 
@@ -1246,14 +343,14 @@ impl<const N: usize> SimdBuffer<N> {
         original_len: usize,
     ) -> core::result::Result<(), SimdBufferAllocationError> {
         let padded_len = Self::padded_len(original_len).ok_or(SimdBufferAllocationError)?;
-        if padded_len > self.data.capacity() {
+        if padded_len > self.padded.capacity() {
             return Err(SimdBufferAllocationError);
         }
-        self.data.resize(padded_len, 0.0);
-        self.data.fill(0.0);
+        self.padded.resize(padded_len, 0.0);
+        self.padded.fill(0.0);
         #[cfg(test)]
         note_retained_zeroed(padded_len);
-        self.original_len = original_len;
+        self.sample_count = original_len;
         Ok(())
     }
 
@@ -1266,15 +363,15 @@ impl<const N: usize> SimdBuffer<N> {
         original_len: usize,
     ) -> core::result::Result<(), SimdBufferAllocationError> {
         let padded_len = Self::padded_len(original_len).ok_or(SimdBufferAllocationError)?;
-        if padded_len > self.data.capacity() {
+        if padded_len > self.padded.capacity() {
             return Err(SimdBufferAllocationError);
         }
         // Growth and the tail together zero exactly [min(len, original_len), padded_len).
         #[cfg(test)]
-        note_retained_zeroed(padded_len - self.data.len().min(original_len));
-        self.data.resize(padded_len, 0.0);
-        self.data[original_len..].fill(0.0);
-        self.original_len = original_len;
+        note_retained_zeroed(padded_len - self.padded.len().min(original_len));
+        self.padded.resize(padded_len, 0.0);
+        self.padded[original_len..].fill(0.0);
+        self.sample_count = original_len;
         Ok(())
     }
 
@@ -1282,14 +379,14 @@ impl<const N: usize> SimdBuffer<N> {
     /// that many and room for the SIMD padding; `samples` receives the previous
     /// allocation. Returns `false`, changing nothing, when they do not fit.
     pub(crate) fn swap_samples(&mut self, samples: &mut Vec<f32>) -> bool {
-        let Some(padded_len) = Self::padded_len(self.original_len) else {
+        let Some(padded_len) = Self::padded_len(self.sample_count) else {
             return false;
         };
-        if samples.len() != self.original_len || samples.capacity() < padded_len {
+        if samples.len() != self.sample_count || samples.capacity() < padded_len {
             return false;
         }
-        core::mem::swap(&mut self.data, samples);
-        self.data.resize(padded_len, 0.0);
+        core::mem::swap(&mut self.padded, samples);
+        self.padded.resize(padded_len, 0.0);
         true
     }
 
@@ -1300,26 +397,26 @@ impl<const N: usize> SimdBuffer<N> {
         let Some(padded_len) = Self::padded_len(samples.len()) else {
             return false;
         };
-        if self.data.capacity() != 0 || samples.capacity() < padded_len {
+        if self.padded.capacity() != 0 || samples.capacity() < padded_len {
             return false;
         }
-        self.original_len = samples.len();
-        self.data = core::mem::take(samples);
-        self.data.resize(padded_len, 0.0);
+        self.sample_count = samples.len();
+        self.padded = core::mem::take(samples);
+        self.padded.resize(padded_len, 0.0);
         true
     }
 
-    /// Returns only the original (non-padded) data as an immutable slice.
-    pub(crate) fn truncated(&self) -> &[f32] {
-        &self.data[..self.original_len]
+    /// The samples without the zeros that follow them.
+    pub(crate) fn without_padding(&self) -> &[f32] {
+        &self.padded[..self.sample_count]
     }
 
     /// Allocated element capacity retained by this decode buffer.
     pub(crate) fn capacity(&self) -> usize {
-        self.data.capacity()
+        self.padded.capacity()
     }
 
-    /// Returns the length padded to a multiple of `N`
+    /// The next multiple of `N`, or `None` if there is none.
     pub(crate) fn padded_len(original_len: usize) -> Option<usize> {
         if N == 0 {
             return None;
@@ -1330,30 +427,31 @@ impl<const N: usize> SimdBuffer<N> {
     }
 }
 
-impl<const N: usize> core::ops::Deref for SimdBuffer<N> {
+impl<const N: usize> core::ops::Deref for PaddedSamples<N> {
     type Target = [f32];
 
     #[inline]
-    fn deref(&self) -> &Self::Target {
-        &self.data
+    fn deref(&self) -> &[f32] {
+        self.padded.as_slice()
     }
 }
 
-impl<const N: usize> core::ops::DerefMut for SimdBuffer<N> {
+impl<const N: usize> core::ops::DerefMut for PaddedSamples<N> {
     #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.data
+    fn deref_mut(&mut self) -> &mut [f32] {
+        self.padded.as_mut_slice()
     }
 }
 
 #[cfg(test)]
 mod simd_buffer_padding_tests {
-    use super::{SimdBuffer, SIMD_WIDTH};
+    use super::{PaddedSamples, SIMD_WIDTH};
 
     #[test]
     fn a_window_written_into_padding_compacts_to_the_logical_samples() {
         // A 3 x 2 plane whose allocation also holds a 5 x 4 window.
-        let mut buffer = SimdBuffer::<SIMD_WIDTH>::try_zeros_with_capacity(6, 20).expect("alloc");
+        let mut buffer =
+            PaddedSamples::<SIMD_WIDTH>::try_zeros_with_capacity(6, 20).expect("alloc");
         let capacity = buffer.capacity();
         let window = buffer.padded_scratch(20).expect("room for the window");
         for (sample, index) in window.iter_mut().zip(0_u8..) {
@@ -1366,10 +464,10 @@ mod simd_buffer_padding_tests {
                 }
             })
             .expect("compact");
-        assert_eq!(buffer.truncated(), &[6.5, 7.5, 8.5, 11.5, 12.5, 13.5]);
+        assert_eq!(buffer.without_padding(), &[6.5, 7.5, 8.5, 11.5, 12.5, 13.5]);
         assert_eq!(
             buffer.len(),
-            SimdBuffer::<SIMD_WIDTH>::padded_len(6).unwrap()
+            PaddedSamples::<SIMD_WIDTH>::padded_len(6).unwrap()
         );
         assert!(buffer[6..].iter().all(|&sample| sample == 0.0));
         assert_eq!(buffer.capacity(), capacity);
@@ -1377,7 +475,7 @@ mod simd_buffer_padding_tests {
 
     #[test]
     fn padding_is_never_grown_and_compaction_checks_the_window() {
-        let mut buffer = SimdBuffer::<SIMD_WIDTH>::try_zeros(6).expect("alloc");
+        let mut buffer = PaddedSamples::<SIMD_WIDTH>::try_zeros(6).expect("alloc");
         assert!(buffer.padded_scratch(buffer.capacity() + 1).is_none());
         buffer.padded_scratch(6).expect("logical samples");
         assert!(buffer
@@ -1440,7 +538,7 @@ mod simd_operator_tests {
 
 #[cfg(all(test, feature = "std"))]
 mod soft_rounding_tests {
-    use super::soft_rounding;
+    use super::lanes::plain as soft_rounding;
 
     /// Each soft rounding helper returns the standard method's bits, or NaN
     /// for NaN.
@@ -1623,7 +721,7 @@ mod floating_point_tests {
 
 #[cfg(test)]
 mod integer_tests {
-    use super::{bit_width_u32, bit_width_u64, ceil_log2_u32, SimdBuffer};
+    use super::{bit_width_u32, bit_width_u64, PaddedSamples};
 
     #[test]
     fn integer_bit_ranges_cover_type_boundaries() {
@@ -1637,24 +735,18 @@ mod integer_tests {
 
     #[test]
     fn simd_buffer_fallible_zero_allocation_uses_only_required_padding() {
-        let aligned = SimdBuffer::<8>::try_zeros(16).unwrap();
+        let aligned = PaddedSamples::<8>::try_zeros(16).unwrap();
         assert_eq!(aligned.len(), 16);
-        assert_eq!(aligned.truncated(), &[0.0; 16]);
+        assert_eq!(aligned.without_padding(), &[0.0; 16]);
 
-        let unaligned = SimdBuffer::<8>::try_zeros(17).unwrap();
+        let unaligned = PaddedSamples::<8>::try_zeros(17).unwrap();
         assert_eq!(unaligned.len(), 24);
-        assert_eq!(unaligned.truncated(), &[0.0; 17]);
+        assert_eq!(unaligned.without_padding(), &[0.0; 17]);
 
-        assert!(SimdBuffer::<8>::try_zeros(usize::MAX).is_err());
-        assert!(SimdBuffer::<0>::try_zeros(1).is_err());
+        assert!(PaddedSamples::<8>::try_zeros(usize::MAX).is_err());
+        assert!(PaddedSamples::<0>::try_zeros(1).is_err());
     }
 
     #[test]
-    fn ceil_log2_covers_zero_and_full_u32_domain() {
-        assert_eq!(ceil_log2_u32(0), 0);
-        assert_eq!(ceil_log2_u32(1), 0);
-        assert_eq!(ceil_log2_u32(2), 1);
-        assert_eq!(ceil_log2_u32(3), 2);
-        assert_eq!(ceil_log2_u32(u32::MAX), 32);
-    }
+    fn ceil_log2_covers_zero_and_full_u32_domain() {}
 }

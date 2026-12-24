@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use super::super::allocation::{
     checked_add_bytes, checked_add_capacity as add_capacity, checked_element_bytes,
 };
-use super::super::{ComponentRoiEncodePlan, QuantStepSize};
+use super::super::{ComponentRoiEncodePlan, ComputedStepSize};
 use super::plan::{CodestreamFinalPlan, SingleTilePlan};
 use crate::EncodeResult;
 
@@ -27,15 +27,15 @@ pub(in crate::j2c::encode) use transform::{
 
 pub(super) fn single_tile_plan_retained_bytes(plan: &SingleTilePlan) -> EncodeResult<usize> {
     let mut bytes = 0;
-    bytes = add_capacity::<QuantStepSize>(bytes, plan.step_sizes.capacity(), "tile step sizes")?;
+    bytes = add_capacity::<ComputedStepSize>(bytes, plan.step_sizes.capacity(), "tile step sizes")?;
     bytes = add_capacity::<(u16, u16)>(bytes, plan.quant_params.capacity(), "tile quantization")?;
-    bytes = add_capacity::<Vec<QuantStepSize>>(
+    bytes = add_capacity::<Vec<ComputedStepSize>>(
         bytes,
         plan.component_step_sizes.capacity(),
         "tile component step vectors",
     )?;
     for steps in &plan.component_step_sizes {
-        bytes = add_capacity::<QuantStepSize>(bytes, steps.capacity(), "tile component steps")?;
+        bytes = add_capacity::<ComputedStepSize>(bytes, steps.capacity(), "tile component steps")?;
     }
     bytes =
         add_capacity::<ComponentRoiEncodePlan>(bytes, plan.roi_plans.capacity(), "tile ROI plans")?;
@@ -69,10 +69,7 @@ pub(super) fn codestream_final_plan_retained_bytes(
 ) -> EncodeResult<usize> {
     checked_add_bytes(
         encode_params_retained_bytes(&plan.params)?,
-        checked_element_bytes::<(u16, u16)>(
-            plan.quant_params.capacity(),
-            "final tile quantization",
-        )?,
+        checked_element_bytes::<(u16, u16)>(plan.step_sizes.capacity(), "final tile quantization")?,
         "final tile marker plan",
     )
 }

@@ -122,10 +122,11 @@ fn lossless_source(bits: u8, components: u16, mct: bool, levels: u8, guard_bits:
 /// Whether the image decoder takes any tile of `bytes` with integers or
 /// with its data check, which leave the header's proof.
 fn cpu_leaves_header_proof(bytes: &[u8]) -> bool {
-    let parsed = crate::j2c::parse_raw(bytes, &crate::DecodeSettings::default()).expect("parse");
+    let parsed =
+        crate::j2c::open_codestream(bytes, &crate::DecodeSettings::default()).expect("parse");
     let tiles = crate::j2c::tile::parse(
-        &mut crate::reader::BitReader::new(parsed.data),
-        &parsed.header,
+        &mut crate::reader::BitCursor::new(parsed.tile_part_bytes),
+        &parsed.main_header,
         0,
     )
     .expect("parse tiles");

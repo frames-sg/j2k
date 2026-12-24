@@ -120,6 +120,7 @@ impl<'a, T> CoefficientBlockView<'a, T> {
         self.height
     }
 
+    #[cfg(test)]
     pub(crate) fn row(self, y: usize) -> Option<&'a [T]> {
         if y >= self.height {
             return None;
@@ -128,10 +129,9 @@ impl<'a, T> CoefficientBlockView<'a, T> {
         Some(&self.values[start..start + self.width])
     }
 
-    /// The samples as one row-major slice when the rows have no gaps.
-    pub(crate) fn contiguous(self) -> Option<&'a [T]> {
-        (self.row_stride == self.width || self.height <= 1)
-            .then(|| &self.values[self.offset..self.offset + self.width * self.height])
+    /// The samples from the first one on, and the distance between rows.
+    pub(crate) fn strided(self) -> (&'a [T], usize) {
+        (&self.values[self.offset..], self.row_stride)
     }
 
     pub(crate) fn rows(self) -> impl ExactSizeIterator<Item = &'a [T]> {
@@ -142,34 +142,21 @@ impl<'a, T> CoefficientBlockView<'a, T> {
     }
 }
 
-impl<T: Copy> CoefficientBlockView<'_, T> {
-    pub(crate) fn get(self, x: usize, y: usize) -> Option<T> {
-        self.row(y).and_then(|row| row.get(x)).copied()
-    }
-}
+impl<T: Copy> CoefficientBlockView<'_, T> {}
 
-pub(crate) trait SignedCoefficient: Copy {
+pub(crate) trait SignedCoefficient: super::block::Coefficient {
     fn unsigned_magnitude(self) -> u64;
-    fn is_negative(self) -> bool;
 }
 
 impl SignedCoefficient for i32 {
     fn unsigned_magnitude(self) -> u64 {
         u64::from(self.unsigned_abs())
     }
-
-    fn is_negative(self) -> bool {
-        self < 0
-    }
 }
 
 impl SignedCoefficient for i64 {
     fn unsigned_magnitude(self) -> u64 {
         self.unsigned_abs()
-    }
-
-    fn is_negative(self) -> bool {
-        self < 0
     }
 }
 

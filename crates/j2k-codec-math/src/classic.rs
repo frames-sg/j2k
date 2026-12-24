@@ -15,82 +15,96 @@ pub struct ClassicMqState {
     pub switch: bool,
 }
 
-macro_rules! mq_states {
-    ($($qe:expr, $nmps:expr, $nlps:expr, $switch:expr),+ $(,)?) => {
-        [$(ClassicMqState { qe: $qe, nmps: $nmps, nlps: $nlps, switch: $switch }),+]
-    };
-}
+/// Table C.2 of T.800 as printed: Qe, NMPS, NLPS and SWITCH.
+const PROBABILITY_ROWS: [(u32, u8, u8, u8); 47] = [
+    (0x5601, 1, 1, 1),
+    (0x3401, 2, 6, 0),
+    (0x1801, 3, 9, 0),
+    (0x0AC1, 4, 12, 0),
+    (0x0521, 5, 29, 0),
+    (0x0221, 38, 33, 0),
+    (0x5601, 7, 6, 1),
+    (0x5401, 8, 14, 0),
+    (0x4801, 9, 14, 0),
+    (0x3801, 10, 14, 0),
+    (0x3001, 11, 17, 0),
+    (0x2401, 12, 18, 0),
+    (0x1C01, 13, 20, 0),
+    (0x1601, 29, 21, 0),
+    (0x5601, 15, 14, 1),
+    (0x5401, 16, 14, 0),
+    (0x5101, 17, 15, 0),
+    (0x4801, 18, 16, 0),
+    (0x3801, 19, 17, 0),
+    (0x3401, 20, 18, 0),
+    (0x3001, 21, 19, 0),
+    (0x2801, 22, 19, 0),
+    (0x2401, 23, 20, 0),
+    (0x2201, 24, 21, 0),
+    (0x1C01, 25, 22, 0),
+    (0x1801, 26, 23, 0),
+    (0x1601, 27, 24, 0),
+    (0x1401, 28, 25, 0),
+    (0x1201, 29, 26, 0),
+    (0x1101, 30, 27, 0),
+    (0x0AC1, 31, 28, 0),
+    (0x09C1, 32, 29, 0),
+    (0x08A1, 33, 30, 0),
+    (0x0521, 34, 31, 0),
+    (0x0441, 35, 32, 0),
+    (0x02A1, 36, 33, 0),
+    (0x0221, 37, 34, 0),
+    (0x0141, 38, 35, 0),
+    (0x0111, 39, 36, 0),
+    (0x0085, 40, 37, 0),
+    (0x0049, 41, 38, 0),
+    (0x0025, 42, 39, 0),
+    (0x0015, 43, 40, 0),
+    (0x0009, 44, 41, 0),
+    (0x0005, 45, 42, 0),
+    (0x0001, 45, 43, 0),
+    (0x5601, 46, 46, 0),
+];
 
 /// MQ values and state transitions from ITU-T T.800 Table C.2.
-#[rustfmt::skip]
-pub const MQ_STATES: [ClassicMqState; 47] = mq_states!(
-    0x5601, 1, 1, true,
-    0x3401, 2, 6, false,
-    0x1801, 3, 9, false,
-    0x0AC1, 4, 12, false,
-    0x0521, 5, 29, false,
-    0x0221, 38, 33, false,
-    0x5601, 7, 6, true,
-    0x5401, 8, 14, false,
-    0x4801, 9, 14, false,
-    0x3801, 10, 14, false,
-    0x3001, 11, 17, false,
-    0x2401, 12, 18, false,
-    0x1C01, 13, 20, false,
-    0x1601, 29, 21, false,
-    0x5601, 15, 14, true,
-    0x5401, 16, 14, false,
-    0x5101, 17, 15, false,
-    0x4801, 18, 16, false,
-    0x3801, 19, 17, false,
-    0x3401, 20, 18, false,
-    0x3001, 21, 19, false,
-    0x2801, 22, 19, false,
-    0x2401, 23, 20, false,
-    0x2201, 24, 21, false,
-    0x1C01, 25, 22, false,
-    0x1801, 26, 23, false,
-    0x1601, 27, 24, false,
-    0x1401, 28, 25, false,
-    0x1201, 29, 26, false,
-    0x1101, 30, 27, false,
-    0x0AC1, 31, 28, false,
-    0x09C1, 32, 29, false,
-    0x08A1, 33, 30, false,
-    0x0521, 34, 31, false,
-    0x0441, 35, 32, false,
-    0x02A1, 36, 33, false,
-    0x0221, 37, 34, false,
-    0x0141, 38, 35, false,
-    0x0111, 39, 36, false,
-    0x0085, 40, 37, false,
-    0x0049, 41, 38, false,
-    0x0025, 42, 39, false,
-    0x0015, 43, 40, false,
-    0x0009, 44, 41, false,
-    0x0005, 45, 42, false,
-    0x0001, 45, 43, false,
-    0x5601, 46, 46, false,
-);
+pub const MQ_STATES: [ClassicMqState; 47] = {
+    let mut states = [ClassicMqState {
+        qe: 0,
+        nmps: 0,
+        nlps: 0,
+        switch: false,
+    }; 47];
+    let mut i = 0;
+    while i < states.len() {
+        let row = PROBABILITY_ROWS[i];
+        states[i] = ClassicMqState {
+            qe: row.0,
+            nmps: row.1,
+            nlps: row.2,
+            switch: row.3 == 1,
+        };
+        i += 1;
+    }
+    states
+};
 
 const fn mq_qe_values() -> [u32; 47] {
     let mut values = [0; 47];
-    let mut index = 0;
-    while index < values.len() {
-        values[index] = MQ_STATES[index].qe;
-        index += 1;
+    let mut i = 0;
+    while i < values.len() {
+        values[i] = PROBABILITY_ROWS[i].0;
+        i += 1;
     }
     values
 }
 
 const fn packed_mq_transitions() -> [u32; 47] {
     let mut values = [0; 47];
-    let mut index = 0;
-    while index < values.len() {
-        let state = MQ_STATES[index];
-        values[index] =
-            state.nmps as u32 | ((state.nlps as u32) << 8) | ((state.switch as u32) << 16);
-        index += 1;
+    let mut i = 0;
+    while i < values.len() {
+        let row = PROBABILITY_ROWS[i];
+        values[i] = u32::from_le_bytes([row.1, row.2, row.3, 0]);
+        i += 1;
     }
     values
 }
@@ -164,34 +178,52 @@ pub const fn reversible_midpoint_bit(
 }
 
 /// Sign-coding context and XOR bit indexed by packed cardinal-neighbor state.
-#[rustfmt::skip]
-pub const SIGN_CONTEXT_LOOKUP: [(u8, u8); 256] = [
-    (9,0), (10,0), (10,1), (0,0), (12,0), (13,0), (11,0), (0,0), (12,1), (11,1),
-    (13,1), (0,0), (0,0), (0,0), (0,0), (0,0), (12,0), (13,0), (11,0), (0,0),
-    (12,0), (13,0), (11,0), (0,0), (9,0), (10,0), (10,1), (0,0), (0,0), (0,0),
-    (0,0), (0,0), (12,1), (11,1), (13,1), (0,0), (9,0), (10,0), (10,1), (0,0),
-    (12,1), (11,1), (13,1), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0),
-    (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0),
-    (0,0), (0,0), (0,0), (10,0), (10,0), (9,0), (0,0), (13,0), (13,0), (12,0),
-    (0,0), (11,1), (11,1), (12,1), (0,0), (0,0), (0,0), (0,0), (0,0), (13,0),
-    (13,0), (12,0), (0,0), (13,0), (13,0), (12,0), (0,0), (10,0), (10,0), (9,0),
-    (0,0), (0,0), (0,0), (0,0), (0,0), (11,1), (11,1), (12,1), (0,0), (10,0),
-    (10,0), (9,0), (0,0), (11,1), (11,1), (12,1), (0,0), (0,0), (0,0), (0,0),
-    (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0),
-    (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (10,1), (9,0), (10,1), (0,0),
-    (11,0), (12,0), (11,0), (0,0), (13,1), (12,1), (13,1), (0,0), (0,0), (0,0),
-    (0,0), (0,0), (11,0), (12,0), (11,0), (0,0), (11,0), (12,0), (11,0), (0,0),
-    (10,1), (9,0), (10,1), (0,0), (0,0), (0,0), (0,0), (0,0), (13,1), (12,1),
-    (13,1), (0,0), (10,1), (9,0), (10,1), (0,0), (13,1), (12,1), (13,1), (0,0),
-    (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0),
-    (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0),
-    (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0),
-    (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0),
-    (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0),
-    (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0),
-    (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0),
-    (0,0), (0,0), (0,0), (0,0), (0,0), (0,0), (0,0),
-];
+///
+/// Each neighbor has two bits: the lower one if it is significant and positive,
+/// the upper one if it is significant and negative. The vertical neighbors have
+/// the lowest and the highest pair, the horizontal ones those in between. A
+/// neighbor with both bits can't be, and its entries are 0.
+pub const SIGN_CONTEXT_LOOKUP: [(u8, u8); 256] = {
+    let mut table = [(0, 0); 256];
+    let mut index = 0;
+    while index < table.len() {
+        if index & index >> 1 & 0x55 == 0 {
+            table[index] = sign_context(
+                contribution(index >> 2) + contribution(index >> 4),
+                contribution(index) + contribution(index >> 6),
+            );
+        }
+        index += 1;
+    }
+    table
+};
+
+/// What the neighbor in the lowest two bits adds to its contribution in T.800
+/// Table D.2.
+const fn contribution(neighbors: usize) -> i32 {
+    match neighbors & 3 {
+        1 => 1,
+        2 => -1,
+        _ => 0,
+    }
+}
+
+/// T.800 Table D.3: the context and the XOR bit. The contributions are the sums
+/// of two neighbors, and Table D.2 limits them to -1 to 1.
+const fn sign_context(horizontal: i32, vertical: i32) -> (u8, u8) {
+    match (horizontal.signum(), vertical.signum()) {
+        (1, 1) => (13, 0),
+        (1, 0) => (12, 0),
+        (1, _) => (11, 0),
+        (0, 1) => (10, 0),
+        (0, 0) => (9, 0),
+        // The other half of the table has the same contexts with the XOR bit.
+        (0, _) => (10, 1),
+        (_, 1) => (11, 1),
+        (_, 0) => (12, 1),
+        (_, _) => (13, 1),
+    }
+}
 
 const fn packed_sign_contexts() -> [u16; 256] {
     let mut values = [0; 256];
@@ -208,52 +240,72 @@ const fn packed_sign_contexts() -> [u16; 256] {
 pub const PACKED_SIGN_CONTEXT_LOOKUP: [u16; 256] = packed_sign_contexts();
 
 /// Zero-coding contexts for LL and LH sub-bands.
-#[rustfmt::skip]
-pub const ZERO_CTX_LL_LH_LOOKUP: [u8; 256] = [
-    0, 3, 1, 3, 5, 7, 6, 7, 1, 3, 2, 3, 6, 7, 6, 7, 5, 7, 6, 7, 8, 8, 8, 8, 6,
-    7, 6, 7, 8, 8, 8, 8, 1, 3, 2, 3, 6, 7, 6, 7, 2, 3, 2, 3, 6, 7, 6, 7, 6, 7,
-    6, 7, 8, 8, 8, 8, 6, 7, 6, 7, 8, 8, 8, 8, 3, 4, 3, 4, 7, 7, 7, 7, 3, 4, 3,
-    4, 7, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 7, 7, 7, 7, 8, 8, 8, 8, 3, 4, 3, 4,
-    7, 7, 7, 7, 3, 4, 3, 4, 7, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 7, 7, 7, 7, 8,
-    8, 8, 8, 1, 3, 2, 3, 6, 7, 6, 7, 2, 3, 2, 3, 6, 7, 6, 7, 6, 7, 6, 7, 8, 8,
-    8, 8, 6, 7, 6, 7, 8, 8, 8, 8, 2, 3, 2, 3, 6, 7, 6, 7, 2, 3, 2, 3, 6, 7, 6,
-    7, 6, 7, 6, 7, 8, 8, 8, 8, 6, 7, 6, 7, 8, 8, 8, 8, 3, 4, 3, 4, 7, 7, 7, 7,
-    3, 4, 3, 4, 7, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 7, 7, 7, 7, 8, 8, 8, 8, 3,
-    4, 3, 4, 7, 7, 7, 7, 3, 4, 3, 4, 7, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 7, 7,
-    7, 7, 8, 8, 8, 8,
-];
+///
+/// The index of these tables has a bit for each significant neighbor: bits 0
+/// and 6 for the vertical ones, 2 and 4 for the horizontal ones, and the odd
+/// bits for the diagonal ones.
+pub const ZERO_CTX_LL_LH_LOOKUP: [u8; 256] = zero_contexts(Direction::Horizontal);
 
 /// Zero-coding contexts for HL sub-bands.
-#[rustfmt::skip]
-pub const ZERO_CTX_HL_LOOKUP: [u8; 256] = [
-    0, 5, 1, 6, 3, 7, 3, 7, 1, 6, 2, 6, 3, 7, 3, 7, 3, 7, 3, 7, 4, 7, 4, 7, 3,
-    7, 3, 7, 4, 7, 4, 7, 1, 6, 2, 6, 3, 7, 3, 7, 2, 6, 2, 6, 3, 7, 3, 7, 3, 7,
-    3, 7, 4, 7, 4, 7, 3, 7, 3, 7, 4, 7, 4, 7, 5, 8, 6, 8, 7, 8, 7, 8, 6, 8, 6,
-    8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 6, 8, 6, 8,
-    7, 8, 7, 8, 6, 8, 6, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7,
-    8, 7, 8, 1, 6, 2, 6, 3, 7, 3, 7, 2, 6, 2, 6, 3, 7, 3, 7, 3, 7, 3, 7, 4, 7,
-    4, 7, 3, 7, 3, 7, 4, 7, 4, 7, 2, 6, 2, 6, 3, 7, 3, 7, 2, 6, 2, 6, 3, 7, 3,
-    7, 3, 7, 3, 7, 4, 7, 4, 7, 3, 7, 3, 7, 4, 7, 4, 7, 6, 8, 6, 8, 7, 8, 7, 8,
-    6, 8, 6, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 6,
-    8, 6, 8, 7, 8, 7, 8, 6, 8, 6, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8,
-    7, 8, 7, 8, 7, 8,
-];
+pub const ZERO_CTX_HL_LOOKUP: [u8; 256] = zero_contexts(Direction::Vertical);
 
 /// Zero-coding contexts for HH sub-bands.
-#[rustfmt::skip]
-pub const ZERO_CTX_HH_LOOKUP: [u8; 256] = [
-    0, 1, 3, 4, 1, 2, 4, 5, 3, 4, 6, 7, 4, 5, 7, 7, 1, 2, 4, 5, 2, 2, 5, 5, 4,
-    5, 7, 7, 5, 5, 7, 7, 3, 4, 6, 7, 4, 5, 7, 7, 6, 7, 8, 8, 7, 7, 8, 8, 4, 5,
-    7, 7, 5, 5, 7, 7, 7, 7, 8, 8, 7, 7, 8, 8, 1, 2, 4, 5, 2, 2, 5, 5, 4, 5, 7,
-    7, 5, 5, 7, 7, 2, 2, 5, 5, 2, 2, 5, 5, 5, 5, 7, 7, 5, 5, 7, 7, 4, 5, 7, 7,
-    5, 5, 7, 7, 7, 7, 8, 8, 7, 7, 8, 8, 5, 5, 7, 7, 5, 5, 7, 7, 7, 7, 8, 8, 7,
-    7, 8, 8, 3, 4, 6, 7, 4, 5, 7, 7, 6, 7, 8, 8, 7, 7, 8, 8, 4, 5, 7, 7, 5, 5,
-    7, 7, 7, 7, 8, 8, 7, 7, 8, 8, 6, 7, 8, 8, 7, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8,
-    8, 7, 7, 8, 8, 7, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 4, 5, 7, 7, 5, 5, 7, 7,
-    7, 7, 8, 8, 7, 7, 8, 8, 5, 5, 7, 7, 5, 5, 7, 7, 7, 7, 8, 8, 7, 7, 8, 8, 7,
-    7, 8, 8, 7, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 7, 7, 8, 8, 7, 7, 8, 8, 8, 8,
-    8, 8, 8, 8, 8, 8,
-];
+pub const ZERO_CTX_HH_LOOKUP: [u8; 256] = zero_contexts(Direction::Diagonal);
+
+/// The neighbors that a sub-band looks at first.
+#[derive(Clone, Copy)]
+enum Direction {
+    Horizontal,
+    Vertical,
+    Diagonal,
+}
+
+const fn zero_contexts(first: Direction) -> [u8; 256] {
+    let mut table = [0; 256];
+    let mut index = 0;
+    while index < table.len() {
+        let vertical = (index & 0x41).count_ones();
+        let horizontal = (index & 0x14).count_ones();
+        let diagonal = (index & 0xAA).count_ones();
+        table[index] = match first {
+            Direction::Horizontal => zero_context(horizontal, vertical, diagonal),
+            Direction::Vertical => zero_context(vertical, horizontal, diagonal),
+            Direction::Diagonal => zero_context_hh(diagonal, horizontal + vertical),
+        };
+        index += 1;
+    }
+    table
+}
+
+/// The first two columns of T.800 Table D.1, which only swap the directions.
+const fn zero_context(along: u32, across: u32, diagonal: u32) -> u8 {
+    match (along, across, diagonal) {
+        (2, _, _) => 8,
+        (1, 1.., _) => 7,
+        (1, 0, 1..) => 6,
+        (1, 0, 0) => 5,
+        (_, 2, _) => 4,
+        (_, 1, _) => 3,
+        (_, _, 2..) => 2,
+        (_, _, 1) => 1,
+        (_, _, 0) => 0,
+    }
+}
+
+/// The last column of T.800 Table D.1.
+const fn zero_context_hh(diagonal: u32, others: u32) -> u8 {
+    match (diagonal, others) {
+        (3.., _) => 8,
+        (2, 1..) => 7,
+        (2, 0) => 6,
+        (1, 2..) => 5,
+        (1, 1) => 4,
+        (1, 0) => 3,
+        (0, 2..) => 2,
+        (0, 1) => 1,
+        (0, 0) => 0,
+    }
+}
 
 #[cfg(test)]
 mod tests {

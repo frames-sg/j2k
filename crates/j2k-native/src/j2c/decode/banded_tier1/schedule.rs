@@ -9,55 +9,55 @@ use core::ops::Range;
 
 use super::{line_reconstructions, plan_tile_lines, take_line_buffer, RowOutput, RowTarget};
 use crate::error::{DecodingError, ValidationError};
-use crate::j2c::codestream::WaveletTransform;
+use crate::j2c::codestream::Transformation;
 use crate::j2c::decode::subband::{
     decode_sub_band_bitplanes, tier1_code_blocks, zero_columns, BlockPlacement,
 };
 use crate::j2c::decode::{
-    ComponentInfo, CpuDecodeParallelism, DecodeAllocationBudget, DecompositionStorage, Header,
-    Result, Tile, TileDecodeContext,
+    ComponentParameters, CpuDecodeParallelism, DecodeAllocationBudget, MainHeader, Result,
+    TileRecords, TileToDecode, TileWorkspace,
 };
 use crate::j2c::idwt::{ComponentLines, LineReconstruction, SubBandRows};
-use crate::j2c::rect::IntRect;
 use crate::profile;
+use crate::tiles::Rect;
 
 pub(super) fn stream_rows<'a>(
-    tile: &Tile<'a>,
-    header: &Header<'_>,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'a>,
+    tile: &TileToDecode<'a>,
+    main_header: &MainHeader<'_>,
+    workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'a>,
     target: RowTarget<'_, '_>,
     profile_enabled: bool,
     tier1_us: &mut u128,
 ) -> Result<()> {
     let mut bands = Vec::new();
-    let active_levels = (0..tile.component_infos.len())
-        .map(|component| push_component_bands(storage, header, component, &mut bands));
-    let line_plans = plan_tile_lines(tile, header, tile_ctx, storage, active_levels)?;
+    let active_levels = (0..tile.components.len())
+        .map(|component| push_component_bands(records, main_header, component, &mut bands));
+    let line_plans = plan_tile_lines(tile, main_header, workspace, records, active_levels)?;
     let band_of = band_lookup(&bands)?;
-    let empty = IntRect::from_xywh(0, 0, 0, 0);
+    let empty = Rect::default();
     let (copy, region) = line_plans
         .first()
         .map_or((empty, empty), |plan| (plan.copy, plan.region));
-    // The index first: once the ring buffer is out of `tile_ctx`, every
+    // The index first: once the ring buffer is out of `workspace`, every
     // error path below must put it back.
-    let (precinct_rows, index_bytes) = index_bands(storage, tile_ctx, &bands)?;
-    let (mut buffer, ring_lens) = match take_line_buffer(tile_ctx, storage, &line_plans, 0) {
+    let (precinct_rows, index_bytes) = index_bands(records, workspace, &bands)?;
+    let (mut buffer, ring_lens) = match take_line_buffer(workspace, records, &line_plans, 0) {
         Ok(taken) => taken,
         Err(error) => {
-            storage.structural_workspace_bytes -= index_bytes;
+            records.structural_workspace_bytes -= index_bytes;
             return Err(error);
         }
     };
-    let mut output = RowOutput::new(tile, target, tile_ctx, copy, region);
+    let mut output = RowOutput::new(tile, target, workspace, copy, region);
     let mut output_samples = 0usize;
     let result = (|| {
         let mut lines = line_reconstructions(&line_plans, &ring_lens, &mut buffer)?;
         let mut rows = BandedRows {
-            header,
-            component_infos: &tile.component_infos,
-            tile_ctx: &mut *tile_ctx,
-            storage: &mut *storage,
+            header: main_header,
+            component_infos: &tile.components,
+            tile_workspace: &mut *workspace,
+            storage: &mut *records,
             bands,
             band_of,
             precinct_rows,
@@ -71,20 +71,20 @@ pub(super) fn stream_rows<'a>(
         output_samples = lines.iter().map(LineReconstruction::output_samples).sum();
         #[cfg(test)]
         for line in &lines {
-            rows.tile_ctx
+            rows.tile_workspace
                 .debug_counters
                 .add_integer_line_switches(line.integer_switches());
         }
         result
     })();
-    storage.structural_workspace_bytes -= index_bytes;
-    tile_ctx.idwt_line_rings = buffer;
-    tile_ctx.streamed_samples = tile_ctx.streamed_samples.saturating_add(output.streamed);
+    records.structural_workspace_bytes -= index_bytes;
+    workspace.idwt_line_rings = buffer;
+    workspace.streamed_samples = workspace.streamed_samples.saturating_add(output.streamed);
     #[cfg(test)]
     {
-        tile_ctx.debug_counters.integer_rct_rows += output.integer_rct_rows;
+        workspace.debug_counters.integer_rct_rows += output.integer_rct_rows;
     }
-    tile_ctx.debug_counters.idwt_output_samples = tile_ctx
+    workspace.debug_counters.idwt_output_samples = workspace
         .debug_counters
         .idwt_output_samples
         .saturating_add(output_samples);
@@ -96,44 +96,44 @@ pub(super) fn stream_rows<'a>(
     reason = "the banded stage shares decode_tile's state and profiling explicitly"
 )]
 pub(super) fn decode_bands<'a>(
-    tile: &Tile<'a>,
-    component_idx: usize,
-    header: &Header<'_>,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'a>,
-    transform: WaveletTransform,
+    tile: &TileToDecode<'a>,
+    component_index: usize,
+    main_header: &MainHeader<'_>,
+    workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'a>,
+    transform: Transformation,
     profile_enabled: bool,
     tier1_us: &mut u128,
 ) -> Result<()> {
     let mut bands = Vec::new();
-    let active_levels = push_component_bands(storage, header, component_idx, &mut bands)?;
+    let active_levels = push_component_bands(records, main_header, component_index, &mut bands)?;
     let band_of = band_lookup(&bands)?;
-    let (precinct_rows, index_bytes) = index_bands(storage, tile_ctx, &bands)?;
+    let (precinct_rows, index_bytes) = index_bands(records, workspace, &bands)?;
 
-    tile_ctx.idwt_output.placement = crate::j2c::idwt::IdwtPlacement::Coefficients;
-    tile_ctx.idwt_output.coefficients = Vec::new();
-    tile_ctx.idwt_output.rect = IntRect::from_xywh(0, 0, 0, 0);
+    workspace.reconstructed.placement = crate::j2c::idwt::IdwtPlacement::Coefficients;
+    workspace.reconstructed.samples_f32 = Vec::new();
+    workspace.reconstructed.area = Rect::default();
     let mut lines = match ComponentLines::prepare(
-        storage,
-        tile_ctx,
-        component_idx,
+        records,
+        workspace,
+        component_index,
         active_levels,
-        header,
+        main_header,
         transform,
         None,
     ) {
         Ok(lines) => lines,
         Err(error) => {
-            storage.structural_workspace_bytes -= index_bytes;
+            records.structural_workspace_bytes -= index_bytes;
             return Err(error);
         }
     };
 
     let mut rows = BandedRows {
-        header,
-        component_infos: &tile.component_infos,
-        tile_ctx: &mut *tile_ctx,
-        storage: &mut *storage,
+        header: main_header,
+        component_infos: &tile.components,
+        tile_workspace: &mut *workspace,
+        storage: &mut *records,
         bands,
         band_of,
         precinct_rows,
@@ -144,25 +144,25 @@ pub(super) fn decode_bands<'a>(
     let result = result.and_then(|()| rows.decode_remaining_bands());
     *tier1_us = rows.tier1_us;
     drop(rows);
-    let result = lines.map_or(result, |lines| lines.finish(tile_ctx, result));
-    storage.structural_workspace_bytes -= index_bytes;
+    let result = lines.map_or(result, |lines| lines.finish(workspace, result));
+    records.structural_workspace_bytes -= index_bytes;
     result
 }
 
-/// Add the bands of each active resolution's sub-bands of `component_idx`,
+/// Add the bands of each active resolution's sub-bands of `component_index`,
 /// in the order the whole-window path decodes them, and return how many
 /// levels the component reconstructs.
 fn push_component_bands(
-    storage: &DecompositionStorage<'_>,
-    header: &Header<'_>,
-    component_idx: usize,
+    records: &TileRecords<'_>,
+    main_header: &MainHeader<'_>,
+    component_index: usize,
     bands: &mut Vec<SubBandBands>,
 ) -> Result<usize> {
-    let tile_decompositions = &storage.tile_decompositions[component_idx];
+    let tile_decompositions = &records.tile_components[component_index];
     let active_levels = tile_decompositions
-        .decompositions
+        .decomposition_levels
         .len()
-        .checked_sub(usize::from(header.skipped_resolution_levels))
+        .checked_sub(usize::from(main_header.omitted_resolutions))
         .filter(|levels| *levels > 0)
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
     bands
@@ -171,14 +171,19 @@ fn push_component_bands(
     for resolution in 0..=active_levels {
         let resolution =
             u8::try_from(resolution).map_err(|_| DecodingError::CodeBlockDecodeFailure)?;
-        for sub_band in tile_decompositions.sub_band_iter(resolution, &storage.decompositions) {
-            let stored = storage.sub_bands[sub_band].storage_rect;
+        for sub_band in
+            tile_decompositions.sub_bands_added(resolution, &records.decomposition_levels)
+        {
+            let stored = records.sub_bands[sub_band].stored_area;
             bands.push(SubBandBands {
                 sub_band,
-                component: component_idx,
+                component: component_index,
                 resolution,
                 stored,
-                slot: IntRect::from_ltrb(stored.x0, stored.y0, stored.x1, stored.y0),
+                slot: Rect::spanning(
+                    stored.x.start()..stored.x.end(),
+                    stored.y.start()..stored.y.start(),
+                ),
                 last_band: None,
             });
         }
@@ -189,32 +194,32 @@ fn push_component_bands(
 /// Build the row index of `bands` and charge it to the structural
 /// workspace, returning it with its bytes, which the caller releases.
 fn index_bands(
-    storage: &mut DecompositionStorage<'_>,
-    tile_ctx: &TileDecodeContext,
+    records: &mut TileRecords<'_>,
+    workspace: &TileWorkspace,
     bands: &[SubBandBands],
 ) -> Result<(Option<Vec<Vec<PrecinctRow>>>, usize)> {
     // The row index is optional. If building it fails, use the original scans.
     // A built index stays charged while the bands decode and allocate scratch.
-    let mut index_budget = DecodeAllocationBudget::for_storage(storage)?;
+    let mut index_budget = DecodeAllocationBudget::for_storage(records)?;
     let baseline_bytes = index_budget.live_bytes();
     #[cfg(test)]
-    let precinct_rows = if tile_ctx.reject_band_index {
+    let precinct_rows = if workspace.reject_band_index {
         Err(ValidationError::ImageTooLarge.into())
     } else {
-        build_precinct_rows(storage, bands, &mut index_budget)
+        build_precinct_rows(records, bands, &mut index_budget)
     }
     .ok();
     #[cfg(not(test))]
     let precinct_rows = {
-        let _ = tile_ctx;
-        build_precinct_rows(storage, bands, &mut index_budget).ok()
+        let _ = workspace;
+        build_precinct_rows(records, bands, &mut index_budget).ok()
     };
     let index_bytes = if precinct_rows.is_some() {
         index_budget.live_bytes() - baseline_bytes
     } else {
         0
     };
-    storage.structural_workspace_bytes = storage
+    records.structural_workspace_bytes = records
         .structural_workspace_bytes
         .checked_add(index_bytes)
         .ok_or(ValidationError::ImageTooLarge)?;
@@ -227,9 +232,9 @@ struct SubBandBands {
     component: usize,
     resolution: u8,
     /// The sub-band's stored rectangle.
-    stored: IntRect,
+    stored: Rect,
     /// The stored rows of the band its coefficients hold.
-    slot: IntRect,
+    slot: Rect,
     /// The first row of the last band decoded.
     last_band: Option<u32>,
 }
@@ -265,38 +270,41 @@ struct PrecinctRow {
 }
 
 fn build_precinct_rows(
-    storage: &DecompositionStorage<'_>,
+    records: &TileRecords<'_>,
     bands: &[SubBandBands],
     budget: &mut DecodeAllocationBudget,
 ) -> Result<Vec<Vec<PrecinctRow>>> {
     let mut indexed = Vec::new();
     budget.reserve_new(&mut indexed, bands.len())?;
     for band in bands {
-        indexed.push(collect_precinct_rows(storage, band.sub_band, budget)?);
+        indexed.push(collect_precinct_rows(records, band.sub_band, budget)?);
     }
     Ok(indexed)
 }
 
 fn collect_precinct_rows(
-    storage: &DecompositionStorage<'_>,
+    records: &TileRecords<'_>,
     sub_band: usize,
     budget: &mut DecodeAllocationBudget,
 ) -> Result<Vec<PrecinctRow>> {
     let mut rows: Vec<PrecinctRow> = Vec::new();
-    for index in storage.sub_bands[sub_band].precincts.clone() {
-        let precinct = &storage.precincts[index];
-        let blocks = &storage.code_blocks[precinct.code_blocks.clone()];
+    for index in records.sub_bands[sub_band].precincts.clone() {
+        let precinct = &records.precincts[index];
+        let blocks = &records.code_blocks[precinct.code_blocks.clone()];
         let Some((first, last)) = blocks.first().zip(blocks.last()) else {
             continue;
         };
-        if let Some(row) = rows.last_mut().filter(|row| row.first_y == first.rect.y0) {
-            row.last_y = row.last_y.max(last.rect.y0);
+        if let Some(row) = rows
+            .last_mut()
+            .filter(|row| row.first_y == first.area.y.start())
+        {
+            row.last_y = row.last_y.max(last.area.y.start());
             row.precincts.end = index + 1;
         } else {
             budget.reserve_additional(&mut rows, 1)?;
             rows.push(PrecinctRow {
-                first_y: first.rect.y0,
-                last_y: last.rect.y0,
+                first_y: first.area.y.start(),
+                last_y: last.area.y.start(),
                 precincts: index..index + 1,
             });
         }
@@ -307,10 +315,10 @@ fn collect_precinct_rows(
 /// Decodes the bands of a component's sub-bands as the streamed IDWT asks
 /// for their rows.
 struct BandedRows<'r, 'a> {
-    header: &'r Header<'r>,
-    component_infos: &'r [ComponentInfo],
-    tile_ctx: &'r mut TileDecodeContext,
-    storage: &'r mut DecompositionStorage<'a>,
+    header: &'r MainHeader<'r>,
+    component_infos: &'r [ComponentParameters],
+    tile_workspace: &'r mut TileWorkspace,
+    storage: &'r mut TileRecords<'a>,
     bands: Vec<SubBandBands>,
     /// [`band_lookup`] of `bands`.
     band_of: Vec<usize>,
@@ -353,31 +361,33 @@ impl BandedRows<'_, '_> {
             return self.storage.precincts[sub_band.precincts.clone()]
                 .iter()
                 .flat_map(|precinct| &self.storage.code_blocks[precinct.code_blocks.clone()])
-                .map(|block| block.rect)
-                .filter(|rect| bands.last_band.is_none_or(|last| rect.y0 > last))
-                .min_by_key(|rect| rect.y0)
-                .map(|rect| rect.y0..rect.y1);
+                .map(|block| block.area)
+                .filter(|rect| bands.last_band.is_none_or(|last| rect.y.start() > last))
+                .min_by_key(|rect| rect.y.start())
+                .map(|rect| rect.y.start()..rect.y.end());
         };
         let rows = &indexed[index];
         let start = bands
             .last_band
             .map_or(0, |last| rows.partition_point(|row| row.last_y <= last));
         for row in &rows[start..] {
-            let mut next: Option<IntRect> = None;
+            let mut next: Option<Rect> = None;
             for index in row.precincts.clone() {
                 let precinct = &self.storage.precincts[index];
                 let blocks = &self.storage.code_blocks[precinct.code_blocks.clone()];
                 let at = blocks.partition_point(|block| {
-                    bands.last_band.is_some_and(|last| block.rect.y0 <= last)
+                    bands
+                        .last_band
+                        .is_some_and(|last| block.area.y.start() <= last)
                 });
                 if let Some(block) = blocks.get(at) {
-                    if next.is_none_or(|rect| block.rect.y0 < rect.y0) {
-                        next = Some(block.rect);
+                    if next.is_none_or(|rect| block.area.y.start() < rect.y.start()) {
+                        next = Some(block.area);
                     }
                 }
             }
             if let Some(rect) = next {
-                return Some(rect.y0..rect.y1);
+                return Some(rect.y.start()..rect.y.end());
             }
         }
         None
@@ -387,8 +397,8 @@ impl BandedRows<'_, '_> {
     /// sub-band's coefficients, which then hold the band's stored rows.
     fn decode_band(&mut self, index: usize, rows: Range<u32>) -> Result<()> {
         #[cfg(test)]
-        if let Some(left) = self.tile_ctx.fail_band_after {
-            self.tile_ctx.fail_band_after = left.checked_sub(1);
+        if let Some(left) = self.tile_workspace.fail_band_after {
+            self.tile_workspace.fail_band_after = left.checked_sub(1);
             if left == 0 {
                 return Err(DecodingError::CodeBlockDecodeFailure.into());
             }
@@ -396,13 +406,13 @@ impl BandedRows<'_, '_> {
         let start = profile::profile_now(self.profile_enabled);
         let bands = &self.bands[index];
         let (sub_band, resolution, stored) = (bands.sub_band, bands.resolution, bands.stored);
-        let component_info = self
+        let component = self
             .component_infos
             .get(bands.component)
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-        let top = rows.start.clamp(stored.y0, stored.y1);
-        let bottom = rows.end.clamp(top, stored.y1);
-        let slot = IntRect::from_ltrb(stored.x0, top, stored.x1, bottom);
+        let top = rows.start.clamp(stored.y.start(), stored.y.end());
+        let bottom = rows.end.clamp(top, stored.y.end());
+        let slot = Rect::spanning(stored.x.start()..stored.x.end(), top..bottom);
         let original_precincts = self.storage.sub_bands[sub_band].precincts.clone();
         let band_precincts = self
             .precinct_rows
@@ -410,7 +420,7 @@ impl BandedRows<'_, '_> {
             .map(|_| self.band_precincts(index, rows.start))
             .transpose()?;
         let coefficients = self.storage.sub_bands[sub_band].coefficients.clone();
-        self.storage.sub_bands[sub_band].storage_rect = slot;
+        self.storage.sub_bands[sub_band].stored_area = slot;
         if let Some(precincts) = band_precincts {
             self.storage.sub_bands[sub_band].precincts = precincts;
         }
@@ -421,22 +431,22 @@ impl BandedRows<'_, '_> {
         #[cfg(not(test))]
         let columns_only = ZERO_UNWRITTEN_COLUMNS_ONLY;
         #[cfg(test)]
-        let columns_only = ZERO_UNWRITTEN_COLUMNS_ONLY || self.tile_ctx.poison_tier1_bands;
+        let columns_only = ZERO_UNWRITTEN_COLUMNS_ONLY || self.tile_workspace.poison_tier1_bands;
         let cover = columns_only && band_blocks_span_rows(self.storage, sub_band, rows.start, slot);
         let band = self
             .storage
-            .coefficients
+            .coefficients_f32
             .get_mut(coefficients.clone())
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
         #[cfg(test)]
-        if self.tile_ctx.poison_tier1_bands {
+        if self.tile_workspace.poison_tier1_bands {
             band.fill(POISON);
         }
         if !cover {
             band.fill(0.0);
             #[cfg(test)]
             {
-                self.tile_ctx.debug_counters.zeroed_tier1_bands += 1;
+                self.tile_workspace.debug_counters.zeroed_tier1_bands += 1;
             }
         }
         self.storage.tier1_band_columns = cover.then_some(0);
@@ -444,8 +454,8 @@ impl BandedRows<'_, '_> {
         let result = decode_sub_band_bitplanes(
             sub_band,
             resolution,
-            component_info,
-            self.tile_ctx,
+            component,
+            self.tile_workspace,
             self.storage,
             self.header,
             &mut None,
@@ -458,7 +468,7 @@ impl BandedRows<'_, '_> {
             };
             let band = self
                 .storage
-                .coefficients
+                .coefficients_f32
                 .get_mut(coefficients)
                 .ok_or(DecodingError::CodeBlockDecodeFailure)?;
             zero_columns(
@@ -470,7 +480,7 @@ impl BandedRows<'_, '_> {
         });
         self.storage.tier1_band_columns = None;
         self.storage.tier1_band = None;
-        self.storage.sub_bands[sub_band].storage_rect = stored;
+        self.storage.sub_bands[sub_band].stored_area = stored;
         self.storage.sub_bands[sub_band].precincts = original_precincts;
         let bands = &mut self.bands[index];
         bands.slot = slot;
@@ -505,26 +515,26 @@ const POISON: f32 = 1.0e6;
 /// Whether every code-block of `sub_band` that starts on row `band_y0`
 /// covers all rows of `slot`, the band's stored rows, wherever it covers any:
 /// then the serial Tier-1 can zero just the columns no block writes (see
-/// [`DecompositionStorage::tier1_band_columns`]).
+/// [`TileRecords::tier1_band_columns`]).
 fn band_blocks_span_rows(
-    storage: &DecompositionStorage<'_>,
+    records: &TileRecords<'_>,
     sub_band: usize,
     band_y0: u32,
-    slot: IntRect,
+    slot: Rect,
 ) -> bool {
-    storage.sub_bands[sub_band]
+    records.sub_bands[sub_band]
         .precincts
         .clone()
         .all(|precinct| {
-            storage
+            records
                 .precincts
                 .get(precinct)
-                .and_then(|precinct| storage.code_blocks.get(precinct.code_blocks.clone()))
+                .and_then(|precinct| records.code_blocks.get(precinct.code_blocks.clone()))
                 .is_some_and(|blocks| {
                     tier1_code_blocks(blocks, Some(band_y0))
                         .iter()
                         .all(|block| {
-                            let placement = BlockPlacement::new(block.rect, slot);
+                            let placement = BlockPlacement::new(block.area, slot);
                             placement.width == 0
                                 || (placement.target_y == 0 && placement.height == slot.height())
                         })
@@ -536,22 +546,22 @@ impl SubBandRows for BandedRows<'_, '_> {
     fn prepare_row(&mut self, sub_band: usize, y: u32) -> Result<()> {
         let index = self.position(sub_band)?;
         let stored = self.bands[index].stored;
-        if y < stored.y0 || y >= stored.y1 {
+        if y < stored.y.start() || y >= stored.y.end() {
             // Outside the stored rows the sub-band reads as zero.
             return Ok(());
         }
-        while self.bands[index].slot.y1 <= y {
+        while self.bands[index].slot.y.end() <= y {
             match self.next_band(index) {
                 Some(rows) if rows.start <= y => self.decode_band(index, rows)?,
                 // No code-block covers the row, so it reads as zero.
                 _ => {
                     let bands = &mut self.bands[index];
-                    bands.slot = IntRect::from_ltrb(stored.x0, y, stored.x1, y);
+                    bands.slot = Rect::spanning(stored.x.start()..stored.x.end(), y..y);
                     break;
                 }
             }
         }
-        if y < self.bands[index].slot.y0 {
+        if y < self.bands[index].slot.y.start() {
             // Rows are read in order, so a band already left can't be read
             // again.
             return Err(DecodingError::CodeBlockDecodeFailure.into());
@@ -559,14 +569,14 @@ impl SubBandRows for BandedRows<'_, '_> {
         Ok(())
     }
 
-    fn samples(&self, sub_band: usize) -> (&[f32], IntRect, u32) {
+    fn samples(&self, sub_band: usize) -> (&[f32], Rect, u32) {
         let Ok(index) = self.position(sub_band) else {
-            return (&[], IntRect::from_xywh(0, 0, 0, 0), 0);
+            return (&[], Rect::default(), 0);
         };
         let bands = &self.bands[index];
         let coefficients = self.storage.sub_bands[sub_band].coefficients.clone();
         (
-            &self.storage.coefficients[coefficients],
+            &self.storage.coefficients_f32[coefficients],
             bands.slot,
             bands.stored.width(),
         )

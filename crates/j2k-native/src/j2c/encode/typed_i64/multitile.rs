@@ -55,7 +55,7 @@ pub(super) fn encode_typed_component_planes_53_i64_multitile(
             "multi-tile encode supports at most 65536 tiles",
         ));
     }
-    let num_levels = min_sampled_tile_component_decomposition_levels(
+    let level_count = min_sampled_tile_component_decomposition_levels(
         request.planes,
         request.width,
         request.height,
@@ -67,7 +67,7 @@ pub(super) fn encode_typed_component_planes_53_i64_multitile(
     let plan = TypedI64HighBitPlan::try_new(
         request.planes,
         request.options,
-        num_levels,
+        level_count,
         0,
         request.session,
     )?;
@@ -75,14 +75,14 @@ pub(super) fn encode_typed_component_planes_53_i64_multitile(
     let mut child_options = try_high_bit_options(
         request.options,
         plan.component_sampling(),
-        num_levels,
+        level_count,
         plan_bytes,
         request.session,
     )?;
     let options_bytes = encode_options_retained_bytes(&child_options)?;
     let precinct_exponents = try_precinct_exponents(
         &child_options,
-        num_levels,
+        level_count,
         checked_add_bytes(plan_bytes, options_bytes, "typed i64 multi-tile plan")?,
         request.session,
     )?;
@@ -118,7 +118,7 @@ pub(super) fn encode_typed_component_planes_53_i64_multitile(
                 tile_x,
                 tile_y,
                 num_x_tiles,
-                num_levels,
+                level_count,
                 &execution,
                 &child_options,
                 planning_bytes,
@@ -128,20 +128,20 @@ pub(super) fn encode_typed_component_planes_53_i64_multitile(
     }
 
     drop(child_options);
-    let (mut params, quant_params) = execution.into_final_parts();
-    params.required_ht_magnitude_bound = tile_bodies
+    let (mut params, step_sizes) = execution.into_final_parts();
+    params.ht_magnitude_bound = tile_bodies
         .iter()
         .filter_map(|tile| tile.required_ht_magnitude_bound)
         .max();
     let final_planning_bytes = checked_add_bytes(
         encode_params_retained_bytes(&params)?,
-        quantization_retained_bytes(&quant_params)?,
+        quantization_retained_bytes(&step_sizes)?,
         "typed i64 multi-tile final plan",
     )?;
     finalize_multitile_codestream(
         &params,
         &tile_bodies,
-        &quant_params,
+        &step_sizes,
         final_planning_bytes,
         request.session,
     )
@@ -156,7 +156,7 @@ fn encode_one_tile(
     tile_x: u32,
     tile_y: u32,
     num_x_tiles: u32,
-    num_levels: u8,
+    level_count: u8,
     execution: &super::plan::TypedI64ExecutionPlan,
     child_options: &EncodeOptions,
     planning_bytes: usize,
@@ -215,9 +215,9 @@ fn encode_one_tile(
             tile_origin: (x0, y0),
             component_dimensions: &tile_views.component_dimensions,
             component_step_sizes: &execution.component_step_sizes,
-            num_levels,
+            num_levels: level_count,
             subband_settings: execution.subband_settings(request.options),
-            component_roi_shifts: &execution.params.roi_component_shifts,
+            component_roi_shifts: &execution.params.roi_shifts,
             retained_base_bytes: checked_add_bytes(
                 iteration_base,
                 checked_add_bytes(
@@ -243,7 +243,7 @@ fn encode_one_tile(
                 actual_height,
                 (x0, y0),
             )?,
-            num_levels,
+            num_levels: level_count,
             params: &execution.params,
             options: child_options,
             retained_base_bytes: iteration_base,

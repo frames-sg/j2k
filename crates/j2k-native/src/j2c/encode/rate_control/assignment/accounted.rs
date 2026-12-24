@@ -12,15 +12,14 @@ use super::super::{
 use super::{
     compare_segment_candidates, enforce_assignment_monotonicity, ordered_candidate_block_count,
 };
-
-use crate::j2c::codestream_write::BlockCodingMode;
+use crate::measures::BlockCoder;
 
 // Allocation diagnostics carry the codec name without allocating a string.
 macro_rules! phase {
     ($mode:expr, $phase:literal) => {
         match $mode {
-            BlockCodingMode::Classic => concat!("classic PCRD ", $phase),
-            BlockCodingMode::HighThroughput => concat!("HT PCRD ", $phase),
+            BlockCoder::Part1 => concat!("classic PCRD ", $phase),
+            BlockCoder::HighThroughput => concat!("HT PCRD ", $phase),
         }
     };
 }
@@ -70,7 +69,7 @@ impl AssignmentWorkspace {
 }
 
 pub(in crate::j2c::encode) fn assign_segment_layers(
-    mode: BlockCodingMode,
+    mode: BlockCoder,
     candidates: &[SegmentAssignmentCandidate],
     candidate_capacity: usize,
     layer_count: usize,
@@ -85,7 +84,7 @@ pub(in crate::j2c::encode) fn assign_segment_layers(
         layer_count,
         cumulative_targets,
     )?;
-    if mode == BlockCodingMode::Classic && candidates.is_empty() {
+    if mode == BlockCoder::Part1 && candidates.is_empty() {
         return Ok(Vec::new());
     }
     let mut workspace = try_assignment_workspace(
@@ -99,12 +98,12 @@ pub(in crate::j2c::encode) fn assign_segment_layers(
     )?;
     workspace.assign_frontiers(
         candidates,
-        if mode == BlockCodingMode::Classic {
+        if mode == BlockCoder::Part1 {
             "classic PCRD candidate queue underflow"
         } else {
             "HTJ2K PCRD candidate queue underflow"
         },
-        if mode == BlockCodingMode::Classic {
+        if mode == BlockCoder::Part1 {
             "classic PCRD block index mismatch"
         } else {
             "HTJ2K segment candidate block index mismatch"
@@ -115,7 +114,7 @@ pub(in crate::j2c::encode) fn assign_segment_layers(
 }
 
 fn validate_assignment_inputs(
-    mode: BlockCodingMode,
+    mode: BlockCoder,
     candidates: &[SegmentAssignmentCandidate],
     candidate_capacity: usize,
     layer_count: usize,
@@ -138,7 +137,7 @@ fn validate_assignment_inputs(
         candidates
             .iter()
             .map(|candidate| (candidate.block_index, candidate.segment_index)),
-        if mode == BlockCodingMode::Classic {
+        if mode == BlockCoder::Part1 {
             "classic PCRD candidates are not grouped in segment order"
         } else {
             "HTJ2K PCRD candidates are not grouped in segment order"
@@ -147,7 +146,7 @@ fn validate_assignment_inputs(
 }
 
 fn try_assignment_workspace(
-    mode: BlockCodingMode,
+    mode: BlockCoder,
     candidates: &[SegmentAssignmentCandidate],
     candidate_capacity: usize,
     layers: (usize, &[u64]),
@@ -201,12 +200,12 @@ fn try_assignment_workspace(
     };
     let ((mut block_frontiers, frontier_bytes), (mut block_min_layers, minimum_bytes)) = match mode
     {
-        BlockCodingMode::Classic => {
+        BlockCoder::Part1 => {
             let frontiers = reserve_frontiers(tracker, 0)?;
             let minimums = reserve_minimums(tracker, frontiers.1)?;
             (frontiers, minimums)
         }
-        BlockCodingMode::HighThroughput => {
+        BlockCoder::HighThroughput => {
             let minimums = reserve_minimums(tracker, 0)?;
             let frontiers = reserve_frontiers(tracker, minimums.1)?;
             (frontiers, minimums)

@@ -7,6 +7,9 @@
 
 use core::ops::Range;
 
+use crate::error::{DecodingError, Result};
+use crate::tiles::Rect;
+
 pub(super) struct SubsampledPlacement<'a> {
     /// IDWT output, indexed relative to `component_origin` with row stride
     /// `input_stride`.
@@ -91,9 +94,104 @@ fn fill_row(samples: &[f32], out_row: &mut [f32], placement: &SubsampledPlacemen
     }
 }
 
+/// One axis of a plane of the output, and how far apart a component's samples
+/// are on it.
+pub(super) struct Axis {
+    /// Positions of the grid from one sample to the next, before the division
+    /// by `shrink`.
+    separation: u32,
+    /// By how much the whole image shrinks because no component uses the grid
+    /// fully.
+    shrink: u32,
+    /// The part of the grid that the plane has.
+    plane: Range<u32>,
+}
+
+impl Axis {
+    /// The plane has `plane` of an image that is `image` long and begins at
+    /// `offset` on the grid.
+    pub(super) fn new(
+        (separation, shrink): (u8, u32),
+        (offset, image): (u32, u32),
+        plane: Range<u32>,
+    ) -> Self {
+        Self {
+            separation: u32::from(separation),
+            shrink,
+            plane: offset + plane.start..offset + plane.end.min(image),
+        }
+    }
+
+    /// The positions in the plane that `samples` fill. Each one fills
+    /// `separation` positions, or up to the next one if that is nearer.
+    fn filled(&self, samples: Range<u32>) -> Range<usize> {
+        let place = |sample: u32| self.separation * sample / self.shrink;
+        let start = place(samples.start).max(self.plane.start);
+        let end = place(samples.end - 1)
+            .saturating_add(self.separation)
+            .min(self.plane.end);
+        if start < end {
+            (start - self.plane.start) as usize..(end - self.plane.start) as usize
+        } else {
+            0..0
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.plane.len()
+    }
+}
+
+/// Fills `output`, the plane that `columns` and `rows` describe, with the
+/// samples of `needed`. `input` covers `input_rect`. Each sample goes through
+/// `convert`, and each row of samples starts with `check`.
+pub(super) fn spread<T: Copy>(
+    (input, input_rect): (&[T], Rect),
+    needed: Rect,
+    (columns, rows): (&Axis, &Axis),
+    output: &mut [T],
+    convert: impl Fn(T) -> T,
+    check: impl Fn() -> Result<()>,
+) -> Result<()> {
+    if needed.is_empty() {
+        return Ok(());
+    }
+    let missing = DecodingError::CodeBlockDecodeFailure;
+    let width = columns.len();
+    let filled = columns.filled(needed.x.start()..needed.x.end());
+    for y in needed.y.start()..needed.y.end() {
+        check()?;
+        let mut rows = rows.filled(y..y + 1);
+        let Some(first) = rows.next() else {
+            continue;
+        };
+        let start = (y - input_rect.y.start()) as usize * input_rect.width() as usize
+            + (needed.x.start() - input_rect.x.start()) as usize;
+        let samples = input
+            .get(start..start + needed.width() as usize)
+            .ok_or(missing)?;
+        let row = output
+            .get_mut(first * width..(first + 1) * width)
+            .ok_or(missing)?;
+        for (x, &sample) in (needed.x.start()..needed.x.end()).zip(samples) {
+            row[columns.filled(x..x + 1)].fill(convert(sample));
+        }
+        // The other rows that these samples fill are the same.
+        if rows.end * width > output.len() {
+            return Err(missing.into());
+        }
+        for row in rows {
+            let source = first * width + filled.start..first * width + filled.end;
+            output.copy_within(source, row * width + filled.start);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{place_subsampled, SubsampledPlacement};
+    use super::{place_subsampled, spread, Axis, SubsampledPlacement};
+    use crate::tiles::Rect;
     use alloc::vec;
     use alloc::vec::Vec;
 
@@ -160,6 +258,101 @@ mod tests {
                 place_reference(&placement, &mut reference);
                 assert_eq!(fast, reference, "scale {scale:?} offset {image_offset:?}");
             }
+        }
+    }
+
+    /// What each position of the plane gets, worked out one position at a time.
+    fn by_position(
+        input: Rect,
+        needed: Rect,
+        separation: [u8; 2],
+        shrink: [u32; 2],
+        offset: [u32; 2],
+        plane: Rect,
+    ) -> Vec<i64> {
+        let covers = |sample: u32, axis: usize, position: u32| {
+            let start = u32::from(separation[axis]) * sample / shrink[axis];
+            (start..start + u32::from(separation[axis])).contains(&(position + offset[axis]))
+        };
+        let mut out = vec![-1; (plane.width() * plane.height()) as usize];
+        for (index, value) in (0_u32..).zip(&mut out) {
+            let x = plane.x.start() + index % plane.width();
+            let y = plane.y.start() + index / plane.width();
+            // Later samples replace earlier ones where they overlap.
+            let column = (needed.x.start()..needed.x.end())
+                .rev()
+                .find(|&at| covers(at, 0, x));
+            let row = (needed.y.start()..needed.y.end())
+                .rev()
+                .find(|&at| covers(at, 1, y));
+            if let (Some(column), Some(row)) = (column, row) {
+                let at = (row - input.y.start()) * input.width() + column - input.x.start();
+                *value = i64::from(at) + 1000;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn samples_fill_the_positions_up_to_the_next_ones() {
+        let input = Rect::spanning(2..9, 1..7);
+        let samples: Vec<i64> = (0..42).collect();
+        let whole = Rect::spanning(0..19, 0..16);
+        let part = Rect::spanning(3..11, 4..9);
+        for needed in [
+            input,
+            Rect::spanning(3..8, 2..6),
+            Rect::spanning(4..4, 4..6),
+        ] {
+            for (separation, shrink) in [
+                ([2, 2], [2, 2]),
+                ([3, 2], [2, 1]),
+                ([4, 3], [1, 3]),
+                ([5, 1], [2, 1]),
+            ] {
+                for (offset, plane) in [([0, 0], whole), ([3, 5], whole), ([1, 2], part)] {
+                    let axis = |axis: usize, image, plane| {
+                        Axis::new(
+                            (separation[axis], shrink[axis]),
+                            (offset[axis], image),
+                            plane,
+                        )
+                    };
+                    let columns = axis(0, 19, plane.x.start()..plane.x.end());
+                    let rows = axis(1, 16, plane.y.start()..plane.y.end());
+                    let mut output = vec![-1; (plane.width() * plane.height()) as usize];
+                    spread(
+                        (&samples, input),
+                        needed,
+                        (&columns, &rows),
+                        &mut output,
+                        |sample| sample + 1000,
+                        || Ok(()),
+                    )
+                    .expect("planes of the right size");
+                    let expected = by_position(input, needed, separation, shrink, offset, plane);
+                    assert_eq!(output, expected, "{separation:?} {shrink:?} {offset:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_plane_that_is_too_short_is_an_error() {
+        let input = Rect::spanning(0..2, 0..2);
+        let axis = Axis::new((2, 1), (0, 4), 0..4);
+        for len in [0, 3, 7, 11, 15] {
+            let mut output = vec![0.0_f32; len];
+            let samples = [1.0, 2.0, 3.0, 4.0];
+            spread(
+                (&samples, input),
+                input,
+                (&axis, &axis),
+                &mut output,
+                |x| x,
+                || Ok(()),
+            )
+            .expect_err("a plane without its last row");
         }
     }
 }

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{forward_lift_53_i64_phase, lifting};
+use super::lifting;
 use crate::j2c::forward_mct::{ict_pixel, rct_pixel};
+use crate::j2c::transform::{forward_line_53, Parity};
 use crate::math::{dispatch, Level};
+use crate::measures::Dimensions;
 use crate::{EncodeError, EncodeResult};
 use j2k_types::encode_geometry::encode_dwt_level_dimensions_at_origin;
 
@@ -14,34 +16,35 @@ fn u32_from_usize(value: usize, what: &'static str) -> EncodeResult<u32> {
     u32::try_from(value).map_err(|_| EncodeError::ArithmeticOverflow { what })
 }
 
-/// Geometry left in the top-left quadrant after an in-place forward DWT.
+/// The sub-bands of a forward transformation left in place in one buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PackedDwtShape {
-    pub(crate) origin: (u32, u32),
-    pub(crate) ll_width: u32,
-    pub(crate) ll_height: u32,
-    pub(crate) num_levels: u8,
+pub(crate) struct InPlaceSubBands {
+    /// Coordinates of the first sample; their parity decides which is low-pass.
+    pub(crate) first_sample: (u32, u32),
+    pub(crate) ll_size: Dimensions,
+    pub(crate) level_count: u8,
 }
 
-/// One rectangular subband inside a packed quadrant coefficient plane.
+/// A rectangle within a buffer that holds rows of samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PackedSubbandRect {
+pub(crate) struct BufferRectangle {
+    /// Of its first sample, in samples.
     pub(crate) offset: usize,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) row_stride: usize,
+    pub(crate) size: Dimensions,
+    /// From one row to the next, in samples.
+    pub(crate) row_distance: usize,
 }
 
 /// Validated borrowed view over a possibly strided packed subband or code block.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PackedSubbandView<'a, T> {
     coefficients: &'a [T],
-    rect: PackedSubbandRect,
+    rect: BufferRectangle,
 }
 
 impl<'a, T> PackedSubbandView<'a, T> {
-    pub(crate) fn try_new(coefficients: &'a [T], rect: PackedSubbandRect) -> EncodeResult<Self> {
-        if rect.width == 0 || rect.height == 0 {
+    pub(crate) fn try_new(coefficients: &'a [T], rect: BufferRectangle) -> EncodeResult<Self> {
+        if rect.size.width == 0 || rect.size.height == 0 {
             if rect.offset > coefficients.len() {
                 return Err(EncodeError::InternalInvariant {
                     what: "empty packed subband offset exceeds coefficient storage",
@@ -49,15 +52,15 @@ impl<'a, T> PackedSubbandView<'a, T> {
             }
             return Ok(Self { coefficients, rect });
         }
-        let width = usize_from_u32(rect.width, "packed subband width")?;
-        let height = usize_from_u32(rect.height, "packed subband height")?;
-        if rect.row_stride < width {
+        let width = usize_from_u32(rect.size.width, "packed subband width")?;
+        let height = usize_from_u32(rect.size.height, "packed subband height")?;
+        if rect.row_distance < width {
             return Err(EncodeError::InternalInvariant {
                 what: "packed subband row stride is shorter than its width",
             });
         }
         let end = (height - 1)
-            .checked_mul(rect.row_stride)
+            .checked_mul(rect.row_distance)
             .and_then(|rows| rows.checked_add(rect.offset))
             .and_then(|last_row| last_row.checked_add(width))
             .ok_or(EncodeError::ArithmeticOverflow {
@@ -72,37 +75,36 @@ impl<'a, T> PackedSubbandView<'a, T> {
     }
 
     pub(crate) fn width(self) -> u32 {
-        self.rect.width
+        self.rect.size.width
     }
 
     pub(crate) fn height(self) -> u32 {
-        self.rect.height
+        self.rect.size.height
     }
 
     pub(crate) fn row(self, y: u32) -> Option<&'a [T]> {
-        if y >= self.rect.height {
+        if y >= self.rect.size.height {
             return None;
         }
         let y = usize::try_from(y).ok()?;
-        let width = usize::try_from(self.rect.width).ok()?;
-        let row_offset = y.checked_mul(self.rect.row_stride)?;
+        let width = usize::try_from(self.rect.size.width).ok()?;
+        let row_offset = y.checked_mul(self.rect.row_distance)?;
         let start = self.rect.offset.checked_add(row_offset)?;
         let end = start.checked_add(width)?;
         self.coefficients.get(start..end)
     }
 }
 
-/// The three detail-subband rectangles at one resolution, ordered from the
-/// lowest resolution to the highest resolution by [`PackedDwtGeometry::level`].
+/// Where one decomposition level of [`InPlaceSubBands`] lies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PackedDwtLevelRects {
-    pub(crate) hl: PackedSubbandRect,
-    pub(crate) lh: PackedSubbandRect,
-    pub(crate) hh: PackedSubbandRect,
-    pub(crate) low_width: u32,
-    pub(crate) low_height: u32,
-    pub(crate) high_width: u32,
-    pub(crate) high_height: u32,
+pub(crate) struct InPlaceLevel {
+    pub(crate) hl: BufferRectangle,
+    pub(crate) lh: BufferRectangle,
+    pub(crate) hh: BufferRectangle,
+    /// Columns and rows of the low-pass part.
+    pub(crate) low: Dimensions,
+    /// Columns and rows of the high-pass part.
+    pub(crate) high: Dimensions,
 }
 
 /// Allocation-free geometry for a packed quadrant DWT plane.
@@ -111,7 +113,7 @@ pub(crate) struct PackedDwtGeometry {
     plane_width: u32,
     plane_height: u32,
     plane_len: usize,
-    shape: PackedDwtShape,
+    shape: InPlaceSubBands,
 }
 
 impl PackedDwtGeometry {
@@ -119,13 +121,13 @@ impl PackedDwtGeometry {
         plane_width: u32,
         plane_height: u32,
         plane_len: usize,
-        shape: PackedDwtShape,
+        shape: InPlaceSubBands,
     ) -> EncodeResult<Self> {
         validate_packed_dwt_plane(plane_len, plane_width, plane_height)?;
         let mut current_width = plane_width;
         let mut current_height = plane_height;
-        let mut origin = shape.origin;
-        for _ in 0..shape.num_levels {
+        let mut origin = shape.first_sample;
+        for _ in 0..shape.level_count {
             if current_width < 2 && current_height < 2 {
                 return Err(EncodeError::InternalInvariant {
                     what: "packed forward DWT geometry has too many levels",
@@ -137,7 +139,7 @@ impl PackedDwtGeometry {
             current_height = level.low_height;
             origin = (origin.0.div_ceil(2), origin.1.div_ceil(2));
         }
-        if current_width != shape.ll_width || current_height != shape.ll_height {
+        if current_width != shape.ll_size.width || current_height != shape.ll_size.height {
             return Err(EncodeError::InternalInvariant {
                 what: "packed forward DWT LL geometry mismatch",
             });
@@ -150,22 +152,22 @@ impl PackedDwtGeometry {
         })
     }
 
-    pub(crate) fn ll(self) -> EncodeResult<PackedSubbandRect> {
-        self.rect(0, 0, self.shape.ll_width, self.shape.ll_height)
+    pub(crate) fn ll(self) -> EncodeResult<BufferRectangle> {
+        self.rect(0, 0, self.shape.ll_size.width, self.shape.ll_size.height)
     }
 
     /// Return detail rectangles in decoder resolution order: index zero is the
     /// lowest-resolution HL/LH/HH triplet.
-    pub(crate) fn level(self, resolution_index: u8) -> EncodeResult<PackedDwtLevelRects> {
-        if resolution_index >= self.shape.num_levels {
+    pub(crate) fn level(self, resolution_index: u8) -> EncodeResult<InPlaceLevel> {
+        if resolution_index >= self.shape.level_count {
             return Err(EncodeError::InvalidInput {
                 what: "packed forward DWT resolution index is out of range",
             });
         }
-        let forward_level = self.shape.num_levels - resolution_index - 1;
+        let forward_level = self.shape.level_count - resolution_index - 1;
         let mut current_width = self.plane_width;
         let mut current_height = self.plane_height;
-        let mut origin = self.shape.origin;
+        let mut origin = self.shape.first_sample;
         for _ in 0..forward_level {
             let level =
                 encode_dwt_level_dimensions_at_origin(current_width, current_height, origin);
@@ -179,29 +181,32 @@ impl PackedDwtGeometry {
         let low_height = level.low_height;
         let high_width = level.high_width;
         let high_height = level.high_height;
-        Ok(PackedDwtLevelRects {
+        Ok(InPlaceLevel {
             hl: self.rect(low_width, 0, high_width, low_height)?,
             lh: self.rect(0, low_height, low_width, high_height)?,
             hh: self.rect(low_width, low_height, high_width, high_height)?,
-            low_width,
-            low_height,
-            high_width,
-            high_height,
+            low: Dimensions {
+                width: low_width,
+                height: low_height,
+            },
+            high: Dimensions {
+                width: high_width,
+                height: high_height,
+            },
         })
     }
 
     pub(crate) fn num_levels(self) -> u8 {
-        self.shape.num_levels
+        self.shape.level_count
     }
 
-    fn rect(self, x: u32, y: u32, width: u32, height: u32) -> EncodeResult<PackedSubbandRect> {
+    fn rect(self, x: u32, y: u32, width: u32, height: u32) -> EncodeResult<BufferRectangle> {
         let row_stride = usize_from_u32(self.plane_width, "packed forward DWT row stride")?;
         if width == 0 || height == 0 {
-            return Ok(PackedSubbandRect {
+            return Ok(BufferRectangle {
                 offset: 0,
-                width,
-                height,
-                row_stride,
+                size: Dimensions { width, height },
+                row_distance: row_stride,
             });
         }
         let x_end = x
@@ -240,11 +245,10 @@ impl PackedDwtGeometry {
                 what: "packed forward DWT subband range exceeds storage",
             });
         }
-        Ok(PackedSubbandRect {
+        Ok(BufferRectangle {
             offset,
-            width,
-            height,
-            row_stride,
+            size: Dimensions { width, height },
+            row_distance: row_stride,
         })
     }
 }
@@ -291,17 +295,17 @@ fn forward_dwt_packed_core<T: Copy>(
     coefficients: &mut [T],
     width: usize,
     height: usize,
-    num_levels: u8,
+    level_count: u8,
     line_scratch: &mut [T],
     origin: (u32, u32),
     mut transform_level: impl FnMut(&mut [T], &mut [T], LevelRegion) -> EncodeResult<()>,
-) -> EncodeResult<PackedDwtShape> {
+) -> EncodeResult<InPlaceSubBands> {
     let mut current_width = width;
     let mut current_height = height;
     let mut actual_levels = 0_u8;
     let mut level_origin = origin;
 
-    for _ in 0..num_levels {
+    for _ in 0..level_count {
         if current_width < 2 && current_height < 2 {
             break;
         }
@@ -314,11 +318,13 @@ fn forward_dwt_packed_core<T: Copy>(
         actual_levels += 1;
     }
 
-    Ok(PackedDwtShape {
-        origin,
-        ll_width: u32_from_usize(current_width, "packed forward DWT LL width")?,
-        ll_height: u32_from_usize(current_height, "packed forward DWT LL height")?,
-        num_levels: actual_levels,
+    Ok(InPlaceSubBands {
+        first_sample: origin,
+        ll_size: Dimensions {
+            width: u32_from_usize(current_width, "packed forward DWT LL width")?,
+            height: u32_from_usize(current_height, "packed forward DWT LL height")?,
+        },
+        level_count: actual_levels,
     })
 }
 
@@ -394,12 +400,12 @@ pub(crate) fn try_forward_dwt_packed_f32(
     coefficients: &mut [f32],
     width: u32,
     height: u32,
-    num_levels: u8,
+    level_count: u8,
     reversible: bool,
     line_scratch: &mut [f32],
     mut spare: Option<&mut [f32]>,
     origin: (u32, u32),
-) -> EncodeResult<PackedDwtShape> {
+) -> EncodeResult<InPlaceSubBands> {
     validate_packed_dwt_plane(coefficients.len(), width, height)?;
     validate_line_scratch(line_scratch.len(), width, height)?;
     let workers = line_scratch.len() / lifting::packed_dwt_scratch_len(width, height)?;
@@ -416,7 +422,7 @@ pub(crate) fn try_forward_dwt_packed_f32(
         coefficients,
         usize_from_u32(width, "packed forward DWT width")?,
         usize_from_u32(height, "packed forward DWT height")?,
-        num_levels,
+        level_count,
         line_scratch,
         origin,
         |coefficients, scratch, level| {
@@ -459,11 +465,11 @@ pub(crate) fn try_forward_dwt_packed_f32_from_gray(
     height: u32,
     bit_depth: u8,
     signed: bool,
-    num_levels: u8,
+    level_count: u8,
     reversible: bool,
     line_scratch: &mut [f32],
     origin: (u32, u32),
-) -> EncodeResult<PackedDwtShape> {
+) -> EncodeResult<InPlaceSubBands> {
     if bit_depth == 0 || bit_depth > 16 {
         return Err(EncodeError::InvalidInput {
             what: "gray fused forward DWT supports 1-16 bits per sample",
@@ -487,7 +493,7 @@ pub(crate) fn try_forward_dwt_packed_f32_from_gray(
     }
     let stride = usize_from_u32(width, "packed forward DWT width")?;
     let height_usize = usize_from_u32(height, "packed forward DWT height")?;
-    let transform = (stride, height_usize, num_levels, line_scratch, origin);
+    let transform = (stride, height_usize, level_count, line_scratch, origin);
 
     if bit_depth <= 8 {
         let mask = u8::MAX >> (8 - bit_depth);
@@ -556,7 +562,7 @@ fn forward_gray(
     (width, height, num_levels, line_scratch, origin): (usize, usize, u8, &mut [f32], (u32, u32)),
     workers: usize,
     reversible: bool,
-) -> EncodeResult<PackedDwtShape> {
+) -> EncodeResult<InPlaceSubBands> {
     match first_level_region(width, height, num_levels, origin)? {
         Some(level) => dispatch!(Level::new(), simd => lifting::transform_planes_from(
             simd,
@@ -610,11 +616,11 @@ pub(crate) fn try_forward_dwt_packed_f32_from_rgb8(
     outputs: [&mut [f32]; 3],
     width: u32,
     height: u32,
-    num_levels: u8,
+    level_count: u8,
     reversible: bool,
     line_scratch: &mut [f32],
     origin: (u32, u32),
-) -> EncodeResult<PackedDwtShape> {
+) -> EncodeResult<InPlaceSubBands> {
     for output in &outputs {
         validate_packed_dwt_plane(output.len(), width, height)?;
     }
@@ -628,7 +634,7 @@ pub(crate) fn try_forward_dwt_packed_f32_from_rgb8(
     }
     let stride = usize_from_u32(width, "packed forward DWT width")?;
     let height = usize_from_u32(height, "packed forward DWT height")?;
-    let transform = (stride, height, num_levels, line_scratch, origin);
+    let transform = (stride, height, level_count, line_scratch, origin);
     if reversible {
         forward_rgb8(
             &rgb8_rows(
@@ -690,7 +696,7 @@ fn forward_rgb8(
     (width, height, num_levels, line_scratch, origin): (usize, usize, u8, &mut [f32], (u32, u32)),
     workers: usize,
     reversible: bool,
-) -> EncodeResult<PackedDwtShape> {
+) -> EncodeResult<InPlaceSubBands> {
     match first_level_region(width, height, num_levels, origin)? {
         Some(level) => dispatch!(Level::new(), simd => lifting::transform_planes_from(
             simd,
@@ -770,10 +776,10 @@ fn forward_rgb8(
 fn first_level_region(
     width: usize,
     height: usize,
-    num_levels: u8,
+    level_count: u8,
     origin: (u32, u32),
 ) -> EncodeResult<Option<LevelRegion>> {
-    if num_levels == 0 || (width < 2 && height < 2) {
+    if level_count == 0 || (width < 2 && height < 2) {
         return Ok(None);
     }
     level_region(width, width, height, origin).map(Some)
@@ -784,21 +790,28 @@ pub(crate) fn try_forward_dwt_packed_i64(
     coefficients: &mut [i64],
     width: u32,
     height: u32,
-    num_levels: u8,
+    level_count: u8,
     line_scratch: &mut [i64],
     origin: (u32, u32),
-) -> EncodeResult<PackedDwtShape> {
+) -> EncodeResult<InPlaceSubBands> {
     validate_packed_dwt_plane(coefficients.len(), width, height)?;
     validate_line_scratch(line_scratch.len(), width, height)?;
     forward_dwt_packed_core(
         coefficients,
         usize_from_u32(width, "packed forward DWT width")?,
         usize_from_u32(height, "packed forward DWT height")?,
-        num_levels,
+        level_count,
         line_scratch,
         origin,
         |coefficients, scratch, level| {
-            line_level(coefficients, scratch, level, forward_lift_53_i64_phase);
+            line_level(coefficients, scratch, level, |line, odd_origin| {
+                let first = if odd_origin {
+                    Parity::Odd
+                } else {
+                    Parity::Even
+                };
+                dispatch!(Level::new(), simd => forward_line_53(simd, first, line));
+            });
             Ok(())
         },
     )
@@ -846,9 +859,7 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
-    use crate::j2c::fdwt::{
-        forward_dwt, forward_lift_53_phase, forward_lift_97_phase, packed_dwt_scratch_len,
-    };
+    use crate::j2c::fdwt::{forward_dwt, packed_dwt_scratch_len, reference};
 
     #[cfg(target_pointer_width = "64")]
     #[test]
@@ -860,7 +871,7 @@ mod tests {
         );
     }
 
-    fn copied_view<T: Copy>(plane: &[T], rect: PackedSubbandRect) -> Vec<T> {
+    fn copied_view<T: Copy>(plane: &[T], rect: BufferRectangle) -> Vec<T> {
         let view = PackedSubbandView::try_new(plane, rect).expect("valid packed test view");
         let width = usize::try_from(view.width()).expect("test view width fits address space");
         let height = usize::try_from(view.height()).expect("test view height fits address space");
@@ -1007,37 +1018,63 @@ mod tests {
 
         assert_eq!(
             geometry.ll().expect("LL rect"),
-            PackedSubbandRect {
+            BufferRectangle {
                 offset: 0,
-                width: 2,
-                height: 1,
-                row_stride: 5,
+                size: Dimensions {
+                    width: 2,
+                    height: 1
+                },
+                row_distance: 5,
             }
         );
         let lowest = geometry.level(0).expect("lowest detail level");
         assert_eq!(
-            (lowest.hl.offset, lowest.hl.width, lowest.hl.height),
+            (
+                lowest.hl.offset,
+                lowest.hl.size.width,
+                lowest.hl.size.height
+            ),
             (2, 1, 1)
         );
         assert_eq!(
-            (lowest.lh.offset, lowest.lh.width, lowest.lh.height),
+            (
+                lowest.lh.offset,
+                lowest.lh.size.width,
+                lowest.lh.size.height
+            ),
             (5, 2, 1)
         );
         assert_eq!(
-            (lowest.hh.offset, lowest.hh.width, lowest.hh.height),
+            (
+                lowest.hh.offset,
+                lowest.hh.size.width,
+                lowest.hh.size.height
+            ),
             (7, 1, 1)
         );
         let highest = geometry.level(1).expect("highest detail level");
         assert_eq!(
-            (highest.hl.offset, highest.hl.width, highest.hl.height),
+            (
+                highest.hl.offset,
+                highest.hl.size.width,
+                highest.hl.size.height
+            ),
             (3, 2, 2)
         );
         assert_eq!(
-            (highest.lh.offset, highest.lh.width, highest.lh.height),
+            (
+                highest.lh.offset,
+                highest.lh.size.width,
+                highest.lh.size.height
+            ),
             (10, 3, 1)
         );
         assert_eq!(
-            (highest.hh.offset, highest.hh.width, highest.hh.height),
+            (
+                highest.hh.offset,
+                highest.hh.size.width,
+                highest.hh.size.height
+            ),
             (13, 2, 1)
         );
     }
@@ -1118,29 +1155,29 @@ mod tests {
             (0, 0),
         )
         .expect("exact scratch length is accepted");
-        assert_eq!(shape.num_levels, 3);
-        assert_eq!((shape.ll_width, shape.ll_height), (1, 1));
+        assert_eq!(shape.level_count, 3);
+        assert_eq!((shape.ll_size.width, shape.ll_size.height), (1, 1));
     }
 
     /// The column-at-a-time transform that the SIMD strips replaced.
     fn line_transform(
         plane: &mut [f32],
         (width, height): (usize, usize),
-        num_levels: u8,
+        level_count: u8,
         origin: (u32, u32),
         reversible: bool,
-    ) -> EncodeResult<PackedDwtShape> {
+    ) -> EncodeResult<InPlaceSubBands> {
         let lift = if reversible {
-            forward_lift_53_phase
+            reference::forward_53
         } else {
-            forward_lift_97_phase
+            reference::forward_97
         };
         let mut line = vec![0.0; width.max(height)];
         forward_dwt_packed_core(
             plane,
             width,
             height,
-            num_levels,
+            level_count,
             &mut line,
             origin,
             |p, l, r| {
@@ -1390,7 +1427,7 @@ mod tests {
                     }
                 }
             }
-            let num_levels = 3;
+            let level_count = 3;
             let scratch_len = packed_dwt_scratch_len(width, height).unwrap();
             let mut scratch = vec![0.0_f32; scratch_len];
             let mut actual = vec![0.0_f32; n];
@@ -1401,7 +1438,7 @@ mod tests {
                 height,
                 bit_depth,
                 signed,
-                num_levels,
+                level_count,
                 reversible,
                 &mut scratch,
                 origin,
@@ -1411,7 +1448,7 @@ mod tests {
                 &mut expected,
                 width,
                 height,
-                num_levels,
+                level_count,
                 reversible,
                 &mut scratch,
                 None,

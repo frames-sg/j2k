@@ -3,21 +3,21 @@
 use core::fmt;
 use j2k_types::J2kEncodeStageError;
 
-/// The main error type for JPEG 2000 decoding operations.
+/// Why an image could not be decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DecodeError {
-    /// Errors related to JP2 file format and box parsing.
+    /// The JP2 or JPH file around the codestream is damaged.
     Format(FormatError),
     /// Errors related to codestream markers.
     Marker(MarkerError),
     /// Errors related to tile processing.
     Tile(TileError),
-    /// Errors related to image dimensions and validation.
+    /// The header describes an image that is not valid.
     Validation(ValidationError),
     /// Errors related to decoding operations.
     Decoding(DecodingError),
-    /// Errors related to color space and component handling.
+    /// The components cannot be turned into the image's colours.
     Color(ColorError),
     /// Simultaneously live decode/container allocations exceed the shared cap.
     AllocationTooLarge {
@@ -190,7 +190,7 @@ impl DecodeError {
     }
 }
 
-/// Errors related to JP2 file format and box parsing.
+/// What is wrong with the boxes of a JP2 or JPH file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FormatError {
@@ -234,7 +234,7 @@ pub enum MarkerError {
     Expected(&'static str),
     /// Missing a required marker.
     Missing(&'static str),
-    /// Failed to read or parse a marker.
+    /// The segment of the named marker is damaged.
     ParseFailure(&'static str),
 }
 
@@ -248,11 +248,11 @@ pub enum TileError {
     InvalidIndex,
     /// Invalid tile or image offsets.
     InvalidOffsets,
-    /// PPT marker present when PPM marker exists in main header.
+    /// Packet headers are both in the main header (PPM) and in a tile-part (PPT).
     PpmPptConflict,
 }
 
-/// Errors related to image dimensions and validation.
+/// What is not valid about the size or the layout of an image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ValidationError {
@@ -288,19 +288,19 @@ pub enum ValidationError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DecodingError {
-    /// An error occurred while decoding a code-block.
+    /// The data of a code-block are damaged.
     CodeBlockDecodeFailure,
     /// A backend-specific code-block decode failure with user-visible context.
     CodeBlockDecodeFailureWithContext(&'static str),
     /// A direct-plan builder rejected an unsupported image or codestream shape.
     DirectPlanUnsupported(DirectPlanUnsupportedReason),
-    /// The codestream uses a feature that this decoder does not implement yet.
+    /// The codestream needs the named feature, which is not supported.
     UnsupportedFeature(&'static str),
-    /// Number of bitplanes in a code-block is too large.
+    /// A code-block has more bit-planes than are supported.
     TooManyBitplanes,
-    /// A code-block contains too many coding passes.
+    /// A code-block has more coding passes than it can have.
     TooManyCodingPasses,
-    /// Invalid number of bitplanes in a code-block.
+    /// The number of bit-planes of a code-block is not possible.
     InvalidBitplaneCount,
     /// A precinct was invalid.
     InvalidPrecinct,
@@ -329,7 +329,7 @@ pub enum DecodingError {
     IncompleteCodestream,
 }
 
-/// Errors related to color space and component handling.
+/// Why components could not be turned into colours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ColorError {
@@ -337,9 +337,9 @@ pub enum ColorError {
     Mct,
     /// Failed to resolve palette indices.
     PaletteResolutionFailed,
-    /// Failed to convert from sYCC to RGB.
+    /// The components do not fit an sYCC image.
     SyccConversionFailed,
-    /// Failed to convert from LAB to RGB.
+    /// The components do not fit a `CIELab` image.
     LabConversionFailed,
 }
 
@@ -375,185 +375,107 @@ pub enum DirectPlanUnsupportedReason {
     ComponentGridFullImage,
 }
 
-impl fmt::Display for DecodeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Format(e) => write!(f, "{e}"),
-            Self::Marker(e) => write!(f, "{e}"),
-            Self::Tile(e) => write!(f, "{e}"),
-            Self::Validation(e) => write!(f, "{e}"),
-            Self::Decoding(e) => write!(f, "{e}"),
-            Self::Color(e) => write!(f, "{e}"),
-            Self::AllocationTooLarge {
-                what,
-                requested,
-                cap,
-            } => write!(
-                f,
-                "{what} requires {requested} live host bytes, exceeding the {cap}-byte cap"
-            ),
-            Self::HostAllocationFailed { what, bytes } => {
-                write!(
-                    f,
-                    "host allocation failed for {bytes} bytes while allocating {what}"
-                )
+/// `Display` from a text for each variant, which can name the fields.
+macro_rules! texts {
+    ($error:ident { $($variant:ident $(($($field:ident),+))? $({ $($name:ident),+ })? => $text:literal,)+ }) => {
+        impl fmt::Display for $error {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match self {
+                    $(Self::$variant $(($($field),+))? $({ $($name),+ })? => write!(f, $text),)+
+                }
             }
         }
-    }
+    };
 }
 
-impl fmt::Display for EncodeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidInput { what } => write!(f, "invalid encode input: {what}"),
-            Self::Unsupported { what } => write!(f, "unsupported encode request: {what}"),
-            Self::ArithmeticOverflow { what } => {
-                write!(f, "encode size overflow while planning {what}")
-            }
-            Self::AllocationTooLarge {
-                what,
-                requested,
-                cap,
-            } => write!(
-                f,
-                "{what} requires {requested} live host bytes, exceeding the {cap}-byte cap"
-            ),
-            Self::HostAllocationFailed { what, bytes } => {
-                write!(
-                    f,
-                    "host allocation failed for {bytes} bytes while allocating {what}"
-                )
-            }
-            Self::Accelerator { operation, source } => {
-                write!(f, "encode accelerator failed during {operation}: {source}")
-            }
-            Self::CodestreamValidation { detail } => {
-                write!(f, "generated codestream validation failed: {detail}")
-            }
-            Self::InternalInvariant { what } => {
-                write!(f, "native encode invariant failed: {what}")
-            }
-        }
-    }
-}
+texts!(DecodeError {
+    Format(error) => "{error}",
+    Marker(error) => "{error}",
+    Tile(error) => "{error}",
+    Validation(error) => "{error}",
+    Decoding(error) => "{error}",
+    Color(error) => "{error}",
+    AllocationTooLarge { what, requested, cap }
+        => "{what} requires {requested} live host bytes, exceeding the {cap}-byte cap",
+    HostAllocationFailed { what, bytes }
+        => "host allocation failed for {bytes} bytes while allocating {what}",
+});
 
-impl fmt::Display for FormatError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::TooShort { need, have } => {
-                write!(f, "input too short: need {need} bytes, have {have}")
-            }
-            Self::TruncatedAt { offset, segment } => {
-                write!(
-                    f,
-                    "input truncated at offset {offset} while reading {segment}"
-                )
-            }
-            Self::InvalidSignature => write!(f, "invalid JP2 signature"),
-            Self::InvalidFileType => write!(f, "invalid JP2 file type"),
-            Self::InvalidBox => write!(f, "invalid JP2 box"),
-            Self::MissingRequiredBox(box_type) => write!(f, "missing required JP2 box {box_type}"),
-            Self::MissingCodestream => write!(f, "missing codestream data"),
-            Self::Unsupported => write!(f, "unsupported JP2 image"),
-        }
-    }
-}
+texts!(EncodeError {
+    InvalidInput { what } => "invalid encode input: {what}",
+    Unsupported { what } => "unsupported encode request: {what}",
+    ArithmeticOverflow { what } => "encode size overflow while planning {what}",
+    AllocationTooLarge { what, requested, cap }
+        => "{what} requires {requested} live host bytes, exceeding the {cap}-byte cap",
+    HostAllocationFailed { what, bytes }
+        => "host allocation failed for {bytes} bytes while allocating {what}",
+    Accelerator { operation, source } => "encode accelerator failed during {operation}: {source}",
+    CodestreamValidation { detail } => "generated codestream validation failed: {detail}",
+    InternalInvariant { what } => "native encode invariant failed: {what}",
+});
 
-impl fmt::Display for MarkerError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Invalid => write!(f, "invalid marker"),
-            Self::Unsupported => write!(f, "unsupported marker"),
-            Self::Expected(marker) => write!(f, "expected {marker} marker"),
-            Self::Missing(marker) => write!(f, "missing {marker} marker"),
-            Self::ParseFailure(marker) => write!(f, "failed to parse {marker} marker"),
-        }
-    }
-}
+texts!(FormatError {
+    TooShort { need, have } => "input too short: need {need} bytes, have {have}",
+    TruncatedAt { offset, segment } => "input truncated at offset {offset} while reading {segment}",
+    InvalidSignature => "invalid JP2 signature",
+    InvalidFileType => "invalid JP2 file type",
+    InvalidBox => "invalid JP2 box",
+    MissingRequiredBox(box_type) => "missing required JP2 box {box_type}",
+    MissingCodestream => "missing codestream data",
+    Unsupported => "unsupported JP2 image",
+});
 
-impl fmt::Display for TileError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Invalid => write!(f, "image contains no tiles"),
-            Self::InvalidIndex => write!(f, "invalid tile index in tile-part header"),
-            Self::InvalidOffsets => write!(f, "invalid tile offsets"),
-            Self::PpmPptConflict => {
-                write!(
-                    f,
-                    "PPT marker present when PPM marker exists in main header"
-                )
-            }
-        }
-    }
-}
+texts!(MarkerError {
+    Invalid => "invalid marker",
+    Unsupported => "unsupported marker",
+    Expected(marker) => "expected {marker} marker",
+    Missing(marker) => "missing {marker} marker",
+    ParseFailure(marker) => "failed to parse {marker} marker",
+});
 
-impl fmt::Display for ValidationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidDimensions => write!(f, "invalid image dimensions"),
-            Self::ImageTooLarge => write!(f, "image is too large"),
-            Self::TooManyChannels => write!(f, "image has too many channels"),
-            Self::TooManyTiles => write!(f, "image has too many tiles"),
-            Self::InvalidComponentMetadata => write!(f, "invalid component metadata"),
-            Self::InvalidChannelDefinition => write!(f, "invalid channel definition"),
-            Self::InvalidProgressionOrder => write!(f, "invalid progression order"),
-            Self::InvalidTransformation => write!(f, "invalid transformation type"),
-            Self::InvalidQuantizationStyle => write!(f, "invalid quantization style"),
-            Self::MissingPrecinctExponents => {
-                write!(f, "missing exponents for precinct sizes")
-            }
-            Self::InsufficientExponents => {
-                write!(f, "not enough exponents provided in header")
-            }
-            Self::MissingStepSize => write!(f, "missing exponent step size"),
-            Self::InvalidExponents => write!(f, "invalid quantization exponents"),
-        }
-    }
-}
+texts!(TileError {
+    Invalid => "image contains no tiles",
+    InvalidIndex => "invalid tile index in tile-part header",
+    InvalidOffsets => "invalid tile offsets",
+    PpmPptConflict => "PPT marker present when PPM marker exists in main header",
+});
 
-impl fmt::Display for DecodingError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::CodeBlockDecodeFailure => write!(f, "failed to decode code-block"),
-            Self::CodeBlockDecodeFailureWithContext(context) => {
-                write!(f, "failed to decode code-block: {context}")
-            }
-            Self::DirectPlanUnsupported(reason) => {
-                write!(f, "unsupported decoding feature: {reason}")
-            }
-            Self::UnsupportedFeature(feature) => {
-                write!(f, "unsupported decoding feature: {feature}")
-            }
-            Self::TooManyBitplanes => write!(f, "number of bitplanes is too large"),
-            Self::TooManyCodingPasses => {
-                write!(f, "code-block contains too many coding passes")
-            }
-            Self::InvalidBitplaneCount => write!(f, "invalid number of bitplanes"),
-            Self::InvalidPrecinct => write!(f, "a precinct was invalid"),
-            Self::PacketParseFailure(context) => {
-                write!(f, "failed to parse JPEG 2000 packet data: {context}")
-            }
-            Self::InvalidProgressionIterator => {
-                write!(f, "a progression iterator was invalid")
-            }
-            Self::UnexpectedEof => write!(f, "unexpected end of data"),
-            Self::OutputBufferTooSmall => write!(f, "output buffer is too small"),
-            Self::HostAllocationFailed => write!(f, "host decode workspace allocation failed"),
-            Self::IncompletePlaneStore => {
-                write!(
-                    f,
-                    "component planes reused without zeroing were not fully written"
-                )
-            }
-            Self::SinkStopped => write!(f, "the row sink stopped the region decode"),
-            Self::Cancelled => write!(f, "decode operation was cancelled"),
-            Self::IncompleteCodestream => write!(
-                f,
-                "partial codestream does not yet hold the packets this decode needs"
-            ),
-        }
-    }
-}
+texts!(ValidationError {
+    InvalidDimensions => "invalid image dimensions",
+    ImageTooLarge => "image is too large",
+    TooManyChannels => "image has too many channels",
+    TooManyTiles => "image has too many tiles",
+    InvalidComponentMetadata => "invalid component metadata",
+    InvalidChannelDefinition => "invalid channel definition",
+    InvalidProgressionOrder => "invalid progression order",
+    InvalidTransformation => "invalid transformation type",
+    InvalidQuantizationStyle => "invalid quantization style",
+    MissingPrecinctExponents => "missing exponents for precinct sizes",
+    InsufficientExponents => "not enough exponents provided in header",
+    MissingStepSize => "missing exponent step size",
+    InvalidExponents => "invalid quantization exponents",
+});
+
+texts!(DecodingError {
+    CodeBlockDecodeFailure => "failed to decode code-block",
+    CodeBlockDecodeFailureWithContext(context) => "failed to decode code-block: {context}",
+    DirectPlanUnsupported(reason) => "unsupported decoding feature: {reason}",
+    UnsupportedFeature(feature) => "unsupported decoding feature: {feature}",
+    TooManyBitplanes => "number of bitplanes is too large",
+    TooManyCodingPasses => "code-block contains too many coding passes",
+    InvalidBitplaneCount => "invalid number of bitplanes",
+    InvalidPrecinct => "a precinct was invalid",
+    PacketParseFailure(context) => "failed to parse JPEG 2000 packet data: {context}",
+    InvalidProgressionIterator => "a progression iterator was invalid",
+    UnexpectedEof => "unexpected end of data",
+    OutputBufferTooSmall => "output buffer is too small",
+    HostAllocationFailed => "host decode workspace allocation failed",
+    IncompletePlaneStore => "component planes reused without zeroing were not fully written",
+    SinkStopped => "the row sink stopped the region decode",
+    Cancelled => "decode operation was cancelled",
+    IncompleteCodestream
+        => "partial codestream does not yet hold the packets this decode needs",
+});
 
 impl fmt::Display for DirectPlanUnsupportedReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -605,18 +527,13 @@ const fn direct_plan_unsupported_what(reason: DirectPlanUnsupportedReason) -> &'
     }
 }
 
-impl fmt::Display for ColorError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Mct => write!(f, "multi-component transform failed"),
-            Self::PaletteResolutionFailed => write!(f, "failed to resolve palette indices"),
-            Self::SyccConversionFailed => write!(f, "failed to convert from sYCC to RGB"),
-            Self::LabConversionFailed => write!(f, "failed to convert from LAB to RGB"),
-        }
-    }
-}
+texts!(ColorError {
+    Mct => "multi-component transform failed",
+    PaletteResolutionFailed => "failed to resolve palette indices",
+    SyccConversionFailed => "failed to convert from sYCC to RGB",
+    LabConversionFailed => "failed to convert from LAB to RGB",
+});
 
-impl core::error::Error for DecodeError {}
 impl core::error::Error for EncodeError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
@@ -625,76 +542,45 @@ impl core::error::Error for EncodeError {
         }
     }
 }
-impl core::error::Error for FormatError {}
-impl core::error::Error for MarkerError {}
-impl core::error::Error for TileError {}
-impl core::error::Error for ValidationError {}
-impl core::error::Error for DecodingError {}
+
+impl core::error::Error for DecodeError {}
 impl core::error::Error for DirectPlanUnsupportedReason {}
-impl core::error::Error for ColorError {}
 
-impl From<FormatError> for DecodeError {
-    fn from(e: FormatError) -> Self {
-        Self::Format(e)
-    }
+/// The errors that a [`DecodeError`] can hold.
+macro_rules! parts_of_decode_error {
+    ($($part:ident => $variant:ident,)+) => {
+        $(
+            impl core::error::Error for $part {}
+
+            impl From<$part> for DecodeError {
+                fn from(part: $part) -> Self {
+                    Self::$variant(part)
+                }
+            }
+        )+
+    };
 }
 
-impl From<MarkerError> for DecodeError {
-    fn from(e: MarkerError) -> Self {
-        Self::Marker(e)
-    }
-}
-
-impl From<TileError> for DecodeError {
-    fn from(e: TileError) -> Self {
-        Self::Tile(e)
-    }
-}
-
-impl From<ValidationError> for DecodeError {
-    fn from(e: ValidationError) -> Self {
-        Self::Validation(e)
-    }
+parts_of_decode_error! {
+    FormatError => Format,
+    MarkerError => Marker,
+    TileError => Tile,
+    ValidationError => Validation,
+    DecodingError => Decoding,
+    ColorError => Color,
 }
 
 impl From<j2k_types::DecodePlanAllocationError> for DecodeError {
     fn from(_: j2k_types::DecodePlanAllocationError) -> Self {
-        Self::Validation(ValidationError::ImageTooLarge)
+        ValidationError::ImageTooLarge.into()
     }
 }
 
-impl From<DecodingError> for DecodeError {
-    fn from(e: DecodingError) -> Self {
-        Self::Decoding(e)
-    }
-}
-
-impl From<ColorError> for DecodeError {
-    fn from(e: ColorError) -> Self {
-        Self::Color(e)
-    }
-}
-
-/// Result type for JPEG 2000 decoding operations.
+/// What decoding returns.
 pub type Result<T> = core::result::Result<T, DecodeError>;
 
 /// Result type for JPEG 2000 and HTJ2K encoding operations.
 pub type EncodeResult<T> = core::result::Result<T, EncodeError>;
-
-macro_rules! bail {
-    ($err:expr) => {
-        return Err($err.into())
-    };
-}
-
-macro_rules! err {
-    ($err:expr) => {
-        Err($err.into())
-    };
-}
-
-pub(crate) use bail;
-pub(crate) use err;
 
 #[cfg(test)]
 mod classification_tests {

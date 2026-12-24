@@ -76,19 +76,19 @@ fn run_dwt(
     )
 }
 
-fn assert_decomposition_eq(actual: &DwtDecomposition, expected: &DwtDecomposition) {
+fn assert_decomposition_eq(actual: &SeparateSubBands, expected: &SeparateSubBands) {
     assert_eq!(actual.ll, expected.ll);
-    assert_eq!(actual.ll_width, expected.ll_width);
-    assert_eq!(actual.ll_height, expected.ll_height);
+    assert_eq!(actual.ll_size.width, expected.ll_size.width);
+    assert_eq!(actual.ll_size.height, expected.ll_size.height);
     assert_eq!(actual.levels.len(), expected.levels.len());
     for (actual, expected) in actual.levels.iter().zip(&expected.levels) {
         assert_eq!(actual.hl, expected.hl);
         assert_eq!(actual.lh, expected.lh);
         assert_eq!(actual.hh, expected.hh);
-        assert_eq!(actual.low_width, expected.low_width);
-        assert_eq!(actual.low_height, expected.low_height);
-        assert_eq!(actual.high_width, expected.high_width);
-        assert_eq!(actual.high_height, expected.high_height);
+        assert_eq!(actual.low.width, expected.low.width);
+        assert_eq!(actual.low.height, expected.low.height);
+        assert_eq!(actual.high.width, expected.high.width);
+        assert_eq!(actual.high.height, expected.high.height);
     }
 }
 
@@ -154,7 +154,7 @@ fn legacy_dwt_hooks_are_not_given_an_incompatible_tile_phase() {
             panic!("native transform owns the changed phase");
         };
         let ll = output.geometry.ll().expect("LL geometry");
-        assert_eq!((ll.width, ll.height), (2, 2));
+        assert_eq!((ll.size.width, ll.size.height), (2, 2));
     }
 }
 
@@ -264,7 +264,7 @@ fn accelerator_output_conversion_has_an_exact_aggregate_capacity_boundary() {
     let output = valid_53_output();
     let source_bytes = forward_dwt53_output_retained_bytes(&output)
         .expect("accelerator source allocation accounting");
-    let owner_bytes = output.levels.len() * core::mem::size_of::<fdwt::DwtLevel>();
+    let owner_bytes = output.levels.len() * core::mem::size_of::<fdwt::SeparateLevel>();
     let exact_cap = source_bytes + owner_bytes;
     let exact = NativeEncodeSession::try_with_cap(NativeEncodeRetainedInput::none(), exact_cap)
         .expect("exact accelerator conversion session");

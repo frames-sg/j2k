@@ -72,7 +72,7 @@ fn validate_batch_outputs<E, J>(
 pub(in crate::j2c::encode::tier1_driver) fn validated_ht_output(
     encoded: EncodedHtJ2kCodeBlock,
     job: &J2kHtCodeBlockEncodeJob<'_>,
-) -> NativeEncodePipelineResult<bitplane_encode::EncodedCodeBlock> {
+) -> NativeEncodePipelineResult<bitplane_encode::EncodedBlock> {
     const OPERATION: &str = "HT Tier-1 code-block encode";
     validated_output(
         encoded,
@@ -93,7 +93,7 @@ pub(in crate::j2c::encode::tier1_driver) fn validated_ht_output(
 pub(in crate::j2c::encode::tier1_driver) fn validated_classic_output(
     encoded: EncodedJ2kCodeBlock,
     job: &J2kTier1CodeBlockEncodeJob<'_>,
-) -> NativeEncodePipelineResult<bitplane_encode::EncodedCodeBlock> {
+) -> NativeEncodePipelineResult<bitplane_encode::EncodedBlock> {
     const OPERATION: &str = "classic Tier-1 code-block encode";
     validated_output(
         encoded,
@@ -116,8 +116,8 @@ fn validated_output<E, J>(
     job: &J,
     operation: &'static str,
     validate: impl FnOnce(&E, &J) -> Result<(), &'static str>,
-    convert: impl FnOnce(E) -> bitplane_encode::EncodedCodeBlock,
-) -> NativeEncodePipelineResult<bitplane_encode::EncodedCodeBlock> {
+    convert: impl FnOnce(E) -> bitplane_encode::EncodedBlock,
+) -> NativeEncodePipelineResult<bitplane_encode::EncodedBlock> {
     validate(&encoded, job).map_err(|detail| accelerator_error(operation, detail))?;
     Ok(convert(encoded))
 }

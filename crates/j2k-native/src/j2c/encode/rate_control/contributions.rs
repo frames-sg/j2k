@@ -15,26 +15,24 @@ pub(in crate::j2c::encode) use ht::{
     ht_layer_contributions_accounted, ht_unbudgeted_segment_layers_accounted,
 };
 
-pub(in crate::j2c::encode) fn ht_segment_count(
-    encoded: &bitplane_encode::EncodedCodeBlock,
-) -> usize {
-    match encoded.num_coding_passes {
+pub(in crate::j2c::encode) fn ht_segment_count(encoded: &bitplane_encode::EncodedBlock) -> usize {
+    match encoded.pass_count {
         0 => 0,
         1 => 1,
-        3 if encoded.ht_sigprop_length > 0 && encoded.ht_magref_length > 0 => 3,
+        3 if encoded.sig_prop_length > 0 && encoded.mag_ref_length > 0 => 3,
         _ => 2,
     }
 }
 
 pub(in crate::j2c::encode) fn ht_segment_rate(
-    encoded: &bitplane_encode::EncodedCodeBlock,
+    encoded: &bitplane_encode::EncodedBlock,
     segment_idx: usize,
 ) -> NativeEncodePipelineResult<u64> {
     match segment_idx {
-        0 if encoded.num_coding_passes > 0 => Ok(u64::from(encoded.ht_cleanup_length)),
-        1 if ht_segment_count(encoded) == 3 => Ok(u64::from(encoded.ht_sigprop_length)),
-        2 if ht_segment_count(encoded) == 3 => Ok(u64::from(encoded.ht_magref_length)),
-        1 if encoded.num_coding_passes > 1 => Ok(u64::from(encoded.ht_refinement_length)),
+        0 if encoded.pass_count > 0 => Ok(u64::from(encoded.ht_lengths.cleanup)),
+        1 if ht_segment_count(encoded) == 3 => Ok(u64::from(encoded.sig_prop_length)),
+        2 if ht_segment_count(encoded) == 3 => Ok(u64::from(encoded.mag_ref_length)),
+        1 if encoded.pass_count > 1 => Ok(u64::from(encoded.ht_lengths.refinement)),
         _ => Err(NativeEncodePipelineError::internal_invariant(
             "HTJ2K segment index out of range",
         )),
@@ -42,7 +40,7 @@ pub(in crate::j2c::encode) fn ht_segment_rate(
 }
 
 fn layer_pass_count(
-    num_coding_passes: u8,
+    pass_count: u8,
     layer_count: usize,
     num_layers: u8,
 ) -> NativeEncodePipelineResult<u8> {
@@ -51,7 +49,7 @@ fn layer_pass_count(
             "quality layer count must be non-zero",
         ));
     }
-    let numerator = u32::from(num_coding_passes)
+    let numerator = u32::from(pass_count)
         .checked_mul(
             u32::try_from(layer_count).map_err(|_| {
                 NativeEncodePipelineError::arithmetic_overflow("layer index overflow")
@@ -69,14 +67,14 @@ fn layer_pass_count(
 }
 
 fn previous_layer_pass_count(
-    num_coding_passes: u8,
+    pass_count: u8,
     layer_idx: usize,
-    num_layers: u8,
+    layer_count: u8,
 ) -> NativeEncodePipelineResult<u8> {
     if layer_idx == 0 {
         Ok(0)
     } else {
-        layer_pass_count(num_coding_passes, layer_idx, num_layers)
+        layer_pass_count(pass_count, layer_idx, layer_count)
     }
 }
 

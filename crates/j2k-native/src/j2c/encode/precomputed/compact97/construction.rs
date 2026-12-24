@@ -6,14 +6,16 @@ use super::magnitude::required_compact_magnitude_bound;
 use super::{
     compact_payload_slice, preencoded_compact_97_level_count, quantize,
     validate_precinct_exponents_for_options, validate_preencoded_compact_htj2k97_image,
-    BlockCodingMode, Compact97PacketPlan, EncodeOptions, EncodeParams, EncodeProgressionOrder,
-    NativeEncodePipelineError, NativeEncodePipelineResult, NativeEncodeSession,
-    PreencodedHtj2k97CompactImage, PreencodedHtj2k97CompactResolution, PreparedCompactCodeBlock,
-    PreparedCompactResolutionPacket, PreparedCompactSubband, QuantStepSize, CONSTRUCTION,
+    BorrowedHtBlock, CodestreamHeaderValues, Compact97PacketPlan, ComputedStepSize, EncodeOptions,
+    EncodeProgressionOrder, NativeEncodePipelineError, NativeEncodePipelineResult,
+    NativeEncodeSession, PreencodedHtj2k97CompactImage, PreencodedHtj2k97CompactResolution,
+    PreparedCompactResolutionPacket, PreparedCompactSubband, CONSTRUCTION,
 };
+use crate::j2c::codestream_write::OptionalMarkers;
 use crate::j2c::encode::allocation::{
     checked_add_bytes, checked_element_bytes, host_allocation_failed,
 };
+use crate::measures::{BlockCoder, Dimensions, HtSegmentLengths, SampleFormat, SizeExponents};
 use crate::{
     EncodeError, EncodeResult, J2kPacketizationBlockCodingMode, J2kPacketizationCodeBlock,
     J2kPacketizationPacketDescriptor, J2kPacketizationResolution, J2kPacketizationSubband,
@@ -29,25 +31,25 @@ pub(super) fn try_build_plan<'a>(
     let num_components = u16::try_from(image.components.len()).map_err(|_| {
         NativeEncodePipelineError::unsupported("component count exceeds the JPEG 2000 Part 1 limit")
     })?;
-    let num_levels = preencoded_compact_97_level_count(&image.components)
+    let level_count = preencoded_compact_97_level_count(&image.components)
         .map_err(NativeEncodePipelineError::invalid_input)?;
-    validate_precinct_exponents_for_options(options, num_levels)
+    validate_precinct_exponents_for_options(options, level_count)
         .map_err(NativeEncodePipelineError::invalid_input)?;
     let guard_bits = options.guard_bits.max(2);
     let mut allocations = ConstructionTracker::new(session);
 
-    let step_count = usize::from(num_levels)
+    let step_count = usize::from(level_count)
         .checked_mul(3)
         .and_then(|count| count.checked_add(1))
         .ok_or(EncodeError::ArithmeticOverflow {
             what: "compact 9/7 quantization step count",
         })?;
     let mut step_sizes = allocations
-        .try_vec::<QuantStepSize>(step_count, "compact 9/7 construction quantization steps")?;
+        .try_vec::<ComputedStepSize>(step_count, "compact 9/7 construction quantization steps")?;
     quantize::append_step_sizes_with_irreversible_profile(
         &mut step_sizes,
         image.bit_depth,
-        num_levels,
+        level_count,
         false,
         guard_bits,
         options.irreversible_quantization_scale,
@@ -92,7 +94,7 @@ pub(super) fn try_build_plan<'a>(
         image,
         options,
         num_components,
-        num_levels,
+        level_count,
         guard_bits,
         &step_sizes,
     )?;
@@ -103,7 +105,7 @@ pub(super) fn try_build_plan<'a>(
     drop(step_sizes);
     Ok(Compact97PacketPlan {
         params,
-        quant_params,
+        step_sizes: quant_params,
         prepared_packets,
         packet_descriptors,
         retained_input_bytes,
@@ -177,10 +179,10 @@ fn try_plan_metadata(
     image: &PreencodedHtj2k97CompactImage,
     options: &EncodeOptions,
     num_components: u16,
-    num_levels: u8,
+    level_count: u8,
     guard_bits: u8,
-    step_sizes: &[QuantStepSize],
-) -> NativeEncodePipelineResult<(EncodeParams, Vec<(u16, u16)>)> {
+    step_sizes: &[ComputedStepSize],
+) -> NativeEncodePipelineResult<(CodestreamHeaderValues, Vec<(u16, u16)>)> {
     let mut quant_params = allocations.try_vec::<(u16, u16)>(
         step_sizes.len(),
         "compact 9/7 construction quantization parameters",
@@ -226,46 +228,51 @@ fn try_plan_metadata(
         )?;
     }
 
-    let params = EncodeParams {
-        width: image.width,
-        height: image.height,
-        tile_width: image.width,
-        tile_height: image.height,
-        num_components,
-        bit_depth: image.bit_depth,
-        signed: image.signed,
-        component_sample_info: Vec::new(),
-        component_quantization_step_sizes: Vec::new(),
-        num_decomposition_levels: num_levels,
+    let header_values = CodestreamHeaderValues {
+        image_size: Dimensions {
+            width: image.width,
+            height: image.height,
+        },
+        tile_size: Dimensions {
+            width: image.width,
+            height: image.height,
+        },
+        component_count: num_components,
+        sample_format: SampleFormat {
+            bits: image.bit_depth,
+            signed: image.signed,
+        },
+        component_formats: Vec::new(),
+        step_sizes: Vec::new(),
+        decomposition_levels: level_count,
         reversible: false,
-        code_block_width_exp: options.code_block_width_exp,
-        code_block_height_exp: options.code_block_height_exp,
-        num_layers: 1,
-        use_mct: false,
+        block_exponent_offsets: SizeExponents {
+            width: options.code_block_width_exp,
+            height: options.code_block_height_exp,
+        },
+        layer_count: 1,
+        multiple_component_transformation: false,
         guard_bits,
-        block_coding_mode: BlockCodingMode::HighThroughput,
-        required_ht_magnitude_bound: required_compact_magnitude_bound(image, num_levels)?,
+        block_coder: BlockCoder::HighThroughput,
+        ht_magnitude_bound: required_compact_magnitude_bound(image, level_count)?,
         progression_order: options.progression_order,
-        write_tlm: options.write_tlm,
-        write_plt: false,
-        write_plm: false,
-        write_ppm: false,
-        write_ppt: false,
-        write_sop: false,
-        write_eph: false,
-        terminate_coding_passes: false,
-        component_sampling,
-        roi_component_shifts,
+        markers: OptionalMarkers {
+            tlm: options.write_tlm,
+            ..OptionalMarkers::default()
+        },
+        terminate_every_pass: false,
+        sample_separations: component_sampling,
+        roi_shifts: roi_component_shifts,
         precinct_exponents,
     };
-    Ok((params, quant_params))
+    Ok((header_values, quant_params))
 }
 
 fn append_packet<'a>(
     allocations: &mut ConstructionTracker<'_, '_>,
     packets: &mut Vec<PreparedCompactResolutionPacket<'a>>,
     image: &'a PreencodedHtj2k97CompactImage,
-    component_idx: usize,
+    component_index: usize,
     resolution_idx: usize,
     resolution: &'a PreencodedHtj2k97CompactResolution,
 ) -> NativeEncodePipelineResult<()> {
@@ -274,20 +281,22 @@ fn append_packet<'a>(
         "compact 9/7 construction prepared subbands",
     )?;
     for subband in &resolution.subbands {
-        let mut code_blocks = allocations.try_vec::<PreparedCompactCodeBlock<'a>>(
+        let mut code_blocks = allocations.try_vec::<BorrowedHtBlock<'a>>(
             subband.code_blocks.len(),
             "compact 9/7 construction prepared code blocks",
         )?;
         for block in &subband.code_blocks {
             try_push(
                 &mut code_blocks,
-                PreparedCompactCodeBlock {
-                    data: compact_payload_slice(&image.payload, &block.payload_range)
+                BorrowedHtBlock {
+                    bytes: compact_payload_slice(&image.payload, &block.payload_range)
                         .map_err(NativeEncodePipelineError::internal_invariant)?,
-                    cleanup_length: block.cleanup_length,
-                    refinement_length: block.refinement_length,
-                    num_coding_passes: block.num_coding_passes,
-                    num_zero_bitplanes: block.num_zero_bitplanes,
+                    ht_lengths: HtSegmentLengths {
+                        cleanup: block.cleanup_length,
+                        refinement: block.refinement_length,
+                    },
+                    pass_count: block.num_coding_passes,
+                    zero_bit_planes: block.num_zero_bitplanes,
                 },
                 "compact 9/7 code-block capacity changed during construction",
             )?;
@@ -296,8 +305,8 @@ fn append_packet<'a>(
             &mut subbands,
             PreparedCompactSubband {
                 code_blocks,
-                num_cbs_x: subband.num_cbs_x,
-                num_cbs_y: subband.num_cbs_y,
+                blocks_across: subband.num_cbs_x,
+                blocks_down: subband.num_cbs_y,
             },
             "compact 9/7 subband capacity changed during construction",
         )?;
@@ -305,7 +314,7 @@ fn append_packet<'a>(
     try_push(
         packets,
         PreparedCompactResolutionPacket {
-            component: u16::try_from(component_idx).map_err(|_| {
+            component: u16::try_from(component_index).map_err(|_| {
                 NativeEncodePipelineError::arithmetic_overflow("component index exceeds u16")
             })?,
             resolution: u32::try_from(resolution_idx).map_err(|_| {
@@ -343,11 +352,11 @@ pub(super) fn try_public_packet_metadata<'a>(
                 try_push(
                     &mut code_blocks,
                     J2kPacketizationCodeBlock {
-                        data: block.data,
-                        ht_cleanup_length: block.cleanup_length,
-                        ht_refinement_length: block.refinement_length,
-                        num_coding_passes: block.num_coding_passes,
-                        num_zero_bitplanes: block.num_zero_bitplanes,
+                        data: block.bytes,
+                        ht_cleanup_length: block.ht_lengths.cleanup,
+                        ht_refinement_length: block.ht_lengths.refinement,
+                        num_coding_passes: block.pass_count,
+                        num_zero_bitplanes: block.zero_bit_planes,
                         previously_included: false,
                         l_block: 3,
                         block_coding_mode: J2kPacketizationBlockCodingMode::HighThroughput,
@@ -359,8 +368,8 @@ pub(super) fn try_public_packet_metadata<'a>(
                 &mut subbands,
                 J2kPacketizationSubband {
                     code_blocks,
-                    num_cbs_x: subband.num_cbs_x,
-                    num_cbs_y: subband.num_cbs_y,
+                    num_cbs_x: subband.blocks_across,
+                    num_cbs_y: subband.blocks_down,
                 },
                 "compact 9/7 accelerator subband capacity changed during construction",
             )?;

@@ -21,7 +21,7 @@ fn encoded_ht_block(
     data_len: usize,
     cleanup_length: u32,
     refinement_length: u32,
-    num_coding_passes: u8,
+    pass_count: u8,
 ) -> EncodedHtJ2kCodeBlock {
     let mut data = exact_vec(data_len);
     data.resize(data_len, 0x5a);
@@ -29,7 +29,7 @@ fn encoded_ht_block(
         data,
         cleanup_length,
         refinement_length,
-        num_coding_passes,
+        num_coding_passes: pass_count,
         num_zero_bitplanes: 0,
     }
 }
@@ -182,10 +182,10 @@ fn zero_bitplane_blocks_bypass_batch_accelerators_without_hiding_other_work() {
     .expect("mixed empty and coded HT subbands");
 
     assert_eq!(accelerator.jobs_seen, 1);
-    assert_eq!(encoded[0].code_blocks[0].num_coding_passes, 0);
-    assert_eq!(encoded[0].code_blocks[0].data, [] as [u8; 0]);
-    assert_eq!(encoded[1].code_blocks[0].num_coding_passes, 3);
-    assert_ne!(encoded[1].code_blocks[0].data, [] as [u8; 0]);
+    assert_eq!(encoded[0].code_blocks[0].pass_count, 0);
+    assert_eq!(encoded[0].code_blocks[0].bytes, [] as [u8; 0]);
+    assert_eq!(encoded[1].code_blocks[0].pass_count, 3);
+    assert_ne!(encoded[1].code_blocks[0].bytes, [] as [u8; 0]);
 }
 
 #[test]
@@ -262,8 +262,8 @@ fn zero_bitplane_blocks_bypass_single_accelerators_after_batch_declines() {
 
     assert_eq!(accelerator.batch_calls, 1);
     assert_eq!(accelerator.single_calls, 1);
-    assert_eq!(encoded[0].code_blocks[0].num_coding_passes, 0);
-    assert_eq!(encoded[1].code_blocks[0].num_coding_passes, 3);
+    assert_eq!(encoded[0].code_blocks[0].pass_count, 0);
+    assert_eq!(encoded[1].code_blocks[0].pass_count, 3);
 }
 
 #[derive(Clone, Copy)]
@@ -277,7 +277,7 @@ struct MalformedClassicBatchAccelerator(ClassicMetadataFault);
 
 impl MalformedClassicBatchAccelerator {
     fn output(&self) -> EncodedJ2kCodeBlock {
-        let (number_of_coding_passes, missing_bit_planes, data_offset, data_length) = match self.0 {
+        let (number_of_coding_passes, zero_bit_planes, data_offset, data_length) = match self.0 {
             ClassicMetadataFault::TooManyPasses => (165, 0, 0, 1),
             ClassicMetadataFault::PayloadGap => (7, 2, 1, 0),
             ClassicMetadataFault::WrongZeroBitplanes => (1, 4, 0, 1),
@@ -296,7 +296,7 @@ impl MalformedClassicBatchAccelerator {
             data,
             segments,
             number_of_coding_passes,
-            missing_bit_planes,
+            missing_bit_planes: zero_bit_planes,
         }
     }
 }

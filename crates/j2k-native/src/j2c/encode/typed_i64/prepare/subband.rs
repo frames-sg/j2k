@@ -8,12 +8,14 @@ use crate::j2c::encode::allocation::{
     checked_add_bytes, checked_element_bytes, host_allocation_failed,
 };
 use crate::j2c::encode::subband::{roi_region_subband_window, shift_roi_coefficient_i64};
+use crate::j2c::encode::tile_grid::block_span;
 use crate::j2c::encode::{
-    I64SubbandEncodeSettings, NativeEncodePipelineError, NativeEncodePipelineResult,
-    NativeEncodeSession, PreparedCodeBlockCoefficients, PreparedEncodeCodeBlock,
-    PreparedEncodeSubband, QuantStepSize, SubBandType,
+    ComputedStepSize, I64SubbandEncodeSettings, NativeEncodePipelineError,
+    NativeEncodePipelineResult, NativeEncodeSession, PreparedCodeBlockCoefficients,
+    PreparedEncodeCodeBlock, PreparedEncodeSubband, SubBandKind,
 };
 use crate::j2c::fdwt::PackedSubbandView;
+use crate::tiles::Rect;
 
 mod plan;
 use plan::{empty_prepared_subband, prepared_subband, PackedSubbandPlan};
@@ -21,8 +23,8 @@ use plan::{empty_prepared_subband, prepared_subband, PackedSubbandPlan};
 pub(super) struct PackedSubbandRequest<'a, 'input> {
     pub(super) origin: (u32, u32),
     pub(super) view: PackedSubbandView<'a, i64>,
-    pub(super) step_size: &'a QuantStepSize,
-    pub(super) sub_band_type: SubBandType,
+    pub(super) step_size: &'a ComputedStepSize,
+    pub(super) sub_band_kind: SubBandKind,
     pub(super) settings: I64SubbandEncodeSettings<'a>,
     pub(super) retained_base_bytes: usize,
     pub(super) session: &'a NativeEncodeSession<'input>,
@@ -72,11 +74,11 @@ pub(super) fn prepare_packed_subband_i64(
     )?;
 
     let mut coefficient_bytes = 0usize;
-    for cby in 0..plan.num_cbs_y {
-        for cbx in 0..plan.num_cbs_x {
-            let geometry = BlockGeometry::try_new(cbx, cby, plan, request.settings)?;
+    for cby in 0..plan.blocks_down {
+        for cbx in 0..plan.blocks_across {
+            let area = code_block_area(cbx, cby, plan, request.settings)?;
             let (code_block, actual) =
-                try_prepare_code_block(request, geometry, outer_bytes, coefficient_bytes)?;
+                try_prepare_code_block(request, area, outer_bytes, coefficient_bytes)?;
             coefficient_bytes = checked_add_bytes(
                 coefficient_bytes,
                 actual,
@@ -89,59 +91,30 @@ pub(super) fn prepare_packed_subband_i64(
     Ok(prepared_subband(request, plan, code_blocks))
 }
 
-#[derive(Clone, Copy)]
-struct BlockGeometry {
-    x0: u32,
-    y0: u32,
-    x1: u32,
-    y1: u32,
-    width: u32,
-    height: u32,
-}
-
-impl BlockGeometry {
-    fn try_new(
-        cbx: u32,
-        cby: u32,
-        plan: PackedSubbandPlan,
-        settings: I64SubbandEncodeSettings<'_>,
-    ) -> NativeEncodePipelineResult<Self> {
-        let (x0, width) = crate::j2c::encode::tile_grid::block_span(
-            plan.origin.0,
-            plan.width,
-            settings.cb_width,
-            cbx,
-        )?;
-        let (y0, height) = crate::j2c::encode::tile_grid::block_span(
-            plan.origin.1,
-            plan.height,
-            settings.cb_height,
-            cby,
-        )?;
-        let x1 = x0 + width;
-        let y1 = y0 + height;
-        Ok(Self {
-            x0,
-            y0,
-            x1,
-            y1,
-            width,
-            height,
-        })
-    }
+/// Where the code-block in `column` and `row` lies in the coefficients of the
+/// component.
+fn code_block_area(
+    column: u32,
+    row: u32,
+    plan: PackedSubbandPlan,
+    settings: I64SubbandEncodeSettings<'_>,
+) -> NativeEncodePipelineResult<Rect> {
+    let (left, width) = block_span(plan.origin.0, plan.width, settings.cb_width, column)?;
+    let (top, height) = block_span(plan.origin.1, plan.height, settings.cb_height, row)?;
+    Ok(Rect::with_size(left, top, width, height))
 }
 
 fn try_prepare_code_block(
     request: &PackedSubbandRequest<'_, '_>,
-    geometry: BlockGeometry,
+    area: Rect,
     outer_bytes: usize,
     prior_coefficient_bytes: usize,
 ) -> NativeEncodePipelineResult<(PreparedEncodeCodeBlock, usize)> {
-    let count = usize::try_from(geometry.width)
+    let count = usize::try_from(area.width())
         .map_err(|_| {
             NativeEncodePipelineError::arithmetic_overflow("code-block width exceeds usize")
         })?
-        .checked_mul(usize::try_from(geometry.height).map_err(|_| {
+        .checked_mul(usize::try_from(area.height()).map_err(|_| {
             NativeEncodePipelineError::arithmetic_overflow("code-block height exceeds usize")
         })?)
         .ok_or_else(|| NativeEncodePipelineError::arithmetic_overflow("code-block area"))?;
@@ -157,8 +130,8 @@ fn try_prepare_code_block(
     coefficients
         .try_reserve_exact(count)
         .map_err(|_| host_allocation_failed("prepared i64 code-block coefficients", requested))?;
-    copy_block(request.view, geometry, &mut coefficients)?;
-    apply_block_roi_shift(&mut coefficients, geometry, request)?;
+    copy_block(request.view, area, &mut coefficients)?;
+    apply_block_roi_shift(&mut coefficients, area, request)?;
     let actual = checked_element_bytes::<i64>(
         coefficients.capacity(),
         "prepared i64 code-block coefficients",
@@ -173,8 +146,8 @@ fn try_prepare_code_block(
     Ok((
         PreparedEncodeCodeBlock {
             coefficients: PreparedCodeBlockCoefficients::I64(coefficients),
-            width: geometry.width,
-            height: geometry.height,
+            width: area.width(),
+            height: area.height(),
         },
         actual,
     ))
@@ -205,16 +178,16 @@ fn check_block_peak(
 
 fn copy_block(
     view: PackedSubbandView<'_, i64>,
-    geometry: BlockGeometry,
+    area: Rect,
     output: &mut Vec<i64>,
 ) -> NativeEncodePipelineResult<()> {
-    let x0 = usize::try_from(geometry.x0).map_err(|_| {
+    let x0 = usize::try_from(area.x.start()).map_err(|_| {
         NativeEncodePipelineError::arithmetic_overflow("code-block x offset exceeds usize")
     })?;
-    let x1 = usize::try_from(geometry.x1).map_err(|_| {
+    let x1 = usize::try_from(area.x.end()).map_err(|_| {
         NativeEncodePipelineError::arithmetic_overflow("code-block x extent exceeds usize")
     })?;
-    for y in geometry.y0..geometry.y1 {
+    for y in area.y.start()..area.y.end() {
         let row = view.row(y).ok_or_else(|| {
             NativeEncodePipelineError::internal_invariant("packed i64 subband row is out of range")
         })?;
@@ -229,19 +202,19 @@ fn copy_block(
 
 fn apply_block_roi_shift(
     coefficients: &mut [i64],
-    geometry: BlockGeometry,
+    area: Rect,
     request: &PackedSubbandRequest<'_, '_>,
 ) -> NativeEncodePipelineResult<()> {
     if request.settings.roi_shift == 0 {
         return Ok(());
     }
-    let block_width_usize = usize::try_from(geometry.width).map_err(|_| {
+    let block_width_usize = usize::try_from(area.width()).map_err(|_| {
         NativeEncodePipelineError::arithmetic_overflow("ROI code-block width exceeds usize")
     })?;
-    for local_y in 0..geometry.height {
-        for local_x in 0..geometry.width {
-            let x = geometry.x0 + local_x;
-            let y = geometry.y0 + local_y;
+    for local_y in 0..area.height() {
+        for local_x in 0..area.width() {
+            let x = area.x.start() + local_x;
+            let y = area.y.start() + local_y;
             let selected = request.settings.roi_regions.is_empty()
                 || request.settings.roi_regions.iter().any(|region| {
                     roi_region_subband_window(

@@ -12,16 +12,16 @@ use crate::j2c::encode::tier1_allocation::{
     prepared_packet_tree_ownership, prepared_packets_ownership,
 };
 use crate::j2c::encode::{
-    raw_pixel_bytes_per_sample, read_le_sample_value, sign_extend_sample,
+    raw_pixel_bytes_per_sample, read_le_sample_value, sign_extend_sample, ComputedStepSize,
     EncodeTypedComponentPlane, I64SubbandEncodeSettings, NativeEncodePipelineError,
-    NativeEncodePipelineResult, NativeEncodeSession, PreparedResolutionPacket, QuantStepSize,
+    NativeEncodePipelineResult, NativeEncodeSession, PreparedResolutionPacket,
 };
 
 #[derive(Clone, Copy)]
 pub(in crate::j2c::encode::typed_i64) struct TypedPlanePacketRequest<'a, 'input> {
     pub(in crate::j2c::encode::typed_i64) tile_origin: (u32, u32),
     pub(in crate::j2c::encode::typed_i64) component_dimensions: &'a [(u32, u32)],
-    pub(in crate::j2c::encode::typed_i64) component_step_sizes: &'a [Vec<QuantStepSize>],
+    pub(in crate::j2c::encode::typed_i64) component_step_sizes: &'a [Vec<ComputedStepSize>],
     pub(in crate::j2c::encode::typed_i64) num_levels: u8,
     pub(in crate::j2c::encode::typed_i64) subband_settings: I64SubbandEncodeSettings<'a>,
     /// Whole-component ROI maxshift for each component.

@@ -6,9 +6,9 @@ use alloc::vec::Vec;
 use super::super::banded::{
     horizontal_scratch_elements, synthesize_band_row, Arithmetic, RowGeometry,
 };
-use super::super::horizontal::{filter_horizontal_i64, filter_row as filter_row_f32};
+use super::super::levels::{filter_row as filter_row_f32, filter_window_i64};
 use super::*;
-use crate::j2c::codestream::WaveletTransform;
+use crate::j2c::codestream::Transformation;
 
 /// Deterministic integers within `limit` in magnitude.
 fn noise(count: usize, seed: u32, limit: u32) -> Vec<i32> {
@@ -65,7 +65,8 @@ fn float_row(x0: usize, low: &[f32], high: &[f32]) -> Vec<f32> {
         for (index, &sample) in second.iter().enumerate() {
             row[2 * index + 1] = sample;
         }
-        filter_row_f32(&mut row, width, x0, WaveletTransform::Reversible53, 0.0);
+        let first = u32::try_from(x0).expect("small coordinate");
+        filter_row_f32(&mut row, first, Transformation::Reversible53, 0.0);
         return row;
     }
     let mut scratch = vec![0.0; horizontal_scratch_elements(width).expect("scratch")];
@@ -73,7 +74,7 @@ fn float_row(x0: usize, low: &[f32], high: &[f32]) -> Vec<f32> {
         RowGeometry {
             width,
             x0,
-            transform: WaveletTransform::Reversible53,
+            transform: Transformation::Reversible53,
             high_pass: 0.0,
             arithmetic: Arithmetic::Float,
         },
@@ -99,7 +100,7 @@ fn integer_rows_synthesize_as_the_f32_rows_do() {
             let high_len = width as usize - low_len;
             let low = noise(low_len, x0 * 1000 + width, 1 << 20);
             let high = noise(high_len, (x0 * 1000 + width) ^ 0x5bd1_e995, 1 << 20);
-            let exact = lifts_exactly(IntRect::from_xywh(x0, 0, width, 2));
+            let exact = lifts_exactly(Rect::with_size(x0, 0, width, 2));
             assert_eq!(exact, width > 1 || x0.is_multiple_of(2));
             if !exact {
                 continue;
@@ -153,12 +154,12 @@ fn integer_rows_synthesize_as_the_f32_rows_do() {
 #[test]
 fn only_odd_single_samples_keep_the_f32_lifting() {
     for (rect, exact) in [
-        (IntRect::from_xywh(0, 0, 1, 1), true),
-        (IntRect::from_xywh(1, 0, 1, 5), false),
-        (IntRect::from_xywh(0, 3, 4, 1), false),
-        (IntRect::from_xywh(3, 3, 2, 2), true),
-        (IntRect::from_xywh(2, 7, 1, 1), false),
-        (IntRect::from_xywh(5, 4, 9, 1), true),
+        (Rect::with_size(0, 0, 1, 1), true),
+        (Rect::with_size(1, 0, 1, 5), false),
+        (Rect::with_size(0, 3, 4, 1), false),
+        (Rect::with_size(3, 3, 2, 2), true),
+        (Rect::with_size(2, 7, 1, 1), false),
+        (Rect::with_size(5, 4, 9, 1), true),
     ] {
         assert_eq!(lifts_exactly(rect), exact, "{rect:?}");
     }
@@ -172,7 +173,7 @@ fn integer_row_filter_matches_the_exact_integer_reference() {
         for width in 1..24_u32 {
             let samples = noise(width as usize, x0 * 31 + width, 1 << 22);
             let mut expected: Vec<i64> = samples.iter().map(|&value| i64::from(value)).collect();
-            filter_horizontal_i64(&mut expected, IntRect::from_xywh(x0, 0, width, 1));
+            filter_window_i64(&mut expected, Rect::with_size(x0, 0, width, 1));
             let mut row = slots(&samples);
             filter_row(&mut row, x0 as usize);
             let actual: Vec<i64> = integers(&row).into_iter().map(i64::from).collect();

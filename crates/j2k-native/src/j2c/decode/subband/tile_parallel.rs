@@ -27,11 +27,11 @@ use super::{
     add_roi_shift_to_bitplanes, charge_actual_workspace, classic_decode_job_parameters,
     code_block_required_by_index, ht_code_block_has_decodable_passes, stored_placement,
     sub_band_decode_parameters, BlockPlacement, ClassicJobParameters, CpuDecodeParallelism,
-    DecodeAllocationBudget, DecompositionStorage, Header, HtCodeBlockDecodeJob, HtCodeBlockDecoder,
-    J2kCodeBlockDecodeWorkspace, Result, Tile, TileDecodeContext, MAX_BITPLANE_COUNT,
+    DecodeAllocationBudget, HtCodeBlockDecodeJob, HtCodeBlockDecoder, J2kCodeBlockDecodeWorkspace,
+    MainHeader, Result, TileRecords, TileToDecode, TileWorkspace, MAX_BITPLANE_COUNT,
 };
 use crate::error::{DecodingError, ValidationError};
-use crate::j2c::build::{CodeBlock, CodeBlockCoding, Layer, Segment};
+use crate::j2c::build::{CodeBlockRecord, LayerRecord, SegmentShareRecord};
 use crate::j2c::codestream::CodeBlockStyle;
 use crate::j2c::decode::direct_plan::{
     classic_allocation_counts, extend_reserved, push_reserved, walk_classic_segments,
@@ -39,14 +39,10 @@ use crate::j2c::decode::direct_plan::{
 use crate::j2c::decode::peak::WorkspaceBytes;
 use crate::j2c::decode::workspace::{task_workspace_bytes, TaskScratch, TaskWorkspace};
 use crate::j2c::ht_block_decode::selected_code_block_segment_lengths;
-use crate::j2c::tile::{ComponentTile, ResolutionTile};
-use crate::scalar::{
-    decode_ht_code_block_scalar_with_workspace_midpoint, internal_j2k_code_block_style,
-};
-use crate::{
-    decode_ht_code_block_scalar_with_workspace, try_reserve_decode_elements,
-    HtCodeBlockDecodeWorkspace, J2kCodeBlockSegment,
-};
+use crate::j2c::tile::{ResolutionLevelView, TileComponentView};
+use crate::measures::BlockCoder;
+use crate::scalar::internal_j2k_code_block_style;
+use crate::{try_reserve_decode_elements, HtCodeBlockDecodeWorkspace, J2kCodeBlockSegment};
 
 /// Below this many coded bytes per tile (about 45 us of serial entropy decode
 /// on an Apple M4 Pro core) a Rayon fork-join costs more than it saves, so
@@ -75,13 +71,13 @@ pub(crate) const MIN_BAND_WORK: usize = 1024;
 /// component with fewer rows than workers leaves some idle there, while the
 /// per-sub-band path splits each row's blocks among them.
 fn route_fallback(
-    coding: CodeBlockCoding,
+    coding: BlockCoder,
     strips: usize,
     coded_bytes: usize,
     threads: usize,
     min_coded_bytes: usize,
 ) -> Option<TileRoute> {
-    let classic = coding == CodeBlockCoding::Classic;
+    let classic = coding == BlockCoder::Part1;
     if too_few_coded_bytes(coding, coded_bytes, min_coded_bytes) {
         Some(TileRoute::Serial)
     } else if classic && strips < threads {
@@ -99,7 +95,7 @@ fn route_fallback(
 /// the tile route, which splits its long rows into parts of about equal work;
 /// the per-sub-band path would decode its sub-bands one after another.
 fn tile_route_fallback(
-    coding: CodeBlockCoding,
+    coding: BlockCoder,
     strips: usize,
     coded_bytes: usize,
     min_coded_bytes: usize,
@@ -109,14 +105,10 @@ fn tile_route_fallback(
 }
 
 /// Whether `coded_bytes` of `coding` blocks are too few to fork for.
-fn too_few_coded_bytes(
-    coding: CodeBlockCoding,
-    coded_bytes: usize,
-    min_coded_bytes: usize,
-) -> bool {
+fn too_few_coded_bytes(coding: BlockCoder, coded_bytes: usize, min_coded_bytes: usize) -> bool {
     match coding {
-        CodeBlockCoding::Classic => coded_bytes < min_coded_bytes / 8,
-        CodeBlockCoding::HighThroughput => coded_bytes < min_coded_bytes,
+        BlockCoder::Part1 => coded_bytes < min_coded_bytes / 8,
+        BlockCoder::HighThroughput => coded_bytes < min_coded_bytes,
     }
 }
 
@@ -142,17 +134,17 @@ enum Payload<'a> {
 /// code-block, layer and segment of the tile, borrowed from its storage.
 #[derive(Clone, Copy)]
 pub(in crate::j2c::decode) struct PayloadSource<'s, 'a> {
-    code_blocks: &'s [CodeBlock],
-    layers: &'s [Layer],
-    segments: &'s [Segment<'a>],
+    code_blocks: &'s [CodeBlockRecord],
+    layers: &'s [LayerRecord],
+    segments: &'s [SegmentShareRecord<'a>],
 }
 
 impl<'s, 'a> PayloadSource<'s, 'a> {
-    pub(in crate::j2c::decode) fn new(storage: &'s DecompositionStorage<'a>) -> Self {
+    pub(in crate::j2c::decode) fn new(records: &'s TileRecords<'a>) -> Self {
         Self {
-            code_blocks: &storage.code_blocks,
-            layers: &storage.layers,
-            segments: &storage.segments,
+            code_blocks: &records.code_blocks,
+            layers: &records.layers,
+            segments: &records.segment_shares,
         }
     }
 }
@@ -367,7 +359,7 @@ struct BlockJob<'a> {
     placement: BlockPlacement,
     width: u32,
     height: u32,
-    missing_bit_planes: u8,
+    zero_bit_planes: u8,
     number_of_coding_passes: u8,
     band: usize,
 }
@@ -382,7 +374,7 @@ struct Strip {
 }
 
 struct TilePlan<'a> {
-    coding: CodeBlockCoding,
+    coding: BlockCoder,
     bands: Vec<BandParameters>,
     classic_bands: Vec<ClassicJobParameters>,
     strict: bool,
@@ -409,22 +401,22 @@ impl TilePlan<'_> {
     fn prepare_band_workers(
         &self,
         workers: usize,
-        tile_ctx: &mut TileDecodeContext,
-        storage: &mut DecompositionStorage<'_>,
+        workspace: &mut TileWorkspace,
+        records: &mut TileRecords<'_>,
         budget: &mut DecodeAllocationBudget,
     ) -> Result<usize> {
-        let structural = &mut storage.structural_workspace_bytes;
+        let structural = &mut records.structural_workspace_bytes;
         match self.coding {
-            CodeBlockCoding::Classic => prepare_uniform_task_workspaces(
-                &mut tile_ctx.classic_task_workspaces,
+            BlockCoder::Part1 => prepare_uniform_task_workspaces(
+                &mut workspace.classic_task_workspaces,
                 workers + 1,
                 self.max_width,
                 self.max_height,
                 structural,
                 budget,
             ),
-            CodeBlockCoding::HighThroughput => prepare_uniform_task_workspaces(
-                &mut tile_ctx.ht_task_workspaces,
+            BlockCoder::HighThroughput => prepare_uniform_task_workspaces(
+                &mut workspace.ht_task_workspaces,
                 workers + 1,
                 self.max_width,
                 self.max_height,
@@ -461,16 +453,16 @@ pub(in crate::j2c::decode) enum TileRoute {
 /// carries enough coded data to amortize a fork-join. Returns without side
 /// effects for the non-`Decoded` routes.
 pub(in crate::j2c::decode) fn plan_tile_route<'a>(
-    tile: &Tile<'a>,
+    tile: &TileToDecode<'a>,
     components: Range<usize>,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'a>,
-    header: &Header<'_>,
+    workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'a>,
+    main_header: &MainHeader<'_>,
     ht_decoder: &Option<&mut dyn HtCodeBlockDecoder>,
     cpu_decode_parallelism: CpuDecodeParallelism,
 ) -> Result<TileRoute> {
     #[cfg(test)]
-    if tile_ctx.force_per_sub_band {
+    if workspace.force_per_sub_band {
         return Ok(TileRoute::PerSubBand);
     }
     // One worker cannot overlap entropy jobs; the serial path keeps its own
@@ -478,7 +470,7 @@ pub(in crate::j2c::decode) fn plan_tile_route<'a>(
     if cpu_decode_parallelism != CpuDecodeParallelism::Auto
         || rayon::current_num_threads() < 2
         || ht_decoder.is_some()
-        || storage.exact_integer_decode
+        || records.decodes_integers
     {
         return Ok(TileRoute::PerSubBand);
     }
@@ -486,21 +478,21 @@ pub(in crate::j2c::decode) fn plan_tile_route<'a>(
         return Ok(TileRoute::PerSubBand);
     };
 
-    let has_later_components = components.end < tile.component_infos.len();
+    let has_later_components = components.end < tile.components.len();
     // Segment bytes bound the coded bytes, so a tile below the cutoff decodes
     // serially before anything is planned.
     let (required, segment_bytes, rows) =
-        required_code_blocks(tile, components.clone(), storage, header, coding)?;
+        required_code_blocks(tile, components.clone(), records, main_header, coding)?;
     if let Some(route) = tile_route_fallback(coding, rows, segment_bytes, MIN_PARALLEL_CODED_BYTES)
     {
         return Ok(route);
     }
-    let mut budget = DecodeAllocationBudget::for_storage(storage)?;
+    let mut budget = DecodeAllocationBudget::for_storage(records)?;
     let plan = match plan_tile(
         tile,
         components,
-        storage,
-        header,
+        records,
+        main_header,
         &mut budget,
         coding,
         required,
@@ -525,7 +517,7 @@ pub(in crate::j2c::decode) fn plan_tile_route<'a>(
     }
 
     let workers = rayon::current_num_threads().min(plan.strips.len());
-    let counts = TaskCounts::new(&plan, workers, storage.stale_coefficients)?;
+    let counts = TaskCounts::new(&plan, workers, records.stale_coefficients)?;
     let route_budget = (|| -> Result<()> {
         // Each worker holds scratch of its own, reserved before it starts.
         plan.scratch_sizes(counts.scratch_samples)
@@ -545,7 +537,7 @@ pub(in crate::j2c::decode) fn plan_tile_route<'a>(
             // Component-at-a-time decoding retains this serial context while
             // preparing the next component. Do not commit a parallel bank
             // that leaves too little headroom for that replacement peak.
-            budget.include_bytes(tile_ctx.serial_tier1_capacity_bytes()?)?;
+            budget.include_bytes(workspace.serial_tier1_capacity_bytes()?)?;
         }
         Ok(())
     })();
@@ -556,17 +548,17 @@ pub(in crate::j2c::decode) fn plan_tile_route<'a>(
         return Err(error);
     }
     let Some(growths) =
-        decode_with_retained_bank(&plan, workers, counts, tile_ctx, storage, &mut budget)?
+        decode_with_retained_bank(&plan, workers, counts, workspace, records, &mut budget)?
     else {
         // The per-sub-band path has its own smaller-footprint fallbacks.
         return Ok(TileRoute::PerSubBand);
     };
     #[cfg(test)]
-    if let Some(post_decode) = tile_ctx.tile_route_post_decode.take() {
-        post_decode(storage)?;
+    if let Some(post_decode) = workspace.tile_route_post_decode.take() {
+        post_decode(records)?;
     }
-    record_route_peak(tile_ctx, storage, &plan, workers, counts)?;
-    count_decoded_blocks(tile_ctx, &plan, workers, growths);
+    record_route_peak(workspace, records, &plan, workers, counts)?;
+    count_decoded_blocks(workspace, &plan, workers, growths);
     Ok(TileRoute::Decoded)
 }
 
@@ -576,28 +568,28 @@ fn decode_with_retained_bank<'a>(
     plan: &TilePlan<'a>,
     workers: usize,
     counts: TaskCounts,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'a>,
+    tile_workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'a>,
     budget: &mut DecodeAllocationBudget,
 ) -> Result<Option<usize>> {
     match plan.coding {
-        CodeBlockCoding::Classic => decode_with_bank(
+        BlockCoder::Part1 => decode_with_bank(
             plan,
             workers,
             counts,
-            &mut tile_ctx.classic_task_workspaces,
-            storage,
+            &mut tile_workspace.classic_task_workspaces,
+            records,
             budget,
             |job, payload, output, stride, workspace| {
                 decode_classic_strip_block(plan, job, payload, output, stride, workspace)
             },
         ),
-        CodeBlockCoding::HighThroughput => decode_with_bank(
+        BlockCoder::HighThroughput => decode_with_bank(
             plan,
             workers,
             counts,
-            &mut tile_ctx.ht_task_workspaces,
-            storage,
+            &mut tile_workspace.ht_task_workspaces,
+            records,
             budget,
             |job, payload, output, stride, workspace| {
                 decode_strip_block(plan, job, payload, output, stride, workspace)
@@ -608,15 +600,15 @@ fn decode_with_retained_bank<'a>(
 
 /// Count the decoded plan's blocks and, for HT, its phase statistics.
 fn count_decoded_blocks(
-    tile_ctx: &mut TileDecodeContext,
+    workspace: &mut TileWorkspace,
     plan: &TilePlan<'_>,
     workers: usize,
     growths: usize,
 ) {
-    let counters = &mut tile_ctx.debug_counters;
+    let counters = &mut workspace.debug_counters;
     counters.decoded_code_blocks += plan.jobs.len();
     counters.skipped_code_blocks += plan.skipped;
-    if plan.coding == CodeBlockCoding::HighThroughput {
+    if plan.coding == BlockCoder::HighThroughput {
         let stats = &mut counters.ht_phase_stats;
         for job in &plan.jobs {
             stats.blocks += 1;
@@ -633,7 +625,7 @@ fn count_decoded_blocks(
         }
     }
     #[cfg(test)]
-    if plan.coding == CodeBlockCoding::Classic {
+    if plan.coding == BlockCoder::Part1 {
         counters.classic_task_workspace_growths += growths;
     }
     #[cfg(not(test))]
@@ -644,8 +636,8 @@ fn count_decoded_blocks(
 /// worker's scratch, as budgeted, are live next to the retained workspace
 /// bank.
 fn record_route_peak(
-    tile_ctx: &mut TileDecodeContext,
-    storage: &DecompositionStorage<'_>,
+    workspace: &mut TileWorkspace,
+    records: &TileRecords<'_>,
     plan: &TilePlan<'_>,
     workers: usize,
     counts: TaskCounts,
@@ -660,8 +652,8 @@ fn record_route_peak(
     ]
     .into_iter()
     .fold(0, usize::saturating_add);
-    let sample = WorkspaceBytes::sample(tile_ctx, storage)?.with_tier1(route_bytes);
-    tile_ctx.debug_counters.workspace_peak.record(sample);
+    let sample = WorkspaceBytes::sample(workspace, records)?.with_tier1(route_bytes);
+    workspace.debug_counters.workspace_peak.record(sample);
     Ok(())
 }
 
@@ -687,7 +679,7 @@ fn decode_with_bank<'a, W: TaskScratch>(
     workers: usize,
     counts: TaskCounts,
     bank: &mut Vec<TaskWorkspace<W>>,
-    storage: &mut DecompositionStorage<'a>,
+    records: &mut TileRecords<'a>,
     budget: &mut DecodeAllocationBudget,
     decode_block: impl Fn(&BlockJob<'_>, BlockPayload<'_>, &mut [f32], usize, &mut W) -> Result<()>
         + Sync,
@@ -697,7 +689,7 @@ fn decode_with_bank<'a, W: TaskScratch>(
         workers,
         plan.max_width,
         plan.max_height,
-        &mut storage.structural_workspace_bytes,
+        &mut records.structural_workspace_bytes,
         budget,
     ) else {
         return Ok(None);
@@ -706,49 +698,48 @@ fn decode_with_bank<'a, W: TaskScratch>(
     let Ok(mut scratches) = BlockScratch::for_threads(workers, sizes, budget) else {
         return Ok(None);
     };
-    let mut coefficients = core::mem::take(&mut storage.coefficients);
-    let stale = storage.stale_coefficients;
+    let mut coefficients = core::mem::take(&mut records.coefficients_f32);
+    let stale = records.stale_coefficients;
     let result = decode_strips(
         plan,
         &mut coefficients,
         stale,
         (&mut bank[..workers], &mut scratches),
         counts,
-        PayloadSource::new(storage),
+        PayloadSource::new(records),
         |job, payload, output, stride, slot| {
             decode_block(job, payload, output, stride, &mut slot.workspace)
         },
     );
-    storage.coefficients = coefficients;
+    records.coefficients_f32 = coefficients;
     result?;
-    storage.stale_coefficients = false;
+    records.stale_coefficients = false;
     Ok(Some(growths))
 }
 
 /// Whether the route can decode the code-blocks of every component of
 /// `tile`.
-pub(in crate::j2c::decode) fn routes_tile(tile: &Tile<'_>) -> bool {
-    tile_route_coding(tile, 0..tile.component_infos.len()).is_some()
+pub(in crate::j2c::decode) fn routes_tile(tile: &TileToDecode<'_>) -> bool {
+    tile_route_coding(tile, 0..tile.components.len()).is_some()
 }
 
 /// The block coding of every component in `components` when the route can
 /// decode it: HT only, or classic only.
-fn tile_route_coding(tile: &Tile<'_>, components: Range<usize>) -> Option<CodeBlockCoding> {
+fn tile_route_coding(tile: &TileToDecode<'_>, components: Range<usize>) -> Option<BlockCoder> {
     let mut styles = tile
-        .component_infos
+        .components
         .get(components)?
         .iter()
-        .map(|component_info| component_info.coding_style.parameters.code_block_style);
-    if styles.clone().all(|style| {
-        style.uses_high_throughput_block_coding() && !style.allows_mixed_block_coding()
-    }) {
-        return Some(CodeBlockCoding::HighThroughput);
+        .map(|component| component.coding.parameters.code_block_style);
+    if styles
+        .clone()
+        .all(|style| style.high_throughput() && !style.mixed())
+    {
+        return Some(BlockCoder::HighThroughput);
     }
     styles
-        .all(|style| {
-            !style.uses_high_throughput_block_coding() && !style.allows_mixed_block_coding()
-        })
-        .then_some(CodeBlockCoding::Classic)
+        .all(|style| !style.high_throughput() && !style.mixed())
+        .then_some(BlockCoder::Part1)
 }
 
 #[expect(
@@ -757,12 +748,12 @@ fn tile_route_coding(tile: &Tile<'_>, components: Range<usize>) -> Option<CodeBl
     reason = "planning walks components, resolutions, sub-bands, and code blocks in one ordered pass"
 )]
 fn plan_tile<'a>(
-    tile: &Tile<'a>,
+    tile: &TileToDecode<'a>,
     components: Range<usize>,
-    storage: &DecompositionStorage<'a>,
-    header: &Header<'_>,
+    records: &TileRecords<'a>,
+    main_header: &MainHeader<'_>,
     budget: &mut DecodeAllocationBudget,
-    coding: CodeBlockCoding,
+    coding: BlockCoder,
     required: usize,
     banded: bool,
 ) -> Result<Option<TilePlan<'a>>> {
@@ -770,7 +761,7 @@ fn plan_tile<'a>(
         coding,
         bands: Vec::new(),
         classic_bands: Vec::new(),
-        strict: header.strict,
+        strict: main_header.damage_is_error,
         jobs: Vec::new(),
         strips: Vec::new(),
         max_gathered_len: 0,
@@ -785,33 +776,35 @@ fn plan_tile<'a>(
     // A region decode may need only a few of the tile's code blocks.
     budget.reserve_new(&mut plan.jobs, required)?;
     budget.reserve_new(&mut plan.strips, required)?;
-    budget.reserve_new(&mut plan.band_sub_bands, storage.sub_bands.len())?;
+    budget.reserve_new(&mut plan.band_sub_bands, records.sub_bands.len())?;
     // Classic job metadata must not enlarge the HT plan's band entries.
-    if coding == CodeBlockCoding::Classic {
-        budget.reserve_new(&mut plan.classic_bands, storage.sub_bands.len())?;
+    if coding == BlockCoder::Part1 {
+        budget.reserve_new(&mut plan.classic_bands, records.sub_bands.len())?;
     } else {
-        budget.reserve_new(&mut plan.bands, storage.sub_bands.len())?;
+        budget.reserve_new(&mut plan.bands, records.sub_bands.len())?;
     }
-    let component_infos = tile
-        .component_infos
+    let component_list = tile
+        .components
         .get(components.clone())
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-    for (component_idx, component_info) in components.zip(component_infos) {
-        let style = component_info.coding_style.parameters.code_block_style;
-        let classic_style = (coding == CodeBlockCoding::Classic).then_some(style);
-        let resolutions = component_info
-            .num_resolution_levels()
-            .checked_sub(header.skipped_resolution_levels)
+    for (component_idx, component_parameters) in components.zip(component_list) {
+        let style = component_parameters.coding.parameters.code_block_style;
+        let classic_style = (coding == BlockCoder::Part1).then_some(style);
+        let resolutions = component_parameters
+            .resolution_levels()
+            .checked_sub(main_header.omitted_resolutions)
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
         for resolution in 0..resolutions {
-            let tile_composition = &storage.tile_decompositions[component_idx];
-            for sub_band_idx in tile_composition.sub_band_iter(resolution, &storage.decompositions)
+            let tile_composition = &records.tile_components[component_idx];
+            for sub_band_index in
+                tile_composition.sub_bands_added(resolution, &records.decomposition_levels)
             {
-                let sub_band = &storage.sub_bands[sub_band_idx];
-                let parameters = sub_band_decode_parameters(sub_band, resolution, component_info)?;
+                let sub_band = &records.sub_bands[sub_band_index];
+                let parameters =
+                    sub_band_decode_parameters(sub_band, resolution, component_parameters)?;
                 let coded_bitplanes = add_roi_shift_to_bitplanes(
                     parameters.num_bitplanes,
-                    component_info.roi_shift,
+                    component_parameters.roi_shift,
                     if classic_style.is_some() {
                         MAX_BITPLANE_COUNT
                     } else {
@@ -820,14 +813,14 @@ fn plan_tile<'a>(
                 )?;
                 let band = if classic_style.is_some() {
                     let (sub_band_type, job_style) =
-                        classic_decode_job_parameters(sub_band.sub_band_type, component_info);
+                        classic_decode_job_parameters(sub_band.kind, component_parameters);
                     let band = plan.classic_bands.len();
                     plan.classic_bands.push(ClassicJobParameters {
-                        sub_band_type,
+                        sub_band_kind: sub_band_type,
                         style: job_style,
-                        strict: header.strict,
+                        strict: main_header.damage_is_error,
                         total_bitplanes: parameters.num_bitplanes,
-                        roi_shift: component_info.roi_shift,
+                        roi_shift: component_parameters.roi_shift,
                         dequantization_step: parameters.dequantization_step,
                         irreversible_midpoint: parameters.irreversible_midpoint,
                     });
@@ -836,27 +829,23 @@ fn plan_tile<'a>(
                     let band = plan.bands.len();
                     plan.bands.push(BandParameters {
                         num_bitplanes: parameters.num_bitplanes,
-                        roi_shift: component_info.roi_shift,
-                        stripe_causal: style.vertically_causal_context,
+                        roi_shift: component_parameters.roi_shift,
+                        stripe_causal: style.vertically_causal(),
                         dequantization_step: parameters.dequantization_step,
                         irreversible_midpoint: parameters.irreversible_midpoint,
                     });
                     band
                 };
 
-                plan.band_sub_bands.push(sub_band_idx);
+                plan.band_sub_bands.push(sub_band_index);
                 let first_job = plan.jobs.len();
-                for precinct in sub_band
-                    .precincts
-                    .clone()
-                    .map(|idx| &storage.precincts[idx])
-                {
+                for precinct in &records.precincts[sub_band.precincts.clone()] {
                     for code_block_idx in precinct.code_blocks.clone() {
-                        let code_block = &storage.code_blocks[code_block_idx];
-                        if code_block.coding != Some(coding) {
+                        let code_block = &records.code_blocks[code_block_idx];
+                        if code_block.block_coder != Some(coding) {
                             continue;
                         }
-                        if !code_block_required_by_index(storage, sub_band_idx, code_block) {
+                        if !code_block_required_by_index(records, sub_band_index, code_block) {
                             plan.skipped += 1;
                             continue;
                         }
@@ -864,7 +853,7 @@ fn plan_tile<'a>(
                             && !ht_code_block_has_decodable_passes(
                                 code_block,
                                 coded_bitplanes,
-                                header.strict,
+                                main_header.damage_is_error,
                             )?
                         {
                             continue;
@@ -874,7 +863,7 @@ fn plan_tile<'a>(
                             code_block_idx,
                             stored_placement(code_block, sub_band),
                             band,
-                            storage,
+                            records,
                             classic_style,
                         )?;
                         plan.max_segments = plan.max_segments.max(segments);
@@ -898,10 +887,7 @@ fn plan_tile<'a>(
                         plan.jobs.push(job);
                     }
                 }
-                let (width, height) = (
-                    sub_band.storage_rect.width(),
-                    sub_band.storage_rect.height(),
-                );
+                let (width, height) = (sub_band.stored_area.width(), sub_band.stored_area.height());
                 // Banded strips address rows of the sub-band's stored
                 // rectangle; the executor gives each band its own slot.
                 let coefficients = if banded {
@@ -918,7 +904,7 @@ fn plan_tile<'a>(
         }
     }
 
-    if !banded && !strips_are_disjoint(&mut plan.strips, storage.coefficients.len()) {
+    if !banded && !strips_are_disjoint(&mut plan.strips, records.coefficients_f32.len()) {
         return Ok(None);
     }
     // Strips were reserved one per block; keep room for the rows planned.
@@ -938,61 +924,65 @@ fn plan_tile<'a>(
 /// segments. The stored block grid bounds the number of strips without
 /// allocating or sorting jobs, so skinny classic tiles can decline early.
 fn required_code_blocks(
-    tile: &Tile<'_>,
+    tile: &TileToDecode<'_>,
     components: Range<usize>,
-    storage: &DecompositionStorage<'_>,
-    header: &Header<'_>,
-    coding: CodeBlockCoding,
+    records: &TileRecords<'_>,
+    main_header: &MainHeader<'_>,
+    coding: BlockCoder,
 ) -> Result<(usize, usize, usize)> {
     let mut count = 0usize;
     let mut segment_bytes = 0usize;
     // HT retains its exact strip check after planning.
-    let mut rows = if coding == CodeBlockCoding::Classic {
+    let mut rows = if coding == BlockCoder::Part1 {
         0
     } else {
         usize::MAX
     };
-    for component_idx in components {
-        let component_info = tile
-            .component_infos
-            .get(component_idx)
+    for component_index in components {
+        let component_parameters = tile
+            .components
+            .get(component_index)
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-        let resolutions = component_info
-            .num_resolution_levels()
-            .checked_sub(header.skipped_resolution_levels)
+        let resolutions = component_parameters
+            .resolution_levels()
+            .checked_sub(main_header.omitted_resolutions)
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-        let tile_composition = &storage.tile_decompositions[component_idx];
+        let tile_composition = &records.tile_components[component_index];
         for resolution in 0..resolutions {
-            let block_height = (coding == CodeBlockCoding::Classic).then(|| {
-                ResolutionTile::new(ComponentTile::new(tile, component_info), resolution)
-                    .code_block_height()
-            });
-            for sub_band_idx in tile_composition.sub_band_iter(resolution, &storage.decompositions)
+            let block_height = if coding == BlockCoder::Part1 {
+                let component = TileComponentView::new(tile, component_parameters)?;
+                let level = ResolutionLevelView::new(&component, resolution)?;
+                Some(level.code_block_size().height())
+            } else {
+                None
+            };
+            for sub_band_index in
+                tile_composition.sub_bands_added(resolution, &records.decomposition_levels)
             {
-                let sub_band = &storage.sub_bands[sub_band_idx];
+                let sub_band = &records.sub_bands[sub_band_index];
                 if let Some(height) = block_height {
-                    let rect = sub_band.storage_rect;
+                    let rect = sub_band.stored_area;
                     if !rect.is_empty() {
-                        rows += (rect.y1.div_ceil(height) - rect.y0 / height) as usize;
+                        rows += (rect.y.end().div_ceil(height) - rect.y.start() / height) as usize;
                     }
                 }
                 for precinct in sub_band.precincts.clone() {
-                    for code_block in storage.precincts[precinct]
+                    for code_block in records.precincts[precinct]
                         .code_blocks
                         .clone()
-                        .map(|idx| &storage.code_blocks[idx])
+                        .map(|idx| &records.code_blocks[idx])
                         .filter(|code_block| {
-                            code_block.coding == Some(coding)
-                                && code_block_required_by_index(storage, sub_band_idx, code_block)
+                            code_block.block_coder == Some(coding)
+                                && code_block_required_by_index(records, sub_band_index, code_block)
                         })
                     {
                         count += 1;
-                        segment_bytes = storage.layers[code_block.layers.clone()]
+                        segment_bytes = records.layers[code_block.layers.clone()]
                             .iter()
-                            .filter_map(|layer| layer.segments())
-                            .flat_map(|range| &storage.segments[range])
+                            .filter_map(|layer| layer.segment_shares())
+                            .flat_map(|range| &records.segment_shares[range])
                             .fold(segment_bytes, |bytes, segment| {
-                                bytes.saturating_add(segment.data.len())
+                                bytes.saturating_add(segment.bytes.len())
                             });
                     }
                 }
@@ -1007,17 +997,17 @@ fn required_code_blocks(
 /// in one codestream segment is borrowed; others are gathered when the
 /// block decodes.
 fn plan_block<'a>(
-    code_block: &CodeBlock,
+    code_block: &CodeBlockRecord,
     code_block_idx: usize,
     placement: BlockPlacement,
     band: usize,
-    storage: &DecompositionStorage<'a>,
+    records: &TileRecords<'a>,
     classic_style: Option<CodeBlockStyle>,
 ) -> Result<(BlockJob<'a>, usize)> {
     let (payload_length, refinement_length, single, segments) = if let Some(style) = classic_style {
-        classic_payload(code_block, style, storage)?
+        classic_payload(code_block, style, records)?
     } else {
-        let (payload_length, refinement_length, single) = ht_payload(code_block, storage)?;
+        let (payload_length, refinement_length, single) = ht_payload(code_block, records)?;
         (payload_length, refinement_length, single, 0)
     };
     let payload = single.map_or(Payload::Gathered, Payload::Borrowed);
@@ -1029,10 +1019,10 @@ fn plan_block<'a>(
         refinement_length: u32::try_from(refinement_length)
             .map_err(|_| DecodingError::CodeBlockDecodeFailure)?,
         placement,
-        width: code_block.rect.width(),
-        height: code_block.rect.height(),
-        missing_bit_planes: code_block.missing_bit_planes,
-        number_of_coding_passes: code_block.number_of_coding_passes,
+        width: code_block.area.width(),
+        height: code_block.area.height(),
+        zero_bit_planes: code_block.zero_bit_planes,
+        number_of_coding_passes: code_block.passes_to_decode,
         band,
     };
     Ok((job, segments))
@@ -1041,12 +1031,12 @@ fn plan_block<'a>(
 /// An HT block's payload and refinement lengths, and its cleanup segment when
 /// that is the only selected segment.
 fn ht_payload<'a>(
-    code_block: &CodeBlock,
-    storage: &DecompositionStorage<'a>,
+    code_block: &CodeBlockRecord,
+    records: &TileRecords<'a>,
 ) -> Result<(usize, usize, Option<&'a [u8]>)> {
     let (cleanup_length, refinement_length) =
-        selected_code_block_segment_lengths(code_block, storage)?;
-    let single = single_cleanup_segment(code_block, storage)?.filter(|_| refinement_length == 0);
+        selected_code_block_segment_lengths(code_block, records)?;
+    let single = single_cleanup_segment(code_block, records)?.filter(|_| refinement_length == 0);
     let payload_length = cleanup_length
         .checked_add(refinement_length)
         .ok_or(ValidationError::ImageTooLarge)?;
@@ -1058,24 +1048,24 @@ fn ht_payload<'a>(
 /// most one segment holds any, and its codeword segments when it has
 /// several.
 fn classic_payload<'a>(
-    code_block: &CodeBlock,
+    code_block: &CodeBlockRecord,
     style: CodeBlockStyle,
-    storage: &DecompositionStorage<'a>,
+    records: &TileRecords<'a>,
 ) -> Result<(usize, usize, Option<&'a [u8]>, usize)> {
-    let counts = classic_allocation_counts(code_block, style, storage)?;
-    if counts.coding_passes != code_block.number_of_coding_passes {
+    let counts = classic_allocation_counts(code_block, style, records)?;
+    if counts.coding_passes != code_block.passes_to_decode {
         return Err(DecodingError::CodeBlockDecodeFailure.into());
     }
     let single = (counts.fragments <= 1).then(|| {
-        storage.layers[code_block.layers.clone()]
+        records.layers[code_block.layers.clone()]
             .iter()
-            .filter_map(|layer| layer.segments())
-            .flat_map(|range| &storage.segments[range])
-            .map(|segment| segment.data)
+            .filter_map(|layer| layer.segment_shares())
+            .flat_map(|range| &records.segment_shares[range])
+            .map(|segment| segment.bytes)
             .find(|data| !data.is_empty())
             .unwrap_or_default()
     });
-    let segments = if style.single_codeword_segment() {
+    let segments = if style.one_codeword_segment() {
         0
     } else {
         counts.segments
@@ -1085,28 +1075,28 @@ fn classic_payload<'a>(
 
 /// The block's cleanup segment when it is the only selected segment.
 fn single_cleanup_segment<'a>(
-    code_block: &CodeBlock,
-    storage: &DecompositionStorage<'a>,
+    code_block: &CodeBlockRecord,
+    records: &TileRecords<'a>,
 ) -> Result<Option<&'a [u8]>> {
     let selected_set = code_block
-        .ht_selected_set
+        .decoded_set
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
     let cleanup_index = selected_set
         .checked_mul(2)
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
     let mut cleanup = None;
-    for layer in &storage.layers[code_block.layers.clone()] {
-        let Some(range) = layer.segments() else {
+    for layer in &records.layers[code_block.layers.clone()] {
+        let Some(range) = layer.segment_shares() else {
             continue;
         };
-        for segment in &storage.segments[range] {
-            if segment.idx < cleanup_index {
+        for segment in &records.segment_shares[range] {
+            if segment.segment_index < cleanup_index {
                 continue;
             }
-            if segment.idx != cleanup_index || cleanup.is_some() {
+            if segment.segment_index != cleanup_index || cleanup.is_some() {
                 return Ok(None);
             }
-            cleanup = Some(segment.data);
+            cleanup = Some(segment.bytes);
         }
     }
     Ok(cleanup)
@@ -1203,7 +1193,7 @@ fn strips_are_disjoint(strips: &mut [Strip], coefficient_len: usize) -> bool {
 /// segments, into `scratch`: for a classic block every segment, for an HT
 /// block the selected set's cleanup and refinement segments.
 fn gather_payload<'s>(
-    coding: CodeBlockCoding,
+    coding: BlockCoder,
     job: &BlockJob<'_>,
     source: PayloadSource<'_, '_>,
     scratch: &'s mut Vec<u8>,
@@ -1218,11 +1208,11 @@ fn gather_payload<'s>(
         .code_blocks
         .get(job.code_block)
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-    let cleanup_index = if coding == CodeBlockCoding::Classic {
+    let cleanup_index = if coding == BlockCoder::Part1 {
         None
     } else {
         let selected_set = code_block
-            .ht_selected_set
+            .decoded_set
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
         Some(
             selected_set
@@ -1235,7 +1225,7 @@ fn gather_payload<'s>(
         .get(code_block.layers.clone())
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
     for layer in layers {
-        let Some(range) = layer.segments() else {
+        let Some(range) = layer.segment_shares() else {
             continue;
         };
         let segments = source
@@ -1243,11 +1233,13 @@ fn gather_payload<'s>(
             .get(range)
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
         for segment in segments {
-            if cleanup_index.is_none_or(|index| segment.idx == index || segment.idx == index + 1) {
-                if scratch.len() + segment.data.len() > expected {
+            if cleanup_index.is_none_or(|index| {
+                segment.segment_index == index || segment.segment_index == index + 1
+            }) {
+                if scratch.len() + segment.bytes.len() > expected {
                     return Err(DecodingError::CodeBlockDecodeFailure.into());
                 }
-                scratch.extend_from_slice(segment.data);
+                scratch.extend_from_slice(segment.bytes);
             }
         }
     }
@@ -1363,7 +1355,7 @@ struct TaskCounts {
 impl TaskCounts {
     fn new(plan: &TilePlan<'_>, workers: usize, stale: bool) -> Result<Self> {
         // HT rows decode quickly enough whole.
-        let part_work = (plan.coding == CodeBlockCoding::Classic).then(|| {
+        let part_work = (plan.coding == BlockCoder::Part1).then(|| {
             let total = plan
                 .strips
                 .iter()
@@ -1708,7 +1700,7 @@ fn decode_strip_block(
         width: job.width,
         height: job.height,
         output_stride,
-        missing_bit_planes: job.missing_bit_planes,
+        missing_bit_planes: job.zero_bit_planes,
         number_of_coding_passes: job.number_of_coding_passes,
         num_bitplanes: band.num_bitplanes,
         roi_shift: band.roi_shift,
@@ -1716,21 +1708,12 @@ fn decode_strip_block(
         strict: plan.strict,
         dequantization_step: band.dequantization_step,
     };
-    #[cfg(feature = "simd")]
-    if crate::scalar::try_decode_ht_code_block_to_f32(
-        decode_job,
+    crate::scalar::decode_ht_code_block_to_f32(
+        &decode_job,
         output,
         workspace,
         band.irreversible_midpoint,
-    )? {
-        return Ok(());
-    }
-    if band.irreversible_midpoint {
-        decode_ht_code_block_scalar_with_workspace_midpoint(decode_job, output, workspace)?;
-    } else {
-        decode_ht_code_block_scalar_with_workspace(decode_job, output, workspace)?;
-    }
-    Ok(())
+    )
 }
 
 fn decode_classic_strip_block(
@@ -1750,7 +1733,7 @@ fn decode_classic_strip_block(
         end_coding_pass: job.number_of_coding_passes,
         use_arithmetic: true,
     }];
-    let segments = if band_style(plan, job.band).single_codeword_segment() {
+    let segments = if band_style(plan, job.band).one_codeword_segment() {
         &single[..]
     } else {
         segments
@@ -1761,7 +1744,7 @@ fn decode_classic_strip_block(
         job.width,
         job.height,
         output_stride,
-        job.missing_bit_planes,
+        job.zero_bit_planes,
         job.number_of_coding_passes,
     );
     band.decode(decode_job, output, workspace)
@@ -1776,9 +1759,9 @@ fn job_payload<'p>(
     source: PayloadSource<'_, '_>,
     (payload, segments): (&'p mut Vec<u8>, &'p mut Vec<J2kCodeBlockSegment>),
 ) -> Result<BlockPayload<'p>> {
-    if plan.coding == CodeBlockCoding::Classic {
+    if plan.coding == BlockCoder::Part1 {
         let style = band_style(plan, job.band);
-        if !style.single_codeword_segment() {
+        if !style.one_codeword_segment() {
             return collect_segments(style, job, source, (payload, segments));
         }
     }
@@ -1881,7 +1864,7 @@ pub(in crate::j2c::decode) enum BandRouting<'a> {
     WholeWindows,
 }
 
-/// Plan component `component_idx` of a tile whose sub-bands hold rings of
+/// Plan component `component_index` of a tile whose sub-bands hold rings of
 /// bands, with the route's checks and cutoffs: its block coding, its coded
 /// bytes and its rows of code-blocks. Independent routes reserve the workers'
 /// workspaces here. Lockstep routes reserve them together after checking
@@ -1897,19 +1880,19 @@ pub(in crate::j2c::decode) enum BandRouting<'a> {
 /// [`BandRoute::shared_scratch`]); a route charges its threads' scratch
 /// otherwise.
 pub(in crate::j2c::decode) fn plan_band_route<'a>(
-    tile: &Tile<'a>,
-    component_idx: usize,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'a>,
-    header: &Header<'_>,
+    tile: &TileToDecode<'a>,
+    component_index: usize,
+    workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'a>,
+    main_header: &MainHeader<'_>,
     lockstep: bool,
 ) -> Result<BandRouting<'a>> {
     plan_band_route_beside(
         tile,
-        component_idx,
-        tile_ctx,
-        storage,
-        header,
+        component_index,
+        workspace,
+        records,
+        main_header,
         None,
         lockstep,
     )
@@ -1920,15 +1903,15 @@ pub(in crate::j2c::decode) fn plan_band_route<'a>(
 /// executor, which holds every earlier route's charges. Without it, the
 /// route is charged to the decode's storage budget.
 pub(in crate::j2c::decode) fn plan_band_route_beside<'a>(
-    tile: &Tile<'a>,
-    component_idx: usize,
-    tile_ctx: &mut TileDecodeContext,
-    storage: &mut DecompositionStorage<'a>,
-    header: &Header<'_>,
+    tile: &TileToDecode<'a>,
+    component_index: usize,
+    workspace: &mut TileWorkspace,
+    records: &mut TileRecords<'a>,
+    main_header: &MainHeader<'_>,
     live: Option<DecodeAllocationBudget>,
     lockstep: bool,
 ) -> Result<BandRouting<'a>> {
-    let components = component_idx..component_idx + 1;
+    let components = component_index..component_index + 1;
     let Some(coding) = tile_route_coding(tile, components.clone()) else {
         return Ok(BandRouting::WholeWindows);
     };
@@ -1938,7 +1921,7 @@ pub(in crate::j2c::decode) fn plan_band_route_beside<'a>(
         _ => BandRouting::WholeWindows,
     };
     let (required, segment_bytes, rows) =
-        required_code_blocks(tile, components.clone(), storage, header, coding)?;
+        required_code_blocks(tile, components.clone(), records, main_header, coding)?;
     let fallback = |strips, coded_bytes| {
         route_fallback(
             coding,
@@ -1954,13 +1937,13 @@ pub(in crate::j2c::decode) fn plan_band_route_beside<'a>(
     }
     let mut budget = match live {
         Some(live) => live,
-        None => DecodeAllocationBudget::for_storage(storage)?,
+        None => DecodeAllocationBudget::for_storage(records)?,
     };
     let plan = match plan_tile(
         tile,
         components,
-        storage,
-        header,
+        records,
+        main_header,
         &mut budget,
         coding,
         required,
@@ -1978,7 +1961,7 @@ pub(in crate::j2c::decode) fn plan_band_route_beside<'a>(
         return Ok(declined(route));
     }
     // Components streamed together share one executor and one work cutoff.
-    if !lockstep && !enough_band_work(plan.strips.iter(), tile_ctx) {
+    if !lockstep && !enough_band_work(plan.strips.iter(), workspace) {
         return Ok(BandRouting::WholeWindows);
     }
     let workers = threads.min(plan.strips.len());
@@ -1991,7 +1974,7 @@ pub(in crate::j2c::decode) fn plan_band_route_beside<'a>(
             return Ok(0);
         }
         band_scratch_sizes(&plan)?.include(&mut budget, workers + 1)?;
-        plan.prepare_band_workers(workers, tile_ctx, storage, &mut budget)
+        plan.prepare_band_workers(workers, workspace, records, &mut budget)
     })();
     match prepared {
         Ok(growths) => Ok(BandRouting::Route(Box::new(BandRoute {
@@ -2014,16 +1997,16 @@ pub(in crate::j2c::decode) fn plan_band_route_beside<'a>(
 /// whole blocks straight into their slots.
 fn band_scratch_sizes(plan: &TilePlan<'_>) -> Result<ScratchSizes> {
     let samples = match plan.coding {
-        CodeBlockCoding::Classic => (plan.max_width as usize)
+        BlockCoder::Part1 => (plan.max_width as usize)
             .checked_mul(plan.max_height as usize)
             .ok_or(ValidationError::ImageTooLarge)?
             .max(plan.max_clipped_samples),
-        CodeBlockCoding::HighThroughput => plan.max_clipped_samples,
+        BlockCoder::HighThroughput => plan.max_clipped_samples,
     };
     Ok(plan.scratch_sizes(samples))
 }
 
-fn enough_band_work<'a>(strips: impl Iterator<Item = &'a Strip>, ctx: &TileDecodeContext) -> bool {
+fn enough_band_work<'a>(strips: impl Iterator<Item = &'a Strip>, ctx: &TileWorkspace) -> bool {
     // Tests use tiny fixtures and take the pool unless a test sets the cutoff.
     #[cfg(test)]
     let cutoff = ctx.band_work_cutoff;
@@ -2044,7 +2027,7 @@ impl BandRoute<'_> {
     /// all the bands it would schedule is too low.
     pub(in crate::j2c::decode) fn enough_shared_work<'r>(
         routes: impl Iterator<Item = &'r Self>,
-        ctx: &TileDecodeContext,
+        ctx: &TileWorkspace,
     ) -> bool
     where
         Self: 'r,
@@ -2054,17 +2037,17 @@ impl BandRoute<'_> {
 
     pub(in crate::j2c::decode) fn prepare_workers(
         &mut self,
-        ctx: &mut TileDecodeContext,
-        storage: &mut DecompositionStorage<'_>,
+        ctx: &mut TileWorkspace,
+        records: &mut TileRecords<'_>,
         live: &mut DecodeAllocationBudget,
     ) -> Result<()> {
         self.growths = self
             .plan
-            .prepare_band_workers(self.workers, ctx, storage, live)?;
+            .prepare_band_workers(self.workers, ctx, records, live)?;
         Ok(())
     }
 
-    pub(in crate::j2c::decode) fn coding(&self) -> CodeBlockCoding {
+    pub(in crate::j2c::decode) fn coding(&self) -> BlockCoder {
         self.plan.coding
     }
 
@@ -2220,10 +2203,10 @@ impl BandRoute<'_> {
     /// and every thread's scratch live.
     pub(in crate::j2c::decode) fn record(
         &self,
-        tile_ctx: &mut TileDecodeContext,
-        storage: &DecompositionStorage<'_>,
+        workspace: &mut TileWorkspace,
+        records: &TileRecords<'_>,
     ) -> Result<()> {
-        Self::record_live(core::iter::once(self), self.workers + 1, tile_ctx, storage)
+        Self::record_live(core::iter::once(self), self.workers + 1, workspace, records)
     }
 
     /// Count every route's blocks and record the decode's peak with all
@@ -2232,8 +2215,8 @@ impl BandRoute<'_> {
     pub(in crate::j2c::decode) fn record_live<'r>(
         routes: impl Iterator<Item = &'r Self> + Clone,
         threads: usize,
-        tile_ctx: &mut TileDecodeContext,
-        storage: &DecompositionStorage<'_>,
+        workspace: &mut TileWorkspace,
+        records: &TileRecords<'_>,
     ) -> Result<()>
     where
         Self: 'r,
@@ -2243,14 +2226,14 @@ impl BandRoute<'_> {
         });
         let scratch = Self::shared_scratch(routes.clone())?.thread_bytes();
         let bytes = plans.saturating_add(threads.saturating_mul(scratch));
-        let sample = WorkspaceBytes::sample(tile_ctx, storage)?.with_tier1(bytes);
-        tile_ctx.debug_counters.workspace_peak.record(sample);
+        let sample = WorkspaceBytes::sample(workspace, records)?.with_tier1(bytes);
+        workspace.debug_counters.workspace_peak.record(sample);
         #[cfg(test)]
         {
-            tile_ctx.debug_counters.pool_band_plan_bytes += plans;
+            workspace.debug_counters.pool_band_plan_bytes += plans;
         }
         for route in routes {
-            count_decoded_blocks(tile_ctx, &route.plan, route.workers + 1, route.growths);
+            count_decoded_blocks(workspace, &route.plan, route.workers + 1, route.growths);
         }
         Ok(())
     }
@@ -2258,15 +2241,16 @@ impl BandRoute<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::measures::BlockCoder;
     use alloc::vec::Vec;
 
     use super::{
         collect_segments, gather_payload, plan_block, route_fallback, split_runs,
-        tile_route_fallback, BlockJob, BlockPlacement, BlockScratch, CodeBlock, CodeBlockCoding,
-        CodeBlockStyle, DecodeAllocationBudget, DecompositionStorage, Layer, Payload,
-        PayloadSource, ScratchSizes, Segment, Strip, TaskCounts, TileRoute,
+        tile_route_fallback, BlockJob, BlockPlacement, BlockScratch, CodeBlockRecord,
+        CodeBlockStyle, DecodeAllocationBudget, LayerRecord, Payload, PayloadSource, ScratchSizes,
+        SegmentShareRecord, Strip, TaskCounts, TileRecords, TileRoute,
     };
-    use crate::j2c::rect::IntRect;
+    use crate::tiles::Rect;
     use crate::J2kCodeBlockSegment;
 
     /// A thread gathers payloads into scratch reserved for the plan's
@@ -2275,28 +2259,29 @@ mod tests {
     #[test]
     fn gathered_payloads_stay_in_the_scratch_charged_for_them() {
         let data = [7_u8; 1000];
-        let segment = |len: usize| Segment {
-            idx: 0,
-            coding_pases: 1,
-            data_length: u32::try_from(len).expect("test segment lengths fit u32"),
-            data: &data[..len],
+        let segment = |len: usize| SegmentShareRecord {
+            segment_index: 0,
+            pass_count: 1,
+            byte_count: u32::try_from(len).expect("test segment lengths fit u32"),
+            bytes: &data[..len],
         };
         let segments = [segment(500), segment(500), segment(1000), segment(500)];
-        let layers = [0..1, 1..2, 2..3, 3..4].map(|range| Layer::with_segments(range).unwrap());
-        let block = |layers| CodeBlock {
-            rect: IntRect::from_xywh(0, 0, 4, 4),
-            x_idx: 0,
-            y_idx: 0,
+        let layers =
+            [0..1, 1..2, 2..3, 3..4].map(|range| LayerRecord::with_segments(range).unwrap());
+        let block = |layers| CodeBlockRecord {
+            area: Rect::with_size(0, 0, 4, 4),
+            column: 0,
+            row: 0,
             layers,
-            has_been_included: true,
-            missing_bit_planes: 0,
-            number_of_coding_passes: 2,
-            ht_total_coding_passes: 0,
-            ht_first_cleanup_pass: None,
-            ht_selected_set: None,
-            coding: Some(CodeBlockCoding::Classic),
-            l_block: 3,
-            non_empty_layer_count: 2,
+            included: true,
+            zero_bit_planes: 0,
+            passes_to_decode: 2,
+            passes_announced: 0,
+            first_filled_cleanup: None,
+            decoded_set: None,
+            block_coder: Some(BlockCoder::Part1),
+            lblock: 3,
+            contributing_layers: 2,
         };
         let code_blocks = [block(0..2), block(2..4)];
         let source = PayloadSource {
@@ -2310,12 +2295,12 @@ mod tests {
             payload_length,
             refinement_length: 0,
             placement: BlockPlacement::new(
-                IntRect::from_xywh(0, 0, 4, 4),
-                IntRect::from_xywh(0, 0, 4, 4),
+                Rect::with_size(0, 0, 4, 4),
+                Rect::with_size(0, 0, 4, 4),
             ),
             width: 4,
             height: 4,
-            missing_bit_planes: 0,
+            zero_bit_planes: 0,
             number_of_coding_passes: 2,
             band: 0,
         };
@@ -2326,21 +2311,17 @@ mod tests {
         assert_eq!(budget.live_bytes(), 1500 + size_of::<BlockScratch>());
         let scratch = &mut scratches[0].payload;
         for (code_block, len) in [(0, 1000), (1, 1500)] {
-            let gathered = gather_payload(
-                CodeBlockCoding::Classic,
-                &job(code_block, len),
-                source,
-                scratch,
-            )
-            .unwrap()
-            .len();
+            let gathered =
+                gather_payload(BlockCoder::Part1, &job(code_block, len), source, scratch)
+                    .unwrap()
+                    .len();
             assert_eq!(gathered, len as usize);
             assert_eq!(scratch.capacity(), 1500);
         }
         // A payload past the reserved scratch is a planning error, not growth.
         let mut short = BlockScratch::for_threads(1, sizes(1000, 0, 0), &mut budget).unwrap();
         assert!(gather_payload(
-            CodeBlockCoding::Classic,
+            BlockCoder::Part1,
             &job(1, 1500),
             source,
             &mut short[0].payload
@@ -2386,51 +2367,48 @@ mod tests {
     #[test]
     fn a_segmented_block_in_one_piece_borrows_its_payload() {
         let data = [7_u8; 100];
-        let mut storage = DecompositionStorage::default();
-        storage.segments.extend([
-            Segment {
-                idx: 0,
-                coding_pases: 10,
-                data_length: 100,
-                data: &data,
+        let mut records = TileRecords::default();
+        records.segment_shares.extend([
+            SegmentShareRecord {
+                segment_index: 0,
+                pass_count: 10,
+                byte_count: 100,
+                bytes: &data,
             },
-            Segment {
-                idx: 1,
-                coding_pases: 2,
-                data_length: 0,
-                data: &[],
+            SegmentShareRecord {
+                segment_index: 1,
+                pass_count: 2,
+                byte_count: 0,
+                bytes: &[],
             },
         ]);
-        storage
+        records
             .layers
-            .extend([0..1, 1..2].map(|range| Layer::with_segments(range).unwrap()));
-        let rect = IntRect::from_xywh(0, 0, 4, 4);
-        storage.code_blocks.push(CodeBlock {
-            rect,
-            x_idx: 0,
-            y_idx: 0,
+            .extend([0..1, 1..2].map(|range| LayerRecord::with_segments(range).unwrap()));
+        let rect = Rect::with_size(0, 0, 4, 4);
+        records.code_blocks.push(CodeBlockRecord {
+            area: rect,
+            column: 0,
+            row: 0,
             layers: 0..2,
-            has_been_included: true,
-            missing_bit_planes: 0,
-            number_of_coding_passes: 12,
-            ht_total_coding_passes: 0,
-            ht_first_cleanup_pass: None,
-            ht_selected_set: None,
-            coding: Some(CodeBlockCoding::Classic),
-            l_block: 3,
-            non_empty_layer_count: 1,
+            included: true,
+            zero_bit_planes: 0,
+            passes_to_decode: 12,
+            passes_announced: 0,
+            first_filled_cleanup: None,
+            decoded_set: None,
+            block_coder: Some(BlockCoder::Part1),
+            lblock: 3,
+            contributing_layers: 1,
         });
-        let style = CodeBlockStyle {
-            selective_arithmetic_coding_bypass: true,
-            ..CodeBlockStyle::default()
-        };
+        let style = CodeBlockStyle::BYPASS;
         let placement = BlockPlacement::new(rect, rect);
         let (job, segments) = plan_block(
-            &storage.code_blocks[0],
+            &records.code_blocks[0],
             0,
             placement,
             0,
-            &storage,
+            &records,
             Some(style),
         )
         .unwrap();
@@ -2446,7 +2424,7 @@ mod tests {
         let (payload, descriptors) = collect_segments(
             style,
             &job,
-            PayloadSource::new(&storage),
+            PayloadSource::new(&records),
             (payload, descriptors),
         )
         .unwrap();
@@ -2554,7 +2532,7 @@ mod tests {
 
     #[test]
     fn tile_route() {
-        let (ht, classic) = (CodeBlockCoding::HighThroughput, CodeBlockCoding::Classic);
+        let (ht, classic) = (BlockCoder::HighThroughput, BlockCoder::Part1);
         // (coding, strips, coded bytes, expected fallback) with an 8 KiB cutoff:
         // a classic tile with fewer rows than workers stays on the route.
         for (coding, strips, coded_bytes, expected) in [
@@ -2576,7 +2554,7 @@ mod tests {
 
     #[test]
     fn band_route() {
-        let (ht, classic) = (CodeBlockCoding::HighThroughput, CodeBlockCoding::Classic);
+        let (ht, classic) = (BlockCoder::HighThroughput, BlockCoder::Part1);
         // (coding, strips, coded bytes, threads, expected fallback) with an 8 KiB cutoff.
         for (coding, strips, coded_bytes, threads, expected) in [
             (ht, 1, usize::MAX, 4, Some(TileRoute::Serial)),
