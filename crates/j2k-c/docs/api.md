@@ -247,9 +247,11 @@ select the full image at reduction 0; anything else returns
 `J2K_UNSUPPORTED`.
 
 The library holds at most `max_rows_per_stripe` decoded rows at a time (0
-means 64). No whole-image buffer is allocated and `max_output_bytes` doesn't
-apply, so an image too large for `j2k_decoder_output_info` can still be
-streamed. The decoder's working memory still depends on the image:
+means 64). No whole-image buffer is allocated, so an image too large for
+`j2k_decoder_output_info` can still be streamed. `max_output_bytes` limits the
+rows held instead: both calls return `J2K_RESOURCE_LIMIT` for a row larger than
+it, and a stripe holds fewer rows when `max_rows_per_stripe` rows would exceed
+it. The decoder's working memory still depends on the image:
 
 - An image whose tiles don't span its width decodes each stripe as a region.
 - Coding the header can't describe in advance, such as HTJ2K code blocks
@@ -267,7 +269,9 @@ nonzero to stop: the call then returns `J2K_STOPPED`, rows already delivered
 stay delivered, and the decoder stays usable. The callback runs on the
 calling thread or, for a decoder with its own threads, on one of those while
 the call blocks. It is never called concurrently, must not unwind, and must
-not call back into the same decoder. On success, the optional `out` receives
+not call back into the same decoder: such a call, including
+`j2k_decoder_close`, returns `J2K_INVALID_ARGUMENT` and changes nothing. Close
+the decoder after `j2k_decoder_decode_rows` returns. On success, the optional `out` receives
 the row layout and its warnings. The C++ `decoder::decode_rows` takes a
 callable that returns `true` to continue, and returns the row layout, or
 `std::nullopt` when the callable stopped the decode. If the callable throws,

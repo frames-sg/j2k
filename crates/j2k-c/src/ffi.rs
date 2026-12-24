@@ -19,16 +19,60 @@ use crate::{
     rle,
 };
 use std::{
+    cell::UnsafeCell,
     ffi::{c_char, c_void},
     mem::{align_of, size_of},
     panic::{catch_unwind, AssertUnwindSafe},
     ptr, slice,
+    sync::atomic::{
+        AtomicU8,
+        Ordering::{Acquire, Release},
+    },
 };
 
 /// Opaque decoder. Never instantiate, copy, dereference, or free it directly.
 #[repr(C)]
 pub struct J2kCDecoder {
     _private: [u8; 0],
+}
+
+/// No call is using the decoder.
+const IDLE: u8 = 0;
+/// A call is using the decoder; it may be blocked in a row callback.
+const BUSY: u8 = 1;
+/// A contained panic or invariant failure left the decoder unusable.
+const POISONED: u8 = 2;
+
+/// What a `J2kCDecoder` handle points at: the decoder and the state that
+/// admits one call to it at a time. A row callback that calls back into its
+/// own decoder therefore finds it busy, and is refused instead of aliasing
+/// the decoder its caller is using or freeing it under that caller.
+struct DecoderCell {
+    state: AtomicU8,
+    decoder: UnsafeCell<Decoder>,
+}
+
+impl DecoderCell {
+    fn new(decoder: Decoder) -> Self {
+        Self {
+            state: AtomicU8::new(IDLE),
+            decoder: UnsafeCell::new(decoder),
+        }
+    }
+}
+
+/// Leaves the decoder poisoned unless the call it admitted completes: a
+/// panic unwinding out of the call poisons the decoder rather than leaving
+/// it busy forever.
+struct Admission<'a> {
+    state: &'a AtomicU8,
+    exit: u8,
+}
+
+impl Drop for Admission<'_> {
+    fn drop(&mut self) {
+        self.state.store(self.exit, Release);
+    }
 }
 
 /// Opaque shared cancellation token. Cancel may run concurrently; free may not.
@@ -288,18 +332,22 @@ pub unsafe extern "C" fn j2k_decoder_open(
                 return Err(Error::new(J2K_INVALID_INPUT, "encoded input is empty"));
             }
             let state = Decoder::open(slice::from_raw_parts(input, input_len), options)?;
-            out.write(Box::into_raw(Box::new(state)).cast());
+            out.write(Box::into_raw(Box::new(DecoderCell::new(state))).cast());
             Ok(())
         })
     }
 }
 
 /// Release a decoder and set the caller's slot to null. A null handle is a no-op.
+/// A decoder a call is still using (closed from that call's row callback) is
+/// not released: close returns `J2K_INVALID_ARGUMENT` and leaves the slot as
+/// it was, and the decoder can be closed once that call returns.
 ///
 /// # Safety
 /// `decoder` must point to a writable slot containing null or a live handle from
-/// this library. No other call may use the handle during destruction or later.
-/// `error`, if non-null, must be writable and disjoint from the handle and slot.
+/// this library. No other thread may use the handle during destruction, and no
+/// call may use it later. `error`, if non-null, must be writable and disjoint
+/// from the handle and slot.
 #[no_mangle]
 pub unsafe extern "C" fn j2k_decoder_close(
     decoder: *mut *mut J2kCDecoder,
@@ -309,9 +357,16 @@ pub unsafe extern "C" fn j2k_decoder_close(
     unsafe {
         boundary(error, || {
             check_pointer(decoder)?;
-            let handle = decoder.read().cast::<Decoder>();
+            let handle = decoder.read().cast::<DecoderCell>();
             if !handle.is_null() {
                 check_pointer(handle)?;
+                // Only the atomic state is read: a busy decoder's call holds
+                // the decoder itself.
+                if (&*handle).state.load(Acquire) == BUSY {
+                    return Err(Error::argument(
+                        "decoder is in use by a call in progress; close it after that call returns",
+                    ));
+                }
                 decoder.write(ptr::null_mut());
                 drop(Box::from_raw(handle));
             }
@@ -800,6 +855,8 @@ pub unsafe extern "C" fn j2k_decoder_row_info(
 }
 
 /// Decode the full image and hand its rows to `callback` in order, once each.
+/// The callback must not call back into this decoder: such a call, including
+/// [`j2k_decoder_close`], fails with `J2K_INVALID_ARGUMENT` and changes nothing.
 ///
 /// # Safety
 /// The decoder must be live and exclusively used. `callback` must be a valid
@@ -1257,24 +1314,44 @@ unsafe fn read_options<T: Copy + Default>(pointer: *const T) -> Result<T> {
     }
 }
 
+/// Run `operation` on the decoder behind a handle, admitting one call at a
+/// time. A decoder busy with another call (one blocked in a row callback that
+/// called back in) or poisoned refuses the call before the decoder is touched.
 unsafe fn with_decoder<T>(
     pointer: *mut J2kCDecoder,
     operation: impl FnOnce(&mut Decoder) -> Result<T>,
 ) -> Result<T> {
-    let pointer = pointer.cast::<Decoder>();
+    let pointer = pointer.cast::<DecoderCell>();
     check_pointer(pointer)?;
-    // SAFETY: A live handle was allocated as Box<Decoder>; caller guarantees exclusive access.
-    let decoder = unsafe { &mut *pointer };
-    if decoder.poisoned {
-        return Err(Error::new(
-            J2K_PANIC,
-            "decoder is poisoned; close it and create a new one",
-        ));
+    // SAFETY: A live handle was allocated as Box<DecoderCell>; a shared borrow
+    // touches only the atomic state until that state admits this call.
+    let cell = unsafe { &*pointer };
+    match cell.state.compare_exchange(IDLE, BUSY, Acquire, Acquire) {
+        Ok(_) => {}
+        Err(BUSY) => {
+            return Err(Error::argument(
+                "decoder is in use by a call in progress; a row callback must not call back into its decoder",
+            ))
+        }
+        Err(_) => {
+            return Err(Error::new(
+                J2K_PANIC,
+                "decoder is poisoned; close it and create a new one",
+            ))
+        }
     }
-    decoder.poisoned = true;
+    let mut admission = Admission {
+        state: &cell.state,
+        exit: POISONED,
+    };
+    // SAFETY: The BUSY state this call set gives it the only access to the
+    // decoder until `admission` releases that state.
+    let decoder = unsafe { &mut *cell.decoder.get() };
     let result = operation(decoder);
-    decoder.poisoned =
-        matches!(&result, Err(error) if matches!(error.code, J2K_PANIC | J2K_INTERNAL_ERROR));
+    if !matches!(&result, Err(error) if matches!(error.code, J2K_PANIC | J2K_INTERNAL_ERROR)) {
+        admission.exit = IDLE;
+    }
+    drop(admission);
     result
 }
 
@@ -1318,8 +1395,9 @@ mod tests {
             &j2k::J2kLosslessEncodeOptions::default(),
         )
         .unwrap();
-        let mut decoder = Decoder::open(&image.codestream, J2kCOpenOptions::default()).unwrap();
-        let handle = ptr::from_mut(&mut decoder).cast();
+        let mut cell =
+            DecoderCell::new(Decoder::open(&image.codestream, J2kCOpenOptions::default()).unwrap());
+        let handle = ptr::from_mut(&mut cell).cast();
         let mut error = J2kCError::default();
         // SAFETY: Stack decoder is exclusively borrowed and is not passed to close.
         let status = unsafe {
@@ -1333,7 +1411,7 @@ mod tests {
         assert_eq!(status, J2K_PANIC);
         assert_eq!(error.code, status);
         // SAFETY: Reset through the same raw handle so the stack borrow stays valid.
-        unsafe { (*handle.cast::<Decoder>()).poisoned = false };
+        unsafe { (*handle.cast::<DecoderCell>()).state.store(IDLE, Release) };
         // SAFETY: Same live exclusive stack decoder; an invariant failure also poisons it.
         let status = unsafe {
             boundary(&raw mut error, || {
