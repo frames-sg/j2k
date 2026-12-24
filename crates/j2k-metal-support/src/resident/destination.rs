@@ -328,6 +328,61 @@ impl MetalImageLayout {
     pub const fn byte_len(self) -> usize {
         self.byte_len
     }
+
+    /// Number of samples from the group's first sample through its last one,
+    /// with rows at the pitch and images at the image stride.
+    ///
+    /// This is one more than the largest sample index, relative to the group
+    /// base, that a kernel addressing the group forms. Returns `None` when
+    /// the count overflows `usize`.
+    #[must_use]
+    pub fn sample_span(self) -> Option<usize> {
+        let bytes_per_sample = self.pixel_format.bytes_per_sample();
+        let last_image = (self.image_count - 1).checked_mul(self.image_stride_bytes)?;
+        let last_row = (self.dimensions.1 as usize - 1).checked_mul(self.pitch_bytes)?;
+        let row_samples = (self.dimensions.0 as usize).checked_mul(self.pixel_format.channels())?;
+        (last_image / bytes_per_sample)
+            .checked_add(last_row / bytes_per_sample)?
+            .checked_add(row_samples)
+    }
+
+    /// Validate that a kernel indexing samples with 32 bits reaches every
+    /// sample of the group at the position this layout gives it.
+    ///
+    /// Kernels that take the row pitch and image stride as 32-bit sample
+    /// counts and add them into a 32-bit sample index wrap for larger
+    /// layouts, and then write rows at the wrong offsets. A caller-owned
+    /// allocation can describe such a layout once it reaches 4 GiB, so a
+    /// backend with 32-bit store kernels checks this before encoding work.
+    /// The group's base offset is bound separately and is not limited.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MetalSupportError::MetalImageLayout`] when the row pitch or
+    /// the image stride does not fit `u32` samples, or when
+    /// [`Self::sample_span`] exceeds `2^32`. The image stride of a single
+    /// image counts as well: it is at least the image's pitched extent, and
+    /// kernels receive it whatever the image count.
+    pub fn validate_u32_sample_indices(self) -> Result<(), MetalSupportError> {
+        const INDEXABLE_SAMPLES: u64 = 1 << 32;
+        let bytes_per_sample = self.pixel_format.bytes_per_sample();
+        if u32::try_from(self.pitch_bytes / bytes_per_sample).is_err() {
+            return Err(MetalSupportError::MetalImageLayout {
+                reason: "row pitch exceeds 32-bit kernel sample indexing",
+            });
+        }
+        if u32::try_from(self.image_stride_bytes / bytes_per_sample).is_err() {
+            return Err(MetalSupportError::MetalImageLayout {
+                reason: "image stride exceeds 32-bit kernel sample indexing",
+            });
+        }
+        match self.sample_span().map(u64::try_from) {
+            Some(Ok(span)) if span <= INDEXABLE_SAMPLES => Ok(()),
+            _ => Err(MetalSupportError::MetalImageLayout {
+                reason: "image group spans more samples than 32-bit kernel indexing reaches",
+            }),
+        }
+    }
 }
 
 fn checked_image_byte_len(

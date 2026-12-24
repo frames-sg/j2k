@@ -2,6 +2,8 @@
 
 //! The output a tiled image's groups are copied into, one group at a time.
 
+use std::cell::Cell;
+
 use objc2_metal::MTLDevice as _;
 
 use j2k_core::PixelFormat;
@@ -69,6 +71,8 @@ pub(super) struct TiledOutput<'d> {
     fmt: PixelFormat,
     pitch_bytes: usize,
     rows: Rows<'d>,
+    /// Whether a group may have written rows.
+    written: Cell<bool>,
 }
 
 impl<'d> TiledOutput<'d> {
@@ -116,6 +120,7 @@ impl<'d> TiledOutput<'d> {
             fmt,
             pitch_bytes,
             rows: Rows::Bands { buffers, band_rows },
+            written: Cell::new(false),
         })
     }
 
@@ -131,7 +136,32 @@ impl<'d> TiledOutput<'d> {
             fmt,
             pitch_bytes: destination.layout().pitch_bytes(),
             rows: Rows::Destination(destination),
+            written: Cell::new(false),
         }
+    }
+
+    /// `result`, after zeroing the caller's destination when the decode did
+    /// not finish and a group has already written to it.
+    pub(super) fn fail_closed(
+        &self,
+        session: Option<&MetalBackendSession>,
+        result: Result<bool, Error>,
+    ) -> Result<bool, Error> {
+        let Rows::Destination(destination) = self.rows else {
+            return result;
+        };
+        if !self.written.get() || matches!(result, Ok(true)) {
+            return result;
+        }
+        let runtime = match session {
+            Some(session) => session.runtime()?,
+            None => crate::engine::current_runtime()?,
+        };
+        if result.is_err() {
+            return crate::engine::fail_destination_closed(&runtime, destination, result);
+        }
+        crate::engine::clear_destination(&runtime, destination)?;
+        Ok(false)
     }
 
     /// Copies a completed group `surface` to its place `rect` in the output,
@@ -153,6 +183,7 @@ impl<'d> TiledOutput<'d> {
                 "a group surface does not fit its rectangle of the output",
             ));
         }
+        self.written.set(true);
         let opaque_rgba8 = self.fmt == PixelFormat::Rgba8;
         let column_bytes = (x as usize) * self.fmt.bytes_per_pixel();
         let (band_rows, base_offset) = match &self.rows {

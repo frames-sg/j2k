@@ -10,6 +10,7 @@ use super::super::{
     wait_for_completion_metal, Arc, CommandBuffer, DirectExecutionMetadata,
     DirectStatusRetirementMode, Error, MetalRuntime,
 };
+use super::scrub::FailedDecodeScrub;
 use crate::engine::SharedClassicTier1Pass;
 use crate::metal_types::{CommandQueue, CommandQueueRef, Event, SharedEvent};
 use crate::MetalDecodeDispatchReport;
@@ -21,6 +22,14 @@ pub(crate) enum DirectDestinationConsumerOrdering {
         consumer_queue: CommandQueue,
         timeline: Arc<std::sync::Mutex<crate::session::MetalConsumerEventTimeline>>,
     },
+}
+
+impl DirectDestinationConsumerOrdering {
+    /// Whether GPU work may read the destination before the host has
+    /// validated the decode: every ordering except a host-side wait.
+    pub(super) const fn orders_gpu_consumers(&self) -> bool {
+        !matches!(self, Self::HostCompletionOnly)
+    }
 }
 
 enum DirectDestinationCompletionDependency {
@@ -37,6 +46,8 @@ pub(crate) struct SubmittedDirectDestination {
     pub(in crate::engine::direct_grayscale_execute) consumer_waits: Vec<CommandBuffer>,
     /// Earlier dispatch that decoded this group's classic coefficients.
     shared_tier1: Option<std::rc::Rc<SharedClassicTier1Pass>>,
+    /// Zeroes the destination's pixels when the submission ends in an error.
+    scrub: FailedDecodeScrub,
     #[cfg(test)]
     known_consumer_event_ptr: Option<usize>,
     #[cfg(test)]
@@ -150,6 +161,9 @@ impl SubmittedDirectDestination {
         self.shared_tier1 = Some(pass);
     }
 
+    /// Retires the committed work once. An error leaves the destination's
+    /// pixels zeroed, never with samples of a decode that did not succeed:
+    /// a failed Tier-1 kernel leaves stale scratch under the final store.
     fn finish(&mut self) -> Result<MetalDecodeDispatchReport, Error> {
         let Some(command_buffer) = self.command_buffer.take() else {
             return self
@@ -159,7 +173,17 @@ impl SubmittedDirectDestination {
                     reason: "completed submission lost its dispatch report",
                 });
         };
-        let completion = wait_for_completion_metal(&command_buffer).and_then(|()| {
+        let result = self.retire(&command_buffer);
+        self.scrub.fail_closed(&self.runtime, result)
+    }
+
+    /// Waits for `command_buffer`, validates its statuses and recycles its
+    /// resources. The command buffer has completed when this returns.
+    fn retire(
+        &mut self,
+        command_buffer: &CommandBuffer,
+    ) -> Result<MetalDecodeDispatchReport, Error> {
+        let completion = wait_for_completion_metal(command_buffer).and_then(|()| {
             // A failed shared dispatch leaves zeroed statuses, which read as OK.
             self.shared_tier1
                 .as_ref()
@@ -216,6 +240,7 @@ pub(in crate::engine::direct_grayscale_execute) fn commit_direct_destination(
     command_buffer: CommandBuffer,
     metadata: DirectExecutionMetadata,
     consumer_ordering: DirectDestinationConsumerOrdering,
+    scrub: FailedDecodeScrub,
 ) -> Result<SubmittedDirectDestination, Error> {
     #[cfg(test)]
     crate::engine::test_counters::record_direct_destination_command_buffer(&command_buffer);
@@ -336,6 +361,7 @@ pub(in crate::engine::direct_grayscale_execute) fn commit_direct_destination(
         completion_dependency,
         consumer_waits,
         shared_tier1: None,
+        scrub,
         #[cfg(test)]
         known_consumer_event_ptr,
         #[cfg(test)]

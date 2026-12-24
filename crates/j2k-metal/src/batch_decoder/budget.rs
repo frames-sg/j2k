@@ -22,6 +22,7 @@ use super::{
     BatchColor, BatchGroupInfo, Error, MetalBatchDecoder, MetalImageDestination, MetalImageLayout,
     PixelFormat,
 };
+use crate::engine::MetalRuntime;
 use crate::engine::{
     DirectDestinationConsumerOrdering, PreparedDirectColorPlan, PreparedDirectGrayscalePlan,
     SubmittedDirectDestination,
@@ -271,6 +272,25 @@ impl MetalBatchDecoder {
         target: BudgetedTarget<'_>,
     ) -> Result<SubmittedDirectDestination, Error> {
         let runtime = self.backend_session().runtime()?;
+        let report = self.decode_budgeted_runs(group, budgeted, &target, &runtime);
+        // A failed run leaves the runs before it decoded: clear them too.
+        let report = crate::engine::fail_destination_closed(&runtime, target.destination, report)?;
+        crate::engine::submit_completed_direct_destination(
+            runtime,
+            target.destination,
+            report,
+            target.consumer_ordering,
+        )
+    }
+
+    /// Decodes the runs in order, waiting for each.
+    fn decode_budgeted_runs(
+        &self,
+        group: ResidentGroupView<'_>,
+        budgeted: &BudgetedGroup,
+        target: &BudgetedTarget<'_>,
+        runtime: &Arc<MetalRuntime>,
+    ) -> Result<MetalDecodeDispatchReport, Error> {
         let mut report = MetalDecodeDispatchReport::new();
         match budgeted {
             BudgetedGroup::Gray(runs) => {
@@ -290,7 +310,7 @@ impl MetalBatchDecoder {
                             .wait()?
                         }
                         BudgetedRun::Tiles(position) => {
-                            self.decode_tiled_image(group, *position, &target)?
+                            self.decode_tiled_image(group, *position, target)?
                         }
                     };
                     crate::decoder::add_dispatches(&mut report, dispatches);
@@ -315,18 +335,14 @@ impl MetalBatchDecoder {
                             .wait()?
                         }
                         BudgetedRun::Tiles(position) => {
-                            self.decode_tiled_image(group, *position, &target)?
+                            self.decode_tiled_image(group, *position, target)?
                         }
                     };
                     crate::decoder::add_dispatches(&mut report, dispatches);
                 }
             }
         }
-        crate::engine::submit_completed_direct_destination(
-            runtime,
-            report,
-            target.consumer_ordering,
-        )
+        Ok(report)
     }
 
     /// Decodes the group's image at `position` a group of its tiles at a

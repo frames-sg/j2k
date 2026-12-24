@@ -527,8 +527,12 @@ mod direct_repeated;
 mod direct_rgb_requests;
 #[path = "device/external_batch.rs"]
 mod external_batch;
+#[path = "device/failed_decode_isolation.rs"]
+mod failed_decode_isolation;
 #[path = "device/grayscale_external.rs"]
 mod grayscale_external;
+#[path = "device/ht_refinement_bounds.rs"]
+mod ht_refinement_bounds;
 #[path = "device/ht_roi.rs"]
 mod ht_roi;
 #[path = "device/irreversible_output_rounding.rs"]
@@ -541,6 +545,8 @@ mod multitile_color;
 mod nonzero_origin;
 #[path = "device/packet_walk_parity.rs"]
 mod packet_walk_parity;
+#[path = "device/rejected_decode_queue.rs"]
+mod rejected_decode_queue;
 #[path = "device/resident_batch.rs"]
 mod resident_batch;
 #[path = "device/reversible_early_stop.rs"]

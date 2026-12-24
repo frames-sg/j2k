@@ -30,10 +30,25 @@ impl J2kDecoder<'_> {
     /// This returns once the GPU work has completed, after which the caller
     /// may read the destination.
     ///
+    /// # Destination contents after an error
+    ///
+    /// An error never comes with decoded samples. A request rejected before
+    /// its GPU work is committed, which covers every destination, format and
+    /// plan rejection below, leaves the destination untouched. A decode that
+    /// fails after that, such as a code block an entropy-decoding kernel
+    /// rejects, leaves every pixel byte of the image zero; bytes outside the
+    /// image rows are never written. If the pixels cannot be cleared, which
+    /// takes a destination without CPU-visible storage on a device that
+    /// refuses further work, the error says so and the contents are
+    /// unspecified.
+    ///
     /// # Errors
     ///
     /// Returns a Metal support error when the destination's device, size, or
-    /// pixel format does not fit the image; a capability rejection for other
+    /// pixel format does not fit the image, or when its layout places samples
+    /// beyond the 32-bit indices of the store kernels (a row pitch or image
+    /// extent of `2^32` samples or more, which only an allocation of 4 GiB or
+    /// more can describe); a capability rejection for other
     /// formats and precisions, including any component wider than 16 bits;
     /// [`Error::MetalDirectFallback`] with
     /// [`MetalDirectFallbackReason::UnsupportedPlan`] when the codestream
@@ -73,6 +88,9 @@ impl J2kDecoder<'_> {
         // The store below also checks the destination's device.
         destination
             .validate_image(dimensions, fmt)
+            // Before any GPU work is encoded: the store kernels index
+            // samples with 32 bits and would wrap on a larger layout.
+            .and_then(|()| destination.layout().validate_u32_sample_indices())
             .map_err(|source| {
                 crate::error::metal_kernel_support_error(
                     "J2K Metal decode destination validation failed",

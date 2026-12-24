@@ -34,6 +34,9 @@ pub(in crate::engine) fn encode_gray_store_to_destination_in_encoder(
     destination
         .validate_device(&runtime.device)
         .and_then(|()| destination.validate_image(dims, fmt))
+        // The kernel adds the item offset, the row stride times the row and
+        // the column in 32 bits, so each fitting `u32` is not enough.
+        .and_then(|()| destination.layout().validate_u32_sample_indices())
         .map_err(|source| {
             crate::error::metal_kernel_support_error(
                 "J2K Metal grayscale final-store destination validation failed",

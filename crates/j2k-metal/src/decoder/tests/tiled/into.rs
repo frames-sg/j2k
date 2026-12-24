@@ -123,11 +123,16 @@ fn tiled_decode_into_metal_of_a_rejected_group_is_a_direct_fallback() {
         pitch * height as usize,
     )
     .expect("destination buffer");
+    let bytes_in_image = pitch * height as usize;
+    // SAFETY: the buffer is new and nothing else uses it yet.
+    unsafe { j2k_metal_support::checked_buffer_fill_bytes(&buffer, 0, bytes_in_image, 0xA5) }
+        .expect("fill destination");
     let layout = MetalImageLayout::new(0, DIMENSIONS, pitch, fmt).expect("destination layout");
     // SAFETY: the buffer is fresh and only this decode writes it until the
     // decode returns.
-    let destination = unsafe { MetalImageDestination::from_exclusive_buffer(buffer, layout) }
-        .expect("destination");
+    let destination =
+        unsafe { MetalImageDestination::from_exclusive_buffer(buffer.clone(), layout) }
+            .expect("destination");
     reset_tile_groups_for_test();
     let error = J2kDecoder::new(&bytes)
         .expect("Metal decoder")
@@ -144,4 +149,12 @@ fn tiled_decode_into_metal_of_a_rejected_group_is_a_direct_fallback() {
         "{error:?}"
     );
     assert_eq!(hook_tile_groups_for_test(), 0);
+    // The first group was decoded and copied before the second was rejected:
+    // none of its samples may stay behind.
+    drop(destination);
+    // SAFETY: the decode has returned, so nothing writes the buffer any more.
+    let left =
+        unsafe { j2k_metal_support::checked_buffer_read_vec::<u8>(&buffer, 0, bytes_in_image) }
+            .expect("read destination");
+    assert!(left.iter().all(|&byte| byte == 0));
 }

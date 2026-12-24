@@ -75,6 +75,9 @@ pub(super) fn validate_color_group(
     destination
         .validate_device(&runtime.device)
         .and_then(|()| destination.validate_batch(first.dimensions, fmt, plans.len()))
+        // The interleaved store adds row and image strides into a 32-bit
+        // sample index; the planar one is dense and checked with its planes.
+        .and_then(|()| destination.layout().validate_u32_sample_indices())
         .map_err(|source| {
             crate::error::metal_kernel_support_error(
                 "J2K Metal exact RGB group destination validation failed",

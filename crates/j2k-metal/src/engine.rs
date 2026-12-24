@@ -155,7 +155,9 @@ use self::direct_tier1::{
     HYBRID_CPU_DECODE_MIN_INPUTS_PER_TASK,
 };
 mod pack_params;
-use self::pack_params::{j2k_pack_scale_arrays, j2k_scalar_pack_params, j2k_u32_param};
+use self::pack_params::{
+    j2k_pack_scale_arrays, j2k_scalar_pack_params, j2k_u32_param, j2k_u32_source_row_stride,
+};
 mod encode_capacity;
 use self::encode_capacity::{
     classic_encode_output_capacity, classic_encode_output_capacity_for_mode,
@@ -295,7 +297,7 @@ use self::direct_plane_pack::{
 mod direct_grayscale_execute;
 #[cfg(target_os = "macos")]
 pub(crate) use self::direct_grayscale_execute::{
-    cooperative_color_costs, decode_component_grid_color_batch,
+    clear_destination, cooperative_color_costs, decode_component_grid_color_batch,
     execute_hybrid_cpu_tier1_direct_color_plan, execute_hybrid_cpu_tier1_direct_color_plan_batch,
     execute_hybrid_cpu_tier1_direct_color_plan_with_device, execute_prepared_direct_color_plan,
     execute_prepared_direct_color_plan_batch, execute_prepared_direct_color_plan_with_device,
@@ -304,9 +306,9 @@ pub(crate) use self::direct_grayscale_execute::{
     execute_prepared_direct_grayscale_plan_sharing_tier1,
     execute_prepared_direct_grayscale_plan_sharing_tier1_with_device,
     execute_prepared_direct_grayscale_plan_with_device,
-    execute_repeated_prepared_direct_grayscale_plan, prepare_component_grid_color_plan,
-    prepare_sampled_plan, submit_completed_direct_destination, submit_cooperative_cpu_color_group,
-    submit_prepared_direct_color_plan_batch_into_group,
+    execute_repeated_prepared_direct_grayscale_plan, fail_destination_closed,
+    prepare_component_grid_color_plan, prepare_sampled_plan, submit_completed_direct_destination,
+    submit_cooperative_cpu_color_group, submit_prepared_direct_color_plan_batch_into_group,
     submit_prepared_direct_color_plan_batches_into_groups,
     submit_prepared_direct_grayscale_plan_batch_into_group, ColorGroupSubmission,
     DirectDestinationConsumerOrdering, SubmittedDirectDestination,

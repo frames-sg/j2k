@@ -549,7 +549,7 @@ impl J2kDecoder<'_> {
             Some(destination) => TiledOutput::destination(destination, dimensions, request.fmt),
             None => TiledOutput::allocate(&device, dimensions, request.fmt)?,
         };
-        if !decode_tile_groups(
+        let decoded = decode_tile_groups(
             &mut planner,
             &grid,
             groups,
@@ -558,7 +558,8 @@ impl J2kDecoder<'_> {
             plan_fmt,
             (region.0, region.1),
             &output,
-        )? {
+        );
+        if !output.fail_closed(session, decoded)? {
             return Ok(TiledDecode::Declined);
         }
         Ok(match output.finish()? {

@@ -37,6 +37,16 @@ impl MetalBatchDecoder {
     /// The group allocation is bound once at its validated base. Per-image
     /// offsets are applied by the final-store kernel, so tightly packed Gray8
     /// images do not need independently aligned byte offsets.
+    ///
+    /// A group succeeds or fails as a whole. An error returned before the
+    /// group's GPU work is committed leaves the destination untouched; one
+    /// returned after it, such as a code block an entropy-decoding kernel
+    /// rejects, leaves the pixel bytes of every image in the group zero,
+    /// including images that decoded. A group larger than the device budget
+    /// is decoded in parts, and any part that fails zeroes the whole group.
+    /// A destination whose layout places
+    /// samples beyond the 32-bit indices of the store kernels is rejected
+    /// before any work is encoded.
     #[cfg(target_os = "macos")]
     pub fn decode_prepared_group_into(
         &mut self,
@@ -49,6 +59,7 @@ impl MetalBatchDecoder {
             .and_then(|()| {
                 destination.validate_batch(group.info().dimensions, fmt, group.images().len())
             })
+            .and_then(|()| destination.layout().validate_u32_sample_indices())
             .map_err(|source| {
                 crate::error::metal_kernel_support_error(
                     "J2K Metal prepared group destination validation failed",
@@ -118,6 +129,10 @@ impl MetalBatchDecoder {
     /// command buffer, status buffers, and scratch resources. Call
     /// [`SubmittedMetalGroupDecodeInto::wait`] to surface execution failures.
     /// Dropping the guard also retires the work safely.
+    ///
+    /// A submission that fails leaves the pixel bytes of every image in the
+    /// group zero, whether the guard is waited on or dropped; see
+    /// [`SubmittedMetalGroupDecodeInto`].
     #[cfg(target_os = "macos")]
     pub fn submit_prepared_group_into(
         &mut self,
@@ -447,6 +462,7 @@ impl MetalBatchDecoder {
         destination
             .validate_device(self.backend_session().device())
             .and_then(|()| destination.validate_batch(group.info.dimensions, fmt, group.len()))
+            .and_then(|()| destination.layout().validate_u32_sample_indices())
             .map_err(|source| {
                 crate::error::metal_kernel_support_error(
                     "J2K Metal submitted prepared group destination validation failed",
