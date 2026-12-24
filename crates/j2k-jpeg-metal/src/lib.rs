@@ -105,7 +105,9 @@ pub(crate) use decode_surface::{
     decode_surface_from_shared_input, upload_surface,
 };
 #[cfg(target_os = "macos")]
-pub(crate) use decode_surface::{reject_cpu_staged_metal_upload, scaled_dims};
+pub(crate) use decode_surface::{
+    ensure_decodable_region, reject_cpu_staged_metal_upload, scaled_dims,
+};
 
 pub use j2k_jpeg::{
     DecoderContext, Downscale as JpegDownscale, Info, PixelFormat as JpegPixelFormat,

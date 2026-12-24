@@ -208,10 +208,9 @@ struct JpegBatchScan {
 inline bool jpeg_start_scan(JpegRestartScan scan, uint gid, uint mcus,
     device const JpegEntropyCheckpoint *checkpoints, thread JpegScanThread &state) {
     state.tile = 0u;
-    state.entropy_end = scan.entropy_len;
     return configure_entropy_thread(gid, mcus, scan.interval, scan.offset_count,
-        scan.first_mcu, scan.offsets, checkpoints, state.reader, state.first_mcu,
-        state.end_mcu, state.y_dc, state.cb_dc, state.cr_dc);
+        scan.first_mcu, scan.offsets, checkpoints, scan.entropy_len, state.reader,
+        state.first_mcu, state.end_mcu, state.entropy_end, state.y_dc, state.cb_dc, state.cr_dc);
 }
 
 inline bool jpeg_start_scan(JpegBatchScan scan, uint gid, uint mcus,

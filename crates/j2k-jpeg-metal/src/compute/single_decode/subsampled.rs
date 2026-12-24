@@ -300,10 +300,10 @@ fn try_decode_fast_subsampled_scaled_region_to_surface<P: FastSubsampledMetal>(
     };
     let mcu_width = P::MCU_WIDTH >> decode_params.scale_shift;
     let mcu_height = P::MCU_HEIGHT >> decode_params.scale_shift;
-    let (start, count, restart_offsets) =
-        region_restarts(packet, source_window, (mcu_width, mcu_height))?;
-    decode_params.restart_start_mcu = start;
-    decode_params.restart_offset_count = count;
+    let restarts = region_restarts(packet, source_window, (mcu_width, mcu_height))?;
+    decode_params.restart_start_mcu = restarts.start_mcu;
+    decode_params.restart_offset_count = restarts.count;
+    decode_params.entropy_len = restarts.entropy_len;
     let local_roi = j2k_jpeg::Rect {
         x: scaled_roi.x - source_window.x,
         y: scaled_roi.y - source_window.y,
@@ -327,7 +327,7 @@ fn try_decode_fast_subsampled_scaled_region_to_surface<P: FastSubsampledMetal>(
     let dispatch = EntropyDispatch {
         pipeline: P::scaled_region_decode_pipeline(runtime),
         params: &decode_params,
-        restart_offsets,
+        restart_offsets: restarts.offsets,
         luma_len: y_len,
         chroma_len,
         shared_luma: false,

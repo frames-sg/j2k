@@ -26,6 +26,16 @@ pub(crate) enum BatchOp {
     RegionScaled { roi: Rect, scale: Downscale },
 }
 
+impl BatchOp {
+    /// The caller-supplied source rectangle, for the operations that have one.
+    pub(crate) const fn region(self) -> Option<Rect> {
+        match self {
+            Self::Full | Self::Scaled(_) => None,
+            Self::Region(roi) | Self::RegionScaled { roi, .. } => Some(roi),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct BatchKey {
     fmt: PixelFormat,

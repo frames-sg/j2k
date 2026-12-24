@@ -130,6 +130,45 @@ fn dropped_surfaces_release_their_output_for_the_next_batch() {
 }
 
 #[test]
+fn reused_output_buffer_is_cleared_before_it_is_handed_out_again() {
+    use objc2_metal::MTLBuffer as _;
+
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let runtime = MetalRuntime::new().expect("runtime");
+    let bytes = 2 * 1024 * 1024;
+    let address = |buffer: &Buffer| objc2::rc::Retained::as_ptr(buffer).addr();
+    let contents = |buffer: &Buffer| {
+        crate::buffers::checked_buffer_slice::<u8>(buffer, buffer.length(), "pooled output")
+            .expect("pooled output bytes")
+    };
+
+    // Stand in for a decoded image: every byte of the pooled output is set.
+    let first = runtime.surface_output_buffer(bytes).expect("first output");
+    let first_address = address(&first);
+    crate::buffers::checked_fill_buffer_u8(&first, first.length(), 0xA5, "previous image")
+        .expect("fill previous image");
+    drop(first);
+
+    // A smaller request reuses the same allocation, cleared to its full length
+    // rather than only to the bytes this caller asked for.
+    let second = runtime
+        .surface_output_buffer(bytes / 2)
+        .expect("second output");
+    assert_eq!(
+        address(&second),
+        first_address,
+        "the pooled buffer is reused"
+    );
+    assert!(second.length() >= bytes);
+    assert!(
+        contents(&second).iter().all(|&byte| byte == 0),
+        "a reused output must not carry the previous image's bytes"
+    );
+}
+
+#[test]
 fn small_outputs_are_allocated_per_call() {
     if !should_run_metal_runtime() {
         return;

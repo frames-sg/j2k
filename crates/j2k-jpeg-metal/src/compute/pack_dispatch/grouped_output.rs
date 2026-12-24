@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use objc2::Message;
-use objc2_metal::{MTLBlitCommandEncoder, MTLCommandEncoder};
+use objc2_metal::{MTLBlitCommandEncoder, MTLBuffer, MTLCommandEncoder};
 
 use super::super::{
     commit_and_wait_jpeg, new_blit_command_encoder, new_command_buffer, Buffer, BufferError, Error,
@@ -55,6 +55,41 @@ pub(in crate::compute) fn batch_output_buffer_or_new(
 #[cfg(target_os = "macos")]
 pub(in crate::compute) type GroupedSurfaceResult = (usize, Result<Surface, Error>);
 
+/// The byte offset of output slot `index`, once the whole `out_tile_len` tile
+/// is known to lie inside the `output_len` bytes of the destination buffer.
+///
+/// A blit has no bounds trap, so every destination range is checked here
+/// before the encoder that copies it exists.
+#[cfg(target_os = "macos")]
+fn checked_output_slot_offset(
+    index: usize,
+    tile_stride_bytes: usize,
+    out_tile_len: usize,
+    output_len: usize,
+) -> Result<usize, Error> {
+    let offset = index.checked_mul(tile_stride_bytes);
+    let end = offset.and_then(|offset| offset.checked_add(out_tile_len));
+    let (Some(offset), Some(end)) = (offset, end) else {
+        return Err(BufferError::SizeOverflow {
+            what: "JPEG Metal grouped output slot bytes",
+        }
+        .into());
+    };
+    if end > output_len {
+        return Err(BufferError::OutputTooSmall {
+            required: end,
+            have: output_len,
+        }
+        .into());
+    }
+    Ok(offset)
+}
+
+/// Copies each decoded tile into its slot of `output`.
+///
+/// Every source and destination range is validated against its allocation
+/// first. One range outside its buffer fails the whole call before any copy
+/// is encoded, so no tile is written and no surface is returned.
 #[cfg(target_os = "macos")]
 pub(in crate::compute) fn copy_grouped_surfaces_to_output(
     runtime: &MetalRuntime,
@@ -72,6 +107,15 @@ pub(in crate::compute) fn copy_grouped_surfaces_to_output(
     }
 
     let output_buffer = output.clone_buffer();
+    let output_len = output_buffer.length();
+    let tile_stride_bytes = output.tile_stride_bytes();
+    if out_tile_len > tile_stride_bytes {
+        return Err(Error::capability_rejected(
+            j2k_core::CapabilityRejection::unsupported_format(
+                "JPEG Metal batch output buffer shape does not match requested RGB8 tiles",
+            ),
+        ));
+    }
     let mut budget = crate::batch_allocation::BatchMetadataBudget::with_external_live(
         "JPEG Metal grouped surface output copy",
         external_live_bytes,
@@ -100,12 +144,21 @@ pub(in crate::compute) fn copy_grouped_surfaces_to_output(
                             message: "JPEG Metal grouped buffer source was not Metal-backed"
                                 .to_string(),
                         })?;
-                let destination_offset = original_index
-                    .checked_mul(output.tile_stride_bytes())
-                    .ok_or_else(|| Error::MetalKernel {
-                        message: "JPEG Metal grouped buffer destination offset overflowed"
+                if source_offset
+                    .checked_add(out_tile_len)
+                    .is_none_or(|end| end > source.length())
+                {
+                    return Err(Error::MetalKernel {
+                        message: "JPEG Metal grouped buffer source tile exceeds its allocation"
                             .to_string(),
-                    })?;
+                    });
+                }
+                let destination_offset = checked_output_slot_offset(
+                    original_index,
+                    tile_stride_bytes,
+                    out_tile_len,
+                    output_len,
+                )?;
                 copies.push((source.retain(), source_offset, destination_offset));
                 mapped_results.push((
                     original_index,
@@ -125,9 +178,10 @@ pub(in crate::compute) fn copy_grouped_surfaces_to_output(
         let command_buffer = new_command_buffer(&runtime.queue)?;
         let blit = new_blit_command_encoder(&command_buffer)?;
         for (source, source_offset, destination_offset) in copies {
-            // SAFETY: The grouped-copy plan validates every source tile and
-            // destination slot against their retained allocations before this
-            // encoder is created. Both buffers remain owned through completion.
+            // SAFETY: The loop above checked `source_offset + out_tile_len`
+            // against the source length and `destination_offset +
+            // out_tile_len` against the output length before this encoder was
+            // created. Both buffers remain owned through completion.
             unsafe {
                 blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
                     &source,

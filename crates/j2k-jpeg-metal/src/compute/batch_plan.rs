@@ -16,6 +16,16 @@ pub(super) enum BatchedFastPacket<'a> {
     Fast444(&'a JpegFast444PacketV1, PlaneMode),
 }
 
+impl BatchedFastPacket<'_> {
+    fn dimensions(&self) -> (u32, u32) {
+        match self {
+            Self::Fast420(packet) => packet.dimensions,
+            Self::Fast422(packet) => packet.dimensions,
+            Self::Fast444(packet, _) => packet.dimensions,
+        }
+    }
+}
+
 pub(super) struct BatchedDecodeItem {
     pub(super) surface: Surface,
     pub(super) status_buffer: Buffer,
@@ -222,6 +232,19 @@ pub(super) fn batched_fast_packets(
             continue;
         }
 
+        return Ok(None);
+    }
+
+    // A region that is empty or leaves its image is not a batch-kernel
+    // request. Declining the whole batch sends every request down the
+    // per-request route, which reports the typed region error for that
+    // request and still decodes the valid ones.
+    if requests.iter().zip(&packets).any(|(request, packet)| {
+        request
+            .op
+            .region()
+            .is_some_and(|roi| crate::ensure_decodable_region(roi, packet.dimensions()).is_err())
+    }) {
         return Ok(None);
     }
 

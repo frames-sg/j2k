@@ -35,10 +35,10 @@ pub(in crate::compute) fn encode_fast_subsampled_region_batch_item<P: FastSubsam
     let roi = core_rect_to_jpeg(roi);
     let source_window = fast_subsampled_full_mcu_window::<P>(packet.dimensions(), roi);
     let mut params = fast_subsampled_region_params(packet, fmt, source_window)?;
-    let (start, count, restart_offsets) =
-        region_restarts(packet, source_window, (P::MCU_WIDTH, P::MCU_HEIGHT))?;
-    params.restart_start_mcu = start;
-    params.restart_offset_count = count;
+    let restarts = region_restarts(packet, source_window, (P::MCU_WIDTH, P::MCU_HEIGHT))?;
+    params.restart_start_mcu = restarts.start_mcu;
+    params.restart_offset_count = restarts.count;
+    params.entropy_len = restarts.entropy_len;
 
     let local_roi = j2k_jpeg::Rect {
         x: roi.x - source_window.x,
@@ -62,7 +62,7 @@ pub(in crate::compute) fn encode_fast_subsampled_region_batch_item<P: FastSubsam
         &EntropyDispatch {
             pipeline: P::region_decode_pipeline(runtime),
             params: &params,
-            restart_offsets,
+            restart_offsets: restarts.offsets,
             luma_len: y_len,
             chroma_len,
             shared_luma: false,
@@ -231,10 +231,10 @@ pub(in crate::compute) fn encode_fast_subsampled_scaled_region_batch_item<
     };
     let mcu_width = P::MCU_WIDTH >> decode_params.scale_shift;
     let mcu_height = P::MCU_HEIGHT >> decode_params.scale_shift;
-    let (start, count, restart_offsets) =
-        region_restarts(packet, source_window, (mcu_width, mcu_height))?;
-    decode_params.restart_start_mcu = start;
-    decode_params.restart_offset_count = count;
+    let restarts = region_restarts(packet, source_window, (mcu_width, mcu_height))?;
+    decode_params.restart_start_mcu = restarts.start_mcu;
+    decode_params.restart_offset_count = restarts.count;
+    decode_params.entropy_len = restarts.entropy_len;
     let local_roi = j2k_jpeg::Rect {
         x: scaled_roi.x - source_window.x,
         y: scaled_roi.y - source_window.y,
@@ -261,7 +261,7 @@ pub(in crate::compute) fn encode_fast_subsampled_scaled_region_batch_item<
         &EntropyDispatch {
             pipeline: P::scaled_region_decode_pipeline(runtime),
             params: &decode_params,
-            restart_offsets,
+            restart_offsets: restarts.offsets,
             luma_len: y_len,
             chroma_len,
             shared_luma: false,

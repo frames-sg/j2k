@@ -19,8 +19,9 @@ pub(crate) use routing::{
 #[cfg(test)]
 pub(super) use subsampled::{
     try_decode_fast420_region_to_surface, try_decode_fast420_scaled_region_to_surface,
-    try_decode_fast420_scaled_to_surface, try_decode_fast422_region_to_surface,
-    try_decode_fast422_scaled_to_surface, try_decode_fast422_to_surface,
+    try_decode_fast420_scaled_to_surface, try_decode_fast420_to_surface,
+    try_decode_fast422_region_to_surface, try_decode_fast422_scaled_to_surface,
+    try_decode_fast422_to_surface,
 };
 pub(super) use subsampled::{
     try_decode_fast420_scaled_region_to_surface_with_status,

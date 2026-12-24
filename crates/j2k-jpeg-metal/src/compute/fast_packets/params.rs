@@ -175,8 +175,12 @@ pub(in crate::compute) fn fast_subsampled_full_mcu_window<P: FastSubsampledPacke
     let roi = roi_with_chroma_context::<P>(dims, roi);
     let x0 = (roi.x / P::MCU_WIDTH) * P::MCU_WIDTH;
     let y0 = (roi.y / P::MCU_HEIGHT) * P::MCU_HEIGHT;
-    let x1 = (roi.x + roi.w).div_ceil(P::MCU_WIDTH) * P::MCU_WIDTH;
-    let y1 = (roi.y + roi.h).div_ceil(P::MCU_HEIGHT) * P::MCU_HEIGHT;
+    // The ends are clamped to the image before they are rounded up to an MCU
+    // boundary, so a rectangle outside the image cannot overflow them.
+    let x_end = roi.x.saturating_add(roi.w).min(dims.0);
+    let y_end = roi.y.saturating_add(roi.h).min(dims.1);
+    let x1 = x_end.div_ceil(P::MCU_WIDTH) * P::MCU_WIDTH;
+    let y1 = y_end.div_ceil(P::MCU_HEIGHT) * P::MCU_HEIGHT;
     j2k_jpeg::Rect {
         x: x0,
         y: y0,
@@ -195,8 +199,11 @@ pub(in crate::compute) fn fast_subsampled_full_mcu_scaled_window<P: FastSubsampl
     let mcu_height = P::MCU_HEIGHT >> scale_shift;
     let x0 = (roi.x / mcu_width) * mcu_width;
     let y0 = (roi.y / mcu_height) * mcu_height;
-    let x1 = (roi.x + roi.w).div_ceil(mcu_width) * mcu_width;
-    let y1 = (roi.y + roi.h).div_ceil(mcu_height) * mcu_height;
+    // Clamped before rounding up, as in `fast_subsampled_full_mcu_window`.
+    let x_end = roi.x.saturating_add(roi.w).min(scaled_dims.0);
+    let y_end = roi.y.saturating_add(roi.h).min(scaled_dims.1);
+    let x1 = x_end.div_ceil(mcu_width) * mcu_width;
+    let y1 = y_end.div_ceil(mcu_height) * mcu_height;
     j2k_jpeg::Rect {
         x: x0,
         y: y0,
@@ -227,11 +234,29 @@ pub(in crate::compute) fn fast444_params(
     })
 }
 
+/// Whether `roi` has pixels and lies wholly inside `dims`.
+///
+/// The decode kernels write only the samples of a window that fall inside the
+/// image and the pack kernels skip pixels outside the decoded window, so a
+/// window that leaves `dims` would return unwritten plane or output bytes.
+/// Every region parameter builder checks this before a kernel is planned.
+fn window_is_inside(roi: j2k_jpeg::Rect, dims: (u32, u32)) -> bool {
+    roi.w != 0 && roi.h != 0 && roi.is_within(dims)
+}
+
 #[cfg(target_os = "macos")]
 pub(in crate::compute) fn fast444_region_params(
     packet: &JpegFast444PacketV1,
     roi: j2k_jpeg::Rect,
 ) -> Result<JpegFast444Params, Error> {
+    if !window_is_inside(roi, packet.dimensions) {
+        return Err(j2k_jpeg::JpegError::RectOutOfBounds {
+            rect: roi,
+            width: packet.dimensions.0,
+            height: packet.dimensions.1,
+        }
+        .into());
+    }
     Ok(JpegFast444Params {
         width: roi.w,
         height: roi.h,
@@ -274,30 +299,50 @@ pub(in crate::compute) fn fast444_scaled_params(
     })
 }
 
+/// Decode parameters for `roi`, a rectangle of the image scaled by `scale`.
+/// `None` when the scale is unsupported or `roi` is empty or leaves the
+/// scaled image.
 #[cfg(target_os = "macos")]
 pub(in crate::compute) fn fast444_scaled_region_params(
     packet: &JpegFast444PacketV1,
     scale: j2k_core::Downscale,
     roi: j2k_jpeg::Rect,
 ) -> Option<JpegFast444ScaledParams> {
+    let full = fast444_scaled_params(packet, scale)?;
+    if !window_is_inside(roi, (full.scaled_width, full.scaled_height)) {
+        return None;
+    }
     Some(JpegFast444ScaledParams {
         scaled_width: roi.w,
         scaled_height: roi.h,
         origin_x: roi.x,
         origin_y: roi.y,
-        ..fast444_scaled_params(packet, scale)?
+        ..full
     })
 }
 
 #[cfg(target_os = "macos")]
 /// Pack parameters for the `roi` of a decoded `dims` window whose chroma
 /// planes have the geometry `chroma`.
+///
+/// The decoded window is clamped to the image, so a `roi` that leaves it is a
+/// request for pixels outside the image and is rejected.
 pub(in crate::compute) fn fast_subsampled_windowed_pack_params_for_dims<P: FastSubsampledPacket>(
     dims: (u32, u32),
     chroma: ScaledChroma,
     fmt: PixelFormat,
     roi: j2k_jpeg::Rect,
 ) -> Result<JpegFast420WindowedPackParams, Error> {
+    if !window_is_inside(roi, dims) {
+        return Err(Error::MetalKernel {
+            message: format!(
+                "JPEG Metal {} pack rectangle {roi:?} leaves its {}x{} decoded window",
+                P::FAMILY_NAME,
+                dims.0,
+                dims.1
+            ),
+        });
+    }
     let out_format = pixel_format_to_out_format(fmt).ok_or_else(|| Error::MetalKernel {
         message: format!(
             "unsupported JPEG Metal {} pixel format {fmt:?}",
@@ -413,6 +458,14 @@ pub(in crate::compute) fn checked_entropy_segment_count(
     })
 }
 
+/// The restart intervals that cover `first_mcu..end_mcu`: the MCU the first
+/// one starts at, their entropy offsets, and the entropy length that bounds
+/// them.
+///
+/// The decode kernels end each interval at the next uploaded offset and the
+/// last one at the entropy length in their parameters. The returned length is
+/// therefore the start of the first interval left out, so the last selected
+/// interval cannot read the bytes of the interval after it.
 #[cfg(target_os = "macos")]
 pub(in crate::compute) fn restart_work_for_mcu_range(
     restart_offsets: &[u32],
@@ -420,9 +473,10 @@ pub(in crate::compute) fn restart_work_for_mcu_range(
     total_mcus: u32,
     first_mcu: u32,
     end_mcu: u32,
-) -> (u32, &[u32]) {
+    entropy_len: u32,
+) -> (u32, &[u32], u32) {
     if restart_interval_mcus == 0 || restart_offsets.len() <= 1 {
-        return (0, restart_offsets);
+        return (0, restart_offsets, entropy_len);
     }
 
     let first_mcu = first_mcu.min(total_mcus);
@@ -434,9 +488,13 @@ pub(in crate::compute) fn restart_work_for_mcu_range(
         .div_ceil(restart_interval_mcus)
         .min(restart_offset_count)
         .max(first_segment + 1);
+    let selected_entropy_len = restart_offsets
+        .get(end_segment as usize)
+        .map_or(entropy_len, |&next| next.min(entropy_len));
     (
         first_segment * restart_interval_mcus,
         &restart_offsets[first_segment as usize..end_segment as usize],
+        selected_entropy_len,
     )
 }
 
@@ -478,25 +536,44 @@ pub(in crate::compute) fn entropy_decode_thread_count(
     )
 }
 
+/// The restart intervals a region decode reads.
+pub(in crate::compute) struct RegionRestarts<'a> {
+    /// First MCU of the first interval.
+    pub(in crate::compute) start_mcu: u32,
+    /// Entropy segments to decode.
+    pub(in crate::compute) count: u32,
+    /// Byte offset of each interval in the entropy payload.
+    pub(in crate::compute) offsets: &'a [u32],
+    /// Where the last interval ends in the payload.
+    pub(in crate::compute) entropy_len: u32,
+}
+
 /// Restrict entropy work to restart segments overlapping the requested MCU window.
 pub(in crate::compute) fn region_restarts<P: FastSubsampledPacket>(
     packet: &P,
     roi: j2k_jpeg::Rect,
     mcu: (u32, u32),
-) -> Result<(u32, u32, &[u32]), Error> {
+) -> Result<RegionRestarts<'_>, Error> {
     let (first, end) =
         mcu_range_for_rect(roi, packet.mcus_per_row(), packet.mcu_rows(), mcu.0, mcu.1);
-    let (start, offsets) = restart_work_for_mcu_range(
+    let entropy_len = checked_u32(packet.entropy_bytes().len(), P::ENTROPY_PAYLOAD_CTX)?;
+    let (start_mcu, offsets, entropy_len) = restart_work_for_mcu_range(
         packet.restart_offsets(),
         packet.restart_interval_mcus(),
         packet.mcus_per_row() * packet.mcu_rows(),
         first,
         end,
+        entropy_len,
     );
     let count = checked_entropy_segment_count(
         packet.restart_interval_mcus(),
         offsets.len(),
         packet.entropy_checkpoints().len(),
     )?;
-    Ok((start, count, offsets))
+    Ok(RegionRestarts {
+        start_mcu,
+        count,
+        offsets,
+        entropy_len,
+    })
 }
