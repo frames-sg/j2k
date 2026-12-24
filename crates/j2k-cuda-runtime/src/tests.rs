@@ -320,6 +320,75 @@ fn pooled_buffer_can_detach_and_recycle_when_runtime_required() {
 }
 
 #[test]
+fn early_dropped_fenced_fill_cannot_zero_a_reused_upload_when_runtime_required() {
+    const PLANE_BYTES: usize = 1 << 20;
+    const BUSY_BYTES: usize = 64 << 20;
+    const BUSY_FILLS: usize = 32;
+
+    if !cuda_runtime_gate() {
+        return;
+    }
+
+    let context = CudaContext::system_default().expect("CUDA context");
+    let pool = context.buffer_pool();
+    // Queue enough default-stream work that an unfenced fill submitted next
+    // would still be pending when the non-blocking upload stream runs.
+    let busy = context.allocate(BUSY_BYTES).expect("busy buffer");
+    for _ in 0..BUSY_FILLS {
+        context
+            .memset_d32_async(&busy, u32::MAX, BUSY_BYTES / 4)
+            .expect("queue busy default-stream fill");
+    }
+    let mut plane = pool.take(PLANE_BYTES).expect("coefficient plane");
+    let plane_ptr = plane.device_ptr();
+    plane
+        .memset_d32_async_fenced(0, PLANE_BYTES / 4)
+        .expect("fenced clear");
+    // Simulates an error path dropping the plane before any completion boundary.
+    drop(plane);
+
+    let pattern = vec![0xa5u8; PLANE_BYTES];
+    let upload = pool
+        .upload_pinned_parts_enqueue(&[&pattern])
+        .expect("upload into reused allocation");
+    assert_eq!(upload.device_ptr(), plane_ptr, "pool must reuse the plane");
+    context.synchronize().expect("synchronize context");
+    let mut downloaded = vec![0u8; PLANE_BYTES];
+    upload.copy_to_host(&mut downloaded).expect("download");
+    assert!(
+        downloaded.iter().all(|&byte| byte == 0xa5),
+        "a queued clear from a recycled checkout overwrote a later upload"
+    );
+}
+
+#[test]
+fn oversized_device_allocation_does_not_poison_context_when_runtime_required() {
+    if !cuda_runtime_gate() {
+        return;
+    }
+
+    let context = CudaContext::system_default().expect("CUDA context");
+    let error = context
+        .allocate(usize::MAX / 2)
+        .expect_err("an oversized allocation must fail");
+    assert!(
+        matches!(error, CudaError::Driver { .. }),
+        "unexpected oversized allocation error: {error}"
+    );
+    assert!(!context.resource_lifetimes_poisoned(), "{error}");
+    let pool = context.buffer_pool();
+    assert!(pool.take(usize::MAX / 2).is_err());
+    assert!(!context.resource_lifetimes_poisoned());
+
+    let uploaded = context.upload(&[1u8, 2, 3, 4]).expect("later upload");
+    let mut downloaded = [0u8; 4];
+    uploaded
+        .copy_to_host(&mut downloaded)
+        .expect("later download");
+    assert_eq!(downloaded, [1, 2, 3, 4]);
+}
+
+#[test]
 fn default_stream_timer_reports_elapsed_time_when_runtime_required() {
     if !cuda_runtime_gate() {
         return;

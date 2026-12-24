@@ -56,9 +56,13 @@ impl J2kCudaEngine<'_> {
                 "classic coefficient pool must belong to the allocation context",
             ));
         }
-        let output = pool.take(checked_bytes::<f32>(output_words)?)?;
-        self.context
-            .memset_d32_async(pooled_device_buffer(&output)?, 0, output_words)?;
+        let mut output = pool.take(checked_bytes::<f32>(output_words)?)?;
+        // The fenced fill keeps the plane out of the pool's reuse cache until
+        // the clear completes, even when an error path drops it before any
+        // later completion boundary. A bare async memset would let the plane
+        // be recycled while the clear is queued and zero a later checkout
+        // written from the pool's upload stream.
+        output.memset_d32_async_fenced(0, output_words)?;
         Ok(output)
     }
 

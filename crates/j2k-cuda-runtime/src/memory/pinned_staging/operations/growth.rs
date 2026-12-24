@@ -61,7 +61,7 @@ impl CudaPinnedUploadOperationGuard<'_> {
         }
 
         let mut ptr = std::ptr::null_mut();
-        let allocation_result = self.context.inner.with_current_stateful_operation(|| {
+        let allocation_result = self.context.inner.with_current_allocation_operation(|| {
             // SAFETY: CUDA writes a page-locked host pointer for the requested
             // byte length while this context's lifecycle gate is held.
             self.context.inner.driver.check("cuMemHostAlloc", unsafe {

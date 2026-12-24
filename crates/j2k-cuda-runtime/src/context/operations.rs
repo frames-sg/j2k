@@ -57,6 +57,22 @@ impl ContextInner {
         )
     }
 
+    /// Run a driver allocation. Out-of-memory and argument rejections are
+    /// recoverable: they create nothing, so one oversized request must not
+    /// quarantine the context for every later decode. Any other failure
+    /// quarantines like [`Self::with_current_stateful_operation`].
+    pub(crate) fn with_current_allocation_operation<T>(
+        &self,
+        operation: impl FnOnce() -> Result<T, CudaError>,
+    ) -> Result<T, CudaError> {
+        self.resource_lifecycle.run_allocation(
+            || self.set_current_for_resource_release(),
+            operation,
+            CudaError::is_recoverable_allocation_failure,
+            || self.synchronize_current_after_operation_error(),
+        )
+    }
+
     fn synchronize_current_after_operation_error(&self) -> Result<(), CudaError> {
         // SAFETY: run_recoverable invokes this only while the lifecycle gate is
         // held and after this context was made current on the calling thread.

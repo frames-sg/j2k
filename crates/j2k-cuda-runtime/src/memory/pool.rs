@@ -23,6 +23,7 @@ use crate::{
     bytes::{f32_slice_as_bytes, i16_slice_as_bytes},
     context::CudaContext,
     error::CudaError,
+    execution::CudaEvent,
 };
 use std::{
     ffi::c_void,
@@ -255,6 +256,7 @@ impl CudaBufferPool {
         CudaPooledDeviceBuffer {
             buffer: Some(buffer),
             pending_upload: None,
+            pending_default_stream_fill: None,
             requested_len,
             pool: self.inner.clone(),
         }
@@ -553,6 +555,7 @@ where
 pub struct CudaPooledDeviceBuffer {
     pub(crate) buffer: Option<CudaDeviceBuffer>,
     pending_upload: Option<super::pinned_staging::PendingPinnedUpload>,
+    pending_default_stream_fill: Option<PendingDefaultStreamFill>,
     pub(crate) requested_len: usize,
     pub(crate) pool: Arc<CudaBufferPoolInner>,
 }
@@ -582,6 +585,7 @@ impl CudaPooledDeviceBuffer {
     /// when this checkout is dropped.
     pub fn into_device_buffer(mut self) -> Result<CudaDeviceBuffer, CudaError> {
         self.finish_pending_upload()?;
+        self.finish_pending_default_stream_fill()?;
         self.buffer
             .take()
             .ok_or_else(|| CudaError::InvalidArgument {
@@ -602,6 +606,57 @@ impl CudaPooledDeviceBuffer {
             }
             PendingUploadRetireError::RecycleFailed(error) => error,
         })
+    }
+
+    /// Fill the first `words` 32-bit words on the context's default stream and
+    /// keep this allocation out of the reuse cache until the fill completes.
+    ///
+    /// Later default-stream work is ordered after the fill. Unlike a bare
+    /// [`CudaContext::memset_d32_async`], dropping this checkout before any
+    /// completion boundary (for example on an error path) waits for the fill
+    /// before the allocation can be reused, so the fill can never land in a
+    /// later checkout written from another stream (such as the pool's
+    /// non-blocking upload stream). If completion cannot be established the
+    /// allocation is retained, never recycled or freed.
+    #[doc(hidden)]
+    pub fn memset_d32_async_fenced(
+        &mut self,
+        value: std::os::raw::c_uint,
+        words: usize,
+    ) -> Result<(), CudaError> {
+        let buffer = self
+            .buffer
+            .as_ref()
+            .ok_or_else(|| CudaError::InvalidArgument {
+                message: "pooled CUDA buffer checkout is empty".to_string(),
+            })?;
+        // Create the fence before submitting the fill: a failure here leaves
+        // no queued work behind.
+        let completion = buffer.context.create_event()?;
+        // A failed submission already re-established context completion or
+        // quarantined the context inside the recoverable driver operation.
+        buffer.context.memset_d32_async(buffer, value, words)?;
+        // Likewise, a failed record leaves the fill complete or the context
+        // quarantined (which blocks recycling and freeing).
+        completion.record_default_stream()?;
+        // Default-stream work completes in submission order, so a newer fence
+        // also covers any earlier pending fill on this checkout.
+        self.pending_default_stream_fill = Some(PendingDefaultStreamFill { completion });
+        Ok(())
+    }
+
+    fn finish_pending_default_stream_fill(&mut self) -> Result<(), CudaError> {
+        let Some(pending) = self.pending_default_stream_fill.take() else {
+            return Ok(());
+        };
+        let completion = pending.completion.is_complete().and_then(|complete| {
+            if complete {
+                Ok(())
+            } else {
+                pending.completion.synchronize()
+            }
+        });
+        retain_unless_completed(completion, &mut self.buffer)
     }
 
     /// Copy the requested bytes for this checkout into caller-owned host output.
@@ -646,9 +701,81 @@ impl Drop for CudaPooledDeviceBuffer {
         // Uncertain DMA completion forgets the destination inside
         // `finish_pending_upload`; a completed transfer can always be recycled.
         let _ = self.finish_pending_upload();
+        // Uncertain fill completion likewise forgets the allocation.
+        let _ = self.finish_pending_default_stream_fill();
         if let Some(buffer) = self.buffer.take() {
             let _ = self.pool.recycle_buffer(buffer);
         }
+    }
+}
+
+/// Completion fence for a default-stream fill submitted on a pooled checkout.
+#[derive(Debug)]
+struct PendingDefaultStreamFill {
+    completion: CudaEvent,
+}
+
+// SAFETY: the event handle is only queried or waited on through `&mut`
+// retirement of the owning checkout; no shared (`&self`) method reaches it.
+unsafe impl Sync for PendingDefaultStreamFill {}
+
+/// Keep `owner` alive forever unless `completion` proved that queued device
+/// work referencing it has finished.
+fn retain_unless_completed<T>(
+    completion: Result<(), CudaError>,
+    owner: &mut Option<T>,
+) -> Result<(), CudaError> {
+    if let Err(error) = completion {
+        // CUDA may still write the allocation. Never recycle or release it.
+        std::mem::forget(owner.take());
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod fill_fence_tests {
+    use super::{retain_unless_completed, CudaError};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountsDrops<'a>(&'a AtomicUsize);
+
+    impl Drop for CountsDrops<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn fill_fence_keeps_pooled_checkouts_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<super::CudaPooledDeviceBuffer>();
+    }
+
+    #[test]
+    fn completed_fill_keeps_the_allocation_recyclable() {
+        let drops = AtomicUsize::new(0);
+        let mut owner = Some(CountsDrops(&drops));
+        retain_unless_completed(Ok(()), &mut owner).expect("completed fence");
+        assert!(owner.is_some());
+        drop(owner);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn uncertain_fill_completion_never_releases_the_allocation() {
+        let drops = AtomicUsize::new(0);
+        let mut owner = Some(CountsDrops(&drops));
+        let result = retain_unless_completed(
+            Err(CudaError::StatePoisoned {
+                message: "fence query failed".to_string(),
+            }),
+            &mut owner,
+        );
+        assert!(matches!(result, Err(CudaError::StatePoisoned { .. })));
+        assert!(owner.is_none());
+        drop(owner);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
     }
 }
 

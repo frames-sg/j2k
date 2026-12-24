@@ -1,3 +1,4 @@
+use crate::build_flags::{CUDA_ERROR_INVALID_VALUE, CUDA_ERROR_OUT_OF_MEMORY};
 use crate::driver::CuResult;
 
 /// Error returned by CUDA driver and J2K CUDA kernel helpers.
@@ -190,6 +191,23 @@ impl CudaError {
         }
     }
 
+    /// Whether an allocation call failed without creating anything or
+    /// disturbing the context.
+    ///
+    /// Only the synchronous `CUDA_ERROR_OUT_OF_MEMORY` and
+    /// `CUDA_ERROR_INVALID_VALUE` results qualify. Sticky errors from earlier
+    /// asynchronous work are reported under their own codes, so they still
+    /// quarantine the context.
+    pub(crate) fn is_recoverable_allocation_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::Driver {
+                code: CUDA_ERROR_OUT_OF_MEMORY | CUDA_ERROR_INVALID_VALUE,
+                ..
+            }
+        )
+    }
+
     /// Whether the retained runtime session must not execute later groups.
     ///
     /// Validated argument, capacity, and kernel-status errors are scoped to
@@ -291,6 +309,33 @@ mod tests {
         let rendered = error.to_string();
         assert!(rendered.contains("primary unavailable"));
         assert!(rendered.contains("release pool hold"));
+    }
+
+    #[test]
+    fn only_synchronous_allocation_rejections_are_recoverable() {
+        let with_code = |code| CudaError::Driver {
+            operation: "cuMemAlloc_v2",
+            code,
+            name: String::new(),
+        };
+        assert!(with_code(crate::build_flags::CUDA_ERROR_OUT_OF_MEMORY)
+            .is_recoverable_allocation_failure());
+        assert!(with_code(crate::build_flags::CUDA_ERROR_INVALID_VALUE)
+            .is_recoverable_allocation_failure());
+        // Sticky asynchronous faults, context loss, and unknown failures must
+        // keep quarantining the context.
+        for sticky in [3, 201, 700, 719, 999] {
+            assert!(!with_code(sticky).is_recoverable_allocation_failure());
+        }
+        assert!(!CudaError::InternalInvariant {
+            what: "CUDA returned null for a nonzero device allocation",
+        }
+        .is_recoverable_allocation_failure());
+        assert!(!CudaError::CompletionFailed {
+            primary: Box::new(with_code(crate::build_flags::CUDA_ERROR_OUT_OF_MEMORY)),
+            completion: Box::new(driver("cuCtxSynchronize")),
+        }
+        .is_recoverable_allocation_failure());
     }
 
     #[test]

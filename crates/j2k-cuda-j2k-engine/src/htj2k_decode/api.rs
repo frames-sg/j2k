@@ -3,10 +3,8 @@
 use std::sync::Arc;
 
 use crate::{
-    bytes::u16_slice_as_bytes,
-    error::CudaError,
-    execution::CudaExecutionStats,
-    memory::{pooled_device_buffer, CudaBufferPool},
+    bytes::u16_slice_as_bytes, error::CudaError, execution::CudaExecutionStats,
+    memory::CudaBufferPool,
 };
 
 use super::{
@@ -282,10 +280,11 @@ impl crate::J2kCudaEngine<'_> {
         }
         let output_layout = validate_htj2k_output_layout(jobs, output_words)?;
         self.prepare_operation()?;
-        let coefficients = pool.take(output_layout.output_bytes)?;
-        let coefficient_buffer = pooled_device_buffer(&coefficients)?;
+        let mut coefficients = pool.take(output_layout.output_bytes)?;
         if output_layout.needs_zero_fill {
-            self.memset_d32_async(coefficient_buffer, 0, output_words)?;
+            // Fenced so an early drop cannot recycle the plane while the clear
+            // is still queued on the default stream.
+            coefficients.memset_d32_async_fenced(0, output_words)?;
         }
         Ok(CudaPooledHtj2kDecodeOutput {
             coefficients,
