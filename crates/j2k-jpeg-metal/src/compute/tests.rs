@@ -33,10 +33,31 @@ fn mcu_range_for_rect_covers_only_touched_rows_and_columns() {
 fn restart_work_for_mcu_range_slices_to_overlapping_restart_segments() {
     let restart_offsets = [0, 10, 20, 30, 40, 50];
 
-    let (restart_start_mcu, offsets) = restart_work_for_mcu_range(&restart_offsets, 4, 24, 9, 15);
+    let (restart_start_mcu, offsets, entropy_len) =
+        restart_work_for_mcu_range(&restart_offsets, 4, 24, 9, 15, 60);
 
     assert_eq!(restart_start_mcu, 8);
     assert_eq!(offsets, &[20, 30]);
+    // The last selected interval ends where the first one left out starts.
+    assert_eq!(entropy_len, 40);
+}
+
+#[test]
+fn restart_work_for_mcu_range_keeps_the_payload_end_for_the_final_segment() {
+    let restart_offsets = [0, 10, 20, 30, 40, 50];
+
+    let (restart_start_mcu, offsets, entropy_len) =
+        restart_work_for_mcu_range(&restart_offsets, 4, 24, 17, 24, 60);
+    assert_eq!(restart_start_mcu, 16);
+    assert_eq!(offsets, &[40, 50]);
+    assert_eq!(entropy_len, 60);
+
+    // Without restart intervals the whole payload is one segment.
+    let (restart_start_mcu, offsets, entropy_len) =
+        restart_work_for_mcu_range(&[0], 0, 24, 9, 15, 60);
+    assert_eq!(restart_start_mcu, 0);
+    assert_eq!(offsets, &[0]);
+    assert_eq!(entropy_len, 60);
 }
 
 #[test]
@@ -91,13 +112,16 @@ fn restart_roi_gpu_does_not_validate_an_unselected_empty_entropy_segment() {
                 message: "expected fast420 surface".to_string(),
             })
         })
-        .expect("GPU status accepts the restart segments")
-        .as_bytes()
-        .expect("completed surface bytes")
-        .to_vec()
+        .map(|surface| {
+            surface
+                .as_bytes()
+                .expect("completed surface bytes")
+                .to_vec()
+        })
     };
-    let valid_full = decode(&structural_packet, full);
-    let valid_roi = decode(&structural_packet, roi);
+    decode(&structural_packet, full).expect("GPU status accepts the restart segments");
+    let valid_roi =
+        decode(&structural_packet, roi).expect("GPU status accepts the restart segments");
 
     // Remove the complete first entropy interval while retaining RST0. Header
     // parsing and marker structure remain valid, but the existing checkpoint
@@ -138,19 +162,22 @@ fn restart_roi_gpu_does_not_validate_an_unselected_empty_entropy_segment() {
             .expect("later restart offset follows first interval");
     }
 
-    // Full-image dispatch currently gives every restart thread the global
-    // entropy length rather than its segment end. Segment zero therefore starts
-    // at the same offset as segment one, decodes valid bytes belonging to that
-    // next segment, and reports success despite producing the wrong first MCUs.
-    assert_ne!(
-        decode(&structural_packet, full),
-        valid_full,
-        "successful GPU status must not be mistaken for valid full-image pixels"
-    );
+    // Every restart thread reads only its own interval. Segment zero is empty,
+    // so its Huffman lookahead is padded with one bits, which no code of these
+    // tables matches: the kernel reports the same Huffman failure the CPU
+    // checkpoint builder reported above, instead of decoding the bytes of
+    // segment one into the first MCUs and reporting success.
+    let error = decode(&structural_packet, full)
+        .expect_err("an empty restart interval must not borrow the next interval's bytes");
+    let expected = "Metal kernel error: invalid Huffman stream";
+    assert!(error.to_string().starts_with(expected), "{error}");
 
     // The ROI lies wholly in the final MCU, so its selected restart segment
     // does not include malformed segment zero.
-    assert_eq!(decode(&structural_packet, roi), valid_roi);
+    assert_eq!(
+        decode(&structural_packet, roi).expect("the selected restart segment is intact"),
+        valid_roi
+    );
 }
 
 #[test]
@@ -2134,4 +2161,7 @@ mod colour_exhaustive;
 mod decode_kernel_harness;
 mod entropy_stage;
 mod fdct_canonical;
+mod grouped_output;
+mod region_bounds;
+mod restart_bounds;
 mod surface_output_reuse;

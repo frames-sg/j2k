@@ -55,6 +55,90 @@ fn metal_image_batch_layout_allows_unaligned_gray8_item_offsets_from_aligned_bas
 }
 
 #[test]
+fn metal_image_layout_reports_the_sample_span_kernels_index() {
+    let padded = MetalImageLayout::new_batch(8, (5, 3), 16, PixelFormat::Gray16, 2, 64)
+        .expect("padded Gray16 batch layout");
+    // One image stride, two row pitches and one row, all in 16-bit samples.
+    assert_eq!(padded.sample_span(), Some(32 + 16 + 5));
+
+    let interleaved =
+        MetalImageLayout::new(0, (4, 2), 20, PixelFormat::Rgb8).expect("padded RGB8 layout");
+    assert_eq!(interleaved.sample_span(), Some(20 + 12));
+
+    let dense = MetalImageLayout::new_batch(0, (4, 2), 12, PixelFormat::Rgb8, 3, 24)
+        .expect("dense RGB8 batch layout");
+    assert_eq!(dense.sample_span(), Some(dense.byte_len()));
+}
+
+/// Layout values alone decide these: no allocation backs them.
+#[test]
+fn metal_image_layout_rejects_layouts_that_wrap_32_bit_sample_indices() {
+    const GIB4: usize = 1 << 32;
+    let wraps = |layout: Result<MetalImageLayout, MetalSupportError>| {
+        matches!(
+            layout
+                .expect("layout geometry is valid on its own")
+                .validate_u32_sample_indices(),
+            Err(MetalSupportError::MetalImageLayout { .. })
+        )
+    };
+    let fits = |layout: Result<MetalImageLayout, MetalSupportError>| {
+        layout
+            .expect("layout geometry is valid on its own")
+            .validate_u32_sample_indices()
+            .is_ok()
+    };
+    let gray8 = |dimensions, pitch| MetalImageLayout::new(0, dimensions, pitch, PixelFormat::Gray8);
+
+    // The row pitch fits `u32`, but the third row starts past 2^32 samples.
+    assert!(wraps(gray8((16, 3), (1 << 31) + 64)));
+    // Two rows whose pitched extent is one sample short of 2^32, then 2^32.
+    assert!(fits(gray8((16, 2), (1 << 31) - 1)));
+    assert!(wraps(gray8((16, 2), 1 << 31)));
+    // A single row never multiplies the pitch, but kernels still take it as
+    // a 32-bit parameter.
+    assert!(fits(gray8((16, 1), GIB4 - 1)));
+    assert!(wraps(gray8((16, 1), GIB4)));
+    // Indices count samples, so 16-bit rows may sit 4 GiB apart in bytes.
+    assert!(fits(MetalImageLayout::new(
+        0,
+        (16, 1),
+        GIB4,
+        PixelFormat::Gray16
+    )));
+    assert!(wraps(MetalImageLayout::new(
+        0,
+        (16, 2),
+        GIB4,
+        PixelFormat::Gray16
+    )));
+    // The image stride is a 32-bit kernel parameter too.
+    let two_gray8 =
+        |stride| MetalImageLayout::new_batch(0, (4, 4), 4, PixelFormat::Gray8, 2, stride);
+    assert!(wraps(two_gray8(GIB4)));
+    // Interleaved rows count every channel sample: the second image's last
+    // sample has index `u32::MAX`, then one more.
+    let two_rgb8 =
+        |stride| MetalImageLayout::new_batch(0, (8, 2), 24, PixelFormat::Rgb8, 2, stride);
+    assert_eq!(two_rgb8(GIB4 - 48).unwrap().sample_span(), Some(GIB4));
+    assert!(fits(two_rgb8(GIB4 - 48)));
+    assert!(wraps(two_rgb8(GIB4 - 47)));
+    // Image strides accumulate across a group.
+    let megapixel_gray8 = |count| {
+        MetalImageLayout::new_batch(0, (1024, 1024), 1024, PixelFormat::Gray8, count, 1 << 20)
+    };
+    assert!(fits(megapixel_gray8(4096)));
+    assert!(wraps(megapixel_gray8(4097)));
+    // The group base is bound as a 64-bit offset and does not count.
+    assert!(fits(MetalImageLayout::new(
+        GIB4 * 4,
+        (64, 64),
+        64,
+        PixelFormat::Gray8
+    )));
+}
+
+#[test]
 fn resident_metal_image_validates_bounds_and_device_identity() {
     if !j2k_test_support::metal_runtime_gate(module_path!()) {
         return;

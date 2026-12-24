@@ -23,11 +23,25 @@ pub(crate) fn decode_hybrid_rgb8_batch_into_output(
     output: &crate::MetalBatchOutputBuffer,
 ) -> Result<Vec<Result<Surface, Error>>, Error> {
     let dimensions = output.dimensions();
-    let (indices, surfaces) = decode_tiles(runtime, requests, dimensions)?;
     let tile_len = (dimensions.0 as usize)
         .checked_mul(dimensions.1 as usize)
         .and_then(|pixels| pixels.checked_mul(PixelFormat::Rgb8.bytes_per_pixel()))
         .ok_or_else(|| super::plan::invariant("batch tile size overflowed"))?;
+    // Reject an output with fewer slots than tiles before decoding anything,
+    // with the error the fast-packet batch kernels report for it.
+    if output.tile_capacity() < requests.len() {
+        return Err(j2k_core::BufferError::OutputTooSmall {
+            required: output
+                .tile_stride_bytes()
+                .checked_mul(requests.len())
+                .ok_or(j2k_core::BufferError::SizeOverflow {
+                    what: "JPEG Metal batch output bytes",
+                })?,
+            have: output.byte_len(),
+        }
+        .into());
+    }
+    let (indices, surfaces) = decode_tiles(runtime, requests, dimensions)?;
     let copied = copy_grouped_surfaces_to_output(
         runtime,
         output,

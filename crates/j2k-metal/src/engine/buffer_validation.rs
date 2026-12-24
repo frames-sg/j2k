@@ -135,9 +135,13 @@ pub(crate) fn copy_interleaved_padded_to_shared_buffer(
             message: "J2K Metal input tile cannot be larger than encoded tile".to_string(),
         });
     }
-    let src_stride = u32::try_from(copy.src_pitch_bytes).map_err(|_| Error::MetalKernel {
-        message: "J2K Metal input tile pitch exceeds u32".to_string(),
-    })?;
+    let src_row_bytes = (copy.src_width as usize)
+        .checked_mul(copy.bytes_per_pixel)
+        .ok_or_else(|| Error::MetalKernel {
+            message: "J2K Metal input tile row size overflow".to_string(),
+        })?;
+    let src_stride =
+        super::j2k_u32_source_row_stride(copy.src_pitch_bytes, copy.src_height, src_row_bytes)?;
     let dst_stride_usize = (copy.dst_width as usize)
         .checked_mul(copy.bytes_per_pixel)
         .ok_or_else(|| Error::MetalKernel {

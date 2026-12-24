@@ -12,6 +12,7 @@ use crate::j2c::build::{DecompositionLevelRecord, SubBandKind, SubBandRecord};
 use crate::j2c::codestream::Transformation;
 use crate::j2c::decode::{DecodeAllocationBudget, TileRecords};
 use crate::j2c::tag_tree::TagTree;
+use crate::j2c::work::StructureWork;
 use crate::tiles::Rect;
 use alloc::vec::Vec;
 use core::mem::size_of;
@@ -705,7 +706,7 @@ fn region_decode_scratch_preserves_the_allocation_boundary() {
             0,
         )
         .expect("parse tile");
-        crate::j2c::progression::PacketPlan::new(&tiles[0], 0)
+        crate::j2c::progression::PacketPlan::new(&tiles[0], 0, &StructureWork::default())
             .expect("packet order")
             .owned_bytes()
     };

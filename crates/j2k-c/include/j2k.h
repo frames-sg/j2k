@@ -140,7 +140,7 @@ typedef struct j2k_error {
 typedef struct j2k_open_options {
     j2k_header header;
     uint64_t max_input_bytes;  /* 0 = 512 MiB; checked before input is copied. */
-    uint64_t max_output_bytes; /* 0 = 512 MiB; includes inter-row padding. */
+    uint64_t max_output_bytes; /* 0 = 512 MiB; includes inter-row padding. Bounds a streamed row. */
     uint32_t workers;          /* 0 = shared codec pool; 1-64 = own pool of that many threads. */
     uint32_t flags;            /* J2K_OPEN_*; other bits must be zero. */
 } j2k_open_options;
@@ -387,7 +387,10 @@ J2K_API j2k_status j2k_decoder_open(
     const uint8_t *input, size_t input_len, const j2k_open_options *options,
     j2k_decoder **out, j2k_error *error);
 
-/* Releases a handle and sets *decoder to NULL; closing a NULL handle succeeds. */
+/* Releases a handle and sets *decoder to NULL; closing a NULL handle succeeds.
+ * Closing a decoder from inside one of its own row callbacks is refused with
+ * J2K_INVALID_ARGUMENT, leaving *decoder and the decode unchanged; close it
+ * after j2k_decoder_decode_rows returns. */
 J2K_API j2k_status j2k_decoder_close(
     j2k_decoder **decoder, j2k_error *error);
 
@@ -458,19 +461,25 @@ J2K_API j2k_status j2k_decoder_decode_into(
 /* The layout j2k_decoder_decode_rows delivers: the full image at full
  * resolution, in the native samples j2k_decoder_output_info would report for
  * it. options must be NULL or select the full image at reduction 0. No
- * whole-image output limit applies. 8-bit unsigned and 9- to 16-bit samples
- * only; other precisions return J2K_UNSUPPORTED (use decode_into). */
+ * whole-image output limit applies, but a row (row_bytes) larger than
+ * max_output_bytes returns J2K_RESOURCE_LIMIT. 8-bit unsigned and 9- to
+ * 16-bit samples only; other precisions return J2K_UNSUPPORTED (use
+ * decode_into). */
 J2K_API j2k_status j2k_decoder_row_info(
     j2k_decoder *decoder, const j2k_decode_options *options,
     j2k_output_info *out, j2k_error *error);
 
 /* Decodes the full image and calls callback with each row, in order and once
- * each, holding at most max_rows_per_stripe decoded rows (0 = 64). The callback
- * runs on the calling thread or, for a decoder with its own threads, on one of
- * them while this call blocks; it is never called concurrently and must not
- * call back into this decoder. A nonzero return stops the decode with
- * J2K_STOPPED; rows already delivered stay delivered. On success out (may be
- * NULL) receives the j2k_decoder_row_info layout with warnings. */
+ * each, holding at most max_rows_per_stripe decoded rows (0 = 64), and fewer
+ * when that many would exceed max_output_bytes. A row larger than
+ * max_output_bytes returns J2K_RESOURCE_LIMIT before any row is allocated or
+ * delivered. The callback runs on the calling thread or, for a decoder with
+ * its own threads, on one of them while this call blocks; it is never called
+ * concurrently and must not call back into this decoder: such a call,
+ * including j2k_decoder_close, returns J2K_INVALID_ARGUMENT without effect.
+ * A nonzero return stops the decode with J2K_STOPPED; rows already delivered
+ * stay delivered. On success out (may be NULL) receives the
+ * j2k_decoder_row_info layout with warnings. */
 J2K_API j2k_status j2k_decoder_decode_rows(
     j2k_decoder *decoder, const j2k_decode_options *options,
     uint32_t max_rows_per_stripe, j2k_row_callback callback, void *user_data,

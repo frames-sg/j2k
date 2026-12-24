@@ -188,6 +188,7 @@ struct CachedOperation {
     roi: Rect,
     reduction_levels: u8,
     preparation: Arc<CpuOperationPreparation>,
+    execution: CpuExecution,
 }
 
 pub(super) struct CpuOperationCache {
@@ -219,7 +220,7 @@ impl CpuOperationCache {
         options: BatchDecodeOptions,
         worker: &mut crate::batch::worker::BatchWorker,
         live_bytes: usize,
-    ) -> Result<Arc<CpuOperationPreparation>, BatchItemError> {
+    ) -> Result<(Arc<CpuOperationPreparation>, CpuExecution), BatchItemError> {
         if let Some(control) = request.control {
             control.check_cancelled().map_err(preparation_error)?;
         }
@@ -231,7 +232,7 @@ impl CpuOperationCache {
                 && entry.reduction_levels == request.reduction_levels
             {
                 self.stats.hits = self.stats.hits.saturating_add(1);
-                return Ok(Arc::clone(&entry.preparation));
+                return Ok((Arc::clone(&entry.preparation), entry.execution));
             }
         }
         self.clear();
@@ -253,6 +254,16 @@ impl CpuOperationCache {
             .to_native()
             .beside_retained_bytes(owners)
             .map_err(|error| preparation_error(control.native_error(error)))?;
+        let execution = choose_cpu_execution(
+            &preparation.codec_plan,
+            &preparation.info,
+            preparation.region_streams_rows,
+            options.planned_decode_bound(j2k_native::DEFAULT_MAX_DECODE_BYTES),
+            request.control.is_none(),
+        );
+        if let Some(error) = super::prepare::cpu_preflight_error(execution, &preparation.info) {
+            return Err(error);
+        }
         let preparation = Arc::new(preparation);
         // A controlled miss needs only ephemeral native geometry. Do not cache
         // its deliberately unbuilt offset plan as a reusable capability fact.
@@ -263,9 +274,10 @@ impl CpuOperationCache {
                 roi: request.roi,
                 reduction_levels: request.reduction_levels,
                 preparation: Arc::clone(&preparation),
+                execution,
             });
         }
-        Ok(preparation)
+        Ok((preparation, execution))
     }
 }
 
@@ -437,7 +449,7 @@ impl CpuBatchDecoder {
             let plan = self
                 .operation_cache
                 .prepare(operation, self.options, &mut workers[0], 0)
-                .map(|preparation| PreparedOperationPlan {
+                .map(|(preparation, _)| PreparedOperationPlan {
                     info: preparation.info.clone(),
                     output_rect: preparation.output_rect,
                     used_lenient_metadata_recovery: preparation.used_lenient_metadata_recovery,
@@ -545,8 +557,8 @@ impl CpuBatchDecoder {
             let result =
                 self.operation_cache
                     .prepare(operation, self.options, &mut workers[0], live_bytes);
-            let preparation = match result {
-                Ok(preparation) => preparation,
+            let (preparation, execution) = match result {
+                Ok(prepared) => prepared,
                 Err(source) => {
                     errors.push(IndexedBatchError { index, source });
                     continue;
@@ -566,19 +578,6 @@ impl CpuBatchDecoder {
                     },
                 )?;
                 live_plans.push(Arc::clone(&preparation));
-            }
-            let execution = choose_cpu_execution(
-                &preparation.codec_plan,
-                &preparation.info,
-                preparation.region_streams_rows,
-                self.options
-                    .planned_decode_bound(j2k_native::DEFAULT_MAX_DECODE_BYTES),
-                operation.control.is_none(),
-            );
-            if let Some(source) = super::prepare::cpu_preflight_error(execution, &preparation.info)
-            {
-                errors.push(IndexedBatchError { index, source });
-                continue;
             }
             let image = CpuPreparedImage {
                 source: Arc::clone(&operation.image.inner),

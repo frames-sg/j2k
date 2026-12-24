@@ -2,7 +2,10 @@
 
 use std::sync::{Arc, OnceLock};
 
-use objc2::{rc::Retained, runtime::ProtocolObject};
+use objc2::{
+    rc::{autoreleasepool, Retained},
+    runtime::ProtocolObject,
+};
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandQueue,
     MTLComputeCommandEncoder, MTLCreateSystemDefaultDevice, MTLDevice, MTLEvent, MTLSharedEvent,
@@ -114,6 +117,13 @@ pub fn checked_command_queue(
 
 /// Create a command buffer and reject a null Objective-C result.
 ///
+/// The returned handle is the command buffer's only owner: dropping it
+/// without committing releases the buffer and the slot it holds in the
+/// queue. Metal hands the buffer out autoreleased, and a queue stops
+/// handing out command buffers while 64 uncommitted ones are alive, so this
+/// drains the creating autorelease pool before returning. Callers need no
+/// pool of their own for a rejected submission to give its slot back.
+///
 /// # Errors
 ///
 /// Returns a typed construction error when Objective-C dispatch fails or Metal
@@ -122,13 +132,18 @@ pub fn checked_command_buffer(
     queue: &ProtocolObject<dyn MTLCommandQueue>,
 ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>, MetalSupportError> {
     // `commandBuffer` is the retaining variant. objc2 retains the autoreleased
-    // result before returning it, so it remains valid after a pool drains.
-    queue
-        .commandBuffer()
-        .ok_or(MetalSupportError::CommandBufferUnavailable)
+    // result before returning it, so it remains valid after the pool drains.
+    // Without the pool, a build where the autoreleased-return handoff is not
+    // elided leaves a second reference in the thread's pool, and a thread
+    // that never drains one keeps every dropped command buffer alive.
+    autoreleasepool(|_| queue.commandBuffer()).ok_or(MetalSupportError::CommandBufferUnavailable)
 }
 
 /// Create a compute command encoder and reject a null Objective-C result.
+///
+/// The returned handle is the encoder's only owner, as for
+/// [`checked_command_buffer`]: an encoder retains its command buffer, so an
+/// autoreleased reference would keep a dropped command buffer alive.
 ///
 /// # Errors
 ///
@@ -137,14 +152,17 @@ pub fn checked_command_buffer(
 pub fn checked_compute_command_encoder(
     command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
 ) -> Result<Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>, MetalSupportError> {
-    command_buffer
-        .computeCommandEncoder()
-        .ok_or(MetalSupportError::CommandEncoderUnavailable {
+    autoreleasepool(|_| command_buffer.computeCommandEncoder()).ok_or(
+        MetalSupportError::CommandEncoderUnavailable {
             kind: MetalCommandEncoderKind::Compute,
-        })
+        },
+    )
 }
 
 /// Create a blit command encoder and reject a null Objective-C result.
+///
+/// The returned handle is the encoder's only owner, as for
+/// [`checked_compute_command_encoder`].
 ///
 /// # Errors
 ///
@@ -153,11 +171,11 @@ pub fn checked_compute_command_encoder(
 pub fn checked_blit_command_encoder(
     command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
 ) -> Result<Retained<ProtocolObject<dyn MTLBlitCommandEncoder>>, MetalSupportError> {
-    command_buffer
-        .blitCommandEncoder()
-        .ok_or(MetalSupportError::CommandEncoderUnavailable {
+    autoreleasepool(|_| command_buffer.blitCommandEncoder()).ok_or(
+        MetalSupportError::CommandEncoderUnavailable {
             kind: MetalCommandEncoderKind::Blit,
-        })
+        },
+    )
 }
 
 /// Create a single-device event and reject a nil Objective-C result.

@@ -7,6 +7,7 @@ use super::codestream::{
     markers, ComponentParameters, MainHeader, ProgressionChange, ProgressionOrder,
 };
 use crate::error::{DecodeError, DecodingError, MarkerError, Result, TileError, ValidationError};
+use crate::measures::SizeExponents;
 use crate::reader::BitCursor;
 use crate::tiles::{
     self, CellSize, CodeBlockGrid, Component, GeometryError, Orientation, Rect, Resolution,
@@ -192,9 +193,40 @@ impl TilePartPackets<'_> {
             Self::PackedHeaders(part) => part.headers.iter().map(len).sum(),
         }
     }
+
+    /// Bytes of packet data in this tile-part, headers included.
+    pub(crate) fn packet_bytes(&self) -> usize {
+        let bodies = match self {
+            Self::InlineHeaders(_) => 0,
+            Self::PackedHeaders(part) => part.bodies.remaining_bytes().map_or(0, <[u8]>::len),
+        };
+        self.packet_header_bytes().saturating_add(bodies)
+    }
 }
 
 impl TileToDecode<'_> {
+    /// Give a tile without packet data one layer and the largest precincts
+    /// and code-blocks. All its coefficients are zero however it is divided,
+    /// and a header can divide it into millions of empty blocks.
+    fn merge_blocks_without_packets(&mut self) {
+        let has_packets = self.tile_parts.iter().any(|part| {
+            part.packet_bytes() != 0 || part.skippable_packet_count().unwrap_or(0) != 0
+        });
+        if has_packets {
+            return;
+        }
+        self.layer_count = 1;
+        self.progression_changes.clear();
+        for component in &mut self.components {
+            let parameters = &mut component.coding.parameters;
+            parameters.precinct_exponents.fill((15, 15));
+            parameters.code_block_exponents = SizeExponents {
+                width: 6,
+                height: 6,
+            };
+        }
+    }
+
     /// Tile `idx`, counted row by row, or `None` if the image has no such tile.
     fn new(idx: u32, main_header: &MainHeader<'_>) -> Option<Self> {
         let size = &main_header.grid;
@@ -339,6 +371,11 @@ pub(crate) fn parse<'a>(
         if main_header.damage_is_error && reader.take_marker()? != markers::EOC {
             return Err(MarkerError::Expected("EOC").into());
         }
+    }
+
+    for tile in &mut tiles {
+        reader.check_stop_flag()?;
+        tile.merge_blocks_without_packets();
     }
 
     reader.check_stop_flag()?;
@@ -501,7 +538,6 @@ impl From<GeometryError> for DecodeError {
 
 #[cfg(test)]
 mod tests {
-    use crate::measures::SizeExponents;
     use alloc::vec;
 
     use super::*;

@@ -80,9 +80,11 @@ pub(in crate::engine) use self::component_plane::{
     final_identity_stored_level, upload_cpu_decoded_coefficients, DecodedFirstGroup,
     DirectComponentPlaneRequest, FinalLevelInputs,
 };
+use self::destination::FailedDecodeScrub;
 pub(crate) use self::destination::{
-    submit_completed_direct_destination, submit_prepared_direct_grayscale_plan_batch_into_group,
-    DirectDestinationConsumerOrdering, SubmittedDirectDestination,
+    clear_destination, fail_destination_closed, submit_completed_direct_destination,
+    submit_prepared_direct_grayscale_plan_batch_into_group, DirectDestinationConsumerOrdering,
+    SubmittedDirectDestination,
 };
 pub(crate) use self::grayscale_batch::{
     execute_prepared_direct_grayscale_plan_batch, execute_repeated_prepared_direct_grayscale_plan,
@@ -240,6 +242,11 @@ fn record_held_bytes_for_test(
 /// [`execute_prepared_direct_grayscale_plan`], storing into `destination`
 /// with the same format conversion instead of a new surface. Returns once
 /// the GPU work has completed.
+///
+/// An error returned before the command buffer is committed leaves the
+/// destination untouched. One returned after leaves its pixels zeroed: the
+/// store has already run by the time the Tier-1 statuses are read, over
+/// pooled scratch that a failed code block did not overwrite.
 #[cfg(target_os = "macos")]
 pub(crate) fn execute_prepared_direct_grayscale_plan_into(
     plan: &PreparedDirectGrayscalePlan,
@@ -248,6 +255,7 @@ pub(crate) fn execute_prepared_direct_grayscale_plan_into(
 ) -> Result<(), Error> {
     ensure_direct_grayscale_plan_supports_runtime(plan)?;
     with_runtime(|runtime| {
+        let scrub = FailedDecodeScrub::new(destination)?;
         let DirectExecutionMetadata {
             mut retained_buffers,
             mut status_checks,
@@ -286,7 +294,10 @@ pub(crate) fn execute_prepared_direct_grayscale_plan_into(
         );
         drop(retained_buffers);
         let scratch_retirement = recycle_scratch_buffers(runtime, scratch_buffers);
-        completion.and(status_retirement).and(scratch_retirement)
+        scrub.fail_closed(
+            runtime,
+            completion.and(status_retirement).and(scratch_retirement),
+        )
     })
 }
 

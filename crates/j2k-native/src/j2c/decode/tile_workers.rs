@@ -32,6 +32,7 @@ use super::{
     TileWorkspace, WantedOutput, WorkspaceBytes,
 };
 use crate::j2c::roi::tile_intersects_output_region;
+use crate::j2c::work::StructureWork;
 use crate::j2c::DecodedComponentPlane;
 use crate::math::PaddedSamples;
 use crate::measures::SampleFormat;
@@ -64,15 +65,23 @@ pub(super) fn decode(
     retained_decode_baseline: usize,
     row_sink: &mut Option<&mut dyn ComponentRowSink>,
 ) -> bool {
+    let work = &StructureWork::for_decode(main_header, tiles);
     let decoded = match row_sink.as_deref_mut() {
         Some(sink) if workspace.stream_rows => decode_region_tiles(
             main_header,
             tiles,
             workspace,
             retained_decode_baseline,
+            work,
             sink,
         ),
-        _ => decode_tiles(main_header, tiles, workspace, retained_decode_baseline),
+        _ => decode_tiles(
+            main_header,
+            tiles,
+            workspace,
+            retained_decode_baseline,
+            work,
+        ),
     };
     decoded.is_some()
 }
@@ -85,6 +94,7 @@ fn decode_tiles(
     tiles: &[TileToDecode<'_>],
     workspace: &mut TileWorkspace,
     retained_decode_baseline: usize,
+    work: &StructureWork,
 ) -> Option<()> {
     let threads = rayon::current_num_threads();
     let width = main_header.grid.output_size().width as usize;
@@ -140,7 +150,7 @@ fn decode_tiles(
                 round_irreversible_output,
                 ..TileWorkspace::default()
             };
-            let mut records = TileRecords::default();
+            let mut records = TileRecords::counted_in(work);
             while !failed.load(Ordering::Relaxed) {
                 let Some((mut job, unclaimed)) = queue
                     .lock()
@@ -426,6 +436,7 @@ fn decode_region_tiles(
     tiles: &[TileToDecode<'_>],
     workspace: &mut TileWorkspace,
     retained_decode_baseline: usize,
+    work: &StructureWork,
     sink: &mut dyn ComponentRowSink,
 ) -> Option<()> {
     let threads = rayon::current_num_threads();
@@ -472,6 +483,7 @@ fn decode_region_tiles(
         jobs,
         workers,
         worker_baseline,
+        work,
     ) else {
         #[cfg(test)]
         {
@@ -515,6 +527,7 @@ fn run_region_workers(
     jobs: Vec<RegionJob<'_>>,
     workers: usize,
     worker_baseline: usize,
+    work: &StructureWork,
 ) -> Option<Totals> {
     let stop = Arc::new(AtomicBool::new(false));
     let control = workspace
@@ -534,7 +547,7 @@ fn run_region_workers(
         .with_max_len(1)
         .map(|_| {
             let decoded = region_worker_context(workspace, control.clone()).and_then(|mut ctx| {
-                let mut records = TileRecords::default();
+                let mut records = TileRecords::counted_in(work);
                 while let Some(mut job) = next_job() {
                     let tile = tiles.get(job.index)?;
                     // Each tile decodes on its worker's thread alone: the

@@ -267,3 +267,122 @@ fn panic_during_recovery_poisons_before_releasing_gate() {
         Err(CudaError::StatePoisoned { .. })
     ));
 }
+
+fn driver_failure(code: crate::driver::CuResult) -> CudaError {
+    CudaError::Driver {
+        operation: "cuMemAlloc_v2",
+        code,
+        name: String::new(),
+    }
+}
+
+const CUDA_ERROR_ILLEGAL_ADDRESS: crate::driver::CuResult = 700;
+
+#[test]
+fn allocation_out_of_memory_keeps_context_available() {
+    let lifecycle = ContextResourceLifecycle::new();
+    let completion_ran = AtomicBool::new(false);
+    let oversized = lifecycle.run_allocation(
+        || Ok(()),
+        || Err::<(), _>(driver_failure(crate::build_flags::CUDA_ERROR_OUT_OF_MEMORY)),
+        CudaError::is_recoverable_allocation_failure,
+        || {
+            completion_ran.store(true, Ordering::Relaxed);
+            Ok(())
+        },
+    );
+    assert!(matches!(
+        oversized,
+        Err(CudaError::Driver {
+            code: crate::build_flags::CUDA_ERROR_OUT_OF_MEMORY,
+            ..
+        })
+    ));
+    assert!(completion_ran.load(Ordering::Relaxed));
+    assert!(!lifecycle.is_poisoned());
+
+    let later = lifecycle.run_allocation(
+        || Ok(()),
+        || Ok(42u32),
+        CudaError::is_recoverable_allocation_failure,
+        || Ok(()),
+    );
+    assert_eq!(later.expect("allocation after recovered OOM"), 42);
+    assert!(lifecycle.ensure_available().is_ok());
+}
+
+#[test]
+fn allocation_out_of_memory_with_failed_completion_poisons() {
+    let lifecycle = ContextResourceLifecycle::new();
+    let result = lifecycle.run_allocation(
+        || Ok(()),
+        || Err::<(), _>(driver_failure(crate::build_flags::CUDA_ERROR_OUT_OF_MEMORY)),
+        CudaError::is_recoverable_allocation_failure,
+        || Err(failure("cuCtxSynchronize failed")),
+    );
+    assert!(matches!(result, Err(CudaError::CompletionFailed { .. })));
+    assert!(lifecycle.is_poisoned());
+}
+
+#[test]
+fn allocation_sticky_or_invariant_failure_still_quarantines() {
+    for error in [
+        driver_failure(CUDA_ERROR_ILLEGAL_ADDRESS),
+        CudaError::InternalInvariant {
+            what: "CUDA returned null for a nonzero device allocation",
+        },
+    ] {
+        let lifecycle = ContextResourceLifecycle::new();
+        let result = lifecycle.run_allocation(
+            || Ok(()),
+            || Err::<(), _>(error),
+            CudaError::is_recoverable_allocation_failure,
+            || Ok(()),
+        );
+        assert!(result.is_err());
+        assert!(lifecycle.is_poisoned());
+        assert!(matches!(
+            lifecycle.ensure_available(),
+            Err(CudaError::StatePoisoned { .. })
+        ));
+    }
+}
+
+#[test]
+fn allocation_quarantine_is_published_before_blocking_completion() {
+    let lifecycle = Arc::new(ContextResourceLifecycle::new());
+    let worker_lifecycle = lifecycle.clone();
+    let (completion_entered_tx, completion_entered_rx) = std::sync::mpsc::channel();
+    let (release_completion_tx, release_completion_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        worker_lifecycle.run_allocation(
+            || Ok(()),
+            || Err::<(), _>(driver_failure(CUDA_ERROR_ILLEGAL_ADDRESS)),
+            CudaError::is_recoverable_allocation_failure,
+            || {
+                completion_entered_tx
+                    .send(())
+                    .expect("announce blocked completion");
+                release_completion_rx
+                    .recv()
+                    .expect("release blocked completion");
+                Ok(())
+            },
+        )
+    });
+
+    completion_entered_rx
+        .recv()
+        .expect("allocation recovery entered");
+    assert!(lifecycle.is_poisoned());
+    release_completion_tx
+        .send(())
+        .expect("release allocation recovery");
+    assert!(matches!(
+        worker.join().expect("join allocation operation"),
+        Err(CudaError::Driver {
+            code: CUDA_ERROR_ILLEGAL_ADDRESS,
+            ..
+        })
+    ));
+}

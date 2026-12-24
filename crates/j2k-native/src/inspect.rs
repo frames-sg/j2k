@@ -670,7 +670,7 @@ fn unexpected_marker_error(marker: u8, offset: usize) -> J2kCodestreamHeaderErro
 fn siz_error(error: DecodeError) -> &'static str {
     match error {
         DecodeError::Validation(ValidationError::InvalidDimensions) => {
-            "image or tile geometry is outside the reference grid"
+            "image or tile geometry is outside the reference grid, or the image has no samples"
         }
         DecodeError::Tile(TileError::InvalidOffsets) => {
             "tile origin is inconsistent with the image origin"

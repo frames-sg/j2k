@@ -37,7 +37,7 @@ pub(super) fn size_marker(
 
     let (area, (tile_width, tile_height)) = (siz.image_area(), siz.tile_size());
     let first_tile = siz.tile_origin();
-    Ok(ImageAndTileGrid {
+    let grid = ImageAndTileGrid {
         capabilities: siz.capabilities(),
         reference_grid: Dimensions {
             width: area.x1,
@@ -61,7 +61,13 @@ pub(super) fn size_marker(
             columns: 1,
             rows: 1,
         },
-    })
+    };
+    // When all components share one separation, the image is their grid. It
+    // has no samples if the image area holds no multiple of the separation.
+    if grid.checked_output_size()?.is_empty() {
+        return Err(ValidationError::InvalidDimensions.into());
+    }
+    Ok(grid)
 }
 
 /// The sample separation (`XRsiz`, `YRsiz`) that all components have, or 1 if

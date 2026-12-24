@@ -68,16 +68,9 @@ impl ContextResourceLifecycle {
     ) -> Result<T, CudaError> {
         self.run_gated(set_current, |lifecycle| match operation() {
             Ok(value) => Ok(value),
-            Err(primary_error) => match establish_completion() {
-                Ok(()) => Err(primary_error),
-                Err(completion_error) => {
-                    lifecycle.mark_poisoned();
-                    Err(select_uncertain_completion_error(
-                        primary_error,
-                        Some(completion_error),
-                    ))
-                }
-            },
+            Err(primary_error) => {
+                Err(lifecycle.recover_after_failure(primary_error, establish_completion))
+            }
         })
     }
 
@@ -104,20 +97,65 @@ impl ContextResourceLifecycle {
         self.run_gated(set_current, |lifecycle| match operation() {
             Ok(value) => Ok(value),
             Err(primary_error) => {
-                // Stateful failures quarantine immediately. Pool operations
-                // consult this atomic state without taking the lifecycle gate,
-                // so publishing after a blocking sync would leave a reuse race.
-                lifecycle.mark_poisoned();
-                let completion_result = establish_completion();
-                match completion_result {
-                    Ok(()) => Err(primary_error),
-                    Err(completion_error) => Err(select_uncertain_completion_error(
-                        primary_error,
-                        Some(completion_error),
-                    )),
-                }
+                Err(lifecycle.quarantine_after_failure(primary_error, establish_completion))
             }
         })
+    }
+
+    /// Run a resource-creating driver call, such as a device allocation.
+    ///
+    /// A failure that `is_recoverable_failure` classifies as created-nothing
+    /// (for example allocation out-of-memory) is handled like
+    /// [`Self::run_recoverable`]: completion is re-established and the
+    /// context stays usable unless that completion fails. Every other
+    /// failure quarantines the context exactly like [`Self::run_stateful`].
+    pub(crate) fn run_allocation<T>(
+        &self,
+        set_current: impl FnOnce() -> Result<(), CudaError>,
+        operation: impl FnOnce() -> Result<T, CudaError>,
+        is_recoverable_failure: impl FnOnce(&CudaError) -> bool,
+        establish_completion: impl FnOnce() -> Result<(), CudaError>,
+    ) -> Result<T, CudaError> {
+        self.run_gated(set_current, |lifecycle| match operation() {
+            Ok(value) => Ok(value),
+            Err(primary_error) if is_recoverable_failure(&primary_error) => {
+                Err(lifecycle.recover_after_failure(primary_error, establish_completion))
+            }
+            Err(primary_error) => {
+                Err(lifecycle.quarantine_after_failure(primary_error, establish_completion))
+            }
+        })
+    }
+
+    fn recover_after_failure(
+        &self,
+        primary_error: CudaError,
+        establish_completion: impl FnOnce() -> Result<(), CudaError>,
+    ) -> CudaError {
+        match establish_completion() {
+            Ok(()) => primary_error,
+            Err(completion_error) => {
+                self.mark_poisoned();
+                select_uncertain_completion_error(primary_error, Some(completion_error))
+            }
+        }
+    }
+
+    fn quarantine_after_failure(
+        &self,
+        primary_error: CudaError,
+        establish_completion: impl FnOnce() -> Result<(), CudaError>,
+    ) -> CudaError {
+        // Stateful failures quarantine immediately. Pool operations consult
+        // this atomic state without taking the lifecycle gate, so publishing
+        // after a blocking sync would leave a reuse race.
+        self.mark_poisoned();
+        match establish_completion() {
+            Ok(()) => primary_error,
+            Err(completion_error) => {
+                select_uncertain_completion_error(primary_error, Some(completion_error))
+            }
+        }
     }
 
     fn run_gated<T>(

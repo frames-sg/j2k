@@ -34,6 +34,29 @@ from synthetic samples, so they carry no third-party content:
 
 Without them, random input rarely parses as a codestream at all.
 
+Three more valid seeds were encoded by OpenJPEG 2.5 (`opj_compress`) from
+synthetic 16×16 samples, for features the `j2k-native` encoder does not write:
+
+| Seed | Image | Feature |
+| --- | --- | --- |
+| `openjpeg_ycc420_16x16.j2c` | 3 × 8-bit | components 2 and 3 subsampled 2×2 |
+| `openjpeg_rgb8_16x16_poc.j2c` | 3 × 8-bit, 3 levels, MCT | POC marker (LRCP then RPCL) |
+| `openjpeg_gray8_16x16.jp2` | 1 × 8-bit, 2 levels | JP2 file |
+
+The others are written by hand and declare much more than they hold. They took
+seconds to minutes to decode, or crashed the decoder:
+
+| Seed | Bytes | What it declares |
+| --- | --- | --- |
+| `uniform_subsampling_2x2_16x16.j2c` | 92 | one component subsampled 2×2 |
+| `uniform_subsampling_zero_sample_grid.j2c` | 89 | an image without pixels |
+| `uniform_subsampling_255_65280.j2c` | 92 | one component subsampled 255×255 |
+| `uniform_subsampling_255_261120.j2c` | 92 | the same on a larger grid |
+| `empty_tiles_1024_thumbnail.j2c` | 130 | 1,024 tiles without data, each with about 700,000 precincts |
+| `poc_1000_entries_2000_components.j2c` | 15,211 | one pixel, 2,000 components and 1,000 progression changes |
+
+`j2k` uses the same seeds for `decode_fuzz` and `region_scaled_fuzz`.
+
 `../fixtures/large_geometry/` has more long images, encoded independently.
 Add that directory as a read-only seed corpus for large-coordinate runs: its
 codestreams exercise region decoding even though their whole-image area is

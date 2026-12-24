@@ -8,6 +8,7 @@ mod banded_tier1;
 mod classic_passes;
 mod component_layout;
 mod fused_last_level;
+mod hostile_headers;
 mod ht_refinement;
 mod idwt_into_channels;
 mod idwt_window_storage;

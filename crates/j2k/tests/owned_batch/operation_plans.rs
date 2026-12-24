@@ -11,7 +11,9 @@ use j2k::{
     NativeSampleType, PixelFormat, PreparedImageOperation, Rect,
 };
 
-use super::fixtures::htj2k_native_fixture_with_levels;
+use j2k_test_support::{rgba::wrap_rgba_jp2, Htj2kRgbaAlpha};
+
+use super::fixtures::{four_component_fixture, htj2k_native_fixture_with_levels};
 
 const SIZE: (u32, u32) = (65, 49);
 
@@ -322,5 +324,64 @@ fn signed_narrow_sources_keep_their_values_in_sixteen_bit_output() {
                 .unwrap();
             assert_eq!(signed_values(&region), batch, "{label}");
         }
+    }
+}
+
+#[test]
+fn rejected_operation_plans_neither_stay_cached_nor_consume_siblings_working_limits() {
+    let rgba: Arc<[u8]> = wrap_rgba_jp2(&four_component_fixture(), Htj2kRgbaAlpha::Straight).into();
+    let gray = fixture(1, 8, false);
+    let prepared = prepare_batch(
+        vec![
+            EncodedImage::operation_source(rgba),
+            EncodedImage::operation_source(gray),
+        ],
+        BatchDecodeOptions::default(),
+    )
+    .unwrap();
+    assert!(prepared.errors().is_empty(), "{:?}", prepared.errors());
+    let rgba = &prepared.groups()[0].images()[0];
+    let gray = &prepared.groups()[1].images()[0];
+    let rgba_operation = PreparedImageOperation::new(rgba, Rect::full((4, 4)), 0);
+    let gray_operation = PreparedImageOperation::new(gray, Rect::full(SIZE), 0);
+    let mut options = BatchDecodeOptions::default();
+    options.max_working_memory_bytes = NonZeroUsize::new(1);
+
+    let limit = (1..=256)
+        .map(|kib| kib * 1024)
+        .find(|&limit| {
+            let mut control = J2kDecodeControl::default();
+            control.max_working_memory_bytes = NonZeroUsize::new(limit);
+            CpuBatchDecoder::new(options)
+                .decode_operations(&[gray_operation.with_control(&control)])
+                .unwrap()
+                .errors()
+                .is_empty()
+        })
+        .expect("a small controlled Gray8 operation must fit");
+    let mut control = J2kDecodeControl::default();
+    control.max_working_memory_bytes = NonZeroUsize::new(limit);
+    let gray_operation = gray_operation.with_control(&control);
+    for (operations, failed, succeeded) in [
+        ([gray_operation, rgba_operation], 1, 0),
+        ([rgba_operation, gray_operation], 0, 1),
+    ] {
+        let mut session = CpuBatchDecoder::new(options);
+        let plans = session.plan_operations(&operations).unwrap();
+        let decoded = session.decode_operations(&operations).unwrap();
+        let [error] = decoded.errors() else {
+            panic!(
+                "only the RGBA plan exceeds the session limit: {:?}",
+                decoded.errors()
+            );
+        };
+        assert_eq!(error.index, failed);
+        assert_eq!(decoded.groups()[0].source_indices(), [succeeded]);
+        assert_eq!(session.operation_cache_retained_bytes(), 0);
+        assert_eq!(
+            plans[failed].as_ref().unwrap_err().to_string(),
+            error.source.to_string()
+        );
+        assert!(plans[succeeded].is_ok());
     }
 }

@@ -414,6 +414,7 @@ impl MetalBatchDecoder {
         destination
             .validate_device(self.backend_session().device())
             .and_then(|()| destination.validate_image(dimensions, pixel_format))
+            .and_then(|()| destination.layout().validate_u32_sample_indices())
             .map_err(|source| {
                 crate::error::metal_kernel_support_error(
                     "J2K Metal external decode destination validation failed",

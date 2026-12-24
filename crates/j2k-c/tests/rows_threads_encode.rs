@@ -403,6 +403,91 @@ fn a_callback_stops_the_decode_and_the_decoder_stays_usable() {
     assert_eq!(status, J2K_INVALID_ARGUMENT);
 }
 
+/// What a row callback that calls back into its own decoder observed.
+struct Reentry {
+    /// The caller's slot holding the decoder being streamed.
+    slot: *mut *mut J2kCDecoder,
+    rows: u32,
+    info: Option<(u32, String)>,
+    close: Option<(u32, String)>,
+    slot_after_close: *mut J2kCDecoder,
+}
+
+/// Breaks the contract on row 0: queries and then closes the decoder whose
+/// rows it receives, as a caller following a "close and recreate" diagnostic
+/// from inside the callback would.
+unsafe extern "C" fn reenter_row(user_data: *mut c_void, y: u32, _: *const u8, _: usize) -> i32 {
+    // SAFETY: The test passes its `Reentry`, used only through `user_data`.
+    let state = unsafe { &mut *user_data.cast::<Reentry>() };
+    state.rows += 1;
+    if y == 0 {
+        let mut error = J2kCError::default();
+        let mut info = J2kCImageInfo::default();
+        // SAFETY: The slot holds the live decoder this callback serves.
+        let status = unsafe { j2k_decoder_info(*state.slot, &raw mut info, &raw mut error) };
+        state.info = Some((status, message(&error)));
+        // SAFETY: The slot is valid and writable; the library refuses to
+        // release a decoder a call is using.
+        let status = unsafe { j2k_decoder_close(state.slot, &raw mut error) };
+        state.close = Some((status, message(&error)));
+        // SAFETY: The slot stays valid for the whole test.
+        state.slot_after_close = unsafe { *state.slot };
+    }
+    0
+}
+
+#[test]
+fn closing_a_decoder_inside_its_row_callback_is_refused_and_the_decode_completes() {
+    let encoded = image(16, 12, 1, 12, false, false);
+    for workers in [0, 2] {
+        let mut handle = Handle::open(&encoded, &options(workers, 0));
+        let expected = handle.decode_full();
+        let decoder = handle.0;
+        let mut state = Reentry {
+            slot: &raw mut handle.0,
+            rows: 0,
+            info: None,
+            close: None,
+            slot_after_close: ptr::null_mut(),
+        };
+        let mut error = J2kCError::default();
+        // SAFETY: The decoder is live; `state` and the slot it points at
+        // outlive the call, and the callback only uses them through `user_data`.
+        let status = unsafe {
+            j2k_decoder_decode_rows(
+                decoder,
+                ptr::null(),
+                4,
+                Some(reenter_row),
+                ptr::from_mut(&mut state).cast(),
+                ptr::null_mut(),
+                &raw mut error,
+            )
+        };
+        let case = format!("workers={workers}");
+        assert_eq!(status, J2K_OK, "{case}: {}", message(&error));
+        assert_eq!(state.rows, 12, "{case}: every row is still delivered");
+        let (info, text) = state.info.take().unwrap();
+        assert_eq!(info, J2K_INVALID_ARGUMENT, "{case}: {text}");
+        assert!(text.contains("in use"), "{case}: {text}");
+        let (close, text) = state.close.take().unwrap();
+        assert_eq!(close, J2K_INVALID_ARGUMENT, "{case}: {text}");
+        assert!(text.contains("in use"), "{case}: {text}");
+        assert_eq!(
+            state.slot_after_close, decoder,
+            "{case}: a refused close leaves the slot"
+        );
+        // The decoder is neither released nor poisoned by the refused calls.
+        assert_eq!(handle.0, decoder);
+        assert_eq!(handle.decode_full(), expected, "{case}");
+        let mut error = J2kCError::default();
+        // SAFETY: No call uses the decoder now; the slot is valid and writable.
+        let status = unsafe { j2k_decoder_close(&raw mut handle.0, &raw mut error) };
+        assert_eq!(status, J2K_OK, "{case}: {}", message(&error));
+        assert!(handle.0.is_null(), "{case}");
+    }
+}
+
 #[test]
 fn rows_stream_an_image_whose_whole_output_passes_the_output_limit() {
     let encoded = image(32, 24, 3, 16, false, true);
@@ -425,7 +510,7 @@ fn rows_stream_an_image_whose_whole_output_passes_the_output_limit() {
 }
 
 #[test]
-fn row_layout_probe_ignores_the_output_cap_without_admitting_cached_output() {
+fn row_layout_probe_ignores_the_whole_image_cap_without_admitting_cached_output() {
     for (channels, bits, signed, ht) in [
         (3, 8, false, true),
         (1, 12, false, false),
@@ -437,10 +522,11 @@ fn row_layout_probe_ignores_the_output_cap_without_admitting_cached_output() {
             .output_info(&J2kCDecodeOptions::default())
             .unwrap();
         let expected_bytes = unrestricted.decode_full();
+        // A limit of exactly one row: rows stream, the whole image does not.
         let handle = Handle::open(
             &encoded,
             &J2kCOpenOptions {
-                max_output_bytes: 1,
+                max_output_bytes: expected_info.row_bytes,
                 ..J2kCOpenOptions::default()
             },
         );
@@ -451,7 +537,7 @@ fn row_layout_probe_ignores_the_output_cap_without_admitting_cached_output() {
         assert_eq!(
             handle
                 .row_info()
-                .expect("row layout ignores packed output cap"),
+                .expect("row layout ignores the whole-image output cap"),
             expected_info
         );
         let run = handle.decode_rows(2, None);
@@ -459,6 +545,24 @@ fn row_layout_probe_ignores_the_output_cap_without_admitting_cached_output() {
         assert_eq!(run.out, expected_info);
         assert_eq!(run.state.ys, (0..9).collect::<Vec<_>>());
         assert_eq!(run.state.bytes, expected_bytes);
+        assert_eq!(
+            handle.output_info(&J2kCDecodeOptions::default()),
+            Err(J2K_RESOURCE_LIMIT),
+            "the row probe does not admit the whole image"
+        );
+
+        // Below one row, rows are refused before any decode, as is output.
+        let handle = Handle::open(
+            &encoded,
+            &J2kCOpenOptions {
+                max_output_bytes: 1,
+                ..J2kCOpenOptions::default()
+            },
+        );
+        assert_eq!(handle.row_info(), Err(J2K_RESOURCE_LIMIT));
+        let run = handle.decode_rows(2, None);
+        assert_eq!(run.status, J2K_RESOURCE_LIMIT, "{}", run.message);
+        assert_eq!(run.state.ys, [0_u32; 0], "no row is delivered");
 
         let probe = J2kCDecodeOptions {
             width: 1,
@@ -679,4 +783,43 @@ fn lossless_encode_rejects_bad_arguments_and_leaves_the_result_empty() {
     assert!(data.is_null() && length == 0);
     // SAFETY: Releasing null is a documented no-op.
     unsafe { j2k_buffer_free(ptr::null_mut(), 0) };
+}
+
+/// A reversible 5/3 codestream of one tile from `origin` to `extent` on the
+/// reference grid, with one 8-bit component sampled `sampling` x `sampling`,
+/// `levels` decomposition levels and empty packets, which decode to mid-grey.
+fn uniformly_sampled(extent: (u32, u32), origin: (u32, u32), sampling: u8, levels: u8) -> Vec<u8> {
+    let mut bytes = Vec::from([0xFF, 0x4F, 0xFF, 0x51, 0, 41, 0, 0]);
+    for value in [
+        extent.0, extent.1, origin.0, origin.1, extent.0, extent.1, 0, 0,
+    ] {
+        bytes.extend_from_slice(&value.to_be_bytes());
+    }
+    bytes.extend_from_slice(&[0, 1, 7, sampling, sampling]);
+    // COD: LRCP, one layer, no MCT, 16 x 16 code-blocks, reversible 5/3.
+    bytes.extend_from_slice(&[0xFF, 0x52, 0, 12, 0, 0, 0, 1, 0, levels, 2, 2, 0, 1]);
+    // QCD: no quantization, two guard bits, exponent 8 in every sub-band.
+    let bands = 1 + 3 * levels;
+    bytes.extend_from_slice(&[0xFF, 0x5C, 0, 3 + bands, 2 << 5]);
+    bytes.extend(std::iter::repeat_n(8 << 3, usize::from(bands)));
+    bytes.extend_from_slice(&[0xFF, 0x90, 0, 10, 0, 0, 0, 0, 0, 22, 0, 1, 0xFF, 0x93]);
+    bytes.extend_from_slice(&[0; 8]);
+    bytes.extend_from_slice(&[0xFF, 0xD9]);
+    bytes
+}
+
+/// The 89-byte image's area, `[1, 2) x [0, 2)`, holds no sample of its one
+/// component's 2 x 2 grid. Opening it is an input error, not a decoder whose
+/// first decode panics.
+#[test]
+fn an_image_without_samples_is_refused_at_open() {
+    let encoded = uniformly_sampled((2, 2), (1, 0), 2, 0);
+    assert_eq!(encoded.len(), 89);
+    for flags in [0, J2K_OPEN_LENIENT] {
+        let Err((status, text)) = Handle::try_open(&encoded, &options(0, flags)) else {
+            panic!("flags {flags}: an image without samples was opened");
+        };
+        assert_eq!(status, J2K_INVALID_INPUT, "flags {flags}: {text}");
+        assert!(text.contains("no samples"), "flags {flags}: {text}");
+    }
 }

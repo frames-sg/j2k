@@ -6,6 +6,7 @@ use super::super::super::DecodeSettings;
 use super::super::validation::skipped_levels_to_reach_target;
 use super::super::{ComponentParameters, ImageAndTileGrid};
 use crate::error::{DecodingError, Result, ValidationError};
+use crate::measures::GridDivisor;
 
 pub(super) fn apply_resolution_reduction(
     grid: &mut ImageAndTileGrid,
@@ -39,9 +40,19 @@ pub(super) fn apply_resolution_reduction(
             skipped_levels_to_reach_target(grid.checked_output_size()?.width, target_width);
         let height_levels =
             skipped_levels_to_reach_target(grid.checked_output_size()?.height, target_height);
-        width_levels
+        // The target is a hint, so it stops at the deepest level that still
+        // has samples.
+        let mut levels = width_levels
             .min(height_levels)
-            .min(max_skipped_resolution_levels)
+            .min(max_skipped_resolution_levels);
+        while levels > 0
+            && grid
+                .output_size_at(reduced_divisor(grid, levels)?)?
+                .is_empty()
+        {
+            levels -= 1;
+        }
+        levels
     } else {
         0
     };
@@ -50,22 +61,39 @@ pub(super) fn apply_resolution_reduction(
     Ok(skipped_resolution_levels)
 }
 
+/// Reduce `grid` by `levels` more resolution levels.
+///
+/// # Errors
+/// Returns `UnsupportedFeature` when the reduced image has no samples: a 1 x 1
+/// image at reference-grid offset (1, 1) has none at half resolution, and no
+/// output layout can hold an empty image.
 pub(crate) fn apply_reduction_to_size(grid: &mut ImageAndTileGrid, levels: u8) -> Result<()> {
-    let Some(resolution_shrink_factor) = 1_u32.checked_shl(u32::from(levels)) else {
+    let divisor = reduced_divisor(grid, levels)?;
+    if grid.output_size_at(divisor)?.is_empty() {
+        return Err(DecodingError::UnsupportedFeature(
+            "image has no samples at the requested reduction",
+        )
+        .into());
+    }
+    grid.resolution_divisor = divisor;
+    Ok(())
+}
+
+/// The resolution divisor of `grid` after `levels` more resolution levels.
+fn reduced_divisor(grid: &ImageAndTileGrid, levels: u8) -> Result<GridDivisor> {
+    let Some(factor) = 1_u32.checked_shl(u32::from(levels)) else {
         return Err(DecodingError::UnsupportedFeature(
             "requested reduction exceeds supported image geometry",
         )
         .into());
     };
-    grid.resolution_divisor.columns = grid
-        .resolution_divisor
-        .columns
-        .checked_mul(resolution_shrink_factor)
-        .ok_or(ValidationError::InvalidDimensions)?;
-    grid.resolution_divisor.rows = grid
-        .resolution_divisor
-        .rows
-        .checked_mul(resolution_shrink_factor)
-        .ok_or(ValidationError::InvalidDimensions)?;
-    grid.checked_output_size().map(|_| ())
+    let shrink = |divisor: u32| {
+        divisor
+            .checked_mul(factor)
+            .ok_or(ValidationError::InvalidDimensions)
+    };
+    Ok(GridDivisor {
+        columns: shrink(grid.resolution_divisor.columns)?,
+        rows: shrink(grid.resolution_divisor.rows)?,
+    })
 }

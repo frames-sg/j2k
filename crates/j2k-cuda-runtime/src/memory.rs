@@ -38,7 +38,7 @@ impl CudaContext {
                 len: bytes.len(),
             }
         } else {
-            self.inner.with_current_stateful_operation(|| {
+            self.inner.with_current_allocation_operation(|| {
                 // SAFETY: CUDA writes a device pointer for the requested byte
                 // size while this context's lifecycle gate is held.
                 self.inner.driver.check("cuMemAlloc_v2", unsafe {
@@ -82,7 +82,7 @@ impl CudaContext {
     pub fn allocate(&self, len: usize) -> Result<CudaDeviceBuffer, CudaError> {
         let mut ptr = 0;
         if len != 0 {
-            self.inner.with_current_stateful_operation(|| {
+            self.inner.with_current_allocation_operation(|| {
                 // SAFETY: CUDA writes a device pointer for the requested byte
                 // size while this context's lifecycle gate is held.
                 self.inner.driver.check("cuMemAlloc_v2", unsafe {

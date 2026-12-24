@@ -97,6 +97,21 @@ impl Limits {
             .flat_map(move |r| components.clone().map(move |component| (component, r)))
     }
 
+    /// At most how often a walk looks at a pair without giving a packet: LRCP
+    /// and RLCP once for each layer, the others once. One more time records
+    /// what has been sent.
+    pub(super) fn empty_steps(self, progression: Progression) -> u64 {
+        let resolutions = u64::from(self.resolution_end - self.resolution_start);
+        let components = u64::from(self.component_end - self.component_start);
+        let turns = match progression {
+            Progression::Lrcp | Progression::Rlcp => {
+                u64::from(self.layer_end - self.layer_start) + 1
+            }
+            Progression::Rpcl | Progression::Pcrl | Progression::Cprl => 2,
+        };
+        resolutions * components * turns
+    }
+
     /// The number of pairs that are merged at the same time: RPCL finishes one
     /// resolution level before the next, CPRL one component before the next.
     pub(super) fn cursors_needed(self, progression: Progression) -> usize {

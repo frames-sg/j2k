@@ -76,7 +76,12 @@ impl ImageAndTileGrid {
 
     /// Size of the output, or an error if a divisor is impossible.
     pub(crate) fn checked_output_size(&self) -> Result<Dimensions> {
-        let divisor = self.output_divisor()?;
+        self.output_size_at(self.resolution_divisor)
+    }
+
+    /// Size of the output if `resolution` were the resolution divisor.
+    pub(crate) fn output_size_at(&self, resolution: GridDivisor) -> Result<Dimensions> {
+        let divisor = self.divisor_at(resolution)?;
         // Both ends are divided and rounded up, so an image that starts at an
         // odd place can be a sample smaller than its size divided by itself.
         let across = |start: u32, end: u32, by: u32| end.div_ceil(by) - start.div_ceil(by);
@@ -97,11 +102,15 @@ impl ImageAndTileGrid {
     /// Shared separation times resolution divisor. An error if one of the
     /// products is 0 or overflows.
     pub(crate) fn output_divisor(&self) -> Result<GridDivisor> {
+        self.divisor_at(self.resolution_divisor)
+    }
+
+    fn divisor_at(&self, resolution: GridDivisor) -> Result<GridDivisor> {
         let product = |separation: u32, resolution: u32| match separation.checked_mul(resolution) {
             None | Some(0) => Err(ValidationError::InvalidDimensions),
             Some(product) => Ok(product),
         };
-        let (separation, resolution) = (self.shared_separation, self.resolution_divisor);
+        let separation = self.shared_separation;
         Ok(GridDivisor {
             columns: product(separation.columns, resolution.columns)?,
             rows: product(separation.rows, resolution.rows)?,

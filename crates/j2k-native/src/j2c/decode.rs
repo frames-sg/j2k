@@ -12,6 +12,7 @@ use super::ht_block_decode;
 use super::roi::{roi_required_output_margin, tile_intersects_output_region};
 use super::tag_tree::TagTreeNode;
 use super::tile::{ParsedTiles, ResolutionLevelView, TileComponentView, TileToDecode};
+use super::work::StructureWork;
 use super::{bitplane, build, idwt, mct, segment, tile, DecodedComponentPlane};
 use crate::error::{
     ColorError, DecodingError, DirectPlanUnsupportedReason, Result, TileError, ValidationError,
@@ -424,6 +425,7 @@ fn decode_parsed_tiles<'a>(
     let decoded_by_workers = false;
 
     tile_ctx.fused_last_level = None;
+    storage.structure_work = StructureWork::for_decode(main_header, tiles);
     for tile in tiles.iter().filter(|_| !decoded_by_workers) {
         tile_ctx.operation_control.check()?;
         log_message!(trace: "decoding tile {} at {:?}", tile.index, tile.area);

@@ -159,6 +159,8 @@ pub(crate) fn decode_hybrid_to_surface(
     roi: Rect,
     scale: Downscale,
 ) -> Result<Surface, Error> {
+    // Checked before the output is sized from the caller's rectangle.
+    crate::ensure_decodable_region(roi, decoder.info().dimensions)?;
     let scaled = roi.scaled_covering(scale);
     let dims = (scaled.w, scaled.h);
     let output = runtime.surface_output_buffer(output_bytes(dims, fmt)?)?;

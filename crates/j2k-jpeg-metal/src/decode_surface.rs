@@ -14,8 +14,27 @@ use crate::{
 };
 use j2k_core::{BackendKind, BackendRequest, Downscale, PixelFormat, Rect, SurfaceResidency};
 use j2k_jpeg::{
-    DecodeRequest as CpuDecodeRequest, Decoder as CpuDecoder, ScratchPool as CpuScratchPool,
+    DecodeRequest as CpuDecodeRequest, Decoder as CpuDecoder, JpegError,
+    ScratchPool as CpuScratchPool,
 };
+
+/// Reject a source rectangle that has no pixels or leaves the image, with the
+/// error the CPU decoder returns for the same request.
+///
+/// The Metal kernels write only the part of a region that lies inside the
+/// image, so an unchecked region would hand back whatever its output buffer
+/// held before. Every route validates the region before it plans a decode.
+pub(crate) fn ensure_decodable_region(roi: Rect, dimensions: (u32, u32)) -> Result<(), Error> {
+    if roi.w == 0 || roi.h == 0 || !roi.is_within(dimensions) {
+        return Err(JpegError::RectOutOfBounds {
+            rect: roi.into(),
+            width: dimensions.0,
+            height: dimensions.1,
+        }
+        .into());
+    }
+    Ok(())
+}
 
 pub(crate) fn decode_surface_from_shared_input(
     input: &SharedJpegInput,
@@ -154,6 +173,9 @@ pub(crate) fn decode_surface_from_decoder(
     packets: JpegFastPackets<'_>,
     external_live_bytes: usize,
 ) -> Result<Surface, Error> {
+    if let Some(roi) = op.region() {
+        ensure_decodable_region(roi, decoder.info().dimensions)?;
+    }
     match op {
         batch::BatchOp::Full => decode_routed_surface(
             decoder,

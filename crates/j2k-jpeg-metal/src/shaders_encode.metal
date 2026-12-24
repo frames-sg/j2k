@@ -16,6 +16,9 @@ inline void advance_mcu_cursor(thread uint &mx, thread uint &my, uint mcus_per_r
     }
 }
 
+// `len` is one past the last byte the reader may load: the thread's entropy
+// bound, set by the configure functions below. They start the reader at or
+// before it, and a refill never passes it, so `br.pos <= len` always holds.
 inline bool refill_one_byte(
     thread BitReader &br,
     device const uchar *bytes,
@@ -36,7 +39,9 @@ inline bool refill_four_bytes(
     device const uchar *bytes,
     uint len
 ) {
-    if (br.bits > 32u || br.pos + 4u > len) {
+    // Compared by subtraction, which cannot wrap while `br.pos <= len`, so a
+    // position near the top of the range cannot pass the bound.
+    if (br.bits > 32u || len - br.pos < 4u) {
         return false;
     }
     const uint word = (uint(bytes[br.pos]) << 24)
@@ -149,6 +154,14 @@ inline bool skip_receive_extend(
     return true;
 }
 
+// Every configure function sets `entropy_end`, the bound the thread passes as
+// `len` to each refill: one past the last entropy byte it may load. A restart
+// interval ends where the next one starts, so a short interval never borrows
+// the following interval's bytes: its Huffman lookahead is padded with one
+// bits and its extra bits report truncation, exactly as the CPU reader does on
+// reaching the restart marker. The bound never exceeds the payload length, and
+// the reader starts at or before it. Computing it once here keeps the refills
+// to a single comparison.
 inline bool configure_restart_thread(
     uint gid,
     uint total_mcus,
@@ -156,13 +169,16 @@ inline bool configure_restart_thread(
     uint restart_offset_count,
     uint restart_start_mcu,
     device const uint *restart_offsets,
+    uint entropy_len,
     thread BitReader &br,
     thread uint &start_mcu,
-    thread uint &end_mcu
+    thread uint &end_mcu,
+    thread uint &entropy_end
 ) {
     br.pos = 0u;
     br.acc = 0u;
     br.bits = 0u;
+    entropy_end = entropy_len;
 
     if (restart_interval_mcus == 0u) {
         if (gid != 0u) {
@@ -182,7 +198,12 @@ inline bool configure_restart_thread(
         return false;
     }
     end_mcu = min(total_mcus, start_mcu + restart_interval_mcus);
-    br.pos = restart_offsets[gid];
+    // The interval ends at the next restart offset. The last offset the host
+    // uploads ends at the payload length it passes with the parameters.
+    if (gid + 1u < restart_offset_count) {
+        entropy_end = min(entropy_len, restart_offsets[gid + 1u]);
+    }
+    br.pos = min(restart_offsets[gid], entropy_end);
     return true;
 }
 
@@ -194,9 +215,11 @@ inline bool configure_entropy_thread(
     uint restart_start_mcu,
     device const uint *restart_offsets,
     device const JpegEntropyCheckpoint *entropy_checkpoints,
+    uint entropy_len,
     thread BitReader &br,
     thread uint &start_mcu,
     thread uint &end_mcu,
+    thread uint &entropy_end,
     thread int &y_prev_dc,
     thread int &cb_prev_dc,
     thread int &cr_prev_dc
@@ -213,15 +236,18 @@ inline bool configure_entropy_thread(
             segment_count,
             restart_start_mcu,
             restart_offsets,
+            entropy_len,
             br,
             start_mcu,
-            end_mcu
+            end_mcu,
+            entropy_end
         );
     }
 
     br.pos = 0u;
     br.acc = 0u;
     br.bits = 0u;
+    entropy_end = entropy_len;
 
     if (gid >= segment_count) {
         return false;
@@ -241,7 +267,7 @@ inline bool configure_entropy_thread(
         return false;
     }
 
-    br.pos = checkpoint.entropy_pos;
+    br.pos = min(checkpoint.entropy_pos, entropy_end);
     br.acc = checkpoint.bit_acc;
     br.bits = checkpoint.bit_count;
     y_prev_dc = checkpoint.y_prev_dc;
@@ -267,6 +293,10 @@ inline bool configure_batch_entropy_thread(
     thread int &cb_prev_dc,
     thread int &cr_prev_dc
 ) {
+    br.pos = 0u;
+    br.acc = 0u;
+    br.bits = 0u;
+    entropy_end = 0u;
     if (segment_count == 0u) {
         return false;
     }
@@ -293,7 +323,17 @@ inline bool configure_batch_entropy_thread(
 
     const uint entropy_base = entropy_offsets[tile_index];
     entropy_end = entropy_base + entropy_lens[tile_index];
-    br.pos = entropy_base + checkpoint.entropy_pos;
+    // Every bit of this segment lies before the next checkpoint's byte
+    // position: a checkpoint records the bytes already loaded and how many of
+    // their bits are still unread. In a restart-coded tile the checkpoints are
+    // the restart intervals, so the bound is the interval's own end.
+    if (local_gid + 1u < segment_count) {
+        entropy_end = min(
+            entropy_end,
+            entropy_base + entropy_checkpoints[checkpoint_base + local_gid + 1u].entropy_pos
+        );
+    }
+    br.pos = min(entropy_base + checkpoint.entropy_pos, entropy_end);
     br.acc = checkpoint.bit_acc;
     br.bits = checkpoint.bit_count;
     y_prev_dc = checkpoint.y_prev_dc;
@@ -306,6 +346,7 @@ inline bool configure_batch_entropy_thread(
     thread BitReader br; \
     uint start_mcu = 0u; \
     uint end_mcu = 0u; \
+    uint entropy_end = 0u; \
     int y_prev_dc = 0; \
     int cb_prev_dc = 0; \
     int cr_prev_dc = 0
@@ -319,9 +360,11 @@ inline bool configure_batch_entropy_thread(
         (PARAMS).restart_start_mcu, \
         (RESTART_OFFSETS), \
         (CHECKPOINTS), \
+        (PARAMS).entropy_len, \
         br, \
         start_mcu, \
         end_mcu, \
+        entropy_end, \
         y_prev_dc, \
         cb_prev_dc, \
         cr_prev_dc \

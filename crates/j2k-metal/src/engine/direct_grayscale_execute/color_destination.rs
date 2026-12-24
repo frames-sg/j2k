@@ -12,7 +12,9 @@ use super::{
     allocation::{
         allocate_direct_execution_metadata, direct_ht_job_count, DirectExecutionMetadata,
     },
-    destination::{commit_direct_destination, DirectDestinationConsumerOrdering},
+    destination::{
+        commit_direct_destination, DirectDestinationConsumerOrdering, FailedDecodeScrub,
+    },
     encode_prepared_direct_component_plane_in_encoder, encode_stacked_direct_component_plane_batch,
     encode_stacked_direct_component_plane_batch_with_shared_tier1, new_command_buffer,
     new_compute_command_encoder, prepared_direct_color_plan_supports_runtime,
@@ -322,6 +324,7 @@ fn submit_color_group(
             )
         })
         .transpose()?;
+    let scrub = FailedDecodeScrub::new(destination)?;
     let command_buffer = new_command_buffer(&runtime.queue)?;
     let compute_encoder = new_compute_command_encoder(&command_buffer)?;
     let mut encoder = ColorGroupEncoder {
@@ -344,6 +347,10 @@ fn submit_color_group(
         encoder.encode_individually()
     };
     let shared_tier1 = encoder.shared_tier1.take();
+    let statuses = &metadata.status_checks;
+    let result = result.and_then(|()| {
+        scrub.encode_for_consumers(&runtime, &compute_encoder, &consumer_ordering, statuses)
+    });
     compute_encoder.endEncoding();
     result?;
     let shared_pass = shared_tier1
@@ -356,7 +363,7 @@ fn submit_color_group(
     }
 
     let mut submitted =
-        commit_direct_destination(runtime, command_buffer, metadata, consumer_ordering)?;
+        commit_direct_destination(runtime, command_buffer, metadata, consumer_ordering, scrub)?;
     if let Some(pass) = shared_pass {
         submitted.depend_on_shared_tier1(pass);
     }

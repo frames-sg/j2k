@@ -273,6 +273,51 @@ fn checked_command_resources_survive_their_creation_autorelease_pool() {
     commit_and_wait(&command_buffer).expect("retained command resources remain valid");
 }
 
+/// A Metal queue hands out no further command buffer while 64 uncommitted
+/// ones are alive. A rejected submission drops its command buffer without
+/// committing it, so the dropped handle has to be the buffer's last owner
+/// even on a thread that never drains an autorelease pool.
+#[test]
+fn dropped_uncommitted_command_buffers_release_their_queue_slots() {
+    const DROPPED_COMMAND_BUFFERS: usize = 4 * 64 + 1;
+
+    if !j2k_test_support::metal_runtime_gate(module_path!()) {
+        return;
+    }
+    let Ok(device) = system_default_device() else {
+        j2k_test_support::metal_device_unavailable_is_skip(module_path!());
+        return;
+    };
+    let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (finished, completion) = std::sync::mpsc::channel();
+    let worker_progress = std::sync::Arc::clone(&progress);
+    // A plain thread has no autorelease pool of its own, and a hang here must
+    // fail this test instead of the suite.
+    std::thread::spawn(move || {
+        let queue = checked_command_queue(&device).expect("Metal command queue");
+        for created in 0..DROPPED_COMMAND_BUFFERS {
+            let command_buffer = checked_command_buffer(&queue).expect("Metal command buffer");
+            let compute =
+                checked_compute_command_encoder(&command_buffer).expect("Metal compute encoder");
+            compute.endEncoding();
+            let blit = checked_blit_command_encoder(&command_buffer).expect("Metal blit encoder");
+            blit.endEncoding();
+            drop((compute, blit, command_buffer));
+            worker_progress.store(created + 1, std::sync::atomic::Ordering::SeqCst);
+        }
+        let command_buffer = checked_command_buffer(&queue).expect("Metal command buffer");
+        commit_and_wait(&command_buffer).expect("the queue still runs committed work");
+        // The receiver is gone only when the watchdog below already failed.
+        let _ = finished.send(());
+    });
+    let outcome = completion.recv_timeout(std::time::Duration::from_secs(60));
+    assert!(
+        outcome.is_ok(),
+        "command buffer creation stopped after {} dropped uncommitted command buffers: {outcome:?}",
+        progress.load(std::sync::atomic::Ordering::SeqCst)
+    );
+}
+
 #[test]
 fn buffer_readback_copies_typed_shared_buffer_values() {
     if !j2k_test_support::metal_runtime_gate(module_path!()) {

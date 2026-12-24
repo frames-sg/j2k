@@ -9,6 +9,12 @@ pub(crate) struct Dimensions {
     pub(crate) height: u32,
 }
 
+impl Dimensions {
+    pub(crate) const fn is_empty(self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+}
+
 /// A point on the reference grid or in a plane.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Position {

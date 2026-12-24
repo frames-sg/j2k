@@ -3564,6 +3564,7 @@ pub fn j2k_cuda_runtime::CudaPinnedUploadStagingCheckout<'_, '_>::recycle(self) 
 pub fn j2k_cuda_runtime::CudaPinnedUploadStagingCheckout<'_, '_>::retained_page_locked_bytes(&self) -> core::result::Result<usize, j2k_cuda_runtime::CudaError>
 pub fn j2k_cuda_runtime::CudaPinnedUploadStagingCheckout<'_, '_>::upload(self, &[u8]) -> core::result::Result<j2k_cuda_runtime::CudaDeviceBuffer, j2k_cuda_runtime::CudaError>
 pub fn j2k_cuda_runtime::CudaPinnedUploadStagingPoolLimits::default() -> Self
+pub fn j2k_cuda_runtime::CudaPooledDeviceBuffer::memset_d32_async_fenced(&mut self, std::os::raw::c_uint, usize) -> core::result::Result<(), j2k_cuda_runtime::CudaError>
 pub fn j2k_cuda_runtime::CudaPooledKernelOutput::buffer(&self) -> core::option::Option<&j2k_cuda_runtime::CudaDeviceBuffer>
 pub fn j2k_cuda_runtime::CudaPooledKernelOutput::execution(&self) -> j2k_cuda_runtime::CudaExecutionStats
 pub fn j2k_cuda_runtime::CudaPooledKernelOutput::into_parts(self) -> (j2k_cuda_runtime::CudaPooledDeviceBuffer, j2k_cuda_runtime::CudaExecutionStats)

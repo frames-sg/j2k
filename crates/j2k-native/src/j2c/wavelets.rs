@@ -13,6 +13,7 @@ use super::decode::{
 use super::segment;
 use super::tile::{self, TileToDecode};
 use crate::error::{DecodingError, Result, ValidationError};
+use crate::j2c::work::StructureWork;
 use crate::reader::BitCursor;
 use crate::tiles::Rect;
 
@@ -79,6 +80,7 @@ fn extract_inner<'a>(
             .count(),
     )?;
     let mut matched = false;
+    context.storage.structure_work = StructureWork::for_decode(main_header, &tiles);
     for tile in tiles.iter().filter(|t| select_tile(selection, t.index)) {
         validate_selection(tile, selection)?;
         context.storage.reset_for_next_tile();

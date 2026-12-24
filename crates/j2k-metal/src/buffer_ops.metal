@@ -49,6 +49,66 @@ kernel void j2k_zero_u32_rects(
     }
 }
 
+// Marks `failed[0]` when any of `count` Tier-1 statuses is not OK. A status
+// record is `stride_words` words and starts with its code, where zero is OK.
+// With `indexed` set, status `indices[gid]` is read instead of status `gid`.
+// Every thread that writes stores the same value, so the order is irrelevant.
+struct J2kFailedStatusScanParams {
+    uint count;
+    uint stride_words;
+    uint indexed;
+    uint reserved;
+};
+
+kernel void j2k_flag_failed_statuses(
+    device const uint *statuses [[buffer(0)]],
+    device uint *failed [[buffer(1)]],
+    constant J2kFailedStatusScanParams &params [[buffer(2)]],
+    device const uint *indices [[buffer(3)]],
+    uint gid [[thread_position_in_grid]]
+) {
+    if (gid >= params.count) {
+        return;
+    }
+    const uint status = params.indexed != 0u ? indices[gid] : gid;
+    if (statuses[status * params.stride_words] != 0u) {
+        failed[0] = 1u;
+    }
+}
+
+// The pixel bytes of an image group bound at its first row: `rows` rows of
+// `row_bytes` bytes, `row_pitch` bytes apart, in each of `images` images
+// `image_stride` bytes apart. Offsets are 64-bit: a caller-owned group may
+// span more than 4 GiB.
+struct J2kZeroImageRowsParams {
+    ulong image_stride;
+    ulong row_pitch;
+    uint row_bytes;
+    uint rows;
+    uint images;
+    uint reserved;
+};
+
+// Zeroes every pixel byte of the group when `failed[0]` is set and writes
+// nothing otherwise, so a decode whose Tier-1 failed leaves no samples that
+// later stages derived from stale scratch. Row padding is never written.
+// One thread per row.
+kernel void j2k_zero_image_rows_if_failed(
+    device uchar *output [[buffer(0)]],
+    device const uint *failed [[buffer(1)]],
+    constant J2kZeroImageRowsParams &params [[buffer(2)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= params.rows || gid.y >= params.images || failed[0] == 0u) {
+        return;
+    }
+    device uchar *row =
+        output + ulong(gid.y) * params.image_stride + ulong(gid.x) * params.row_pitch;
+    for (uint byte = 0u; byte < params.row_bytes; ++byte) {
+        row[byte] = uchar(0);
+    }
+}
+
 struct J2kValidateBytesParams {
     uint byte_len;
 };

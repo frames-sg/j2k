@@ -118,6 +118,7 @@ pub(crate) fn decode_region_to_surface(
     packets: JpegFastPackets<'_>,
     external_live_bytes: usize,
 ) -> Result<Surface, Error> {
+    crate::ensure_decodable_region(roi.into(), decoder.info().dimensions)?;
     with_runtime(|runtime| {
         if let Some(surface) =
             try_decode_fast444_region_to_surface(runtime, decoder, packets.fast444, fmt, roi)?
@@ -211,6 +212,7 @@ pub(crate) fn decode_region_scaled_to_surface(
     packets: JpegFastPackets<'_>,
     external_live_bytes: usize,
 ) -> Result<Surface, Error> {
+    crate::ensure_decodable_region(roi.into(), decoder.info().dimensions)?;
     with_runtime(|runtime| {
         let scaled_roi = (Rect {
             x: roi.x,

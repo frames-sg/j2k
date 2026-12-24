@@ -40,10 +40,10 @@ reviews:
   j2k-cuda-runtime:
     removed_fingerprint: "none"
     added_fingerprint: "none"
-    hidden_count: 257
-    hidden_fingerprint: "fnv1a64:52afcb76c7d30276"
+    hidden_count: 258
+    hidden_fingerprint: "fnv1a64:e1d82794a3c1d909"
     rationale: "The public signatures match v0.15.0."
-    hidden_rationale: "CUDA engines and adapters share launch geometry and context ownership checks."
+    hidden_rationale: "CUDA engines and adapters share launch geometry and context ownership checks, and can clear a pooled buffer that is not reused before the clear is done."
   j2k-cuda-j2k-engine:
     removed_fingerprint: "none"
     added_fingerprint: "none"
@@ -67,10 +67,10 @@ reviews:
     hidden_rationale: "The implementation API matches v0.15.0."
   j2k-metal-support:
     removed_fingerprint: "none"
-    added_fingerprint: "none"
+    added_fingerprint: "fnv1a64:9f1331b8f6702970"
     hidden_count: 33
     hidden_fingerprint: "fnv1a64:528f9fee2e19d3db"
-    rationale: "The public signatures match v0.15.0."
+    rationale: "An image layout reports how many samples it spans and whether 32-bit kernel indices reach all of them."
     hidden_rationale: "The implementation API matches v0.15.0."
   j2k-mpsgraph-support:
     removed_fingerprint: "none"

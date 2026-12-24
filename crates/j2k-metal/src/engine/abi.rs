@@ -585,6 +585,32 @@ pub(crate) struct J2kZeroRect {
     pub(crate) stride: u32,
 }
 
+/// Which Tier-1 statuses `j2k_flag_failed_statuses` reads; mirrors
+/// `J2kFailedStatusScanParams` in `buffer_ops.metal`.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct J2kFailedStatusScanParams {
+    pub(crate) count: u32,
+    pub(crate) stride_words: u32,
+    pub(crate) indexed: u32,
+    pub(crate) reserved: u32,
+}
+
+/// The pixel bytes of an image group, relative to its first row; mirrors
+/// `J2kZeroImageRowsParams` in `buffer_ops.metal`.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct J2kZeroImageRowsParams {
+    pub(crate) image_stride: u64,
+    pub(crate) row_pitch: u64,
+    pub(crate) row_bytes: u32,
+    pub(crate) rows: u32,
+    pub(crate) images: u32,
+    pub(crate) reserved: u32,
+}
+
 /// One sub-band's cell map for the fused last-level colour kernels: one byte
 /// per `1 << shift` square cell from byte `offset`, `row_cells` per row;
 /// mirrors `J2kBandCells` in `idwt.metal`.
@@ -1203,6 +1229,8 @@ impl_gpu_readback_abi!(
     J2kHtRepeatedBatchParams,
     J2kHtVlcDispatchParams,
     J2kZeroRect,
+    J2kFailedStatusScanParams,
+    J2kZeroImageRowsParams,
     J2kBandCells,
     J2kStackedGrayStoreParams,
     J2kClassicRepeatedBatchParams,

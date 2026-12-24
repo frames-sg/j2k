@@ -51,7 +51,6 @@ pub(crate) struct Decoder {
     /// reused by every Metal decode on this decoder.
     #[cfg(feature = "metal")]
     metal: Option<MetalBackendSession>,
-    pub(crate) poisoned: bool,
 }
 
 // The C contract permits serial ownership transfer between threads.
@@ -125,7 +124,6 @@ impl Decoder {
             max_input: Self::input_limit(options)?,
             #[cfg(feature = "metal")]
             metal: None,
-            poisoned: false,
         })
     }
 
@@ -568,6 +566,11 @@ impl Decoder {
             * ((rows / u64::from(step_y.max(1))) >> options.reduction)
     }
 
+    /// The output limit `max_output_bytes` set at open (512 MiB for zero).
+    pub(crate) fn output_limit(&self) -> u64 {
+        self.max_output
+    }
+
     pub(crate) fn check_output_limit(&self, bytes: u64) -> Result<()> {
         if bytes > self.max_output || bytes > isize::MAX as u64 {
             return Err(Error::limit(
@@ -809,7 +812,7 @@ pub(crate) fn native_output_info(
     }
     let channels = u32::try_from(info.color.channels())
         .map_err(|_| Error::internal("channel count does not fit u32"))?;
-    let row_bytes = u64::from(rect.w) * u64::from(channels) * width;
+    let row_bytes = row_bytes(rect.w, channels, width)?;
     let buffer_bytes = row_bytes
         .checked_mul(u64::from(rect.h))
         .ok_or_else(|| Error::limit("output size overflow"))?;
@@ -835,6 +838,15 @@ pub(crate) fn native_output_info(
         ..Default::default()
     };
     Ok(output)
+}
+
+/// Bytes in one row of `width` pixels of `channels` samples of
+/// `sample_bytes` each, refusing a size `u64` cannot hold.
+pub(crate) fn row_bytes(width: u32, channels: u32, sample_bytes: u64) -> Result<u64> {
+    u64::from(width)
+        .checked_mul(u64::from(channels))
+        .and_then(|samples| samples.checked_mul(sample_bytes))
+        .ok_or_else(|| Error::limit("row size overflow"))
 }
 
 pub(crate) fn write_native_samples(

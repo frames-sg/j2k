@@ -51,15 +51,6 @@ impl J2kCudaEngine<'_> {
         self.context.memset_d32(dst, value, words)
     }
 
-    pub(crate) fn memset_d32_async(
-        &self,
-        dst: &j2k_cuda_runtime::CudaDeviceBuffer,
-        value: u32,
-        words: usize,
-    ) -> Result<(), CudaError> {
-        self.context.memset_d32_async(dst, value, words)
-    }
-
     pub(crate) fn synchronize(&self) -> Result<(), CudaError> {
         self.context.synchronize()
     }

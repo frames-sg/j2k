@@ -9,13 +9,18 @@
 //! the call. The pool hands a buffer out again only when it holds the sole
 //! reference: every live surface and every in-flight command buffer that used
 //! the buffer retains it, so no output a caller can still read is overwritten.
+//!
+//! A reused buffer still holds the previous batch's pixels, so it is zeroed
+//! before it is handed out. A decode that leaves part of its output unwritten
+//! then returns zeros, as it would from a new allocation, never another
+//! image's pixels.
 
 use std::sync::Mutex;
 
 use objc2::runtime::NSObjectProtocol as _;
 use objc2_metal::MTLBuffer as _;
 
-use crate::buffers::new_shared_buffer;
+use crate::buffers::{checked_fill_buffer_u8, new_shared_buffer};
 use crate::metal_types::{Buffer, DeviceRef};
 use crate::Error;
 
@@ -36,8 +41,8 @@ pub(super) struct SurfaceOutputPool {
 }
 
 impl SurfaceOutputPool {
-    /// Returns a shared buffer of at least `bytes`, reusing a pooled buffer
-    /// that nothing else references.
+    /// Returns a zero-filled shared buffer of at least `bytes`, reusing a
+    /// pooled buffer that nothing else references.
     pub(super) fn acquire(&self, device: &DeviceRef, bytes: usize) -> Result<Buffer, Error> {
         if !(SURFACE_OUTPUT_POOL_MIN_BUFFER_BYTES..=SURFACE_OUTPUT_POOL_MAX_BUFFER_BYTES)
             .contains(&bytes)
@@ -55,6 +60,16 @@ impl SurfaceOutputPool {
             .iter()
             .find(|buffer| is_free(buffer) && buffer.length() >= bytes)
         {
+            // The whole allocation is cleared, not only the `bytes` this
+            // caller asked for: the surface it builds exposes the buffer.
+            // No command buffer references a free buffer, so the CPU write
+            // cannot race a GPU one.
+            checked_fill_buffer_u8(
+                buffer,
+                buffer.length(),
+                0,
+                "JPEG Metal surface output pool clear",
+            )?;
             return Ok(buffer.clone());
         }
         let buffer = new_shared_buffer(device, bytes)?;

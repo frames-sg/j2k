@@ -52,14 +52,15 @@ impl<'a> Fast444Plan<'a, JpegFast444Params> {
         roi: Rect,
     ) -> Result<Self, Error> {
         let mut params = fast444_region_params(packet, roi)?;
-        let (start, count, offsets) = region_restarts(packet, roi, (8, 8))?;
-        params.restart_start_mcu = start;
-        params.restart_offset_count = count;
+        let restarts = region_restarts(packet, roi, (8, 8))?;
+        params.restart_start_mcu = restarts.start_mcu;
+        params.restart_offset_count = restarts.count;
+        params.entropy_len = restarts.entropy_len;
         Ok(Self {
             plane_len: params.width as usize * params.height as usize,
             params,
             pipeline: &runtime.pipelines.fast444_region_decode,
-            restart_offsets: offsets,
+            restart_offsets: restarts.offsets,
             output_dims: (roi.w, roi.h),
         })
     }
@@ -90,18 +91,19 @@ impl<'a> Fast444Plan<'a, JpegFast444ScaledParams> {
         let Some(mut params) = fast444_scaled_region_params(packet, scale, roi) else {
             return Ok(None);
         };
-        let (start, count, offsets) = region_restarts(
+        let restarts = region_restarts(
             packet,
             roi,
             (8u32 >> params.scale_shift, 8u32 >> params.scale_shift),
         )?;
-        params.restart_start_mcu = start;
-        params.restart_offset_count = count;
+        params.restart_start_mcu = restarts.start_mcu;
+        params.restart_offset_count = restarts.count;
+        params.entropy_len = restarts.entropy_len;
         Ok(Some(Self {
             plane_len: params.scaled_width as usize * params.scaled_height as usize,
             params,
             pipeline: &runtime.pipelines.fast444_scaled_region_decode,
-            restart_offsets: offsets,
+            restart_offsets: restarts.offsets,
             output_dims: (roi.w, roi.h),
         }))
     }

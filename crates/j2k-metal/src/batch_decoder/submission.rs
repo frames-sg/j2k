@@ -18,6 +18,22 @@ use super::{
 /// their original source. Command-buffer failures remain group-level at the batch boundary.
 /// Dropping the guard safely retires committed work before releasing the destination,
 /// so the decoder session remains reusable.
+///
+/// # Destination contents after a failure
+///
+/// A group succeeds or fails as a whole. When the submission fails, the pixel
+/// bytes of every image in the group are zero once [`Self::wait`] has returned
+/// its error or the guard has been dropped, including images that decoded;
+/// bytes outside the image rows are never written. The destination never
+/// holds samples of a decode that did not succeed.
+///
+/// Work ordered behind the decode on the GPU, through
+/// [`Self::enqueue_consumer_wait`] or a consumer queue named at submission,
+/// reads the destination before the host has validated the decode. When an
+/// entropy-decoding kernel rejects a code block, the decode's own command
+/// buffer zeroes the group's pixels before that work runs. A command buffer
+/// that fails outright gives no such ordering, so results of consumer work
+/// must be discarded whenever the submission reports an error.
 #[cfg(target_os = "macos")]
 pub struct SubmittedMetalGroupDecodeInto {
     pub(super) submission: crate::engine::SubmittedDirectDestination,
@@ -59,6 +75,8 @@ impl SubmittedMetalGroupDecodeInto {
 
     /// Wait for GPU completion, validate group status, and release exclusive
     /// access to the destination.
+    ///
+    /// An error leaves the pixel bytes of every image in the group zero.
     pub fn wait(self) -> Result<MetalBatchGroupCompletion, Error> {
         let Self {
             submission,

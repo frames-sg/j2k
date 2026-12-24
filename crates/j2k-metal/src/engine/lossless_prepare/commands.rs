@@ -76,9 +76,18 @@ pub(in crate::engine) fn lossless_deinterleave_params(
         u64::try_from(job.input_byte_offset).map_err(|_| Error::MetalKernel {
             message: "J2K Metal resident encode input offset exceeds u64".to_string(),
         })?;
-    let src_stride = u32::try_from(job.input_pitch_bytes).map_err(|_| Error::MetalKernel {
-        message: "J2K Metal resident encode input pitch exceeds u32".to_string(),
-    })?;
+    let src_row_bytes = usize::try_from(job.input_width)
+        .ok()
+        .and_then(|width| width.checked_mul(usize::from(job.component_count)))
+        .and_then(|samples| samples.checked_mul(usize::from(job.bytes_per_sample)))
+        .ok_or_else(|| Error::MetalKernel {
+            message: "J2K Metal resident encode input row size overflow".to_string(),
+        })?;
+    let src_stride = crate::engine::j2k_u32_source_row_stride(
+        job.input_pitch_bytes,
+        job.input_height,
+        src_row_bytes,
+    )?;
     let sample_offset = if job.bit_depth == 0 || job.bit_depth > 16 {
         return Err(Error::MetalKernel {
             message: "J2K Metal resident encode bit depth must be 1-16".to_string(),
