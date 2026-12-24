@@ -15,6 +15,7 @@ use super::{
     J2kReferencedTilePlan, J2kWaveletTransform, MainHeader, Result, TileToDecode, ValidationError,
     Vec,
 };
+use crate::j2c::work::StructureWork;
 
 #[derive(Clone, Copy)]
 pub(crate) enum ReferencedLayout {
@@ -125,6 +126,7 @@ impl<'a> BlocksInFileRequest<'_, 'a> {
         );
         let parsed = tile::for_plan(&mut reader, self.main_header, self.memory_held)?;
         require_f32_exact_transforms(&parsed)?;
+        ctx.storage.structure_work = StructureWork::for_decode(self.main_header, &parsed);
         let region = referenced_output_region(self.main_header, ctx);
         let output_rect = output_region_rect(region);
         let structural_bytes = parsed.structural_workspace_bytes();

@@ -11,6 +11,7 @@ use super::encode::allocation::{checked_add_bytes, checked_element_bytes};
 use super::segment;
 use super::tile::{self, TileToDecode};
 use crate::error::{DecodingError, Result, TileError, ValidationError};
+use crate::j2c::work::StructureWork;
 use crate::reader::BitCursor;
 use crate::{
     try_reserve_decode_elements, EncodeOptions, EncodeResult, J2kForwardDwt53Level,
@@ -129,6 +130,7 @@ fn extract_reversible_53_coefficients_inner<'a>(
 
     ctx.tile_decode_context.component_planes.clear();
     ctx.storage.reset_for_next_tile();
+    ctx.storage.structure_work = StructureWork::for_decode(main_header, &tiles);
 
     build::build(
         tile,

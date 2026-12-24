@@ -424,6 +424,8 @@ fn errors_of_changes() {
     let expected = ChangeMemory {
         cursors: 9,
         sent: 9,
+        // 3 resolution levels of 3 components, walked once and recorded once.
+        empty_steps: 18,
     };
     assert_eq!(needed, Ok(expected));
 

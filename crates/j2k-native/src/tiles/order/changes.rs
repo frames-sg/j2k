@@ -57,6 +57,9 @@ pub(crate) struct ChangeMemory {
     /// Number of bytes that record the layers sent: one for each component and
     /// resolution level of the tile.
     pub(crate) sent: usize,
+    /// At most how many steps the changes take that give no packet, because it
+    /// was sent before or there is none.
+    pub(crate) empty_steps: u64,
 }
 
 impl ChangeMemory {
@@ -67,13 +70,16 @@ impl ChangeMemory {
     /// [`OrderError::EmptyVolume`] if that is true of any of the changes.
     pub(crate) fn needed(tile: &Tile, changes: &[ProgressionChange]) -> Result<Self, OrderError> {
         let mut cursors = 0;
+        let mut empty_steps = 0_u64;
         for change in changes {
             let limits = change.within(tile)?;
+            empty_steps = empty_steps.saturating_add(limits.empty_steps(change.progression));
             cursors = limits.cursors_needed(change.progression).max(cursors);
         }
         Ok(Self {
             cursors,
             sent: usize::from(tile.component_count()) * usize::from(tile.resolutions()),
+            empty_steps,
         })
     }
 }
@@ -86,7 +92,8 @@ impl ChangeMemory {
 /// of packets: LRCP and RLCP look at each pair of a component and a resolution
 /// level in the bounds of a change once for each layer, the other orders once.
 /// So there can be up to (changes) * (layers) * (components) * (resolution
-/// levels) steps, and a caller with untrusted data should limit that product.
+/// levels) steps, and a caller with untrusted data should limit
+/// [`ChangeMemory::empty_steps`].
 #[derive(Debug)]
 pub(crate) struct ChangedOrder<'t, 'm> {
     tile: Tile<'t>,

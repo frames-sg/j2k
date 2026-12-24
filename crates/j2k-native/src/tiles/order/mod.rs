@@ -81,6 +81,20 @@ impl<'t, 'm> PacketOrder<'t, 'm> {
         Ok(volume.within(tile)?.cursors_needed(progression))
     }
 
+    /// At most how many steps the order takes that give no packet, because a
+    /// component has no precincts at a resolution level.
+    ///
+    /// # Errors
+    ///
+    /// [`OrderError::EmptyVolume`].
+    pub(crate) fn empty_steps(
+        tile: &Tile,
+        progression: Progression,
+        volume: Volume,
+    ) -> Result<u64, OrderError> {
+        Ok(volume.within(tile)?.empty_steps(progression))
+    }
+
     /// The packets of `volume` in the given order. `cursors` may be longer than
     /// needed, and what it contains does not matter.
     ///

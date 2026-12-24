@@ -13,6 +13,7 @@ use super::{
 };
 use crate::j2c::reversible_range;
 use crate::j2c::roi::tile_intersects_output_region;
+use crate::j2c::work::StructureWork;
 use crate::measures::{Dimensions, Position};
 use crate::tiles::Rect;
 use crate::{
@@ -180,6 +181,7 @@ fn build_direct_grayscale_plan_inner<'a>(
     let mut reader = BitCursor::with_stop_flag(data, ctx.operation_control().cancellation());
     let tiles = tile::for_plan(&mut reader, main_header, retained_image_bytes)?;
     require_f32_exact_transforms(&tiles)?;
+    ctx.storage.structure_work = StructureWork::for_decode(main_header, &tiles);
 
     if tiles.len() != 1 {
         return Err(DecodingError::DirectPlanUnsupported(

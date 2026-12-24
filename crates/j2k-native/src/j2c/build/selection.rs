@@ -22,6 +22,7 @@ use crate::j2c::progression::{Packet, PacketPlan};
 use crate::j2c::roi::RoiPlan;
 use crate::j2c::tag_tree::TagTreeNode;
 use crate::j2c::tile::{code_block_area, ResolutionLevelView, TileToDecode};
+use crate::j2c::work::StructureWork;
 use crate::measures::{Dimensions, Position};
 use crate::tiles::Rect;
 use crate::DEFAULT_MAX_DECODE_BYTES;
@@ -294,7 +295,13 @@ pub(crate) fn select_whole_image_precincts(
     let retained_baseline_bytes = live_bytes
         .checked_add(records.retained_capacity_bytes()?)
         .ok_or(ValidationError::ImageTooLarge)?;
-    whole_image_selection(tile, main_header, &counts, retained_baseline_bytes)
+    whole_image_selection(
+        tile,
+        main_header,
+        &counts,
+        retained_baseline_bytes,
+        &records.structure_work,
+    )
 }
 
 /// The selection a region decode of the whole image parses a tile with, for a
@@ -315,6 +322,7 @@ fn whole_image_selection(
     main_header: &MainHeader<'_>,
     counts: &SelectionCounts,
     retained_baseline_bytes: usize,
+    work: &StructureWork,
 ) -> Result<Option<PrecinctSelection>> {
     let whole_image = WantedOutput {
         upper_left: Position { x: 0, y: 0 },
@@ -324,7 +332,7 @@ fn whole_image_selection(
         },
     };
     let mut budget = DecodeAllocationBudget::from_live_bytes(retained_baseline_bytes)?;
-    let mut skeleton = TileRecords::default();
+    let mut skeleton = TileRecords::counted_in(work);
     build_skeleton(tile, counts, &mut skeleton, &mut budget)?;
     RoiPlan::build(tile, main_header, &skeleton, whole_image, &mut budget)?
         .map(|plan| select(tile, &skeleton, &plan, counts, &mut budget, 0)?.with_every_record())
@@ -659,7 +667,12 @@ fn select(
         released_storage_bytes,
     };
     if !selection.skip_by_length {
-        mark_precincts_parsed_before_last_required(tile, &mut selection, budget.live_bytes())?;
+        mark_precincts_parsed_before_last_required(
+            tile,
+            &mut selection,
+            budget.live_bytes(),
+            &records.structure_work,
+        )?;
     }
     index_records(&mut selection, budget)?;
     Ok(selection)
@@ -777,6 +790,7 @@ fn mark_precincts_parsed_before_last_required(
     tile: &TileToDecode<'_>,
     selection: &mut PrecinctSelection,
     retained_live_bytes: usize,
+    work: &StructureWork,
 ) -> Result<()> {
     let mut remaining = selection.required_packets;
     if remaining == 0 {
@@ -789,7 +803,7 @@ fn mark_precincts_parsed_before_last_required(
             total.checked_add(tile_part.packet_header_bytes())
         })
         .ok_or(ValidationError::ImageTooLarge)?;
-    let mut order = PacketPlan::new(tile, retained_live_bytes)?;
+    let mut order = PacketPlan::new(tile, retained_live_bytes, work)?;
     for packet in order.packets()?.take(parseable_packets) {
         tile.check_cancelled()?;
         selection.scanned_packets += 1;
@@ -909,9 +923,15 @@ mod tests {
             rejected,
         )
         .is_err());
-        let selection = whole_image_selection(tile, &image.main_header, &counts, rejected)
-            .expect("the whole-image selection fits beside the retained storage")
-            .expect("a selection");
+        let selection = whole_image_selection(
+            tile,
+            &image.main_header,
+            &counts,
+            rejected,
+            &StructureWork::default(),
+        )
+        .expect("the whole-image selection fits beside the retained storage")
+        .expect("a selection");
         // Every 4 x 4 precinct of the 120 x 64 tile, one layer.
         assert_eq!(selection.required_packets(), 30 * 16);
     }
@@ -1137,7 +1157,11 @@ mod tests {
                     .expect("dense selection fits the existing cap");
                 assert_eq!(exact.live_bytes(), cap);
                 assert_eq!(selection.owned_bytes(), cap - live);
-                for packet in PacketPlan::new(tile, 0).unwrap().packets().unwrap() {
+                for packet in PacketPlan::new(tile, 0, &StructureWork::default())
+                    .unwrap()
+                    .packets()
+                    .unwrap()
+                {
                     assert_eq!(
                         selection.record_offset(&packet),
                         usize::try_from(packet.precinct).ok()

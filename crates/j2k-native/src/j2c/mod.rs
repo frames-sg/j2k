@@ -36,6 +36,7 @@ pub(crate) mod tag_tree_encode;
 mod tile;
 pub(crate) mod transform;
 pub(crate) mod wavelets;
+mod work;
 
 #[cfg(test)]
 pub(crate) use tile::{reset_tile_parse_calls, tile_parse_calls};

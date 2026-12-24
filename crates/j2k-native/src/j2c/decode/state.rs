@@ -20,6 +20,7 @@ use crate::j2c::idwt::{self, ReconstructedComponent};
 use crate::j2c::mct;
 use crate::j2c::roi::RoiPlan;
 use crate::j2c::tag_tree::TagTreeNode;
+use crate::j2c::work::StructureWork;
 use crate::j2c::DecodedComponentPlane;
 #[cfg(feature = "parallel")]
 use crate::J2kCodeBlockDecodeWorkspace;
@@ -71,6 +72,8 @@ pub(crate) struct TileRecords<'a> {
     pub(crate) sub_bands: Vec<SubBandRecord>,
     pub(crate) decomposition_levels: Vec<DecompositionLevelRecord>,
     pub(crate) tile_components: Vec<TileComponentRecord>,
+    /// The structure this decode has built, over all tiles.
+    pub(crate) structure_work: StructureWork,
     /// Set if only a region of the image is decoded.
     pub(crate) region_plan: Option<RoiPlan>,
     /// Whether the tile uses `coefficients_i64`.
@@ -202,8 +205,17 @@ impl TileRecords<'_> {
         self.parse_scratch = None;
     }
 
+    /// Empty records of a decode that counts its structure in `work`.
+    pub(crate) fn counted_in(work: &StructureWork) -> Self {
+        Self {
+            structure_work: work.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// Drop every buffer. What the decode has built so far still counts.
     pub(crate) fn release_all_allocations(&mut self) {
-        *self = Self::default();
+        *self = Self::counted_in(&self.structure_work);
     }
 
     /// Release everything, keeping the lifetime-free owners' capacity in

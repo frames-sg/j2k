@@ -9,6 +9,7 @@ use super::tile::TileToDecode;
 use crate::error::{DecodeError, DecodingError, Result, ValidationError};
 use crate::headers::segments::{self, ProgressionOrder};
 use crate::j2c::decode::DecodeAllocationBudget;
+use crate::j2c::work::StructureWork;
 use crate::tiles::{
     self, ChangeMemory, ChangedOrder, Component, Cursor, OrderError, PacketOrder, Progression,
     ProgressionChange, Rect, TileError, Volume,
@@ -30,8 +31,13 @@ pub(crate) struct PacketPlan {
 }
 
 impl PacketPlan {
-    /// Reserve the memory, beside `retained_live_bytes` that are in use.
-    pub(crate) fn new(tile: &TileToDecode<'_>, retained_live_bytes: usize) -> Result<Self> {
+    /// Reserve the memory, beside `retained_live_bytes` that are in use, and
+    /// count the steps of the walk as `work`.
+    pub(crate) fn new(
+        tile: &TileToDecode<'_>,
+        retained_live_bytes: usize,
+        work: &StructureWork,
+    ) -> Result<Self> {
         let mut budget = DecodeAllocationBudget::from_live_bytes(retained_live_bytes)?;
         let mut components = Vec::new();
         budget.reserve_new(&mut components, tile.components.len())?;
@@ -49,10 +55,12 @@ impl PacketPlan {
             ChangeMemory {
                 cursors: PacketOrder::cursors_needed(&geometry, order, Volume::ALL)?,
                 sent: 0,
+                empty_steps: PacketOrder::empty_steps(&geometry, order, Volume::ALL)?,
             }
         } else {
             ChangeMemory::needed(&geometry, &changes)?
         };
+        work.charge_steps(needed.empty_steps)?;
         let (mut cursors, mut sent) = (Vec::new(), Vec::new());
         budget.resize_new(&mut cursors, needed.cursors, Cursor::default())?;
         budget.resize_new(&mut sent, needed.sent, 0)?;
@@ -220,7 +228,8 @@ mod tests {
     }
 
     fn packets(tile: &TileToDecode<'_>) -> Vec<Packet> {
-        let mut plan = PacketPlan::new(tile, 0).expect("valid progression");
+        let mut plan =
+            PacketPlan::new(tile, 0, &StructureWork::default()).expect("valid progression");
         plan.packets().expect("valid progression").collect()
     }
 
@@ -283,7 +292,11 @@ mod tests {
     fn position_major_workspace_is_rejected_against_the_live_decode_baseline() {
         let tile = progression_tile(ProgressionOrder::Rpcl, vec![]);
 
-        let Err(error) = PacketPlan::new(&tile, crate::DEFAULT_MAX_DECODE_BYTES) else {
+        let Err(error) = PacketPlan::new(
+            &tile,
+            crate::DEFAULT_MAX_DECODE_BYTES,
+            &StructureWork::default(),
+        ) else {
             panic!("position-major workspace has no headroom");
         };
 
@@ -307,7 +320,11 @@ mod tests {
             }],
         );
 
-        let Err(error) = PacketPlan::new(&tile, crate::DEFAULT_MAX_DECODE_BYTES) else {
+        let Err(error) = PacketPlan::new(
+            &tile,
+            crate::DEFAULT_MAX_DECODE_BYTES,
+            &StructureWork::default(),
+        ) else {
             panic!("POC iterator ownership has no headroom");
         };
 
@@ -331,7 +348,8 @@ mod tests {
             }],
         );
 
-        let plan = PacketPlan::new(&tile, 0).expect("position-major POC");
+        let plan =
+            PacketPlan::new(&tile, 0, &StructureWork::default()).expect("position-major POC");
         assert!(plan.owned_bytes() > 0, "POC workspace is charged");
         assert_eq!(packets(&tile).len(), 4);
     }
@@ -354,7 +372,7 @@ mod tests {
         };
 
         assert!(matches!(
-            PacketPlan::new(&tile, 0),
+            PacketPlan::new(&tile, 0, &StructureWork::default()),
             Err(crate::error::DecodeError::Decoding(
                 DecodingError::InvalidProgressionIterator
             ))
@@ -558,7 +576,8 @@ mod tests {
             tile.area = Rect::spanning(0..u32::MAX, 0..u32::MAX);
             tile.components = vec![component_with_levels(levels)];
 
-            let mut plan = PacketPlan::new(&tile, 0).expect("valid progression");
+            let mut plan =
+                PacketPlan::new(&tile, 0, &StructureWork::default()).expect("valid progression");
             let mut order = plan.packets().expect("valid progression");
             assert_eq!(order.next(), Some(Packet::default()));
             assert_eq!(order.next().map(|packet| packet.resolution), Some(1));

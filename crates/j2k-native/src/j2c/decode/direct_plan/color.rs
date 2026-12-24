@@ -10,6 +10,7 @@ use super::{
     J2kDirectRgbaPlan, J2kWaveletTransform, MainHeader, PayloadRangeOwner, Result, TileToDecode,
     Vec,
 };
+use crate::j2c::work::StructureWork;
 
 pub(crate) fn build_direct_color_plan<'a>(
     data: &'a [u8],
@@ -111,6 +112,7 @@ fn build_direct_color_components_plan_inner<'a, const COMPONENT_COUNT: usize>(
     let mut reader = BitCursor::with_stop_flag(data, ctx.operation_control().cancellation());
     let tiles = tile::for_plan(&mut reader, main_header, retained_image_bytes)?;
     require_f32_exact_transforms(&tiles)?;
+    ctx.storage.structure_work = StructureWork::for_decode(main_header, &tiles);
 
     if tiles.len() != 1 {
         return Err(DecodingError::DirectPlanUnsupported(

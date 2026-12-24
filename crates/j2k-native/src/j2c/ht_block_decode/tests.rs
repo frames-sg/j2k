@@ -353,3 +353,32 @@ fn coefficient_rows_match_the_per_sample_conversion() {
         }
     }
 }
+
+/// A 41 x 1 block, found by fuzzing, whose cleanup pass marks samples in rows
+/// 1 to 3 as significant. Refinement must stay inside the block.
+#[test]
+fn refinement_of_samples_below_a_one_row_block_stays_inside_it() {
+    let data = [
+        0xca, 0x36, 0xf6, 0x9d, 0xab, 0xe3, 0xf0, 0x71, 0xfb, 0x35, 0xfb, 0x5a, 0x36, 0xb5, 0x1e,
+        0x45, 0xa7, 0x0f, 0xce, 0xe7, 0x7b, 0xa4, 0x8d, 0xff, 0x1f, 0x64, 0x01, 0x8b, 0x5b, 0x00,
+        0x3d, 0x82, 0x0d,
+    ];
+    let job = crate::HtCodeBlockDecodeJob {
+        data: &data,
+        cleanup_length: 27,
+        refinement_length: 6,
+        width: 41,
+        height: 1,
+        output_stride: 41,
+        missing_bit_planes: 7,
+        number_of_coding_passes: 3,
+        num_bitplanes: 14,
+        roi_shift: 0,
+        stripe_causal: false,
+        strict: true,
+        dequantization_step: 1.0,
+    };
+    let mut output = [7.0_f32; 43];
+    crate::decode_ht_code_block_scalar(job, &mut output[..41]).expect("decodes");
+    assert_eq!(output[41..], [7.0; 2]);
+}

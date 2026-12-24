@@ -15,6 +15,7 @@ use super::progression::{Packet, PacketPlan, Packets};
 use super::tag_tree::{TagTree, TagTreeNode};
 use super::tile::{TilePartCursor, TileToDecode};
 use crate::error::{DecodeError, DecodingError, Result, ValidationError};
+use crate::j2c::work::StructureWork;
 use crate::reader::BitCursor;
 use crate::tiles::header::{self, CodeBlockPlace, HeaderBits, HeaderError};
 use crate::{try_reserve_decode_elements, DEFAULT_MAX_DECODE_BYTES};
@@ -165,6 +166,7 @@ pub(crate) fn complete_resolution_levels(
     tile: &TileToDecode<'_>,
     main_header: &MainHeader<'_>,
     live_bytes: usize,
+    work: &StructureWork,
 ) -> Result<Vec<u8>> {
     let mut levels = Vec::new();
     try_reserve_decode_elements(&mut levels, tile.components.len())?;
@@ -179,7 +181,7 @@ pub(crate) fn complete_resolution_levels(
     let live_bytes = live_bytes
         .checked_add(levels.capacity())
         .ok_or(ValidationError::ImageTooLarge)?;
-    let mut records = TileRecords::default();
+    let mut records = TileRecords::counted_in(work);
     super::build::build(
         tile,
         &mut records,
@@ -230,7 +232,7 @@ fn parse_with_walk<'a>(
         return Ok(());
     }
     let retained_live_bytes = DecodeAllocationBudget::for_storage(records)?.live_bytes();
-    let mut order = PacketPlan::new(tile, retained_live_bytes)?;
+    let mut order = PacketPlan::new(tile, retained_live_bytes, &records.structure_work)?;
     let order_bytes = order.owned_bytes();
     let mut packets = order.packets()?;
     let mut skips = PacketSkips::new(

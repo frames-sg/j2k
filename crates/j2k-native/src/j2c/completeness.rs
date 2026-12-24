@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use super::codestream::MainHeader;
 use super::tile;
 use crate::error::{Result, ValidationError};
+use crate::j2c::work::StructureWork;
 use crate::reader::BitCursor;
 
 /// How much of a partial codestream is present, by resolution level.
@@ -75,8 +76,10 @@ pub(crate) fn codestream_completeness(
     let mut complete = true;
     // The shallowest reduction every component of every tile can take.
     let mut deepest_supported = u8::MAX;
+    let work = StructureWork::for_decode(main_header, &tiles);
     for tile in tiles.iter() {
-        let levels = super::segment::complete_resolution_levels(tile, main_header, live_bytes)?;
+        let levels =
+            super::segment::complete_resolution_levels(tile, main_header, live_bytes, &work)?;
         let mut tile_reduction = Some(0_u8);
         for (component, &complete_levels) in tile.components.iter().zip(&levels) {
             let total = component.resolution_levels();
