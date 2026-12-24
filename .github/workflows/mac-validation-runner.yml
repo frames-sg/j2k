@@ -1,0 +1,148 @@
+name: Mac validation runner
+
+# The macOS jobs of full validation, on the maintainer's Mac. The runner group
+# only accepts this file at the commit its callers pin.
+on:
+  workflow_call:
+    inputs:
+      task:
+        description: "checks (the macOS part of full validation) or c-package"
+        type: string
+        required: true
+      package:
+        description: "Name of the C package, for task c-package"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mac-full:
+    name: macOS checks
+    if: ${{ github.repository == 'frames-sg/j2k' && github.actor == 'jcwal1516' && github.triggering_actor == 'jcwal1516' && (github.event_name == 'workflow_dispatch' || ((github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main')) && (inputs.task == 'checks') }}
+    runs-on: [self-hosted, macOS, ARM64, metal]
+    timeout-minutes: 240
+    env:
+      RUSTFLAGS: "-D warnings"
+      RUSTDOCFLAGS: "-D warnings"
+    # One job, so that the steps share a build directory: the checkout empties it.
+    # Later steps still run after a failure, so one run reports every problem.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
+        with:
+          toolchain: "1.99.0"
+          components: clippy
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
+        with:
+          toolchain: nightly-2026-08-13
+          targets: aarch64-apple-darwin
+      - name: Prepare pinned tools
+        run: |
+          cargo install cargo-public-api --version 0.52.0 --locked
+          cargo install cargo-semver-checks --version 0.51.0 --locked
+          # The runner has no CMake, which the OpenHTJ2K reference decoder needs.
+          python3 -m venv "${RUNNER_TEMP}/tools"
+          "${RUNNER_TEMP}/tools/bin/python" -m pip install --quiet cmake==4.5.1
+      - name: Repository rules and public API
+        run: |
+          cargo xtask repo-lint
+          cargo xtask stable-api
+      # Published Metal baselines include macOS-gated public API and must be
+      # rustdoc-built on macOS for cargo-semver-checks.
+      - name: Semver
+        if: ${{ !cancelled() }}
+        run: cargo xtask semver
+      - name: Tests
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: cargo xtask test
+      - name: Metal compile and pure tests
+        if: ${{ !cancelled() }}
+        run: |
+          cargo xtask j2k-ml-package-smoke
+          cargo xtask metal-compile
+      - name: Release-mode CPU tests
+        if: ${{ !cancelled() }}
+        run: cargo xtask release-cpu
+      # Last, because it passes the decoder to all later steps in the environment.
+      - name: Prepare pinned OpenHTJ2K interoperability decoder
+        if: ${{ !cancelled() }}
+        run: |
+          export PATH="${RUNNER_TEMP}/tools/bin:${PATH}"
+          scripts/prepare-openhtj2k-reference.sh
+      - name: T.803 CPU reports
+        if: ${{ !cancelled() }}
+        run: |
+          cargo xtask t803 fetch
+          cargo xtask t803 run --iut cpu --out-dir target/t803/reports
+      - name: Upload CPU T.803 reports only
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: j2k-t803-cpu-macos-aarch64-${{ github.sha }}
+          path: |
+            target/t803/reports/cpu.json
+            target/t803/reports/cpu.md
+          if-no-files-found: error
+
+  mac-c-package:
+    name: Build and test (macos-aarch64)
+    if: ${{ github.repository == 'frames-sg/j2k' && github.actor == 'jcwal1516' && github.triggering_actor == 'jcwal1516' && (github.event_name == 'workflow_dispatch' || ((github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main')) && (inputs.task == 'c-package') }}
+    runs-on: [self-hosted, macOS, ARM64, metal]
+    timeout-minutes: 45
+    env:
+      PACKAGE: ${{ inputs.package }}
+      # The oldest macOS the package supports.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    # The same commands as the hosted macOS jobs in c-packages.yml.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
+        with:
+          toolchain: "1.99.0"
+      - name: Prepare pinned tools
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/tools"
+          "${RUNNER_TEMP}/tools/bin/python" -m pip install --quiet \
+            cmake==4.5.1 pkgconf==2.4.3.post2 uv==0.14.0
+          "${RUNNER_TEMP}/tools/bin/uv" venv --quiet --python 3.12 "${RUNNER_TEMP}/python"
+      - name: Build and archive the package
+        run: |
+          "${RUNNER_TEMP}/python/bin/python" crates/j2k-c/scripts/package.py \
+            --name "${PACKAGE}" --archive tar.gz
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ${{ inputs.package }}
+          path: |
+            dist/${{ inputs.package }}.tar.gz
+            dist/${{ inputs.package }}.tar.gz.sha256
+          if-no-files-found: error
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: ${{ inputs.package }}
+          path: ${{ runner.temp }}/download
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: c-package-test-fixture
+          path: ${{ runner.temp }}/fixture
+      - name: Test the unpacked package as a consumer
+        run: |
+          export PATH="${RUNNER_TEMP}/tools/bin:${PATH}"
+          "${RUNNER_TEMP}/python/bin/python" crates/j2k-c/scripts/test_package.py \
+            "${RUNNER_TEMP}/download/${PACKAGE}.tar.gz" \
+            --fixture "${RUNNER_TEMP}/fixture/fixture.j2c" \
+            --work "${RUNNER_TEMP}/consumer" --max-macos 11.0

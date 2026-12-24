@@ -152,27 +152,6 @@ jobs:
           pkg-config --modversion libturbojpeg
       - run: cargo xtask j2k-bench-signoff
 
-  semver:
-    # Published Metal baselines include macOS-gated public API and must be
-    # rustdoc-built on macOS for cargo-semver-checks.
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
-        with:
-          toolchain: "1.99.0"
-      - run: cargo install cargo-semver-checks --version 0.51.0 --locked
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
-        with:
-          toolchain: nightly-2026-08-13
-          targets: aarch64-apple-darwin
-      - uses: taiki-e/install-action@7572810d7dd469b651bb7793945692cf78da5dd7
-        with:
-          tool: cargo-public-api@0.52.0
-      - run: cargo xtask semver
-
   docs:
     runs-on: ubuntu-latest
     steps:
@@ -181,26 +160,6 @@ jobs:
         with:
           toolchain: stable
       - run: cargo xtask doc
-
-  stable-api:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
-        with:
-          toolchain: stable
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
-        with:
-          toolchain: nightly-2026-08-13
-          targets: aarch64-apple-darwin
-      - uses: taiki-e/install-action@7572810d7dd469b651bb7793945692cf78da5dd7
-        with:
-          tool: cargo-public-api@0.52.0
-      - run: cargo public-api --version || cargo install cargo-public-api --version 0.52.0 --locked
-      - run: cargo xtask repo-lint
-      - run: cargo xtask stable-api
 
   codec-math-codegen:
     runs-on: ubuntu-latest
@@ -267,8 +226,6 @@ jobs:
           - { os: ubuntu-latest,      rust: "1.99.0", arch: x86_64 }
           - { os: ubuntu-24.04-arm,   rust: stable, arch: aarch64 }
           - { os: ubuntu-24.04-arm,   rust: "1.99.0", arch: aarch64 }
-          - { os: macos-latest,       rust: stable, arch: aarch64 }
-          - { os: macos-latest,       rust: "1.99.0", arch: aarch64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -286,7 +243,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -307,7 +264,6 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, lane: linux-x86_64 }
-          - { os: macos-latest, lane: macos-aarch64 }
           - { os: windows-latest, lane: windows-x86_64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -343,18 +299,6 @@ jobs:
         if: ${{ always() }}
         shell: bash
         run: exit "${T803_STATUS:-1}"
-
-  metal-compile:
-    name: Metal compile and pure tests
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
-        with:
-          toolchain: stable
-          components: clippy
-      - run: cargo xtask j2k-ml-package-smoke
-      - run: cargo xtask metal-compile
 
   no-std:
     runs-on: ubuntu-latest
@@ -501,11 +445,22 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25
         with: { command: check licenses advisories bans sources }
 
+  # Tests, public API, semver, Metal, release-mode CPU tests and T.803 on macOS.
+  # GitHub's macOS runners are often unavailable, so the maintainer's Mac runs
+  # them, and only for the maintainer's own pushes and dispatches.
+  mac:
+    name: Mac
+    uses: frames-sg/j2k/.github/workflows/mac-validation-runner.yml@2641d780bda7880e9a42d4002484970c55ea3669
+    with:
+      task: checks
+
   # The same build and consumer tests the release runs, so a candidate that
   # can't be packaged on every platform fails here rather than after tagging.
   c-packages:
     name: C packages
     uses: ./.github/workflows/c-packages.yml
+    with:
+      own-mac: true
 
   release-candidate:
     name: Release candidate aggregate
@@ -520,9 +475,7 @@ jobs:
       - panic-surface
       - clone-audit
       - comparator-parity
-      - semver
       - docs
-      - stable-api
       - codec-math-codegen
       - public-support-final
       - machete
@@ -532,7 +485,7 @@ jobs:
       - test
       - release-cpu
       - t803-cpu
-      - metal-compile
+      - mac
       - no-std
       - miri
       - bench-build

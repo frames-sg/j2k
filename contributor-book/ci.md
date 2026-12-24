@@ -61,8 +61,15 @@ self-hosted Metal runner: Metal, public API, C/C++ API, and the Python wheel.
 All other pull requests use GitHub's macOS runners.
 
 These checks are part of GPU validation, so they start only when the maintainer
-dispatches it (see [GPU validation](#gpu-validation)). Never give the runner a
-`pull_request` or `push` trigger, because anyone can open a pull request.
+dispatches it (see [GPU validation](#gpu-validation)). Never let a
+`pull_request` event reach the runner, because anyone can open a pull request.
+
+The macOS part of [full validation](#full-validation) runs there too, from
+`mac-validation-runner.yml`. It accepts pushes to `main`, the weekly run, and
+dispatches, and only when the maintainer started them. After a push by anyone
+else the job is skipped and full validation fails; dispatch it again as the
+maintainer. The Mac takes one job at a time, so a run on `main` can hold up the
+checks of a pull request.
 
 ## GPU validation
 
@@ -94,10 +101,11 @@ reruns the failed jobs of the latest PR checks run for that commit, if the GPU
 evidence policy or Mac checks job was one that failed. You don't need to push
 again.
 
-The self-hosted jobs live in `gpu-validation-runner.yml`, and
-`gpu-validation.yml` calls it at a fixed commit. After changing it, update that
-commit and add the new one to the workflows allowed in the organization's
-runner group settings.
+The self-hosted jobs live in `gpu-validation-runner.yml` and
+`mac-validation-runner.yml`. `gpu-validation.yml`, `full-validation.yml`, and
+`c-packages.yml` call them at a fixed commit. After changing one, update that
+commit in its callers and add the new one to the workflows allowed in the
+organization's runner group settings.
 
 The quick jobs run `cargo xtask release-cuda --mode quick` and
 `cargo xtask release-metal --mode quick`. Both fail on a skipped runtime test

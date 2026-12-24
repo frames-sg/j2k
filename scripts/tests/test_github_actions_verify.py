@@ -133,6 +133,7 @@ class PullRequestPolicyTests(unittest.TestCase):
         for path in (
             ".github/workflows/gpu-validation-runner.yml",
             ".github/workflows/gpu-benchmarks-runner.yml",
+            ".github/workflows/mac-validation-runner.yml",
         ):
             with self.subTest(path=path):
                 decision = verifier.classify_gpu_paths([path])
