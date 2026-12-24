@@ -259,10 +259,23 @@ pub(super) fn with_runtime<R>(
 ) -> Result<R, Error> {
     let override_runtime = METAL_RUNTIME_OVERRIDE.with(|slot| slot.borrow().clone());
     if let Some(runtime) = override_runtime {
-        return f(&runtime);
+        return run_in_operation_pool(&runtime, f);
     }
 
     with_default_session(|session| with_runtime_for_session(session, f))
+}
+
+/// Run one Metal operation inside its own autorelease pool.
+///
+/// Metal autoreleases objects while an operation is encoded and committed. A
+/// thread without a run loop never drains its pool, so without this they
+/// would stay alive, with whatever they retain, until the thread exits. The
+/// result is owned by Rust and outlives the pool.
+fn run_in_operation_pool<R>(
+    runtime: &MetalRuntime,
+    f: impl FnOnce(&MetalRuntime) -> Result<R, Error>,
+) -> Result<R, Error> {
+    objc2::rc::autoreleasepool(|_| f(runtime))
 }
 
 /// Run `f` on the thread's default session, which this initializes on first
@@ -357,7 +370,7 @@ pub(crate) fn with_runtime_arc<R>(
 ) -> Result<R, Error> {
     let previous = METAL_RUNTIME_OVERRIDE.with(|slot| slot.replace(Some(runtime.clone())));
     let _guard = RuntimeOverrideGuard { previous };
-    f(runtime)
+    run_in_operation_pool(runtime, f)
 }
 
 pub(super) fn with_runtime_for_device<R>(
@@ -367,7 +380,7 @@ pub(super) fn with_runtime_for_device<R>(
     let override_runtime = METAL_RUNTIME_OVERRIDE.with(|slot| slot.borrow().clone());
     if let Some(runtime) = override_runtime {
         if objc2::rc::Retained::as_ptr(&runtime.device) == objc2::rc::Retained::as_ptr(device) {
-            return f(&runtime);
+            return run_in_operation_pool(&runtime, f);
         }
     }
 
