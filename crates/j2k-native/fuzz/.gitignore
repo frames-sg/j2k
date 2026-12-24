@@ -13,3 +13,12 @@ corpus/native_decode_fuzz/*
 !corpus/native_decode_fuzz/classic_rgb8_irreversible97_rlcp.j2c
 !corpus/native_decode_fuzz/htj2k_gray16_cprl.j2c
 !corpus/native_decode_fuzz/htj2k_rgb8_rpcl_sop_eph.j2c
+!corpus/native_decode_fuzz/openjpeg_ycc420_16x16.j2c
+!corpus/native_decode_fuzz/openjpeg_rgb8_16x16_poc.j2c
+!corpus/native_decode_fuzz/openjpeg_gray8_16x16.jp2
+!corpus/native_decode_fuzz/uniform_subsampling_2x2_16x16.j2c
+!corpus/native_decode_fuzz/uniform_subsampling_zero_sample_grid.j2c
+!corpus/native_decode_fuzz/uniform_subsampling_255_65280.j2c
+!corpus/native_decode_fuzz/uniform_subsampling_255_261120.j2c
+!corpus/native_decode_fuzz/empty_tiles_1024_thumbnail.j2c
+!corpus/native_decode_fuzz/poc_1000_entries_2000_components.j2c
