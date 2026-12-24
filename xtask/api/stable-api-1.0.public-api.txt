@@ -3870,6 +3870,8 @@ pub fn j2k_metal_support::MetalImageDestination::validate_device(&self, &objc2::
 pub fn j2k_metal_support::MetalImageDestination::validate_image(&self, (u32, u32), j2k_core::pixel::PixelFormat) -> core::result::Result<(), j2k_metal_support::MetalSupportError>
 pub fn j2k_metal_support::MetalImageLayout::new(usize, (u32, u32), usize, j2k_core::pixel::PixelFormat) -> core::result::Result<Self, j2k_metal_support::MetalSupportError>
 pub fn j2k_metal_support::MetalImageLayout::new_batch(usize, (u32, u32), usize, j2k_core::pixel::PixelFormat, usize, usize) -> core::result::Result<Self, j2k_metal_support::MetalSupportError>
+pub fn j2k_metal_support::MetalImageLayout::sample_span(self) -> core::option::Option<usize>
+pub fn j2k_metal_support::MetalImageLayout::validate_u32_sample_indices(self) -> core::result::Result<(), j2k_metal_support::MetalSupportError>
 pub fn j2k_metal_support::MetalPipelineLoader::library(&self) -> &objc2::runtime::protocol_object::ProtocolObject<dyn objc2_metal::generated::__MTLLibrary::MTLLibrary>
 pub fn j2k_metal_support::MetalPipelineLoader::new(&objc2::runtime::protocol_object::ProtocolObject<dyn objc2_metal::generated::__MTLDevice::MTLDevice>, &str) -> core::result::Result<Self, j2k_metal_support::MetalSupportError>
 pub fn j2k_metal_support::MetalPipelineLoader::pipeline(&self, &str) -> core::result::Result<objc2::rc::retained::Retained<objc2::runtime::protocol_object::ProtocolObject<dyn objc2_metal::generated::__MTLComputePipeline::MTLComputePipelineState>>, j2k_metal_support::MetalSupportError>
