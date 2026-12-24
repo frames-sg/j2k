@@ -235,8 +235,10 @@ every codec call in the parent to return before forking.
 ## Limits and cancellation
 
 Every decode is limited to 512 MiB of working memory, so a hostile file
-returns an error instead of exhausting memory. A `J2kDecodeControl` sets
-tighter limits for one operation and can cancel it:
+returns an error instead of exhausting memory. The code blocks and packets that
+a file declares are limited too, over all its tiles, by the size of the file
+and the image. A `J2kDecodeControl` sets tighter limits for one operation and
+can cancel it:
 
 ```rust
 use std::num::NonZeroUsize;

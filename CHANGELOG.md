@@ -7,6 +7,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ## Unreleased
 
+If you decode files from sources you don't trust, update: see
+[Security](#security).
+
 ### Upgrading
 
 - **Output change:** lossy HTJ2K files with two or more quality layers,
@@ -51,6 +54,47 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   2000 images whose header cannot guarantee exact results in 32-bit floating
   point. `Auto` uses the CPU for them, and the image decoder switches to integer
   arithmetic where it is needed.
+
+- C row decoding applies `max_output_bytes` (512 MiB by default) to each row and
+  each stripe. A row larger than the limit returns `J2K_RESOURCE_LIMIT`, and
+  stripes hold fewer rows if `max_rows_per_stripe` rows would exceed it.
+
+- Opening an image that has no pixels, or decoding at a reduction that leaves
+  none, is now an error.
+
+### Security
+
+- A small file can no longer keep the CPU decoder busy by declaring a huge
+  number of blocks or packets. A 130-byte file took 47 seconds to decode as a
+  thumbnail and now takes 40 milliseconds. A file that declares far more than
+  its data and size justify fails with a resource limit error.
+
+- An image without any pixels, such as an 89-byte file whose only component is
+  subsampled past the image area, no longer panics the decoder. Neither does a
+  reduced decode of a tiny image that leaves no pixels.
+
+- C API: a file of under 100 bytes could make a row decode allocate several
+  gigabytes. Closing a decoder from its own row callback freed memory that was
+  still in use. A call into the decoder from its row callback now returns
+  `J2K_INVALID_ARGUMENT` and does nothing.
+
+- Metal JPEG decoding refuses a region that is empty or outside the image with
+  `RectOutOfBounds`. Some calls returned pixels of an image decoded earlier.
+  Copying a batch into a Metal buffer that is too small now fails before
+  anything is written, and a damaged restart interval can't read data of the
+  next one.
+
+- When a Metal decode into your own buffer fails, the buffer is either untouched
+  or cleared. It could hold parts of an image decoded earlier. If one image of a
+  group fails, the whole group's output is cleared.
+
+- Metal refuses buffer layouts of more than 4,294,967,296 samples, which its
+  kernels can't address. Decodes that Metal rejects no longer use up the command
+  queue; debug builds could hang after 64 of them.
+
+- CUDA decoding works again after a failed memory allocation; the whole CUDA
+  context used to stay unusable. Coefficient buffers are no longer reused while
+  they are still being cleared.
 
 ### Speed
 
@@ -136,6 +180,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 - Batch preparation accepts partial JP2 and JPH codestream boxes when partial
   decoding is enabled. It validates tile transforms while building the plan
   under the caller's memory and cancellation limits.
+
+- `CpuBatchDecoder::plan_operations` reports an error for an image that
+  `decode_operations` would refuse. It used to return a plan.
 
 - When a CPU batch returns `WorkerPanicked`, the session discards the affected
   worker's state and can decode the next batch.
