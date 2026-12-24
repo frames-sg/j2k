@@ -7,6 +7,8 @@ extend-exclude = [
 ]
 
 [default]
+# The Metal HTJ2K encoder's names, such as `j2k_hte_put` ("HT encoder").
+extend-ignore-identifiers-re = ["^(?:J2kHte|j2k_hte_|J2K_HTE_)\\w+$"]
 extend-ignore-re = [
     "fnv1a64[:=][0-9a-f]+",
     "\\bok:[0-9a-f]{16}\\b",
