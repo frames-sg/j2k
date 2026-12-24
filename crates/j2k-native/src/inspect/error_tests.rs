@@ -204,7 +204,7 @@ fn segment_cases() -> Vec<(&'static str, Vec<u8>, E)> {
             "a complete SIZ with no tile size, then the end of the input",
             siz_only,
             E::InvalidSiz {
-                what: "image or tile geometry is outside the reference grid",
+                what: "image or tile geometry is outside the reference grid, or the image has no samples",
             },
         ),
         (
