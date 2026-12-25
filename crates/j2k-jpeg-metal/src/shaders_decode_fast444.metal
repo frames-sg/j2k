@@ -76,6 +76,7 @@ kernel void jpeg_decode_fast444_batch(JPEG_BATCH_ENTROPY_PLANES(JpegFast420Batch
     }
 }
 
+#ifdef J2K_TEST_BATCH_KERNELS
 kernel void jpeg_decode_fast444_rgba_texture_batch(
     device const uchar *entropy [[buffer(0)]],
     JPEG_ENTROPY_TABLES(JpegFast444TextureBatchParams),
@@ -153,3 +154,4 @@ kernel void jpeg_decode_fast444_rgba_texture_batch(
         advance_mcu_cursor(mx, my, params.mcus_per_row);
     }
 }
+#endif

@@ -425,7 +425,7 @@ pub(crate) struct JpegFastRegionScaledBatchParams {
     pub(crate) origin_y: u32,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct JpegFast444TextureBatchParams {
@@ -439,22 +439,22 @@ pub(crate) struct JpegFast444TextureBatchParams {
     pub(crate) mode: u32,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 pub(crate) const FAST422_TEXTURE_BOUNDARY_META_WORDS: usize = 4;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 pub(crate) const FAST422_TEXTURE_BOUNDARY_SAMPLE_BYTES: usize = 48;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 pub(crate) const FAST420_TEXTURE_BOUNDARY_META_WORDS: usize = 4;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 pub(crate) const FAST420_TEXTURE_BOUNDARY_SAMPLE_BYTES: usize = 64;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 pub(crate) const FAST420_TEXTURE_VERTICAL_META_WORDS: usize = 4;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 pub(crate) const FAST420_TEXTURE_VERTICAL_SAMPLE_BYTES: usize = 64;
 
 /// Direct-to-texture decode params shared by the 4:2:0 and 4:2:2 texture
 /// kernels (identical layout; both kernel families read the same fields).
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct JpegFast420TextureBatchParams {
@@ -963,27 +963,6 @@ impl_gpu_readback_abi!(
         origin_x: u32,
         origin_y: u32,
     },
-    JpegFast444TextureBatchParams {
-        width: u32,
-        height: u32,
-        mcus_per_row: u32,
-        mcu_rows: u32,
-        segment_count: u32,
-        tile_index: u32,
-        alpha: u32,
-        mode: u32,
-    },
-    JpegFast420TextureBatchParams {
-        width: u32,
-        height: u32,
-        chroma_width: u32,
-        chroma_height: u32,
-        mcus_per_row: u32,
-        mcu_rows: u32,
-        segment_count: u32,
-        tile_index: u32,
-        alpha: u32,
-    },
     JpegWindowedPackBatchParams {
         src_width: u32,
         src_height: u32,
@@ -1054,6 +1033,31 @@ impl_gpu_readback_abi!(
         cr_prev_dc: i32,
         reserved: u32,
         reserved_tail: u32,
+    },
+);
+
+#[cfg(all(target_os = "macos", test))]
+impl_gpu_readback_abi!(
+    JpegFast444TextureBatchParams {
+        width: u32,
+        height: u32,
+        mcus_per_row: u32,
+        mcu_rows: u32,
+        segment_count: u32,
+        tile_index: u32,
+        alpha: u32,
+        mode: u32,
+    },
+    JpegFast420TextureBatchParams {
+        width: u32,
+        height: u32,
+        chroma_width: u32,
+        chroma_height: u32,
+        mcus_per_row: u32,
+        mcu_rows: u32,
+        segment_count: u32,
+        tile_index: u32,
+        alpha: u32,
     },
 );
 

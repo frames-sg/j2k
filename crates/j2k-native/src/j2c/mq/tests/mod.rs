@@ -15,3 +15,5 @@ mod streams;
 )]
 mod support;
 mod worked_examples;
+
+pub(super) use support::reference::TABLE_C2;

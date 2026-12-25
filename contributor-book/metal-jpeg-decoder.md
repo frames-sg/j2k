@@ -49,14 +49,11 @@ Don't widen `Auto` for a workload class unless the matching
 
 ## Fast-packet batches
 
-- **4:2:0 and 4:2:2 texture batches** run entropy decode and IDCT in one grid
-  across the compatible tiles, writing three reusable private component
-  planes. A second pass reconstructs chroma, converts color, and writes the
-  caller's private RGBA textures. Coefficients are never held for the whole
-  image. Sixteen 256x256 4:2:0 tiles need 1.5 MiB of plane storage, which
-  later calls reuse.
-- **4:4:4** has no subsampled chroma to reconstruct, so it uses a direct
-  texture path with its own plane decoder.
+- **Full-frame texture batches** decode entropy and run IDCT across compatible
+  4:2:0, 4:2:2 and 4:4:4 tiles into three reusable private component planes.
+  A second pass upsamples chroma as needed, converts color and writes the
+  caller's RGBA textures. Sixteen 256 × 256 tiles need 1.5 MiB of plane
+  storage for 4:2:0 and 3 MiB for 4:4:4.
 - **Packet entropy** is copied straight into reusable shared Metal storage;
   only offsets, lengths, and checkpoints live in host vectors. Data the CPU
   writes is in shared storage, and GPU-only planes and textures are private,

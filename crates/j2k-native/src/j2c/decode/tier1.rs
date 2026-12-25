@@ -2,7 +2,7 @@
 
 //! One active-tile budget for serial Tier-1 contexts and copied segment scratch.
 
-use super::subband::{code_block_required_by_index, stored_placement};
+use super::subband::stored_placement;
 use super::{
     CodeBlockRecord, DecodeAllocationBudget, MainHeader, Result, SubBandRecord, TileRecords,
     TileToDecode, TileWorkspace,
@@ -251,7 +251,7 @@ fn observe_sub_band(
             .get(precinct.code_blocks.clone())
             .ok_or(DecodingError::CodeBlockDecodeFailure)?;
         for code_block in code_blocks {
-            if !code_block_required_by_index(records, sub_band_index, code_block) {
+            if !records.code_block_required(sub_band_index, code_block) {
                 continue;
             }
             match code_block.block_coder {

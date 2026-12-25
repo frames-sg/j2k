@@ -5,10 +5,9 @@
 use super::{
     decode_cpu_group, fmt, prepare_batch_from_images_for, prepare_batch_with_workers,
     BatchDecodeOptions, BatchDecoder, BatchGroupInfo, BatchInfrastructureError, BatchWorker,
-    CpuBatchWorkspaceStats, CpuGroupFastWorkspace, CpuOperationCache, CpuPreparedImage,
-    CpuStagedWorkspace, CpuStreamPool, EncodedImage, IndexedBatchError, J2kDecodeWarning, Mutex,
-    NativeSampleType, NonZeroUsize, PrepareFor, PreparedBatch, PreparedBatchGroup,
-    PreparedBatchGroupRef, PreparedImage, Rect, Vec,
+    CpuBatchWorkspaceStats, CpuGroupState, CpuOperationCache, CpuPreparedImage, CpuStreamPool,
+    EncodedImage, IndexedBatchError, J2kDecodeWarning, Mutex, NativeSampleType, NonZeroUsize,
+    PrepareFor, PreparedBatch, PreparedBatchGroup, PreparedBatchGroupRef, PreparedImage, Rect, Vec,
 };
 use crate::batch::allocation::try_vec_with_capacity;
 use crate::batch::scheduler::decode_retained_tiles;
@@ -159,21 +158,13 @@ impl CpuBatchDecodeResult {
     }
 }
 
-/// Persistent CPU facade for repeated owned/prepared batch decode.
-///
-/// Prepared metadata is borrowed across calls. Decoder settings and worker
-/// policy are retained by the session. Each worker owns a lifetime-free native
-/// workspace whose decoded-component, Tier-1, and IDWT allocations move
-/// through the borrowing context and return to the worker after every group,
-/// including across calls.
-/// Supported Gray/RGB/RGBA classic and HTJ2K inputs execute their retained
-/// per-tile offset plans directly. Metadata-only inputs retain the general
-/// decode fallback.
+/// Reuses worker allocations and decode settings across owned and prepared
+/// batches. Supported images can use retained offset plans or stream rows.
+/// Metadata-only inputs use the general decoder.
 pub struct CpuBatchDecoder {
     pub(super) options: BatchDecodeOptions,
     pub(super) workers: Mutex<Vec<BatchWorker>>,
-    pub(super) fast_workspace: CpuGroupFastWorkspace,
-    pub(super) staged_workspace: CpuStagedWorkspace,
+    pub(super) group_state: CpuGroupState,
     pub(super) stream_pool: Mutex<CpuStreamPool>,
     pub(super) operation_cache: CpuOperationCache,
 }
@@ -200,8 +191,7 @@ impl CpuBatchDecoder {
         Self {
             options,
             workers: Mutex::new(workers),
-            fast_workspace: CpuGroupFastWorkspace::default(),
-            staged_workspace: CpuStagedWorkspace::default(),
+            group_state: CpuGroupState::default(),
             stream_pool: Mutex::default(),
             operation_cache: CpuOperationCache::default(),
         }
@@ -300,19 +290,23 @@ impl CpuBatchDecoder {
                     aggregate
                 },
             );
-        let fast = self.fast_workspace.stats();
-        aggregate.flattened_group_plans = fast.flattened_group_plans;
-        aggregate.flattened_payload_jobs = fast.flattened_payload_jobs;
-        aggregate.flattened_cleanup_jobs = fast.flattened_cleanup_jobs;
-        aggregate.flattened_sigprop_jobs = fast.flattened_sigprop_jobs;
-        aggregate.flattened_magref_jobs = fast.flattened_magref_jobs;
-        aggregate.flattened_classic_jobs = fast.flattened_classic_jobs;
-        aggregate.entropy_job_dispatches = fast.entropy_job_dispatches;
-        aggregate.cross_image_entropy_windows = fast.cross_image_entropy_windows;
-        aggregate.compressed_arena_reuses = fast.compressed_arena_reuses;
-        aggregate.retained_compressed_arena_bytes = fast.retained_compressed_arena_bytes;
-        aggregate.output_group_allocations = fast.output_group_allocations;
-        aggregate.output_compaction_copied_samples = fast.output_compaction_copied_samples;
+        #[cfg(test)]
+        {
+            let fast = self.group_state.fast.stats();
+            aggregate.flattened_group_plans = fast.flattened_group_plans;
+            aggregate.flattened_payload_jobs = fast.flattened_payload_jobs;
+            aggregate.flattened_cleanup_jobs = fast.flattened_cleanup_jobs;
+            aggregate.flattened_sigprop_jobs = fast.flattened_sigprop_jobs;
+            aggregate.flattened_magref_jobs = fast.flattened_magref_jobs;
+            aggregate.flattened_classic_jobs = fast.flattened_classic_jobs;
+            aggregate.entropy_job_dispatches = fast.entropy_job_dispatches;
+            aggregate.cross_image_entropy_windows = fast.cross_image_entropy_windows;
+            aggregate.compressed_arena_reuses = fast.compressed_arena_reuses;
+            aggregate.retained_compressed_arena_bytes = fast.retained_compressed_arena_bytes;
+        }
+        aggregate.output_group_allocations = self.group_state.output_group_allocations;
+        aggregate.output_compaction_copied_samples =
+            self.group_state.output_compaction_copied_samples;
         aggregate
     }
 
@@ -480,13 +474,13 @@ impl CpuBatchDecoder {
                     info: &group.info,
                     images: &admitted,
                     source_indices,
+                    #[cfg(test)]
                     working_memory_limit: self.options.max_working_memory_bytes,
                 };
                 let held = self.options.scheduled_workers(workers.len());
                 if let Some(decoded) = decode_cpu_group(
                     workers,
-                    &mut self.fast_workspace,
-                    &mut self.staged_workspace,
+                    &mut self.group_state,
                     stream_pool,
                     part,
                     prepared.options,

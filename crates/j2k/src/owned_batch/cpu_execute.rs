@@ -2,32 +2,68 @@
 
 //! CPU homogeneous-group execution and final materialization.
 
-use super::cpu_fast::classic_staging_fits;
 use super::cpu_materialize::{
-    convert_u8, decode_image_16, decode_image_u8, decode_planned_u8,
-    ensure_batch_output_within_cap, try_zeroed_vec, BatchSample16,
+    decode_image_16, decode_image_u8, decode_planned_u8, ensure_batch_output_within_cap,
+    try_zeroed_vec,
 };
-use super::cpu_staged_execute::run_staged_typed_group;
+#[cfg(test)]
 use super::{
-    decode_warnings_for_recovery, retained_inner_parallelism, retained_worker_count,
-    run_retained_chunks, Arc, BatchCodecRoute, BatchColor, BatchDecodeOptions, BatchErrorStage,
-    BatchGroupInfo, BatchInfrastructureError, BatchItemError, BatchWorker, CpuBatchGroup,
-    CpuBatchSamples, CpuDecodeParallelism, CpuExecution, CpuGroupFastWorkspace, CpuPreparedImage,
-    CpuStagedWorkspace, IndexedBatchError, J2kError, NativeSampleType, NonZeroUsize,
+    cpu_fast::{classic_staging_fits, CpuGroupFastWorkspace},
+    cpu_materialize::{convert_u8, BatchSample16},
+    cpu_staged::CpuStagedWorkspace,
+    cpu_staged_execute::run_staged_typed_group,
+    BatchCodecRoute,
+};
+use super::{
+    decode_warnings_for_recovery, retained_worker_count, run_retained_chunks, Arc, BatchColor,
+    BatchDecodeOptions, BatchErrorStage, BatchGroupInfo, BatchInfrastructureError, BatchItemError,
+    BatchWorker, CpuBatchGroup, CpuBatchSamples, CpuDecodeParallelism, CpuExecution,
+    CpuPreparedImage, IndexedBatchError, J2kError, NativeSampleType, NonZeroUsize,
     PreparedBatchGroupRef, TileBatchOptions, Vec,
 };
 use crate::batch::allocation::try_vec_with_capacity;
 
-/// Whether a group may take the staged route, which decodes the entropy work
-/// of all its images before any image's wavelet levels. It doesn't: on an
-/// Apple M5 Max, decoding each prepared image on its own was as fast or
-/// faster for every image size and coding measured, from 16 x 16 to
-/// 512 x 512, HTJ2K and classic, gray and RGB: up to 1.8 times at one
-/// thread and 2-15 times at 18 threads (58 CT slices of 512 x 512 took
-/// 28.7 ms instead of 38.8 ms at one thread, 3.0 ms instead of 14.4 ms at
-/// 18). Unit tests still take the route to check its output against the
-/// others (see `StageEntropyForTest`).
-const STAGES_ENTROPY_ACROSS_IMAGES: bool = false;
+#[derive(Default)]
+pub(super) struct CpuGroupState {
+    pub(super) output_group_allocations: u64,
+    pub(super) output_compaction_copied_samples: u64,
+    #[cfg(test)]
+    pub(super) fast: CpuGroupFastWorkspace,
+    #[cfg(test)]
+    staged: CpuStagedWorkspace,
+}
+
+impl CpuGroupState {
+    #[cfg(test)]
+    pub(super) fn release_allocations(&mut self) {
+        self.fast.release_allocations();
+        self.staged = CpuStagedWorkspace::default();
+    }
+
+    fn record_output_group(
+        &mut self,
+        copied_samples: usize,
+    ) -> Result<(), BatchInfrastructureError> {
+        self.output_group_allocations = self.output_group_allocations.saturating_add(1);
+        let copied_samples = u64::try_from(copied_samples).map_err(|_| {
+            BatchInfrastructureError::AllocationTooLarge {
+                what: "J2K CPU output compaction diagnostics",
+                requested: copied_samples,
+                cap: usize::MAX,
+            }
+        })?;
+        self.output_compaction_copied_samples = self
+            .output_compaction_copied_samples
+            .saturating_add(copied_samples);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+struct StagedDecode<'a, T> {
+    state: &'a mut CpuGroupState,
+    convert: fn(f32, u8) -> T,
+}
 
 #[cfg(test)]
 std::thread_local! {
@@ -54,23 +90,13 @@ impl Drop for StageEntropyForTest {
     }
 }
 
-fn stages_entropy_across_images() -> bool {
-    #[cfg(test)]
-    if STAGE_ENTROPY_FOR_TEST.with(core::cell::Cell::get) {
-        return true;
-    }
-    STAGES_ENTROPY_ACROSS_IMAGES
-}
-
 #[expect(
     clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "the typed output allocation and one shared decode/compaction boundary remain together so every native sample type follows the same group-level ownership rules and retained workspaces stay explicit"
+    reason = "all sample types share output allocation and compaction"
 )]
 pub(super) fn decode_cpu_group(
     workers: &mut [BatchWorker],
-    fast_workspace: &mut CpuGroupFastWorkspace,
-    staged_workspace: &mut CpuStagedWorkspace,
+    state: &mut CpuGroupState,
     stream_pool: &mut CpuStreamPool,
     group: PreparedBatchGroupRef<'_>,
     options: BatchDecodeOptions,
@@ -81,17 +107,10 @@ pub(super) fn decode_cpu_group(
         for worker in workers.iter_mut() {
             worker.release_owned_allocations();
         }
-        fast_workspace.release_allocations();
-        *staged_workspace = CpuStagedWorkspace::default();
+        #[cfg(test)]
+        state.release_allocations();
     }
     let tile_options = TileBatchOptions::new(workers_option);
-    // The staged route, when it is taken (see `STAGES_ENTROPY_ACROSS_IMAGES`),
-    // flattens entropy work across images for a few serial workers. When
-    // workers may parallelize inside one image, each prepared plan decodes
-    // faster on its own: its code-block rows and wavelet bands spread over
-    // every core, still without reparsing. A group with an image whose rows
-    // stream never stages: streamed images hold a band of rows instead of
-    // whole-image scratch, at every worker count.
     let streams_rows = group
         .images
         .iter()
@@ -100,18 +119,19 @@ pub(super) fn decode_cpu_group(
     // flattening and staged-window caps (see `classic_staging_fits`): a
     // classic group beyond them decodes its plans one image at a time
     // instead of failing.
-    let staged = stages_entropy_across_images()
+    #[cfg(test)]
+    let staged = STAGE_ENTROPY_FOR_TEST.with(core::cell::Cell::get)
         && !streams_rows
         && group.images.iter().all(|image| image.control().is_none())
         && group
             .images
             .iter()
             .all(|image| image.cpu_execution().plan_bytes().is_some())
-        && retained_inner_parallelism(group.images.len(), tile_options)?
+        && crate::batch::scheduler::retained_inner_parallelism(group.images.len(), tile_options)?
             == CpuDecodeParallelism::Serial
         && (group.info.route != BatchCodecRoute::Classic
             || classic_staging_fits(group.images.iter())?)
-        && fast_workspace.prepare_group(group)?;
+        && state.fast.prepare_group(group)?;
     let (pooled, image_parallelism) =
         image_policy(group.images.len(), streams_rows, workers_option);
     // A Rayon worker waiting in `install` on the stream pool would run its
@@ -168,12 +188,14 @@ pub(super) fn decode_cpu_group(
                 tile_options,
                 samples_per_image,
                 &mut values,
-                staged.then_some(&mut *fast_workspace),
-                staged_workspace,
                 stream_pool,
                 image_parallelism,
                 u8_group_decoder(&group),
-                convert_u8,
+                #[cfg(test)]
+                staged.then_some(StagedDecode {
+                    state,
+                    convert: convert_u8,
+                }),
                 errors,
             )?;
             (
@@ -191,12 +213,14 @@ pub(super) fn decode_cpu_group(
                 tile_options,
                 samples_per_image,
                 &mut values,
-                staged.then_some(&mut *fast_workspace),
-                staged_workspace,
                 stream_pool,
                 image_parallelism,
                 decode_image_16,
-                u16::from_sample,
+                #[cfg(test)]
+                staged.then_some(StagedDecode {
+                    state,
+                    convert: u16::from_sample,
+                }),
                 errors,
             )?;
             (
@@ -214,12 +238,14 @@ pub(super) fn decode_cpu_group(
                 tile_options,
                 samples_per_image,
                 &mut values,
-                staged.then_some(&mut *fast_workspace),
-                staged_workspace,
                 stream_pool,
                 image_parallelism,
                 decode_image_16,
-                i16::from_sample,
+                #[cfg(test)]
+                staged.then_some(StagedDecode {
+                    state,
+                    convert: i16::from_sample,
+                }),
                 errors,
             )?;
             (
@@ -234,7 +260,7 @@ pub(super) fn decode_cpu_group(
             });
         }
     };
-    fast_workspace.record_output_group(copied_samples)?;
+    state.record_output_group(copied_samples)?;
     if successful_slots.is_empty() {
         return Ok(None);
     }
@@ -356,6 +382,7 @@ impl CpuStreamPool {
 }
 
 pub(super) struct CpuTypedDecodeJob<'image, 'output, T> {
+    #[cfg(test)]
     pub(super) slot: usize,
     pub(super) image: &'image CpuPreparedImage,
     pub(super) output: &'output mut [T],
@@ -391,8 +418,7 @@ fn u8_group_decoder(group: &PreparedBatchGroupRef<'_>) -> CpuDecodeFn<u8> {
 
 #[expect(
     clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "the retained-worker boundary keeps output ownership, decode policy, and indexed error collection explicit, with the job slots, the worker loop, and the result collection in one place"
+    reason = "worker policy and output storage are shared by all sample types"
 )]
 fn run_typed_group<T: Copy + Send>(
     workers: &mut [BatchWorker],
@@ -401,113 +427,121 @@ fn run_typed_group<T: Copy + Send>(
     tile_options: TileBatchOptions,
     samples_per_image: usize,
     output: &mut Vec<T>,
-    flattened_payloads: Option<&mut CpuGroupFastWorkspace>,
-    staged_workspace: &mut CpuStagedWorkspace,
     stream_pool: Option<&rayon::ThreadPool>,
     image_parallelism: Option<CpuDecodeParallelism>,
     decode: CpuDecodeFn<T>,
-    convert: fn(f32, u8) -> T,
+    #[cfg(test)] staged: Option<StagedDecode<'_, T>>,
     errors: &mut Vec<IndexedBatchError>,
 ) -> Result<(Vec<usize>, usize), BatchInfrastructureError> {
     let output_bytes = output.capacity().saturating_mul(core::mem::size_of::<T>());
     let mut jobs = try_vec_with_capacity(group.images.len(), "J2K owned batch decode jobs")?;
-    for (slot, (image, output)) in group
+    for (image, output) in group
         .images
         .iter()
         .zip(output.chunks_exact_mut(samples_per_image))
-        .enumerate()
     {
         jobs.push(CpuTypedDecodeJob {
-            slot,
+            #[cfg(test)]
+            slot: jobs.len(),
             image,
             output,
         });
     }
     let mut results = try_vec_with_capacity(jobs.len(), "J2K owned batch decode result slots")?;
     results.resize_with(jobs.len(), || None);
-    if let Some(flattened) = flattened_payloads {
+    #[cfg(test)]
+    if let Some(staged) = staged {
         run_staged_typed_group(
             workers,
             group,
             tile_options,
             &mut jobs,
             &mut results,
-            flattened,
-            staged_workspace,
-            convert,
+            &mut staged.state.fast,
+            &mut staged.state.staged,
+            staged.convert,
         )?;
-    } else {
-        let shared_pool = match stream_pool {
-            Some(pool) => shares_stream_pool(jobs.len(), tile_options, pool.current_num_threads())?,
-            None => false,
-        };
-        let shared_bytes = shared_ring_bytes(group.images.iter().map(|image| image.bytes().len()));
-        run_retained_chunks(
-            workers,
-            &mut jobs,
-            &mut results,
-            tile_options,
-            |worker, jobs, results| {
-                // On the worker itself, where offset-plan executions read it.
-                if let Some(parallelism) = image_parallelism {
-                    worker.set_owned_inner_parallelism(parallelism);
-                }
-                let parallelism = worker.prepare_owned_decode();
-                let workspace = worker.take_native_workspace();
-                let mut context = j2k_native::DecoderContext::from_workspace(workspace);
-                for (job, slot) in jobs.iter_mut().zip(results) {
-                    context.set_shared_pool(shared_pool && job.image.bytes().len() <= shared_bytes);
-                    let owned_output_bytes = if job.image.control().is_some() {
-                        output_bytes
-                    } else {
-                        0
-                    };
-                    let default_control = crate::J2kDecodeControl::default();
-                    let control = job.image.control().unwrap_or(&default_control);
-                    *slot = Some(job.image.check_owned_output(output_bytes).and_then(|()| {
-                        control.with_native_context(&mut context, |context| {
-                            let native = context
-                                .operation_control()
-                                .clone()
-                                .beside_retained_bytes(
-                                    job.image
-                                        .retained_bytes()
-                                        .saturating_add(owned_output_bytes),
-                                )
-                                .map_err(|error| control.native_error(error))?;
-                            context.with_operation_control(native, |context| match stream_pool {
-                                // This thread waits while a pool thread decodes
-                                // the image and idle ones take its bands.
-                                Some(pool) => pool.install(|| {
-                                    decode(
-                                        job.image,
-                                        options,
-                                        group.info,
-                                        CpuDecodeParallelism::Auto,
-                                        context,
-                                        worker,
-                                        (job.output, owned_output_bytes),
-                                    )
-                                }),
-                                None => decode(
+        return compact_group(group, samples_per_image, output, results, errors);
+    }
+    let shared_pool = match stream_pool {
+        Some(pool) => shares_stream_pool(jobs.len(), tile_options, pool.current_num_threads())?,
+        None => false,
+    };
+    let shared_bytes = shared_ring_bytes(group.images.iter().map(|image| image.bytes().len()));
+    run_retained_chunks(
+        workers,
+        &mut jobs,
+        &mut results,
+        tile_options,
+        |worker, jobs, results| {
+            // On the worker itself, where offset-plan executions read it.
+            if let Some(parallelism) = image_parallelism {
+                worker.set_owned_inner_parallelism(parallelism);
+            }
+            let parallelism = worker.prepare_owned_decode();
+            let workspace = worker.take_native_workspace();
+            let mut context = j2k_native::DecoderContext::from_workspace(workspace);
+            for (job, slot) in jobs.iter_mut().zip(results) {
+                context.set_shared_pool(shared_pool && job.image.bytes().len() <= shared_bytes);
+                let owned_output_bytes = if job.image.control().is_some() {
+                    output_bytes
+                } else {
+                    0
+                };
+                let default_control = crate::J2kDecodeControl::default();
+                let control = job.image.control().unwrap_or(&default_control);
+                *slot = Some(job.image.check_owned_output(output_bytes).and_then(|()| {
+                    control.with_native_context(&mut context, |context| {
+                        let native = context
+                            .operation_control()
+                            .clone()
+                            .beside_retained_bytes(
+                                job.image
+                                    .retained_bytes()
+                                    .saturating_add(owned_output_bytes),
+                            )
+                            .map_err(|error| control.native_error(error))?;
+                        context.with_operation_control(native, |context| match stream_pool {
+                            // This thread waits while a pool thread decodes
+                            // the image and idle ones take its bands.
+                            Some(pool) => pool.install(|| {
+                                decode(
                                     job.image,
                                     options,
                                     group.info,
-                                    parallelism,
+                                    CpuDecodeParallelism::Auto,
                                     context,
                                     worker,
                                     (job.output, owned_output_bytes),
-                                ),
-                            })
+                                )
+                            }),
+                            None => decode(
+                                job.image,
+                                options,
+                                group.info,
+                                parallelism,
+                                context,
+                                worker,
+                                (job.output, owned_output_bytes),
+                            ),
                         })
-                    }));
-                }
-                worker.restore_native_workspace(context.into_workspace());
-                Ok(())
-            },
-        )?;
-    }
+                    })
+                }));
+            }
+            worker.restore_native_workspace(context.into_workspace());
+            Ok(())
+        },
+    )?;
+    compact_group(group, samples_per_image, output, results, errors)
+}
 
+fn compact_group<T: Copy>(
+    group: PreparedBatchGroupRef<'_>,
+    samples_per_image: usize,
+    output: &mut Vec<T>,
+    results: Vec<Option<Result<(), J2kError>>>,
+    errors: &mut Vec<IndexedBatchError>,
+) -> Result<(Vec<usize>, usize), BatchInfrastructureError> {
     let mut successful_slots = try_vec_with_capacity(
         group.images.len(),
         "J2K owned batch successful result slots",

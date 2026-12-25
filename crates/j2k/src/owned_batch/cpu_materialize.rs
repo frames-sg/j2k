@@ -609,20 +609,14 @@ fn round_unsigned(sample: f32, precision: u8) -> u32 {
     }
 }
 
+#[cfg(test)]
 pub(super) fn convert_u8(sample: f32, precision: u8) -> u8 {
     u8::try_from(round_unsigned(sample, precision)).unwrap_or(u8::MAX)
 }
 
-/// [`convert_u8`] for a row of `samples`, written `stride` apart from the
-/// start of `destination`. It rounds and saturates in `f32` as native
-/// packing does (see [`j2k_native::round_clamped_native`]), clamped to the
-/// precision's maximum and a byte, which gives the same bytes: `f32::round`
-/// is exact and, above zero, equals the `f64` floor of the sample plus one
-/// half, and any value past the precision's maximum saturates. Per sample,
-/// `convert_u8` costs a call and `f64` math; over a row, the compiler can
-/// vectorize the contiguous rows of planar output, and interleaved rows
-/// convert in a tight loop, both at the CPU's SIMD level (see
-/// [`j2k_native::at_simd_level`]).
+/// Clamp to the precision and byte limits. For positive samples, `f32::round`
+/// agrees with flooring the `f64` value plus one half. This allows
+/// contiguous planar rows to vectorize without changing the rounding rule.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the sample is rounded and clamped to a byte before the cast"

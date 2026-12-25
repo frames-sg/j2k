@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+#[cfg(test)]
 use crate::metal_types::prelude::*;
 
 use super::super::{
-    checked_u32, dispatch_1d_pipeline, fast420_batch_timing_enabled, new_compute_command_encoder,
-    BatchedFastPacket, ComputePipelineState, Error, JpegFast420PacketV1,
-    JpegFast420TextureBatchParams, JpegFast422PacketV1, JpegFast444PacketV1, MetalRuntime,
-    PixelFormat, PlaneMode, FAST420_TEXTURE_BOUNDARY_META_WORDS,
-    FAST420_TEXTURE_BOUNDARY_SAMPLE_BYTES, FAST420_TEXTURE_VERTICAL_META_WORDS,
-    FAST420_TEXTURE_VERTICAL_SAMPLE_BYTES, FAST422_TEXTURE_BOUNDARY_META_WORDS,
-    FAST422_TEXTURE_BOUNDARY_SAMPLE_BYTES,
+    checked_u32, fast420_batch_timing_enabled, BatchedFastPacket, ComputePipelineState, Error,
+    JpegFast420PacketV1, JpegFast422PacketV1, JpegFast444PacketV1, MetalRuntime, PixelFormat,
+    PlaneMode,
 };
-use super::descriptors::{
-    FastRegionScaledMetal, FastScratchKeys, FastSubsampledMetal, FastTextureRepairCtx,
-    FastVerticalRepairSpec,
+#[cfg(test)]
+use super::super::{
+    dispatch_1d_pipeline, new_compute_command_encoder, JpegFast420TextureBatchParams,
+    FAST420_TEXTURE_BOUNDARY_META_WORDS, FAST420_TEXTURE_BOUNDARY_SAMPLE_BYTES,
+    FAST420_TEXTURE_VERTICAL_META_WORDS, FAST420_TEXTURE_VERTICAL_SAMPLE_BYTES,
+    FAST422_TEXTURE_BOUNDARY_META_WORDS, FAST422_TEXTURE_BOUNDARY_SAMPLE_BYTES,
 };
+use super::descriptors::{FastRegionScaledMetal, FastScratchKeys, FastSubsampledMetal};
+#[cfg(test)]
+use super::descriptors::{FastTextureRepairCtx, FastVerticalRepairSpec};
 
 #[cfg(target_os = "macos")]
 impl FastSubsampledMetal for JpegFast420PacketV1 {
@@ -60,16 +63,22 @@ impl FastSubsampledMetal for JpegFast420PacketV1 {
         status: "fast420_texture_status",
     };
     const FULL_RGB_BATCH_TIMING_TAG: &'static str = "metal_fast420_batch";
+    #[cfg(test)]
     const TEXTURE_BOUNDARY_META_WORDS: usize = FAST420_TEXTURE_BOUNDARY_META_WORDS;
+    #[cfg(test)]
     const TEXTURE_BOUNDARY_SAMPLE_BYTES: usize = FAST420_TEXTURE_BOUNDARY_SAMPLE_BYTES;
+    #[cfg(test)]
     const TEXTURE_BOUNDARY_META_KEY: &'static str = "fast420_texture_boundary_meta";
+    #[cfg(test)]
     const TEXTURE_BOUNDARY_SAMPLES_KEY: &'static str = "fast420_texture_boundary_samples";
+    #[cfg(test)]
     const TEXTURE_VERTICAL_REPAIR: Option<FastVerticalRepairSpec> = Some(FastVerticalRepairSpec {
         meta_words: FAST420_TEXTURE_VERTICAL_META_WORDS,
         sample_bytes: FAST420_TEXTURE_VERTICAL_SAMPLE_BYTES,
         meta_key: "fast420_texture_vertical_meta",
         samples_key: "fast420_texture_vertical_samples",
     });
+    #[cfg(test)]
     const USE_FAST444_TEXTURE_PARAMS: bool = false;
 
     fn from_batched<'a>(packet: &BatchedFastPacket<'a>) -> Option<&'a Self> {
@@ -120,11 +129,13 @@ impl FastSubsampledMetal for JpegFast420PacketV1 {
     fn pack_rgba_texture_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState {
         &runtime.pipelines.pack_420_rgba_texture
     }
+    #[cfg(test)]
     fn rgba_texture_batch_decode_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState {
-        &runtime.pipelines.fast420_rgba_texture_batch_decode
+        &runtime.pipelines.direct_texture.fast420_decode
     }
+    #[cfg(test)]
     fn rgba_texture_boundary_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState {
-        &runtime.pipelines.fast420_rgba_texture_boundary
+        &runtime.pipelines.direct_texture.fast420_boundary
     }
     fn full_rgb_batch_timing_enabled() -> bool {
         fast420_batch_timing_enabled()
@@ -132,6 +143,7 @@ impl FastSubsampledMetal for JpegFast420PacketV1 {
     fn texture_mcu_dispatch_threads(total_mcus: usize) -> Result<Option<u32>, Error> {
         checked_u32(total_mcus, "fast420 texture batch MCU count").map(Some)
     }
+    #[cfg(test)]
     fn texture_repair_record_count(
         tile_count: usize,
         total_mcus: usize,
@@ -143,6 +155,7 @@ impl FastSubsampledMetal for JpegFast420PacketV1 {
                 message: "JPEG Metal fast420 texture repair record count overflowed".to_string(),
             })
     }
+    #[cfg(test)]
     fn horizontal_repair_threads(
         first: &Self,
         _segment_count_u32: u32,
@@ -150,6 +163,7 @@ impl FastSubsampledMetal for JpegFast420PacketV1 {
     ) -> Option<u32> {
         mcu_threads.filter(|_| first.mcus_per_row > 1)
     }
+    #[cfg(test)]
     fn encode_extra_texture_repair_passes(
         runtime: &MetalRuntime,
         ctx: &FastTextureRepairCtx<'_>,
@@ -178,7 +192,7 @@ impl FastSubsampledMetal for JpegFast420PacketV1 {
                 };
                 let boundary_encoder = new_compute_command_encoder(ctx.command_buffer)?;
                 boundary_encoder.setComputePipelineState(
-                    &runtime.pipelines.fast420_rgba_texture_vertical_boundary,
+                    &runtime.pipelines.direct_texture.fast420_vertical_boundary,
                 );
                 boundary_encoder.bind_buffer(0, Some(vertical_meta_buffer), 0);
                 boundary_encoder.bind_buffer(1, Some(vertical_samples_buffer), 0);
@@ -186,7 +200,7 @@ impl FastSubsampledMetal for JpegFast420PacketV1 {
                 boundary_encoder.bind_texture(0, Some(texture));
                 dispatch_1d_pipeline(
                     &boundary_encoder,
-                    &runtime.pipelines.fast420_rgba_texture_vertical_boundary,
+                    &runtime.pipelines.direct_texture.fast420_vertical_boundary,
                     mcu_threads,
                 );
                 boundary_encoder.endEncoding();
@@ -206,7 +220,7 @@ impl FastSubsampledMetal for JpegFast420PacketV1 {
                 };
                 let corner_encoder = new_compute_command_encoder(ctx.command_buffer)?;
                 corner_encoder
-                    .setComputePipelineState(&runtime.pipelines.fast420_rgba_texture_corner);
+                    .setComputePipelineState(&runtime.pipelines.direct_texture.fast420_corner);
                 corner_encoder.bind_buffer(0, Some(ctx.boundary_meta_buffer), 0);
                 corner_encoder.bind_buffer(1, Some(vertical_meta_buffer), 0);
                 corner_encoder.bind_buffer(2, Some(vertical_samples_buffer), 0);
@@ -214,7 +228,7 @@ impl FastSubsampledMetal for JpegFast420PacketV1 {
                 corner_encoder.bind_texture(0, Some(texture));
                 dispatch_1d_pipeline(
                     &corner_encoder,
-                    &runtime.pipelines.fast420_rgba_texture_corner,
+                    &runtime.pipelines.direct_texture.fast420_corner,
                     mcu_threads,
                 );
                 corner_encoder.endEncoding();
@@ -282,11 +296,17 @@ impl FastSubsampledMetal for JpegFast422PacketV1 {
         status: "fast422_texture_status",
     };
     const FULL_RGB_BATCH_TIMING_TAG: &'static str = "metal_fast422_batch";
+    #[cfg(test)]
     const TEXTURE_BOUNDARY_META_WORDS: usize = FAST422_TEXTURE_BOUNDARY_META_WORDS;
+    #[cfg(test)]
     const TEXTURE_BOUNDARY_SAMPLE_BYTES: usize = FAST422_TEXTURE_BOUNDARY_SAMPLE_BYTES;
+    #[cfg(test)]
     const TEXTURE_BOUNDARY_META_KEY: &'static str = "fast422_texture_boundary_meta";
+    #[cfg(test)]
     const TEXTURE_BOUNDARY_SAMPLES_KEY: &'static str = "fast422_texture_boundary_samples";
+    #[cfg(test)]
     const TEXTURE_VERTICAL_REPAIR: Option<FastVerticalRepairSpec> = None;
+    #[cfg(test)]
     const USE_FAST444_TEXTURE_PARAMS: bool = false;
 
     fn from_batched<'a>(packet: &BatchedFastPacket<'a>) -> Option<&'a Self> {
@@ -337,11 +357,13 @@ impl FastSubsampledMetal for JpegFast422PacketV1 {
     fn pack_rgba_texture_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState {
         &runtime.pipelines.pack_422_rgba_texture
     }
+    #[cfg(test)]
     fn rgba_texture_batch_decode_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState {
-        &runtime.pipelines.fast422_rgba_texture_batch_decode
+        &runtime.pipelines.direct_texture.fast422_decode
     }
+    #[cfg(test)]
     fn rgba_texture_boundary_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState {
-        &runtime.pipelines.fast422_rgba_texture_boundary
+        &runtime.pipelines.direct_texture.fast422_boundary
     }
     fn full_rgb_batch_timing_enabled() -> bool {
         false
@@ -349,6 +371,7 @@ impl FastSubsampledMetal for JpegFast422PacketV1 {
     fn texture_mcu_dispatch_threads(_total_mcus: usize) -> Result<Option<u32>, Error> {
         Ok(None)
     }
+    #[cfg(test)]
     fn texture_repair_record_count(
         _tile_count: usize,
         _total_mcus: usize,
@@ -356,6 +379,7 @@ impl FastSubsampledMetal for JpegFast422PacketV1 {
     ) -> Result<usize, Error> {
         Ok(total_decode_threads as usize)
     }
+    #[cfg(test)]
     fn horizontal_repair_threads(
         _first: &Self,
         segment_count_u32: u32,
@@ -363,6 +387,7 @@ impl FastSubsampledMetal for JpegFast422PacketV1 {
     ) -> Option<u32> {
         (segment_count_u32 > 1).then_some(segment_count_u32)
     }
+    #[cfg(test)]
     fn encode_extra_texture_repair_passes(
         _runtime: &MetalRuntime,
         _ctx: &FastTextureRepairCtx<'_>,
@@ -426,11 +451,17 @@ impl FastSubsampledMetal for JpegFast444PacketV1 {
         status: "fast444_texture_status",
     };
     const FULL_RGB_BATCH_TIMING_TAG: &'static str = "metal_fast444_batch";
+    #[cfg(test)]
     const TEXTURE_BOUNDARY_META_WORDS: usize = 0;
+    #[cfg(test)]
     const TEXTURE_BOUNDARY_SAMPLE_BYTES: usize = 0;
+    #[cfg(test)]
     const TEXTURE_BOUNDARY_META_KEY: &'static str = "fast444_texture_boundary_meta";
+    #[cfg(test)]
     const TEXTURE_BOUNDARY_SAMPLES_KEY: &'static str = "fast444_texture_boundary_samples";
+    #[cfg(test)]
     const TEXTURE_VERTICAL_REPAIR: Option<FastVerticalRepairSpec> = None;
+    #[cfg(test)]
     const USE_FAST444_TEXTURE_PARAMS: bool = true;
 
     fn from_batched<'a>(packet: &BatchedFastPacket<'a>) -> Option<&'a Self> {
@@ -494,11 +525,13 @@ impl FastSubsampledMetal for JpegFast444PacketV1 {
     fn pack_rgba_texture_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState {
         &runtime.pipelines.pack_444_rgba_texture
     }
+    #[cfg(test)]
     fn rgba_texture_batch_decode_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState {
-        &runtime.pipelines.fast444_rgba_texture_batch_decode
+        &runtime.pipelines.direct_texture.fast444_decode
     }
+    #[cfg(test)]
     fn rgba_texture_boundary_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState {
-        &runtime.pipelines.fast444_rgba_texture_batch_decode
+        &runtime.pipelines.direct_texture.fast444_decode
     }
     fn full_rgb_batch_timing_enabled() -> bool {
         false
@@ -506,6 +539,7 @@ impl FastSubsampledMetal for JpegFast444PacketV1 {
     fn texture_mcu_dispatch_threads(_total_mcus: usize) -> Result<Option<u32>, Error> {
         Ok(None)
     }
+    #[cfg(test)]
     fn texture_repair_record_count(
         _tile_count: usize,
         _total_mcus: usize,
@@ -513,6 +547,7 @@ impl FastSubsampledMetal for JpegFast444PacketV1 {
     ) -> Result<usize, Error> {
         Ok(0)
     }
+    #[cfg(test)]
     fn horizontal_repair_threads(
         _first: &Self,
         _segment_count_u32: u32,
@@ -520,6 +555,7 @@ impl FastSubsampledMetal for JpegFast444PacketV1 {
     ) -> Option<u32> {
         None
     }
+    #[cfg(test)]
     fn encode_extra_texture_repair_passes(
         _runtime: &MetalRuntime,
         _ctx: &FastTextureRepairCtx<'_>,

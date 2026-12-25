@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{
-    allocation::{capacity_bytes, checked_add_bytes, ParseAllocationBudget},
-    CodestreamHeader, ParsedImageInfo,
-};
+use super::{CodestreamHeader, ParsedImageInfo};
+use crate::allocation::{checked_add_bytes, element_bytes, AllocationBudget};
 use crate::{J2kComponentInfo, J2kError, J2kFileMetadata};
 use j2k_core::{InputError, TileLayout, Unsupported};
 use j2k_native::{
@@ -18,7 +16,7 @@ pub(super) struct InspectedImage {
     pub(super) header: CodestreamHeader,
     pub(super) file_metadata: Option<J2kFileMetadata>,
     components: Vec<J2kCodestreamComponentHeader>,
-    budget: ParseAllocationBudget,
+    budget: AllocationBudget,
 }
 
 impl InspectedImage {
@@ -100,7 +98,7 @@ pub(super) fn inspect_codestream(
 ) -> Result<InspectedImage, J2kError> {
     let metadata = inspect_j2k_codestream_header(input).map_err(map_header_error)?;
     let source_capacity = metadata.component_info.capacity();
-    let source_bytes = capacity_bytes::<J2kCodestreamComponentHeader>(
+    let source_bytes = element_bytes::<J2kCodestreamComponentHeader>(
         source_capacity,
         "native codestream component metadata",
     )?;
@@ -118,7 +116,7 @@ pub(super) fn inspect_codestream(
         header: CodestreamHeader::from(&metadata),
         components: metadata.component_info,
         file_metadata: None,
-        budget: ParseAllocationBudget::from_live_bytes(live_bytes)?,
+        budget: AllocationBudget::for_inspection(live_bytes)?,
     })
 }
 
@@ -139,7 +137,7 @@ pub(super) fn from_image(
         }
         None => None,
     };
-    let mut budget = ParseAllocationBudget::from_live_bytes(retained_bytes)?;
+    let mut budget = AllocationBudget::for_inspection(retained_bytes)?;
     let component_info = collect_components(header.components(), &mut budget)?;
     let header = image_header(image, &header, component_info.iter().copied())?;
     Ok(header.into_parsed(component_info, file_metadata))
@@ -183,7 +181,7 @@ fn tile_layout(
 
 fn collect_components(
     source: impl ExactSizeIterator<Item = J2kCodestreamComponentHeader>,
-    budget: &mut ParseAllocationBudget,
+    budget: &mut AllocationBudget,
 ) -> Result<Vec<J2kComponentInfo>, J2kError> {
     let mut components = budget.try_vec(source.len(), "codestream component metadata")?;
     components.extend(source.map(component_info));

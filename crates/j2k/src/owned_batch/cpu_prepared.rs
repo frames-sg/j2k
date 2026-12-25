@@ -2,9 +2,12 @@
 
 //! Parse-free prepared-plan execution and dense CPU final store.
 
+#[cfg(test)]
 use super::cpu_fast::{CpuFlattenedPayloadJob, CpuGroupFastWorkspace};
 use super::cpu_materialize::write_batch_samples;
-use super::{BatchCodecRoute, BatchGroupInfo, CpuPreparedImage, PreparedCodecPlan};
+#[cfg(test)]
+use super::BatchCodecRoute;
+use super::{BatchGroupInfo, CpuPreparedImage, PreparedCodecPlan};
 use crate::{batch::worker::BatchWorker, J2kError};
 
 pub(super) fn decode_prepared_plan_samples<T: Copy>(
@@ -77,6 +80,7 @@ pub(super) fn decode_prepared_native_output(
     Ok(used)
 }
 
+#[cfg(test)]
 pub(super) fn prepare_staged_image(
     image: &CpuPreparedImage,
     route: BatchCodecRoute,
@@ -96,6 +100,7 @@ pub(super) fn prepare_staged_image(
     }
 }
 
+#[cfg(test)]
 pub(super) fn execute_staged_entropy_job(
     image: &CpuPreparedImage,
     job: CpuFlattenedPayloadJob,
@@ -138,6 +143,7 @@ pub(super) fn execute_staged_entropy_job(
     }
 }
 
+#[cfg(test)]
 pub(super) fn prepare_staged_entropy_worker(
     image: &CpuPreparedImage,
     route: BatchCodecRoute,
@@ -156,6 +162,7 @@ pub(super) fn prepare_staged_entropy_worker(
     }
 }
 
+#[cfg(test)]
 pub(super) fn staged_tile_count(
     image: &CpuPreparedImage,
     route: BatchCodecRoute,
@@ -173,6 +180,7 @@ pub(super) fn staged_tile_count(
     }
 }
 
+#[cfg(test)]
 pub(super) fn prepare_staged_tile(
     image: &CpuPreparedImage,
     route: BatchCodecRoute,
@@ -194,6 +202,7 @@ pub(super) fn prepare_staged_tile(
     }
 }
 
+#[cfg(test)]
 pub(super) fn finish_staged_tile(
     image: &CpuPreparedImage,
     route: BatchCodecRoute,
@@ -226,6 +235,7 @@ pub(super) fn finish_staged_tile(
     }
 }
 
+#[cfg(test)]
 pub(super) fn finish_staged_plan_samples<T: Copy>(
     image: &CpuPreparedImage,
     info: &BatchGroupInfo,

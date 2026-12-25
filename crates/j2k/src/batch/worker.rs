@@ -26,6 +26,7 @@ pub(crate) struct BatchWorker {
     direct: DirectWorkerState,
     native_workspace: j2k_native::DecoderWorkspace,
     prepared_plan_scratch: j2k_native::J2kDirectCpuScratch,
+    #[cfg(test)]
     prepared_entropy_workspace: j2k_native::J2kDirectCpuEntropyWorkspace,
     preparation_calls: u64,
     preparation_worker_reuses: u64,
@@ -62,6 +63,7 @@ impl BatchWorker {
             direct: DirectWorkerState::default(),
             native_workspace: j2k_native::DecoderWorkspace::default(),
             prepared_plan_scratch: j2k_native::J2kDirectCpuScratch::new(),
+            #[cfg(test)]
             prepared_entropy_workspace: j2k_native::J2kDirectCpuEntropyWorkspace::default(),
             preparation_calls: 0,
             preparation_worker_reuses: 0,

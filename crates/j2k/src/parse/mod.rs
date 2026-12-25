@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-mod allocation;
+use crate::allocation;
 mod boxes;
 pub(crate) use boxes::channel_definition_from_native;
 mod codestream;
@@ -281,7 +281,7 @@ impl ParsedImageInfo {
     }
 
     pub(crate) fn allocated_bytes(&self) -> Result<usize, J2kError> {
-        let mut bytes = allocation::capacity_bytes::<J2kComponentInfo>(
+        let mut bytes = allocation::element_bytes::<J2kComponentInfo>(
             self.components.capacity(),
             "codestream component metadata",
         )?;

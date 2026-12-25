@@ -133,17 +133,14 @@ pub struct BatchDecodeOptions {
     /// keeps the default, which scales with the memory the host reports and
     /// never admits fewer than four worst-case decodes.
     ///
-    /// A limit lowers the per-image planned execution bound (an image whose
-    /// plan passes it streams its rows where its output can stream, and is
-    /// otherwise rejected when [`crate::CpuBatchDecoder`] prepares it), the
-    /// summed plans of images staged together, and the worker count, to one
-    /// worker per worst-case native decode the limit holds and never fewer
-    /// than one. CPU sessions apply their current limit when preparing fresh
-    /// inputs, regrouping prepared images, and decoding a prepared batch.
+    /// Images over the per-image limit stream rows when possible. Otherwise
+    /// [`crate::CpuBatchDecoder`] rejects them during preparation. The decoder
+    /// uses at most one worker per worst-case decode that fits, with a minimum
+    /// of one worker. Sessions apply their current limit when preparing,
+    /// regrouping or decoding a batch.
     ///
-    /// This bounds what the decoder plans before it decodes, not process
-    /// memory: inputs and outputs are not included, and a streamed or
-    /// admitted decode still runs under the native per-decode budget.
+    /// The limit excludes inputs and outputs. The native per-decode budget
+    /// still applies to streamed and planned decodes.
     pub max_working_memory_bytes: Option<NonZeroUsize>,
 }
 

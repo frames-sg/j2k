@@ -3,10 +3,9 @@
 //! Fallible collection of owned code-block inputs for batched decoding.
 
 use super::{
-    add_roi_shift_to_bitplanes, code_block_required_by_index, collect_classic_code_block_data,
-    ht_block_decode, ht_code_block_has_decodable_passes, stored_placement, BlockPlacement,
-    ComponentParameters, DecodeAllocationBudget, MainHeader, Result, SubBandRecord, TileRecords,
-    Vec,
+    add_roi_shift_to_bitplanes, collect_classic_code_block_data, ht_block_decode,
+    ht_code_block_has_decodable_passes, stored_placement, BlockPlacement, ComponentParameters,
+    DecodeAllocationBudget, MainHeader, Result, SubBandRecord, TileRecords, Vec,
 };
 use crate::error::ValidationError;
 use crate::j2c::decode::state::code_blocks_of;
@@ -42,7 +41,7 @@ fn count_code_blocks(
     let mut count = 0usize;
     for code_block in code_blocks_of(&records.precincts, &records.code_blocks, sub_band) {
         if code_block.block_coder == Some(coding)
-            && code_block_required_by_index(records, sub_band_index, code_block)
+            && records.code_block_required(sub_band_index, code_block)
             && additional(code_block)
         {
             count = count.checked_add(1).ok_or(ValidationError::ImageTooLarge)?;
@@ -104,7 +103,7 @@ fn collect_pending_blocks<T>(
     budget.reserve_new(&mut pending, count)?;
     for code_block in code_blocks_of(&storage.precincts, &storage.code_blocks, sub_band) {
         if code_block.block_coder == Some(coding)
-            && code_block_required_by_index(storage, sub_band_idx, code_block)
+            && storage.code_block_required(sub_band_idx, code_block)
             && eligible(code_block)?
         {
             pending.push(collect(code_block, budget)?);

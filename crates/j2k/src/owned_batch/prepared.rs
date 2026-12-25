@@ -73,6 +73,7 @@ pub(super) enum CpuExecution {
 }
 
 impl CpuExecution {
+    #[cfg(test)]
     /// Conservative bytes for staged-window sizing: the planned peak of an
     /// offset plan, or one worst-case native decode.
     pub(super) const fn claim_bytes(self) -> usize {
@@ -90,6 +91,7 @@ impl CpuExecution {
         }
     }
 
+    #[cfg(test)]
     /// The planned peak of the offset plan this image may decode, if any:
     /// what the staged route, which decodes plans only, budgets for it.
     pub(super) const fn plan_bytes(self) -> Option<usize> {
@@ -236,6 +238,7 @@ pub(super) struct PreparedBatchGroupRef<'a> {
     pub(super) images: &'a [super::CpuPreparedImage],
     pub(super) source_indices: &'a [usize],
     /// The decoding session's [`BatchDecodeOptions::max_working_memory_bytes`].
+    #[cfg(test)]
     pub(super) working_memory_limit: Option<core::num::NonZeroUsize>,
 }
 

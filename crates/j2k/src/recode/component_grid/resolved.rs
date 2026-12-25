@@ -2,7 +2,7 @@
 
 //! Reference-grid expansion for resolved JP2 palette/mapping components.
 
-use super::{bytes_per_sample, checked_plane_bytes, dimension_usize, RecodeAllocationBudget};
+use super::{bytes_per_sample, checked_plane_bytes, dimension_usize, AllocationBudget};
 use crate::J2kError;
 use alloc::vec::Vec;
 
@@ -15,7 +15,7 @@ pub(in crate::recode) fn resolved_plane_data(
     sampling: (u8, u8),
     bit_depth: u8,
     plane_index: usize,
-    budget: &mut RecodeAllocationBudget,
+    budget: &mut AllocationBudget,
 ) -> Result<Option<Vec<u8>>, J2kError> {
     let (x_rsiz, y_rsiz) = sampling;
     if x_rsiz == 0 || y_rsiz == 0 {

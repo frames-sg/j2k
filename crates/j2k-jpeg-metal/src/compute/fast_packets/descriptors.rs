@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::super::{
-    BatchedFastPacket, Buffer, CommandBufferRef, ComputePipelineState, Error,
-    JpegEntropyCheckpointV1, JpegFast420PacketV1, JpegFast420TextureBatchParams,
+    BatchedFastPacket, ComputePipelineState, Error, JpegEntropyCheckpointV1, JpegFast420PacketV1,
     JpegFast422PacketV1, JpegFast444PacketV1, JpegHuffmanTable, MetalRuntime, PixelFormat,
     PlaneMode,
 };
+#[cfg(test)]
+use super::super::{Buffer, CommandBufferRef, JpegFast420TextureBatchParams};
 use crate::abi::{CHROMA_FANCY, CHROMA_REPLICATE, CHROMA_UNSAMPLED};
 
 /// libjpeg-turbo's chroma geometry for a luma extent at one decode scale:
@@ -299,7 +300,7 @@ pub(in crate::compute) struct FastScratchKeys {
 
 /// Per-family vertical chroma-repair scratch layout for the direct-to-texture
 /// full-frame path (4:2:0 only; 4:2:2 has no vertical MCU chroma boundary).
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 pub(in crate::compute) struct FastVerticalRepairSpec {
     pub(in crate::compute) meta_words: usize,
     pub(in crate::compute) sample_bytes: usize,
@@ -319,14 +320,19 @@ pub(in crate::compute) trait FastSubsampledMetal: FastSubsampledPacket {
     const TEXTURE_KEYS: FastScratchKeys;
     /// Profile tag for the full-RGB batch timing rows.
     const FULL_RGB_BATCH_TIMING_TAG: &'static str;
-    /// Boundary chroma-repair record layout for the direct-to-texture path.
+    #[cfg(test)]
     const TEXTURE_BOUNDARY_META_WORDS: usize;
+    #[cfg(test)]
     const TEXTURE_BOUNDARY_SAMPLE_BYTES: usize;
+    #[cfg(test)]
     const TEXTURE_BOUNDARY_META_KEY: &'static str;
+    #[cfg(test)]
     const TEXTURE_BOUNDARY_SAMPLES_KEY: &'static str;
+    #[cfg(test)]
     const TEXTURE_VERTICAL_REPAIR: Option<FastVerticalRepairSpec>;
     /// The 4:4:4 direct texture kernel has a distinct params ABI because it
     /// carries color-space mode and has no chroma dimensions.
+    #[cfg(test)]
     const USE_FAST444_TEXTURE_PARAMS: bool;
 
     fn from_batched<'a>(packet: &BatchedFastPacket<'a>) -> Option<&'a Self>;
@@ -354,7 +360,9 @@ pub(in crate::compute) trait FastSubsampledMetal: FastSubsampledPacket {
     fn full_rgb_batch_decode_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState;
     fn pack_full_rgb_batch_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState;
     fn pack_rgba_texture_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState;
+    #[cfg(test)]
     fn rgba_texture_batch_decode_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState;
+    #[cfg(test)]
     fn rgba_texture_boundary_pipeline(runtime: &MetalRuntime) -> &ComputePipelineState;
     /// Whether the full-RGB batch driver should record per-stage timing rows.
     fn full_rgb_batch_timing_enabled() -> bool;
@@ -362,6 +370,7 @@ pub(in crate::compute) trait FastSubsampledMetal: FastSubsampledPacket {
     /// 4:2:2 repairs per entropy segment instead).
     fn texture_mcu_dispatch_threads(total_mcus: usize) -> Result<Option<u32>, Error>;
     /// Repair record count for the direct-to-texture boundary scratch.
+    #[cfg(test)]
     fn texture_repair_record_count(
         tile_count: usize,
         total_mcus: usize,
@@ -369,6 +378,7 @@ pub(in crate::compute) trait FastSubsampledMetal: FastSubsampledPacket {
     ) -> Result<usize, Error>;
     /// Thread count for the horizontal boundary repair pass, or `None` when
     /// the pass is not needed for this batch shape.
+    #[cfg(test)]
     fn horizontal_repair_threads(
         first: &Self,
         segment_count_u32: u32,
@@ -376,6 +386,7 @@ pub(in crate::compute) trait FastSubsampledMetal: FastSubsampledPacket {
     ) -> Option<u32>;
     /// Encode any family-specific repair passes beyond the shared horizontal
     /// pass (4:2:0 adds vertical and corner passes).
+    #[cfg(test)]
     fn encode_extra_texture_repair_passes(
         runtime: &MetalRuntime,
         ctx: &FastTextureRepairCtx<'_>,
@@ -406,7 +417,7 @@ pub(in crate::compute) trait FastRegionScaledMetal:
 }
 
 /// Shared context handed to the family-specific texture repair hooks.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 pub(in crate::compute) struct FastTextureRepairCtx<'a> {
     pub(in crate::compute) command_buffer: &'a CommandBufferRef,
     pub(in crate::compute) output: &'a crate::MetalBatchTextureOutput,

@@ -3,14 +3,18 @@
 //! Cross-image staged CPU entropy and tile execution.
 
 use super::cpu_execute::CpuTypedDecodeJob;
-use super::{
+use super::cpu_fast::CpuGroupFastWorkspace;
+use super::cpu_prepared::{
     execute_staged_entropy_job, finish_staged_plan_samples, finish_staged_tile,
-    prepare_staged_entropy_worker, prepare_staged_image, prepare_staged_tile, run_retained_chunks,
-    staged_tile_count, BatchCodecRoute, BatchInfrastructureError, BatchWorker, CpuEntropyOutcome,
-    CpuGroupFastWorkspace, CpuStagedWorkspace, J2kError, Ordering, PreparedBatchGroupRef, Range,
-    TileBatchOptions, CPU_ENTROPY_IMAGES_PER_WINDOW,
+    prepare_staged_entropy_worker, prepare_staged_image, prepare_staged_tile, staged_tile_count,
+};
+use super::cpu_staged::{CpuEntropyOutcome, CpuStagedWorkspace, CPU_ENTROPY_IMAGES_PER_WINDOW};
+use super::{
+    run_retained_chunks, BatchCodecRoute, BatchInfrastructureError, BatchWorker, J2kError,
+    PreparedBatchGroupRef, TileBatchOptions,
 };
 use crate::batch::allocation::batch_execution_cap_bytes;
+use core::{ops::Range, sync::atomic::Ordering};
 
 struct StagedWindowContext<'a> {
     group: PreparedBatchGroupRef<'a>,

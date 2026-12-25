@@ -3,15 +3,15 @@
 //! HT and classic code-block payload construction for one direct-plan sub-band.
 
 use super::super::{
-    add_roi_shift_to_bitplanes, classic_decode_job_parameters, code_block_required_by_index,
-    collect_classic_code_block_data, collect_referenced_classic_code_block_data,
-    count_classic_code_blocks, count_ht_code_blocks, ht_block_decode,
-    ht_code_block_has_decodable_passes, sub_band_decode_parameters, ClassicPayloadCollector,
-    ComponentParameters, DecodeAllocationBudget, DecodingError, HtCodeBlockPayloadRanges,
-    HtOwnedCodeBlockBatchJob, HtOwnedSubBandPlan, J2kClassicCodeBlockPayload, J2kCodestreamRange,
-    J2kDirectBandId, J2kDirectGrayscalePlan, J2kDirectGrayscaleStep, J2kOwnedCodeBlockBatchJob,
-    J2kOwnedSubBandPlan, J2kRect, MainHeader, PayloadRangeOwner, Result, SubBandDecodeParameters,
-    SubBandRecord, TileRecords, ValidationError, Vec,
+    add_roi_shift_to_bitplanes, classic_decode_job_parameters, collect_classic_code_block_data,
+    collect_referenced_classic_code_block_data, count_classic_code_blocks, count_ht_code_blocks,
+    ht_block_decode, ht_code_block_has_decodable_passes, sub_band_decode_parameters,
+    ClassicPayloadCollector, ComponentParameters, DecodeAllocationBudget, DecodingError,
+    HtCodeBlockPayloadRanges, HtOwnedCodeBlockBatchJob, HtOwnedSubBandPlan,
+    J2kClassicCodeBlockPayload, J2kCodestreamRange, J2kDirectBandId, J2kDirectGrayscalePlan,
+    J2kDirectGrayscaleStep, J2kOwnedCodeBlockBatchJob, J2kOwnedSubBandPlan, J2kRect, MainHeader,
+    PayloadRangeOwner, Result, SubBandDecodeParameters, SubBandRecord, TileRecords,
+    ValidationError, Vec,
 };
 use crate::j2c::build::CodeBlockRecord;
 use crate::j2c::decode::state::code_blocks_of;
@@ -177,7 +177,7 @@ fn build_classic_sub_band_step(
 
     for code_block in code_blocks_of(&records.precincts, &records.code_blocks, sub_band) {
         if code_block.block_coder != Some(BlockCoder::Part1)
-            || !code_block_required_by_index(records, sub_band_index, code_block)
+            || !records.code_block_required(sub_band_index, code_block)
         {
             continue;
         }

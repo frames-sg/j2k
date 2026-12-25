@@ -17,6 +17,35 @@ fn should_run_metal_runtime() -> bool {
 }
 
 #[test]
+fn production_shader_library_excludes_test_batch_kernels() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let device = system_default_device().expect("Metal device");
+    let loader = j2k_metal_support::MetalPipelineLoader::new(&device, super::SHADER_SOURCE)
+        .expect("production shader library");
+    for name in [
+        "jpeg_decode_fast420_batch_coeffs",
+        "jpeg_idct_deposit_fast420_batch",
+        "jpeg_decode_fast420_rgba_texture_batch",
+        "jpeg_resolve_fast420_rgba_texture_boundaries",
+        "jpeg_resolve_fast420_rgba_texture_vertical_boundaries",
+        "jpeg_resolve_fast420_rgba_texture_corners",
+        "jpeg_decode_fast422_rgba_texture_batch",
+        "jpeg_resolve_fast422_rgba_texture_boundaries",
+        "jpeg_decode_fast444_rgba_texture_batch",
+    ] {
+        assert!(
+            matches!(
+                loader.pipeline(name),
+                Err(MetalSupportError::PipelineFunction { .. })
+            ),
+            "{name} must be absent from the production library"
+        );
+    }
+}
+
+#[test]
 fn registry_cache_reuses_success_for_one_device() {
     if !should_run_metal_runtime() {
         return;

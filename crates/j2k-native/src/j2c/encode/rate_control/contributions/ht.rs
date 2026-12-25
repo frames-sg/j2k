@@ -144,37 +144,6 @@ fn ht_packet_contribution(
     })
 }
 
-#[cfg(test)]
-pub(in crate::j2c::encode) fn ht_layer_contributions(
-    encoded: &bitplane_encode::EncodedBlock,
-    layer_count: u8,
-    segment_layers: &[usize],
-) -> NativeEncodePipelineResult<Vec<PacketCodeBlock>> {
-    let layout = ht_contribution_layout(encoded, layer_count, segment_layers)?;
-    let mut contributions = Vec::new();
-    contributions
-        .try_reserve_exact(layout.layer_count)
-        .map_err(|_| crate::EncodeError::HostAllocationFailed {
-            what: "HTJ2K layer contribution owners",
-            bytes: layout
-                .layer_count
-                .saturating_mul(core::mem::size_of::<PacketCodeBlock>()),
-        })?;
-    for layer_idx in 0..layout.layer_count {
-        let selection = ht_layer_selection(encoded, layout, segment_layers, layer_idx)?;
-        let mut data = Vec::new();
-        data.try_reserve_exact(selection.payload_len).map_err(|_| {
-            crate::EncodeError::HostAllocationFailed {
-                what: "HTJ2K layer contribution payload",
-                bytes: selection.payload_len,
-            }
-        })?;
-        let passes = append_ht_layer_payload(encoded, layout, selection, &mut data)?;
-        contributions.push(ht_packet_contribution(encoded, selection, data, passes)?);
-    }
-    Ok(contributions)
-}
-
 pub(in crate::j2c::encode) fn ht_unbudgeted_segment_layers_accounted(
     encoded: &bitplane_encode::EncodedBlock,
     num_layers: u8,

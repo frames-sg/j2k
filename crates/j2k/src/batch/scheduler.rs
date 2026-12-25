@@ -27,9 +27,11 @@ mod retained;
 pub(crate) use self::dynamic::{
     batch_pool_threads, on_rayon_worker, run_dynamic, BatchThreads, Claim, WorkerThreads,
 };
+#[cfg(test)]
+pub(crate) use self::retained::retained_inner_parallelism;
 pub(crate) use self::retained::{
-    decode_retained_jobs, decode_retained_tiles, retained_inner_parallelism, retained_worker_count,
-    run_retained_chunks, run_retained_serial_chunks,
+    decode_retained_jobs, decode_retained_tiles, retained_worker_count, run_retained_chunks,
+    run_retained_serial_chunks,
 };
 
 pub(super) type ScopedWorkerHandle<'scope> = (

@@ -123,7 +123,10 @@ impl BatchWorker {
         self.pool = crate::J2kScratchPool::new();
         self.direct = super::DirectWorkerState::default();
         self.prepared_plan_scratch = j2k_native::J2kDirectCpuScratch::new();
-        self.prepared_entropy_workspace = j2k_native::J2kDirectCpuEntropyWorkspace::default();
+        #[cfg(test)]
+        {
+            self.prepared_entropy_workspace = j2k_native::J2kDirectCpuEntropyWorkspace::default();
+        }
     }
 
     pub(crate) fn build_prepared_htj2k_plan(
@@ -295,6 +298,25 @@ impl BatchWorker {
         self.native_output_plan_decode_calls
     }
 
+    pub(crate) fn prepared_plan_ht_workspace_bytes(&self) -> usize {
+        let bytes = self.prepared_plan_scratch.retained_ht_workspace_bytes();
+        #[cfg(test)]
+        let bytes = bytes.saturating_add(self.prepared_entropy_workspace.retained_ht_bytes());
+        bytes
+    }
+
+    pub(crate) fn prepared_plan_classic_workspace_bytes(&self) -> usize {
+        let bytes = self
+            .prepared_plan_scratch
+            .retained_classic_workspace_bytes();
+        #[cfg(test)]
+        let bytes = bytes.saturating_add(self.prepared_entropy_workspace.retained_classic_bytes());
+        bytes
+    }
+}
+
+#[cfg(test)]
+impl BatchWorker {
     pub(crate) fn prepare_staged_htj2k_plan(
         &mut self,
         plan: &j2k_native::J2kReferencedHtj2kPlan,
@@ -375,17 +397,5 @@ impl BatchWorker {
             image_scratch,
             &mut self.prepared_entropy_workspace,
         )
-    }
-
-    pub(crate) fn prepared_plan_ht_workspace_bytes(&self) -> usize {
-        self.prepared_plan_scratch
-            .retained_ht_workspace_bytes()
-            .saturating_add(self.prepared_entropy_workspace.retained_ht_bytes())
-    }
-
-    pub(crate) fn prepared_plan_classic_workspace_bytes(&self) -> usize {
-        self.prepared_plan_scratch
-            .retained_classic_workspace_bytes()
-            .saturating_add(self.prepared_entropy_workspace.retained_classic_bytes())
     }
 }

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    add_roi_shift_to_bitplanes, apply_roi_maxshift_inverse_i64, code_block_required_by_index,
-    collect_pending_ht_blocks, count_ht_code_blocks, cover_band_block, ht_block_decode,
-    ht_code_block_has_decodable_passes, should_decode_ht_sub_band_in_parallel, stored_placement,
-    tier1_code_blocks, ComponentParameters, CpuDecodeParallelism, DecodeAllocationBudget,
-    DecodingError, HtCodeBlockBatchJob, HtCodeBlockDecodeJob, HtCodeBlockDecoder,
-    HtSubBandDecodeJob, MainHeader, Result, SubBandRecord, TileRecords, TileWorkspace, Vec,
+    add_roi_shift_to_bitplanes, apply_roi_maxshift_inverse_i64, collect_pending_ht_blocks,
+    count_ht_code_blocks, cover_band_block, ht_block_decode, ht_code_block_has_decodable_passes,
+    should_decode_ht_sub_band_in_parallel, stored_placement, tier1_code_blocks,
+    ComponentParameters, CpuDecodeParallelism, DecodeAllocationBudget, DecodingError,
+    HtCodeBlockBatchJob, HtCodeBlockDecodeJob, HtCodeBlockDecoder, HtSubBandDecodeJob, MainHeader,
+    Result, SubBandRecord, TileRecords, TileWorkspace, Vec,
 };
 use crate::j2c::decode::state::code_blocks_of;
 use crate::measures::BlockCoder;
@@ -46,7 +46,7 @@ pub(super) fn decode_sub_band_ht_blocks_i64(
         if code_block.block_coder != Some(BlockCoder::HighThroughput) {
             continue;
         }
-        if !code_block_required_by_index(records, sub_band_index, code_block) {
+        if !records.code_block_required(sub_band_index, code_block) {
             workspace.debug_counters.skipped_code_blocks += 1;
             continue;
         }
@@ -297,7 +297,7 @@ pub(super) fn decode_sub_band_ht_blocks(
             if code_block.block_coder != Some(BlockCoder::HighThroughput) {
                 continue;
             }
-            if !code_block_required_by_index(records, sub_band_index, code_block) {
+            if !records.code_block_required(sub_band_index, code_block) {
                 workspace.debug_counters.skipped_code_blocks += 1;
                 continue;
             }

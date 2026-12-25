@@ -3,7 +3,7 @@
 //! Owned, reusable batch contracts for native-width JPEG 2000 decode.
 
 use alloc::{sync::Arc, vec::Vec};
-use core::{fmt, mem::size_of, num::NonZeroUsize, ops::Range, sync::atomic::Ordering};
+use core::{fmt, mem::size_of, num::NonZeroUsize};
 use std::sync::Mutex;
 
 use j2k_core::{BatchInfrastructureError, Colorspace, CompressedTransferSyntax, Rect};
@@ -14,10 +14,7 @@ use crate::{
     backend,
     batch::{
         allocation::J2K_BATCH_METADATA_ALLOWANCE_BYTES,
-        scheduler::{
-            retained_inner_parallelism, retained_worker_count, run_retained_chunks,
-            run_retained_serial_chunks,
-        },
+        scheduler::{retained_worker_count, run_retained_chunks, run_retained_serial_chunks},
         worker::BatchWorker,
     },
     decode::decode_warnings_for_recovery,
@@ -56,17 +53,13 @@ pub use self::prepared_plan::{
     J2kCodestreamRange, PreparedClassicPlan, PreparedHtj2kPlan, PreparedImageGeometry,
 };
 mod cpu_prepared;
-use self::cpu_prepared::{
-    decode_prepared_native_output, decode_prepared_plan_samples, execute_staged_entropy_job,
-    finish_staged_plan_samples, finish_staged_tile, prepare_staged_entropy_worker,
-    prepare_staged_image, prepare_staged_tile, staged_tile_count,
-};
-mod cpu_fast;
-use self::cpu_fast::CpuGroupFastWorkspace;
-mod cpu_staged;
-use self::cpu_staged::{CpuEntropyOutcome, CpuStagedWorkspace, CPU_ENTROPY_IMAGES_PER_WINDOW};
+use self::cpu_prepared::{decode_prepared_native_output, decode_prepared_plan_samples};
 mod cpu_execute;
-use self::cpu_execute::{decode_cpu_group, CpuStreamPool};
+#[cfg(test)]
+mod cpu_fast;
+#[cfg(test)]
+mod cpu_staged;
+use self::cpu_execute::{decode_cpu_group, CpuGroupState, CpuStreamPool};
 mod cpu;
 mod cpu_operation;
 pub use self::cpu_operation::{
@@ -75,6 +68,7 @@ pub use self::cpu_operation::{
 };
 use self::cpu_operation::{CpuOperationCache, CpuPreparedImage};
 mod cpu_materialize;
+#[cfg(test)]
 mod cpu_staged_execute;
 #[cfg(test)]
 mod cpu_staged_tests;

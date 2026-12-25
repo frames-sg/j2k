@@ -4,7 +4,7 @@
 
 use alloc::vec::Vec;
 
-use super::allocation::RecodeAllocationBudget;
+use crate::allocation::AllocationBudget;
 use crate::J2kError;
 use j2k_core::Unsupported;
 
@@ -18,7 +18,7 @@ pub(super) fn plane_data(
     sampling: (u8, u8),
     bit_depth: u8,
     plane_index: usize,
-    budget: &mut RecodeAllocationBudget,
+    budget: &mut AllocationBudget,
 ) -> Result<Option<Vec<u8>>, J2kError> {
     let (x_rsiz, y_rsiz) = sampling;
     if x_rsiz == 0 || y_rsiz == 0 {

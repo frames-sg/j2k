@@ -13,7 +13,7 @@ use super::prepare::image::{
 use super::{
     decode_cpu_group, BatchCodecRoute, BatchDecodeOptions, BatchGroupInfo, BatchItemError,
     CpuBatchDecodeResult, CpuBatchDecoder, CpuExecution, IndexedBatchError, PreparedBatchGroupRef,
-    PreparedClassicPlan, PreparedCodecPlan, PreparedHtj2kPlan, PreparedImage, PreparedImageInner,
+    PreparedCodecPlan, PreparedImage, PreparedImageInner,
 };
 use crate::batch::allocation::try_vec_with_capacity;
 use crate::{J2kDecodeControl, J2kError};
@@ -162,13 +162,15 @@ impl CpuPreparedImage {
     pub(super) const fn cpu_execution(&self) -> CpuExecution {
         self.execution
     }
-    pub(super) fn classic_plan(&self) -> Option<&PreparedClassicPlan> {
+    #[cfg(test)]
+    pub(super) fn classic_plan(&self) -> Option<&super::PreparedClassicPlan> {
         match self.codec_plan() {
             PreparedCodecPlan::Classic(plan) => Some(plan),
             _ => None,
         }
     }
-    pub(super) fn htj2k_plan(&self) -> Option<&PreparedHtj2kPlan> {
+    #[cfg(test)]
+    pub(super) fn htj2k_plan(&self) -> Option<&super::PreparedHtj2kPlan> {
         match self.codec_plan() {
             PreparedCodecPlan::Htj2k(plan) => Some(plan),
             _ => None,
@@ -544,8 +546,8 @@ impl CpuBatchDecoder {
             for worker in workers.iter_mut() {
                 worker.release_owned_allocations();
             }
-            self.fast_workspace.release_allocations();
-            self.staged_workspace = super::CpuStagedWorkspace::default();
+            #[cfg(test)]
+            self.group_state.release_allocations();
         }
         let mut jobs: Vec<CpuOperationGroup> =
             try_vec_with_capacity(operations.len(), "J2K operation groups")?;
@@ -619,13 +621,13 @@ impl CpuBatchDecoder {
                 info: &job.info,
                 images: &job.images,
                 source_indices: &job.source_indices,
+                #[cfg(test)]
                 working_memory_limit: self.options.max_working_memory_bytes,
             };
             let held = self.options.scheduled_workers(workers.len());
             if let Some(group) = decode_cpu_group(
                 workers,
-                &mut self.fast_workspace,
-                &mut self.staged_workspace,
+                &mut self.group_state,
                 stream_pool,
                 group,
                 self.options,
@@ -688,12 +690,12 @@ mod tests {
             info,
             images: core::slice::from_ref(&image),
             source_indices: &[0],
+            #[cfg(test)]
             working_memory_limit: None,
         };
         let result = decode_cpu_group(
             session.workers.get_mut().unwrap(),
-            &mut session.fast_workspace,
-            &mut session.staged_workspace,
+            &mut session.group_state,
             session.stream_pool.get_mut().unwrap(),
             group,
             session.options,
@@ -714,12 +716,12 @@ mod tests {
             info,
             images: core::slice::from_ref(&image),
             source_indices: &[0],
+            #[cfg(test)]
             working_memory_limit: None,
         };
         let result = decode_cpu_group(
             session.workers.get_mut().unwrap(),
-            &mut session.fast_workspace,
-            &mut session.staged_workspace,
+            &mut session.group_state,
             session.stream_pool.get_mut().unwrap(),
             group,
             session.options,

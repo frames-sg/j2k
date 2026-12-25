@@ -130,8 +130,6 @@ pub(super) struct CpuFastWorkspaceStats {
     pub(super) cross_image_entropy_windows: u64,
     pub(super) compressed_arena_reuses: u64,
     pub(super) retained_compressed_arena_bytes: usize,
-    pub(super) output_group_allocations: u64,
-    pub(super) output_compaction_copied_samples: u64,
 }
 
 #[derive(Debug, Default)]
@@ -220,25 +218,6 @@ impl CpuGroupFastWorkspace {
             return None;
         }
         self.classic_ranges.get(job.destination_index).copied()
-    }
-
-    pub(super) fn record_output_group(
-        &mut self,
-        copied_samples: usize,
-    ) -> Result<(), BatchInfrastructureError> {
-        self.stats.output_group_allocations = self.stats.output_group_allocations.saturating_add(1);
-        let copied_samples = u64::try_from(copied_samples).map_err(|_| {
-            BatchInfrastructureError::AllocationTooLarge {
-                what: "J2K CPU output compaction diagnostics",
-                requested: copied_samples,
-                cap: usize::MAX,
-            }
-        })?;
-        self.stats.output_compaction_copied_samples = self
-            .stats
-            .output_compaction_copied_samples
-            .saturating_add(copied_samples);
-        Ok(())
     }
 
     pub(super) fn record_entropy_dispatch(&mut self, jobs: usize, images: usize) {

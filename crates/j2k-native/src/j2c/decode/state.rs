@@ -168,6 +168,16 @@ pub(crate) fn code_blocks_of<'s>(
 }
 
 impl TileRecords<'_> {
+    pub(in crate::j2c) fn code_block_required(
+        &self,
+        sub_band_index: usize,
+        block: &CodeBlockRecord,
+    ) -> bool {
+        self.region_plan
+            .as_ref()
+            .is_none_or(|plan| plan.code_block_required(sub_band_index, block.area))
+    }
+
     pub(crate) fn reset_for_next_tile(&mut self) {
         self.segment_shares.clear();
         self.layers.clear();

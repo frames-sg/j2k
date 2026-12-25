@@ -64,6 +64,7 @@ kernel void jpeg_decode_fast420_batch(JPEG_BATCH_ENTROPY_PLANES(JpegFast420Batch
     }
 }
 
+#ifdef J2K_TEST_BATCH_KERNELS
 kernel void jpeg_decode_fast420_rgba_texture_batch(
     device const uchar *entropy [[buffer(0)]],
     JPEG_ENTROPY_TABLES(JpegFast420TextureBatchParams),
@@ -842,3 +843,4 @@ kernel void jpeg_idct_deposit_fast420_batch(
         );
     }
 }
+#endif

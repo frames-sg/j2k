@@ -756,7 +756,7 @@ fn parse_inner<'a>(
                     if code_block.layers.is_empty() {
                         continue;
                     }
-                    let required = code_block_is_read(records, sub_band_index, code_block);
+                    let required = records.code_block_required(sub_band_index, code_block);
                     let layer =
                         &mut records.layers[code_block.layers.clone()][packet.layer as usize];
 
@@ -1006,19 +1006,6 @@ fn resolve_segments(
             skips,
         )
     }
-}
-
-/// Whether the decode reads `code_block` of `sub_band_index`: always without an
-/// ROI plan. Only these code-blocks have layer records.
-fn code_block_is_read(
-    records: &TileRecords<'_>,
-    sub_band_index: usize,
-    code_block: &CodeBlockRecord,
-) -> bool {
-    records
-        .region_plan
-        .as_ref()
-        .is_none_or(|plan| plan.code_block_required(sub_band_index, code_block.area))
 }
 
 /// What a packet header says about a code-block's place in the packet.

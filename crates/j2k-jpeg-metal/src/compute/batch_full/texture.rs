@@ -1,21 +1,25 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+#[cfg(test)]
 use crate::metal_types::prelude::*;
 use objc2_metal::MTLCommandBuffer;
 
 use super::super::scratch_pool::BatchScratchLease;
 
 use super::super::{
-    batch, batch_entropy_buffers, bind_fast_decode_entropy_inputs, checked_u32,
-    dispatch_1d_pipeline, dispatch_rgba_texture_pack, fast_packet_huffman_tables,
-    fast_subsampled_full_rgb_batch_groups, new_command_buffer, new_compute_command_encoder,
-    plane_mode_to_u32, texture_batch_error_results, texture_batch_success_results,
-    validate_rgba_texture_batch_output, wait_for_completion_jpeg, BatchEntropyBufferKeys,
-    BatchEntropyBufferPlan, BatchEntropyBuffers, BatchedFastPacket, Buffer, CommandBuffer,
-    CommandBufferRef, Error, FastBatchDecodeMode, FastDecodeEntropyInputs, FastSubsampledMetal,
-    FastTextureRepairCtx, JpegDecodeStatus, JpegFast420BatchParams, JpegFast420TextureBatchParams,
-    JpegFast444TextureBatchParams, JpegTexturePackBatchParams, MetalBatchScratch, MetalRuntime,
-    PixelFormat, PlaneMode, PreparedHuffmanHost,
+    batch, batch_entropy_buffers, bind_fast_decode_entropy_inputs, dispatch_1d_pipeline,
+    dispatch_rgba_texture_pack, fast_packet_huffman_tables, fast_subsampled_full_rgb_batch_groups,
+    new_command_buffer, new_compute_command_encoder, plane_mode_to_u32,
+    texture_batch_error_results, texture_batch_success_results, validate_rgba_texture_batch_output,
+    wait_for_completion_jpeg, BatchEntropyBufferKeys, BatchEntropyBufferPlan, BatchEntropyBuffers,
+    BatchedFastPacket, Buffer, CommandBuffer, CommandBufferRef, Error, FastBatchDecodeMode,
+    FastDecodeEntropyInputs, FastSubsampledMetal, JpegDecodeStatus, JpegFast420BatchParams,
+    JpegTexturePackBatchParams, MetalBatchScratch, MetalRuntime, PixelFormat, PlaneMode,
+    PreparedHuffmanHost,
+};
+#[cfg(test)]
+use super::super::{
+    checked_u32, FastTextureRepairCtx, JpegFast420TextureBatchParams, JpegFast444TextureBatchParams,
 };
 #[cfg(target_os = "macos")]
 mod staged;
@@ -160,44 +164,29 @@ pub(super) fn try_submit_compatible_full_rgba_texture_batch<'runtime, P: FastSub
         return Ok(None);
     };
 
-    // Every family distributes entropy/IDCT across all tiles in one dispatch,
-    // then packs private component planes. This avoids the direct shaders'
-    // per-tile decode dispatches and chroma-repair passes. The direct kernels
-    // stay reachable from tests for A/B comparison.
-    let direct_texture = false;
+    let context = FullRgbaTextureBatchCtx {
+        runtime,
+        requests,
+        first,
+        output,
+        batch_scratch,
+        entropy_buffers: &entropy_buffers,
+        shape,
+    };
     #[cfg(test)]
-    let direct_texture =
-        super::super::texture_tuning::component_planes().map_or(direct_texture, |planes| !planes);
-    if decode_mode == FastBatchDecodeMode::Fused && direct_texture {
-        return Ok(Some(
-            decode_fast_subsampled_full_rgba_fused_texture_batch::<P>(FullRgbaTextureBatchCtx {
-                runtime,
-                requests,
-                first,
-                output,
-                batch_scratch,
-                entropy_buffers: &entropy_buffers,
-                shape,
-            })?,
-        ));
+    if decode_mode == FastBatchDecodeMode::Fused
+        && super::super::texture_tuning::component_planes() == Some(false)
+    {
+        return decode_fast_subsampled_full_rgba_fused_texture_batch::<P>(context).map(Some);
     }
 
-    Ok(Some(
-        decode_fast_subsampled_full_rgba_staged_texture_batch::<P>(
-            FullRgbaTextureBatchCtx {
-                runtime,
-                requests,
-                first,
-                output,
-                batch_scratch,
-                entropy_buffers: &entropy_buffers,
-                shape,
-            },
-            decode_mode,
-            #[cfg(test)]
-            total_blocks,
-        )?,
-    ))
+    decode_fast_subsampled_full_rgba_staged_texture_batch::<P>(
+        context,
+        decode_mode,
+        #[cfg(test)]
+        total_blocks,
+    )
+    .map(Some)
 }
 
 // Completion owns the scratch lease even when a later group fails to submit.
@@ -250,7 +239,9 @@ impl Drop for PendingTextureBatch<'_> {
 #[derive(Clone, Copy)]
 struct FullRgbaTextureBatchShape {
     geometry: super::FullBatchGeometry,
+    #[cfg(test)]
     total_mcus: usize,
+    #[cfg(test)]
     mcu_threads: Option<u32>,
     mode: PlaneMode,
 }
@@ -266,7 +257,7 @@ struct FullRgbaTextureBatchCtx<'a, 'scratch, P> {
     shape: FullRgbaTextureBatchShape,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 struct FullRgbaTextureRepairBuffers {
     status: Buffer,
     boundary_meta: Buffer,
@@ -274,7 +265,7 @@ struct FullRgbaTextureRepairBuffers {
     vertical: Option<(Buffer, Buffer)>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 #[derive(Clone, Copy)]
 struct FullRgbaTextureDecodeTiles<'a, P> {
     runtime: &'a MetalRuntime,
@@ -308,7 +299,7 @@ fn full_rgba_texture_status_buffer<P: FastSubsampledMetal>(
     batch_scratch.shared_buffer_with_slice(&runtime.device, P::TEXTURE_KEYS.status, &statuses)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 fn full_rgba_texture_repair_buffers<P: FastSubsampledMetal>(
     runtime: &MetalRuntime,
     requests: &[batch::QueuedRequest],
@@ -387,9 +378,13 @@ fn full_rgba_texture_batch_shape<P: FastSubsampledMetal>(
     )?;
     let total_mcus = first.mcus_per_row() as usize * first.mcu_rows() as usize;
     let mcu_threads = P::texture_mcu_dispatch_threads(total_mcus)?;
+    #[cfg(not(test))]
+    let _ = mcu_threads;
     Ok(FullRgbaTextureBatchShape {
         geometry,
+        #[cfg(test)]
         total_mcus,
+        #[cfg(test)]
         mcu_threads,
         mode,
     })
@@ -423,7 +418,7 @@ fn full_rgba_texture_total_blocks<P: FastSubsampledMetal>(
         })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 fn full_rgba_texture_params_for_tile<P: FastSubsampledMetal>(
     first: &P,
     shape: FullRgbaTextureBatchShape,
@@ -443,7 +438,7 @@ fn full_rgba_texture_params_for_tile<P: FastSubsampledMetal>(
     })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 fn bind_full_rgba_texture_params_for_tile<P: FastSubsampledMetal>(
     encoder: &crate::metal_types::ComputeCommandEncoderRef,
     buffer_index: u64,
@@ -472,7 +467,7 @@ fn bind_full_rgba_texture_params_for_tile<P: FastSubsampledMetal>(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 fn fast_subsampled_full_texture_vertical_buffers<P: FastSubsampledMetal>(
     runtime: &MetalRuntime,
     batch_scratch: &mut MetalBatchScratch,
@@ -520,7 +515,7 @@ fn fast_subsampled_full_texture_vertical_buffers<P: FastSubsampledMetal>(
     )))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 fn encode_fast_subsampled_full_rgba_texture_decode_tiles<P: FastSubsampledMetal>(
     pass: &FullRgbaTextureDecodeTiles<'_, P>,
 ) -> Result<(), Error> {
@@ -574,7 +569,7 @@ fn encode_fast_subsampled_full_rgba_texture_decode_tiles<P: FastSubsampledMetal>
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 fn encode_fast_subsampled_full_rgba_texture_boundary_passes<P: FastSubsampledMetal>(
     runtime: &MetalRuntime,
     command_buffer: &CommandBufferRef,
@@ -612,7 +607,7 @@ fn encode_fast_subsampled_full_rgba_texture_boundary_passes<P: FastSubsampledMet
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 fn decode_fast_subsampled_full_rgba_fused_texture_batch<'runtime, P: FastSubsampledMetal>(
     ctx: FullRgbaTextureBatchCtx<'_, 'runtime, P>,
 ) -> Result<PendingTextureBatch<'runtime>, Error> {

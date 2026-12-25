@@ -25,10 +25,10 @@ use rayon::prelude::*;
 
 use super::{
     add_roi_shift_to_bitplanes, charge_actual_workspace, classic_decode_job_parameters,
-    code_block_required_by_index, ht_code_block_has_decodable_passes, stored_placement,
-    sub_band_decode_parameters, BlockPlacement, ClassicJobParameters, CpuDecodeParallelism,
-    DecodeAllocationBudget, HtCodeBlockDecodeJob, HtCodeBlockDecoder, J2kCodeBlockDecodeWorkspace,
-    MainHeader, Result, TileRecords, TileToDecode, TileWorkspace, MAX_BITPLANE_COUNT,
+    ht_code_block_has_decodable_passes, stored_placement, sub_band_decode_parameters,
+    BlockPlacement, ClassicJobParameters, CpuDecodeParallelism, DecodeAllocationBudget,
+    HtCodeBlockDecodeJob, HtCodeBlockDecoder, J2kCodeBlockDecodeWorkspace, MainHeader, Result,
+    TileRecords, TileToDecode, TileWorkspace, MAX_BITPLANE_COUNT,
 };
 use crate::error::{DecodingError, ValidationError};
 use crate::j2c::build::{CodeBlockRecord, LayerRecord, SegmentShareRecord};
@@ -845,7 +845,7 @@ fn plan_tile<'a>(
                         if code_block.block_coder != Some(coding) {
                             continue;
                         }
-                        if !code_block_required_by_index(records, sub_band_index, code_block) {
+                        if !records.code_block_required(sub_band_index, code_block) {
                             plan.skipped += 1;
                             continue;
                         }
@@ -973,7 +973,7 @@ fn required_code_blocks(
                         .map(|idx| &records.code_blocks[idx])
                         .filter(|code_block| {
                             code_block.block_coder == Some(coding)
-                                && code_block_required_by_index(records, sub_band_index, code_block)
+                                && records.code_block_required(sub_band_index, code_block)
                         })
                     {
                         count += 1;

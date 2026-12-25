@@ -16,6 +16,7 @@ use crate::DecodeSettings;
 
 /// Parallelism each retained worker uses inside one image decode for a batch
 /// of `job_count` jobs; see `with_inner_parallelism`.
+#[cfg(test)]
 pub(crate) fn retained_inner_parallelism(
     job_count: usize,
     options: TileBatchOptions,

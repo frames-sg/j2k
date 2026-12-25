@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    assign_classic_segment_layers_by_slope, assign_ht_segment_layers_by_budget, bitplane_encode,
-    copy_code_block_coefficients, deinterleave_rgb8_unsigned_to_f32, deinterleave_to_f32,
-    downcast_i64_coefficients_to_i32, encode, encode_all_ht_code_blocks_parallel,
-    encode_all_ht_code_blocks_serial_cpu, encode_htj2k, encode_htj2k_with_qfactor,
-    encode_htj2k_with_qfactor_and_accelerator, encode_precomputed_htj2k_53,
-    encode_precomputed_htj2k_53_with_accelerator, encode_precomputed_htj2k_97,
-    encode_precomputed_htj2k_97_batch_with_accelerator,
+    assign_segment_layers, bitplane_encode, copy_code_block_coefficients,
+    deinterleave_rgb8_unsigned_to_f32, deinterleave_to_f32, downcast_i64_coefficients_to_i32,
+    encode, encode_all_ht_code_blocks_parallel, encode_all_ht_code_blocks_serial_cpu, encode_htj2k,
+    encode_htj2k_with_qfactor, encode_htj2k_with_qfactor_and_accelerator,
+    encode_precomputed_htj2k_53, encode_precomputed_htj2k_53_with_accelerator,
+    encode_precomputed_htj2k_97, encode_precomputed_htj2k_97_batch_with_accelerator,
     encode_precomputed_htj2k_97_with_accelerator, encode_preencoded_htj2k_97,
     encode_preencoded_htj2k_97_compact_owned_with_accelerator, encode_prepared_subbands,
     encode_prequantized_htj2k_97, encode_prequantized_htj2k_97_with_accelerator,
     encode_with_accelerator, forward_dwt53_output_from_decomposition, ht_block_encode,
-    ht_layer_contributions, ht_target_coding_passes_for_options, prepare_subband,
+    ht_layer_contributions_accounted, ht_target_coding_passes_for_options, prepare_subband,
     prepared_subband_from_preencoded_owned, public_sub_band_type, quantize,
     validate_packet_header_marker_payloads, validate_precomputed_dwt97_geometry,
     validate_precomputed_dwt_geometry, ComputedStepSize, CpuOnlyJ2kEncodeStageAccelerator,
@@ -27,6 +26,7 @@ use super::{
     PrequantizedHtj2k97Image, PrequantizedHtj2k97Resolution, PrequantizedHtj2k97Subband,
     SegmentAssignmentCandidate, SubBandKind, HT_CPU_PARALLEL_FALLBACK_MIN_JOBS,
 };
+use super::{tier1_allocation::Tier1PhaseTracker, NativeEncodeRetainedInput, NativeEncodeSession};
 use crate::measures::{BlockCoder, Dimensions, HtSegmentLengths};
 use crate::{DecodeSettings, EncodeError, Image, PrequantizedHtj2k97CodeBlock};
 use alloc::{vec, vec::Vec};
@@ -2477,9 +2477,27 @@ fn native_htj2k_roundtrips_four_component_lossless() {
     );
 }
 
+fn assign_layers(
+    mode: BlockCoder,
+    candidates: &[SegmentAssignmentCandidate],
+    targets: &[u64],
+) -> super::NativeEncodePipelineResult<Vec<usize>> {
+    let session =
+        NativeEncodeSession::try_new(NativeEncodeRetainedInput::none()).expect("encode session");
+    assign_segment_layers(
+        mode,
+        candidates,
+        candidates.len(),
+        targets.len(),
+        targets,
+        &mut Tier1PhaseTracker::new(&session, 0),
+        0,
+    )
+}
+
 #[test]
 fn classic_pcrd_assigns_limited_budget_by_distortion_slope() {
-    let candidates = vec![
+    let candidates = [
         SegmentAssignmentCandidate {
             block_index: 0,
             segment_index: 0,
@@ -2500,8 +2518,8 @@ fn classic_pcrd_assigns_limited_budget_by_distortion_slope() {
         },
     ];
 
-    let assignments = assign_classic_segment_layers_by_slope(&candidates, 2, &[256, 3_000])
-        .expect("PCRD assignment");
+    let assignments =
+        assign_layers(BlockCoder::Part1, &candidates, &[256, 3_000]).expect("PCRD assignment");
 
     assert_eq!(
         assignments,
@@ -2512,22 +2530,22 @@ fn classic_pcrd_assigns_limited_budget_by_distortion_slope() {
 
 #[test]
 fn classic_pcrd_allows_byte_target_tolerance_for_first_legal_truncation() {
-    let candidates = vec![SegmentAssignmentCandidate {
+    let candidates = [SegmentAssignmentCandidate {
         block_index: 0,
         segment_index: 0,
         rate: 300,
         distortion_delta: 1_000.0,
     }];
 
-    let assignments = assign_classic_segment_layers_by_slope(&candidates, 2, &[256, 1_000])
-        .expect("PCRD assignment");
+    let assignments =
+        assign_layers(BlockCoder::Part1, &candidates, &[256, 1_000]).expect("PCRD assignment");
 
     assert_eq!(assignments, vec![0]);
 }
 
 #[test]
 fn classic_pcrd_does_not_spend_budget_on_non_prefix_segments() {
-    let candidates = vec![
+    let candidates = [
         SegmentAssignmentCandidate {
             block_index: 0,
             segment_index: 0,
@@ -2548,8 +2566,8 @@ fn classic_pcrd_does_not_spend_budget_on_non_prefix_segments() {
         },
     ];
 
-    let assignments = assign_classic_segment_layers_by_slope(&candidates, 2, &[256, 2_000])
-        .expect("PCRD assignment");
+    let assignments =
+        assign_layers(BlockCoder::Part1, &candidates, &[256, 2_000]).expect("PCRD assignment");
 
     assert_eq!(
         assignments,
@@ -2560,7 +2578,7 @@ fn classic_pcrd_does_not_spend_budget_on_non_prefix_segments() {
 
 #[test]
 fn ht_layer_assignment_uses_segment_budget_before_block_index() {
-    let candidates = vec![
+    let candidates = [
         SegmentAssignmentCandidate {
             block_index: 0,
             segment_index: 0,
@@ -2581,7 +2599,7 @@ fn ht_layer_assignment_uses_segment_budget_before_block_index() {
         },
     ];
 
-    let assignments = assign_ht_segment_layers_by_budget(&candidates, 2, &[256, 2_000])
+    let assignments = assign_layers(BlockCoder::HighThroughput, &candidates, &[256, 2_000])
         .expect("HTJ2K segment assignment");
 
     assert_eq!(
@@ -2593,7 +2611,7 @@ fn ht_layer_assignment_uses_segment_budget_before_block_index() {
 
 #[test]
 fn ht_layer_assignment_keeps_refinement_after_cleanup() {
-    let candidates = vec![
+    let candidates = [
         SegmentAssignmentCandidate {
             block_index: 0,
             segment_index: 0,
@@ -2608,7 +2626,7 @@ fn ht_layer_assignment_keeps_refinement_after_cleanup() {
         },
     ];
 
-    let assignments = assign_ht_segment_layers_by_budget(&candidates, 2, &[256, 2_000])
+    let assignments = assign_layers(BlockCoder::HighThroughput, &candidates, &[256, 2_000])
         .expect("HTJ2K segment assignment");
 
     assert_eq!(
@@ -2620,7 +2638,7 @@ fn ht_layer_assignment_keeps_refinement_after_cleanup() {
 
 #[test]
 fn ht_layer_assignment_uses_pass_slopes_without_breaking_dependencies() {
-    let candidates = vec![
+    let candidates = [
         SegmentAssignmentCandidate {
             block_index: 0,
             segment_index: 0,
@@ -2635,7 +2653,7 @@ fn ht_layer_assignment_uses_pass_slopes_without_breaking_dependencies() {
         },
     ];
 
-    let assignments = assign_ht_segment_layers_by_budget(&candidates, 2, &[256, 2_000])
+    let assignments = assign_layers(BlockCoder::HighThroughput, &candidates, &[256, 2_000])
         .expect("HTJ2K segment assignment");
 
     assert_eq!(
@@ -2647,7 +2665,7 @@ fn ht_layer_assignment_uses_pass_slopes_without_breaking_dependencies() {
 
 #[test]
 fn ht_layer_assignment_prefers_the_highest_legal_slope() {
-    let candidates = vec![
+    let candidates = [
         SegmentAssignmentCandidate {
             block_index: 0,
             segment_index: 0,
@@ -2662,7 +2680,7 @@ fn ht_layer_assignment_prefers_the_highest_legal_slope() {
         },
     ];
 
-    let assignments = assign_ht_segment_layers_by_budget(&candidates, 2, &[256, 2_000])
+    let assignments = assign_layers(BlockCoder::HighThroughput, &candidates, &[256, 2_000])
         .expect("HTJ2K segment assignment");
 
     assert_eq!(assignments, vec![1, 0]);
@@ -2683,7 +2701,17 @@ fn ht_layer_contributions_emit_the_selected_ht_set_atomically() {
         error_reductions: [1.0; 3],
     };
 
-    let contributions = ht_layer_contributions(&encoded, 2, &[0, 1]).expect("layered HT set");
+    let session =
+        NativeEncodeSession::try_new(NativeEncodeRetainedInput::none()).expect("encode session");
+    let contributions = ht_layer_contributions_accounted(
+        &encoded,
+        2,
+        &[0, 1],
+        2,
+        &mut Tier1PhaseTracker::new(&session, 0),
+        0,
+    )
+    .expect("layered HT set");
 
     assert_eq!(contributions.len(), 2);
     assert_eq!(contributions[0].bytes, [] as [u8; 0]);
@@ -2711,8 +2739,17 @@ fn ht_layer_contributions_preserve_refinement_metadata_when_co_located() {
         error_reductions: [1.0; 3],
     };
 
-    let contributions =
-        ht_layer_contributions(&encoded, 3, &[0, 1, 2]).expect("layered HT pass assignment");
+    let session =
+        NativeEncodeSession::try_new(NativeEncodeRetainedInput::none()).expect("encode session");
+    let contributions = ht_layer_contributions_accounted(
+        &encoded,
+        3,
+        &[0, 1, 2],
+        3,
+        &mut Tier1PhaseTracker::new(&session, 0),
+        0,
+    )
+    .expect("layered HT pass assignment");
 
     assert_eq!(contributions.len(), 3);
     assert_eq!(contributions[0].bytes, [] as [u8; 0]);

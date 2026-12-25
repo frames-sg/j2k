@@ -6,14 +6,8 @@ use super::super::{NativeEncodePipelineError, NativeEncodePipelineResult, Orderi
 use super::{LayeredPreparedBlock, LayeredPreparedPacket, SegmentAssignmentCandidate};
 
 mod accounted;
-pub(in crate::j2c::encode) use accounted::assign_segment_layers;
-#[cfg(test)]
-mod legacy;
 use crate::measures::BlockCoder;
-#[cfg(test)]
-pub(in crate::j2c::encode) use legacy::{
-    assign_classic_segment_layers_by_slope, assign_ht_segment_layers_by_budget,
-};
+pub(in crate::j2c::encode) use accounted::assign_segment_layers;
 
 fn ordered_candidate_block_count(
     positions: impl IntoIterator<Item = (usize, usize)>,

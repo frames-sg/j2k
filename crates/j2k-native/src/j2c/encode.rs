@@ -156,11 +156,6 @@ use self::packet_plan::{
     split_component_resolution_packets_by_precinct_for_session,
 };
 mod rate_control;
-#[cfg(test)]
-use self::rate_control::{
-    assign_classic_segment_layers_by_slope, assign_ht_segment_layers_by_budget,
-    ht_layer_contributions,
-};
 use self::rate_control::{
     assign_segment_layers, classic_layer_contributions_accounted,
     classic_multilayer_code_block_style, classic_unbudgeted_segment_layers_accounted,

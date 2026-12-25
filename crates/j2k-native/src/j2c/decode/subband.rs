@@ -311,17 +311,6 @@ pub(in crate::j2c::decode) fn tier1_code_blocks(
     &blocks[start..end]
 }
 
-pub(super) fn code_block_required_by_index(
-    records: &TileRecords<'_>,
-    sub_band_index: usize,
-    code_block: &CodeBlockRecord,
-) -> bool {
-    records
-        .region_plan
-        .as_ref()
-        .is_none_or(|plan| plan.code_block_required(sub_band_index, code_block.area))
-}
-
 pub(crate) fn should_decode_classic_sub_band_in_parallel(
     parallelism: CpuDecodeParallelism,
     code_block_count: usize,

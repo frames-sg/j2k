@@ -4,8 +4,8 @@
 
 use super::{
     add_roi_shift_to_bitplanes, apply_roi_maxshift_inverse_i64, bitplane,
-    classic_decode_job_parameters, code_block_required_by_index, collect_pending_classic_blocks,
-    count_classic_code_blocks, cover_band_block, decode_j2k_code_block_scalar_with_workspace,
+    classic_decode_job_parameters, collect_pending_classic_blocks, count_classic_code_blocks,
+    cover_band_block, decode_j2k_code_block_scalar_with_workspace,
     decode_j2k_code_block_scalar_with_workspace_midpoint,
     should_decode_classic_sub_band_in_parallel, stored_placement, tier1_code_blocks,
     ComponentParameters, CpuDecodeParallelism, DecodeAllocationBudget, DecodingError,
@@ -305,7 +305,7 @@ pub(super) fn decode_sub_band_classic_blocks(
             if code_block.block_coder != Some(BlockCoder::Part1) {
                 continue;
             }
-            if !code_block_required_by_index(records, sub_band_index, code_block) {
+            if !records.code_block_required(sub_band_index, code_block) {
                 workspace.debug_counters.skipped_code_blocks += 1;
                 continue;
             }
@@ -372,7 +372,7 @@ fn decode_sub_band_classic_blocks_i64(
         if code_block.block_coder != Some(BlockCoder::Part1) {
             continue;
         }
-        if !code_block_required_by_index(records, sub_band_index, code_block) {
+        if !records.code_block_required(sub_band_index, code_block) {
             workspace.debug_counters.skipped_code_blocks += 1;
             continue;
         }

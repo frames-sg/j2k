@@ -73,14 +73,13 @@ use self::store::{
 };
 #[cfg(feature = "parallel")]
 use self::store::{store_rows, TileRows};
-use self::subband::{
-    code_block_required_by_index, count_classic_code_blocks, count_ht_code_blocks,
-    decode_component_tile_bit_planes,
-};
 #[cfg(all(test, feature = "parallel"))]
 use self::subband::{
     copy_decoded_classic_blocks_to_sub_band, copy_decoded_ht_blocks_to_sub_band,
     DecodedBlockToPlace,
+};
+use self::subband::{
+    count_classic_code_blocks, count_ht_code_blocks, decode_component_tile_bit_planes,
 };
 #[cfg(test)]
 pub(crate) use self::subband::{

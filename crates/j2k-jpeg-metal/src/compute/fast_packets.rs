@@ -4,9 +4,10 @@ mod descriptors;
 mod params;
 mod pipelines;
 
+#[cfg(test)]
+pub(super) use descriptors::FastTextureRepairCtx;
 pub(super) use descriptors::{
     FastRegionScaledMetal, FastScratchKeys, FastSubsampledMetal, FastSubsampledPacket,
-    FastTextureRepairCtx,
 };
 pub(super) use params::{
     entropy_checkpoints_buffer, entropy_decode_thread_count, fast444_params, fast444_region_params,

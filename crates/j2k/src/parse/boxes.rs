@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{
-    allocation::{capacity_bytes, checked_add_bytes, ParseAllocationBudget},
-    codestream::{inspect_codestream, InspectedImage},
-};
+use super::codestream::{inspect_codestream, InspectedImage};
+use crate::allocation::{checked_add_bytes, element_bytes, AllocationBudget};
 use crate::{
     J2kChannelAssociation, J2kChannelDefinition, J2kChannelType, J2kColorSpec, J2kComponentInfo,
     J2kComponentMapping, J2kComponentMappingType, J2kError, J2kFileMetadata, J2kPaletteColumn,
@@ -141,7 +139,7 @@ pub(super) fn file_metadata_beside(
 ) -> Result<(J2kFileMetadata, usize), J2kError> {
     let mut live = native_metadata_allocated_bytes(&metadata)?;
     checked_add_bytes(&mut live, retained, "JPEG 2000 inspection metadata")?;
-    let mut budget = ParseAllocationBudget::from_live_bytes(live)?;
+    let mut budget = AllocationBudget::for_inspection(live)?;
     let Jp2FileMetadata {
         bits_per_component,
         color_specs,
@@ -183,7 +181,7 @@ fn component_from_native(component: NativeComponentMetadata) -> J2kComponentInfo
 
 fn components_from_native(
     components: Vec<NativeComponentMetadata>,
-    budget: &mut ParseAllocationBudget,
+    budget: &mut AllocationBudget,
 ) -> Result<Vec<J2kComponentInfo>, J2kError> {
     let source_capacity = components.capacity();
     let mut facade = budget.try_vec(components.len(), "JP2 facade BPCC metadata")?;
@@ -196,7 +194,7 @@ fn components_from_native(
 
 fn color_specs_from_native(
     color_specs: Vec<NativeColorSpec>,
-    budget: &mut ParseAllocationBudget,
+    budget: &mut AllocationBudget,
 ) -> Result<Vec<J2kColorSpec>, J2kError> {
     let source_capacity = color_specs.capacity();
     let mut facade = budget.try_vec(color_specs.len(), "JP2 facade COLR metadata")?;
@@ -217,7 +215,7 @@ fn color_spec_from_native(color_spec: NativeColorSpec) -> J2kColorSpec {
 
 fn palette_from_native(
     palette: Option<NativePaletteMetadata>,
-    budget: &mut ParseAllocationBudget,
+    budget: &mut AllocationBudget,
 ) -> Result<Option<J2kPaletteMetadata>, J2kError> {
     let Some(NativePaletteMetadata { columns, entries }) = palette else {
         return Ok(None);
@@ -258,7 +256,7 @@ fn component_mapping_from_native(mapping: NativeComponentMapping) -> J2kComponen
 
 fn component_mappings_from_native(
     mappings: Vec<NativeComponentMapping>,
-    budget: &mut ParseAllocationBudget,
+    budget: &mut AllocationBudget,
 ) -> Result<Vec<J2kComponentMapping>, J2kError> {
     let source_capacity = mappings.capacity();
     let mut facade = budget.try_vec(mappings.len(), "JP2 facade component mappings")?;
@@ -291,7 +289,7 @@ pub(crate) fn channel_definition_from_native(
 
 fn channel_definitions_from_native(
     definitions: Vec<NativeChannelDefinition>,
-    budget: &mut ParseAllocationBudget,
+    budget: &mut AllocationBudget,
 ) -> Result<Vec<J2kChannelDefinition>, J2kError> {
     let source_capacity = definitions.capacity();
     let mut facade = budget.try_vec(definitions.len(), "JP2 facade channel definitions")?;
@@ -303,13 +301,13 @@ fn channel_definitions_from_native(
 }
 
 fn native_metadata_allocated_bytes(metadata: &Jp2FileMetadata) -> Result<usize, J2kError> {
-    let mut bytes = capacity_bytes::<NativeComponentMetadata>(
+    let mut bytes = element_bytes::<NativeComponentMetadata>(
         metadata.bits_per_component.capacity(),
         "native JP2 BPCC metadata",
     )?;
     checked_add_bytes(
         &mut bytes,
-        capacity_bytes::<NativeColorSpec>(
+        element_bytes::<NativeColorSpec>(
             metadata.color_specs.capacity(),
             "native JP2 COLR metadata",
         )?,
@@ -323,7 +321,7 @@ fn native_metadata_allocated_bytes(metadata: &Jp2FileMetadata) -> Result<usize, 
     if let Some(palette) = &metadata.palette {
         checked_add_bytes(
             &mut bytes,
-            capacity_bytes::<NativePaletteColumn>(
+            element_bytes::<NativePaletteColumn>(
                 palette.columns.capacity(),
                 "native JP2 palette columns",
             )?,
@@ -331,20 +329,20 @@ fn native_metadata_allocated_bytes(metadata: &Jp2FileMetadata) -> Result<usize, 
         )?;
         checked_add_bytes(
             &mut bytes,
-            capacity_bytes::<Vec<u64>>(palette.entries.capacity(), "native JP2 palette rows")?,
+            element_bytes::<Vec<u64>>(palette.entries.capacity(), "native JP2 palette rows")?,
             "native JP2 metadata",
         )?;
         for row in &palette.entries {
             checked_add_bytes(
                 &mut bytes,
-                capacity_bytes::<u64>(row.capacity(), "native JP2 palette entries")?,
+                element_bytes::<u64>(row.capacity(), "native JP2 palette entries")?,
                 "native JP2 metadata",
             )?;
         }
     }
     checked_add_bytes(
         &mut bytes,
-        capacity_bytes::<NativeComponentMapping>(
+        element_bytes::<NativeComponentMapping>(
             metadata.component_mappings.capacity(),
             "native JP2 component mappings",
         )?,
@@ -352,7 +350,7 @@ fn native_metadata_allocated_bytes(metadata: &Jp2FileMetadata) -> Result<usize, 
     )?;
     checked_add_bytes(
         &mut bytes,
-        capacity_bytes::<NativeChannelDefinition>(
+        element_bytes::<NativeChannelDefinition>(
             metadata.channel_definitions.capacity(),
             "native JP2 channel definitions",
         )?,
@@ -362,13 +360,13 @@ fn native_metadata_allocated_bytes(metadata: &Jp2FileMetadata) -> Result<usize, 
 }
 
 pub(super) fn metadata_allocated_bytes(metadata: &J2kFileMetadata) -> Result<usize, J2kError> {
-    let mut bytes = capacity_bytes::<J2kComponentInfo>(
+    let mut bytes = element_bytes::<J2kComponentInfo>(
         metadata.bits_per_component.capacity(),
         "JP2 BPCC metadata",
     )?;
     checked_add_bytes(
         &mut bytes,
-        capacity_bytes::<J2kColorSpec>(metadata.color_specs.capacity(), "JP2 COLR metadata")?,
+        element_bytes::<J2kColorSpec>(metadata.color_specs.capacity(), "JP2 COLR metadata")?,
         "JP2 facade metadata",
     )?;
     for color_spec in &metadata.color_specs {
@@ -379,25 +377,25 @@ pub(super) fn metadata_allocated_bytes(metadata: &J2kFileMetadata) -> Result<usi
     if let Some(palette) = &metadata.palette {
         checked_add_bytes(
             &mut bytes,
-            capacity_bytes::<J2kPaletteColumn>(palette.columns.capacity(), "JP2 palette columns")?,
+            element_bytes::<J2kPaletteColumn>(palette.columns.capacity(), "JP2 palette columns")?,
             "JP2 facade metadata",
         )?;
         checked_add_bytes(
             &mut bytes,
-            capacity_bytes::<Vec<u64>>(palette.entries.capacity(), "JP2 palette rows")?,
+            element_bytes::<Vec<u64>>(palette.entries.capacity(), "JP2 palette rows")?,
             "JP2 facade metadata",
         )?;
         for row in &palette.entries {
             checked_add_bytes(
                 &mut bytes,
-                capacity_bytes::<u64>(row.capacity(), "JP2 palette entries")?,
+                element_bytes::<u64>(row.capacity(), "JP2 palette entries")?,
                 "JP2 facade metadata",
             )?;
         }
     }
     checked_add_bytes(
         &mut bytes,
-        capacity_bytes::<J2kComponentMapping>(
+        element_bytes::<J2kComponentMapping>(
             metadata.component_mappings.capacity(),
             "JP2 component mappings",
         )?,
@@ -405,7 +403,7 @@ pub(super) fn metadata_allocated_bytes(metadata: &J2kFileMetadata) -> Result<usi
     )?;
     checked_add_bytes(
         &mut bytes,
-        capacity_bytes::<J2kChannelDefinition>(
+        element_bytes::<J2kChannelDefinition>(
             metadata.channel_definitions.capacity(),
             "JP2 channel definitions",
         )?,

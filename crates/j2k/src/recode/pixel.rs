@@ -3,10 +3,11 @@
 //! Pixel-preserving HTJ2K fallback routes and temporary owner accounting.
 
 use super::{
-    allocation, component_grid, map_native_decode_error, output, recode_report, J2kToHtj2kMode,
+    component_grid, map_native_decode_error, output, recode_report, J2kToHtj2kMode,
     J2kToHtj2kOptions, ReencodedHtj2k,
 };
 use crate::{
+    allocation,
     encode::{
         encode_j2k_lossless_typed_components, htj2k_lossless_refuses_dwt, J2kBlockCodingMode,
         J2kEncodeValidation, J2kLosslessEncodeOptions, J2kLosslessTypedComponentPlane,
@@ -50,12 +51,12 @@ pub(super) fn recode(
                 .ok_or(J2kError::Buffer(BufferError::SizeOverflow {
                     what: "HTJ2K component fallback decoded owners",
                 }))?;
-        let retained_bytes = allocation::checked_add_owned_bytes(
+        let retained_bytes = allocation::checked_retained_bytes(
             parsed.allocated_bytes()?,
             component_bytes,
             "HTJ2K component fallback retained owners",
         )?;
-        let mut budget = allocation::RecodeAllocationBudget::from_live_bytes(retained_bytes)?;
+        let mut budget = allocation::AllocationBudget::for_recode(retained_bytes)?;
         let mut component_grid_data = budget.try_vec(
             components.planes().len(),
             "HTJ2K component-grid owner metadata",

@@ -23,14 +23,17 @@ pub(crate) use crate::abi::{
     JpegBaselineEncodeHuffmanTable, JpegBaselineEncodeParams, JpegBaselineEncodeStatus,
     JpegBaselineEntropyEncodeJob, JpegDecodeStatus, JpegEntropyCheckpointHost,
     JpegFast420BatchParams, JpegFast420Params, JpegFast420ScaledParams,
-    JpegFast420TextureBatchParams, JpegFast420WindowedPackParams, JpegFast444Params,
-    JpegFast444ScaledParams, JpegFast444TextureBatchParams, JpegFastRegionScaledBatchParams,
-    JpegPackParams, JpegRgb8ToRgbaTextureParams, JpegTexturePackBatchParams,
-    JpegWindowedPackBatchParams, JpegWindowedTexturePackBatchParams, PreparedHuffmanHost,
+    JpegFast420WindowedPackParams, JpegFast444Params, JpegFast444ScaledParams,
+    JpegFastRegionScaledBatchParams, JpegPackParams, JpegRgb8ToRgbaTextureParams,
+    JpegTexturePackBatchParams, JpegWindowedPackBatchParams, JpegWindowedTexturePackBatchParams,
+    PreparedHuffmanHost, MODE_GRAY, MODE_RGB, MODE_YCBCR, OUT_GRAY, OUT_RGB, OUT_RGBA,
+};
+#[cfg(all(target_os = "macos", test))]
+pub(crate) use crate::abi::{
+    JpegFast420TextureBatchParams, JpegFast444TextureBatchParams,
     FAST420_TEXTURE_BOUNDARY_META_WORDS, FAST420_TEXTURE_BOUNDARY_SAMPLE_BYTES,
     FAST420_TEXTURE_VERTICAL_META_WORDS, FAST420_TEXTURE_VERTICAL_SAMPLE_BYTES,
-    FAST422_TEXTURE_BOUNDARY_META_WORDS, FAST422_TEXTURE_BOUNDARY_SAMPLE_BYTES, MODE_GRAY,
-    MODE_RGB, MODE_YCBCR, OUT_GRAY, OUT_RGB, OUT_RGBA,
+    FAST422_TEXTURE_BOUNDARY_META_WORDS, FAST422_TEXTURE_BOUNDARY_SAMPLE_BYTES,
 };
 #[cfg(target_os = "macos")]
 use crate::buffers::{
@@ -120,10 +123,10 @@ use self::fast_packets::{
     fast_subsampled_full_mcu_window, fast_subsampled_params, fast_subsampled_region_params,
     fast_subsampled_scaled_params, fast_subsampled_scaled_region_params,
     fast_subsampled_windowed_pack_params_for_dims, restart_offsets_buffer, FastRegionScaledMetal,
-    FastScratchKeys, FastSubsampledMetal, FastSubsampledPacket, FastTextureRepairCtx,
+    FastScratchKeys, FastSubsampledMetal, FastSubsampledPacket,
 };
 #[cfg(test)]
-use self::fast_packets::{mcu_range_for_rect, restart_work_for_mcu_range};
+use self::fast_packets::{mcu_range_for_rect, restart_work_for_mcu_range, FastTextureRepairCtx};
 #[cfg(all(test, target_os = "macos"))]
 use self::kernel_helpers::choose_1d_threadgroup_width;
 #[cfg(target_os = "macos")]
