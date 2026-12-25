@@ -21,6 +21,9 @@ pub enum JpegFastPacketFamily {
 #[doc(hidden)]
 #[must_use]
 pub fn classify_color_fast_packet_family(decoder: &Decoder<'_>) -> Option<JpegFastPacketFamily> {
+    if !decoder.plan.components_in_output_order() {
+        return None;
+    }
     classify_color_fast_packet_info(decoder.info())
 }
 

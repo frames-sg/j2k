@@ -7,7 +7,6 @@ use super::types::JpegHuffmanTable;
 use crate::error::JpegError;
 use crate::info::{ColorSpace, SamplingFactors, SofKind};
 use crate::parse::header::ParsedHeader;
-use crate::parse::scan::ScanComponent;
 use crate::parse::tables::RawHuffmanTable;
 
 #[derive(Debug, Clone, Copy)]
@@ -73,8 +72,13 @@ impl ColorFastHeader {
             return Err(FastPacketError::UnsupportedSampling);
         }
         let scan = header.scan.as_ref().ok_or(FastPacketError::MissingScan)?;
-        let [y_scan, cb_scan, cr_scan] =
-            ordered_scan_triplet(&header.component_ids, &scan.components)?;
+        let [y_scan, cb_scan, cr_scan] = scan.components.as_slice() else {
+            return Err(FastPacketError::UnsupportedComponentOrder);
+        };
+        // The kernels consume entropy in frame order, regardless of table IDs.
+        if header.component_ids.as_slice() != [y_scan.id, cb_scan.id, cr_scan.id] {
+            return Err(FastPacketError::UnsupportedComponentOrder);
+        }
         let (width, height) = header.dimensions;
         let mcus_per_row = width.div_ceil(layout.mcu_width);
         let mcu_rows = height.div_ceil(layout.mcu_height);
@@ -206,26 +210,6 @@ fn quant_for_component(
         .active(slot)
         .copied()
         .ok_or(FastPacketError::MissingQuantTable { slot })
-}
-
-fn ordered_scan_triplet(
-    component_ids: &[u8],
-    scan_components: &[ScanComponent],
-) -> Result<[ScanComponent; 3], FastPacketError> {
-    if component_ids.len() != 3 || scan_components.len() != 3 {
-        return Err(FastPacketError::UnsupportedComponentOrder);
-    }
-    let mut ordered = [None; 3];
-    for (index, &component_id) in component_ids.iter().enumerate() {
-        ordered[index] = scan_components
-            .iter()
-            .copied()
-            .find(|component| component.id == component_id);
-    }
-    match ordered {
-        [Some(first), Some(second), Some(third)] => Ok([first, second, third]),
-        _ => Err(FastPacketError::UnsupportedComponentOrder),
-    }
 }
 
 fn huffman_table(

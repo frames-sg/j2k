@@ -285,6 +285,31 @@ fn fixture_cases() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 #[test]
+fn explicit_metal_matches_cpu_for_reordered_rgb_scans() {
+    if !should_run_metal_runtime() {
+        return;
+    }
+    let mut jpeg = j2k_test_support::rgb_app14_8x8_jpeg();
+    let sos = jpeg
+        .windows(2)
+        .position(|w| w == [0xff, 0xda])
+        .expect("SOS");
+    let mut failures = Vec::new();
+    for order in ["RGB", "RBG", "GRB", "GBR", "BRG", "BGR"] {
+        for (offset, id) in [5, 7, 9].into_iter().zip(order.bytes()) {
+            jpeg[sos + offset] = id;
+        }
+        assert!(check_against_cpu(
+            order,
+            &jpeg,
+            DecodeRequest::full(PixelFormat::Rgb8),
+            &mut failures,
+        ));
+    }
+    assert_no_failures(&failures);
+}
+
+#[test]
 fn explicit_metal_matches_cpu_for_grayscale_rgb_cmyk_ycck_and_12bit_fixtures() {
     if !should_run_metal_runtime() {
         return;

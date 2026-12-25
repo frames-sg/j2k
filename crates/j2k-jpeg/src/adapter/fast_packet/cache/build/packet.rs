@@ -63,7 +63,6 @@ pub(super) fn materialize_packet_state(
                 clear_fast_families(summary);
                 Ok(JpegFastPacketState::NeedsRecovery { packet, warning })
             } else {
-                set_fast_family(summary, family);
                 Ok(JpegFastPacketState::Ready(packet))
             }
         }
@@ -116,13 +115,4 @@ pub(super) const fn clear_fast_families(summary: &mut DeviceBatchSummary) {
     summary.matches_fast_420 = false;
     summary.matches_fast_422 = false;
     summary.matches_fast_444 = false;
-}
-
-const fn set_fast_family(summary: &mut DeviceBatchSummary, family: JpegFastPacketFamily) {
-    clear_fast_families(summary);
-    match family {
-        JpegFastPacketFamily::Fast420 => summary.matches_fast_420 = true,
-        JpegFastPacketFamily::Fast422 => summary.matches_fast_422 = true,
-        JpegFastPacketFamily::Fast444 => summary.matches_fast_444 = true,
-    }
 }

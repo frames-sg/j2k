@@ -118,19 +118,15 @@ impl PreparedDecodePlan {
         )
     }
 
-    /// The color fast-packet family of this scan's coded shape when its three
-    /// components are stored in output order, which also picks the streaming
-    /// CPU route that decodes it. The fast CPU routes, the device batch
-    /// summary and packet classification share this shape rule (see
-    /// [`fast_packet_family_for_shape`]); the explicit-family packet builders
-    /// check only the layout they are asked for.
-    pub(crate) fn fast_shape_family(&self) -> Option<JpegFastPacketFamily> {
-        let in_output_order = self
-            .components
+    pub(crate) fn components_in_output_order(&self) -> bool {
+        self.components
             .iter()
             .enumerate()
-            .all(|(index, component)| component.output_index == index);
-        if !in_output_order {
+            .all(|(index, component)| component.output_index == index)
+    }
+
+    pub(crate) fn fast_shape_family(&self) -> Option<JpegFastPacketFamily> {
+        if !self.components_in_output_order() {
             return None;
         }
         fast_packet_family_for_shape(

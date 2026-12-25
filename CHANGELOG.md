@@ -189,6 +189,10 @@ If you decode files from sources you don't trust, update: see
 
 ### JPEG
 
+- **Output change:** Metal preserves JPEG colors when the scan lists
+  components in a different order than the frame header. Explicit CUDA
+  requests reject these scans as unsupported.
+
 - JPEG decoding and TIFF JPEG tile preparation accept frames of up to 65,535
   pixels per side. For compatibility with libjpeg-turbo, keep both sides at or
   below 65,500 pixels.
