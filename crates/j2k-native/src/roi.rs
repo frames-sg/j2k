@@ -4,9 +4,11 @@ use crate::{DecodingError, Result, ValidationError};
 use j2k_codec_math::roi::roi_maxshift_is_region;
 
 /// Map `local_coord` within an IDWT output rectangle at global `origin` to a
-/// sub-band index. The low-pass bands are LL and LH horizontally, LL and HL
-/// vertically. Set `low_pass` to false for the complementary bands. Backend
-/// adapters use this mapping to match the native IDWT's odd-origin rounding.
+/// sub-band index.
+///
+/// The low-pass bands are LL and LH horizontally, LL and HL vertically. Set
+/// `low_pass` to false for the complementary bands. Backend adapters use this
+/// mapping to match the native IDWT's odd-origin rounding.
 #[must_use]
 pub fn idwt_band_index(origin: u32, local_coord: u32, low_pass: bool) -> u32 {
     let global = u64::from(origin) + u64::from(local_coord);

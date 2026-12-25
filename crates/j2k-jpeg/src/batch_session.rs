@@ -36,10 +36,11 @@ const SMALL_OUTPUT_BYTES: usize = 32 * 1024;
 
 type BatchResultSlot<T> = j2k_core::BatchResultSlot<T, JpegError>;
 
-/// Reusable JPEG tile-batch runtime for WSI viewport loops. Planning charges
-/// retained worker contexts and scratch pools against the codec memory
-/// allowance. Changing the worker count can release retained storage. Callers
-/// own the compressed inputs and decoded output buffers.
+/// Reusable JPEG tile-batch runtime for WSI viewport loops.
+///
+/// Planning charges retained worker contexts and scratch pools against the
+/// codec memory allowance. Changing the worker count can release retained
+/// storage. Callers own the compressed inputs and decoded output buffers.
 #[derive(Debug)]
 pub struct JpegBatchSession {
     options: TileBatchOptions,

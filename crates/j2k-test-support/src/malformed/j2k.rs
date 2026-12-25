@@ -362,8 +362,10 @@ pub fn j2k_cases(seeds: &[J2kSeed], count: usize) -> Vec<MalformedCase> {
 }
 
 /// These cases lie beyond the default run length, so [`j2k_regression_cases`]
-/// always schedules them. Each classic block declares passes without data. Excess
-/// passes or failed termination and segmentation checks make the block invalid.
+/// always schedules them.
+///
+/// Each classic block declares passes without data. Excess passes or failed
+/// termination and segmentation checks make the block invalid.
 pub const J2K_REGRESSION_CASE_IDS: &[&str] = &[
     "j2k/file-all_modes_gray_97_j2k/header-field/8601",
     "j2k/file-all_modes_gray_97_j2k/header-field/17883",

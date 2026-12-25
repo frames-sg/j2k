@@ -231,8 +231,10 @@ impl JpegToHtj2kTranscoder {
 }
 
 /// Transcode a baseline JPEG tile with one or more components into HTJ2K using
-/// direct DCT-domain wavelet coefficients. Each component keeps its native
-/// resolution. SIZ `XRsiz` and `YRsiz` preserve chroma subsampling.
+/// direct DCT-domain wavelet coefficients.
+///
+/// Each component keeps its native resolution. SIZ `XRsiz` and `YRsiz`
+/// preserve chroma subsampling.
 pub fn jpeg_to_htj2k(
     bytes: &[u8],
     options: &JpegToHtj2kOptions,

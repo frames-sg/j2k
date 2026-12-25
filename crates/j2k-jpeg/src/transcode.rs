@@ -415,8 +415,10 @@ pub struct JpegDctComponent {
 }
 
 /// Extract quantized and dequantized DCT blocks in natural order from an 8-bit
-/// baseline or progressive JPEG. The result stays in JPEG component space
-/// without IDCT, chroma upsampling, RGB conversion or color transformation.
+/// baseline or progressive JPEG.
+///
+/// The result stays in JPEG component space without IDCT, chroma upsampling,
+/// RGB conversion or color transformation.
 pub fn extract_dct_blocks(
     bytes: &[u8],
     options: DctExtractOptions,

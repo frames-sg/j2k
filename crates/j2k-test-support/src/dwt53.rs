@@ -49,9 +49,11 @@ const fn low_high(origin: u32, len: u32) -> (u32, u32) {
 }
 
 /// A lone sample at an odd coordinate is high-pass, and the inverse divides it
-/// by two with floor division. The list has lone samples at every parity, lone
-/// columns and rows that the other axis then lifts, and even origins as the
-/// control: their lone sample is low-pass and stays as it is.
+/// by two with floor division.
+///
+/// The list has lone samples at every parity, lone columns and rows that the
+/// other axis then lifts, and even origins as the control: their lone sample
+/// is low-pass and stays as it is.
 pub const DWT53_LONE_SAMPLE_WINDOWS: [Dwt53Window; 10] = [
     Dwt53Window::new(1, 1, 1, 0),
     Dwt53Window::new(1, 1, 0, 1),

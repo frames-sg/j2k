@@ -14,8 +14,9 @@ pub const OPENJPEG_CPRL_97X61_TILES_PLT: &[u8] =
     include_bytes!("../fixtures/openjpeg_progression/cprl_97x61_tiles_plt.j2k");
 pub const OPENJPEG_PROGRESSION_SOURCE_97X61_RGB: &[u8] =
     include_bytes!("../fixtures/openjpeg_progression/source_97x61.rgb");
-/// `OpenJPEG` 2.5.4 RGB8 codestream of a 23 × 17 image at origin (3, 5). The
-/// three reduced origins are (2, 3), (1, 2) and (1, 1). See
+/// `OpenJPEG` 2.5.4 RGB8 codestream of a 23 × 17 image at origin (3, 5).
+///
+/// The three reduced origins are (2, 3), (1, 2) and (1, 1). See
 /// `fixtures/openjpeg_origin/README.md` for generation details. Full
 /// resolution decodes losslessly to [`ORIGIN_SOURCE_23X17_RGB`].
 pub const OPENJPEG_ORIGIN_23X17_AT_3_5: &[u8] =

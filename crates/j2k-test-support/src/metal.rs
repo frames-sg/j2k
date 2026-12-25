@@ -18,6 +18,9 @@ pub fn metal_device_unavailable_is_skip(context: &str) -> bool {
 
 const API_VALIDATION_CHILD: &str = "J2K_METAL_API_VALIDATION_CHILD";
 
+/// Runs the calling test again in a child process with Metal API validation
+/// on, and returns whether this process is that child.
+///
 /// API validation (`MTL_DEBUG_LAYER=1` with `METAL_DEVICE_WRAPPER_TYPE=1`,
 /// which Xcode enables for debug runs) aborts the process at an invalid
 /// command, such as a dispatch of an empty grid or a buffer too small for its

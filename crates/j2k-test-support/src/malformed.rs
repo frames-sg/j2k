@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! A case ID seeds [`SplitMix64`]. Reusing the ID with the same seed bytes and
-//! mutation family reproduces the input. See `contributor-book/testing.md`
-//! under GPU malformed input for replay and watchdog settings.
+//! mutation family reproduces the input.
+//!
+//! See `contributor-book/testing.md` under GPU malformed input for replay and
+//! watchdog settings.
 
 #[cfg(feature = "j2k-reference")]
 pub mod j2k_reference;
